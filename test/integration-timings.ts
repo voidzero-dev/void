@@ -33,6 +33,7 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   'packages/void/test/integration/node-static.test.ts': 13_667,
   'packages/void/test/integration/node-target.test.ts': 10_833,
   'packages/void/test/integration/nuxt.test.ts': 43_000,
+  'packages/void/test/integration/og-image.test.ts': 22_000,
   'packages/void/test/integration/operator-cli.test.ts': 4910,
   'packages/void/test/integration/page-errors-react.test.ts': 27_000,
   'packages/void/test/integration/page-errors-solid.test.ts': 16_000,
