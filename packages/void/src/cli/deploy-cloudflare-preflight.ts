@@ -242,6 +242,7 @@ export async function preflightCloudflareWorker(input: {
     emailHandlers,
     authEnabled,
     needsAI,
+    needsImages,
     inferredBrowserBinding,
     expectedCrons,
     desired,
@@ -436,6 +437,7 @@ export async function preflightCloudflareWorker(input: {
       authEnabled ||
       needsSandbox ||
       needsAI ||
+      needsImages ||
       inferredBrowserBinding !== undefined ||
       expectedCrons.length ||
       desired.queues.length ||

@@ -4,7 +4,11 @@ import pc from 'picocolors';
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
-import { applyBindingOverrides } from './application-features.ts';
+import {
+  applyBindingOverrides,
+  applyImageOptimizerRequirement,
+  isImageOptimizerEnabled,
+} from './application-features.ts';
 import {
   edgeRulesNeedWorker,
   hasApiRoutes as routeScanHasApiRoutes,
@@ -63,7 +67,11 @@ import {
 } from './plugin-framework-entry.ts';
 import { frameworkTriggersPlugin } from './plugin-framework-triggers.ts';
 import { createFrameworkPlugins } from './plugin-framework.ts';
-import { DEFAULT_SCAN_DIRS, FRAMEWORK_SCAN_DIRS } from './plugin-inference.ts';
+import {
+  DEFAULT_SCAN_DIRS,
+  FRAMEWORK_SCAN_DIRS,
+  inferBindingsFromFile,
+} from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
@@ -733,7 +741,10 @@ export function voidPlugin(options?: {
         try {
           const code = readFileSync(path, 'utf8');
           const fileBindings = applyBindingOverrides(
-            inferBindingsFromSource(code, path.slice(path.lastIndexOf('/') + 1)),
+            applyImageOptimizerRequirement(
+              inferBindingsFromFile(path, code),
+              isImageOptimizerEnabled(config, detected),
+            ),
             config.inference?.bindings,
           );
           const newBindings: Array<string> = [];
@@ -748,6 +759,9 @@ export function voidPlugin(options?: {
           }
           if (fileBindings.needsAI && !bindings.needsAI) {
             newBindings.push('AI (void/ai)');
+          }
+          if (fileBindings.needsImages && !bindings.needsImages) {
+            newBindings.push('Images (Image)');
           }
           if (fileBindings.needsSandbox && !bindings.needsSandbox) {
             newBindings.push('Sandbox (void/sandbox)');
