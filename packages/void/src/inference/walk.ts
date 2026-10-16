@@ -24,7 +24,11 @@ export type InferredBindings = {
    * while the default `/_void/image` optimizer is configured.
    */
   needsImages?: boolean;
-  /** `Image` or `getImageProps` from a Void adapter or an image subpath. */
+  /**
+   * `Image` or `getImageProps` from a Void adapter, an image subpath, or
+   * `next/image`. Only Void apps act on it (`isImageOptimizerEnabled`), so
+   * framework apps such as vinext, which own `next/image`, are unaffected.
+   */
   usesImageOptimizer?: boolean;
 };
 
@@ -43,9 +47,12 @@ const RESOURCE_BINDING_RE =
 /** Adapter entries whose `Image` and `getImageProps` exports render through the optimizer. */
 const IMAGE_ADAPTER_SOURCES = new Set(['@void/react', '@void/vue', '@void/svelte', '@void/solid']);
 const IMAGE_EXPORT_NAMES = new Set(['Image', 'getImageProps']);
+const REACT_IMAGE_EXPORTS: ReadonlySet<string> = new Set(['default', 'Image', 'getImageProps']);
 /** Exports that render through the optimizer, per image subpath. */
 const IMAGE_SUBPATH_EXPORTS: Record<string, ReadonlySet<string>> = {
-  '@void/react/image': new Set(['default', 'Image', 'getImageProps']),
+  '@void/react/image': REACT_IMAGE_EXPORTS,
+  // Void apps migrating from Next.js alias it to `@void/react/image`.
+  'next/image': REACT_IMAGE_EXPORTS,
   'void/image': new Set(['getImageProps']),
 };
 const IMAGE_GENERATION_EXPORTS = new Set([
@@ -205,6 +212,7 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
         result.usesImageOptimizer ||= Boolean(dynamic);
         break;
       case '@void/react/image':
+      case 'next/image':
         // Static references are checked per specifier in `usesImageExports`;
         // a literal dynamic import may read any export.
         if (dynamic) {
