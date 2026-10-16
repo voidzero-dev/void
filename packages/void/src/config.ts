@@ -5,6 +5,8 @@ import { VOID_AUTH_PROVIDERS, isVoidAuthProvider } from './auth/providers.ts';
 import type { VoidAuthProvider } from './auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from './cli/types.ts';
 import { loadVoidConfig } from './config-loader.ts';
+import { validateImagesConfig } from './image-config.ts';
+import type { ImageConfig } from './image/config.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
@@ -90,6 +92,7 @@ export type InferenceConfig = {
     email?: boolean;
     /** `false` to force disable Browser Run even when the app renders `void/image`. */
     browser?: boolean | string;
+    images?: boolean | string;
   };
   scanDirs?: ReadonlyArray<string>;
   build?: string;
@@ -203,6 +206,8 @@ export type VoidConfig = {
   database?: 'pg' | 'mysql' | DatabaseConfig;
   ai?: AiConfig;
   email?: EmailConfig;
+  /** Image optimization for `Image` components and the `/_void/image` endpoint (Next.js `images`). */
+  images?: ImageConfig;
 };
 
 const CONFIG_FILE = 'void.json';
@@ -788,9 +793,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
       }
       const b = inf.bindings;
       for (const key of Object.keys(b)) {
-        if (!['db', 'kv', 'storage', 'ai', 'email', 'browser'].includes(key)) {
+        if (!['db', 'kv', 'storage', 'ai', 'email', 'browser', 'images'].includes(key)) {
           throw new Error(
-            `config: Unknown binding '${key}' in ${CONFIG_FILE}. Valid: db, kv, storage, ai, email, browser.`,
+            `config: Unknown binding '${key}' in ${CONFIG_FILE}. Valid: db, kv, storage, ai, email, browser, images.`,
           );
         }
         if (key === 'email') {
@@ -1078,6 +1083,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
     }
   }
 
+  // Validate images
+  validateImagesConfig(obj.images, CONFIG_FILE);
+
   // Legacy void.json files may carry an editor hint. It is not part of the
   // typed config and should never reach consumers of the resolved config.
   if ('$schema' in obj) {
@@ -1124,7 +1132,14 @@ export function isNodeTarget(target: VoidConfig['target']): boolean {
   return target === 'node' || target === 'bun' || target === 'deno';
 }
 
-type BindingNames = { d1?: string; kv?: string; r2?: string; ai?: string; browser?: string };
+type BindingNames = {
+  d1?: string;
+  kv?: string;
+  r2?: string;
+  ai?: string;
+  browser?: string;
+  images?: string;
+};
 
 /**
  * Extract custom binding names from config. Returns only entries where
@@ -1156,6 +1171,10 @@ export function resolveBindingNames(
   }
   if (typeof bindings.browser === 'string') {
     names.browser = bindings.browser;
+    hasCustom = true;
+  }
+  if (typeof bindings.images === 'string') {
+    names.images = bindings.images;
     hasCustom = true;
   }
   return hasCustom ? names : undefined;

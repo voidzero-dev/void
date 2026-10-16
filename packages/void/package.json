@@ -47,7 +47,9 @@
     "#self/runtime/migration-handler-mysql": "./dist/runtime/db/migrations/mysql-handler.mjs",
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
     "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
-    "#self/runtime/routing": "./dist/runtime/routing/index.mjs"
+    "#self/runtime/routing": "./dist/runtime/routing/index.mjs",
+    "#self/runtime/image": "./dist/runtime/image/index.mjs",
+    "#self/image": "./dist/image/index.mjs"
   },
   "exports": {
     ".": {
@@ -103,6 +105,7 @@
     },
     "./image": {
       "types": "./dist/runtime/image/index.d.mts",
+      "browser": "./dist/image/index.mjs",
       "import": "./dist/runtime/image/index.mjs",
       "require": "./dist/runtime/image/index.mjs"
     },
