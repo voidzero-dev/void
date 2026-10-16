@@ -17,7 +17,7 @@ import {
   assertBrowserCompatibility,
   DEFAULT_WORKER_COMPAT_DATE,
 } from '../shared/browser-compat.ts';
-import { DEFAULT_VOID_AI_BINDING } from './deploy-binding-snapshot.ts';
+import { DEFAULT_VOID_AI_BINDING, DEFAULT_VOID_IMAGES_BINDING } from './deploy-binding-snapshot.ts';
 import type { CloudflareAuthSecretFailureReason } from './deploy-types.ts';
 import { isRealD1Id, isRealKvId } from './provision.ts';
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
@@ -200,6 +200,10 @@ export async function computeDesiredCloudflareResources(
   /** Browser Run binding the build adds for a `void/image` import, when the root config
    * declares none. Undefined when the build adds no `browser` binding. */
   inferredBrowserBinding: string | undefined;
+  /** `Image` or `env.IMAGES` use, which authorizes the emitted Images binding. */
+  needsImages: boolean;
+  /** Cloudflare Images binding emitted by the build (default `IMAGES`). */
+  imagesBindingName: string;
   /** `void.config.ts` enables Sandbox or the source imports `void/sandbox`. */
   needsSandbox: boolean;
   /** Whether the source imports void/live and the build may emit its Durable Object. */
@@ -346,6 +350,8 @@ export async function computeDesiredCloudflareResources(
       bindings.needsBrowser && config.browser === undefined
         ? (bindingNames?.browser ?? 'BROWSER')
         : undefined,
+    needsImages: bindings.needsImages === true,
+    imagesBindingName: bindingNames?.images ?? DEFAULT_VOID_IMAGES_BINDING,
     expectedCrons,
     needsEmail: bindings.needsEmail === true || hasEmailHandlers(emailHandlers),
     emailHandlers,

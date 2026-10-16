@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
+import { isImageOptimizerEnabled } from '../application-features.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
@@ -10,6 +11,7 @@ import {
 } from '../asset-routing.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
+import type { InferredBindings } from '../inference/walk.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { assertNoPrerenderFailures } from '../prerender-render.ts';
@@ -68,6 +70,21 @@ import type { ProjectConfig } from './project.ts';
 import type { AssetConfig } from './types.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
+
+/**
+ * The warning a Void Platform deploy prints when the app renders `Image` through the default
+ * `/_void/image` optimizer. The platform has no Images binding yet, so managed builds resolve
+ * images as unoptimized.
+ */
+export function managedImageOptimizerWarning(
+  bindings: Pick<InferredBindings, 'usesImageOptimizer'>,
+  voidConfig: Pick<VoidConfig, 'images' | 'target' | 'output'>,
+  detected: DetectedFramework | undefined,
+): string | undefined {
+  return bindings.usesImageOptimizer && isImageOptimizerEnabled(voidConfig, detected)
+    ? "Image optimization isn't available on Void Platform yet, so Image serves original files."
+    : undefined;
+}
 
 export async function runFullDeploy(
   root: string,
@@ -204,6 +221,10 @@ export async function runFullDeploy(
   if (isFrameworkMode && bindings.needsLive) {
     log.error('deploy: void/live is currently supported in Void apps only.');
     process.exit(1);
+  }
+  const imageOptimizerWarning = managedImageOptimizerWarning(bindings, voidConfig, detected);
+  if (imageOptimizerWarning) {
+    log.warn(imageOptimizerWarning);
   }
 
   const browserBinding = resolveBrowserBinding(voidConfig, bindings);
