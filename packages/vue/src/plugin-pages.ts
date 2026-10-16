@@ -352,6 +352,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
   }${appSetup ? ', request' : ''});
 
   ${generateSsrRender(appSetup)}
+  const imagePreloads = ssrContext.__voidImagePreloads ? ssrContext.__voidImagePreloads.render() : "";
   const pageData = serializePageData(pageObj);${appSetup ? '\n  const appState = pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks);' : ''}
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : "";
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
@@ -359,7 +360,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${assetTags.preloads}</head>
+<head>\${headHtml}\${imagePreloads}\${assetTags.css}\${assetTags.preloads}</head>
 <body\${bodyAttrs}>
   \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
   <div id="app">\${html}</div>
