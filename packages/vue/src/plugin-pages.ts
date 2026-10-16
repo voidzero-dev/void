@@ -359,7 +359,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${assetTags.preloads}</head>
+<head>\${headHtml}\${imagePreloads}\${assetTags.css}\${assetTags.preloads}</head>
 <body\${bodyAttrs}>
   \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
   <div id="app">\${html}</div>
