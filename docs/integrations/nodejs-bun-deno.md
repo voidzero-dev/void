@@ -127,6 +127,10 @@ If you need a database or storage, use an external provider and connect via stan
 
 WebSocket route files (`*.ws.ts`) require Cloudflare. You can still use the `void/ws` browser client to connect to a separately hosted WebSocket server.
 
+### No image optimization
+
+There is no `/_void/image` endpoint on these targets. `Image` from the Pages adapters renders original files unless you set a [custom loader](../guide/images.md#loaders) that points at an image service.
+
 ### No cron job runtime
 
 To run [cron jobs](../guide/jobs.md) from `crons/`, call the exported `scheduled` handler from your hosting platform's scheduler, a systemd timer, or a library such as `node-cron`.

@@ -16,12 +16,15 @@ Void configures Cloudflare bindings from the imports and environment bindings yo
 | `STORAGE`        | `R2Bucket`                 | `import { storage } from "void/storage"`                                                                                                                         | `env.STORAGE` or `c.env.STORAGE`                                               |
 | `AI`             | `Ai`                       | `import { ai } from "void/ai"`                                                                                                                                   | `env.AI` or `c.env.AI`                                                         |
 | `BROWSER`        | `BrowserRun`               | `import { ImageResponse } from "void/image"`                                                                                                                     | n/a                                                                            |
+| `IMAGES`         | `ImagesBinding`            | `import { Image } from "@void/react"` (or `@void/vue`, `@void/svelte`, `@void/solid`, `@void/react/image`), or `getImageProps` from those packages or `void/image` | `env.IMAGES` or `c.env.IMAGES`                                                 |
 | `SANDBOX`        | Managed Sandbox capability | `import { getSandbox } from "void/sandbox"`                                                                                                                      | `getSandbox()`; native Cloudflare also exposes `env.SANDBOX` / `c.env.SANDBOX` |
 | Auth             | none                       | `import { ... } from "void/auth"` or `import { auth } from "void/client"` / `void/client/react` / `void/client/vue` / `void/client/svelte` / `void/client/solid` | none                                                                           |
 | `QUEUE_*`        | `Queue`                    | `import { queues } from "void/queues"`                                                                                                                           | `env.QUEUE_*`                                                                  |
 | `VOID_LIVE`      | `DurableObjectNamespace`   | `import { defineLiveStream } from "void/live"`                                                                                                                   | n/a                                                                            |
 | filename-derived | `DurableObjectNamespace`   | A default-exported `defineDurableState()` module in `durable-objects/`                                                                                           | n/a                                                                            |
 | `WORKFLOW_*`     | `Workflow`                 | Default-export `defineWorkflow()` or `defineWorkflowEntrypoint()` from a file in `workflows/`                                                                    | n/a                                                                            |
+
+`Image` and `getImageProps` add `IMAGES` in native Void apps only while the default `/_void/image` endpoint serves images. They don't with `images.unoptimized`, a custom or `cloudflare` loader, `output: "static"`, or a non-Cloudflare `target`. Type-only imports never add a binding. See [Images](../guide/images.md#deployment).
 
 Auth detection also triggers when importing the `auth` specifier from `void/client` or a framework-specific client subpath such as `void/client/react` (but not when importing only `fetch`).
 
@@ -96,4 +99,4 @@ Use [`inference.bindings`](./config.md#inference-bindings) to enable, disable, o
 
 ## File Types
 
-Inference scans `.ts`, `.tsx`, `.mts`, `.js`, `.jsx`, `.mjs`, and Astro frontmatter. Put server resource imports in these files or a page's `.server.ts` companion; Vue and Svelte component files are not scanned directly.
+Inference scans `.ts`, `.tsx`, `.mts`, `.js`, `.jsx`, `.mjs`, Astro frontmatter, and the `<script>` blocks of Vue and Svelte components. Vue and Svelte components are scanned for image optimization only: `Image` and `getImageProps` imports and `env.IMAGES` reads. Put other server resource imports in `.ts` or `.js` files or a page's `.server.ts` companion.
