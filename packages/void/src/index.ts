@@ -107,6 +107,10 @@ const scheduledPointerCleanups = new Set<string>();
 
 const scheduledPreviewPointerCleanups = new Set<string>();
 
+// Vite resolves the config, and so calls voidPlugin(), once per build
+// environment; print each `images` config warning once per process.
+const printedImageConfigWarnings = new Set<string>();
+
 /** Preserve names only while this output is using Void's default Oxc minifier. */
 function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldown.OutputOptions {
   if (output.minify !== undefined || output.keepNames !== undefined) {
@@ -179,7 +183,10 @@ export function voidPlugin(options?: {
     ? TYPED_CONFIG_FILE
     : LEGACY_CONFIG_FILE;
   for (const warning of getImageConfigWarnings(config.images, configFile)) {
-    voidWarn(warning);
+    if (!printedImageConfigWarnings.has(warning)) {
+      printedImageConfigWarnings.add(warning);
+      voidWarn(warning);
+    }
   }
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
