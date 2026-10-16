@@ -25,6 +25,8 @@ export type CloudflareFrameworkDeployConfig = Readonly<{
    * Worker. Defaults to `true`, which starts the Worker for every request.
    */
   runWorkerFirst?: boolean | ReadonlyArray<string>;
+  /** Cloudflare Images binding for `env.IMAGES` reads; an authored `images` entry is kept. */
+  images?: Readonly<{ binding: string }>;
 }>;
 
 /**
@@ -104,6 +106,10 @@ export function writeCloudflareFrameworkDeployConfig(
     if (options.ai.gateway) {
       upsert(['vars', '__VOID_AI_GATEWAY'], options.ai.gateway);
     }
+  }
+
+  if (options.images && readConfig().images === undefined) {
+    upsert(['images'], { binding: options.images.binding });
   }
 
   if (options.browser) {
