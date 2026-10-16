@@ -3,6 +3,30 @@ import type { Rolldown } from 'vite';
 import type { RoutingHeaderRule } from './runtime/routing/index.ts';
 import { isClientManifest } from './shared/client-manifest.ts';
 
+/** Build facts that prove statically imported images are fingerprinted. */
+export type ClientImageCacheProof = {
+  /** Source files imported with `?image`, relative to the project root (client manifest keys). */
+  imageSources: Iterable<string>;
+  /**
+   * The client build names every emitted asset from a string `assetFileNames`
+   * template containing `[hash]` (see `hasHashedAssetFileNames`).
+   */
+  hashedAssetFileNames: boolean;
+};
+
+/**
+ * Whether Rollup output options name every emitted asset with `[hash]`: Vite's
+ * default template, or an authored string template that contains it. A
+ * function template cannot be proven.
+ */
+export function hasHashedAssetFileNames(output: unknown): boolean {
+  const outputs = Array.isArray(output) ? output : [output];
+  return outputs.every((options) => {
+    const template = (options as { assetFileNames?: unknown } | undefined)?.assetFileNames;
+    return template === undefined || (typeof template === 'string' && template.includes('[hash]'));
+  });
+}
+
 /**
  * Attach cache provenance to the existing manifest without changing its entry inventory.
  * Returns the stamped immutable files, sorted, relative to the client root.
@@ -11,6 +35,7 @@ export function stampClientAssetCachePolicy(
   bundle: Rolldown.OutputBundle,
   manifestPath: string,
   headerRules: Array<RoutingHeaderRule> = [],
+  images?: ClientImageCacheProof,
 ): Array<string> {
   const asset = bundle[manifestPath];
   if (asset?.type !== 'asset') {
@@ -41,6 +66,21 @@ export function stampClientAssetCachePolicy(
     ) {
       if (!authoredCachePatterns.some((pattern) => matchPattern(pattern, '/' + item.fileName))) {
         fingerprinted.add(item.fileName);
+      }
+    }
+  }
+  if (images?.hashedAssetFileNames) {
+    // Images imported with `?image` are emitted by Vite's asset pipeline under
+    // the proven [hash] template, so their manifest files are fingerprinted.
+    // Other output assets stay unproven, as above.
+    for (const imageSource of images.imageSources) {
+      const file = manifest[imageSource]?.file;
+      if (
+        file &&
+        bundle[file]?.type === 'asset' &&
+        !authoredCachePatterns.some((pattern) => matchPattern(pattern, '/' + file))
+      ) {
+        fingerprinted.add(file);
       }
     }
   }
