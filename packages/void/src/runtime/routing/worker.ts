@@ -15,6 +15,11 @@ export type AssetFallbackOptions = {
   assetsDir?: string;
   serveSpaFallback?: boolean;
   notFound?: 'none' | '404-page' | 'single-page-application';
+  /**
+   * Request paths whose application 404 is final (the image optimizer
+   * endpoint): an SPA `not_found_handling` would answer them with the shell.
+   */
+  skipPaths?: ReadonlyArray<string>;
 };
 interface AssetContentTypes {
   readonly [extension: string]: string | undefined;
@@ -119,7 +124,8 @@ export function createAssetFallback(
       response.status !== 404 ||
       intentionalNotFoundRequests.has(request) ||
       !env.ASSETS ||
-      (request.method !== 'GET' && request.method !== 'HEAD')
+      (request.method !== 'GET' && request.method !== 'HEAD') ||
+      options.skipPaths?.includes(new URL(request.url).pathname)
     ) {
       return response;
     }

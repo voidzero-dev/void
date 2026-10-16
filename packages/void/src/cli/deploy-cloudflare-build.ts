@@ -70,6 +70,8 @@ export async function buildCloudflareWorker(input: {
     needsAI,
     aiBindingName,
     inferredBrowserBinding,
+    needsImages,
+    imagesBindingName,
     migrationsDir,
     dialect,
     authEnabled,
@@ -142,6 +144,7 @@ export async function buildCloudflareWorker(input: {
         requiredSecretNames: schemaFacts.requiredKeys,
         ai: needsAI ? { binding: aiBindingName } : undefined,
         browser: inferredBrowserBinding ? { binding: inferredBrowserBinding } : undefined,
+        images: needsImages ? { binding: imagesBindingName } : undefined,
         preserveBindings: existingWorker !== null,
         cloudflareQueueNames: desired.queueNames,
       });
