@@ -2,7 +2,7 @@ import { redirectToHttps } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
-import { createManifestLoader } from './assets.ts';
+import { collectImmutableFiles, createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 
@@ -104,11 +104,7 @@ export function createAssetCachePolicy(
       // until a request successfully loads the manifest.
       const manifest = await loadManifest(request, env).catch(() => null);
       if (manifest) {
-        files ??= new Set(
-          Object.values(manifest).flatMap((entry) =>
-            Array.isArray(entry?.immutableFiles) ? entry.immutableFiles : [],
-          ),
-        );
+        files ??= collectImmutableFiles(manifest);
       }
     }
     return applyAssetCachePolicy(request, asset, assetsDir, files?.has(path.slice(1)));
