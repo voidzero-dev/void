@@ -11,6 +11,8 @@ Void handlers run on [Hono](https://hono.dev). Add `hono` to your app’s depend
 npm install hono
 ```
 
+For [HTML templates](../reference/api/html.md), use `import { html } from 'void/html'`. This does not require installing Hono separately.
+
 ## Built-in Middleware
 
 Use Hono's built-in middleware in your global middleware files or per-route:
