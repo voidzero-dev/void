@@ -1218,7 +1218,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       );
 
       expect(config.environments.ssr.resolve.noExternal).toEqual(
-        expect.arrayContaining(['void', /^@void\//, 'kv-lib']),
+        expect.arrayContaining(['void', /^@void\/(?!image(?:\/|$))/, 'kv-lib']),
       );
     });
 
