@@ -1,5 +1,4 @@
-import { fileURLToPath } from 'node:url';
-import { isAbsolute, relative } from 'pathslash';
+import { relative } from 'pathslash';
 import type { PageDefinition } from '../pages/types.ts';
 import type { RouteDefinition } from '../router/parse-filename.ts';
 import type { ScanResult } from '../router/scan.ts';
@@ -269,17 +268,9 @@ export function generateRouteTypes(
     '  type PageQueryInputFallback<T> = unknown extends T ? RouteQuery : T;',
     '  type PageQueryOutputFallback<T> = [T] extends [never] ? RawPageQuery : T;',
   );
-  // Keep URL contracts and diagnostics in the runtime declarations. Referencing
-  // void/routes here would be circular when this file augments that package entry.
-  const sdkRoutesPath = relative(
-    outDir,
-    fileURLToPath(import.meta.resolve('#self/runtime/route-url')),
-  );
-  const sdkRoutesModule = JSON.stringify(
-    isAbsolute(sdkRoutesPath) || sdkRoutesPath.startsWith('.')
-      ? sdkRoutesPath
-      : `./${sdkRoutesPath}`,
-  );
+  // A bare types-only entry follows the installed SDK through upgrades.
+  // void/routes would be circular because this file augments that entry.
+  const sdkRoutesModule = JSON.stringify('void/_route-url-types');
   for (const name of [
     'RoutePath',
     'RouteQueryValue',
