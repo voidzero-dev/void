@@ -13,6 +13,8 @@ npm install hono
 
 For [HTML templates](../reference/api/html.md), use `import { html } from 'void/html'`. This does not require installing Hono separately.
 
+For [JSX route handlers](../guide/server-routing.md#jsx-handlers), use `void/jsx` as your JSX import source.
+
 ## Built-in Middleware
 
 Use Hono's built-in middleware in your global middleware files or per-route:

@@ -45,6 +45,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | App type detection and mode behavior       | `docs/guide/app-types.md`, `docs/reference/config.md`                                     |
 | Server/API routing and middleware          | `docs/guide/server-routing.md`, `docs/integrations/hono.md`                               |
 | HTML templates (`void/html`)               | `docs/reference/api/html.md`                                                              |
+| JSX route handlers (`void/jsx`) | `docs/guide/server-routing.md#jsx-handlers` |
 | Pages mode, loader/action, forms, layouts  | `docs/guide/pages-routing/*.md`, `docs/guide/type-safety.md`                              |
 | Database and migrations                    | `docs/guide/database.md`, `docs/guide/type-safety.md`                                     |
 | D1 replicas, bookmarks, read-after-write   | `docs/guide/database/d1.md`, `docs/reference/api/database.md`                             |
@@ -56,8 +57,8 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Durable State and WebSockets               | `docs/guide/durable-state.md`, `docs/guide/websockets.md`                                 |
 | Define, start, or deploy a Workflow        | `docs/guide/workflows.md`, `docs/reference/api/workflows.md`                              |
 | Server-sent events and live streams        | `docs/guide/sse.md`, `docs/guide/live.md`                                                 |
-| Open Graph and social images (`@void/image/generate`)   | `docs/guide/og-images.md`, `docs/guide/edge/revalidation.md`                              |
-| Image generation (`@void/image/generate`)            | `docs/guide/image-generation.md`, `docs/guide/edge/revalidation.md`                       |
+| Open Graph and social images (`void/image`) | `docs/guide/og-images.md`, `docs/guide/edge/revalidation.md` |
+| Image generation (`void/image`, Cloudflare Browser Run) | `docs/guide/image-generation.md`, `docs/guide/edge/revalidation.md` |
 | Sandboxes                                  | `docs/guide/sandboxes.md`                                                                 |
 | Email                                      | `docs/guide/email.md`, then the matching guide under `docs/guide/email/`                  |
 | KV / storage / queues / cron jobs          | `docs/guide/kv.md`, `docs/guide/storage.md`, `docs/guide/queues.md`, `docs/guide/jobs.md` |
