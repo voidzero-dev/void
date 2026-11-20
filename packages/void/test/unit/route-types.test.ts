@@ -460,9 +460,10 @@ describe('generateRouteTypes', () => {
     // The schema comes from the page's exported value, never from the loader's
     // inferred type, which would reference this file back through `void`.
     expect(dts).not.toContain('["loader"]');
-    // RouteOptions reads the map, so a page's link query is checked against its schema.
-    expect(dts).toContain('  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap');
-    expect(dts).toContain("      : { query: PageQueryMap[P]['input'] }");
+    // The SDK's RouteOptions reads the generated map to check the destination's query.
+    expect(dts).toContain(
+      '  export type RouteOptions<P extends RoutePath> = import("void/_route-url-types", { with: { "resolution-mode": "import" } }).RouteOptions<P>;',
+    );
     // One declaration only, or projects without skipLibCheck get TS2300.
     expect(dts.match(/export type RouteUrlArgs/g)).toHaveLength(1);
   });

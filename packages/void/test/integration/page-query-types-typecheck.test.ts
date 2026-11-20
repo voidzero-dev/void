@@ -92,7 +92,10 @@ function typecheckDeclarationsOnly() {
         noEmit: true,
         skipLibCheck: false,
         allowImportingTsExtensions: true,
-        paths: { 'void/routes': [join(root, 'routes-base.d.ts')] },
+        paths: {
+          'void/_route-url-types': [join(voidDist, 'runtime/routing/route-url.d.mts')],
+          'void/routes': [join(root, 'routes-base.d.ts')],
+        },
       },
       files: ['.void/routes.d.ts', 'check.ts'],
     }),
@@ -153,6 +156,7 @@ function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) 
         allowImportingTsExtensions: true,
         paths: {
           void: [join(voidDist, 'index.d.mts')],
+          'void/_route-url-types': [join(voidDist, 'runtime/routing/route-url.d.mts')],
           'void/pages-client': [join(voidDist, 'pages/client.d.mts')],
           'void/routes': [join(root, 'routes-base.d.ts')],
         },

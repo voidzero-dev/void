@@ -209,11 +209,6 @@ export function generateRouteTypes(
     '  export interface WebSocketRouteMap {}',
     '  export interface PageActionMap {}',
     '',
-    // Projects resolve void/routes to this generated declaration through their
-    // tsconfig paths, so keep the standalone helper's declarations here as well.
-    '  export type RoutePath = keyof RoutePathMap & string;',
-    '  export type RouteQueryValue = string | number | boolean | null | undefined;',
-    '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',
     // A page's exported `query` schema, or never when it exports none.
     '  type PageQuerySchema<M> = M extends { query: infer S } ? Extract<S, StandardSchemaV1> : never;',
     // A query string carries text, so an input that is not a URL primitive (a
@@ -273,6 +268,8 @@ export function generateRouteTypes(
   // Resolve the SDK's ESM declarations from CommonJS projects as well.
   const sdkRouteTypes =
     'import("void/_route-url-types", { with: { "resolution-mode": "import" } })';
+  // Earlier generated files declared the URL helpers here, which exported them from
+  // void/routes too, so keep every one of those names importable.
   for (const name of [
     'RoutePath',
     'RouteQueryValue',
@@ -280,19 +277,29 @@ export function generateRouteTypes(
     'RouteUrl',
     'Href',
     'RouteUrlInput',
+    'TypedRoutes',
+    'BuiltRouteUrl',
+    'EncodedRoutePath',
+    'RoutePathUrl',
   ]) {
     lines.push(`  export type ${name} = ${sdkRouteTypes}.${name};`);
   }
-  lines.push(`  export type RouteOptions<P extends RoutePath> = ${sdkRouteTypes}.RouteOptions<P>;`);
+  for (const name of [
+    'RouteUrlSegment',
+    'CheckedRoutePath',
+    'RouteSegmentsUrl',
+    'RoutePatternUrl',
+  ]) {
+    lines.push(`  export type ${name}<P extends string> = ${sdkRouteTypes}.${name}<P>;`);
+  }
   lines.push(
+    `  export type RouteOptions<P extends RoutePath> = ${sdkRouteTypes}.RouteOptions<P>;`,
     `  export type RouteDestination<P extends RoutePath = RoutePath> = ${sdkRouteTypes}.RouteDestination<P>;`,
-  );
-  lines.push(
     `  export type RouteUrlArgs<P extends RoutePath> = ${sdkRouteTypes}.RouteUrlArgs<P>;`,
+    `  export const routeUrl: typeof ${sdkRouteTypes}.routeUrl;`,
+    '',
+    '  export interface RouteTypesConfig {',
   );
-  lines.push(`  export const routeUrl: typeof ${sdkRouteTypes}.routeUrl;`);
-  lines.push('');
-  lines.push('  export interface RouteTypesConfig {');
   if (options.typedRoutes) {
     lines.push('    typedRoutes: true;');
   }
