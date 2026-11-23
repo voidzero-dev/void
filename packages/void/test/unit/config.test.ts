@@ -448,10 +448,10 @@ describe('readConfig', () => {
     cleanup();
   });
 
-  it('lists images among the valid inference bindings', () => {
+  it('lists browser and images among the valid inference bindings', () => {
     setup(JSON.stringify({ inference: { bindings: { image: true } } }));
     expect(() => readConfig(tmpDir)).toThrow(
-      "Unknown binding 'image' in void.json. Valid: db, kv, storage, ai, email, images.",
+      "Unknown binding 'image' in void.json. Valid: db, kv, storage, ai, email, browser, images.",
     );
     cleanup();
   });

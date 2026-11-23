@@ -697,6 +697,7 @@ const data = await c.env.KV.get('k');
       needsSandbox: false,
       needsEmail: false,
       needsLive: false,
+      needsBrowser: false,
       needsImages: true,
       usesImageOptimizer: true,
     });

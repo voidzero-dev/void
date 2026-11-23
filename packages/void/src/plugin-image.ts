@@ -56,6 +56,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function realPath(file: string): string {
+  try {
+    return normalizePath(realpathSync(file));
+  } catch {
+    return file;
+  }
+}
+
 export type ImagePluginOptions = Pick<VoidConfig, 'images' | 'target' | 'output'> & {
   /** `inference.bindings.images`: mounts the endpoint without detected `Image` usage. */
   inferenceBinding?: boolean | string;
@@ -218,14 +226,6 @@ export function imagePlugin(
   const imageSources = new Set<string>();
   const resolvedByCommand = new Map<string, ResolvedImageConfig>();
   let current: ResolvedImageConfig | undefined;
-
-  function realPath(file: string): string {
-    try {
-      return normalizePath(realpathSync(file));
-    } catch {
-      return file;
-    }
-  }
 
   /**
    * Static `?image` imports are emitted under Vite's `build.assetsDir`, which

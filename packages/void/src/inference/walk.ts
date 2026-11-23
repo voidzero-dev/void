@@ -49,12 +49,12 @@ const IMAGE_ADAPTER_SOURCES = new Set(['@void/react', '@void/vue', '@void/svelte
 const IMAGE_EXPORT_NAMES = new Set(['Image', 'getImageProps']);
 const REACT_IMAGE_EXPORTS: ReadonlySet<string> = new Set(['default', 'Image', 'getImageProps']);
 /** Exports that render through the optimizer, per image subpath. */
-const IMAGE_SUBPATH_EXPORTS: Record<string, ReadonlySet<string>> = {
-  '@void/react/image': REACT_IMAGE_EXPORTS,
+const IMAGE_SUBPATH_EXPORTS = new Map([
+  ['@void/react/image', REACT_IMAGE_EXPORTS],
   // Void apps migrating from Next.js alias it to `@void/react/image`.
-  'next/image': REACT_IMAGE_EXPORTS,
-  'void/image': new Set(['getImageProps']),
-};
+  ['next/image', REACT_IMAGE_EXPORTS],
+  ['void/image', new Set(['getImageProps'])],
+]);
 const IMAGE_GENERATION_EXPORTS = new Set([
   'ImageResponse',
   'OgImageResponse',
@@ -63,7 +63,7 @@ const IMAGE_GENERATION_EXPORTS = new Set([
 ]);
 
 function imageExportNames(source: string): ReadonlySet<string> | undefined {
-  return IMAGE_ADAPTER_SOURCES.has(source) ? IMAGE_EXPORT_NAMES : IMAGE_SUBPATH_EXPORTS[source];
+  return IMAGE_ADAPTER_SOURCES.has(source) ? IMAGE_EXPORT_NAMES : IMAGE_SUBPATH_EXPORTS.get(source);
 }
 
 /**
@@ -75,6 +75,7 @@ function usesImageExports(
   parsed: ReturnType<typeof parseSync>,
   code: string,
   exportsForSource: (source: string) => ReadonlySet<string> | undefined,
+  conservativeNamespace = false,
 ): boolean {
   for (const item of parsed.module.staticImports) {
     const names = exportsForSource(item.moduleRequest.value);
@@ -93,11 +94,14 @@ function usesImageExports(
         return true;
       }
       if (kind === 'NamespaceObject') {
+        if (conservativeNamespace) {
+          return true;
+        }
         // `ns.Image`, `<ns.Image />`, `ns.getImageProps(...)`.
         // Identifiers need only `$` escaped.
         const members = [...names].join('|');
-        const local = entry.localName.value.replaceAll('$', '\\$');
-        if (new RegExp(`(?<![\\w$.])${local}\\s*\\.\\s*(?:${members})(?![\\w$])`).test(code)) {
+        const local = entry.localName.value.replaceAll('$', String.raw`\$`);
+        if (new RegExp(String.raw`(?<![\w$.])${local}\s*\.\s*(?:${members})(?![\w$])`).test(code)) {
           return true;
         }
       }
@@ -105,19 +109,20 @@ function usesImageExports(
   }
   for (const item of parsed.module.staticExports) {
     for (const entry of item.entries) {
-      const names = entry.moduleRequest ? exportsForSource(entry.moduleRequest.value) : undefined;
-      if (!names || entry.isType) {
+      if (!entry.moduleRequest || entry.isType) {
+        continue;
+      }
+      const source = entry.moduleRequest.value;
+      const names = exportsForSource(source);
+      if (!names) {
         continue;
       }
       const { kind, name } = entry.importName;
       if (kind === 'Name' && name !== null && names.has(name)) {
         return true;
       }
-      // `export * from '@void/react/image'` re-exports only image APIs.
-      if (
-        (kind === 'All' || kind === 'AllButDefault') &&
-        !IMAGE_ADAPTER_SOURCES.has(entry.moduleRequest!.value)
-      ) {
+      // Subpath star exports expose the image APIs, unlike stars from an adapter.
+      if ((kind === 'All' || kind === 'AllButDefault') && !IMAGE_ADAPTER_SOURCES.has(source)) {
         return true;
       }
     }
@@ -172,11 +177,11 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
 
   let hasClientModule = false;
   const requiredClientNamespaces = new Set<AstNode>();
-  function recordModuleReference(source: string, dynamic?: true | AstNode): void {
+  function recordModuleReference(source: string, dynamicOrRequire?: true | AstNode): void {
     if (CLIENT_MODULES.has(source)) {
       hasClientModule = true;
-      if (dynamic && dynamic !== true) {
-        requiredClientNamespaces.add(dynamic);
+      if (dynamicOrRequire && dynamicOrRequire !== true) {
+        requiredClientNamespaces.add(dynamicOrRequire);
       }
     }
     switch (source) {
@@ -208,14 +213,14 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
         result.needsLive = true;
         break;
       case 'void/image':
-        result.needsBrowser ||= Boolean(dynamic);
-        result.usesImageOptimizer ||= Boolean(dynamic);
+        result.needsBrowser ||= Boolean(dynamicOrRequire);
+        result.usesImageOptimizer ||= Boolean(dynamicOrRequire);
         break;
       case '@void/react/image':
       case 'next/image':
         // Static references are checked per specifier in `usesImageExports`;
         // a literal dynamic import may read any export.
-        if (dynamic) {
+        if (dynamicOrRequire) {
           result.usesImageOptimizer = true;
         }
         break;
@@ -242,8 +247,12 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
   if (usesImageExports(parsed, code, imageExportNames)) {
     result.usesImageOptimizer = true;
   }
-  result.needsBrowser ||= usesImageExports(parsed, code, (source) =>
-    source === 'void/image' ? IMAGE_GENERATION_EXPORTS : undefined,
+  // Keep Browser Run inference for generation callers that alias or destructure the namespace.
+  result.needsBrowser ||= usesImageExports(
+    parsed,
+    code,
+    (source) => (source === 'void/image' ? IMAGE_GENERATION_EXPORTS : undefined),
+    true,
   );
   function recordBinding(name: string | undefined): void {
     switch (name) {

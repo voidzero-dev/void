@@ -434,6 +434,21 @@ describe('inferBindingsFromSource image usage', () => {
     });
   });
 
+  it.each([
+    ["import { getImageProps } from 'void/image';", false, true],
+    ["import { ImageResponse as Render } from 'void/image';", true, false],
+    ["export { renderOgImage } from 'void/image';", true, false],
+    ["import * as images from 'void/image'; const { renderImage } = images;", true, false],
+    ["import type { ImageResponse } from 'void/image';", false, false],
+    ["import { renderImage, getImageProps } from 'void/image';", true, true],
+  ])('distinguishes image generation from optimization: %s', (code, browser, optimizer) => {
+    expect(inferBindingsFromSource(code, 'test.ts')).toEqual({
+      ...NO_BINDINGS,
+      needsBrowser: browser,
+      usesImageOptimizer: optimizer,
+    });
+  });
+
   it('detects Image usage and an env.IMAGES read in one file', () => {
     const code = `
       import { getImageProps } from 'void/image';
