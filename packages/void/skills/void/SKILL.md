@@ -59,7 +59,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Server-sent events and live streams                     | `docs/guide/sse.md`, `docs/guide/live.md`                                                 |
 | Open Graph and social images (`void/image`)             | `docs/guide/og-images.md`, `docs/guide/edge/revalidation.md`                              |
 | Image generation (`void/image`, Cloudflare Browser Run) | `docs/guide/image-generation.md`, `docs/guide/edge/revalidation.md`                       |
-| Image optimization (`Image`, `getImageProps`)            | `docs/guide/images.md`, `docs/reference/config.md`                                        |
+| Image optimization (`Image`, `getImageProps`)            | `docs/guide/image-optimization.md`, `docs/reference/config.md`                           |
 | Sandboxes                                               | `docs/guide/sandboxes.md`                                                                 |
 | Email                                                   | `docs/guide/email.md`, then the matching guide under `docs/guide/email/`                  |
 | KV / storage / queues / cron jobs                       | `docs/guide/kv.md`, `docs/guide/storage.md`, `docs/guide/queues.md`, `docs/guide/jobs.md` |
