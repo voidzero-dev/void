@@ -83,7 +83,7 @@ import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
-import { workersBuildsTargetMismatch } from './workers-builds.ts';
+import { confirmWorkersBuildsWorker, workersBuildsTargetMismatch } from './workers-builds.ts';
 import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
@@ -205,6 +205,8 @@ export type CloudflareDeploySource = NonNullable<
 
 export type CloudflarePreflight = Omit<CloudflareDeployConnection, 'rootConfig'> & {
   workerName: string;
+  /** The Worker tag Workers Builds confirmed for this deploy, or null. */
+  workersBuildsWorkerTag: string | null;
   emailMap: EmailAddressMapInput | null;
   schemaFacts: SelfHostSchemaFacts;
   existingWorker: ExistingCloudflareWorker | null;
@@ -299,6 +301,18 @@ export async function preflightCloudflareWorker(input: {
     source.analysis.workflows,
     workerName,
   );
+  const buildsWorker = await confirmWorkersBuildsWorker({
+    builds: options.workersBuilds,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if ('error' in buildsWorker) {
+    log.error(buildsWorker.error);
+    return exit(1);
+  }
   printDeployContext(workerName, 'Cloudflare');
 
   const localWorkflows = readWorkflowDeclarations({
@@ -543,8 +557,8 @@ export async function preflightCloudflareWorker(input: {
     }
   }
 
-  // An API token can lack a product this app uses: the Workers Builds token has no D1, Queues or
-  // Hyperdrive permission. Read-only probes name every missing permission before provisioning
+  // An API token can lack a product this app uses: older Workers Builds tokens have no D1,
+  // Queues or Hyperdrive permission. Read-only probes name every missing permission before provisioning
   // or the build. A browser session and an app without these products run no probe.
   const apiToken = readCloudflareEnvApiToken();
   const tokenProbes =
@@ -773,6 +787,7 @@ export async function preflightCloudflareWorker(input: {
   return {
     ...target,
     workerName,
+    workersBuildsWorkerTag: buildsWorker.workerTag,
     emailMap,
     schemaFacts,
     existingWorker,

@@ -14011,19 +14011,53 @@ describe('runCloudflareDeploy — previews', () => {
 describe('Workers Builds', () => {
   const BUILDS_SHA = '0123456789abcdef0123456789abcdef01234567';
 
-  function stubWorkersBuilds(overrides: Record<string, string> = {}): void {
+  const BUILDS_TAG = 'myapp-tag';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * Stub the Builds environment and the Workers services read that confirms its Worker tag.
+   * Returns the services URLs read.
+   */
+  function stubWorkersBuilds(
+    overrides: Record<string, string> = {},
+    service: { tag?: string; status?: number } = {},
+  ): Array<string> {
     const env = {
       WORKERS_CI: '1',
       WORKERS_CI_BUILD_UUID: 'build-1',
       WORKERS_CI_BRANCH: 'main',
       WORKERS_CI_COMMIT_SHA: BUILDS_SHA,
       WRANGLER_CI_OVERRIDE_NAME: 'myapp',
+      WRANGLER_CI_MATCH_TAG: BUILDS_TAG,
       CLOUDFLARE_ACCOUNT_ID: 'acc123',
+      CLOUDFLARE_API_TOKEN: 'builds-token',
       ...overrides,
     };
     for (const [name, value] of Object.entries(env)) {
       vi.stubEnv(name, value);
     }
+    const reads: Array<string> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request) => {
+        const href = String(url);
+        if (!href.includes('/workers/services/')) {
+          throw new Error(`unexpected fetch ${href}`);
+        }
+        reads.push(href);
+        return Response.json(
+          {
+            success: true,
+            result: { default_environment: { script: { tag: service.tag ?? BUILDS_TAG } } },
+          },
+          { status: service.status ?? 200 },
+        );
+      }),
+    );
+    return reads;
   }
 
   async function failedDeploy(root: string, deps: CloudflareDeployDeps): Promise<string> {
@@ -14085,6 +14119,55 @@ describe('Workers Builds', () => {
     expect(errors).toContain('this project deploys "spaapp" (from the package.json name)');
   });
 
+  it('confirms the Builds Worker tag with the build token before deploying', async () => {
+    const reads = stubWorkersBuilds();
+    const root = d1Project(PROVISIONED_D1);
+    const { deps, exitCalls } = harness();
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    expect(reads).toEqual([
+      'https://api.cloudflare.com/client/v4/accounts/acc123/workers/services/myapp',
+    ]);
+    const [, init] = vi.mocked(fetch).mock.calls[0];
+    expect(init?.headers).toEqual({ Authorization: 'Bearer builds-token' });
+  });
+
+  it('stops before building when Builds passes the tag of another Worker', async () => {
+    stubWorkersBuilds({}, { tag: 'other-tag' });
+    const root = d1Project(PROVISIONED_D1);
+    const { deps, trace, exitCalls } = harness();
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(trace).not.toContain('build');
+    expect(trace).not.toContain('provision');
+    expect(errors).toContain('This happens in preview builds');
+    expect(errors).toContain('Clear Enable Preview Builds under Settings > Build > Branch control');
+  });
+
+  it('stops before building a static site when the Builds Worker does not exist', async () => {
+    stubWorkersBuilds({ WRANGLER_CI_OVERRIDE_NAME: 'spaapp' }, { status: 404 });
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+    });
+    const runStaticBuild = vi.fn();
+    const { deps, exitCalls } = harness({ runStaticBuild });
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(runStaticBuild).not.toHaveBeenCalled();
+    expect(errors).toContain(
+      'the Worker "spaapp" that Workers Builds is connected to does not exist',
+    );
+  });
+
   it('reports the activated version to WRANGLER_OUTPUT_FILE_PATH from the parent only', async () => {
     const outputDir = mkdtempSync(join(tmpdir(), 'void-builds-output-'));
     const outputFile = join(outputDir, 'output.json');
@@ -14105,7 +14188,7 @@ describe('Workers Builds', () => {
           type: 'deploy',
           version: 1,
           worker_name: 'myapp',
-          worker_tag: null,
+          worker_tag: BUILDS_TAG,
           version_id: '22222222-2222-4222-8222-222222222222',
           targets: ['https://preview.example.workers.dev'],
           worker_name_overridden: false,
@@ -14159,6 +14242,7 @@ describe('Workers Builds', () => {
       expect(JSON.parse(readFileSync(join(outputDir, file), 'utf8'))).toMatchObject({
         type: 'deploy',
         worker_name: 'spaapp',
+        worker_tag: BUILDS_TAG,
         version_id: '22222222-2222-4222-8222-222222222222',
       });
     } finally {

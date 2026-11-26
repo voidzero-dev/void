@@ -55,6 +55,7 @@ export async function publishCloudflareWorker(input: {
     pinnedHandoffLink,
     accountId,
     workerName,
+    workersBuildsWorkerTag,
     cfUploaderIsPinned,
     apiBaseUrl,
     complianceRegion,
@@ -181,7 +182,12 @@ export async function publishCloudflareWorker(input: {
   // Builds and other Wrangler-aware CI read the result from the trusted output file.
   writeDeployOutputEntry(
     input.deployOutputFile,
-    { workerName, versionId: execution.versionId, url: execution.previewUrl },
+    {
+      workerName,
+      workerTag: workersBuildsWorkerTag,
+      versionId: execution.versionId,
+      url: execution.previewUrl,
+    },
     (message) => log.warn(message),
   );
   note(

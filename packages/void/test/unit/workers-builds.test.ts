@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   canPromptInTerminal,
+  confirmWorkersBuildsWorker,
   readWorkersBuildsContext,
   resolveDeployOutputFile,
   withRecordedWorkersBuildsEnv,
@@ -21,6 +22,7 @@ const BUILDS_ENV = {
   WORKERS_CI_BRANCH: 'main',
   WORKERS_CI_COMMIT_SHA: SHA,
   WRANGLER_CI_OVERRIDE_NAME: 'my-app',
+  WRANGLER_CI_MATCH_TAG: 'tag-1',
   CLOUDFLARE_ACCOUNT_ID: 'account-1',
 };
 
@@ -61,16 +63,20 @@ describe('Workers Builds detection', () => {
       branch: 'main',
       commit: SHA,
       workerName: 'my-app',
+      matchTag: 'tag-1',
       accountId: 'account-1',
     });
   });
 
-  it('reads the Worker name from the cf CLI override when the Wrangler one is unset', () => {
-    const { WRANGLER_CI_OVERRIDE_NAME: _wrangler, ...env } = BUILDS_ENV;
+  it('reads the cf CLI Worker name and tag when the Wrangler ones are unset', () => {
+    const { WRANGLER_CI_OVERRIDE_NAME: _name, WRANGLER_CI_MATCH_TAG: _tag, ...env } = BUILDS_ENV;
     expect(
-      readWorkersBuildsContext({ ...env, CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'cf-app' })
-        ?.workerName,
-    ).toBe('cf-app');
+      readWorkersBuildsContext({
+        ...env,
+        CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'cf-app',
+        CLOUDFLARE_CI_MATCH_WORKER_TAG: 'cf-tag',
+      }),
+    ).toMatchObject({ workerName: 'cf-app', matchTag: 'cf-tag' });
   });
 
   it('drops a commit value that is not a full SHA, as deploy-hook builds report the branch', () => {
@@ -144,6 +150,99 @@ describe('Workers Builds target checks', () => {
   });
 });
 
+describe('Workers Builds Worker tag check', () => {
+  const builds = readWorkersBuildsContext(BUILDS_ENV);
+
+  function check(response: Response | Error, overrides: { token?: string } = {}) {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      if (response instanceof Error) {
+        throw response;
+      }
+      return response;
+    });
+    const result = confirmWorkersBuildsWorker({
+      builds,
+      workerName: 'my-app',
+      accountId: 'account-1',
+      apiBaseUrl: 'https://api.cloudflare.com/client/v4',
+      token: 'token' in overrides ? overrides.token : 'builds-token',
+      fetchImpl,
+    });
+    return { result, fetchImpl };
+  }
+
+  const service = (tag: unknown) =>
+    Response.json({ success: true, result: { default_environment: { script: { tag } } } });
+
+  it('returns the confirmed tag when the Worker matches the Builds tag', async () => {
+    const { result, fetchImpl } = check(service('tag-1'));
+    await expect(result).resolves.toEqual({ workerTag: 'tag-1' });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://api.cloudflare.com/client/v4/accounts/account-1/workers/services/my-app',
+      expect.objectContaining({ headers: { Authorization: 'Bearer builds-token' } }),
+    );
+  });
+
+  it('checks nothing outside Builds, without a match tag, or without a token', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const base = {
+      workerName: 'my-app',
+      accountId: 'account-1',
+      apiBaseUrl: 'https://api.cloudflare.com/client/v4',
+      fetchImpl,
+    };
+    await expect(
+      confirmWorkersBuildsWorker({ ...base, builds: null, token: 't' }),
+    ).resolves.toEqual({ workerTag: null });
+    await expect(
+      confirmWorkersBuildsWorker({
+        ...base,
+        builds: readWorkersBuildsContext({ WORKERS_CI: '1' }),
+        token: 't',
+      }),
+    ).resolves.toEqual({ workerTag: null });
+    await expect(
+      confirmWorkersBuildsWorker({ ...base, builds, token: undefined }),
+    ).resolves.toEqual({ workerTag: null });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('explains a preview build when the Worker has another tag', async () => {
+    const { result } = check(service('preview-tag'));
+    const outcome = await result;
+    expect(outcome).toHaveProperty('error');
+    const message = (outcome as { error: string }).error;
+    expect(message).toContain('This happens in preview builds');
+    expect(message).toContain(
+      'Clear Enable Preview Builds under Settings > Build > Branch control',
+    );
+    expect(message).toContain('Nothing was built or deployed.');
+  });
+
+  it('explains a missing Worker', async () => {
+    const { result } = check(Response.json({ success: false }, { status: 404 }));
+    await expect(result).resolves.toEqual({
+      error: expect.stringContaining(
+        'Reconnect this repository to a Worker under Settings > Build',
+      ),
+    });
+  });
+
+  it('fails closed with a retry when the Worker cannot be read', async () => {
+    for (const response of [
+      Response.json({ success: false }, { status: 403 }),
+      service(undefined),
+      new Response('not json'),
+      new Error('network down'),
+    ]) {
+      const { result } = check(response);
+      await expect(result).resolves.toEqual({
+        error: expect.stringContaining('Retry the build. Nothing was built or deployed.'),
+      });
+    }
+  });
+});
+
 describe('Wrangler-compatible deploy output', () => {
   it('resolves WRANGLER_OUTPUT_FILE_PATH before WRANGLER_OUTPUT_FILE_DIRECTORY', () => {
     expect(resolveDeployOutputFile({})).toBeNull();
@@ -168,7 +267,7 @@ describe('Wrangler-compatible deploy output', () => {
     );
     writeDeployOutputEntry(
       file,
-      { workerName: 'my-app', versionId: 'version-2', url: undefined },
+      { workerName: 'my-app', versionId: 'version-2', url: undefined, workerTag: 'tag-1' },
       () => {},
     );
     const entries = readFileSync(file, 'utf8')
@@ -186,7 +285,7 @@ describe('Wrangler-compatible deploy output', () => {
       worker_name_overridden: false,
       timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     });
-    expect(entries[1]).toMatchObject({ version_id: 'version-2', targets: [] });
+    expect(entries[1]).toMatchObject({ version_id: 'version-2', worker_tag: 'tag-1', targets: [] });
   });
 
   it('warns instead of failing when the output file cannot be written', () => {

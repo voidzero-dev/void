@@ -15,6 +15,11 @@ export type WorkersBuildsContext = Readonly<{
   commit: string | null;
   /** The Worker this Builds project is connected to. */
   workerName: string | null;
+  /**
+   * The tag of the Worker this build may deploy. A preview build passes the tag of a
+   * different Worker, so a deploy to the connected Worker's name fails the check.
+   */
+  matchTag: string | null;
   accountId: string | null;
 }>;
 
@@ -53,6 +58,9 @@ export function readWorkersBuildsContext(
     workerName:
       readNonEmpty(env, 'WRANGLER_CI_OVERRIDE_NAME') ??
       readNonEmpty(env, 'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME'),
+    matchTag:
+      readNonEmpty(env, 'WRANGLER_CI_MATCH_TAG') ??
+      readNonEmpty(env, 'CLOUDFLARE_CI_MATCH_WORKER_TAG'),
     accountId: readNonEmpty(env, 'CLOUDFLARE_ACCOUNT_ID') ?? readNonEmpty(env, 'CF_ACCOUNT_ID'),
   };
 }
@@ -145,6 +153,78 @@ export function workersBuildsAccountMismatch(
     `Set cloudflare.account_id to "${builds.accountId}" in void.config.ts and commit it, or connect this repository to Workers Builds in account ${configAccountId}.`,
     'Nothing was built or deployed.',
   ].join('\n');
+}
+
+/**
+ * Check that the Worker this deploy targets is the one Workers Builds allows, as Wrangler
+ * does with `WRANGLER_CI_MATCH_TAG`. Returns the confirmed Worker tag for the output entry
+ * (null when there is nothing to check), or an error message. Any failure stops the deploy.
+ */
+export async function confirmWorkersBuildsWorker(input: {
+  builds: WorkersBuildsContext | null | undefined;
+  workerName: string;
+  accountId: string;
+  apiBaseUrl: string;
+  token: string | undefined;
+  fetchImpl?: typeof fetch;
+}): Promise<{ workerTag: string | null } | { error: string }> {
+  const matchTag = input.builds?.matchTag;
+  if (!matchTag || !input.token) {
+    return { workerTag: null };
+  }
+  const retry = (reason: string) => ({
+    error: [
+      `deploy: could not confirm that Workers Builds may deploy the Worker "${input.workerName}": ${reason}`,
+      'Retry the build. Nothing was built or deployed.',
+    ].join('\n'),
+  });
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      `${input.apiBaseUrl}/accounts/${encodeURIComponent(input.accountId)}/workers/services/${encodeURIComponent(input.workerName)}`,
+      {
+        headers: { Authorization: `Bearer ${input.token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+  } catch (error) {
+    return retry(error instanceof Error ? error.message : String(error));
+  }
+  if (response.status === 404) {
+    return {
+      error: [
+        `deploy: the Worker "${input.workerName}" that Workers Builds is connected to does not exist in account ${input.accountId}.`,
+        'Reconnect this repository to a Worker under Settings > Build in the Cloudflare dashboard, then retry the build.',
+        'Nothing was built or deployed.',
+      ].join('\n'),
+    };
+  }
+  if (!response.ok) {
+    return retry(`Cloudflare API returned HTTP ${response.status}.`);
+  }
+  let tag: unknown;
+  try {
+    const body = await response.json<{
+      result?: { default_environment?: { script?: { tag?: unknown } } };
+    }>();
+    tag = body.result?.default_environment?.script?.tag;
+  } catch {
+    tag = undefined;
+  }
+  if (typeof tag !== 'string' || tag.length === 0) {
+    return retry('Cloudflare API returned no Worker tag.');
+  }
+  if (tag !== matchTag) {
+    return {
+      error: [
+        `deploy: Workers Builds did not allow this build to deploy the Worker "${input.workerName}". This happens in preview builds, which void deploy does not support yet.`,
+        'Clear Enable Preview Builds under Settings > Build > Branch control in your Worker. For a production build, retry it.',
+        'Nothing was built or deployed.',
+      ].join('\n'),
+    };
+  }
+  return { workerTag: tag };
 }
 
 /** Source metadata for the version message, from Workers Builds. */

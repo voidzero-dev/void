@@ -51,6 +51,7 @@ import {
   reportCloudflareActivationFailure,
   formatCloudflareActivationError,
 } from './deploy-cloudflare-helpers.ts';
+import { readCloudflareEnvApiToken } from './deploy-cloudflare-token.ts';
 import {
   generateDeployWrapperIfNeeded,
   resolveStaticDeployPreset,
@@ -78,6 +79,7 @@ import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
 import {
+  confirmWorkersBuildsWorker,
   workersBuildsTargetMismatch,
   workersBuildsVersionSource,
   writeDeployOutputEntry,
@@ -437,6 +439,18 @@ export async function runCloudflareStaticDeploy(
     log.error(buildsMismatch);
     return exit(1);
   }
+  const buildsWorker = await confirmWorkersBuildsWorker({
+    builds: options.workersBuilds,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if ('error' in buildsWorker) {
+    log.error(buildsWorker.error);
+    return exit(1);
+  }
   let previousWorkflowVersionId: string | undefined;
   if (options.atomic) {
     try {
@@ -697,7 +711,12 @@ export async function runCloudflareStaticDeploy(
   // Builds and other Wrangler-aware CI read the result from the trusted output file.
   writeDeployOutputEntry(
     options.deployOutputFile,
-    { workerName, versionId: execution.versionId, url: execution.previewUrl },
+    {
+      workerName,
+      workerTag: buildsWorker.workerTag,
+      versionId: execution.versionId,
+      url: execution.previewUrl,
+    },
     (message) => log.warn(message),
   );
   note(formatDeploySummary({ workerName, typeLabel }), execution.previewUrl);
