@@ -253,7 +253,7 @@ describe('Wrangler-compatible deploy output', () => {
       }),
     ).toMatch(/\/tmp\/a\/output\.json$/);
     expect(resolveDeployOutputFile({ WRANGLER_OUTPUT_FILE_DIRECTORY: '/tmp/b' })).toMatch(
-      /\/tmp\/b\/wrangler-output-[\d-]+_[\d-]+_\d+-[0-9a-f]{6}\.json$/,
+      /\/tmp\/b\/wrangler-output-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_\d{3}-[0-9a-f]{6}\.json$/,
     );
   });
 

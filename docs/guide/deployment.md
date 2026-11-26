@@ -114,7 +114,7 @@ If CI runs typechecking before deploy, run `void prepare` after installing depen
 | Build command  | Leave empty                             |
 | Deploy command | `npx void deploy --platform cloudflare` |
 
-The Worker name in Workers Builds must match the name Void deploys. The API token that Workers Builds creates includes the permissions most Void apps need. Older or custom tokens, and apps that send email, need [extra permissions](../integrations/cloudflare.md#api-token-permissions). See [Deploying with Workers Builds](../integrations/cloudflare.md#workers-builds) for token permissions, variables, and branch settings.
+The Worker name in Workers Builds must match the name Void deploys. The API token that Workers Builds creates includes the permissions most Void apps need. Older or custom tokens, and apps that use email, need [extra permissions](../integrations/cloudflare.md#api-token-permissions). See [Deploying with Workers Builds](../integrations/cloudflare.md#workers-builds) for token permissions, variables, and branch settings.
 
 ## Deploy to a team platform
 

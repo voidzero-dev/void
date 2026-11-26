@@ -145,7 +145,7 @@ Set these CI secrets and variables as needed:
 
 Grant **Workers → Admin** for the account when Void creates the Worker. For subsequent deploys, **Workers → Editor** is enough for the Worker itself. Add **Workers Routes Write** for each zone where the deploy adds, updates, or removes a route or Custom Domain. Grant access to any resources Void reads or provisions, such as D1 or KV. See [Cloudflare Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
-For email, run `void email setup --platform cloudflare` locally, commit `void.lock.json`, and pass `--require-email` in CI. The token also needs Zone Read and Email Sending Edit, plus Email Routing Edit for apps with `email/` handlers.
+For email, run `void email setup --platform cloudflare` locally, commit `void.lock.json`, and pass `--require-email` in CI. The token also needs Zone Read and Email Sending Edit. Apps with `email/` handlers also need Zone Settings Edit, Email Routing Rules Edit, and Email Routing Account Rules Read.
 
 #### Cloudflare Access
 
@@ -262,15 +262,16 @@ In Workers Builds, Void deploys without prompts or a browser sign-in. It uses th
 
 #### API token permissions
 
-The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. It does not include all the email permissions: for apps that use [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit** to any token, plus **Email Routing Edit** for apps with `email/` handlers.
+The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. For apps that use [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit**, plus **Zone Settings Edit** for apps with `email/` handlers.
 
 A token keeps its permissions when Workers Builds changes the permissions of new tokens. If you connected your Worker to Workers Builds earlier, or chose your own token, add the permissions your app needs:
 
-| Your app uses                       | Permission      |
-| ----------------------------------- | --------------- |
-| `db/` with D1, the default database | D1 Edit         |
-| Queues                              | Queues Edit     |
-| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit |
+| Your app uses                       | Permission                                                    |
+| ----------------------------------- | ------------------------------------------------------------- |
+| `db/` with D1, the default database | D1 Edit                                                       |
+| Queues                              | Queues Edit                                                   |
+| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit                                               |
+| `email/` handlers                   | Email Routing Rules Edit and Email Routing Account Rules Read |
 
 Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Void checks the token before building and names any missing permission.
 
@@ -282,7 +283,7 @@ Add `DATABASE_URL` and public `VITE_*` values under **Settings** > **Build** > *
 
 Commit `void.lock.json` when it changes locally. Workers Builds does not save files changed during a build, so on later builds Void finds the resources it created by name.
 
-Workers Builds also builds non-production branches by default. Void does not support preview builds yet and stops them before building, so clear **Enable Preview Builds** under **Settings** > **Build** > **Branch control**.
+Use `npx void deploy --platform cloudflare` only as the production deploy command. `void deploy` always deploys to production, so running it for another branch would replace your production Worker. Void does not support preview builds yet: clear **Enable Preview Builds** under **Settings** > **Build** > **Branch control**.
 
 ### Databases and secrets
 

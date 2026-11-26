@@ -244,6 +244,10 @@ export function workersBuildsVersionSource(
  * Append a Wrangler-compatible `deploy` entry for an activated version. Only this process
  * writes the file: Cloudflare CLI and build children never receive its path. A write failure
  * does not undo the deployment, so it is reported through `warn`.
+ *
+ * Workers Builds reads these entries only after the deploy command succeeds, and records a
+ * version only when `worker_tag` and `version_id` are set. `worker_name_overridden` stays false:
+ * true makes Workers Builds open a pull request that renames the Worker in a Wrangler config.
  */
 export function writeDeployOutputEntry(
   file: string | null | undefined,
