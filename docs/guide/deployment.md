@@ -105,6 +105,17 @@ If your platform supports managed GitHub builds, the GitHub App can deploy on pu
 
 If CI runs typechecking before deploy, run `void prepare` after installing dependencies to generate the `.void/` types.
 
+## Deploy with Workers Builds {#workers-builds}
+
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) deploys your Cloudflare app when you push to GitHub or GitLab, without a workflow file. Connect the repository to your Worker in the Cloudflare dashboard, then use these build settings:
+
+| Setting        | Value                                   |
+| -------------- | --------------------------------------- |
+| Build command  | Leave empty                             |
+| Deploy command | `npx void deploy --platform cloudflare` |
+
+The Worker name in Workers Builds must match the name Void deploys. The default Workers Builds API token has no D1, Queues, or Hyperdrive access, so most Void apps need extra permissions. See [Deploying with Workers Builds](../integrations/cloudflare.md#workers-builds) for token permissions, variables, and branch settings.
+
 ## Deploy to a team platform
 
 Use the API URL from your administrator. In a new or unlinked app:

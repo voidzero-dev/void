@@ -246,6 +246,40 @@ jobs:
 
 Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yarn or Bun? Use the setup steps that `void init --github` writes. If an earlier job builds the site, download its output and add `--skip-build`. Preview URLs are public; see [`void deploy --preview`](../reference/cli/deploy.md#void-deploy-preview) for the JSON output, naming rules and limits.
 
+### Deploying with Workers Builds {#workers-builds}
+
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) runs `void deploy` on every push to your production branch. In the Cloudflare dashboard, go to **Workers & Pages**, then create a Worker from your repository or open an existing Worker and go to **Settings** > **Builds** > **Connect**. Use these build settings:
+
+| Setting        | Value                                                    |
+| -------------- | -------------------------------------------------------- |
+| Build command  | Leave empty. `void deploy` builds the app.               |
+| Deploy command | `npx void deploy --platform cloudflare`                  |
+| Root directory | The folder with `void.config.ts`, if it is not the root. |
+
+The Worker name in Workers Builds must match the name Void deploys: `cloudflare.name` in `void.config.ts`, or your `package.json` name. If `void.config.ts` sets `cloudflare.account_id`, it must be the account that runs the build. Void stops before building when either differs and names the setting to change.
+
+In Workers Builds, Void deploys without prompts or a browser sign-in. It uses the build's API token and account. After a successful deploy, Workers Builds shows the deployment URL, and the version message records the commit and branch.
+
+#### API token permissions
+
+The API token that Workers Builds creates includes Workers Scripts, Workers KV Storage, Workers R2 Storage, and Workers Routes Edit. Add the permissions your app needs:
+
+| Your app uses                       | Permission      |
+| ----------------------------------- | --------------- |
+| `db/` with D1, the default database | D1 Edit         |
+| Queues                              | Queues Edit     |
+| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit |
+
+Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Builds** > **API token**. Void checks the token before building and lists any missing permission. Features with further requirements, such as [email](#deploying-from-ci), need the same permissions as in other CI.
+
+#### Variables and branches
+
+Add `DATABASE_URL` and public `VITE_*` values under **Settings** > **Builds** > **Variables and secrets**. Set server secrets with `void secret put`; they persist across deploys.
+
+Commit `void.lock.json` when it changes locally. Workers Builds does not save files changed during a build, so on later builds Void finds the resources it created by name.
+
+Workers Builds also builds non-production branches by default. Void does not support preview deployments from Workers Builds yet, so turn off **Builds for non-production branches** in your Worker's build settings.
+
 ### Databases and secrets
 
 For PostgreSQL and MySQL, supply `DATABASE_URL` to the deploy process. Void uses it for Hyperdrive and migrations without writing it to config. MySQL schema changes can partially apply before an error; see [failed MySQL migrations](../guide/database/mysql.md#failed-migrations).
