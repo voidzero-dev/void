@@ -19,6 +19,7 @@ import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
 import { confirm, isCancel, log } from './interactive-prompts.ts';
 import { readDeploymentPlatform, writeDeploymentPlatform } from './project.ts';
+import { canPromptInTerminal } from './workers-builds.ts';
 
 const LINK_FILE = '.void/cloudflare-link.json';
 export type CloudflareLink = {
@@ -266,7 +267,7 @@ export async function maybeLinkCloudflareDeploy(
       `Set the existing Worker's name in a valid ${name} before linking to Cloudflare.`,
     );
   }
-  if (!(deps.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY))) {
+  if (!(deps.interactive ?? canPromptInTerminal())) {
     throw new Error(
       `Found ${name} without a deployment destination. Run void deploy interactively to link the existing Worker, or use void deploy --platform cloudflare with Cloudflare credentials in CI.`,
     );

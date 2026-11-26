@@ -70,6 +70,8 @@ import type { CliLogger } from './log-file.ts';
 import { createSpinner, getErrorMessage } from './output.ts';
 import { resolveWorkersDevComplianceRegion } from './provision.ts';
 import type { ComplianceRegion } from './provision.ts';
+import { workersBuildsAccountMismatch } from './workers-builds.ts';
+import type { WorkersBuildsContext } from './workers-builds.ts';
 import {
   acknowledgeWranglerManagedQueueRemovals,
   readWranglerPublishedTrafficSnapshot,
@@ -168,6 +170,8 @@ export async function connectCloudflareDeployAccount(options: {
   readinessAccessOrigin: string | null | undefined;
   /** Scrubs and logs every child this connection runs. */
   reporter: CloudflareChildReporter;
+  /** Workers Builds as recorded before project code ran. */
+  workersBuilds?: WorkersBuildsContext | null;
 }): Promise<CloudflareDeployConnection | null> {
   const { root, configPath, deps, reporter } = options;
   let { rootConfig } = options;
@@ -185,9 +189,13 @@ export async function connectCloudflareDeployAccount(options: {
   );
   // Pin the uploaders before the first authenticated command, including account discovery.
   const pins = createCloudflareUploaderPins(root, deps);
-  let accountId =
-    readWranglerTopLevelString(rootConfig, 'account_id') ??
-    (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || undefined);
+  const configAccountId = readWranglerTopLevelString(rootConfig, 'account_id');
+  const accountMismatch = workersBuildsAccountMismatch(options.workersBuilds, configAccountId);
+  if (accountMismatch) {
+    log.error(accountMismatch);
+    return null;
+  }
+  let accountId = configAccountId ?? (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || undefined);
   if (!accountId) {
     const accountRunner = observeCloudflareRunner(
       deps.runWrangler ?? createDeployWranglerRunner(root, undefined, apiBaseUrl),

@@ -13976,3 +13976,91 @@ describe('runCloudflareDeploy — previews', () => {
     expect(wranglerArgs).toEqual([]);
   });
 });
+
+describe('Workers Builds', () => {
+  const BUILDS_SHA = '0123456789abcdef0123456789abcdef01234567';
+
+  function stubWorkersBuilds(overrides: Record<string, string> = {}): void {
+    const env = {
+      WORKERS_CI: '1',
+      WORKERS_CI_BUILD_UUID: 'build-1',
+      WORKERS_CI_BRANCH: 'main',
+      WORKERS_CI_COMMIT_SHA: BUILDS_SHA,
+      WRANGLER_CI_OVERRIDE_NAME: 'myapp',
+      CLOUDFLARE_ACCOUNT_ID: 'acc123',
+      ...overrides,
+    };
+    for (const [name, value] of Object.entries(env)) {
+      vi.stubEnv(name, value);
+    }
+  }
+
+  async function failedDeploy(root: string, deps: CloudflareDeployDeps): Promise<string> {
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    return errors.join('\n');
+  }
+
+  it('fails before any Cloudflare command when Builds is connected to another Worker', async () => {
+    stubWorkersBuilds({ WRANGLER_CI_OVERRIDE_NAME: 'builds-app' });
+    const root = d1Project(PROVISIONED_D1);
+    const { deps, trace, exitCalls } = harness();
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(trace).toEqual([]);
+    expect(errors).toContain('Workers Builds is connected to the Worker "builds-app"');
+    expect(errors).toContain('this project deploys "myapp"');
+    expect(errors).toContain('Set cloudflare.name to "builds-app" in void.config.ts');
+  });
+
+  it('fails before any Cloudflare command when the project account is not the Builds account', async () => {
+    stubWorkersBuilds({ CLOUDFLARE_ACCOUNT_ID: 'builds-account' });
+    const root = d1Project(PROVISIONED_D1);
+    const { deps, trace, exitCalls } = harness();
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(trace).toEqual([]);
+    expect(errors).toContain('deploys to Cloudflare account acc123');
+    expect(errors).toContain('Workers Builds runs in account builds-account');
+  });
+
+  it('checks the Builds Worker before building a static site', async () => {
+    stubWorkersBuilds({ WRANGLER_CI_OVERRIDE_NAME: 'builds-site' });
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+    });
+    const { deps, wranglerArgs, exitCalls } = harness();
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(wranglerArgs.map((args) => args[0])).not.toContain('deploy');
+    expect(errors).toContain('this project deploys "spaapp" (from the package.json name)');
+  });
+
+  it('deploys the Worker Builds is connected to without prompting', async () => {
+    stubWorkersBuilds();
+    const root = d1Project(PROVISIONED_D1);
+    const { deps, exitCalls } = harness();
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+  });
+});

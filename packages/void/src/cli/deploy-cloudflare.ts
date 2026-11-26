@@ -30,6 +30,7 @@ import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
 import { renderAddressMap } from './email-cloudflare.ts';
 import type { CliLogger } from './log-file.ts';
 import { FRAMEWORK_PRESETS } from './preset.ts';
+import { withRecordedWorkersBuildsEnv } from './workers-builds.ts';
 
 /** Deploy to the user's own Cloudflare account through the guarded native Worker flow. */
 export async function runCloudflareDeploy(
@@ -39,7 +40,7 @@ export async function runCloudflareDeploy(
   deps: CloudflareDeployDeps = {},
 ): Promise<void> {
   // readConfig evaluates void.config.ts in this process. Record operator input before it runs.
-  options = withRecordedReadinessAccessOrigin(options);
+  options = withRecordedWorkersBuildsEnv(withRecordedReadinessAccessOrigin(options));
   const initialCloudflareLink = readCloudflareLink(root);
   const initialCloudflareCandidate = readCloudflareCandidate(root);
   let d1RestoreCommand: string | undefined;

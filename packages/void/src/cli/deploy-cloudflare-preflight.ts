@@ -78,6 +78,7 @@ import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
+import { workersBuildsTargetMismatch } from './workers-builds.ts';
 import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
@@ -269,6 +270,7 @@ export async function preflightCloudflareWorker(input: {
     persistAccount: !(options.reuseExistingWorker || initialCloudflareLink),
     readinessAccessOrigin: options.readinessAccessOrigin,
     reporter,
+    workersBuilds: options.workersBuilds,
   });
   if (!connection) {
     return exit(1);
@@ -277,7 +279,16 @@ export async function preflightCloudflareWorker(input: {
   const { apiBaseUrl, complianceRegion, accountId, runWrangler, assertUploaderStillPinned } =
     target;
   rootConfig = connectedConfig;
-  const workerName = readWranglerTopLevelString(rootConfig, 'name') ?? deriveWorkerName(root);
+  const configuredWorkerName = readWranglerTopLevelString(rootConfig, 'name');
+  const workerName = configuredWorkerName ?? deriveWorkerName(root);
+  const buildsMismatch = workersBuildsTargetMismatch(options.workersBuilds, {
+    workerName,
+    workerNameSource: configuredWorkerName ? 'config' : 'package',
+  });
+  if (buildsMismatch) {
+    log.error(buildsMismatch);
+    return exit(1);
+  }
   const { entries: expectedWorkflows } = planWorkflows(
     rootConfig,
     source.analysis.workflows,
