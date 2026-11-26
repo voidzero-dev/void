@@ -61,6 +61,7 @@ import {
   SCAFFOLD_FRAMEWORKS,
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
+  SCAFFOLD_SVELTE_CONFIG,
   SCAFFOLD_TOOLCHAIN_OPTIONS,
 } from './template.ts';
 import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from './template.ts';
@@ -581,6 +582,15 @@ export function isScaffoldableEmptyProject(root: string): boolean {
     }
     if (entry.name === 'pnpm-workspace.yaml' && isEmptyProjectAllowedPnpmWorkspaceFile(root)) {
       continue;
+    }
+    if (entry.name === SCAFFOLD_SVELTE_CONFIG.filename && entry.isFile()) {
+      try {
+        if (readFileSync(join(root, entry.name), 'utf8') === SCAFFOLD_SVELTE_CONFIG.content) {
+          continue;
+        }
+      } catch {
+        return false;
+      }
     }
     if (entry.name.startsWith('README')) {
       continue;

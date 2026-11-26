@@ -19,6 +19,11 @@ export const SCAFFOLD_GITIGNORE_LINES = [
   '.DS_Store',
 ] as const;
 
+export const SCAFFOLD_SVELTE_CONFIG = {
+  filename: 'svelte.config.mjs',
+  content: 'export default {};\n',
+} as const;
+
 export type ScaffoldFramework = 'react' | 'vue' | 'svelte' | 'solid';
 export type ScaffoldStarterMode = 'sqlite' | 'postgresql' | 'mysql' | 'static';
 export type ScaffoldToolchain = 'vite-plus' | 'vite';
@@ -220,6 +225,10 @@ export function createPagesStarterTemplate(options: {
     [`public/${framework}.svg`]: readFileSync(join(assets, `${framework}.svg`), 'utf8'),
     'public/icons.svg': readFileSync(join(assets, 'icons.svg'), 'utf8'),
   };
+
+  if (framework === 'svelte') {
+    files[SCAFFOLD_SVELTE_CONFIG.filename] = SCAFFOLD_SVELTE_CONFIG.content;
+  }
 
   if (starterMode !== 'static') {
     files['pages/index.server.ts'] = getIndexServer();
