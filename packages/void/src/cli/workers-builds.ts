@@ -6,7 +6,7 @@ import { dirname, resolve } from 'pathslash';
  * Cloudflare Workers Builds (the Cloudflare GitHub/GitLab integration), as recorded before
  * project code ran. Builds sets `WORKERS_CI=1` and injects a build API token plus
  * `CLOUDFLARE_ACCOUNT_ID`; it also passes the connected Worker's name in
- * `WRANGLER_CI_OVERRIDE_NAME`.
+ * `WRANGLER_CI_OVERRIDE_NAME` (`CLOUDFLARE_CI_OVERRIDE_WORKER_NAME` for the `cf` CLI).
  */
 export type WorkersBuildsContext = Readonly<{
   buildId: string | null;
@@ -50,7 +50,9 @@ export function readWorkersBuildsContext(
     buildId: readNonEmpty(env, 'WORKERS_CI_BUILD_UUID'),
     branch: readNonEmpty(env, 'WORKERS_CI_BRANCH'),
     commit: commit && COMMIT_SHA.test(commit) ? commit.toLowerCase() : null,
-    workerName: readNonEmpty(env, 'WRANGLER_CI_OVERRIDE_NAME'),
+    workerName:
+      readNonEmpty(env, 'WRANGLER_CI_OVERRIDE_NAME') ??
+      readNonEmpty(env, 'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME'),
     accountId: readNonEmpty(env, 'CLOUDFLARE_ACCOUNT_ID') ?? readNonEmpty(env, 'CF_ACCOUNT_ID'),
   };
 }

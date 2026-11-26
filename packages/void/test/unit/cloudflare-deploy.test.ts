@@ -6142,7 +6142,7 @@ describe('runCloudflareDeploy — non-Cloudflare target guard', () => {
   }
 });
 
-describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAME)', () => {
+describe('runCloudflareDeploy — CI worker-name overrides', () => {
   it('fails closed when a project dotenv declares WRANGLER_CI_OVERRIDE_NAME', async () => {
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
@@ -6202,6 +6202,30 @@ describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAM
       name?: string;
     };
     expect(written.name).toBe('myapp');
+  });
+
+  it('fails closed when a project dotenv declares CLOUDFLARE_CI_OVERRIDE_WORKER_NAME', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'myapp' }),
+      'void.json': JSON.stringify({}),
+      'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
+      'wrangler.jsonc': JSON.stringify(PROVISIONED_D1, null, 2),
+      '.env.local': 'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME=other-worker\n',
+    });
+    const { deps, trace, exitCalls } = harness();
+    await expect(
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    ).rejects.toBeInstanceOf(ExitError);
+    expect(exitCalls).toEqual([1]);
+    expect(trace).toEqual([]);
+  });
+
+  it('scrubs both CI Worker-name overrides from Cloudflare CLI children', () => {
+    vi.stubEnv('WRANGLER_CI_OVERRIDE_NAME', 'evil-name');
+    vi.stubEnv('CLOUDFLARE_CI_OVERRIDE_WORKER_NAME', 'evil-name');
+    const env = deployChildEnv('acc123', 'https://api.cloudflare.com/client/v4');
+    expect(env).not.toHaveProperty('WRANGLER_CI_OVERRIDE_NAME');
+    expect(env).not.toHaveProperty('CLOUDFLARE_CI_OVERRIDE_WORKER_NAME');
   });
 });
 
@@ -6271,6 +6295,13 @@ describe('assertNoConfigOverrideInProjectDotenv', () => {
     const root = makeProject({ '.env': 'WRANGLER_CI_OVERRIDE_NAME=x\n' });
     expect(() => assertNoConfigOverrideInProjectDotenv(root, 'linux')).toThrow(
       /WRANGLER_CI_OVERRIDE_NAME/,
+    );
+  });
+
+  it('rejects CLOUDFLARE_CI_OVERRIDE_WORKER_NAME in a cf dotenv file', () => {
+    const root = makeProject({ '.env': 'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME=x\n' });
+    expect(() => assertNoConfigOverrideInProjectDotenv(root, 'linux')).toThrow(
+      /CLOUDFLARE_CI_OVERRIDE_WORKER_NAME/,
     );
   });
 

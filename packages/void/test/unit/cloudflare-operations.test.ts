@@ -613,6 +613,16 @@ describe('Cloudflare version operations', () => {
 });
 
 describe('Cloudflare D1 operations', () => {
+  it('rejects a project dotenv that overrides the Worker name for the cf CLI', () => {
+    const root = project();
+    writeFileSync(join(root, '.env'), 'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME=other-worker\n');
+    const runner = vi.fn<CloudflareOperationRunner>();
+    expect(() => resolveCloudflareD1Context(root, 'DB', runner)).toThrow(
+      /"\.env" sets CLOUDFLARE_CI_OVERRIDE_WORKER_NAME/,
+    );
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   it('resolves the configured migration identity and executes remote SQL as JSON', async () => {
     const root = project(`{
   "name": "my-worker",

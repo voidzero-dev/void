@@ -65,6 +65,14 @@ describe('Workers Builds detection', () => {
     });
   });
 
+  it('reads the Worker name from the cf CLI override when the Wrangler one is unset', () => {
+    const { WRANGLER_CI_OVERRIDE_NAME: _wrangler, ...env } = BUILDS_ENV;
+    expect(
+      readWorkersBuildsContext({ ...env, CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'cf-app' })
+        ?.workerName,
+    ).toBe('cf-app');
+  });
+
   it('drops a commit value that is not a full SHA, as deploy-hook builds report the branch', () => {
     expect(
       readWorkersBuildsContext({ ...BUILDS_ENV, WORKERS_CI_COMMIT_SHA: 'main' })?.commit,
