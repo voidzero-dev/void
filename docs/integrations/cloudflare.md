@@ -262,15 +262,20 @@ In Workers Builds, Void deploys without prompts or a browser sign-in. It uses th
 
 #### API token permissions
 
-The API token that Workers Builds creates includes Workers Scripts, Workers KV Storage, Workers R2 Storage, and Workers Routes Edit. Add the permissions your app needs:
+The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. It does not include email sending: for apps that send [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit** to any token.
 
-| Your app uses                       | Permission      |
-| ----------------------------------- | --------------- |
-| `db/` with D1, the default database | D1 Edit         |
-| Queues                              | Queues Edit     |
-| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit |
+A token keeps its permissions when Workers Builds changes the permissions of new tokens. If you connected your Worker to Workers Builds earlier, or chose your own token, add the permissions your app needs:
 
-Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Builds** > **API token**. Void checks the token before building and lists any missing permission. Features with further requirements, such as [email](#deploying-from-ci), need the same permissions as in other CI.
+| Your app uses                       | Permission         |
+| ----------------------------------- | ------------------ |
+| `db/` with D1, the default database | D1 Edit            |
+| Queues                              | Queues Edit        |
+| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit    |
+| `email/` handlers                   | Email Routing Edit |
+
+Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Void checks the token before building and names any missing permission.
+
+To deploy with another token, add a build secret named `CLOUDFLARE_API_TOKEN` under **Settings** > **Build** > **Build variables and secrets**. It replaces the build's token. A `CLOUDFLARE_ACCOUNT_ID` build variable replaces the build's account the same way.
 
 #### Variables and branches
 
