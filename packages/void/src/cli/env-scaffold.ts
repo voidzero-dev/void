@@ -1,17 +1,17 @@
 /**
- * `void init` hook — when the project has no `env.ts` but has dotenv files
- * on disk, scaffold an `env.ts` whose keys mirror what the user already
- * has. Inference is intentionally permissive: we only upgrade from the
- * default `string()` helper when the value is unambiguously a boolean,
+ * During `void init`, scaffold an environment schema for the keys in a
+ * project's existing `.env`. Use the default `string()` helper unless the value is a boolean,
  * URL, or small integer. Everything else stays a string and carries a
  * one-line banner nudging the user to tighten the schema.
  *
  * This is a best-effort DX sweetener, not a correctness boundary — a
  * wrong guess only costs the user a single-line edit.
  */
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'pathslash';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'pathslash';
+import { readProjectPaths } from '../project-paths.ts';
 import { parseDotenvFile } from '../shared/dotenv.ts';
+import { readPackageJson } from '../shared/package-json.ts';
 
 export type InferredHelper = 'string' | 'number' | 'boolean' | 'url';
 
@@ -61,7 +61,7 @@ export function collectInferredEntries(root: string): Array<InferredEntry> {
 }
 
 /**
- * Render the scaffolded `env.ts` body. The imports are pulled in lazily
+ * Render the scaffolded schema. The imports are pulled in lazily
  * so only helpers we reference appear in the import statement.
  */
 export function renderEnvTs(entries: Array<InferredEntry>): string {
@@ -108,18 +108,16 @@ export type ScaffoldResult = {
 };
 
 /**
- * If the project has no `env.ts`, scaffold one based on the local `.env`
- * user already has. Safe to call unconditionally during `void init` — it
- * no-ops when `env.ts` is present. Never overwrites an existing file.
+ * Scaffold a schema from `.env` when the project does not already have one.
  */
 export function maybeScaffoldEnvTs(root: string): ScaffoldResult {
-  // Respect `env.*` at the root or under `src/`, whichever the user already uses.
-  for (const dir of ['', 'src/']) {
-    for (const ext of ['ts', 'mts', 'js', 'mjs']) {
-      if (existsSync(join(root, `${dir}env.${ext}`))) {
-        return { written: null, skipReason: 'env-ts-exists', entries: [] };
-      }
-    }
+  const commonJs = readPackageJson(root)?.type === 'commonjs';
+  const { sourceDir, sourceRoot, envFileCandidates } = readProjectPaths(root);
+  const hasSchema = envFileCandidates.some(
+    (file) => existsSync(file) || (sourceDir !== '' && existsSync(join(root, basename(file)))),
+  );
+  if (hasSchema) {
+    return { written: null, skipReason: 'env-ts-exists', entries: [] };
   }
 
   if (!existsSync(join(root, '.env'))) {
@@ -127,7 +125,10 @@ export function maybeScaffoldEnvTs(root: string): ScaffoldResult {
   }
 
   const entries = collectInferredEntries(root);
-  const target = join(root, 'env.ts');
+  const target = join(sourceRoot, commonJs ? 'env.mts' : 'env.ts');
+  if (sourceDir) {
+    mkdirSync(sourceRoot, { recursive: true });
+  }
   writeFileSync(target, renderEnvTs(entries));
   return { written: target, entries };
 }
