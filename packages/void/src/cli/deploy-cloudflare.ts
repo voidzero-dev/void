@@ -226,6 +226,7 @@ export async function runCloudflareDeploy(
       detectedFramework,
       initialCloudflareCandidate,
       migration,
+      deployOutputFile: options.deployOutputFile,
     });
   } catch (error) {
     if (error !== stop) {

@@ -23,6 +23,7 @@ import { formatDeploySummary } from './deploy-summary.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { note } from './output.ts';
+import { writeDeployOutputEntry } from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
@@ -39,6 +40,8 @@ export async function publishCloudflareWorker(input: {
   readonly preflight: CloudflarePreflight;
   readonly build: CloudflareBuild;
   readonly migration: CloudflareMigration;
+  /** The recorded Wrangler output file, or null. */
+  readonly deployOutputFile: string | null | undefined;
 }): Promise<void> {
   const { root, deps, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;
@@ -172,6 +175,12 @@ export async function publishCloudflareWorker(input: {
     execution,
     cliLog,
   });
+  // Builds and other Wrangler-aware CI read the result from the trusted output file.
+  writeDeployOutputEntry(
+    input.deployOutputFile,
+    { workerName, versionId: execution.versionId, url: execution.previewUrl },
+    (message) => log.warn(message),
+  );
   note(
     formatDeploySummary({
       workerName,

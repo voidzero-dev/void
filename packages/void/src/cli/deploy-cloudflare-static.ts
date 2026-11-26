@@ -77,7 +77,7 @@ import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
-import { workersBuildsTargetMismatch } from './workers-builds.ts';
+import { workersBuildsTargetMismatch, writeDeployOutputEntry } from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Default runtime date for static and framework Workers that set none. */
@@ -686,6 +686,12 @@ export async function runCloudflareStaticDeploy(
     execution,
     cliLog,
   });
+  // Builds and other Wrangler-aware CI read the result from the trusted output file.
+  writeDeployOutputEntry(
+    options.deployOutputFile,
+    { workerName, versionId: execution.versionId, url: execution.previewUrl },
+    (message) => log.warn(message),
+  );
   note(formatDeploySummary({ workerName, typeLabel }), execution.previewUrl);
   printDeploySuccess();
 }

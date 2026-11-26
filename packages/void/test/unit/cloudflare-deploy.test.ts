@@ -14054,6 +14054,87 @@ describe('Workers Builds', () => {
     expect(errors).toContain('this project deploys "spaapp" (from the package.json name)');
   });
 
+  it('reports the activated version to WRANGLER_OUTPUT_FILE_PATH from the parent only', async () => {
+    const outputDir = mkdtempSync(join(tmpdir(), 'void-builds-output-'));
+    const outputFile = join(outputDir, 'output.json');
+    try {
+      stubWorkersBuilds({ WRANGLER_OUTPUT_FILE_PATH: outputFile });
+      const root = d1Project(PROVISIONED_D1);
+      const { deps, exitCalls } = harness();
+
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+      expect(exitCalls).toEqual([]);
+      const entries = readFileSync(outputFile, 'utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(entries).toEqual([
+        expect.objectContaining({
+          type: 'deploy',
+          version: 1,
+          worker_name: 'myapp',
+          worker_tag: null,
+          version_id: '22222222-2222-4222-8222-222222222222',
+          targets: ['https://preview.example.workers.dev'],
+          worker_name_overridden: false,
+        }),
+      ]);
+      // Cloudflare CLI children and project-code children never see the output file.
+      expect(deployChildEnv('acc123', 'https://api.cloudflare.com/client/v4')).not.toHaveProperty(
+        'WRANGLER_OUTPUT_FILE_PATH',
+      );
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes no deploy result when activation fails', async () => {
+    const outputDir = mkdtempSync(join(tmpdir(), 'void-builds-output-'));
+    const outputFile = join(outputDir, 'output.json');
+    try {
+      stubWorkersBuilds({ WRANGLER_OUTPUT_FILE_PATH: outputFile });
+      const root = d1Project(PROVISIONED_D1);
+      const { deps } = harness({
+        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+      });
+
+      await failedDeploy(root, deps);
+
+      expect(existsSync(outputFile)).toBe(false);
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a static site deploy to the output file', async () => {
+    const outputDir = mkdtempSync(join(tmpdir(), 'void-builds-output-'));
+    try {
+      stubWorkersBuilds({ WRANGLER_CI_OVERRIDE_NAME: 'spaapp' });
+      vi.stubEnv('WRANGLER_OUTPUT_FILE_DIRECTORY', outputDir);
+      const root = makeProject({
+        'package.json': JSON.stringify({ name: 'spaapp' }),
+        'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+        'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+        'dist/index.html': '<!doctype html><div id="app"></div>',
+      });
+      const { deps, exitCalls } = harness();
+
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+      expect(exitCalls).toEqual([]);
+      const [file] = readdirSync(outputDir);
+      expect(file).toMatch(/^wrangler-output-.*\.json$/);
+      expect(JSON.parse(readFileSync(join(outputDir, file), 'utf8'))).toMatchObject({
+        type: 'deploy',
+        worker_name: 'spaapp',
+        version_id: '22222222-2222-4222-8222-222222222222',
+      });
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
   it('deploys the Worker Builds is connected to without prompting', async () => {
     stubWorkersBuilds();
     const root = d1Project(PROVISIONED_D1);
