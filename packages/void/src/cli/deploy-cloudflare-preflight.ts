@@ -50,6 +50,11 @@ import {
   discoverRootWranglerConfig,
 } from './deploy-cloudflare-helpers.ts';
 import { chooseCloudflareQueueNames } from './deploy-cloudflare-queues.ts';
+import {
+  planCloudflareTokenProbes,
+  readCloudflareEnvApiToken,
+  verifyCloudflareTokenPermissions,
+} from './deploy-cloudflare-token.ts';
 import { log } from './deploy-helpers.ts';
 import {
   resolveWranglerMigrationPattern,
@@ -536,6 +541,41 @@ export async function preflightCloudflareWorker(input: {
       }
       cliLog.info('cloudflare_handoff_isr_choice', { enabled });
     }
+  }
+
+  // An API token can lack a product this app uses: the Workers Builds token has no D1, Queues or
+  // Hyperdrive permission. Read-only probes name every missing permission before provisioning
+  // or the build. A browser session and an app without these products run no probe.
+  const apiToken = readCloudflareEnvApiToken();
+  const tokenProbes =
+    apiToken && !existingWorker
+      ? planCloudflareTokenProbes({
+          desired,
+          configPath,
+          provision: options.provision === true,
+          appliesD1Migrations: preBuildMigrations.length > 0 && options.skipMigrations !== true,
+        })
+      : [];
+  if (apiToken && tokenProbes.length > 0) {
+    if (!assertUploaderStillPinned()) {
+      return exit(1);
+    }
+    const tokenFailure = await verifyCloudflareTokenPermissions({
+      probes: tokenProbes,
+      accountId,
+      apiBaseUrl,
+      token: apiToken,
+      runWrangler,
+      fetchImpl: deps.tokenProbeFetch,
+      workersBuilds: Boolean(options.workersBuilds),
+    });
+    if (tokenFailure) {
+      log.error(tokenFailure);
+      return exit(1);
+    }
+    cliLog.info('cloudflare_token_permissions', {
+      products: tokenProbes.map((probe) => probe.kind),
+    });
   }
 
   // Sandbox needs Workers Paid. A read-only Containers probe checks the plan and token before

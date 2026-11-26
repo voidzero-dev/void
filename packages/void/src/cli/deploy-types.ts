@@ -204,6 +204,8 @@ export interface CloudflareDeployDeps {
   emailDns?: EmailDns;
   /** `fetch` for the two bearer calls wrangler has no command for (default: global `fetch`). */
   emailFetch?: EmailFetch;
+  /** `fetch` for the Hyperdrive token permission probe (default: global `fetch`). */
+  tokenProbeFetch?: typeof fetch;
   /** Override `process.exit` (tests assert the exit code without halting). */
   exit?: (code: number) => never;
 }

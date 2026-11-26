@@ -14135,6 +14135,73 @@ describe('Workers Builds', () => {
     }
   });
 
+  it('stops before provisioning or building when the Builds token lacks D1', async () => {
+    stubWorkersBuilds({ CLOUDFLARE_API_TOKEN: 'builds-token' });
+    const root = d1Project({ account_id: 'acc123', name: 'myapp' });
+    const { deps, trace, exitCalls } = harness();
+    deps.runWrangler = operationFixture((args) => {
+      trace.push(`wrangler:${args[0]}`);
+      if (args[0] === 'whoami') {
+        return { ...cleanExit, stdout: '{"loggedIn":true,"accounts":[]}' };
+      }
+      if (args[0] === 'd1') {
+        return { ...cleanExit, status: 1, stderr: 'Authentication error [code: 10000]' };
+      }
+      return cleanExit;
+    });
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(trace.at(-1)).toBe('wrangler:d1');
+    expect(trace).not.toContain('provision');
+    expect(trace).not.toContain('build');
+    expect(errors).toContain('• D1: Edit (D1, for DB)');
+    expect(errors).toContain('Workers Builds API token');
+  });
+
+  it('runs no D1 probe for an app that does not use D1', async () => {
+    stubWorkersBuilds({ CLOUDFLARE_API_TOKEN: 'builds-token' });
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'myapp' }),
+      'void.json': JSON.stringify({}),
+      'routes/index.ts': `export const GET = () => new Response('ok');`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'myapp' }),
+    });
+    const { deps, wranglerArgs, exitCalls } = harness();
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    expect(wranglerArgs.some((args) => ['d1', 'kv', 'r2', 'queues'].includes(args[0]))).toBe(false);
+  });
+
+  it('probes D1 with an API token before provisioning, and not with a browser session', async () => {
+    const withoutToken = harness();
+    await runCloudflareDeploy(
+      d1Project(PROVISIONED_D1),
+      { platform: 'cloudflare', provision: true },
+      silentCliLog,
+      withoutToken.deps,
+    );
+    expect(withoutToken.trace.slice(0, withoutToken.trace.indexOf('provision'))).not.toContain(
+      'wrangler:d1',
+    );
+
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'ci-token');
+    const withToken = harness();
+    await runCloudflareDeploy(
+      d1Project(PROVISIONED_D1),
+      { platform: 'cloudflare', provision: true },
+      silentCliLog,
+      withToken.deps,
+    );
+    expect(withToken.trace.indexOf('wrangler:d1')).toBeGreaterThan(-1);
+    expect(withToken.trace.indexOf('wrangler:d1')).toBeLessThan(
+      withToken.trace.indexOf('provision'),
+    );
+  });
+
   it('deploys the Worker Builds is connected to without prompting', async () => {
     stubWorkersBuilds();
     const root = d1Project(PROVISIONED_D1);
