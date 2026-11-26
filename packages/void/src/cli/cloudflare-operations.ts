@@ -517,6 +517,7 @@ export async function activateCloudflareExistingVersion(
   const message = encodeCloudflareVersionMessage(
     target.metadata.migrations ?? target.metadata.migrationSummary ?? null,
     targetTriggerConfig,
+    { source: target.metadata.source },
   );
   const ownerBeforeActivation = await readActiveCloudflareVersionId(context);
   if (ownerBeforeActivation !== current.id) {

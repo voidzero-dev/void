@@ -18,6 +18,8 @@ import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { readDeploymentPlatform } from './project.ts';
+import { workersBuildsVersionSource } from './workers-builds.ts';
+import type { WorkersBuildsContext } from './workers-builds.ts';
 
 export type CloudflareMigration = Awaited<ReturnType<typeof prepareCloudflareWorkerMigrations>>;
 
@@ -31,6 +33,7 @@ type MigrationInput = {
   readonly build: CloudflareBuild;
   readonly skipMigrations?: boolean;
   readonly onD1Restore: (command: string) => void;
+  readonly workersBuilds?: WorkersBuildsContext | null;
 };
 
 /** Verify the build and prepare migrations for the deploy's pre-upload check. */
@@ -51,10 +54,14 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   const migrationHistory = input.skipMigrations
     ? null
     : migrations.map((migration) => migration.name);
-  const message = encodeCloudflareVersionMessage(migrationHistory, {
-    ...readCloudflareTriggerConfig(input.build.generatedConfigPath, configPath),
-    ...(input.preflight.existingWorker ? { preserve: true } : {}),
-  });
+  const message = encodeCloudflareVersionMessage(
+    migrationHistory,
+    {
+      ...readCloudflareTriggerConfig(input.build.generatedConfigPath, configPath),
+      ...(input.preflight.existingWorker ? { preserve: true } : {}),
+    },
+    { source: workersBuildsVersionSource(input.workersBuilds) },
+  );
 
   // Persistent Better Auth secret: adopted when present, otherwise generated once and verified,
   // before the first remote migration or upload.

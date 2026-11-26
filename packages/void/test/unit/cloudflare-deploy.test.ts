@@ -14202,6 +14202,41 @@ describe('Workers Builds', () => {
     );
   });
 
+  it('records the Builds commit and branch in the version message', async () => {
+    stubWorkersBuilds();
+    const root = d1Project(PROVISIONED_D1);
+    const { deps } = harness();
+    const activate = deps.activateVersion!;
+    const messages: Array<string | undefined> = [];
+    deps.activateVersion = async (options) => {
+      messages.push(options.message);
+      return activate(options);
+    };
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(messages).toHaveLength(1);
+    expect(parseCloudflareVersionMessage(messages[0])).toMatchObject({
+      schema: 2,
+      source: { commit: BUILDS_SHA, branch: 'main' },
+    });
+  });
+
+  it('leaves the version message without source metadata outside Builds', async () => {
+    const root = d1Project(PROVISIONED_D1);
+    const { deps } = harness();
+    const activate = deps.activateVersion!;
+    const messages: Array<string | undefined> = [];
+    deps.activateVersion = async (options) => {
+      messages.push(options.message);
+      return activate(options);
+    };
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(parseCloudflareVersionMessage(messages[0])).not.toHaveProperty('source');
+  });
+
   it('deploys the Worker Builds is connected to without prompting', async () => {
     stubWorkersBuilds();
     const root = d1Project(PROVISIONED_D1);

@@ -57,6 +57,8 @@ export type CloudflareVersionMetadata =
       triggerConfig: CloudflareTriggerConfig;
       /** Digest of the complete Worker upload input, when supplied by the caller. */
       contentHash?: string;
+      /** The commit and branch this version was built from, when CI reports them. */
+      source?: CloudflareVersionSource;
     }>;
 
 export function cloudflareMigrationSummary(
@@ -66,6 +68,12 @@ export function cloudflareMigrationSummary(
     ? summarizeCloudflareMigrations(metadata.migrations)
     : metadata?.migrationSummary;
 }
+
+export type CloudflareVersionSource = Readonly<{
+  /** Full 40-character commit SHA. */
+  commit?: string;
+  branch?: string;
+}>;
 
 export type CloudflareTriggerConfig = Readonly<{
   /** This version retained the existing triggers instead of publishing a snapshot. */
@@ -219,14 +227,21 @@ const MAX_VERSION_MESSAGE_BYTES = 1000;
 export function encodeCloudflareVersionMessage(
   history: ReadonlyArray<string> | MigrationSummary | null,
   triggerConfig?: CloudflareTriggerConfig,
-  contentHash?: string,
+  extra: Readonly<{ contentHash?: string; source?: CloudflareVersionSource }> = {},
 ): string {
+  const source = parseVersionSource(extra.source);
   const migrationState =
     history && 'digest' in history
       ? { migrations: null, migrationSummary: history }
       : { migrations: history };
   const metadata: CloudflareVersionMetadata = triggerConfig
-    ? { schema: 2, ...migrationState, triggerConfig, ...(contentHash ? { contentHash } : {}) }
+    ? {
+        schema: 2,
+        ...migrationState,
+        triggerConfig,
+        ...(extra.contentHash ? { contentHash: extra.contentHash } : {}),
+        ...(source ? { source } : {}),
+      }
     : { schema: 1, ...migrationState };
   return `void:${JSON.stringify(metadata)}`;
 }
@@ -370,6 +385,7 @@ export function parseCloudflareVersionMessage(
     if (!triggerConfig) {
       return null;
     }
+    const source = parseVersionSource(value.source);
     return {
       schema: 2,
       ...migrationState,
@@ -377,10 +393,29 @@ export function parseCloudflareVersionMessage(
       ...(typeof value.contentHash === 'string' && /^[a-f0-9]{64}$/.test(value.contentHash)
         ? { contentHash: value.contentHash }
         : {}),
+      ...(source ? { source } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Keep only a full commit SHA and a bounded branch name; drop anything else. */
+function parseVersionSource(value: unknown): CloudflareVersionSource | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const commit =
+    typeof value.commit === 'string' && /^[a-f0-9]{40}$/.test(value.commit)
+      ? value.commit
+      : undefined;
+  const branch =
+    typeof value.branch === 'string' && value.branch.length > 0 && value.branch.length <= 255
+      ? value.branch
+      : undefined;
+  return commit || branch
+    ? { ...(commit ? { commit } : {}), ...(branch ? { branch } : {}) }
+    : undefined;
 }
 
 /**
@@ -1467,7 +1502,7 @@ async function activateCloudflareVersionWithSecretsFile(
       ? encodeCloudflareVersionMessage(
           desiredMetadata.migrations ?? desiredMetadata.migrationSummary ?? null,
           desiredTriggerConfig,
-          desiredMetadata.contentHash,
+          { contentHash: desiredMetadata.contentHash, source: desiredMetadata.source },
         )
       : options.message;
   const versionedPreviousTriggerConfigWithTraffic =

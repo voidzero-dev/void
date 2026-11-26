@@ -98,7 +98,7 @@ async function attemptReuse(input: {
         'workers/message': encodeCloudflareVersionMessage(
           [],
           triggers,
-          input.missingAnnotationHash ? undefined : (input.annotationHash ?? originalHash!),
+          input.missingAnnotationHash ? {} : { contentHash: input.annotationHash ?? originalHash! },
         ),
       },
       resources: {

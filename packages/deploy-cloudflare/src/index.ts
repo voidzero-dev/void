@@ -58,6 +58,7 @@ export {
   type CloudflareVersionActivation,
   type CloudflareVersionActivationOptions,
   type CloudflareVersionMetadata,
+  type CloudflareVersionSource,
   type CloudflareWorkersDevSubdomainLookup,
 } from './version.ts';
 export {

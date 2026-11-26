@@ -77,7 +77,11 @@ import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
-import { workersBuildsTargetMismatch, writeDeployOutputEntry } from './workers-builds.ts';
+import {
+  workersBuildsTargetMismatch,
+  workersBuildsVersionSource,
+  writeDeployOutputEntry,
+} from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Default runtime date for static and framework Workers that set none. */
@@ -573,10 +577,14 @@ export async function runCloudflareStaticDeploy(
   }
   const message =
     options.preview === undefined
-      ? encodeCloudflareVersionMessage([], {
-          ...readCloudflareTriggerConfig(staticConfigPath, configPath),
-          ...(existingWorker ? { preserve: true } : {}),
-        })
+      ? encodeCloudflareVersionMessage(
+          [],
+          {
+            ...readCloudflareTriggerConfig(staticConfigPath, configPath),
+            ...(existingWorker ? { preserve: true } : {}),
+          },
+          { source: workersBuildsVersionSource(options.workersBuilds) },
+        )
       : '';
   const cfOutput = usesCf
     ? await prepareCfStaticBuildOutput({

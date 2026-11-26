@@ -24,6 +24,7 @@ import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { note } from './output.ts';
 import { writeDeployOutputEntry } from './workers-builds.ts';
+import type { WorkersBuildsContext } from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
@@ -42,6 +43,8 @@ export async function publishCloudflareWorker(input: {
   readonly migration: CloudflareMigration;
   /** The recorded Wrangler output file, or null. */
   readonly deployOutputFile: string | null | undefined;
+  /** Workers Builds as recorded before project code ran. */
+  readonly workersBuilds: WorkersBuildsContext | null | undefined;
 }): Promise<void> {
   const { root, deps, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;

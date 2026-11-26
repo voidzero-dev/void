@@ -371,7 +371,12 @@ describe('Cloudflare version operations', () => {
         id: 'v1',
         createdAt: null,
         message: null,
-        metadata: { schema: 2, migrations: ['0000_init.sql'], triggerConfig },
+        metadata: {
+          schema: 2,
+          migrations: ['0000_init.sql'],
+          triggerConfig,
+          source: { commit: '0123456789abcdef0123456789abcdef01234567', branch: 'main' },
+        },
       },
       {
         id: 'v2',
@@ -386,7 +391,7 @@ describe('Cloudflare version operations', () => {
         args.versions.some((version) => version.versionId === 'v1' && version.percentage === 100),
     )!;
     expect(activation[0].type === 'versions.deploy' ? activation[0].message : undefined).toBe(
-      'void:{"schema":2,"migrations":["0000_init.sql"],"triggerConfig":{"workers_dev":true,"preview_urls":true,"routes":[],"crons":["0 * * * *"],"queueConsumers":[],"workflows":[]}}',
+      'void:{"schema":2,"migrations":["0000_init.sql"],"triggerConfig":{"workers_dev":true,"preview_urls":true,"routes":[],"crons":["0 * * * *"],"queueConsumers":[],"workflows":[]},"source":{"commit":"0123456789abcdef0123456789abcdef01234567","branch":"main"}}',
     );
     expect(activation[0]).not.toHaveProperty('bypassDeploymentChecks');
     expect(runner.mock.calls.some(([args]) => args.type === 'triggers.deploy')).toBe(true);

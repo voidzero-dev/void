@@ -2580,11 +2580,16 @@ describe('Cloudflare version activation', () => {
 
   it('uses the last published traffic values while adding an ordinary cron', async () => {
     let applied: Record<string, unknown> | undefined;
+    const uploadedMessages: Array<string | undefined> = [];
     const base = runner();
     const runWrangler = operationFixture((args: Array<string>) => {
       if (args[0] === 'triggers') {
         applied = readConfigArg(args);
         return ok();
+      }
+      if (args[0] === 'versions' && args[1] === 'upload') {
+        const index = args.indexOf('--message');
+        uploadedMessages.push(index === -1 ? undefined : args[index + 1]);
       }
       return base(args);
     });
@@ -2604,7 +2609,7 @@ describe('Cloudflare version activation', () => {
           preview_urls: true,
           routes: [{ pattern: 'app.example.com', custom_domain: true }],
         },
-        message: encodeCloudflareVersionMessage([], desired),
+        message: encodeCloudflareVersionMessage([], desired, { source: { branch: 'main' } }),
         fetch: async () => Response.json({ ready: true }),
       }),
     ).resolves.toMatchObject({ ok: true });
@@ -2613,6 +2618,12 @@ describe('Cloudflare version activation', () => {
       preview_urls: true,
       routes: [{ pattern: 'app.example.com', custom_domain: true }],
       triggers: { crons: ['0 * * * *'] },
+    });
+    // Resolving the preserved traffic re-encodes the message and keeps its source.
+    expect(uploadedMessages).toHaveLength(1);
+    expect(parseCloudflareVersionMessage(uploadedMessages[0])).toMatchObject({
+      source: { branch: 'main' },
+      triggerConfig: { workers_dev: false },
     });
   });
 
@@ -3110,13 +3121,38 @@ describe('Cloudflare version activation', () => {
     const triggers = triggersWith({ preview_urls: false });
     const digest = 'a'.repeat(64);
     expect(
-      parseCloudflareVersionMessage(encodeCloudflareVersionMessage([], triggers, digest)),
+      parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], triggers, { contentHash: digest }),
+      ),
     ).toMatchObject({ contentHash: digest });
     expect(
       parseCloudflareVersionMessage(
         `void:${JSON.stringify({ schema: 2, migrations: [], triggerConfig: triggers, contentHash: 'bad' })}`,
       ),
     ).not.toHaveProperty('contentHash');
+  });
+
+  it('round-trips the source commit and branch, dropping invalid values', () => {
+    const triggers = triggersWith({ preview_urls: false });
+    const commit = '0123456789abcdef0123456789abcdef01234567';
+    expect(
+      parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], triggers, { source: { commit, branch: 'main' } }),
+      ),
+    ).toMatchObject({ source: { commit, branch: 'main' } });
+    expect(
+      parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], triggers, { source: { commit: 'main' } }),
+      ),
+    ).not.toHaveProperty('source');
+    expect(
+      parseCloudflareVersionMessage(
+        `void:${JSON.stringify({ schema: 2, migrations: [], triggerConfig: triggers, source: { commit: 'x', branch: 7 } })}`,
+      ),
+    ).not.toHaveProperty('source');
+    expect(encodeCloudflareVersionMessage([], undefined, { source: { branch: 'main' } })).toBe(
+      'void:{"schema":1,"migrations":[]}',
+    );
   });
 
   // The Cloudflare CLI applies its Email Routing plan inside `triggers deploy`, reading the

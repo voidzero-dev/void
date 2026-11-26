@@ -215,6 +215,7 @@ export async function runCloudflareDeploy(
     const migration = await prepareCloudflareWorkerMigrations({
       ...deployment,
       skipMigrations: options.skipMigrations,
+      workersBuilds: options.workersBuilds,
       onD1Restore: (command) => {
         d1RestoreCommand = command;
       },
@@ -227,6 +228,7 @@ export async function runCloudflareDeploy(
       initialCloudflareCandidate,
       migration,
       deployOutputFile: options.deployOutputFile,
+      workersBuilds: options.workersBuilds,
     });
   } catch (error) {
     if (error !== stop) {
