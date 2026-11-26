@@ -151,7 +151,7 @@ describe('verifyCloudflareTokenPermissions', () => {
     expect(message).toContain('• D1: Edit (D1, for DB)');
     expect(message).toContain('• Queues: Edit (Queues, for app-jobs)');
     expect(message).toContain('Workers Builds API token in My Profile > API Tokens');
-    expect(message).toContain('Settings > Builds > API token');
+    expect(message).toContain('Settings > Build > API token');
     expect(message).toContain('Nothing was built or deployed.');
   });
 

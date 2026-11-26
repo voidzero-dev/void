@@ -248,7 +248,7 @@ Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yar
 
 ### Deploying with Workers Builds {#workers-builds}
 
-[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) runs `void deploy` on every push to your production branch. In the Cloudflare dashboard, go to **Workers & Pages**, then create a Worker from your repository or open an existing Worker and go to **Settings** > **Builds** > **Connect**. Use these build settings:
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) runs `void deploy` on every push to your production branch. In the Cloudflare dashboard, go to **Workers & Pages**, then create a Worker from your repository or open an existing Worker and connect it under **Settings** > **Build**. Use these build settings:
 
 | Setting        | Value                                                    |
 | -------------- | -------------------------------------------------------- |
@@ -258,7 +258,7 @@ Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yar
 
 The Worker name in Workers Builds must match the name Void deploys: `cloudflare.name` in `void.config.ts`, or your `package.json` name. If `void.config.ts` sets `cloudflare.account_id`, it must be the account that runs the build. Void stops before building when either differs and names the setting to change.
 
-In Workers Builds, Void deploys without prompts or a browser sign-in. It uses the build's API token and account. After a successful deploy, Workers Builds shows the deployment URL, and the version message records the commit and branch.
+In Workers Builds, Void deploys without prompts or a browser sign-in. It uses the build's API token and account. After a successful deploy, Workers Builds links the build to the Worker version it deployed, and the version message records the commit and branch.
 
 #### API token permissions
 
@@ -274,11 +274,11 @@ Edit the token in **My Profile** > **API Tokens**, or choose a different token i
 
 #### Variables and branches
 
-Add `DATABASE_URL` and public `VITE_*` values under **Settings** > **Builds** > **Variables and secrets**. Set server secrets with `void secret put`; they persist across deploys.
+Add `DATABASE_URL` and public `VITE_*` values under **Settings** > **Build** > **Build variables and secrets**. Set server secrets with `void secret put`; they persist across deploys.
 
 Commit `void.lock.json` when it changes locally. Workers Builds does not save files changed during a build, so on later builds Void finds the resources it created by name.
 
-Workers Builds also builds non-production branches by default. Void does not support preview deployments from Workers Builds yet, so turn off **Builds for non-production branches** in your Worker's build settings.
+Workers Builds also builds non-production branches by default. Void does not support preview builds yet and stops them before building, so clear **Enable Preview Builds** under **Settings** > **Build** > **Branch control**.
 
 ### Databases and secrets
 

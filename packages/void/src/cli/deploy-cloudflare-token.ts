@@ -174,7 +174,7 @@ export async function verifyCloudflareTokenPermissions(input: {
       'deploy: the Cloudflare API token is missing permissions this app needs:',
       ...denied,
       input.workersBuilds
-        ? 'Add them to the Workers Builds API token in My Profile > API Tokens, or choose a token that has them in your Worker under Settings > Builds > API token. Then retry the build.'
+        ? 'Add them to the Workers Builds API token in My Profile > API Tokens, or choose a token that has them in your Worker under Settings > Build > API token. Then retry the build.'
         : 'Add them to the token in My Profile > API Tokens, or use a token that has them, then retry.',
       'Nothing was built or deployed.',
     ].join('\n');
