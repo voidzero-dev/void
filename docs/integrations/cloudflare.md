@@ -262,16 +262,15 @@ In Workers Builds, Void deploys without prompts or a browser sign-in. It uses th
 
 #### API token permissions
 
-The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. It does not include email sending: for apps that send [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit** to any token.
+The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. It does not include all the email permissions: for apps that use [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit** to any token, plus **Email Routing Edit** for apps with `email/` handlers.
 
 A token keeps its permissions when Workers Builds changes the permissions of new tokens. If you connected your Worker to Workers Builds earlier, or chose your own token, add the permissions your app needs:
 
-| Your app uses                       | Permission         |
-| ----------------------------------- | ------------------ |
-| `db/` with D1, the default database | D1 Edit            |
-| Queues                              | Queues Edit        |
-| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit    |
-| `email/` handlers                   | Email Routing Edit |
+| Your app uses                       | Permission      |
+| ----------------------------------- | --------------- |
+| `db/` with D1, the default database | D1 Edit         |
+| Queues                              | Queues Edit     |
+| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit |
 
 Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Void checks the token before building and names any missing permission.
 
