@@ -1128,8 +1128,8 @@ export type CloudflareVersionActivationOptions = {
   /** Account workers.dev subdomain used when this Worker cannot expose version preview URLs. */
   workersDevSubdomain?: string;
   /**
-   * Look up the account workers.dev subdomain when a first publish reports no URL and
-   * `workersDevSubdomain` is not set. The subdomain includes the compliance-region label, for
+   * Look up the account workers.dev subdomain when an upload reports no URL, workers.dev is
+   * configured and `workersDevSubdomain` is not set. The subdomain includes the compliance-region label, for
    * example `team.fed` for FedRAMP High. A thrown error counts as `unavailable`.
    */
   resolveWorkersDevSubdomain?: () => Promise<CloudflareWorkersDevSubdomainLookup>;
@@ -1160,6 +1160,14 @@ export type CloudflareVersionActivationOptions = {
    * read below can legitimately observe a version even though no application was ever deployed.
    */
   allowFirstDeploymentBootstrap?: boolean;
+  /**
+   * Production version that the caller proved is a disposable placeholder with no traffic to
+   * keep, such as the hello-world Worker the Cloudflare dashboard creates before the first
+   * Workers Builds deploy. While it still serves all traffic, activation publishes over it as a
+   * first deployment. When another version owns traffic, activation stops with
+   * `deployment-changed`.
+   */
+  adoptPlaceholderVersionId?: string;
   fetch?: typeof globalThis.fetch;
   sleep?: (milliseconds: number) => Promise<void>;
   /**
@@ -1194,6 +1202,45 @@ type InternalCloudflareVersionActivationOptions = CloudflareVersionActivationOpt
 };
 
 /** Upload, probe, and atomically activate a verified Worker Version. */
+/**
+ * Report, before remote changes such as database migrations, whether activation can keep the
+ * live traffic settings. It is false only when the authored config leaves `routes`,
+ * `workers_dev`, or `preview_urls` unset, nothing recorded their published values, and the
+ * active version is neither a Void deployment, an empty secret draft, nor the adopted
+ * placeholder. A failed read returns true, so activation still decides.
+ */
+export async function canPreserveCloudflareTraffic(options: {
+  runWrangler: CloudflareCommandRunner;
+  workerName: string;
+  configPath: string;
+  sourceConfigPath: string;
+  previousTrafficConfig?: CloudflareTrafficConfig;
+  adoptPlaceholderVersionId?: string;
+}): Promise<boolean> {
+  const desired = readCloudflareTriggerConfig(options.configPath, options.sourceConfigPath);
+  if (
+    (!desired.preserveRoutes && !desired.preserveWorkersDev && !desired.preservePreviewUrls) ||
+    options.previousTrafficConfig
+  ) {
+    return true;
+  }
+  const current = await readCurrentProductionVersion(options);
+  if (
+    current.kind !== 'ok' ||
+    current.versionId === null ||
+    current.versionId === options.adoptPlaceholderVersionId
+  ) {
+    return true;
+  }
+  const inspection = await readCloudflareVersionInspection(options, current.versionId);
+  return (
+    !inspection ||
+    inspection.metadata?.schema === 2 ||
+    inspection.isSecretOnlyDraft ||
+    inspection.draftUnknown
+  );
+}
+
 export async function activateCloudflareVersion(
   options: CloudflareVersionActivationOptions,
 ): Promise<CloudflareVersionActivation> {
@@ -1246,6 +1293,19 @@ async function activateCloudflareVersionWithSecretsFile(
     return { ok: false, reason: 'uploader-changed' };
   }
   const previousVersionId = previous.versionId;
+  const adoptsPlaceholder =
+    options.adoptPlaceholderVersionId !== undefined &&
+    !options.preserveTriggers &&
+    !options.atomic &&
+    !options.requirePreviewForReadiness;
+  if (adoptsPlaceholder && previousVersionId !== options.adoptPlaceholderVersionId) {
+    return {
+      ok: false,
+      reason: 'deployment-changed',
+      activeVersionId: previousVersionId,
+      rollback: 'not-needed',
+    };
+  }
   if (options.atomic && options.requirePreviewForReadiness) {
     return {
       ok: false,
@@ -1472,7 +1532,7 @@ async function activateCloudflareVersionWithSecretsFile(
     const resolved = resolvePreservedTraffic(
       desiredTriggerConfig,
       previousTrafficConfig,
-      previous.versionId !== null && !(await previousIsSecretOnlyDraft()),
+      previous.versionId !== null && !adoptsPlaceholder && !(await previousIsSecretOnlyDraft()),
     );
     if (!resolved) {
       return {
@@ -1515,6 +1575,17 @@ async function activateCloudflareVersionWithSecretsFile(
   );
 
   const alias = `void-ready-${Date.now().toString(36)}`;
+  if (adoptsPlaceholder) {
+    // The placeholder serves nothing to keep, and a dashboard-created one has workers.dev and
+    // previews off, so a staged candidate would have no reachable readiness URL.
+    return bootstrapFirstDeployment(
+      { ...options, message },
+      previous.versionId,
+      false,
+      previousTriggerConfig,
+      previousIsRestorePlaceholder,
+    );
+  }
   const bootstrapVoidDraft =
     !options.preserveTriggers &&
     !options.requirePreviewForReadiness &&
@@ -1874,8 +1945,41 @@ async function activateCloudflareVersionWithSecretsFile(
         previousIsRestorePlaceholder,
       );
     }
+    let workersDevSubdomain = options.workersDevSubdomain;
+    if (
+      desiredTriggerConfig.workers_dev &&
+      !workersDevSubdomain &&
+      options.resolveWorkersDevSubdomain
+    ) {
+      // A fresh checkout, such as a Workers Builds clone, has no cached account subdomain.
+      if (!options.verifyUploader()) {
+        return {
+          ok: false,
+          reason: 'uploader-changed',
+          versionId,
+          previousVersionId,
+          rollback: 'not-needed',
+        };
+      }
+      let lookup: CloudflareWorkersDevSubdomainLookup;
+      try {
+        lookup = await options.resolveWorkersDevSubdomain();
+      } catch {
+        lookup = { ok: false, reason: 'unavailable' };
+      }
+      if (!lookup.ok && lookup.reason === 'uploader-changed') {
+        return {
+          ok: false,
+          reason: 'uploader-changed',
+          versionId,
+          previousVersionId,
+          rollback: 'not-needed',
+        };
+      }
+      workersDevSubdomain = lookup.ok ? lookup.subdomain : undefined;
+    }
     readinessUrl = desiredTriggerConfig.workers_dev
-      ? workersDevReadinessUrl(options.workerName, options.workersDevSubdomain)
+      ? workersDevReadinessUrl(options.workerName, workersDevSubdomain)
       : customRouteReadinessUrl(desiredTriggerConfig.routes);
     readinessUsesCustomRoute = !desiredTriggerConfig.workers_dev && readinessUrl !== undefined;
     if (readinessUrl) {

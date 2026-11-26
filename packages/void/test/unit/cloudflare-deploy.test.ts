@@ -2758,6 +2758,28 @@ describe('ensureCloudflareAuthSecret', () => {
     expect(put.args.join(' ')).not.toContain(put.opts.input!.trim());
   });
 
+  it('uploads the secret with the first deploy over a Workers Builds placeholder', async () => {
+    const root = authSecretProject();
+    const calls: Array<Array<string>> = [];
+    const result = await ensureCloudflareAuthSecret({
+      root,
+      configPath: join(root, 'wrangler.jsonc'),
+      accountId: 'acc123',
+      workerName: 'authapp',
+      replacesPlaceholder: true,
+      runWrangler: operationFixture((args) => {
+        calls.push(args);
+        return { ...cleanExit, stdout: '[]' };
+      }),
+    });
+
+    expect(result).toEqual({
+      created: true,
+      candidateSecret: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(calls.map((args) => args.slice(0, 2))).toEqual([['secret', 'list']]);
+  });
+
   it('bootstraps the secret when the Worker has not been deployed yet', async () => {
     const root = authSecretProject();
     let call = 0;
@@ -5093,6 +5115,50 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     expect(output.match(/Successfully deployed!/g)).toHaveLength(1);
   });
 
+  it('stops before D1 migrations when activation could not keep the live traffic settings', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'myapp' }),
+      'void.json': JSON.stringify({ database: { readReplication: true } }),
+      'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
+      'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
+      'wrangler.jsonc': JSON.stringify(PROVISIONED_D1, null, 2),
+    });
+    const foreign = '11111111-1111-4111-8111-111111111111';
+    const base = harness();
+    const runWrangler: DeployWranglerRun = operationFixture((args, opts) => {
+      if (args[0] === 'deployments') {
+        base.trace.push('wrangler:deployments');
+        return {
+          ...cleanExit,
+          stdout: JSON.stringify({ versions: [{ version_id: foreign, percentage: 100 }] }),
+        };
+      }
+      if (args[0] === 'versions' && args[1] === 'list') {
+        return {
+          ...cleanExit,
+          stdout: JSON.stringify([
+            { id: foreign, number: 1, annotations: { 'workers/triggered_by': 'upload' } },
+          ]),
+        };
+      }
+      return base.deps.runWrangler!(operationFixtureRequest(args), opts);
+    });
+    const output = await captureDeployOutput(async () => {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, {
+          ...base.deps,
+          runWrangler,
+        }),
+      ).rejects.toThrow(ExitError);
+    });
+    expect(base.exitCalls).toEqual([1]);
+    expect(output).toContain('dashboard-managed routes or visibility');
+    expect(output).toContain('in void.config.ts');
+    expect(base.trace).toContain('wrangler:deployments');
+    expect(base.trace).not.toContain('wrangler:d1');
+    expect(base.trace).not.toContain('wrangler:deploy');
+  });
+
   it('reconciles opted-in D1 replication before build, gate, migrations and deploy when fully provisioned', async () => {
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
@@ -5116,6 +5182,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
       'build',
       'gate',
       'migrate-gate',
+      'wrangler:deployments', // can the live traffic settings be kept?
       'wrangler:d1', // migrations list (is a restore point needed?)
       'wrangler:d1', // migrations apply (after the gate)
       'wrangler:d1', // migrations list (pending verify)
@@ -14132,6 +14199,57 @@ describe('Workers Builds', () => {
     ]);
     const [, init] = vi.mocked(fetch).mock.calls[0];
     expect(init?.headers).toEqual({ Authorization: 'Bearer builds-token' });
+  });
+
+  it('replaces the dashboard placeholder Worker on the first Builds deploy', async () => {
+    stubWorkersBuilds();
+    const placeholder = '176ee95f-0000-4000-8000-000000000000';
+    const account = 'https://api.cloudflare.com/client/v4/accounts/acc123/workers';
+    const servicesFetch = vi.mocked(fetch);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const href = String(url);
+        const result =
+          href === `${account}/scripts/myapp/deployments`
+            ? {
+                deployments: [
+                  {
+                    created_on: '2026-11-26T12:00:00.000Z',
+                    versions: [{ version_id: placeholder, percentage: 100 }],
+                  },
+                ],
+              }
+            : href === `${account}/scripts/myapp/versions/${placeholder}`
+              ? {
+                  id: placeholder,
+                  annotations: { 'workers/triggered_by': 'upload' },
+                  resources: { bindings: [], script: { last_deployed_from: 'dash_template' } },
+                }
+              : href === `${account}/domains?service=myapp`
+                ? []
+                : href === `${account}/scripts`
+                  ? [{ id: 'myapp', routes: null }]
+                  : undefined;
+        return result === undefined
+          ? servicesFetch(url, init)
+          : Response.json({ success: true, result });
+      }),
+    );
+    const root = d1Project(PROVISIONED_D1);
+    const base = harness();
+    const activations: Array<string | undefined> = [];
+    const { deps, exitCalls } = harness({
+      activateVersion: async (options) => {
+        activations.push(options.adoptPlaceholderVersionId);
+        return base.deps.activateVersion!(options);
+      },
+    });
+
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    expect(activations).toEqual([placeholder]);
   });
 
   it('stops before building when Builds passes the tag of another Worker', async () => {

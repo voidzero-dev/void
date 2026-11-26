@@ -687,7 +687,7 @@ function formatCloudflareActivationFailure(
     case 'traffic-preservation-unavailable':
       return [
         'deploy: the existing Worker has dashboard-managed routes or visibility that Void cannot safely republish.',
-        'Add its current routes, workers_dev, and preview_urls values to the root Wrangler config, then retry; no version was uploaded.',
+        'Add its current routes, workers_dev, and preview_urls values to `cloudflare` in void.config.ts or to the root Wrangler config, then retry; no version was uploaded.',
       ].join('\n');
     case 'traffic-split-unsupported':
       return [

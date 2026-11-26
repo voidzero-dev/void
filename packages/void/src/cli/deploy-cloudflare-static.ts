@@ -682,6 +682,9 @@ export async function runCloudflareStaticDeploy(
             }),
           }
         : {}),
+      ...(buildsWorker.placeholderVersionId
+        ? { adoptPlaceholderVersionId: buildsWorker.placeholderVersionId }
+        : {}),
     },
   ).finally(() => cfOutput?.dispose());
   if (!execution.ok) {

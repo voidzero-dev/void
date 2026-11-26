@@ -207,6 +207,8 @@ export type CloudflarePreflight = Omit<CloudflareDeployConnection, 'rootConfig'>
   workerName: string;
   /** The Worker tag Workers Builds confirmed for this deploy, or null. */
   workersBuildsWorkerTag: string | null;
+  /** The dashboard placeholder version this Workers Builds deploy may replace, or null. */
+  workersBuildsPlaceholderVersionId: string | null;
   emailMap: EmailAddressMapInput | null;
   schemaFacts: SelfHostSchemaFacts;
   existingWorker: ExistingCloudflareWorker | null;
@@ -788,6 +790,7 @@ export async function preflightCloudflareWorker(input: {
     ...target,
     workerName,
     workersBuildsWorkerTag: buildsWorker.workerTag,
+    workersBuildsPlaceholderVersionId: buildsWorker.placeholderVersionId,
     emailMap,
     schemaFacts,
     existingWorker,

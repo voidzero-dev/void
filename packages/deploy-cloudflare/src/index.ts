@@ -37,6 +37,7 @@ export {
 export {
   activateCloudflareVersion,
   STALE_VERSION_HISTORY_DELAYS_MS,
+  canPreserveCloudflareTraffic,
   deployCloudflareVersionTriggers,
   deployCloudflareVersionTraffic,
   encodeCloudflareVersionMessage,

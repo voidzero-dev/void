@@ -6,6 +6,7 @@ import {
   canPromptInTerminal,
   confirmWorkersBuildsWorker,
   readWorkersBuildsContext,
+  readWorkersBuildsPlaceholderVersion,
   resolveDeployOutputFile,
   withRecordedWorkersBuildsEnv,
   workersBuildsAccountMismatch,
@@ -176,7 +177,7 @@ describe('Workers Builds Worker tag check', () => {
 
   it('returns the confirmed tag when the Worker matches the Builds tag', async () => {
     const { result, fetchImpl } = check(service('tag-1'));
-    await expect(result).resolves.toEqual({ workerTag: 'tag-1' });
+    await expect(result).resolves.toEqual({ workerTag: 'tag-1', placeholderVersionId: null });
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://api.cloudflare.com/client/v4/accounts/account-1/workers/services/my-app',
       expect.objectContaining({ headers: { Authorization: 'Bearer builds-token' } }),
@@ -193,17 +194,17 @@ describe('Workers Builds Worker tag check', () => {
     };
     await expect(
       confirmWorkersBuildsWorker({ ...base, builds: null, token: 't' }),
-    ).resolves.toEqual({ workerTag: null });
+    ).resolves.toEqual({ workerTag: null, placeholderVersionId: null });
     await expect(
       confirmWorkersBuildsWorker({
         ...base,
         builds: readWorkersBuildsContext({ WORKERS_CI: '1' }),
         token: 't',
       }),
-    ).resolves.toEqual({ workerTag: null });
+    ).resolves.toEqual({ workerTag: null, placeholderVersionId: null });
     await expect(
       confirmWorkersBuildsWorker({ ...base, builds, token: undefined }),
-    ).resolves.toEqual({ workerTag: null });
+    ).resolves.toEqual({ workerTag: null, placeholderVersionId: null });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -240,6 +241,171 @@ describe('Workers Builds Worker tag check', () => {
         error: expect.stringContaining('Retry the build. Nothing was built or deployed.'),
       });
     }
+  });
+});
+
+describe('Workers Builds placeholder Worker', () => {
+  const API = 'https://api.cloudflare.com/client/v4';
+  const ACCOUNT = `${API}/accounts/account-1/workers`;
+  const STUB_VERSION = '176ee95f-0000-4000-8000-000000000000';
+
+  type Fixture = {
+    deployments: unknown;
+    version: Record<string, unknown>;
+    domains: unknown;
+    scripts: unknown;
+  };
+
+  function placeholder(): Fixture {
+    return {
+      deployments: {
+        deployments: [
+          {
+            created_on: '2026-11-26T12:00:00.000Z',
+            versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+          },
+        ],
+      },
+      version: {
+        id: STUB_VERSION,
+        annotations: { 'workers/triggered_by': 'upload' },
+        resources: { bindings: [], script: { last_deployed_from: 'dash_template' } },
+      },
+      domains: [],
+      scripts: [{ id: 'my-app', routes: null }],
+    };
+  }
+
+  function respond(fixture: Fixture) {
+    return vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      const result =
+        url === `${ACCOUNT}/scripts/my-app/deployments`
+          ? fixture.deployments
+          : url === `${ACCOUNT}/scripts/my-app/versions/${STUB_VERSION}`
+            ? fixture.version
+            : url === `${ACCOUNT}/domains?service=my-app`
+              ? fixture.domains
+              : url === `${ACCOUNT}/scripts`
+                ? fixture.scripts
+                : undefined;
+      return result === undefined
+        ? Response.json({ success: false }, { status: 404 })
+        : Response.json({ success: true, result });
+    });
+  }
+
+  const read = (fetchImpl: typeof fetch) =>
+    readWorkersBuildsPlaceholderVersion({
+      workerName: 'my-app',
+      accountId: 'account-1',
+      apiBaseUrl: API,
+      token: 'builds-token',
+      fetchImpl,
+    });
+
+  it('returns the version of the dashboard hello-world Worker', async () => {
+    await expect(read(respond(placeholder()))).resolves.toBe(STUB_VERSION);
+  });
+
+  it('rejects any Worker that may serve something to keep', async () => {
+    const variants: Array<(fixture: Fixture) => void> = [
+      (fixture) => {
+        fixture.version.resources = {
+          bindings: [{ type: 'kv_namespace', name: 'KV' }],
+          script: { last_deployed_from: 'dash_template' },
+        };
+      },
+      (fixture) => {
+        fixture.version.resources = { bindings: [], script: { last_deployed_from: 'dash' } };
+      },
+      (fixture) => {
+        fixture.version.annotations = { 'workers/message': 'Edited in the dashboard' };
+      },
+      (fixture) => {
+        fixture.version.id = 'another-version';
+      },
+      (fixture) => {
+        fixture.deployments = {
+          deployments: [
+            {
+              created_on: '2026-11-26T12:00:00.000Z',
+              versions: [
+                { version_id: STUB_VERSION, percentage: 50 },
+                { version_id: 'another-version', percentage: 50 },
+              ],
+            },
+          ],
+        };
+      },
+      (fixture) => {
+        fixture.domains = [{ hostname: 'app.example.com', service: 'my-app' }];
+      },
+      (fixture) => {
+        fixture.scripts = [{ id: 'my-app', routes: [{ pattern: 'example.com/*' }] }];
+      },
+      (fixture) => {
+        fixture.scripts = [{ id: 'another-app', routes: null }];
+      },
+    ];
+    for (const change of variants) {
+      const fixture = placeholder();
+      change(fixture);
+      await expect(read(respond(fixture))).resolves.toBeNull();
+    }
+  });
+
+  it('reads the newest deployment', async () => {
+    const fixture = placeholder();
+    fixture.deployments = {
+      deployments: [
+        {
+          created_on: '2026-11-26T13:00:00.000Z',
+          versions: [{ version_id: 'void-version', percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T12:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+      ],
+    };
+    await expect(read(respond(fixture))).resolves.toBeNull();
+  });
+
+  it('treats a failed read as no placeholder', async () => {
+    await expect(
+      read(
+        vi.fn<typeof fetch>(async () => {
+          throw new Error('network down');
+        }),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      read(vi.fn<typeof fetch>(async () => Response.json({ success: false }, { status: 403 }))),
+    ).resolves.toBeNull();
+  });
+
+  it('reports the placeholder with the confirmed Worker tag', async () => {
+    const fixture = placeholder();
+    const placeholderFetch = respond(fixture);
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) =>
+      String(input) === `${ACCOUNT}/services/my-app`
+        ? Response.json({
+            success: true,
+            result: { default_environment: { script: { tag: 'tag-1' } } },
+          })
+        : placeholderFetch(input, init),
+    );
+    await expect(
+      confirmWorkersBuildsWorker({
+        builds: readWorkersBuildsContext(BUILDS_ENV),
+        workerName: 'my-app',
+        accountId: 'account-1',
+        apiBaseUrl: API,
+        token: 'builds-token',
+        fetchImpl,
+      }),
+    ).resolves.toEqual({ workerTag: 'tag-1', placeholderVersionId: STUB_VERSION });
   });
 });
 

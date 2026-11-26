@@ -261,6 +261,8 @@ export async function runWranglerAuthToken(
  * once, streamed to `wrangler secret put` over stdin (never argv), then verified
  * by listing names again. A not-yet-deployed Worker is the one safe list failure
  * treated as absence because Wrangler can attach a secret to its draft Worker.
+ * A Worker that is still a replaceable placeholder gets the secret with its first deploy too,
+ * because a standalone `secret put` would publish a new version over the placeholder.
  */
 export async function ensureCloudflareAuthSecret(options: {
   root: string;
@@ -269,6 +271,7 @@ export async function ensureCloudflareAuthSecret(options: {
   workerName: string;
   runWrangler: DeployWranglerRun;
   beforeWranglerRun?: () => boolean;
+  replacesPlaceholder?: boolean;
 }): Promise<{ created: boolean; workerWasMissing?: true; candidateSecret?: string }> {
   let workerWasMissing = false;
   const beforeRun = (): void => {
@@ -315,6 +318,9 @@ export async function ensureCloudflareAuthSecret(options: {
     // cf uploads secrets with the initial Worker version. The API's standalone
     // secret endpoints reject a Worker that has not been created yet.
     return { created: true, workerWasMissing: true, candidateSecret: secret };
+  }
+  if (options.replacesPlaceholder) {
+    return { created: true, candidateSecret: secret };
   }
   beforeRun();
   let put: DeployWranglerRunResult;

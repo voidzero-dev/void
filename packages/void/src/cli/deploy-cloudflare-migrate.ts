@@ -1,4 +1,5 @@
 import {
+  canPreserveCloudflareTraffic,
   encodeCloudflareVersionMessage,
   readCloudflareTriggerConfig,
 } from '@void/deploy-cloudflare';
@@ -10,6 +11,7 @@ import {
 } from './deploy-artifact-validation.ts';
 import { ensureCloudflareAuthSecret } from './deploy-cloudflare-auth.ts';
 import type { CloudflareBuild } from './deploy-cloudflare-build.ts';
+import { formatCloudflareActivationError } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { log } from './deploy-helpers.ts';
 import { applyAndVerifyRemoteD1Migrations } from './deploy-migrations.ts';
@@ -20,6 +22,7 @@ import { getErrorMessage } from './output.ts';
 import { readDeploymentPlatform } from './project.ts';
 import { workersBuildsVersionSource } from './workers-builds.ts';
 import type { WorkersBuildsContext } from './workers-builds.ts';
+import { readWranglerPublishedTrafficSnapshot } from './wrangler.ts';
 
 export type CloudflareMigration = Awaited<ReturnType<typeof prepareCloudflareWorkerMigrations>>;
 
@@ -45,9 +48,15 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
 }> {
   const { root, deps, exit, cliLog } = input;
   const { configPath, authEnabled, dialect } = input.source;
-  const { accountId, workerName, verification, runWrangler, assertUploaderStillPinned } =
-    input.preflight;
-  const { migrations, d1MigrateToken } = input.build;
+  const {
+    accountId,
+    workerName,
+    verification,
+    runWrangler,
+    assertUploaderStillPinned,
+    workersBuildsPlaceholderVersionId,
+  } = input.preflight;
+  const { migrations, d1MigrateToken, generatedConfigPath } = input.build;
 
   let workerWasMissingBeforeSecretProvisioning = false;
   let initialAuthSecret: string | undefined;
@@ -57,11 +66,37 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   const message = encodeCloudflareVersionMessage(
     migrationHistory,
     {
-      ...readCloudflareTriggerConfig(input.build.generatedConfigPath, configPath),
+      ...readCloudflareTriggerConfig(generatedConfigPath, configPath),
       ...(input.preflight.existingWorker ? { preserve: true } : {}),
     },
     { source: workersBuildsVersionSource(input.workersBuilds) },
   );
+
+  // Activation would refuse this Worker anyway, so stop before the first remote change.
+  if (
+    input.preflight.existingWorker === null &&
+    (authEnabled || (!input.skipMigrations && migrations.length > 0)) &&
+    !(await canPreserveCloudflareTraffic({
+      runWrangler,
+      workerName,
+      configPath: generatedConfigPath,
+      sourceConfigPath: configPath,
+      previousTrafficConfig: readWranglerPublishedTrafficSnapshot(configPath),
+      ...(workersBuildsPlaceholderVersionId
+        ? { adoptPlaceholderVersionId: workersBuildsPlaceholderVersionId }
+        : {}),
+    }))
+  ) {
+    log.error(
+      formatCloudflareActivationError({
+        ok: false,
+        reason: 'traffic-preservation-unavailable',
+        previousVersionId: null,
+        rollback: 'not-needed',
+      }),
+    );
+    return exit(1);
+  }
 
   // Persistent Better Auth secret: adopted when present, otherwise generated once and verified,
   // before the first remote migration or upload.
@@ -90,6 +125,7 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
         workerName,
         runWrangler,
         beforeWranglerRun: assertUploaderStillPinned,
+        ...(workersBuildsPlaceholderVersionId ? { replacesPlaceholder: true } : {}),
       });
       workerWasMissingBeforeSecretProvisioning = authSecret.workerWasMissing === true;
       initialAuthSecret = authSecret.candidateSecret;

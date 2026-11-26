@@ -155,10 +155,104 @@ export function workersBuildsAccountMismatch(
   ].join('\n');
 }
 
+/** The source Cloudflare records for a Worker version the dashboard creates from a template. */
+const DASHBOARD_TEMPLATE_SOURCE = 'dash_template';
+
+/**
+ * The production version of the hello-world Worker that the Cloudflare dashboard creates before
+ * the first Workers Builds deploy, or null when the Worker is anything else or cannot be read.
+ * The proof: one version serves all traffic, the dashboard uploaded it from a template, it has
+ * no bindings and no Void deploy message, and the Worker has no routes or Custom Domains.
+ */
+export async function readWorkersBuildsPlaceholderVersion(input: {
+  workerName: string;
+  accountId: string;
+  apiBaseUrl: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+}): Promise<string | null> {
+  const account = `${input.apiBaseUrl}/accounts/${encodeURIComponent(input.accountId)}/workers`;
+  const script = `${account}/scripts/${encodeURIComponent(input.workerName)}`;
+  const read = async <T>(url: string): Promise<T | null> => {
+    try {
+      const response = await (input.fetchImpl ?? fetch)(url, {
+        headers: { Authorization: `Bearer ${input.token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        return null;
+      }
+      const body = await response.json<{ success?: unknown; result?: T }>();
+      return body.success === true && body.result !== undefined ? body.result : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const deployments = await read<{
+    deployments?: Array<{
+      created_on?: unknown;
+      versions?: Array<{ version_id?: unknown; percentage?: unknown }>;
+    }>;
+  }>(`${script}/deployments`);
+  const latest = deployments?.deployments
+    ?.filter((deployment) => typeof deployment.created_on === 'string')
+    .sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)))[0];
+  const traffic = latest?.versions;
+  if (
+    !traffic ||
+    traffic.length !== 1 ||
+    typeof traffic[0].version_id !== 'string' ||
+    Number(traffic[0].percentage) !== 100
+  ) {
+    return null;
+  }
+  const versionId = traffic[0].version_id;
+
+  const version = await read<{
+    id?: unknown;
+    annotations?: Record<string, unknown>;
+    resources?: { bindings?: unknown; script?: { last_deployed_from?: unknown } };
+  }>(`${script}/versions/${encodeURIComponent(versionId)}`);
+  if (
+    !version ||
+    version.id !== versionId ||
+    version.resources?.script?.last_deployed_from !== DASHBOARD_TEMPLATE_SOURCE ||
+    !Array.isArray(version.resources.bindings) ||
+    version.resources.bindings.length !== 0 ||
+    version.annotations?.['workers/message'] !== undefined
+  ) {
+    return null;
+  }
+
+  const domains = await read<Array<unknown>>(
+    `${account}/domains?service=${encodeURIComponent(input.workerName)}`,
+  );
+  if (!Array.isArray(domains) || domains.length !== 0) {
+    return null;
+  }
+  const scripts = await read<Array<{ id?: unknown; routes?: unknown }>>(`${account}/scripts`);
+  const listed = Array.isArray(scripts)
+    ? scripts.find((entry) => entry.id === input.workerName)
+    : undefined;
+  if (
+    !listed ||
+    (listed.routes !== null &&
+      listed.routes !== undefined &&
+      (!Array.isArray(listed.routes) || listed.routes.length !== 0))
+  ) {
+    return null;
+  }
+  return versionId;
+}
+
 /**
  * Check that the Worker this deploy targets is the one Workers Builds allows, as Wrangler
  * does with `WRANGLER_CI_MATCH_TAG`. Returns the confirmed Worker tag for the output entry
  * (null when there is nothing to check), or an error message. Any failure stops the deploy.
+ * `placeholderVersionId` is set when the Worker is still the dashboard's hello-world
+ * placeholder, which this deploy may replace as a first deployment.
  */
 export async function confirmWorkersBuildsWorker(input: {
   builds: WorkersBuildsContext | null | undefined;
@@ -167,10 +261,10 @@ export async function confirmWorkersBuildsWorker(input: {
   apiBaseUrl: string;
   token: string | undefined;
   fetchImpl?: typeof fetch;
-}): Promise<{ workerTag: string | null } | { error: string }> {
+}): Promise<{ workerTag: string | null; placeholderVersionId: string | null } | { error: string }> {
   const matchTag = input.builds?.matchTag;
   if (!matchTag || !input.token) {
-    return { workerTag: null };
+    return { workerTag: null, placeholderVersionId: null };
   }
   const retry = (reason: string) => ({
     error: [
@@ -224,7 +318,16 @@ export async function confirmWorkersBuildsWorker(input: {
       ].join('\n'),
     };
   }
-  return { workerTag: tag };
+  return {
+    workerTag: tag,
+    placeholderVersionId: await readWorkersBuildsPlaceholderVersion({
+      workerName: input.workerName,
+      accountId: input.accountId,
+      apiBaseUrl: input.apiBaseUrl,
+      token: input.token,
+      fetchImpl: input.fetchImpl,
+    }),
+  };
 }
 
 /** Source metadata for the version message, from Workers Builds. */
