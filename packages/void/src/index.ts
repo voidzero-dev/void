@@ -116,6 +116,11 @@ export function voidPlugin(options?: {
     ? crypto.randomUUID()
     : getOrCreateDevTriggerToken(root);
   const config = readConfig(root);
+  // Minify worker bundles for smaller deploys (skip when output: "static"
+  // because prerendering runs the SSR bundle in Miniflare, which cannot
+  // resolve template-literal dynamic imports produced by the minifier)
+  const minifyWorkers = !isNodeTarget(config.target) && config.output !== 'static';
+  let defaultWorkerMinify = false;
   syncBindingTypes(root, config);
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
@@ -493,10 +498,7 @@ export function voidPlugin(options?: {
 
       const watchConfig = { server: { watch: { ignored } } };
 
-      // Minify worker bundles for smaller deploys (skip when output: "static"
-      // because prerendering runs the SSR bundle in Miniflare, which cannot
-      // resolve template-literal dynamic imports produced by the minifier)
-      if (!isNodeTarget(config.target) && config.output !== 'static') {
+      if (minifyWorkers) {
         const envNames = framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr'];
         return {
           ...watchConfig,
@@ -505,6 +507,30 @@ export function voidPlugin(options?: {
       }
 
       return watchConfig;
+    },
+    configEnvironment: {
+      order: 'post',
+      handler(name, { build }) {
+        if (minifyWorkers && !framework && name === DEFAULT_WORKER_ENVIRONMENT_NAME) {
+          const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
+          defaultWorkerMinify =
+            build?.minify === undefined && !outputs.some((output) => output?.minify !== undefined);
+          if (defaultWorkerMinify) {
+            return { build: { minify: true } };
+          }
+        }
+      },
+    },
+    outputOptions(output) {
+      if (
+        defaultWorkerMinify &&
+        this.environment.name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
+        output.minify === true &&
+        output.keepNames === undefined
+      ) {
+        const keepNames = { function: true, class: true };
+        return { ...output, minify: { compress: { keepNames }, mangle: { keepNames } } };
+      }
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy
