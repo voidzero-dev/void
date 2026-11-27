@@ -80,6 +80,6 @@ it('serves the Node built-ins that CommonJS requires in a MySQL Worker build fro
     .map((file) => readFileSync(join(output, file), 'utf8'))
     .join('\n');
   // workerd has no `require`, so this call would throw when the route runs.
-  expect(code).not.toContain('__require("node:buffer")');
-  expect(code).toMatch(/^import \w+ from "node:buffer";$/m);
+  expect(code).not.toMatch(/\(\s*["'`]node:buffer["'`]\s*\)/);
+  expect(code).toMatch(/\bimport [\w$]+ from\s*"node:buffer";/);
 });
