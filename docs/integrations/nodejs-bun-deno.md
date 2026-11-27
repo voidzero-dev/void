@@ -99,7 +99,7 @@ These Void features work identically across all targets:
 
 ### Image generation
 
-Use `void/image` with the [Takumi renderer](../guide/image-generation.md#takumi-renderer) to generate images in your server runtime.
+When using [`void/image`](../guide/image-generation.md), pass a renderer that supports your server runtime. The built-in Browser Run renderer requires a Cloudflare binding.
 
 ### Environment variables
 

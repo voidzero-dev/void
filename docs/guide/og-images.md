@@ -191,4 +191,3 @@ Learn more in the [Image Generation](./image-generation.md) guide:
 
 - [Fonts](./image-generation.md#fonts)
 - [Cache generated images](./image-generation.md#cache-generated-images)
-- [Takumi renderer](./image-generation.md#takumi-renderer)

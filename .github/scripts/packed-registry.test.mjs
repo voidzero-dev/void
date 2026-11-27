@@ -67,35 +67,3 @@ void test('rejects blank descriptions and invalid package links', (t) => {
 void test('requires the license file as well as its manifest field', (t) => {
   assert.throws(() => inspectPackage(createPackage(t, {}, false)), /missing packaged LICENSE/);
 });
-
-const imageManifest = {
-  name: '@void/image-renderer-takumi',
-  exports: { '.': './dist/index.mjs' },
-  dependencies: { 'takumi-js': '~2.20.0' },
-  peerDependencies: { void: '^1.8.0' },
-};
-const imageFiles = {
-  'dist/index.mjs': 'import { render } from "takumi-js";\nimport("takumi-js/wasm");\n',
-  'licenses/Roboto.txt': 'SIL Open Font License\n',
-};
-
-void test('accepts the renderer entry with external Takumi and its font license', (t) => {
-  inspectPackage(createPackage(t, imageManifest, true, imageFiles));
-});
-
-void test('rejects renderer packages that omit the root export or void peer', (t) => {
-  for (const overrides of [{ exports: {} }, { peerDependencies: {} }]) {
-    assert.throws(() =>
-      inspectPackage(createPackage(t, { ...imageManifest, ...overrides }, true, imageFiles)),
-    );
-  }
-});
-
-void test('rejects image packages that omit the font license or bundle Takumi', (t) => {
-  for (const files of [
-    { 'dist/index.mjs': imageFiles['dist/index.mjs'] },
-    { ...imageFiles, 'dist/index.mjs': 'export class ImageResponse {}\n' },
-  ]) {
-    assert.throws(() => inspectPackage(createPackage(t, imageManifest, true, files)));
-  }
-});

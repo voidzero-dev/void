@@ -1,8 +1,8 @@
 /** @jsxImportSource void/jsx */
 import { defineHandler } from 'void';
+import { ImageResponse } from 'void/image';
 import { Card } from '../../../src/card.tsx';
 import { getPost } from '../../../src/posts.ts';
-import { previewImage, selectRenderer } from '../../../src/renderer.server.ts';
 
 export const GET = defineHandler((c) => {
   const post = getPost(c.req.param('slug') ?? '');
@@ -16,9 +16,8 @@ export const GET = defineHandler((c) => {
       <div style={{ fontSize: 30, opacity: 0.7 }}>{post.author}</div>
     </Card>
   );
-  return previewImage(card, {
+  return new ImageResponse(card, {
     width: 1200,
     height: 630,
-    renderer: selectRenderer(c.req.query('renderer')),
   });
 });

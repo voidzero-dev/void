@@ -1,29 +1,18 @@
-import { browserEmojiStyles, takumiEmojiStyles } from './emoji-styles.ts';
-import { defaultFontId, fontGroups } from './fonts.ts';
-import { browserLanguageFonts, getBrowserLanguageFont } from './language-fonts.ts';
-import type { RendererChoice } from './renderer-select.tsx';
-
 export interface Control {
   name: string;
   label: string;
   value: string;
-  options?: Array<{ value: string; label: string; group?: string }>;
+  options?: Array<{ value: string; label: string }>;
 }
 
-interface ExamplePreview {
-  code: string;
-  checks: Array<string>;
-  controls: Array<Control>;
-  network?: string;
-}
-
-interface Example extends ExamplePreview {
+interface Example {
   id: string;
   title: string;
   description: string;
   file: string;
-  browser?: ExamplePreview;
-  takumiOnly?: boolean;
+  code: string;
+  checks: Array<string>;
+  controls: Array<Control>;
 }
 
 export const examples: Array<Example> = [
@@ -34,7 +23,7 @@ export const examples: Array<Example> = [
     file: 'routes/og/article/[slug].tsx',
     code: 'return new ImageResponse(<Card>…{post.title}…</Card>);',
     checks: [
-      'The PNG is 1200 × 630 with Roboto text and a byline.',
+      'The PNG is 1200 × 630 and includes a byline.',
       'Choose the long title to check wrapping. Open the missing article URL to check its 404.',
       'View page source for og:image and twitter:card; the image URL includes the selected slug.',
     ],
@@ -98,35 +87,22 @@ export const examples: Array<Example> = [
   },
   {
     id: 'fonts',
-    title: 'Browser Run fonts and Google Fonts',
-    description:
-      'Compare built-in Browser Run families with exact matches or substitutes from Google Fonts in either renderer.',
+    title: 'Load a custom font',
+    description: 'Compare the default typeface with Caveat, a custom WOFF2 font from Google Fonts.',
     file: 'routes/og/fonts.tsx',
-    code: '<div style={{ fontFamily }}>Build with Void</div>',
-    network:
-      'Google Fonts options load WOFF2 files from fonts.gstatic.com. Browser Run can also use its pre-installed fonts without a download.',
+    code: "new ImageResponse(card, { width: 1200, height: 630, font: 'Caveat', fonts: [{ name: 'Caveat', data: { url } }] });",
     checks: [
-      'Compare the same family across renderers. A Google Fonts substitute will not look identical to the original.',
-      'Variable families can render intermediate weights; static families may reuse a nearby weight.',
-      'Webdings has no Google Fonts substitute: Browser Run uses the built-in family and Takumi uses Roboto.',
+      'The same text switches from a sans-serif face to handwriting.',
+      'Only Caveat needs a font download.',
     ],
     controls: [
       {
         name: 'font',
         label: 'Typeface',
-        value: defaultFontId,
-        options: fontGroups.flatMap(({ label: group, fonts }) =>
-          fonts.map((font) => ({ value: font.id, label: font.family, group })),
-        ),
-      },
-      {
-        name: 'mode',
-        label: 'Font source',
-        value: 'auto',
+        value: 'roboto',
         options: [
-          { value: 'auto', label: 'Renderer default' },
-          { value: 'url', label: 'Google Fonts URL' },
-          { value: 'data', label: 'Google Fonts bytes' },
+          { value: 'roboto', label: 'Roboto (default)' },
+          { value: 'caveat', label: 'Caveat (custom)' },
         ],
       },
     ],
@@ -134,143 +110,31 @@ export const examples: Array<Example> = [
   {
     id: 'languages',
     title: 'Multilingual fallback fonts',
-    description: 'Mixed scripts, accented Latin, symbols, and language-specific Chinese glyphs.',
+    description: 'Use an ordered font stack to render multiple writing systems in one image.',
     file: 'routes/og/languages.tsx',
-    code: "new ImageResponse(card, { renderer: [takumiRenderer, { fallbackFonts: true }], lang: 'zh-TW' });",
-    network:
-      'Automatic fallback downloads fonts from Google Fonts. The first render can be slower.',
+    code: "new ImageResponse(card, { font: ['Bitstream Vera Sans', 'Noto Sans CJK JP', 'KacstBook', 'Garuda'] });",
     checks: [
-      'With fallback enabled, Japanese, Łódź, Arabic, Thai, and symbols should not be boxes.',
-      'Switch the language to compare the same Han characters in Japanese, Simplified Chinese, Traditional Chinese, and Korean styles.',
-      'Disable fallback to see missing glyphs while Latin, Cyrillic, and Greek remain readable in Roboto; switch it back on to compare.',
+      'Look for accented Latin, Cyrillic, Greek, Japanese, Arabic, and Thai in the same card.',
+      'Chromium tries the listed fonts in order, then falls back to system fonts for missing glyphs.',
     ],
-    controls: [
-      {
-        name: 'lang',
-        label: 'Han glyph style',
-        value: 'ja',
-        options: [
-          { value: 'ja', label: 'Japanese' },
-          { value: 'zh-CN', label: 'Simplified Chinese' },
-          { value: 'zh-TW', label: 'Traditional Chinese' },
-          { value: 'ko', label: 'Korean' },
-        ],
-      },
-      {
-        name: 'fallback',
-        label: 'Automatic fonts',
-        value: 'on',
-        options: [
-          { value: 'on', label: 'Enabled' },
-          { value: 'off', label: 'Disabled (expect missing glyphs)' },
-        ],
-      },
-    ],
-    browser: {
-      code: "new ImageResponse(card, { font: ['Bitstream Vera Sans', 'Noto Sans CJK JP', 'KacstBook', 'Garuda'] });",
-      checks: [
-        'Roboto covers Latin, Cyrillic, and Greek. Chromium supplies system fonts for glyphs Roboto does not cover.',
-        'Bitstream Vera Sans is the Latin face. “Latin Only” describes that face, not the whole image: Chromium still supplies missing glyphs.',
-        'Try the explicit stacks. The Latin face stays the same while the fallback families can change the Han glyph style and the look of Arabic and Thai.',
-      ],
-      controls: [
-        {
-          name: 'font',
-          label: 'Font stack',
-          value: getBrowserLanguageFont(undefined).id,
-          options: browserLanguageFonts.map(({ id, label, families }) => ({
-            value: id,
-            label: label ?? families.join(' → '),
-          })),
-        },
-      ],
-    },
+    controls: [],
   },
   {
     id: 'emoji',
-    title: 'Emoji styles',
-    description: 'Compare Takumi’s emoji sets with system emoji and SVG artwork in Browser Run.',
+    title: 'Emoji in text',
+    description: 'Put emoji directly in JSX and let Chromium render them.',
     file: 'routes/og/emoji.tsx',
-    code: "new ImageResponse(card, { renderer: [takumiRenderer, { emoji: 'twemoji' }] });",
-    network: 'Downloads emoji images from jsDelivr; repeat renders can reuse them.',
+    code: '<div>Ship something great 🚀</div>',
     checks: [
-      'Switch styles: the emoji artwork changes, but the text and layout stay the same.',
-      'Choose the joined sample: the technologist should be one emoji, not separate person and laptop images.',
-      'An emoji missing from the chosen set fails the image. Compare another set and inspect the server log for the failed download URL.',
+      'Emoji appear alongside the text without loading any artwork.',
+      'The technologist 👩‍💻 should appear as one emoji, not as a person and a separate laptop.',
     ],
-    controls: [
-      {
-        name: 'emoji',
-        label: 'Emoji set',
-        value: 'twemoji',
-        options: takumiEmojiStyles.map((value) => ({ value, label: value })),
-      },
-      {
-        name: 'sample',
-        label: 'Sample',
-        value: 'common',
-        options: [
-          { value: 'common', label: 'Common emoji' },
-          { value: 'joined', label: 'Joined emoji (availability varies)' },
-        ],
-      },
-    ],
-    browser: {
-      code: '<img src={emojiUrl} alt="🚀" />',
-      network: 'The Twemoji and OpenMoji options load versioned SVG artwork from jsDelivr.',
-      checks: [
-        'System Emojis leaves the characters unchanged and lets Chromium render them.',
-        'For Twemoji and OpenMoji, the example replaces the sample glyphs with SVG images in Hono JSX. Roboto still renders the text and spaces.',
-        'The joined technologist emoji is rendered as a single image in both SVG sets.',
-      ],
-      controls: [
-        {
-          name: 'style',
-          label: 'Emoji artwork',
-          value: browserEmojiStyles[0].value,
-          options: [...browserEmojiStyles],
-        },
-      ],
-    },
-  },
-  {
-    id: 'remote',
-    title: 'Remote image policies',
-    takumiOnly: true,
-    description:
-      'A fixed remote avatar with allow-listing, size limits, and strict or lenient failures.',
-    file: 'routes/og/remote.tsx',
-    code: 'new ImageResponse(card, { renderer: [takumiRenderer, { images: { allowUrl, maxBytes, timeout: 5000, throwOnError } }] });',
-    network:
-      'The allowed image downloads from avatars.githubusercontent.com. No arbitrary URL input.',
-    checks: [
-      'Allowed: the Vite avatar appears next to the text.',
-      'Blocked / omit and size limit / omit: the card still renders without the avatar.',
-      'Blocked / fail: the image intentionally fails. The response reports the failure; check the server log too.',
-      'In dev, an intentional failure may open the Vite error overlay. Dismiss it to use the page again.',
-    ],
-    controls: [
-      {
-        name: 'mode',
-        label: 'Image policy',
-        value: 'allow',
-        options: [
-          { value: 'allow', label: 'Allowed' },
-          { value: 'omit', label: 'Blocked / omit' },
-          { value: 'limit', label: 'Size limit / omit' },
-          { value: 'fail', label: 'Blocked / fail' },
-        ],
-      },
-    ],
+    controls: [],
   },
 ];
 
 export function getExample(id: string) {
   return examples.find((example) => example.id === id);
-}
-
-export function getExamplePreview(example: Example, renderer: RendererChoice): ExamplePreview {
-  return renderer === 'browser' ? (example.browser ?? example) : example;
 }
 
 export function imagePath(id: string, values: Record<string, string>) {

@@ -79,10 +79,6 @@ code {
   height: auto;
   margin-inline: auto;
 }
-.notice {
-  padding: 0.75rem;
-  background: #fef3c7;
-}
 li + li {
   margin-top: 0.75rem;
 }

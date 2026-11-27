@@ -1,10 +1,10 @@
 import { defineHandler } from 'void';
 import { html } from 'void/html';
-import { previewImage, selectRenderer } from '../../src/renderer.server.ts';
+import { ImageResponse } from 'void/image';
 
 export const GET = defineHandler((c) => {
   const title = (c.req.query('title') ?? 'Hello without JSX').slice(0, 200);
-  return previewImage(
+  return new ImageResponse(
     html`
       <div
         style="display: flex; flex-direction: column; justify-content: center; gap: 32px;
@@ -14,6 +14,6 @@ export const GET = defineHandler((c) => {
         <div style="font-size: 64px; font-weight: 700">${title}</div>
       </div>
     `,
-    { width: 1200, height: 630, renderer: selectRenderer(c.req.query('renderer')) },
+    { width: 1200, height: 630 },
   );
 });

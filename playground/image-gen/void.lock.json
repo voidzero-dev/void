@@ -2,16 +2,14 @@
   "version": 1,
   "source": {
     "browser": {
-      "binding": "BROWSER",
-      "remote": true
+      "binding": "BROWSER"
     }
   },
   "resolved": {
-    "compatibility_date": "2026-02-24",
     "browser": {
-      "binding": "BROWSER",
-      "remote": true
-    }
+      "binding": "BROWSER"
+    },
+    "compatibility_date": "2026-02-24"
   },
-  "text": "{\n  \"compatibility_date\": \"2026-02-24\",\n  \"browser\": {\n    \"binding\": \"BROWSER\",\n    \"remote\": true\n  }\n}\n"
+  "text": "{\n  \"browser\": {\n    \"binding\": \"BROWSER\"\n  },\n  \"compatibility_date\": \"2026-02-24\"\n}\n"
 }

@@ -1,11 +1,7 @@
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
-  target: process.env.VOID_IMAGE_MEMORY_DEMO === '1' ? 'node' : 'cloudflare',
-  cloudflare:
-    process.env.VOID_IMAGE_MEMORY_DEMO !== '1'
-      ? { browser: { binding: 'BROWSER', remote: true } }
-      : undefined,
+  cloudflare: { browser: { binding: 'BROWSER' } },
   head: {
     title: 'ImageResponse Playground',
     htmlAttrs: { lang: 'en' },

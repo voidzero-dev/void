@@ -6,7 +6,7 @@ outline: deep
 
 Use `ImageResponse` from `void/image` to generate PNGs for favicons, badges, and banners from your app's data.
 
-By default, Void renders HTML and CSS with [Cloudflare Browser Run](https://developers.cloudflare.com/browser-run/) or Chromium locally. You can also use [Takumi renderer](https://github.com/kane50613/takumi) that renders with a Wasm runtime.
+Void renders HTML and CSS with [Cloudflare Browser Run](https://developers.cloudflare.com/browser-run/) or Chromium locally.
 
 For social previews, use [`OgImageResponse`](./og-images.md).
 
@@ -216,72 +216,6 @@ export default defineConfig({
 
 Add this setting to your existing `void.config.ts`. Void doesn't cache paths under `/api`. If query parameters affect the image, list them in [`routing.revalidateQueryAllowlist`](../reference/config.md#routing-revalidatequeryallowlist) or put those values in the path.
 
-## Takumi renderer
+## Third-party renderer
 
-[Takumi](https://takumi.kane.tw/docs/) renders images in your server runtime without a browser. It can run on Cloudflare Workers, Node.js, Bun, and Deno. Install it alongside `void`:
-
-```sh
-npm install @void/image-renderer-takumi
-```
-
-Pass `renderer: takumiRenderer` to `ImageResponse`, `OgImageResponse`, `renderImage`, or `renderOgImage`. Takumi does not require a `BROWSER` binding.
-
-```ts
-import { takumiRenderer } from '@void/image-renderer-takumi';
-import { html } from 'void/html';
-import { ImageResponse } from 'void/image';
-
-export const GET = () =>
-  new ImageResponse(html`<div style="display: flex; font-size: 48px">Built with Void</div>`, {
-    width: 800,
-    height: 400,
-    renderer: takumiRenderer,
-  });
-```
-
-### Takumi options
-
-Pass `[takumiRenderer, options]` to configure Takumi. Shared options such as `width`, `height`, and `lang` stay outside the tuple:
-
-```ts
-import { takumiRenderer } from '@void/image-renderer-takumi';
-import { html } from 'void/html';
-import { ImageResponse } from 'void/image';
-
-export const GET = () =>
-  new ImageResponse(html`<div style="display: flex; font-size: 48px">こんにちは 👋</div>`, {
-    width: 800,
-    height: 400,
-    lang: 'ja',
-    renderer: [takumiRenderer, { emoji: 'twemoji', fallbackFonts: true }],
-  });
-```
-
-| Option                | Default             | Description                                                                                    |
-| --------------------- | ------------------- | ---------------------------------------------------------------------------------------------- |
-| `fallbackFonts`       | `true`              | Downloads font subsets from Google Fonts for missing glyphs.                                   |
-| `emoji`               | `'twemoji'`         | Emoji set: `'twemoji'`, `'blobmoji'`, `'noto'`, `'openmoji'`, `'fluent'`, or `'fluentFlat'`.   |
-| `images.allowUrl`     | No custom filter    | A function that returns `false` to block a remote image or emoji URL.                          |
-| `images.maxBytes`     | `33554432` (32 MiB) | Maximum response size in bytes per image download.                                             |
-| `images.timeout`      | `30000` (30 s)      | Download timeout in milliseconds.                                                              |
-| `images.throwOnError` | `true`              | Fails rendering when a non-emoji image fails to load. Set to `false` to omit the failed image. |
-
-Use [CSS properties supported by Takumi](https://takumi.kane.tw/docs/styles). On Cloudflare, the renderer's WebAssembly and bundled font add to the Worker size, and rendering uses Worker CPU time. [Cache generated images](#cache-generated-images) if the same image is requested frequently.
-
-Node.js and Bun builds include the renderer's WebAssembly file. Deploy the complete `dist` directory, including its assets.
-
-### Takumi fonts
-
-Roboto is bundled and selected by default. It covers Latin, Cyrillic, and Greek. Set `font: 'Geist'` to use the bundled Latin Geist face. Use `font` to select a custom family or an ordered list of families. Custom `fonts` entries take font bytes (`Uint8Array` or `ArrayBuffer`); load the file before passing it to the renderer. Keep reusable font bytes at module scope when practical.
-
-Use WOFF2 instead of WOFF for custom fonts with `takumiRenderer`. WOFF is not supported by this renderer, including on Node.js. The default Browser Run renderer supports both formats.
-
-Takumi can download font subsets from Google Fonts for glyphs such as Japanese, Chinese, Korean, Thai, Arabic, or Hebrew. Set `fallbackFonts: false` in the renderer tuple to skip those downloads. If no available font covers a glyph, it may render as a box. On Workers, downloads can add latency and count toward the [subrequest limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests).
-
-Use `lang` in the image options or on the root element to choose how Han characters are drawn, for example `'ja'`, `'zh-CN'`, `'zh-TW'`, or `'ko'`. Use one Han glyph style per render.
-
-### Takumi emoji and remote images
-
-Takumi downloads emoji artwork as part of rendering. Sets differ in coverage; for example, `noto` does not include country flags. Unavailable emoji are omitted, even when `images.throwOnError` is `true`.
-
-Use `images.allowUrl` to allow only trusted sources when image URLs come from request data.
+See [void-image-takumi](https://github.com/kossnocorp/void-image-takumi) for browser-free rendering.
