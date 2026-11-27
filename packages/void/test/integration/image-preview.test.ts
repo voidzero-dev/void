@@ -1,0 +1,191 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import spawn from 'cross-spawn';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import {
+  createIsolatedPlayground,
+  killChild,
+  spawnFixtureServer,
+  startServer,
+  type IsolatedPlayground,
+} from '../../../../test/integration-helpers.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
+import { readConfig } from '../../src/config.ts';
+
+const repository = join(import.meta.dirname, '..', '..', '..', '..');
+
+const fill = (color: string) =>
+  `<div style={{ width: '100%', height: '100%', background: '${color}' }} />`;
+
+/** Draws red after an await, optionally inside Suspense with a blue fallback. */
+function route(suspense: boolean): string {
+  const content = suspense ? `<Suspense fallback={${fill('blue')}}><Red /></Suspense>` : '<Red />';
+  return `/** @jsxImportSource void/jsx */
+import { defineHandler } from 'void';
+import { ImageResponse } from 'void/image';
+${suspense ? "import { Suspense } from 'void/jsx';\n" : ''}
+async function Red() {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return ${fill('red')};
+}
+
+export const GET = defineHandler(() => new ImageResponse(${content}, { width: 64, height: 64 }));
+`;
+}
+
+/** Decodes an 8-bit, non-interlaced RGB or RGBA PNG. */
+function decodePng(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const data: Array<Uint8Array> = [];
+  for (let offset = 8; offset < bytes.length;) {
+    const length = view.getUint32(offset);
+    const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+    const chunk = bytes.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') {
+      width = view.getUint32(offset + 8);
+      height = view.getUint32(offset + 12);
+      const [depth, colorType, , , interlace] = chunk.subarray(8);
+      if (depth !== 8 || interlace !== 0 || (colorType !== 2 && colorType !== 6)) {
+        throw new Error(`Unsupported PNG format: depth ${depth}, color type ${colorType}`);
+      }
+      channels = colorType === 6 ? 4 : 3;
+    } else if (type === 'IDAT') {
+      data.push(chunk);
+    }
+    offset += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const pixels = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const value = raw[y * (stride + 1) + 1 + x]!;
+      const left = x >= channels ? pixels[y * stride + x - channels]! : 0;
+      const up = y > 0 ? pixels[(y - 1) * stride + x]! : 0;
+      const upLeft = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels]! : 0;
+      const paeth = () => {
+        const p = left + up - upLeft;
+        const [a, b, c] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - upLeft)];
+        return a <= b && a <= c ? left : b <= c ? up : upLeft;
+      };
+      const predictor = [0, left, up, (left + up) >> 1, paeth()][filter!]!;
+      pixels[y * stride + x] = (value + predictor) & 0xff;
+    }
+  }
+  return {
+    width,
+    height,
+    pixel(x: number, y: number) {
+      const start = (y * width + x) * channels;
+      return Array.from(pixels.subarray(start, start + 3));
+    },
+  };
+}
+
+describe('image generation while prerendering', () => {
+  let fixture: IsolatedPlayground | undefined;
+
+  afterAll(() => {
+    fixture?.cleanup();
+  });
+
+  it('renders an image through the local Browser Run binding during vp build', () => {
+    fixture = createIsolatedPlayground(repository, 'playground/image-gen');
+    writeFileSync(
+      join(fixture.root, 'void.config.ts'),
+      renderVoidConfig({ ...readConfig(fixture.root), output: 'static' }),
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/prerendered-image.server.ts'),
+      `import { defineHandler } from 'void';
+import { html } from 'void/html';
+import { renderImage } from 'void/image';
+
+export const prerender = true;
+
+export const loader = defineHandler(async () => {
+  const png = await renderImage(
+    html\`<div style="width: 100%; height: 100%; background: red"></div>\`,
+    { width: 4, height: 4 },
+  );
+  return { src: \`data:image/png;base64,\${btoa(String.fromCharCode(...png))}\` };
+});
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/prerendered-image.tsx'),
+      `export default function Page({ src }: { src: string }) {
+  return <img id="prerendered" src={src} />;
+}
+`,
+    );
+    const result = spawn.sync('vp', ['build'], {
+      cwd: fixture.root,
+      encoding: 'utf8',
+      timeout: 120_000,
+      env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+
+    const page = readdirSync(fixture.root, { recursive: true, encoding: 'utf8' }).find(
+      (file) =>
+        !file.includes('node_modules') &&
+        /(?:^|[\\/])prerendered-image(?:\.html|[\\/]index\.html)$/.test(file),
+    );
+    expect(page, 'prerendered HTML file').toBeDefined();
+    const src = /id="prerendered" src="data:image\/png;base64,([^"]+)"/.exec(
+      readFileSync(join(fixture.root, page!), 'utf8'),
+    )?.[1];
+    expect(src, 'image data URL in the prerendered page').toBeDefined();
+    const image = decodePng(Buffer.from(src!, 'base64'));
+    expect([image.width, image.height]).toEqual([4, 4]);
+    expect(image.pixel(2, 2)).toEqual([255, 0, 0]);
+  }, 150_000);
+});
+
+describe('image generation in vp preview', () => {
+  let fixture: IsolatedPlayground;
+  let child: ReturnType<typeof spawn> | undefined;
+  let base: string;
+
+  beforeAll(async () => {
+    fixture = createIsolatedPlayground(repository, 'playground/image-gen');
+    writeFileSync(join(fixture.root, 'routes/async-red.tsx'), route(false));
+    writeFileSync(join(fixture.root, 'routes/suspense-red.tsx'), route(true));
+    execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    const server = await startServer((port) => {
+      child = spawnFixtureServer(fixture.root, 'preview', port);
+      return child;
+    }, 30_000);
+    base = server.base;
+  }, 120_000);
+
+  afterAll(async () => {
+    if (child) {
+      await killChild(child);
+    }
+    fixture?.cleanup();
+  });
+
+  it.each([
+    ['an async component', '/async-red'],
+    ['an async component inside Suspense', '/suspense-red'],
+  ])(
+    'draws the resolved content of %s',
+    async (_name, path) => {
+      const response = await fetch(`${base}${path}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('image/png');
+      const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+      expect([image.width, image.height]).toEqual([64, 64]);
+      expect(image.pixel(32, 32)).toEqual([255, 0, 0]);
+    },
+    60_000,
+  );
+});

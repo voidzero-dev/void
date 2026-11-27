@@ -295,6 +295,39 @@ export default {
       '/from-migrated-db',
     ]);
   }, 60_000);
+
+  // Prerendered pages and images can render through void/image.
+  it('provides the Browser Run binding of the built Worker', async () => {
+    const root = createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    mkdirSync(workerDir, { recursive: true });
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        main: 'index.js',
+        compatibility_date: '2026-02-12',
+        browser: { binding: 'BROWSER' },
+      }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/__void/prerender-paths' || env.__VOID_PRERENDER !== '1') {
+      return new Response('Not Found', { status: 404 });
+    }
+    return Response.json({ paths: [typeof env.BROWSER?.quickAction === 'function' ? '/browser' : '/no-browser'] });
+  },
+};
+`,
+    );
+
+    await expect(
+      collectPrerenderPaths({ root, workerDir, persistDir: join(root, '.void') }),
+    ).resolves.toEqual(['/browser']);
+  }, 60_000);
 });
 
 describe('buildPrerenderBindings', () => {

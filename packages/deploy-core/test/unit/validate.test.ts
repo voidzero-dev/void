@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { validateManifestShape } from '../../src/index.ts';
+import { SUPPORTED_MANIFEST_VERSIONS, validateManifestShape } from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
 describe('D1 read replication', () => {
@@ -165,6 +165,56 @@ describe('custom Durable Object declarations', () => {
     expect(validateManifestShape({ ...manifest(), vars: { WORKSPACE: 'value' } })).toContain(
       'unique',
     );
+  });
+});
+
+// Browser Run requires manifest v6: platforms that support only v3–v5 reject
+// the deployment instead of uploading a Worker without the binding.
+describe('Browser Run binding', () => {
+  it('is supported by this platform', () => {
+    expect(SUPPORTED_MANIFEST_VERSIONS).toContain(6);
+  });
+  it.each([3, 4, 5])('requires manifest v6 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { browser: 'BROWSER' } })).toContain(
+      'version 6',
+    );
+  });
+  it('accepts a binding name with R2 location hints and Durable Objects in v6', () => {
+    expect(
+      validateManifestShape({
+        version: 6,
+        bindings: { r2: ['STORAGE'], browser: 'BROWSER' },
+        storage: { locationHint: 'apac' },
+        durableObjects: {
+          bindings: [
+            { bindingName: 'WORKSPACE', className: 'WorkspaceDurableObject', storage: 'sqlite' },
+          ],
+        },
+      }),
+    ).toBeNull();
+  });
+  it.each([42, '', true, ['BROWSER'], '__VOID_PROXY', 'ASSETS', 'NOT-AN-IDENTIFIER'])(
+    'rejects the binding name %j',
+    (browser) => {
+      expect(validateManifestShape({ version: 6, bindings: { browser } })).toContain(
+        'bindings.browser',
+      );
+    },
+  );
+  it.each([
+    ['a var', { bindings: { browser: 'BROWSER' }, vars: { BROWSER: 'x' } }],
+    ['a KV binding', { bindings: { kv: ['BROWSER'], browser: 'BROWSER' } }],
+    [
+      'a Durable Object',
+      {
+        bindings: { browser: 'BROWSER' },
+        durableObjects: {
+          bindings: [{ bindingName: 'BROWSER', className: 'Browser', storage: 'sqlite' }],
+        },
+      },
+    ],
+  ])('rejects a binding name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 6, ...fields })).toContain('unique');
   });
 });
 

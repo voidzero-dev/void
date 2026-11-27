@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { setImmediate } from 'node:timers/promises';
 import { jsx } from 'hono/jsx';
+import { Suspense } from 'hono/jsx/streaming';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { html } from '../../src/runtime/html.ts';
@@ -8,9 +10,42 @@ import {
   OgImageResponse,
   renderImage,
   renderOgImage,
+  type ImageRenderer,
 } from '../../src/runtime/image/index.ts';
 
 const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, ...new Uint8Array(16));
+
+/**
+ * Runs an ES module body outside Vitest's rejection listener, where Node must
+ * survive with strict unhandled-rejection handling. The body can reject
+ * `promise` with `failure`.
+ */
+function runInStrictNode(body: string): void {
+  const source = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
+  const script = `
+    import assert from 'node:assert/strict';
+    import { setImmediate } from 'node:timers/promises';
+    import { Fragment, jsx } from 'hono/jsx/jsx-runtime';
+    import { Suspense } from 'hono/jsx/streaming';
+    import { envContext } from ${source('../../src/runtime/env/raw.ts')};
+    import { html } from ${source('../../src/runtime/html.ts')};
+    import { ImageResponse } from ${source('../../src/runtime/image/generate/image-response.ts')};
+    import { renderImage } from ${source('../../src/runtime/image/generate/render-image.ts')};
+    const png = Uint8Array.of(${png.join(', ')});
+    const { promise, reject } = Promise.withResolvers();
+    const failure = new Error('async template failed');
+    ${body}
+  `;
+  const child = spawnSync(
+    process.execPath,
+    ['--unhandled-rejections=strict', '--input-type=module', '--eval', script],
+    // Resolve hono from this package, as an app resolves it from its own.
+    { cwd: new URL('../..', import.meta.url), encoding: 'utf8', timeout: 10_000 },
+  );
+  expect(child.error).toBeUndefined();
+  expect(child.stderr).toBe('');
+  expect(child.status).toBe(0);
+}
 
 describe('void/image', () => {
   it('selects an explicit renderer lazily and forwards only rendering options', async () => {
@@ -30,6 +65,28 @@ describe('void/image', () => {
     expect(renderer).toHaveBeenLastCalledWith(input, { width: 320, height: 630 });
   });
 
+  it('passes tuple settings alongside the shared settings', async () => {
+    const calls = vi.fn();
+    const renderer: ImageRenderer<'Roboto', Uint8Array, { palette: Array<string> }> = async (
+      input,
+      options,
+    ) => {
+      calls(input, options);
+      return png;
+    };
+    const input = html`<div>Hello</div>`;
+    await renderImage(input, {
+      width: 320,
+      height: 200,
+      renderer: [renderer, { palette: ['#f00'] }],
+    });
+    expect(calls).toHaveBeenCalledExactlyOnceWith(input, {
+      width: 320,
+      height: 200,
+      palette: ['#f00'],
+    });
+  });
+
   it('does not start a render if the body is cancelled before reading', async () => {
     const renderer = vi.fn(async () => png);
     const response = new ImageResponse(html`<div>Hello</div>`, {
@@ -41,30 +98,28 @@ describe('void/image', () => {
     expect(renderer).not.toHaveBeenCalled();
   });
 
-  it.each(['unread', 'cancelled', 'read later'] as const)(
-    'handles a rejected async template in a %s response without crashing Node',
-    (state) => {
-      const responseModule = new URL(
-        '../../src/runtime/image/generate/image-response.ts',
-        import.meta.url,
-      ).href;
-      const htmlModule = new URL('../../src/runtime/html.ts', import.meta.url).href;
-      // Run outside Vitest's rejection listener: Node must survive with strict
-      // unhandled-rejection handling, even if nobody ever consumes the body.
-      const script = `
-        import assert from 'node:assert/strict';
-        import { setImmediate } from 'node:timers/promises';
-        import { ImageResponse } from ${JSON.stringify(responseModule)};
-        import { html } from ${JSON.stringify(htmlModule)};
-        const { promise, reject } = Promise.withResolvers();
-        const failure = new Error('async template failed');
+  const inputs = {
+    'async template': 'html`<div>${promise}</div>`',
+    // `<p>{promise}</p>` and a nested `<><div><p>{promise}</p></div></>` in TSX.
+    'JSX child': "jsx('p', { children: promise })",
+    'nested JSX child':
+      "jsx(Fragment, { children: [jsx('div', { children: jsx('p', { children: [promise] }) })] })",
+  };
+  it.each(
+    Object.keys(inputs).flatMap((input) =>
+      (['unread', 'cancelled', 'read later'] as const).map((state) => [input, state] as const),
+    ),
+  )('handles a rejected %s in a %s response without crashing Node', (input, state) => {
+    runInStrictNode(`
         let renders = 0;
-        const response = new ImageResponse(html\`<div>\${promise}</div>\`, {
+        const response = new ImageResponse(${inputs[input as keyof typeof inputs]}, {
           width: 320,
           height: 200,
           renderer: async (input) => {
             renders++;
-            await input;
+            // Resolve the input like a renderer: templates reject when awaited,
+            // JSX when it is stringified.
+            await (await input).toString();
             return new Uint8Array();
           },
         });
@@ -80,15 +135,75 @@ describe('void/image', () => {
           assert.equal(errors.length, 1);
           assert.equal(errors[0][1], failure);
         }
-      `;
-      const child = spawnSync(
-        process.execPath,
-        ['--unhandled-rejections=strict', '--input-type=module', '--eval', script],
-        { encoding: 'utf8', timeout: 10_000 },
-      );
-      expect(child.error).toBeUndefined();
-      expect(child.stderr).toBe('');
-      expect(child.status).toBe(0);
+      `);
+  });
+
+  it('rejects a render whose Suspense content fails, without a screenshot or crash', () => {
+    runInStrictNode(`
+        let screenshots = 0;
+        const quickAction = async () => {
+          screenshots++;
+          return new Response(png);
+        };
+        const Failing = async () => {
+          await promise;
+          return jsx('p', { children: 'loaded' });
+        };
+        const input = jsx(Suspense, { fallback: 'loading', children: jsx(Failing, {}) });
+        const outcome = envContext
+          .run({ BROWSER: { quickAction } }, () => renderImage(input, { width: 2, height: 2 }))
+          .then(() => 'resolved', (error) => error);
+        await setImmediate();
+        reject(failure);
+        assert.equal(await outcome, failure);
+        assert.equal(screenshots, 0);
+      `);
+  });
+
+  it.each(['unread', 'cancelled'] as const)(
+    'survives failing Suspense content inside a template in a %s response',
+    (state) => {
+      runInStrictNode(`
+        let renders = 0;
+        const Failing = async () => {
+          await promise;
+          return jsx('p', { children: 'loaded' });
+        };
+        // The template starts the component; its error surfaces only through
+        // Hono's Suspense callback, not through the template's own promise.
+        const input = html\`<main>\${jsx(Suspense, { fallback: 'loading', children: jsx(Failing, {}) })}</main>\`;
+        const response = new ImageResponse(input, {
+          width: 2,
+          height: 2,
+          renderer: async () => {
+            renders++;
+            return png;
+          },
+        });
+        if (${JSON.stringify(state)} === 'cancelled') await response.body.cancel();
+        await setImmediate();
+        reject(failure);
+        await setImmediate();
+        assert.equal(renders, 0);
+      `);
+    },
+  );
+
+  it.each([
+    ['invalid dimensions', '{ BROWSER: { quickAction: async () => new Response(png) } }', 0],
+    ['a missing Browser Run binding', '{}', 2],
+  ])(
+    'survives an async template that rejects after renderImage fails on %s',
+    (_reason, env, width) => {
+      runInStrictNode(`
+        const outcome = envContext
+          .run(${env}, () => renderImage(html\`<p>\${promise}</p>\`, { width: ${width}, height: 2 }))
+          .then(() => 'resolved', (error) => error);
+        const error = await outcome;
+        assert.ok(error instanceof Error && error !== failure, String(error));
+        reject(failure);
+        await setImmediate();
+      `);
     },
   );
 
@@ -171,6 +286,38 @@ describe('void/image', () => {
         html: expect.stringContaining('font-weight:700;font-size:32px">&lt;text&gt;</div>'),
       }),
     );
+  });
+
+  it('screenshots resolved Suspense content instead of its fallback', async () => {
+    const quickAction = vi.fn(
+      async (_action: string, _options: BrowserRunScreenshotOptions) => new Response(png),
+    );
+    let load!: () => void;
+    const loaded = new Promise<void>((resolve) => (load = resolve));
+    const component = vi.fn(async () => {
+      await loaded;
+      return jsx('div', { style: { background: 'red' } }, '<loaded>');
+    });
+    const input = jsx(Suspense, {
+      fallback: jsx('div', { style: { background: 'blue' } }, 'loading'),
+      children: jsx(component, {}),
+    });
+    const rendering = envContext.run({ BROWSER: { quickAction } }, () =>
+      renderImage(input, { width: 320, height: 200 }),
+    );
+    await setImmediate();
+    expect(quickAction).not.toHaveBeenCalled();
+    load();
+    await rendering;
+
+    expect(component).toHaveBeenCalledTimes(1);
+    const [, options] = quickAction.mock.calls[0]!;
+    if (!('html' in options)) {
+      throw new Error('Expected Browser Run to receive an HTML document.');
+    }
+    expect(options.html).toContain('background:red">&lt;loaded&gt;</div>');
+    expect(options.html).not.toContain('loading');
+    expect(options.html).not.toContain('<template id="H:');
   });
 
   it('reports the missing Browser Run binding', async () => {

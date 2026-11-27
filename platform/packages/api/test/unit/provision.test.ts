@@ -540,6 +540,23 @@ describe('provisionBindings', () => {
     });
   });
 
+  it('attaches the Browser Run binding the app configured', async () => {
+    // Proposed manifest field: the app's Browser Run binding name.
+    const manifest = { version: 6, bindings: { browser: 'BROWSER' } } as DeployManifest;
+
+    const bindings = await provisionBindings(
+      mockDb,
+      ACCOUNT_ID,
+      API_TOKEN,
+      PROJECT_ID,
+      manifest,
+      'void-proxy',
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+    );
+
+    expect(bindings).toContainEqual({ type: 'browser', name: 'BROWSER' });
+  });
+
   it('provisions only missing resources when some already exist', async () => {
     const existingResources: Array<Resource> = [
       {
