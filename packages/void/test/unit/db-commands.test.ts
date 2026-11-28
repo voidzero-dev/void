@@ -298,6 +298,32 @@ describe('void db drizzle-kit subprocesses', () => {
     expect(authSchema).toContain('export const verificationTable = sqliteTable("verification"');
   });
 
+  it('includes generated Better Auth tables in push', async () => {
+    const root = createDrizzleProjectRoot();
+    writeFileSync(
+      join(root, 'void.json'),
+      JSON.stringify({ auth: { providers: ['email'] } }, null, 2),
+    );
+
+    await runDbCommand(root, { action: 'push' });
+
+    const config = JSON.parse(readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'));
+    expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
+  });
+
+  it('removes a stale Better Auth schema from push when auth is disabled', async () => {
+    const root = createDrizzleProjectRoot();
+    const authSchema = join(root, '.void', 'better-auth-schema.ts');
+    mkdirSync(join(root, '.void'), { recursive: true });
+    writeFileSync(authSchema, 'export const stale = {};\n');
+
+    await runDbCommand(root, { action: 'push' });
+
+    const config = JSON.parse(readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'));
+    expect(config.schema).toBe('./db/schema.ts');
+    expect(existsSync(authSchema)).toBe(false);
+  });
+
   it('rejects invalid generated SQLite SQL and restores migration artifacts', async () => {
     const root = createDrizzleProjectRoot();
     const migrations = join(root, 'db', 'migrations');

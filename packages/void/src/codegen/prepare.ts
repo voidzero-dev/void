@@ -151,3 +151,9 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
 
   return { written, removed };
 }
+
+export async function prepareAuthSchemas(root: string): Promise<Array<string> | undefined> {
+  await prepareProject(root);
+  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
+  return existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
+}

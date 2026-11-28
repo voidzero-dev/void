@@ -176,16 +176,20 @@ async function runDrizzleKitWithDatabaseUrl(
   url: string,
   dialect: DatabaseDialect,
   command: 'push' | 'studio',
+  additionalSchemas?: Array<string>,
 ): Promise<void> {
   const { withPrivateDrizzleConfig } = await import('../drizzle/config.ts');
-  const succeeded = withPrivateDrizzleConfig(root, url, dialect, (configPath) => {
+  const run = (configPath: string) => {
     try {
       runDrizzleKit(root, command, configPath);
       return true;
     } catch {
       return false;
     }
-  });
+  };
+  const succeeded = additionalSchemas
+    ? withPrivateDrizzleConfig(root, url, dialect, run, { additionalSchemas })
+    : withPrivateDrizzleConfig(root, url, dialect, run);
   if (!succeeded) {
     process.exit(1);
   }
@@ -465,16 +469,18 @@ async function runConnect(
 }
 
 async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
+  const { prepareAuthSchemas } = await import('../codegen/prepare.ts');
+  const additionalSchemas = await prepareAuthSchemas(root);
   if (dialect !== 'sqlite') {
     const url = getLocalDatabaseUrl(root, dialect);
-    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push');
+    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', additionalSchemas);
     return;
   }
 
   const { writeDrizzleConfig } = await import('../drizzle/config.ts');
   const { databasePath: dbPath } = getLocalD1Target(root);
   mkdirSync(dirname(dbPath), { recursive: true });
-  const configPath = writeDrizzleConfig(root, dbPath);
+  const configPath = writeDrizzleConfig(root, dbPath, 'sqlite', { additionalSchemas });
 
   try {
     runDrizzleKit(root, 'push', configPath);
@@ -484,15 +490,13 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
-  const { prepareProject } = await import('../codegen/prepare.ts');
+  const { prepareAuthSchemas } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
 
   // Generate the auth schema, then include those tables in Drizzle Kit's schema input. This makes
   // Better Auth tables ordinary, reviewable migration SQL instead of a deploy-time
   // side effect. `prepareProject` removes a stale file when auth is no longer enabled.
-  await prepareProject(root);
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-  const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
+  const additionalSchemas = await prepareAuthSchemas(root);
 
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
     additionalSchemas,

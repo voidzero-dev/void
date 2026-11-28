@@ -35,6 +35,7 @@ const cliUnitTests = [
 const sdkPgliteUnitTests = [
   'packages/void/test/unit/auth-migrations.test.ts',
   'packages/void/test/unit/db-export-roundtrip.test.ts',
+  'packages/void/test/unit/db-push.test.ts',
   'packages/void/test/unit/db-request-pool.test.ts',
   'packages/void/test/unit/db-reset-pg.test.ts',
   'packages/void/test/unit/platform-database-lock.test.ts',

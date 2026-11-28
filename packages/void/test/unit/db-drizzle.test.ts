@@ -125,10 +125,11 @@ describe('void db push', () => {
   );
 
   it(
-    'preserves local D1 migration bookkeeping tables when adding a column',
+    'preserves local D1 migration bookkeeping and auth data when adding a column',
     { timeout: drizzleTimeout },
     async () => {
       await useInstalledDrizzleKit();
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
       await runDbCommand(root, { action: 'generate' });
       await runDbCommand(root, { action: 'migrate' });
       writeFileSync(
@@ -142,6 +143,8 @@ export const table = sqliteTable('items', { id: integer('id').primaryKey(), labe
       const db = await openSqliteDatabase(databasePath);
       const tables = ['_void_migration_attempts', '_void_migration_fences', '_void_migration_lock'];
       try {
+        db.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+          VALUES ('one', 'Ada', 'ada@example.invalid', 0, 1, 1);`);
         for (const table of tables) {
           db.exec(`CREATE TABLE "${table}" (value TEXT PRIMARY KEY);
             INSERT INTO "${table}" VALUES ('keep');`);
@@ -156,6 +159,14 @@ export const table = sqliteTable('items', { id: integer('id').primaryKey(), labe
         for (const table of tables) {
           expect(db.prepare(`SELECT * FROM "${table}"`).all()).toEqual([{ value: 'keep' }]);
         }
+        expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual(
+          expect.arrayContaining(
+            ['user', 'account', 'session', 'verification'].map((name) => ({ name })),
+          ),
+        );
+        expect(db.prepare('SELECT id, email FROM "user"').all()).toEqual([
+          { id: 'one', email: 'ada@example.invalid' },
+        ]);
       } finally {
         db.close();
       }
