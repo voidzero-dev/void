@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
@@ -1973,6 +1973,7 @@ export function resolveProjectInstall(
 export async function installProjectDependencies(
   root: string,
   install: ProjectInstall,
+  report: Pick<InitReport, 'unfinished'> = { unfinished: undefined },
 ): Promise<number> {
   const { installer, command, args } = install;
   const result = await runBehindSpinner(
@@ -1983,6 +1984,23 @@ export async function installProjectDependencies(
       cwd: root,
       shell: command !== process.execPath && process.platform === 'win32',
       failed: `Failed to install dependencies with ${installer}`,
+    },
+    (directory) => {
+      try {
+        const { npm_config_workspace: _lower, NPM_CONFIG_WORKSPACE: _upper, ...env } = process.env;
+        const shell = process.platform === 'win32';
+        const options = { cwd: root, shell, env, stdio: 'pipe' as const, timeout: 10_000 };
+        const npmPrefix = execFileSync('npm', ['--force', '--workspaces=null', 'prefix'], options);
+        const npmrc = join(npmPrefix.toString().replace(/\r?\n$/, ''), '.npmrc');
+        writeFileSync(join(directory, '.npmrc'), existsSync(npmrc) ? readFileSync(npmrc) : '');
+        const prefix = resolve(directory);
+        const prefixArg = shell ? quoteShellArgument(prefix) : prefix;
+        const retryHint = '$& --prefix .void --workspaces=false';
+        report.unfinished = report.unfinished?.replace(commandInProject(root, 'npx'), retryHint);
+        return { args: ['--prefix', prefixArg, '--workspaces=false', ...args], env };
+      } catch {
+        return undefined;
+      }
     },
   );
 
@@ -2951,7 +2969,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     report.unfinished = migrationMode
       ? `Run \`${manualInstall}\`, then \`${manualMigration}\` to finish setup`
       : `Run \`${manualInstall}\` to finish setup`;
-    const duration = await installProjectDependencies(root, install);
+    const duration = await installProjectDependencies(root, install, report);
     report.done(`Installed dependencies in ${formatDuration(duration)}`);
   } else if (packageDependencyRemoved && !workspaceSubpackageSkip) {
     // The project is installed, so its user has a way to run the installer.
