@@ -123,6 +123,44 @@ describe('void db push', () => {
       }
     },
   );
+
+  it(
+    'preserves local D1 migration bookkeeping tables when adding a column',
+    { timeout: drizzleTimeout },
+    async () => {
+      await useInstalledDrizzleKit();
+      await runDbCommand(root, { action: 'generate' });
+      await runDbCommand(root, { action: 'migrate' });
+      writeFileSync(
+        join(root, 'db/schema.ts'),
+        `import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+export const table = sqliteTable('items', { id: integer('id').primaryKey(), label: text() });
+`,
+      );
+      const { databasePath } = getLocalD1Target(root);
+      mkdirSync(dirname(databasePath), { recursive: true });
+      const db = await openSqliteDatabase(databasePath);
+      const tables = ['_void_migration_attempts', '_void_migration_fences', '_void_migration_lock'];
+      try {
+        for (const table of tables) {
+          db.exec(`CREATE TABLE "${table}" (value TEXT PRIMARY KEY);
+            INSERT INTO "${table}" VALUES ('keep');`);
+        }
+
+        await runDbCommand(root, { action: 'push' });
+
+        expect(outro).toHaveBeenCalledWith(successMessage, expect.anything());
+        expect(db.prepare('PRAGMA table_info(items)').all()).toContainEqual(
+          expect.objectContaining({ name: 'label' }),
+        );
+        for (const table of tables) {
+          expect(db.prepare(`SELECT * FROM "${table}"`).all()).toEqual([{ value: 'keep' }]);
+        }
+      } finally {
+        db.close();
+      }
+    },
+  );
 });
 
 describe('void db generate', () => {

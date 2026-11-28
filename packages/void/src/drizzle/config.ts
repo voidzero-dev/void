@@ -15,7 +15,13 @@ export const PLACEHOLDER_DB_URL: Record<DrizzleDialect, string> = {
 };
 
 const PUSH_TABLES_FILTER: Record<DrizzleDialect, Array<string>> = {
-  sqlite: ['!_void_migrations', '!_migrations'],
+  sqlite: [
+    '!_void_migrations',
+    '!_migrations',
+    '!_void_migration_attempts',
+    '!_void_migration_fences',
+    '!_void_migration_lock',
+  ],
   postgresql: ['!_void_migrations'],
   mysql: ['!_void_migrations', '!_void_migration_lock'],
 };
