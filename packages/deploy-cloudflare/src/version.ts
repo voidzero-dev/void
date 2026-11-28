@@ -1201,7 +1201,6 @@ type InternalCloudflareVersionActivationOptions = CloudflareVersionActivationOpt
   candidateSecretsFilePath?: string;
 };
 
-/** Upload, probe, and atomically activate a verified Worker Version. */
 /**
  * Report, before remote changes such as database migrations, whether activation can keep the
  * live traffic settings. It is false only when the authored config leaves `routes`,
@@ -1241,6 +1240,7 @@ export async function canPreserveCloudflareTraffic(options: {
   );
 }
 
+/** Upload, probe, and atomically activate a verified Worker Version. */
 export async function activateCloudflareVersion(
   options: CloudflareVersionActivationOptions,
 ): Promise<CloudflareVersionActivation> {

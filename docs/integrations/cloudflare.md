@@ -134,14 +134,14 @@ Apps using email need `email.from` in `void.config.ts`. Void reviews the domain'
 
 Set these CI secrets and variables as needed:
 
-| Name                                             | When needed                                                                                                                                                                               |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CLOUDFLARE_API_TOKEN`                           | Required. Workers Admin for the first deploy, or Workers Editor to deploy to an existing Worker.                                                                                          |
-| `CLOUDFLARE_ACCOUNT_ID`                          | When the token can access several accounts.                                                                                                                                               |
-| `DATABASE_URL`                                   | PostgreSQL and MySQL provisioning and migrations.                                                                                                                                         |
-| `CLOUDFLARE_WORKERS_SUBDOMAIN`                   | When workers.dev is enabled and the version has no preview URL. Use `my-team` or `my-team.workers.dev`. An account subdomain does not create a readiness URL when `workers_dev` is false. |
-| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | When Cloudflare Access protects the readiness URL.                                                                                                                                        |
-| `CF_ACCESS_READINESS_ORIGIN`                     | When Access protects a route or Custom Domain and `workers_dev` is `false`. See [Cloudflare Access](#cloudflare-access).                                                                  |
+| Name                                             | When needed                                                                                                                                                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLOUDFLARE_API_TOKEN`                           | Required. Workers Admin for the first deploy, or Workers Editor to deploy to an existing Worker.                                                                                                                                      |
+| `CLOUDFLARE_ACCOUNT_ID`                          | When the token can access several accounts.                                                                                                                                                                                           |
+| `DATABASE_URL`                                   | PostgreSQL and MySQL provisioning and migrations.                                                                                                                                                                                     |
+| `CLOUDFLARE_WORKERS_SUBDOMAIN`                   | When workers.dev is enabled, the version has no preview URL, and Void cannot look up the account subdomain. Use `my-team` or `my-team.workers.dev`. An account subdomain does not create a readiness URL when `workers_dev` is false. |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | When Cloudflare Access protects the readiness URL.                                                                                                                                                                                    |
+| `CF_ACCESS_READINESS_ORIGIN`                     | When Access protects a route or Custom Domain and `workers_dev` is `false`. See [Cloudflare Access](#cloudflare-access).                                                                                                              |
 
 Grant **Workers → Admin** for the account when Void creates the Worker. For subsequent deploys, **Workers → Editor** is enough for the Worker itself. Add **Workers Routes Write** for each zone where the deploy adds, updates, or removes a route or Custom Domain. Grant access to any resources Void reads or provisions, such as D1 or KV. See [Cloudflare Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
@@ -250,11 +250,11 @@ Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yar
 
 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) runs `void deploy` on every push to your production branch. In the Cloudflare dashboard, go to **Workers & Pages**, then create a Worker from your repository or open an existing Worker and connect it under **Settings** > **Build**. Use these build settings:
 
-| Setting        | Value                                                    |
-| -------------- | -------------------------------------------------------- |
-| Build command  | Leave empty. `void deploy` builds the app.               |
-| Deploy command | `npx void deploy --platform cloudflare`                  |
-| Root directory | The folder with `void.config.ts`, if it is not the root. |
+| Setting        | Value                                             |
+| -------------- | ------------------------------------------------- |
+| Build command  | Leave empty. `void deploy` builds the app.        |
+| Deploy command | `npx void deploy --platform cloudflare`           |
+| Root directory | The app folder, if it is not the repository root. |
 
 The Worker name in Workers Builds must match the name Void deploys: `cloudflare.name` in `void.config.ts`, or your `package.json` name. If `void.config.ts` sets `cloudflare.account_id`, it must be the account that runs the build. Void stops before building when either differs and names the setting to change.
 
