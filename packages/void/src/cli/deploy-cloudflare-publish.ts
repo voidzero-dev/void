@@ -17,13 +17,14 @@ import {
 } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareMigration } from './deploy-cloudflare-migrate.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
+import { readCloudflareEnvApiToken } from './deploy-cloudflare-token.ts';
 import { log } from './deploy-helpers.ts';
 import { formatCloudflareSandboxUnavailable, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
 import { formatDeploySummary } from './deploy-summary.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { note } from './output.ts';
-import { writeDeployOutputEntry } from './workers-builds.ts';
+import { reconfirmWorkersBuildsPlaceholder, writeDeployOutputEntry } from './workers-builds.ts';
 import type { WorkersBuildsContext } from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
@@ -83,6 +84,18 @@ export async function publishCloudflareWorker(input: {
     });
   verifyTarget();
   if (usesCf && !cfUploaderIsPinned()) {
+    return exit(1);
+  }
+  const placeholderChanged = await reconfirmWorkersBuildsPlaceholder({
+    placeholderVersionId: workersBuildsPlaceholderVersionId,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if (placeholderChanged) {
+    log.error(placeholderChanged);
     return exit(1);
   }
   let appliedMigrations = 0;

@@ -7,6 +7,7 @@ import {
   confirmWorkersBuildsWorker,
   readWorkersBuildsContext,
   readWorkersBuildsPlaceholderVersion,
+  reconfirmWorkersBuildsPlaceholder,
   resolveDeployOutputFile,
   withRecordedWorkersBuildsEnv,
   workersBuildsAccountMismatch,
@@ -269,7 +270,10 @@ describe('Workers Builds placeholder Worker', () => {
       version: {
         id: STUB_VERSION,
         annotations: { 'workers/triggered_by': 'upload' },
-        resources: { bindings: [], script: { last_deployed_from: 'dash_template' } },
+        resources: {
+          bindings: [],
+          script: { handlers: ['fetch'], named_handlers: [], last_deployed_from: 'dash_template' },
+        },
       },
       domains: [],
       scripts: [{ id: 'my-app', routes: null }],
@@ -313,11 +317,36 @@ describe('Workers Builds placeholder Worker', () => {
       (fixture) => {
         fixture.version.resources = {
           bindings: [{ type: 'kv_namespace', name: 'KV' }],
+          script: { handlers: ['fetch'], last_deployed_from: 'dash_template' },
+        };
+      },
+      (fixture) => {
+        fixture.version.resources = {
+          bindings: [],
+          script: { handlers: ['fetch'], last_deployed_from: 'dash' },
+        };
+      },
+      (fixture) => {
+        fixture.version.resources = {
+          bindings: [],
+          script: { handlers: ['fetch', 'scheduled'], last_deployed_from: 'dash_template' },
+        };
+      },
+      (fixture) => {
+        fixture.version.resources = {
+          bindings: [],
           script: { last_deployed_from: 'dash_template' },
         };
       },
       (fixture) => {
-        fixture.version.resources = { bindings: [], script: { last_deployed_from: 'dash' } };
+        fixture.version.resources = {
+          bindings: [],
+          script: {
+            handlers: ['fetch'],
+            named_handlers: [{ name: 'Counter', handlers: ['fetch'] }],
+            last_deployed_from: 'dash_template',
+          },
+        };
       },
       (fixture) => {
         fixture.version.annotations = { 'workers/message': 'Edited in the dashboard' };
@@ -353,6 +382,28 @@ describe('Workers Builds placeholder Worker', () => {
       change(fixture);
       await expect(read(respond(fixture))).resolves.toBeNull();
     }
+  });
+
+  it('reconfirms the placeholder right before activation', async () => {
+    const reconfirm = (placeholderVersionId: string | null, fetchImpl: typeof fetch) =>
+      reconfirmWorkersBuildsPlaceholder({
+        placeholderVersionId,
+        workerName: 'my-app',
+        accountId: 'account-1',
+        apiBaseUrl: API,
+        token: 'builds-token',
+        fetchImpl,
+      });
+    const unchanged = respond(placeholder());
+    await expect(reconfirm(STUB_VERSION, unchanged)).resolves.toBeNull();
+    const notAdopting = respond(placeholder());
+    await expect(reconfirm(null, notAdopting)).resolves.toBeNull();
+    expect(notAdopting).not.toHaveBeenCalled();
+    const changed = placeholder();
+    changed.domains = [{ hostname: 'app.example.com', service: 'my-app' }];
+    await expect(reconfirm(STUB_VERSION, respond(changed))).resolves.toContain(
+      'the Worker "my-app" changed during the build',
+    );
   });
 
   it('reads the newest deployment', async () => {

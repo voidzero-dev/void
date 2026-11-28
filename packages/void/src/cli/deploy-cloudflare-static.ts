@@ -80,6 +80,7 @@ import { deleteEnvVarCaseAware } from './provision.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
 import {
   confirmWorkersBuildsWorker,
+  reconfirmWorkersBuildsPlaceholder,
   workersBuildsTargetMismatch,
   workersBuildsVersionSource,
   writeDeployOutputEntry,
@@ -587,6 +588,18 @@ export async function runCloudflareStaticDeploy(
     workerName,
   });
   if (usesCf && !cfUploaderIsPinned()) {
+    return exit(1);
+  }
+  const placeholderChanged = await reconfirmWorkersBuildsPlaceholder({
+    placeholderVersionId: buildsWorker.placeholderVersionId,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if (placeholderChanged) {
+    log.error(placeholderChanged);
     return exit(1);
   }
   const message =

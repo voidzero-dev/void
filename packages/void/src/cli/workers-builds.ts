@@ -162,7 +162,8 @@ const DASHBOARD_TEMPLATE_SOURCE = 'dash_template';
  * The production version of the hello-world Worker that the Cloudflare dashboard creates before
  * the first Workers Builds deploy, or null when the Worker is anything else or cannot be read.
  * The proof: one version serves all traffic, the dashboard uploaded it from a template, it has
- * no bindings and no Void deploy message, and the Worker has no routes or Custom Domains.
+ * only a fetch handler, no bindings and no Void deploy message, and the Worker has no routes or
+ * Custom Domains.
  */
 export async function readWorkersBuildsPlaceholderVersion(input: {
   workerName: string;
@@ -213,7 +214,10 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
   const version = await read<{
     id?: unknown;
     annotations?: Record<string, unknown>;
-    resources?: { bindings?: unknown; script?: { last_deployed_from?: unknown } };
+    resources?: {
+      bindings?: unknown;
+      script?: { handlers?: unknown; named_handlers?: unknown; last_deployed_from?: unknown };
+    };
   }>(`${script}/versions/${encodeURIComponent(versionId)}`);
   if (
     !version ||
@@ -221,6 +225,11 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
     version.resources?.script?.last_deployed_from !== DASHBOARD_TEMPLATE_SOURCE ||
     !Array.isArray(version.resources.bindings) ||
     version.resources.bindings.length !== 0 ||
+    !isOnlyFetchHandler(version.resources.script.handlers) ||
+    (version.resources.script.named_handlers !== undefined &&
+      version.resources.script.named_handlers !== null &&
+      (!Array.isArray(version.resources.script.named_handlers) ||
+        version.resources.script.named_handlers.length !== 0)) ||
     version.annotations?.['workers/message'] !== undefined
   ) {
     return null;
@@ -245,6 +254,10 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
     return null;
   }
   return versionId;
+}
+
+function isOnlyFetchHandler(handlers: unknown): boolean {
+  return Array.isArray(handlers) && handlers.length === 1 && handlers[0] === 'fetch';
 }
 
 /**
@@ -328,6 +341,39 @@ export async function confirmWorkersBuildsWorker(input: {
       fetchImpl: input.fetchImpl,
     }),
   };
+}
+
+/**
+ * Prove again, right before activation, that the Worker is still the placeholder that preflight
+ * found, since the build takes minutes. Returns an error message when it changed.
+ */
+export async function reconfirmWorkersBuildsPlaceholder(input: {
+  placeholderVersionId: string | null;
+  workerName: string;
+  accountId: string;
+  apiBaseUrl: string;
+  token: string | undefined;
+  fetchImpl?: typeof fetch;
+}): Promise<string | null> {
+  if (!input.placeholderVersionId) {
+    return null;
+  }
+  const current = input.token
+    ? await readWorkersBuildsPlaceholderVersion({
+        workerName: input.workerName,
+        accountId: input.accountId,
+        apiBaseUrl: input.apiBaseUrl,
+        token: input.token,
+        fetchImpl: input.fetchImpl,
+      })
+    : null;
+  if (current === input.placeholderVersionId) {
+    return null;
+  }
+  return [
+    `deploy: the Worker "${input.workerName}" changed during the build, so it is no longer the placeholder Worker that Cloudflare created.`,
+    'Retry the build. The Worker was not deployed.',
+  ].join('\n');
 }
 
 /** Source metadata for the version message, from Workers Builds. */

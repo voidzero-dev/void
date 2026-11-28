@@ -1296,7 +1296,6 @@ async function activateCloudflareVersionWithSecretsFile(
   const adoptsPlaceholder =
     options.adoptPlaceholderVersionId !== undefined &&
     !options.preserveTriggers &&
-    !options.atomic &&
     !options.requirePreviewForReadiness;
   if (adoptsPlaceholder && previousVersionId !== options.adoptPlaceholderVersionId) {
     return {
@@ -1576,12 +1575,11 @@ async function activateCloudflareVersionWithSecretsFile(
 
   const alias = `void-ready-${Date.now().toString(36)}`;
   if (adoptsPlaceholder) {
-    // The placeholder serves nothing to keep, and a dashboard-created one has workers.dev and
-    // previews off, so a staged candidate would have no reachable readiness URL.
+    // The placeholder serves nothing to keep, so publish over it as a new Worker would be.
     return bootstrapFirstDeployment(
       { ...options, message },
       previous.versionId,
-      false,
+      options.atomic === true,
       previousTriggerConfig,
       previousIsRestorePlaceholder,
     );

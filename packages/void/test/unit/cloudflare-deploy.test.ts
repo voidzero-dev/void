@@ -14201,9 +14201,10 @@ describe('Workers Builds', () => {
     expect(init?.headers).toEqual({ Authorization: 'Bearer builds-token' });
   });
 
-  it('replaces the dashboard placeholder Worker on the first Builds deploy', async () => {
-    stubWorkersBuilds();
-    const placeholder = '176ee95f-0000-4000-8000-000000000000';
+  const PLACEHOLDER_VERSION = '176ee95f-0000-4000-8000-000000000000';
+
+  function stubPlaceholderWorker(domains: () => Array<unknown> = () => []) {
+    const placeholder = PLACEHOLDER_VERSION;
     const account = 'https://api.cloudflare.com/client/v4/accounts/acc123/workers';
     const servicesFetch = vi.mocked(fetch);
     vi.stubGlobal(
@@ -14224,10 +14225,13 @@ describe('Workers Builds', () => {
               ? {
                   id: placeholder,
                   annotations: { 'workers/triggered_by': 'upload' },
-                  resources: { bindings: [], script: { last_deployed_from: 'dash_template' } },
+                  resources: {
+                    bindings: [],
+                    script: { handlers: ['fetch'], last_deployed_from: 'dash_template' },
+                  },
                 }
               : href === `${account}/domains?service=myapp`
-                ? []
+                ? domains()
                 : href === `${account}/scripts`
                   ? [{ id: 'myapp', routes: null }]
                   : undefined;
@@ -14236,6 +14240,11 @@ describe('Workers Builds', () => {
           : Response.json({ success: true, result });
       }),
     );
+  }
+
+  it('replaces the dashboard placeholder Worker on the first Builds deploy', async () => {
+    stubWorkersBuilds();
+    stubPlaceholderWorker();
     const root = d1Project(PROVISIONED_D1);
     const base = harness();
     const activations: Array<string | undefined> = [];
@@ -14249,7 +14258,27 @@ describe('Workers Builds', () => {
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
     expect(exitCalls).toEqual([]);
-    expect(activations).toEqual([placeholder]);
+    expect(activations).toEqual([PLACEHOLDER_VERSION]);
+  });
+
+  it('stops before activation when the placeholder Worker changed during the build', async () => {
+    stubWorkersBuilds();
+    let domainReads = 0;
+    stubPlaceholderWorker(() =>
+      ++domainReads === 1 ? [] : [{ hostname: 'app.example.com', service: 'myapp' }],
+    );
+    const root = d1Project(PROVISIONED_D1);
+    const activateVersion = vi.fn();
+    const { deps, exitCalls } = harness({ activateVersion });
+
+    const errors = await failedDeploy(root, deps);
+
+    expect(exitCalls).toEqual([1]);
+    expect(domainReads).toBe(2);
+    expect(activateVersion).not.toHaveBeenCalled();
+    expect(errors).toContain(
+      'the Worker "myapp" changed during the build, so it is no longer the placeholder Worker',
+    );
   });
 
   it('stops before building when Builds passes the tag of another Worker', async () => {

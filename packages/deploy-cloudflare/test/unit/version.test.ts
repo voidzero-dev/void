@@ -3156,6 +3156,22 @@ describe('Cloudflare version activation', () => {
     );
   });
 
+  it('keeps the source in a long message, which then needs a recovery reference', () => {
+    const triggers = triggersWith({ preview_urls: false });
+    const migrations = Array.from(
+      { length: 30 },
+      (_, index) => `${String(index).padStart(4, '0')}_create_table.sql`,
+    );
+    const branch = `feature/${'x'.repeat(240)}`;
+    const message = encodeCloudflareVersionMessage(migrations, triggers, { source: { branch } });
+    expect(new TextEncoder().encode(message).length).toBeGreaterThan(1000);
+    expect(parseCloudflareVersionMessage(message)).toMatchObject({
+      migrations,
+      source: { branch },
+    });
+    expect(cloudflareVersionMessageReference(message)).toMatch(/^void:ref:[a-f0-9]{64}:30:/);
+  });
+
   // The Cloudflare CLI applies its Email Routing plan inside `triggers deploy`, reading the
   // config's `addresses`. The trigger-only config Void hands it must therefore carry the
   // snapshot's addresses verbatim — and carry NOTHING when the snapshot has none, because an
@@ -6818,23 +6834,43 @@ describe('Workers Builds placeholder adoption', () => {
     ).toBe(false);
   });
 
-  it('does not adopt when triggers are preserved or the publish is atomic', async () => {
-    for (const mode of [{ preserveTriggers: true }, { atomic: true }]) {
-      const runWrangler = runner({ versions: placeholderVersions });
-      await expect(
-        activateCloudflareVersion({
-          runWrangler,
-          workerName: 'my-worker',
-          verifyUploader: () => true,
-          adoptPlaceholderVersionId: CONCURRENT,
-          message: encodeCloudflareVersionMessage([], omittedTraffic),
-          fetch: async () => Response.json({ ready: true }),
-          sleep: async () => {},
-          readinessAttempts: 1,
-          ...mode,
-        }),
-      ).resolves.not.toMatchObject({ reason: 'deployment-changed' });
-    }
+  it('does not adopt when triggers are preserved', async () => {
+    const runWrangler = runner({ versions: placeholderVersions });
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CONCURRENT,
+        preserveTriggers: true,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+        fetch: async () => Response.json({ ready: true }),
+        sleep: async () => {},
+        readinessAttempts: 1,
+      }),
+    ).resolves.not.toMatchObject({ reason: 'deployment-changed' });
+  });
+
+  it('publishes over the placeholder atomically when the deploy is atomic', async () => {
+    const runWrangler = runner({
+      versions: placeholderVersions,
+      bootstrap: ok(`Worker Version ID: ${NEXT}\nhttps://my-worker.example.workers.dev`),
+    });
+    const onProgress = vi.fn();
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CURRENT,
+        atomic: true,
+        onProgress,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+        fetch: async () => Response.json({ ready: true }),
+      }),
+    ).resolves.toMatchObject({ ok: true, versionId: NEXT, previousVersionId: CURRENT });
+    expect(onProgress).toHaveBeenCalledWith('Publishing the Worker atomically...');
+    expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'deploy')).toHaveLength(1);
   });
 
   it('looks up the workers.dev subdomain for a staged candidate without a preview URL', async () => {
