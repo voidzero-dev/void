@@ -103,12 +103,22 @@ describe('Better Auth Drizzle codegen', () => {
   });
 
   it('generates MySQL auth tables with native column types', () => {
-    const code = generateVoidAuthDrizzleSchema({ dialect: 'mysql', providers: null });
+    const code = generateVoidAuthDrizzleSchema({
+      dialect: 'mysql',
+      providers: null,
+      userConfig: {
+        user: { additionalFields: { birthday: { type: 'date', required: false } } },
+      },
+    });
 
-    expect(code).toContain('mysqlTable');
-    expect(code).toContain('from "void/schema-mysql"');
+    expect(code).toContain(
+      'import { boolean, datetime, index, mysqlTable, text, varchar } from "void/schema-mysql"',
+    );
     expect(code).toContain('boolean("emailVerified")');
-    expect(code).toContain('timestamp("createdAt", { mode: "date", fsp: 3 })');
+    expect(code).toContain(
+      '"createdAt": datetime("createdAt", { mode: "date", fsp: 3 }).notNull(),',
+    );
+    expect(code).toContain('"birthday": datetime("birthday", { mode: "date", fsp: 3 }),');
     expect(code).toContain('"dialect": "mysql"');
   });
 
@@ -127,7 +137,7 @@ describe('Better Auth Drizzle codegen', () => {
       }),
     });
 
-    expect(code).toContain('import { boolean, index, mysqlTable, text, timestamp, varchar }');
+    expect(code).toContain('import { boolean, datetime, index, mysqlTable, text, varchar }');
     expect(code).toContain('"accessToken": text("accessToken")');
     expect(code).toContain('"refreshToken": text("refreshToken")');
     expect(code).toContain('"google_id_token": text("google_id_token")');
@@ -153,7 +163,7 @@ describe('Better Auth Drizzle codegen', () => {
       '"id": uuid("id").primaryKey().defaultRandom().notNull()',
     );
     expect(generate('mysql', 'serial')).toContain(
-      'import { boolean, index, int, mysqlTable, text, timestamp, varchar } from "void/schema-mysql"',
+      'import { boolean, datetime, index, int, mysqlTable, text, varchar } from "void/schema-mysql"',
     );
   });
 
@@ -198,7 +208,7 @@ describe('Better Auth Drizzle codegen', () => {
       '"updatedAt": timestamp("updatedAt", { mode: "date", withTimezone: true }).notNull().$onUpdate(() => new Date())',
     );
     expect(generateVoidAuthDrizzleSchema({ dialect: 'mysql', providers: null })).toContain(
-      '"updatedAt": timestamp("updatedAt", { mode: "date", fsp: 3 }).notNull().$onUpdate(() => new Date())',
+      '"updatedAt": datetime("updatedAt", { mode: "date", fsp: 3 }).notNull().$onUpdate(() => new Date())',
     );
   });
 

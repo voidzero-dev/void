@@ -241,7 +241,7 @@ function createColumnBuilder(
       case 'boolean':
         return `boolean(${JSON.stringify(fieldName)})`;
       case 'date':
-        return `timestamp(${JSON.stringify(fieldName)}, { mode: "date", fsp: 3 })`;
+        return `datetime(${JSON.stringify(fieldName)}, { mode: "date", fsp: 3 })`;
       case 'number':
         return field.bigint
           ? `bigint(${JSON.stringify(fieldName)}, { mode: "number" })`
@@ -450,7 +450,9 @@ function collectCoreImports(
         continue;
       }
       if (field.type === 'date') {
-        imports.add(dialect === 'sqlite' ? 'integer' : 'timestamp');
+        imports.add(
+          dialect === 'sqlite' ? 'integer' : dialect === 'mysql' ? 'datetime' : 'timestamp',
+        );
         continue;
       }
       if (field.type === 'number') {

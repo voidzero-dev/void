@@ -50,6 +50,8 @@ void db migrate
 void deploy
 ```
 
+Void generates Better Auth's date columns as `DATETIME(3)`. If your Drizzle snapshot still has them as `TIMESTAMP(3)`, `void deploy` stops on schema drift and asks you to run `void db generate` and commit the migration that converts them. Apply that migration with `void db migrate`, not `void db push`, which can offer to empty or drop auth tables. The dates keep their values, milliseconds included, when the migration connects with the same session time zone the app wrote them with.
+
 For direct Cloudflare deploys, export the production `DATABASE_URL` in the shell running `void deploy --platform cloudflare`. Void uses it to provision Hyperdrive and apply pending checked-in migrations before uploading the Worker; it is not written to the Worker config.
 
 Only one migration run changes a database at a time, whether it comes from `void db migrate`, `void db reset`, the reset that `void db seed` does before it loads data, `void deploy --platform cloudflare`, or a `void deploy` of any project that uses the database. Better Auth's table changes run inside the same run. Another run waits for it, up to about 20 seconds for a command that connects with `DATABASE_URL` and about 2 minutes for a `void deploy` to the Void platform, then stops with an error that asks you to try again.
