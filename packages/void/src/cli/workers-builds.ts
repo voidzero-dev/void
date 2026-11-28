@@ -161,9 +161,9 @@ const DASHBOARD_TEMPLATE_SOURCE = 'dash_template';
 /**
  * The production version of the hello-world Worker that the Cloudflare dashboard creates before
  * the first Workers Builds deploy, or null when the Worker is anything else or cannot be read.
- * The proof: one version serves all traffic, the dashboard uploaded it from a template, it has
- * only a fetch handler, no bindings and no Void deploy message, and the Worker has no routes or
- * Custom Domains.
+ * The proof: one version has served all traffic in every deployment, the dashboard uploaded it
+ * from a template, it has only a fetch handler, no bindings and no Void deploy message, and the
+ * Worker has no routes or Custom Domains.
  */
 export async function readWorkersBuildsPlaceholderVersion(input: {
   workerName: string;
@@ -197,11 +197,13 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
       versions?: Array<{ version_id?: unknown; percentage?: unknown }>;
     }>;
   }>(`${script}/deployments`);
-  const latest = deployments?.deployments
+  const history = deployments?.deployments;
+  const latest = history
     ?.filter((deployment) => typeof deployment.created_on === 'string')
     .sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)))[0];
   const traffic = latest?.versions;
   if (
+    !history ||
     !traffic ||
     traffic.length !== 1 ||
     typeof traffic[0].version_id !== 'string' ||
@@ -210,6 +212,17 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
     return null;
   }
   const versionId = traffic[0].version_id;
+  // A rollback to the template version after another deployment is not a fresh placeholder.
+  if (
+    !history.every(
+      (deployment) =>
+        deployment.versions?.length === 1 &&
+        deployment.versions[0].version_id === versionId &&
+        Number(deployment.versions[0].percentage) === 100,
+    )
+  ) {
+    return null;
+  }
 
   const version = await read<{
     id?: unknown;

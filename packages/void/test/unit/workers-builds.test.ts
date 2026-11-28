@@ -423,6 +423,44 @@ describe('Workers Builds placeholder Worker', () => {
     await expect(read(respond(fixture))).resolves.toBeNull();
   });
 
+  it('rejects a rollback to the template version after another deployment', async () => {
+    const fixture = placeholder();
+    fixture.deployments = {
+      deployments: [
+        {
+          created_on: '2026-11-26T14:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T13:00:00.000Z',
+          versions: [{ version_id: 'void-version', percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T12:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+      ],
+    };
+    await expect(read(respond(fixture))).resolves.toBeNull();
+  });
+
+  it('accepts the placeholder deployed more than once', async () => {
+    const fixture = placeholder();
+    fixture.deployments = {
+      deployments: [
+        {
+          created_on: '2026-11-26T13:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T12:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+      ],
+    };
+    await expect(read(respond(fixture))).resolves.toBe(STUB_VERSION);
+  });
+
   it('treats a failed read as no placeholder', async () => {
     await expect(
       read(
