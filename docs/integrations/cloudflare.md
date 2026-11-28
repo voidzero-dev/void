@@ -285,6 +285,8 @@ Add `DATABASE_URL` and public `VITE_*` values under **Settings** > **Build** > *
 
 Commit `void.lock.json` when it changes locally. Workers Builds does not save files changed during a build, so on later builds Void finds the resources it created by name.
 
+Email setup asks for confirmation, which a build cannot give. For an app that uses [email](../guide/email/domains.md#your-own-cloudflare-account), run `void email setup --platform cloudflare` once in your terminal and commit `void.lock.json`. Otherwise Void deploys without email. To fail the build instead, add `--require-email` to the deploy command.
+
 Use `npx void deploy --platform cloudflare` only as the production deploy command. `void deploy` always deploys to production, so running it for another branch would replace your production Worker. Void does not support preview builds yet: clear **Enable Preview Builds** under **Settings** > **Build** > **Branch control**.
 
 ### Databases and secrets

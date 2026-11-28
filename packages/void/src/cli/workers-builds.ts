@@ -320,6 +320,15 @@ export async function confirmWorkersBuildsWorker(input: {
       ].join('\n'),
     };
   }
+  if (response.status === 401 || response.status === 403) {
+    return {
+      error: [
+        `deploy: the Cloudflare API token cannot read the Worker "${input.workerName}" (HTTP ${response.status}).`,
+        'Give the token Workers Scripts: Edit in My Profile > API Tokens, or choose a token that has it in your Worker under Settings > Build > API token. Then retry the build.',
+        'Nothing was built or deployed.',
+      ].join('\n'),
+    };
+  }
   if (!response.ok) {
     return retry(`Cloudflare API returned HTTP ${response.status}.`);
   }

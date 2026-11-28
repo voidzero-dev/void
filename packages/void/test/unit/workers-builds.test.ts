@@ -230,9 +230,21 @@ describe('Workers Builds Worker tag check', () => {
     });
   });
 
+  it('names the token permission when the token cannot read the Worker', async () => {
+    for (const status of [401, 403]) {
+      const { result } = check(Response.json({ success: false }, { status }));
+      const outcome = await result;
+      expect(outcome).toHaveProperty('error');
+      const message = (outcome as { error: string }).error;
+      expect(message).toContain(`cannot read the Worker "my-app" (HTTP ${status})`);
+      expect(message).toContain('Workers Scripts: Edit');
+      expect(message).not.toContain('Retry the build.');
+    }
+  });
+
   it('fails closed with a retry when the Worker cannot be read', async () => {
     for (const response of [
-      Response.json({ success: false }, { status: 403 }),
+      Response.json({ success: false }, { status: 500 }),
       service(undefined),
       new Response('not json'),
       new Error('network down'),
