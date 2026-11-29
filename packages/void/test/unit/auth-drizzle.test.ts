@@ -102,13 +102,24 @@ describe('Better Auth Drizzle codegen', () => {
     expect(code).toContain('"name": "members"');
   });
 
-  it('generates MySQL auth tables with native column types', () => {
-    const code = generateVoidAuthDrizzleSchema({ dialect: 'mysql', providers: null });
+  it.each(['timestamp', 'datetime'] as const)('generates MySQL auth dates as %s', (dateType) => {
+    const code = generateVoidAuthDrizzleSchema({
+      dialect: 'mysql',
+      providers: null,
+      ...(dateType === 'datetime' && { authDateType: dateType }),
+      userConfig: {
+        user: { additionalFields: { birthday: { type: 'date', required: false } } },
+      },
+    });
 
-    expect(code).toContain('mysqlTable');
-    expect(code).toContain('from "void/schema-mysql"');
+    expect(code).toContain(
+      `import { ${['boolean', dateType, 'index', 'mysqlTable', 'text', 'varchar'].sort().join(', ')} } from "void/schema-mysql"`,
+    );
     expect(code).toContain('boolean("emailVerified")');
-    expect(code).toContain('timestamp("createdAt", { mode: "date", fsp: 3 })');
+    expect(code).toContain(
+      `"createdAt": ${dateType}("createdAt", { mode: "date", fsp: 3 }).notNull(),`,
+    );
+    expect(code).toContain(`"birthday": ${dateType}("birthday", { mode: "date", fsp: 3 }),`);
     expect(code).toContain('"dialect": "mysql"');
   });
 

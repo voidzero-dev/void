@@ -12,6 +12,7 @@ import {
 } from '../../auth/providers.ts';
 import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/providers.ts';
 import { Buffer } from '../../cli/node-buffer.ts';
+import type { MySqlAuthDateType } from '../../config.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
@@ -21,6 +22,7 @@ export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
 
 export type VoidAuthRuntimeOptions = {
   dialect: VoidAuthDialect;
+  authDateType?: MySqlAuthDateType;
   providers: Array<VoidAuthProvider> | null;
   userConfig?: VoidAuthConfig;
   dev?: boolean;
