@@ -287,6 +287,32 @@ describe('init scaffold arguments', () => {
     }
   });
 
+  it.each(['vite', 'vite-plus'] as const)(
+    'writes an ESM Vite config for a CommonJS starter using %s',
+    async (toolchain) => {
+      await withTempDirAsync(async (root) => {
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+
+        await runInitCommand(
+          root,
+          parseInitArgs([
+            `--toolchain=${toolchain}`,
+            '--framework=svelte',
+            '--starter=static',
+            '--deploy=none',
+          ]),
+        );
+
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(pkg.type).toBe('commonjs');
+        const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
+        expect(viteConfig).toContain(`from "${toolchain}"`);
+        expect(viteConfig).toContain('from "@void/svelte/plugin"');
+        expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+      });
+    },
+  );
+
   it('fails with the missing flag instead of prompting when stdin is not a terminal', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-flags-missing-'));
     try {

@@ -55,6 +55,7 @@ import type { DeploymentPlatform } from './project.ts';
 import {
   createPagesStarterTemplate,
   detectScaffoldFrameworkFromDependencies,
+  getGeneratedViteConfigPath,
   getScaffoldTsconfigCompilerOptions,
   SCAFFOLD_BASE_DEV_DEPENDENCIES,
   SCAFFOLD_FRAMEWORKS,
@@ -2022,17 +2023,6 @@ function scaffoldPagesApp(
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const packageJsonExisted = existsSync(packageJsonPath);
-  const template = createPagesStarterTemplate({
-    framework,
-    starterMode,
-    toolchain,
-    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
-    adapterPackageSpec: resolveScaffoldDependencySpec(
-      root,
-      SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
-      getOwnVersion(),
-    ),
-  });
   let pkg: JsonObject = {};
 
   if (packageJsonExisted) {
@@ -2053,6 +2043,19 @@ function scaffoldPagesApp(
   if (!pkg.type) {
     pkg.type = 'module';
   }
+
+  const template = createPagesStarterTemplate({
+    framework,
+    starterMode,
+    toolchain,
+    packageType: pkg.type,
+    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
+    adapterPackageSpec: resolveScaffoldDependencySpec(
+      root,
+      SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
+      getOwnVersion(),
+    ),
+  });
 
   const scripts = asRecord(pkg.scripts) ?? {};
   pkg.scripts = scripts;
@@ -2259,11 +2262,6 @@ export default defineConfig({
 `;
 }
 
-function getGeneratedViteConfigPath(root: string): 'vite.config.ts' | 'vite.config.mts' {
-  const pkg = readPackageJson(root);
-  return pkg?.type === 'module' ? 'vite.config.ts' : 'vite.config.mts';
-}
-
 function noteManualViteConfigSetup(configPath?: string): void {
   const target = configPath ?? 'your framework Vite config';
   note(
@@ -2352,7 +2350,13 @@ function ensureExistingProjectViteConfig(
 
   const configPath = findViteConfig(root);
   if (!configPath) {
-    writeFileIfMissing(root, getGeneratedViteConfigPath(root), getBasicVoidViteConfig(), report);
+    const packageType = readPackageJson(root)?.type;
+    writeFileIfMissing(
+      root,
+      getGeneratedViteConfigPath(packageType),
+      getBasicVoidViteConfig(),
+      report,
+    );
     return;
   }
 

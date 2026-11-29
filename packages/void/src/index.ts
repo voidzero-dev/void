@@ -41,7 +41,6 @@ import { cloudflare } from './plugin-cloudflare.ts';
 import type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare.ts';
 import {
   afterServerReady,
-  warnIfPackageJsonIsNotEsm,
   isViteBuildOrPreview,
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
@@ -108,7 +107,6 @@ export function voidPlugin(options?: {
     // needs it, because build prerendering can open a remote session too.
     selectVoidCloudflareLogin();
   }
-  warnIfPackageJsonIsNotEsm(root);
   // Token only matters in serve — the dispatch module that uses it is
   // DCE'd from production worker bundles. In build/preview we still need
   // *some* string (the wrapper embeds it for completeness), but we skip

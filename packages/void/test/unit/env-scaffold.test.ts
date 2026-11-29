@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -111,8 +111,16 @@ describe('maybeScaffoldEnvTs', () => {
     expect(byKey.STRIPE_KEY).toBe('string');
   });
 
-  it('writes env.ts with the inferred schema', () => {
+  it.each([
+    ['module', '', 'env.ts'],
+    ['commonjs', '', 'env.mts'],
+    ['commonjs', 'app', 'app/env.mts'],
+  ])('writes the inferred schema for a %s package with sourceDir %j', (type, sourceDir, file) => {
     const root = tmpProject();
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type }));
+    if (sourceDir) {
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir }));
+    }
     writeFileSync(
       join(root, '.env'),
       [
@@ -124,11 +132,29 @@ describe('maybeScaffoldEnvTs', () => {
       ].join('\n'),
     );
     const result = maybeScaffoldEnvTs(root);
-    expect(result.written).toBe(toSlash(join(root, 'env.ts')));
-    const body = readFileSync(join(root, 'env.ts'), 'utf8');
+    expect(result.written).toBe(toSlash(join(root, file)));
+    const body = readFileSync(join(root, file), 'utf8');
     expect(body).toContain('STRIPE_KEY: string(),');
     expect(body).toContain('PORT: number(),');
     expect(body).toContain('DEBUG: boolean(),');
     expect(body).toContain('WEBHOOK_URL: url(),');
+    if (sourceDir) {
+      expect(existsSync(join(root, 'env.mts'))).toBe(false);
+    }
   });
+
+  it.each(['env.ts', 'env.mts', 'app/env.ts', 'app/env.mts'])(
+    'preserves %s for a CommonJS package with sourceDir configured',
+    (file) => {
+      const root = tmpProject();
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'app' }));
+      writeFileSync(join(root, '.env'), 'FOO=bar\n');
+      mkdirSync(join(root, 'app'));
+      writeFileSync(join(root, file), '// authored');
+
+      expect(maybeScaffoldEnvTs(root).written).toBeNull();
+      expect(readFileSync(join(root, file), 'utf8')).toBe('// authored');
+    },
+  );
 });
