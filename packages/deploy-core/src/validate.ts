@@ -1,4 +1,11 @@
 import { isRecord } from './is-record.ts';
+import {
+  BROWSER_MANIFEST_VERSION,
+  DURABLE_OBJECTS_MANIFEST_VERSION,
+  STORAGE_MANIFEST_VERSION,
+  isSupportedManifestVersion,
+  unsupportedManifestVersionMessage,
+} from './manifest-version.ts';
 import { isR2LocationHint } from './storage.ts';
 
 export const MANIFEST_REDIRECT_RULE_STATUSES: ReadonlySet<number> = new Set([
@@ -129,9 +136,18 @@ export function validateManifestShape(manifest: unknown): string | null {
   if (!isRecord(manifest)) {
     return 'invalid manifest shape: expected a JSON object';
   }
+  // Protects against a CLI newer than this platform. Its manifest can use
+  // fields this platform ignores, so check the version before any field: the
+  // deploy fails instead of shipping the app without them, and the error asks
+  // for a platform upgrade. For example, a platform without Browser Run would
+  // deploy a v6 manifest without its `bindings.browser`.
+  const { version } = manifest;
+  if (!isSupportedManifestVersion(version)) {
+    return unsupportedManifestVersionMessage(version);
+  }
   if (manifest.storage !== undefined) {
-    if (manifest.version !== 5) {
-      return 'invalid manifest shape: storage requires manifest version 5';
+    if (version < STORAGE_MANIFEST_VERSION) {
+      return 'invalid manifest shape: storage requires manifest version 5 or later';
     }
     if (
       !isRecord(manifest.storage) ||
@@ -178,8 +194,23 @@ export function validateManifestShape(manifest: unknown): string | null {
       return `invalid manifest shape: bindings.${key} must be an array of strings`;
     }
   }
+  if (bindings.browser !== undefined) {
+    if (version < BROWSER_MANIFEST_VERSION) {
+      return 'invalid manifest shape: bindings.browser requires manifest version 6 or later';
+    }
+    if (typeof bindings.browser !== 'string' || !isApplicationBindingName(bindings.browser)) {
+      return 'invalid manifest shape: bindings.browser must be a valid binding name';
+    }
+    const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
+    const others = otherBindingNames(manifest, { ...bindings, browser: undefined });
+    for (const binding of Array.isArray(durable) ? durable : []) {
+      others.add(isRecord(binding) ? binding.bindingName : undefined);
+    }
+    if (others.has(bindings.browser)) {
+      return 'invalid manifest shape: bindings.browser must be unique among bindings and vars';
+    }
+  }
 
-  const queueBindingNames: Array<string> = [];
   if (manifest.queues !== undefined) {
     if (!Array.isArray(manifest.queues)) {
       return 'invalid manifest shape: queues must be an array';
@@ -191,7 +222,6 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (typeof queue.name !== 'string' || typeof queue.bindingName !== 'string') {
         return 'invalid manifest shape: queues entries must have string name and bindingName';
       }
-      queueBindingNames.push(queue.bindingName);
       if (
         queue.maxConcurrency !== undefined &&
         (typeof queue.maxConcurrency !== 'number' ||
@@ -488,7 +518,6 @@ export function validateManifestShape(manifest: unknown): string | null {
     return fallbackRulesError;
   }
 
-  const webSocketBindingNames: Array<string> = [];
   if (manifest.websocket !== undefined) {
     if (!isRecord(manifest.websocket)) {
       return 'invalid manifest shape: websocket must be an object';
@@ -507,7 +536,6 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (route.bindingName !== undefined && typeof route.bindingName !== 'string') {
         return 'invalid manifest shape: websocket.routes entry bindingName must be a string';
       }
-      webSocketBindingNames.push(route.bindingName ?? route.className);
     }
     if (
       !Array.isArray(websocket.classes) ||
@@ -594,26 +622,18 @@ export function validateManifestShape(manifest: unknown): string | null {
   if (manifest.durableObjects !== undefined) {
     const durable = manifest.durableObjects;
     if (
-      (manifest.version !== 4 && manifest.version !== 5) ||
+      version < DURABLE_OBJECTS_MANIFEST_VERSION ||
       !isRecord(durable) ||
       !Array.isArray(durable.bindings)
     ) {
-      return 'invalid manifest shape: durableObjects requires manifest version 4 and a bindings array';
+      return 'invalid manifest shape: durableObjects requires manifest version 4 or later and a bindings array';
     }
     if (durable.bindings.length > 32) {
       return 'invalid manifest shape: at most 32 custom Durable Objects are supported';
     }
     const names = new Set<string>();
     const classes = new Set<string>();
-    const otherBindings = new Set([
-      ...Object.values(bindings)
-        .filter((value): value is Array<unknown> => Array.isArray(value))
-        .flat(),
-      ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
-      ...queueBindingNames,
-      ...webSocketBindingNames,
-      ...(isRecord(manifest.live) ? [manifest.live.bindingName] : []),
-    ]);
+    const otherBindings = otherBindingNames(manifest, bindings);
     for (const binding of durable.bindings) {
       if (
         !isRecord(binding) ||
@@ -621,9 +641,7 @@ export function validateManifestShape(manifest: unknown): string | null {
           (key) => !['bindingName', 'className', 'storage'].includes(key),
         ) ||
         typeof binding.bindingName !== 'string' ||
-        !/^[A-Za-z_$][\w$]{0,127}$/.test(binding.bindingName) ||
-        binding.bindingName.startsWith('__') ||
-        ['ASSETS', 'SEND_EMAIL', 'USAGE_EVENTS_QUEUE'].includes(binding.bindingName) ||
+        !isApplicationBindingName(binding.bindingName) ||
         typeof binding.className !== 'string' ||
         !/^[A-Za-z_$][\w$]{0,127}$/.test(binding.className) ||
         binding.storage !== 'sqlite'
@@ -642,6 +660,40 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
   return null;
+}
+
+/** A binding name the application may own: not reserved for the platform. */
+function isApplicationBindingName(name: string): boolean {
+  return (
+    /^[A-Za-z_$][\w$]{0,127}$/.test(name) &&
+    !name.startsWith('__') &&
+    !['ASSETS', 'SEND_EMAIL', 'USAGE_EVENTS_QUEUE'].includes(name)
+  );
+}
+
+/** Every application binding and var name other than custom Durable Objects. */
+function otherBindingNames(
+  manifest: Record<string, unknown>,
+  bindings: Record<string, unknown>,
+): Set<unknown> {
+  const websocket = manifest.websocket;
+  return new Set([
+    ...Object.values(bindings)
+      .filter((value): value is Array<unknown> => Array.isArray(value))
+      .flat(),
+    ...(typeof bindings.browser === 'string' ? [bindings.browser] : []),
+    ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
+    ...(Array.isArray(manifest.queues)
+      ? manifest.queues.map((queue: { bindingName?: unknown }) => queue.bindingName)
+      : []),
+    ...(isRecord(websocket) && Array.isArray(websocket.routes)
+      ? websocket.routes.map(
+          (route: { bindingName?: unknown; className?: unknown }) =>
+            route.bindingName ?? route.className,
+        )
+      : []),
+    ...(isRecord(manifest.live) ? [manifest.live.bindingName] : []),
+  ]);
 }
 
 function isLocalImageReference(image: string): boolean {

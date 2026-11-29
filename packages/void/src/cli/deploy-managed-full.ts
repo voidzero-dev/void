@@ -57,6 +57,7 @@ import { createSpinner, formatCount, note } from './output.ts';
 import {
   collectAndHashAssets,
   collectWorkerFiles,
+  configuredBrowserBinding,
   detectNonSpaFallbackWarning,
 } from './package.ts';
 import { formatProjectCommand } from './preset.ts';
@@ -426,6 +427,7 @@ export async function runFullDeploy(
       bindings: liveConfig ? { ...bindings, needsLive: true } : bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
+      browser: configuredBrowserBinding(voidConfig),
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),

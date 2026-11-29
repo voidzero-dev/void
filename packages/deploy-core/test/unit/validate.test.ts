@@ -2,6 +2,38 @@ import { describe, expect, it } from 'vite-plus/test';
 import { SUPPORTED_MANIFEST_VERSIONS, validateManifestShape } from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
+describe('manifest version', () => {
+  const newer = Math.max(...SUPPORTED_MANIFEST_VERSIONS) + 1;
+
+  it.each(SUPPORTED_MANIFEST_VERSIONS)('accepts version %i', (version) => {
+    expect(validateManifestShape({ version, bindings: {} })).toBeNull();
+  });
+  it('asks for a platform upgrade when the client is ahead of the platform', () => {
+    expect(validateManifestShape({ version: newer, bindings: {} })).toBe(
+      `This Void platform does not support deploy manifest version ${newer}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
+    );
+  });
+  it('reports a newer version before any field that depends on the version', () => {
+    expect(
+      validateManifestShape({
+        version: newer,
+        bindings: { r2: ['STORAGE'], browser: 'BROWSER' },
+        storage: { locationHint: 'apac' },
+        durableObjects: {
+          bindings: [
+            { bindingName: 'WORKSPACE', className: 'WorkspaceDurableObject', storage: 'sqlite' },
+          ],
+        },
+      }),
+    ).toContain('void platform upgrade');
+  });
+  it.each([undefined, null, 2, 3.5, '3'])('asks for a void update for version %j', (version) => {
+    expect(validateManifestShape({ version, bindings: {} })).toBe(
+      'Unsupported deploy manifest version. Please update void.',
+    );
+  });
+});
+
 describe('D1 read replication', () => {
   it.each([undefined, false, true])('accepts readReplication %s', (readReplication) => {
     expect(

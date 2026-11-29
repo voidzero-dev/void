@@ -1,0 +1,35 @@
+/**
+ * Manifest versions a platform accepts. A client sends the lowest version that
+ * covers the features its app uses, so an app keeps deploying to older
+ * platforms until it uses a newer feature.
+ *
+ * Add a version when a platform that predates a manifest field would accept
+ * the manifest and silently ignore the field. The new version makes that
+ * platform reject the deployment instead.
+ */
+export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6];
+
+/** The first version that can declare custom Durable Objects. */
+export const DURABLE_OBJECTS_MANIFEST_VERSION = 4;
+
+/** The first version that can carry R2 creation preferences. */
+export const STORAGE_MANIFEST_VERSION = 5;
+
+/** The first version that can declare a Browser Run binding. */
+export const BROWSER_MANIFEST_VERSION = 6;
+
+export function isSupportedManifestVersion(version: unknown): version is number {
+  return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);
+}
+
+/**
+ * The error for a version this platform does not support. A newer version
+ * comes from a client ahead of the platform, so the message asks for a
+ * platform upgrade; anything else comes from an outdated client.
+ */
+export function unsupportedManifestVersionMessage(version: unknown): string {
+  if (typeof version === 'number' && version > Math.max(...SUPPORTED_MANIFEST_VERSIONS)) {
+    return `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
+  }
+  return 'Unsupported deploy manifest version. Please update void.';
+}

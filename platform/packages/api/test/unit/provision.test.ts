@@ -542,7 +542,7 @@ describe('provisionBindings', () => {
 
   it('attaches the Browser Run binding the app configured', async () => {
     // Proposed manifest field: the app's Browser Run binding name.
-    const manifest = { version: 6, bindings: { browser: 'BROWSER' } } as DeployManifest;
+    const manifest: DeployManifest = { version: 6, bindings: { browser: 'BROWSER' } };
 
     const bindings = await provisionBindings(
       mockDb,

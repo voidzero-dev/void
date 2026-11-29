@@ -21,7 +21,15 @@ import {
 } from './cloudflare-api.ts';
 
 export type WorkerBinding = Readonly<{
-  type: 'd1' | 'kv_namespace' | 'r2_bucket' | 'queue' | 'service' | 'plain_text' | 'hyperdrive';
+  type:
+    | 'd1'
+    | 'kv_namespace'
+    | 'r2_bucket'
+    | 'queue'
+    | 'service'
+    | 'plain_text'
+    | 'hyperdrive'
+    | 'browser';
   name: string;
   id?: string;
   namespace_id?: string;
@@ -192,6 +200,11 @@ export async function provisionBindings(
       name: '__VOID_EMAIL_DOMAIN',
       text: platform.emailSenderDomain,
     });
+  }
+
+  // Browser Run binding
+  if (manifest.bindings.browser) {
+    bindings.push({ type: 'browser', name: manifest.bindings.browser });
   }
 
   return bindings;

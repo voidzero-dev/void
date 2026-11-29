@@ -29,7 +29,12 @@ import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
 import { createSpinner, formatCount, note } from './output.ts';
-import { collectAndHashAssets, buildFrameworkManifest, collectWorkerFiles } from './package.ts';
+import {
+  collectAndHashAssets,
+  buildFrameworkManifest,
+  collectWorkerFiles,
+  configuredBrowserBinding,
+} from './package.ts';
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
@@ -206,6 +211,7 @@ export async function runFrameworkDeploy(
     frameworkName: detected.name,
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
+    browser: configuredBrowserBinding(voidConfig),
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,

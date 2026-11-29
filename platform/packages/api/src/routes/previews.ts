@@ -170,7 +170,6 @@ app.post('/preview-deployment-requests', async (context) => {
     body.checkpoint.length > 160 ||
     !body.artifact ||
     body.artifact.artifactVersion !== 1 ||
-    validateManifestShape(body.artifact.manifest) ||
     !body.artifact.assetManifest ||
     Array.isArray(body.artifact.assetManifest)
   ) {
@@ -178,6 +177,10 @@ app.post('/preview-deployment-requests', async (context) => {
       'invalid_request',
       'Provide a checkpoint and prepared deployment artifact.',
     );
+  }
+  const manifestError = validateManifestShape(body.artifact.manifest);
+  if (manifestError) {
+    throw new OAuthError('invalid_request', manifestError);
   }
   const artifact = createDeployArtifact(body.artifact);
   const manifest = artifact.manifest;
@@ -191,7 +194,7 @@ app.post('/preview-deployment-requests', async (context) => {
   ) {
     throw new OAuthError(
       'invalid_request',
-      'Private previews support HTTP apps with isolated D1, KV, R2, AI and Durable Objects. Publish to enable authentication, containers, email, schedules, queues or external databases.',
+      'Private previews support HTTP apps with isolated D1, KV, R2, AI, Browser Run and Durable Objects. Publish to enable authentication, containers, email, schedules, queues or external databases.',
     );
   }
   const id = crypto.randomUUID();

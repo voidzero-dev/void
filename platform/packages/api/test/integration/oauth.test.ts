@@ -378,6 +378,15 @@ describe('registered OAuth applications', () => {
         )
       ).status,
     ).toBe(400);
+    const newer = await credential(
+      preview.project_id,
+      createDeployArtifact({ ...artifact, manifest: { ...artifact.manifest, version: 99 } }),
+    );
+    expect(newer.status).toBe(400);
+    expect(await newer.json()).toMatchObject({
+      error: 'invalid_request',
+      error_description: expect.stringContaining('void platform upgrade'),
+    });
     const issued = await credential(preview.project_id);
     expect(issued.status).toBe(201);
     const approval = await issued.json<{ access_token: string; approval_id: string }>();
@@ -716,6 +725,33 @@ describe('registered OAuth applications', () => {
       expect(project.active_deployment_id).toBeNull();
     },
   );
+  it('tells a publish request why its manifest was rejected', async () => {
+    const { token } = await connect();
+    const rejected = await request('/oauth/deployment-requests', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + token.access_token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        redirect_uri: redirect,
+        state,
+        code_challenge: await createCodeChallenge(verifier),
+        code_challenge_method: 'S256',
+        slug: 'newer-manifest-app',
+        checkpoint: 'checkpoint-123',
+        artifact: createDeployArtifact({
+          ...artifact,
+          manifest: { ...artifact.manifest, version: 99 },
+        }),
+      }),
+    });
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({
+      error: 'invalid_request',
+      error_description: expect.stringContaining('void platform upgrade'),
+    });
+  });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();
     const project = await createTestProject(env.db, user.id, 'static-approved-app');
