@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { isRecord } from '@void/deploy-core';
@@ -1969,6 +1969,43 @@ export function resolveProjectInstall(
   };
 }
 
+/** Write a recovery command that preserves npm's project and user configuration layers. */
+function writeNpxInstallRecovery(root: string, npmrc: string, args: Array<string>): string {
+  const file = '.void/retry-npm-install.cjs';
+  const path = join(root, file);
+  const script = `const { spawnSync } = require('node:child_process');
+const { copyFileSync, existsSync, mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+
+const root = resolve(__dirname, '..');
+const npmrc = resolve(root, ${JSON.stringify(relative(root, npmrc))});
+const prefix = mkdtempSync(join(tmpdir(), 'void-init-'));
+const { npm_config_workspace, NPM_CONFIG_WORKSPACE, ...env } = process.env;
+const shell = process.platform === 'win32';
+const prefixArg = shell ? '"' + prefix + '"' : prefix;
+
+try {
+  if (existsSync(npmrc)) {
+    copyFileSync(npmrc, join(prefix, '.npmrc'));
+  }
+  const result = spawnSync(
+    'npx',
+    ['--prefix', prefixArg, '--workspaces=false', ...${JSON.stringify(args)}],
+    { cwd: root, shell, env, stdio: 'inherit' },
+  );
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+  if (process.exitCode === 0) rmSync(__filename);
+} finally {
+  rmSync(prefix, { recursive: true, force: true });
+}
+`;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, script);
+  return file;
+}
+
 /** Install the project's dependencies. Returns how long the installer ran, in milliseconds. */
 export async function installProjectDependencies(
   root: string,
@@ -1976,6 +2013,7 @@ export async function installProjectDependencies(
   report: Pick<InitReport, 'unfinished'> = { unfinished: undefined },
 ): Promise<number> {
   const { installer, command, args } = install;
+  let recoveryFile: string | undefined;
   const result = await runBehindSpinner(
     `Installing dependencies with ${installer}`,
     command,
@@ -1995,8 +2033,18 @@ export async function installProjectDependencies(
         writeFileSync(join(directory, '.npmrc'), existsSync(npmrc) ? readFileSync(npmrc) : '');
         const prefix = resolve(directory);
         const prefixArg = shell ? quoteShellArgument(prefix) : prefix;
-        const retryHint = '$& --prefix .void --workspaces=false';
-        report.unfinished = report.unfinished?.replace(commandInProject(root, 'npx'), retryHint);
+        if (report.unfinished !== undefined && install.manualCommand) {
+          try {
+            recoveryFile = writeNpxInstallRecovery(root, npmrc, args);
+            const recovery = commandInProject(root, `node ${recoveryFile}`);
+            report.unfinished = report.unfinished.replace(
+              commandInProject(root, install.manualCommand),
+              () => recovery,
+            );
+          } catch {
+            // A recovery file is optional when the automatic retry can run.
+          }
+        }
         return { args: ['--prefix', prefixArg, '--workspaces=false', ...args], env };
       } catch {
         return undefined;
@@ -2008,6 +2056,9 @@ export async function installProjectDependencies(
     throw new Error(`${installer} install failed with exit code ${result.status ?? 'unknown'}`);
   }
 
+  if (recoveryFile) {
+    rmSync(join(root, recoveryFile), { force: true });
+  }
   return result.durationMs;
 }
 

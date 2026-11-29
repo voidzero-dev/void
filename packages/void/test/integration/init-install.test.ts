@@ -150,7 +150,7 @@ describe('init dependency installation (real subprocesses)', () => {
     const npmrc = 'registry=https://registry.example/\nworkspaces=true\n';
     const snapshot = join(root, 'bootstrap.json');
     const mismatch = npmRejection(reason).replaceAll('npm error', 'npm \u001b[31merror\u001b[0m');
-    mkdirSync(app, { recursive: true });
+    mkdirSync(join(app, '.void'), { recursive: true });
     writeFileSync(join(app, 'package.json'), readFileSync(join(root, 'package.json')));
     writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
     writeFileSync(join(root, '.npmrc'), npmrc);
@@ -184,7 +184,7 @@ console.error('Retry output');
     } else {
       await expect(result).rejects.toThrow('vp install failed with exit code 7');
       expect(output()).toContain('Retry output');
-      expect(report.unfinished).toContain('npx --prefix .void --workspaces=false -p ');
+      expect(report.unfinished).toContain('node .void/retry-npm-install.cjs');
     }
     expect(output()).not.toContain('EBADDEVENGINES');
     const copied = JSON.parse(readFileSync(snapshot, 'utf8'));
@@ -201,6 +201,34 @@ console.error('Retry output');
     expect(copied.npmrc).toBe(npmrc);
     expect(copied.selectors).toEqual([null, null]);
     expect(existsSync(copied.prefix)).toBe(false);
+    const recoveryScript = join(app, '.void/retry-npm-install.cjs');
+    if (status !== 0) {
+      // Use the live workspace config after the user has repaired the install.
+      const repaired = npmrc + 'fetch-retries=0\n';
+      writeFileSync(join(root, '.npmrc'), repaired);
+      expect(readFileSync(recoveryScript, 'utf8')).not.toContain('registry.example');
+      executable(
+        'npx',
+        0,
+        `
+const { readFileSync, writeFileSync } = require('node:fs');
+const [, prefix] = process.argv.slice(2);
+const npmrc = readFileSync(require('node:path').join(prefix, '.npmrc'), 'utf8');
+const selectors = ['npm_config_workspace', 'NPM_CONFIG_WORKSPACE'].map(key => process.env[key] ?? null);
+writeFileSync(${JSON.stringify(snapshot)}, JSON.stringify({ prefix, npmrc, selectors }));
+`,
+      );
+      const recovery = spawnSync(process.execPath, [recoveryScript], {
+        cwd: app,
+        encoding: 'utf8',
+      });
+      expect(recovery.status, recovery.stderr).toBe(0);
+      const retry = JSON.parse(readFileSync(snapshot, 'utf8'));
+      expect(retry.npmrc).toBe(repaired);
+      expect(retry.selectors).toEqual([null, null]);
+      expect(existsSync(retry.prefix)).toBe(false);
+    }
+    expect(existsSync(recoveryScript)).toBe(false);
   });
 
   it('reports a runtime engine mismatch after one attempt', async () => {
