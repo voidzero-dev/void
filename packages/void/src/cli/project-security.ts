@@ -252,6 +252,9 @@ export function scanStatusCopy(status: ProjectSecurityStatus, projectId?: string
         lastScan.refusalCategory ?? 'unknown',
       )}). The next deploy is scanned again. To switch model: void project security model <id>`;
     case 'incomplete':
+      if (reason === 'spend_cap') {
+        return `Last scan reached its spend limit. Confirmed findings are kept. ${next}`;
+      }
       return reason.startsWith('budget')
         ? `Last scan stopped early: the monthly scan budget ran out. Confirmed findings it found are kept. ${next}`
         : `Last scan was partial (${reason}). Confirmed findings it found are kept. ${next}`;
@@ -473,7 +476,7 @@ export function formatStatus(
     );
   } else {
     const parts = [
-      cleanLine(lastScan.status + (lastScan.statusReason ? ` (${lastScan.statusReason})` : '')),
+      formatScanState(lastScan),
       lastScan.deploymentId ? cleanLine(lastScan.deploymentId) : null,
       duration(lastScan),
       lastScan.coverageLabel ? cleanLine(lastScan.coverageLabel) : null,
@@ -621,11 +624,16 @@ export function formatFinding(
   return lines;
 }
 
+function formatScanState(scan: SecurityScanSummary): string {
+  const reason = scan.statusReason === 'spend_cap' ? 'scan spend limit reached' : scan.statusReason;
+  return cleanLine(scan.status + (reason ? ` (${reason})` : ''));
+}
+
 export function formatScans(scans: Array<SecurityScanSummary>): Array<string> {
   return scans.map((scan) =>
     [
       day(scan.createdAt).padEnd(7),
-      cleanLine(scan.status + (scan.statusReason ? ` (${scan.statusReason})` : '')).padEnd(24),
+      formatScanState(scan).padEnd(24),
       cleanLine(scan.deploymentId ?? '-').padEnd(12),
       cleanLine(scan.trigger).padEnd(9),
       duration(scan) ?? '-',

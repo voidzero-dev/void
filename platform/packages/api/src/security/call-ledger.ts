@@ -17,6 +17,7 @@ export type ModelCallFailureReason =
   | 'session_calls'
   | 'scan_calls'
   | 'tokens'
+  | 'spend'
   | 'budget'
   | 'credits'
   | 'not_allowed'

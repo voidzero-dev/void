@@ -142,7 +142,7 @@ void project security check
 void project security scan
 ```
 
-Both commands name the model and maximum cost before you confirm. Pass `--yes` with `--json` or in a non-interactive shell. Monthly caps apply.
+Both commands name the model and the [scan’s spend limit](/guide/platform/administration/security-audits#scan-spend-limit) before you confirm. Pass `--yes` with `--json` or in a non-interactive shell. Monthly caps apply.
 
 - **Local changes.** `check` lists the Git-tracked files it will send, including uncommitted edits. Untracked files, secret-like files such as `.env*`, keys and `.npmrc`, lockfiles, binaries, and media stay local. The limit is 10,000 files and 32 MB per check. For a larger repository, run it in the app’s subdirectory.
 - **Live deployment.** Add `--client-assets` to review the original sources of browser bundles. Deploy the source map next to the bundle (for example, `app.js.map`) or reference it with `sourceMappingURL`. Without a map, Void reviews the bundle. Sending the additional code can increase the cost.

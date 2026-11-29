@@ -123,7 +123,7 @@ export const SECURITY_PROVIDER_NAMES: Readonly<Record<SecurityModelHost, string>
  */
 export const SECURITY_PROVIDER_NOTICE_VERSION = 1;
 
-/** Token counts a scan reserve is computed from when no limits are given (spec §16.1). */
+/** Input token ceiling for pricing the automatic scan reserve. */
 export const SECURITY_RESERVE_INPUT_TOKENS = 1_200_000;
 export const SECURITY_RESERVE_OUTPUT_TOKENS = 120_000;
 
@@ -220,15 +220,24 @@ export function securityModelCostUsd(
   return nano === null ? null : nano / 1_000_000_000;
 }
 
-/** Worst-case cost of one scan, reserved against the caps at start (spec §16.1). */
+/** The amount reserved at scan start in USD, or `null` for an unpriced model. */
 export function securityScanReserveUsd(
   id: SecurityModelId,
-  limits: Readonly<{ maxInputTokens: number; maxOutputTokens: number }> = {
+  limits: Readonly<{
+    maxInputTokens: number;
+    maxOutputTokens: number;
+    maxScanUsd?: number | null;
+  }> = {
     maxInputTokens: SECURITY_RESERVE_INPUT_TOKENS,
     maxOutputTokens: SECURITY_RESERVE_OUTPUT_TOKENS,
   },
 ): number | null {
-  return securityModelCostUsd(id, limits.maxInputTokens, limits.maxOutputTokens);
+  const defaultUsd = securityModelCostUsd(
+    id,
+    Math.min(limits.maxInputTokens, SECURITY_RESERVE_INPUT_TOKENS),
+    limits.maxOutputTokens,
+  );
+  return defaultUsd === null ? null : (limits.maxScanUsd ?? defaultUsd);
 }
 
 /**

@@ -1,18 +1,22 @@
 /**
- * Monthly scan budgets (spec §16): cap rules, month math and the spend meter writes.
+ * Scan and monthly budgets (spec §16): cap rules, month math and spend meter writes.
  *
  *   scan start (scheduler, M9) ─► reserveSecurityScanBudget   spent + reserved + reserve ≤ cap
- *   each model call (proxy)    ─► holdSecurityModelCall        spent + this call's worst case ≤ cap
- *                               ─► settleSecurityModelCall      spent += real − worst case
+ *   each model call (proxy)    ─► holdSecurityModelCall        scan spent + estimate ≤ reserve
+ *                                                           month spent + worst case ≤ cap
+ *                               ─► settleSecurityModelCall      spent += actual cost − hold
  *   scan end (ingest/reaper)   ─► releaseSecurityScanReserve   reserved −= reserve (its own month)
  *
- * Every check runs in the `UPDATE … WHERE … RETURNING` that writes the row, so two
- * writers near a cap can never both pass (edge #51). Money is whole nano-dollars;
- * caps are whole cents (`policy.budgets` is USD with at most two decimals).
+ * Each hold must fit when its row is updated. Actual cost can exceed the hold.
+ * Meters use whole nano-dollars. Monthly caps use whole cents.
  */
-import { securityModelCostNanoUsd } from '@void/platform/security-models';
+import { securityScanReserveUsd } from '@void/platform/security-models';
 import type { SecurityModelId } from '@void/platform/security-models';
-import type { SecurityPlanCap, SecurityPolicyBudgets } from '@void/platform/security-policy';
+import type {
+  SecurityPlanCap,
+  SecurityPolicyBudgets,
+  SecurityPolicyLimits,
+} from '@void/platform/security-policy';
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
@@ -182,12 +186,13 @@ export function securityBudgetThresholds(
   return SECURITY_BUDGET_THRESHOLDS.filter((percent) => spentNano * 100 >= capNano * percent);
 }
 
-/** Worst-case cost of one scan at list price (spec §16.1); `null` for an unpriced model. */
+/** The scan's spend limit (spec §16.1). */
 export function securityScanReserveNano(
   model: SecurityModelId,
-  limits: Readonly<{ maxInputTokens: number; maxOutputTokens: number }>,
+  limits: SecurityPolicyLimits,
 ): number | null {
-  return securityModelCostNanoUsd(model, limits.maxInputTokens, limits.maxOutputTokens);
+  const usd = securityScanReserveUsd(model, limits);
+  return usd === null ? null : Math.round(usd * NANO_USD_PER_USD);
 }
 
 // --- Spend meter writes ---
@@ -331,7 +336,7 @@ export type SecurityReserveResult =
 class ScanGone extends Error {}
 
 /**
- * Scan start: reserve the worst case on both spend rows if `spent + reserved + reserve ≤ cap`
+ * Scan start reserves the scan's spend limit on both month rows if `spent + reserved + reserve ≤ cap`
  * (a refusal writes nothing). Fenced: a cancel after the claim reserves nothing (`gone`),
  * and a scan already holding a reserve throws, so a retry never reserves twice.
  * `started_at` is the month the reserve is released from.
@@ -429,6 +434,7 @@ export type SecurityCallRefusal =
   | Readonly<{ ok: false; reason: 'fence' }>
   | Readonly<{ ok: false; reason: 'scan_calls' }>
   | Readonly<{ ok: false; reason: 'tokens' }>
+  | Readonly<{ ok: false; reason: 'spend' }>
   | (SecurityBudgetRefusal & Readonly<{ reason: 'budget' }>);
 
 export type SecurityCallHold = Readonly<{
@@ -440,8 +446,8 @@ export type SecurityCallHold = Readonly<{
 }>;
 
 /**
- * Before a model call: count it on the scan (fenced, under the call and token caps) and
- * charge its worst case to both spend rows if `spent + worst ≤ cap`, until it is settled.
+ * Hold the estimate on the scan and the worst case on both month rows when all three
+ * fit their respective limits. The holds commit together.
  */
 export async function holdSecurityModelCall(
   db: Db,
@@ -450,6 +456,7 @@ export async function holdSecurityModelCall(
     attempt: number;
     projectId: string;
     worstNano: number;
+    estimateNano: number;
     maxCalls: number;
     maxInputTokens: number;
     maxOutputTokens: number;
@@ -466,7 +473,7 @@ export async function holdSecurityModelCall(
         .update(securityScans)
         .set({
           model_calls: sql`${securityScans.model_calls} + 1`,
-          metered_nano_usd: sql`${securityScans.metered_nano_usd} + ${worst}`,
+          metered_nano_usd: sql`${securityScans.metered_nano_usd} + ${input.estimateNano}`,
         })
         .where(
           and(
@@ -477,6 +484,8 @@ export async function holdSecurityModelCall(
             lt(securityScans.model_calls, input.maxCalls),
             lt(securityScans.tokens_in, input.maxInputTokens),
             lt(securityScans.tokens_out, input.maxOutputTokens),
+            gt(securityScans.reserved_nano_usd, 0),
+            sql`${securityScans.metered_nano_usd} + ${input.estimateNano} <= ${securityScans.reserved_nano_usd}`,
           ),
         )
         .returning({ modelCalls: securityScans.model_calls });
@@ -502,7 +511,7 @@ export async function holdSecurityModelCall(
 }
 
 class CallRefused extends Error {
-  constructor(readonly reason: 'fence' | 'scan_calls' | 'tokens') {
+  constructor(readonly reason: 'fence' | 'scan_calls' | 'tokens' | 'spend') {
     super(`security model call refused: ${reason}`);
   }
 }
@@ -517,7 +526,7 @@ async function callRefusalReason(
     maxOutputTokens: number;
   }>,
   now: number,
-): Promise<'fence' | 'scan_calls' | 'tokens'> {
+): Promise<CallRefused['reason']> {
   const [row] = await tx
     .select({
       attempt: securityScans.attempt,
@@ -542,7 +551,9 @@ async function callRefusalReason(
   if (row.modelCalls >= input.maxCalls) {
     return 'scan_calls';
   }
-  return 'tokens';
+  return row.tokensIn >= input.maxInputTokens || row.tokensOut >= input.maxOutputTokens
+    ? 'tokens'
+    : 'spend';
 }
 
 export type SecurityCallSettlement = Readonly<{
@@ -551,8 +562,7 @@ export type SecurityCallSettlement = Readonly<{
 }>;
 
 /**
- * After a model call: the real cost replaces the hold on the scan and the hold's month, and
- * the tokens are added, also for a stale attempt. Returns the month totals for the alerts.
+ * Add the tokens and replace each hold when the actual cost is known, also for stale attempts.
  */
 export async function settleSecurityModelCall(
   db: Db,
@@ -561,19 +571,21 @@ export async function settleSecurityModelCall(
     projectId: string;
     month: string;
     holdNano: number;
-    actualNano: number;
+    estimateNano: number;
+    actualNano: number | null;
     inputTokens: number;
     outputTokens: number;
   }>,
 ): Promise<SecurityCallSettlement> {
-  const delta = input.actualNano - input.holdNano;
+  const scanDelta = (input.actualNano ?? input.estimateNano) - input.estimateNano;
+  const monthDelta = (input.actualNano ?? input.holdNano) - input.holdNano;
   return db.transaction(async (tx) => {
     await tx
       .update(securityScans)
       .set({
         tokens_in: sql`${securityScans.tokens_in} + ${input.inputTokens}`,
         tokens_out: sql`${securityScans.tokens_out} + ${input.outputTokens}`,
-        metered_nano_usd: sql`GREATEST(0, ${securityScans.metered_nano_usd} + ${delta})`,
+        metered_nano_usd: sql`GREATEST(0, ${securityScans.metered_nano_usd} + ${scanDelta})`,
       })
       .where(eq(securityScans.id, input.scanId));
     // A project deleted mid-call has no row left; the platform total still counts.
@@ -582,7 +594,7 @@ export async function settleSecurityModelCall(
       input.projectId,
       input.month,
       'spent_nano_usd',
-      delta,
+      monthDelta,
       { floor: true },
     );
     return { projectSpentNano: project ?? 0, platformSpentNano: platform ?? 0 };

@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { securityModelCostNanoUsd } from '@void/platform/security-models';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { SecurityCallHold, SecurityCallRefusal } from '../../src/security/budget.ts';
@@ -142,6 +143,92 @@ function fetchOk() {
 }
 
 describe('metering (I7)', () => {
+  it.each([
+    [400_226, 160_091],
+    [1_609_427, 643_771],
+  ])('estimates the token cost of %d forwarded UTF-8 bytes', async (bytes, estimatedTokens) => {
+    const end = {
+      ...chatBody(),
+      model: undefined,
+      max_tokens: SECURITY_DEFAULT_CALL_OUTPUT_TOKENS,
+    };
+    const empty = { ...end, messages: [{ role: 'user', content: '' }] };
+    const encoder = new TextEncoder();
+    const padding =
+      bytes - encoder.encode(JSON.stringify(empty)).byteLength - encoder.encode('漢').byteLength;
+    const result = await call(
+      '/v1/chat/completions',
+      chatBody({
+        messages: [{ role: 'user', content: '漢' + 'x'.repeat(padding) }],
+      }),
+    );
+    expect(result.status).toBe(200);
+    expect(h.holds[0]).toMatchObject({
+      worstNano: securityModelCostNanoUsd(CF, bytes, SECURITY_DEFAULT_CALL_OUTPUT_TOKENS),
+      estimateNano: securityModelCostNanoUsd(
+        CF,
+        estimatedTokens,
+        SECURITY_DEFAULT_CALL_OUTPUT_TOKENS,
+      ),
+    });
+  });
+
+  it('records the spend refusal before returning tokens to the runner', async () => {
+    h.hold.mockResolvedValue({ ok: false, reason: 'spend' });
+    let markRecording!: () => void;
+    let finishRecording!: () => void;
+    const recording = new Promise<void>((resolve) => {
+      markRecording = resolve;
+    });
+    const recorded = new Promise<void>((resolve) => {
+      finishRecording = resolve;
+    });
+    const notifyCapRefused = vi.fn();
+    const deps = {
+      ...h.deps,
+      notifyCapRefused,
+      recordFailure: async (...args: Parameters<SecurityModelProxyDeps['recordFailure']>) => {
+        markRecording();
+        await recorded;
+        await h.deps.recordFailure(...args);
+      },
+    };
+    let finished = false;
+    const pending = handleSecurityModelRequest(
+      deps,
+      'ss_1',
+      2,
+      new Request('http://model.void.internal/v1/chat/completions', {
+        method: 'POST',
+        body: JSON.stringify(chatBody()),
+      }),
+    ).then((response) => {
+      finished = true;
+      return response;
+    });
+    try {
+      await Promise.race([recording, pending]);
+      await setImmediate();
+      expect(finished).toBe(false);
+    } finally {
+      finishRecording();
+    }
+    const response = await pending;
+    expect(response.status).toBe(429);
+    expect(stop(response)).toBe('tokens');
+    expect(h.failures.at(-1)).toMatchObject({ reason: 'spend', httpStatus: 429 });
+    expect(h.admit).toHaveBeenCalledTimes(1);
+    expect(h.aiRun).not.toHaveBeenCalled();
+    expect(notifyCapRefused).not.toHaveBeenCalled();
+    const last = await handleSecurityModelRequest(
+      deps,
+      'ss_1',
+      2,
+      new Request('http://model.void.internal/v1/void/last-failure'),
+    );
+    expect(await last.json()).toMatchObject({ failure: { reason: 'tokens', httpStatus: 429 } });
+  });
+
   it('runs @cf on the binding with fixed gateway options and settles the hold to the real cost', async () => {
     h.aiRun.mockResolvedValue({
       response: 'ok',
@@ -163,6 +250,7 @@ describe('metering (I7)', () => {
     expect(h.settles).toEqual([
       expect.objectContaining({
         holdNano: h.holds[0].worstNano,
+        estimateNano: h.holds[0].estimateNano,
         actualNano: securityModelCostNanoUsd(CF, 1000, 200),
         inputTokens: 1000,
         outputTokens: 200,
@@ -170,13 +258,14 @@ describe('metering (I7)', () => {
     ]);
   });
 
-  it('keeps the worst case charged for a lost call or an answer with no usage', async () => {
+  it('keeps each hold and adds fallback tokens when billing is unknown', async () => {
     h.aiRun.mockRejectedValueOnce(new Error('Network connection lost.'));
     expect((await call('/v1/chat/completions', chatBody())).status).toBe(502);
     h.aiRun.mockResolvedValueOnce({ response: 'ok' });
     expect((await call('/v1/chat/completions', chatBody())).status).toBe(200);
-    for (const [index, settled] of h.settles.entries()) {
-      expect(settled.actualNano).toBe(h.holds[index].worstNano);
+    expect(h.settles).toHaveLength(2);
+    for (const settled of h.settles) {
+      expect(settled.actualNano).toBeNull();
       expect(settled.inputTokens).toBeGreaterThan(0);
     }
     // A known status means no answer was made: it costs nothing.
@@ -185,7 +274,7 @@ describe('metering (I7)', () => {
     expect(h.settles[2]).toMatchObject({ actualNano: 0, inputTokens: 0, outputTokens: 0 });
   });
 
-  it('keeps the worst case for a stream that is dropped, cut short or ends in an error', async () => {
+  it('keeps each hold for a stream that is dropped, cut short or ends in an error', async () => {
     h.scan = scanRow({ modelUsed: OPUS });
     const start = {
       type: 'message_start',
@@ -203,8 +292,8 @@ describe('metering (I7)', () => {
     h.fetch.mockResolvedValueOnce(sse([start, text]));
     await (await call('/v1/messages', opusBody({ stream: true }))).body!.cancel();
     expect(h.settles).toHaveLength(3);
-    for (const [index, settled] of h.settles.entries()) {
-      expect(settled.actualNano).toBe(h.holds[index].worstNano);
+    for (const settled of h.settles) {
+      expect(settled.actualNano).toBeNull();
     }
 
     const done = { type: 'message_delta', delta: {}, usage: { output_tokens: 450 } };
@@ -251,6 +340,11 @@ describe('third-party calls through AI Gateway REST (I3)', () => {
       'cf-aig-skip-cache': 'true',
     });
     expect(body).toEqual({ model: 'claude-opus-5.5', max_tokens: 4096, messages: [] });
+    const bytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+    expect(h.holds[0]).toMatchObject({
+      estimateNano: securityModelCostNanoUsd(OPUS, Math.ceil((bytes * 2) / 5) * 2, 4096),
+      worstNano: securityModelCostNanoUsd(OPUS, bytes * 2, 4096),
+    });
 
     // An upstream 401 (a token problem) is never passed on to the engine.
     h.fetch.mockResolvedValue(new Response('{"error":"nope"}', { status: 401 }));
@@ -368,7 +462,7 @@ describe('refusals and caps before a call is sent', () => {
   it('stops the scan at the call, token and session caps', async () => {
     const cases: Array<[SecurityModelScan, string]> = [
       [scanRow({ modelCalls: 80 }), 'scan_calls'],
-      [scanRow({ tokensIn: 1_200_000 }), 'tokens'],
+      [scanRow({ tokensIn: 10_000_000 }), 'tokens'],
       [scanRow({ tokensOut: 120_000 }), 'tokens'],
     ];
     for (const [scan, reason] of cases) {

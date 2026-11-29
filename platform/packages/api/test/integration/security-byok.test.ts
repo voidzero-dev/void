@@ -1,4 +1,5 @@
 import { getSecurityModel, securityModelCostNanoUsd } from '@void/platform/security-models';
+import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityEntitlement, SecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vite-plus/test';
@@ -11,9 +12,10 @@ import {
   loadSecurityModelScan,
 } from '../../src/security/model-proxy.ts';
 import type { SecurityModelProxyDeps } from '../../src/security/model-proxy.ts';
-import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
+import { readSecurityPolicyLenient, recordSecurityEntitlement } from '../../src/security/policy.ts';
 import {
   loadSecurityProviderKey,
+  securityProviderKeyIds,
   SECURITY_PROVIDER_KEYS_SETTINGS_KEY,
 } from '../../src/security/provider-keys.ts';
 import { operatorFetch } from './ai-logging-helpers.ts';
@@ -27,7 +29,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { saveSecurityPolicy, securityOn } from './security-fixtures.ts';
+import { saveSecurityPolicy, securityOn, storedSecurityPolicy } from './security-fixtures.ts';
 
 // BYOK (design doc 0095 M33): an installation's own provider key, stored encrypted,
 // added server-side by the model proxy (I3), and still metered toward the caps (I7, R14).
@@ -82,7 +84,12 @@ function gatewayCall(index = 0) {
 
 describe('own provider keys (I3)', () => {
   test('a refused key is not saved; a good one is stored encrypted and never shown', async () => {
-    await savePolicy();
+    const limits = {
+      ...defaultSecurityPolicy().limits,
+      maxInputTokens: 2_000_000,
+      maxScanUsd: 2.58,
+    };
+    await savePolicy({ limits });
     gatewayRun.mockResolvedValueOnce(Response.json({ error: 'invalid' }, { status: 401 }));
     const refused = await post('/security/provider-keys', { host: 'anthropic', key: KEY });
     expect(refused.status).toBe(422);
@@ -104,6 +111,15 @@ describe('own provider keys (I3)', () => {
         'anthropic',
       ),
     ).rejects.toThrow('Failed to decrypt');
+    expect((await storedSecurityPolicy(env))?.limits).toEqual(limits);
+    await expect(
+      recordSecurityEntitlement(env.db, PASSED, await securityProviderKeyIds(env.db)),
+    ).resolves.toMatchObject({ saved: true });
+    expect((await storedSecurityPolicy(env))?.limits).toEqual(limits);
+    expect((await post('/security/provider-keys', { host: 'anthropic', key: null })).status).toBe(
+      200,
+    );
+    expect((await storedSecurityPolicy(env))?.limits).toEqual(limits);
   });
 
   test('the proxy adds the key server-side and meters the call like any other (I7)', async () => {
@@ -120,6 +136,7 @@ describe('own provider keys (I3)', () => {
       attempt: 1,
       lease_until: '2026-11-18T13:00:00.000Z',
       model_used: OPUS,
+      reserved_nano_usd: 7_200_000_000,
       engine: getSecurityModel(OPUS).engine,
     });
     await env.db.insert(projectSecuritySettings).values({

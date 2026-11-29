@@ -1,3 +1,5 @@
+import { DEFAULT_SECURITY_MODEL, SECURITY_MODEL_IDS } from '@void/platform/security-models';
+import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
 import {
@@ -131,6 +133,27 @@ describe('admin security pages', () => {
     ]);
     // The old revision is refused, so a stale form cannot overwrite a newer change.
     expect((await post('/admin/security/budget', { ...fields, step: 'apply' })).status).toBe(409);
+  });
+
+  it('preserves saved token and spend limits through an admin policy edit', async () => {
+    const limits = {
+      ...defaultSecurityPolicy().limits,
+      maxInputTokens: 1_200_000,
+      maxScanUsd: 2.58,
+    };
+    await saveSecurityPolicy(env, { revision: 4, limits });
+    const fields = {
+      expectedRevision: '4',
+      mode: 'all',
+      defaultModel: DEFAULT_SECURITY_MODEL,
+      concurrency: '5',
+      timeoutMinutes: String(limits.timeoutMinutes),
+      ...Object.fromEntries(SECURITY_MODEL_IDS.map((id) => ['allow:' + id, 'yes'])),
+    };
+    const path = '/admin/security/policy';
+    expect((await post(path, { ...fields, step: 'preview' })).status).toBe(200);
+    expect((await post(path, { ...fields, step: 'apply' })).status).toBe(302);
+    expect((await readPolicy()).limits).toEqual({ ...limits, concurrency: 5 });
   });
 
   it('offers no bypass while findings hold a public request, and refuses one (I6)', async () => {

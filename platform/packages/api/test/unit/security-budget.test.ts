@@ -1,4 +1,4 @@
-import { defaultSecurityBudgets } from '@void/platform/security-policy';
+import { defaultSecurityBudgets, defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicyBudgets } from '@void/platform/security-policy';
 import { expect, it } from 'vite-plus/test';
 import {
@@ -43,9 +43,22 @@ it.each([
   );
 });
 
-it('reserves the worst case of one scan at list price (spec §16.1)', () => {
-  const limits = { maxInputTokens: 600_000, maxOutputTokens: 60_000 };
-  expect(securityScanReserveNano('anthropic/claude-opus-5.5', limits)).toBe(3_600_000_000);
+it('computes the automatic and explicit scan reserves', () => {
+  const { limits } = defaultSecurityPolicy();
+  const deepseek = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+  for (const [maxInputTokens, expected] of [
+    [600_000, 324_000_000],
+    [1_200_000, 504_000_000],
+    [2_000_000, 504_000_000],
+  ]) {
+    expect(securityScanReserveNano(deepseek, { ...limits, maxInputTokens })).toBe(expected);
+  }
+  expect(securityScanReserveNano(deepseek, limits)).toBe(504_000_000);
+  expect(securityScanReserveNano('@cf/zai-org/glm-5.3', limits)).toBe(2_208_000_000);
+  expect(securityScanReserveNano('anthropic/claude-opus-5.5', limits)).toBe(7_200_000_000);
+  expect(securityScanReserveNano('@cf/zai-org/glm-5.3', { ...limits, maxScanUsd: 2.58 })).toBe(
+    2_580_000_000,
+  );
   expect(securityScanReserveNano('anthropic/claude-sonnet-5.5', limits)).toBeNull();
 });
 

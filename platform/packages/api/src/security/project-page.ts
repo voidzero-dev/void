@@ -445,6 +445,9 @@ export function scanStatusCopy(data: SecurityPageData): string | null {
         lastScan.refusalCategory ?? 'unknown'
       }). The next deploy is scanned again.`;
     case 'incomplete':
+      if (reason === 'spend_cap') {
+        return `Last scan reached its spend limit. Confirmed findings are kept. ${next}`;
+      }
       return reason.startsWith('budget')
         ? `Last scan stopped early: the monthly scan budget ran out. Confirmed findings it found are kept. ${next}`
         : `Last scan was partial (${reason}). Confirmed findings it found are kept. ${next}`;

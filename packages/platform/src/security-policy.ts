@@ -29,29 +29,29 @@ export const SECURITY_MODE_LABELS: Readonly<Record<SecurityMode, string>> = {
 export type SecurityLimitRange = Readonly<{ min: number; max: number; default: number }>;
 
 /**
- * Allowed whole-number range and default of every limit. Concurrency and timeout come
- * from the spec. The token and call ranges are ours: at their top, the most expensive
- * priced model reserves $12 per scan.
+ * Ranges for whole-number limits. The input token cap counts all input tokens.
+ * `maxScanUsd` sets the per-scan spend limit.
  */
 export const SECURITY_LIMIT_RANGES = {
   /** Running scans per installation. */
   concurrency: { min: 1, max: 10, default: 2 },
   /** Wall clock per scan, the only timeout setting. */
   timeoutMinutes: { min: 5, max: 60, default: 20 },
-  maxInputTokens: { min: 50_000, max: 2_000_000, default: 1_200_000 },
+  maxInputTokens: { min: 50_000, max: 20_000_000, default: 10_000_000 },
   maxOutputTokens: { min: 5000, max: 200_000, default: 120_000 },
   modelCallsPerScan: { min: 10, max: 200, default: 80 },
 } as const;
 
-export type SecurityLimitKey = keyof typeof SECURITY_LIMIT_RANGES;
-export type SecurityPolicyLimits = Readonly<Record<SecurityLimitKey, number>>;
+type WholeSecurityLimitKey = keyof typeof SECURITY_LIMIT_RANGES;
+type SecurityLimits = Record<WholeSecurityLimitKey, number> & { maxScanUsd: number | null };
+export type SecurityPolicyLimits = Readonly<SecurityLimits>;
+export type SecurityLimitKey = keyof SecurityPolicyLimits;
 
 export const SECURITY_LIMIT_KEYS: ReadonlyArray<SecurityLimitKey> = [
-  'concurrency',
-  'timeoutMinutes',
-  'maxInputTokens',
-  'maxOutputTokens',
-  'modelCallsPerScan',
+  ...Object.keys(SECURITY_LIMIT_RANGES).filter((key): key is WholeSecurityLimitKey =>
+    Object.hasOwn(SECURITY_LIMIT_RANGES, key),
+  ),
+  'maxScanUsd',
 ];
 
 export type SecurityPolicyBudgets = Readonly<{
@@ -256,13 +256,10 @@ function parseModelId(value: unknown, label: string): SecurityModelId {
   return value;
 }
 
-/**
- * Every limit, each in range. The lenient reader clamps a limit into today's range and
- * gives a limit the row lacks its default.
- */
+/** The stored-policy reader clamps limits to range and fills in missing defaults. */
 function limitsFrom(value: unknown, strict: boolean): SecurityPolicyLimits {
   const input = record(value, 'Security limits');
-  const read = (key: SecurityLimitKey): number => {
+  const read = (key: WholeSecurityLimitKey): number => {
     const range = SECURITY_LIMIT_RANGES[key];
     const limit = input[key];
     if (strict) {
@@ -282,21 +279,41 @@ function limitsFrom(value: unknown, strict: boolean): SecurityPolicyLimits {
     maxInputTokens: read('maxInputTokens'),
     maxOutputTokens: read('maxOutputTokens'),
     modelCallsPerScan: read('modelCallsPerScan'),
+    maxScanUsd: scanUsd(input.maxScanUsd ?? null, strict),
   };
 }
 
 /** A change to some limits. Unknown keys are refused so a typo is not silently ignored. */
 export function parseSecurityLimitsPatch(value: unknown): Partial<SecurityPolicyLimits> {
   const input = record(value, 'Security limits');
-  const patch: Partial<Record<SecurityLimitKey, number>> = {};
+  const patch: Partial<SecurityLimits> = {};
   for (const [key, limit] of Object.entries(input)) {
     const known = SECURITY_LIMIT_KEYS.find((candidate) => candidate === key);
     if (!known) {
       throw new Error(`Unknown security limit: ${key}.`);
     }
-    patch[known] = wholeInRange(limit, SECURITY_LIMIT_RANGES[known], known);
+    if (known === 'maxScanUsd') {
+      patch.maxScanUsd = scanUsd(limit ?? null, true);
+    } else {
+      patch[known] = wholeInRange(limit, SECURITY_LIMIT_RANGES[known], known);
+    }
   }
   return patch;
+}
+
+function scanUsd(value: unknown, strict: boolean): number | null {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const amount = Math.round(Math.min(12, Math.max(0.01, value)) * 100) / 100;
+    if (!strict || amount === value) {
+      return amount;
+    }
+  }
+  throw new Error(
+    'maxScanUsd must be null or a USD amount from 0.01 to 12 with at most two decimals.',
+  );
 }
 
 /** A USD amount for a monthly cap: 0 to `SECURITY_MAX_MONTHLY_USD`, whole cents. */

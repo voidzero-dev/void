@@ -31,7 +31,7 @@ void platform security budget --platform-usd 500
 void platform security policy public
 ```
 
-`probe` tells you which requirements your account meets and what you still need to configure. Spending caps are off by default. When you enable a scan mode, the probe must pass. Void checks again daily. If a later check fails, the administrator UI shows a banner and scans pause until the account is ready again.
+`probe` tells you which requirements your account meets and what you still need to configure. Monthly spending caps are off by default. When you enable a scan mode, the probe must pass. Void checks again daily. If a later check fails, the administrator UI shows a banner and scans pause until the account is ready again.
 
 | Mode                 | Scans                                                           |
 | -------------------- | --------------------------------------------------------------- |
@@ -67,7 +67,7 @@ To check a change before you deploy it, run this from the app’s directory:
 void project security check
 ```
 
-The CLI lists the files it will upload, the model that will review them, and the maximum cost. It includes your current edits to Git-tracked files and skips untracked files, secret-like files, lockfiles, and binaries. Confirm to queue the check.
+The CLI lists the files it will upload, the model that will review them, and the [scan’s spend limit](#scan-spend-limit). It includes your current edits to Git-tracked files and skips untracked files, secret-like files, lockfiles, and binaries. Confirm to queue the check.
 
 Anyone with deploy access can run a check on a project covered by the scan policy. It counts toward the same spending caps as a deploy scan. Read the result in the terminal now, or look it up by its check ID for up to 30 days. A local check doesn’t update project findings, send email, or change a request to go public. See [project security commands](../../../reference/cli/project.md#void-project-security).
 
@@ -152,7 +152,7 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-A full scan names its model and the most it can cost, then asks first. Add `--client-assets` to also review the client bundles' sources, from the source maps deployed with them. Backfill handles up to 50 projects at a time; run it again for the rest. Only a few sweeps start each hour, so deploy scans keep moving. Fallback scans the same changes once more on the default `@cf` model when a third-party model refuses, times out, or returns unreadable output; it never sends code from a `@cf` scan to a third party. Sweeps and fallback are off by default. A deployment whose code is no longer stored cannot be scanned again until the project deploys. See [Findings and scans](/reference/cli/platform-security#findings-scans).
+A full scan names its model and its [spend limit](#scan-spend-limit), then asks first. Add `--client-assets` to also review the client bundles' sources, from the source maps deployed with them. Backfill handles up to 50 projects at a time; run it again for the rest. Only a few sweeps start each hour, so deploy scans keep moving. Fallback scans the same changes once more on the default `@cf` model when a third-party model refuses, times out, or returns unreadable output; it never sends code from a `@cf` scan to a third party. Sweeps and fallback are off by default. A deployment whose code is no longer stored cannot be scanned again until the project deploys. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
 ## GitHub checks {#github-checks}
 
@@ -173,9 +173,33 @@ void platform config plans set pro --security-cap 200
 
 A Pro project can now use up to $200 of the shared $500 budget. A project-specific limit takes precedence over the owner’s plan, followed by the default project cap. An owner or project admin can choose a lower limit for their own project. Plan caps apply even when default project caps are off. Set a plan’s `--security-cap` to `none` to remove its cap or `inherit` to use the default. See [Security scan cap](./plans.md#security-scan-cap).
 
-Void starts a scan only if its maximum cost fits both the project and platform budgets. All scans, including rescans and scans before going public, count toward these budgets. Deployments continue when a cap is reached. The first scan after you raise the cap or the calendar month resets (UTC) includes the skipped changes.
+All scans, including rescans and scans before going public, count toward these budgets, which reset each calendar month (UTC). A monthly cap can skip or stop a scan while deploys continue. When scanning resumes, the next scan reviews changes since the last successful scan, or the whole app if there isn’t one to compare with.
 
 Both caps are off by default. The platform pays for scans separately from a plan’s AI usage. On the **Scans** page, you can compare the metered cost with the cost AI Gateway reports about an hour later. Project owners and admins receive email when a project reaches 80% and 100% of its cap. Platform admins receive the same alerts for the platform cap, once per threshold each month.
+
+### Scan spend limit {#scan-spend-limit}
+
+Every scan has a spend limit, including when monthly caps are off. To start a scan, Void reserves that amount against the monthly caps that apply. Commands that start scans show it as what the scan “can cost up to”.
+
+Spending counts cached input at the model's cached price. Only DeepSeek and GLM have one. For the other models, cached input counts at full price.
+
+Before each model call, Void estimates its cost as if none of its input is cached. For Anthropic models, the estimate uses twice the input price. If the estimate is more than what is left of the limit, Void refuses the call, and the scan normally ends as incomplete. With OpenAI and Anthropic models, if another call's failure is recorded after the refusal, the scan can fail without its findings instead. Void retries it if it has an attempt left, but the money and tokens it has already used still count toward its limits. A call can cost more than its estimate, so a scan can go over its limit.
+
+`limits.maxScanUsd` sets a per-scan amount from $0.01 to $12 in whole cents for every model. When the setting is `null` or missing, Void uses the model's list price for the smaller of `maxInputTokens` and 1.2 million, plus the configured `maxOutputTokens`. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $7.20 for Opus. `maxInputTokens` counts cached input in full and defaults to 10 million.
+
+Turning scans on saves the token limits, and upgrading doesn't change saved values. An installation that turned scans on when the default was 1.2 million keeps that limit until you raise it. For a saved input limit above 1.2 million, upgrading lowers the automatic spend limit. For example, a DeepSeek policy with 2 million input tokens and the default output limit goes from $0.744 to $0.504.
+
+To set the input-token limit to 10 million and reset any custom spend limit to `null`, send this JSON body to `POST /operator/v1/security/policy` on your platform API URL. Use an [administrator operator token](../../../reference/cli/platform.md#operator-authentication).
+
+```json
+{ "dryRun": true, "limits": { "maxInputTokens": 10000000, "maxScanUsd": null } }
+```
+
+Apply with a second POST to the same path. Use the `expectedRevision` from the preview response, shown as 4 here.
+
+```json
+{ "expectedRevision": 4, "limits": { "maxInputTokens": 10000000, "maxScanUsd": null } }
+```
 
 ## Emails
 

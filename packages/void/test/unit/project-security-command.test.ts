@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
+import { formatScans, scanStatusCopy } from '../../src/cli/project-security.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { securityStatus } from '../helpers/security-status.ts';
@@ -51,6 +52,15 @@ function route(handlers: Record<string, () => Response>) {
 const run = (root: string, args: Array<string>) => runProjectCommand(root, parseProjectArgs(args));
 const S = '/projects/project_1/security';
 const F = `${S}/findings`;
+it('explains the per-scan spend limit in project status and scan history', () => {
+  const lastScan = {
+    ...status.lastScan!,
+    status: 'incomplete' as const,
+    statusReason: 'spend_cap',
+  };
+  expect(scanStatusCopy({ ...status, lastScan })).toContain('Last scan reached its spend limit.');
+  expect(formatScans([lastScan]).join('\n')).toContain('scan spend limit reached');
+});
 const finding = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   verdict: 'confirmed',

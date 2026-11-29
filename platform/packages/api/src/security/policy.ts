@@ -613,10 +613,9 @@ function modeLines(
       );
     }
     if (!next.budgets.platformCapOn && !next.budgets.projectCapsOn) {
+      const scopes = counts.planCapped ? 'plans or projects' : 'individual projects';
       lines.push(
-        counts.planCapped
-          ? '  Monthly scan budgets are off: only plans with a scan cap have a money limit. Set them with: void platform security budget'
-          : '  Monthly scan budgets are off (no money limit). Set them with: void platform security budget',
+        `  There is no default monthly scan limit. Limits set for ${scopes} still apply. Set monthly budgets with void platform security budget.`,
       );
     }
     return lines;

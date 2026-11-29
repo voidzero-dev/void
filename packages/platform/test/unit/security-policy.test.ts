@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   defaultSecurityPolicy,
   isSecurityEntitlementFresh,
+  parseSecurityLimitsPatch,
   parseSecurityPolicy,
   readSecurityPolicy,
   SECURITY_ENTITLEMENT_MAX_AGE_MS,
@@ -29,6 +30,41 @@ describe('security policy', () => {
       budgets: { platformCapOn: false, projectCapsOn: false },
     });
     expect(parseSecurityPolicy(stored())).toEqual(policy);
+    expect(policy.limits).toMatchObject({ maxInputTokens: 10_000_000, maxScanUsd: null });
+  });
+
+  it.each([1_200_000, 2_000_000])('keeps a saved %s input-token limit', (maxInputTokens) => {
+    const row = stored({
+      limits: { ...defaultSecurityPolicy().limits, maxInputTokens, maxScanUsd: undefined },
+    });
+    expect(readSecurityPolicy(row).limits).toMatchObject({ maxInputTokens, maxScanUsd: null });
+    expect(parseSecurityPolicy(row).limits).toMatchObject({ maxInputTokens, maxScanUsd: null });
+  });
+
+  it.each([null, 0.01, 2.58, 12])('accepts %s as the spend limit in all readers', (maxScanUsd) => {
+    const row = stored({ limits: { ...defaultSecurityPolicy().limits, maxScanUsd } });
+    expect(readSecurityPolicy(row).limits.maxScanUsd).toBe(maxScanUsd);
+    expect(parseSecurityPolicy(row).limits.maxScanUsd).toBe(maxScanUsd);
+    expect(parseSecurityLimitsPatch({ maxScanUsd })).toEqual({ maxScanUsd });
+  });
+
+  it.each([
+    [0, 0.01],
+    [12.01, 12],
+    [1.236, 1.24],
+  ])('normalizes a stored spend limit of %s to %s', (maxScanUsd, expected) => {
+    const row = stored({ limits: { ...defaultSecurityPolicy().limits, maxScanUsd } });
+    expect(readSecurityPolicy(row).limits.maxScanUsd).toBe(expected);
+    expect(() => parseSecurityPolicy(row)).toThrow('maxScanUsd');
+    expect(() => parseSecurityLimitsPatch({ maxScanUsd })).toThrow('maxScanUsd');
+  });
+
+  it('rejects a stored or requested spend limit of the wrong type', () => {
+    const maxScanUsd = '1.00';
+    const row = stored({ limits: { ...defaultSecurityPolicy().limits, maxScanUsd } });
+    expect(() => readSecurityPolicy(row)).toThrow('maxScanUsd');
+    expect(() => parseSecurityPolicy(row)).toThrow('maxScanUsd');
+    expect(() => parseSecurityLimitsPatch({ maxScanUsd })).toThrow('maxScanUsd');
   });
 
   it('repairs a row another release wrote, which the write path refuses', () => {
