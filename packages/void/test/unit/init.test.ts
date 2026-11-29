@@ -2596,7 +2596,7 @@ describe('isScaffoldableEmptyProject', () => {
         {
           value: 'mysql',
           label: 'MySQL',
-          hint: 'Scaffolds the same starter with MySQL, a generated migration, a seed file, and writes database: "mysql" to void.config.ts.',
+          hint: 'Scaffolds the same starter with MySQL, a generated migration, a seed file, and writes MySQL settings to void.config.ts.',
         },
         {
           value: 'static',
@@ -2607,6 +2607,29 @@ describe('isScaffoldableEmptyProject', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('opts a newly scaffolded MySQL starter into DATETIME auth columns without enabling auth', async () => {
+    await withTempDirAsync(async (root) => {
+      await runInitCommand(
+        root,
+        parseInitArgs([
+          '--framework',
+          'react',
+          '--toolchain',
+          'vite',
+          '--starter',
+          'mysql',
+          '--deploy',
+          'none',
+          '--no-git',
+          '--no-install',
+        ]),
+      );
+      const config = readConfig(root);
+      expect(config.database).toEqual({ dialect: 'mysql', authDateType: 'datetime' });
+      expect(config.auth).toBeUndefined();
+    });
   });
 
   it('scaffolds a static Pages starter without database files', async () => {

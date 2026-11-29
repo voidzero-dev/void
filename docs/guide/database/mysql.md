@@ -50,7 +50,13 @@ void db migrate
 void deploy
 ```
 
-Void generates Better Auth's date columns as `DATETIME(3)`. If your Drizzle snapshot still has them as `TIMESTAMP(3)`, `void deploy` stops on schema drift and asks you to run `void db generate` and commit the migration that converts them. Apply that migration with `void db migrate`, not `void db push`, which can offer to empty or drop auth tables. The dates keep their values, milliseconds included, when the migration connects with the same session time zone the app wrote them with.
+### Auth date columns
+
+New MySQL starters set `database.authDateType` to `"datetime"` in `void.config.ts`. Generated Better Auth columns then use `DATETIME(3)`, which supports dates before 1970, such as birthdays. Projects that omit the setting continue to generate `TIMESTAMP(3)`.
+
+If your database already has `TIMESTAMP(3)` auth columns and you choose to switch, generate and review a migration with `void db generate`. Test it on a copy of your database and verify that stored dates, including session expirations, are preserved using the same session time zone as your app. Commit the migration and apply it with `void db migrate`.
+
+### Applying migrations on Cloudflare
 
 For direct Cloudflare deploys, export the production `DATABASE_URL` in the shell running `void deploy --platform cloudflare`. Void uses it to provision Hyperdrive and apply pending checked-in migrations before uploading the Worker; it is not written to the Worker config.
 

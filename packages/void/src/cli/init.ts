@@ -1285,7 +1285,7 @@ async function promptStarterMode(starter?: ScaffoldStarterMode): Promise<Scaffol
       {
         value: 'mysql',
         label: 'MySQL',
-        hint: 'Scaffolds the same starter with MySQL, a generated migration, a seed file, and writes database: "mysql" to void.config.ts.',
+        hint: 'Scaffolds the same starter with MySQL, a generated migration, a seed file, and writes MySQL settings to void.config.ts.',
       },
       {
         value: 'static',

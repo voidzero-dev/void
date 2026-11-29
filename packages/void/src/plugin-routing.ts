@@ -28,7 +28,7 @@ import { syncAuthTypesInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { generateQueueTypes } from './codegen/queue-types.ts';
 import { generateRouteTypes } from './codegen/route-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
-import { readConfig, getDatabaseDialect } from './config.ts';
+import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
@@ -317,6 +317,7 @@ export function routingPlugin(
       authDatabasePath: join(outDir, 'better-auth-db.ts'),
       authSchemaPath: join(outDir, 'better-auth-schema.ts'),
       dialect,
+      authDateType: getDatabaseAuthDateType(config),
       providers: config.auth?.providers ?? null,
     };
   }
@@ -385,6 +386,7 @@ export function routingPlugin(
       await import('./auth/drizzle.ts');
     const authRuntime: VoidAuthRuntimeOptions = {
       dialect: compileOptions.auth.dialect,
+      authDateType: compileOptions.auth.authDateType,
       providers: compileOptions.auth.providers,
       userConfig: await loadAuthConfig(compileOptions.auth.authConfigPath),
     };
