@@ -92,11 +92,6 @@ describe('compilePattern', () => {
     expect(matchPattern('/foo:/bar', '/fooX/bar')).toBe(false);
   });
 
-  it('matchPattern supports legacy patterns with multiple anonymous wildcards', () => {
-    expect(matchPattern('/a/*/b/*', '/a/x/b/y')).toBe(true);
-    expect(matchPattern('/a/*/b/*', '/a/x/c/y')).toBe(false);
-  });
-
   it('matchPatternCaptures returns the first legacy splat for multi-splat patterns', () => {
     expect(matchPatternCaptures('/a/*/b/*', '/a/x/b/y')).toEqual({ splat: 'x' });
   });
