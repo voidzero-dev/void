@@ -401,10 +401,10 @@ function budgetSkipCopy(
     case 'platform_cap':
       return `Not scanned: the platform's monthly scan budget is used up. ${resets} Your platform admin can raise it.`;
     case 'platform_reserve':
-      return `Not scanned: one scan with ${model ?? 'this model'} can cost${reserve === null ? '' : ` up to ${usd(reserve)},`} more than is left of the platform's monthly scan budget. Ask your platform admin, or pick a cheaper model.`;
+      return `Not scanned: one scan with ${model ?? 'this model'} needs${reserve === null ? '' : ` ${usd(reserve)},`} more than is left of the platform's monthly scan budget. Ask your platform admin, or pick a cheaper model.`;
     case 'project_reserve':
       if (budget.capUsd !== null) {
-        return `Not scanned: one scan with ${model ?? 'this model'} can cost${reserve === null ? '' : ` up to ${usd(reserve)},`} more than is left of this project's monthly scan budget (${usd(Math.max(0, budget.capUsd - budget.spentUsd))} of ${usd(budget.capUsd)}). Raise the cap or pick a cheaper model.`;
+        return `Not scanned: one scan with ${model ?? 'this model'} needs${reserve === null ? '' : ` ${usd(reserve)},`} more than is left of this project's monthly scan budget (${usd(Math.max(0, budget.capUsd - budget.spentUsd))} of ${usd(budget.capUsd)}). Raise the cap or pick a cheaper model.`;
       }
       return 'Not scanned: one scan costs more than was left of the monthly scan budget. The cap was removed since; the next deploy is scanned.';
     case 'project_cap':
@@ -445,6 +445,9 @@ export function scanStatusCopy(data: SecurityPageData): string | null {
         lastScan.refusalCategory ?? 'unknown'
       }). The next deploy is scanned again.`;
     case 'incomplete':
+      if (reason === 'spend_cap') {
+        return `Last scan reached its spend limit. Confirmed findings are kept. ${next}`;
+      }
       return reason.startsWith('budget')
         ? `Last scan stopped early: the monthly scan budget ran out. Confirmed findings it found are kept. ${next}`
         : `Last scan was partial (${reason}). Confirmed findings it found are kept. ${next}`;

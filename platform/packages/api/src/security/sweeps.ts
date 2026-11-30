@@ -28,8 +28,8 @@ const REFUSAL_SLACK = 10;
 
 type Env = Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>;
 
-/** The most each candidate's next scan can cost, summed; `null` when a model has no price. */
-function worstCaseUsd(policy: SecurityPolicy, candidates: ReadonlyArray<SecurityCandidate>) {
+/** Each candidate's scan spend limit, summed; `null` when a model has no price. */
+function estimatedUsd(policy: SecurityPolicy, candidates: ReadonlyArray<SecurityCandidate>) {
   let total = 0;
   for (const candidate of candidates) {
     const model = securityProjectModelView(policy, {
@@ -70,6 +70,7 @@ export async function previewSecurityBackfill(db: Db, now = Date.now()) {
     listSecurityScanCandidates(db, query, SECURITY_BACKFILL_MAX),
     countSecurityScanCandidates(db, query, 'missing'),
   ]);
+  const estimate = estimatedUsd(policy, candidates);
   return {
     projects: total,
     willQueue: candidates.length,
@@ -77,7 +78,9 @@ export async function previewSecurityBackfill(db: Db, now = Date.now()) {
     /** Never-scanned live deployments whose code is no longer stored: deploy them again. */
     noStoredCode,
     slugs: candidates.slice(0, PREVIEW_SLUGS).map((candidate) => candidate.slug),
-    worstCaseUsd: worstCaseUsd(policy, candidates),
+    estimatedUsd: estimate,
+    /** @deprecated The same estimate as `estimatedUsd`, for older CLIs. */
+    worstCaseUsd: estimate,
     budgetsOn: policy.budgets.platformCapOn || policy.budgets.projectCapsOn,
   };
 }

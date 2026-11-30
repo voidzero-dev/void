@@ -30,21 +30,30 @@ export type SecurityLimitRange = Readonly<{ min: number; max: number; default: n
 
 /**
  * Allowed whole-number range and default of every limit. Concurrency and timeout come
- * from the spec. The token and call ranges are ours: at their top, the most expensive
- * priced model reserves $12 per scan.
+ * from the spec. The input token cap counts every input token, cached or not. The
+ * per-scan spend limit (`maxScanUsd`) is separate: see `SECURITY_SCAN_USD_RANGE`.
  */
 export const SECURITY_LIMIT_RANGES = {
   /** Running scans per installation. */
   concurrency: { min: 1, max: 10, default: 2 },
   /** Wall clock per scan, the only timeout setting. */
   timeoutMinutes: { min: 5, max: 60, default: 20 },
-  maxInputTokens: { min: 50_000, max: 2_000_000, default: 1_200_000 },
+  maxInputTokens: { min: 50_000, max: 20_000_000, default: 10_000_000 },
   maxOutputTokens: { min: 5000, max: 200_000, default: 120_000 },
   modelCallsPerScan: { min: 10, max: 200, default: 80 },
 } as const;
 
+/** Allowed per-scan spend limit (`maxScanUsd`) in USD, whole cents. */
+export const SECURITY_SCAN_USD_RANGE = { min: 0.01, max: 12 } as const;
+
+/** The whole-number limits. Each has a range in `SECURITY_LIMIT_RANGES`. */
 export type SecurityLimitKey = keyof typeof SECURITY_LIMIT_RANGES;
-export type SecurityPolicyLimits = Readonly<Record<SecurityLimitKey, number>>;
+export type SecurityPolicyLimits = Readonly<
+  Record<SecurityLimitKey, number> & {
+    /** Per-scan spend limit in USD. `null` or missing: priced from the token limits. */
+    maxScanUsd?: number | null;
+  }
+>;
 
 export const SECURITY_LIMIT_KEYS: ReadonlyArray<SecurityLimitKey> = [
   'concurrency',
@@ -282,14 +291,19 @@ function limitsFrom(value: unknown, strict: boolean): SecurityPolicyLimits {
     maxInputTokens: read('maxInputTokens'),
     maxOutputTokens: read('maxOutputTokens'),
     modelCallsPerScan: read('modelCallsPerScan'),
+    maxScanUsd: scanUsd(input.maxScanUsd ?? null, strict),
   };
 }
 
 /** A change to some limits. Unknown keys are refused so a typo is not silently ignored. */
 export function parseSecurityLimitsPatch(value: unknown): Partial<SecurityPolicyLimits> {
   const input = record(value, 'Security limits');
-  const patch: Partial<Record<SecurityLimitKey, number>> = {};
+  const patch: { -readonly [K in keyof SecurityPolicyLimits]?: SecurityPolicyLimits[K] } = {};
   for (const [key, limit] of Object.entries(input)) {
+    if (key === 'maxScanUsd') {
+      patch.maxScanUsd = scanUsd(limit ?? null, true);
+      continue;
+    }
     const known = SECURITY_LIMIT_KEYS.find((candidate) => candidate === key);
     if (!known) {
       throw new Error(`Unknown security limit: ${key}.`);
@@ -297,6 +311,23 @@ export function parseSecurityLimitsPatch(value: unknown): Partial<SecurityPolicy
     patch[known] = wholeInRange(limit, SECURITY_LIMIT_RANGES[known], known);
   }
   return patch;
+}
+
+/** `maxScanUsd`: `null`, or whole cents in range. The lenient reader clamps and rounds. */
+function scanUsd(value: unknown, strict: boolean): number | null {
+  if (value === null) {
+    return null;
+  }
+  const { min, max } = SECURITY_SCAN_USD_RANGE;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const amount = Math.round(Math.min(max, Math.max(min, value)) * 100) / 100;
+    if (!strict || amount === value) {
+      return amount;
+    }
+  }
+  throw new Error(
+    `maxScanUsd must be null or a USD amount from ${min} to ${max} with at most two decimals.`,
+  );
 }
 
 /** A USD amount for a monthly cap: 0 to `SECURITY_MAX_MONTHLY_USD`, whole cents. */

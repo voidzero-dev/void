@@ -115,6 +115,7 @@ export function rescanPreviewView(result: RescanPreview) {
     clientAssets: result.clientAssets,
     model: result.model,
     thirdParty: result.thirdParty,
+    estimatedUsd: result.estimatedUsd,
     worstCaseUsd: result.worstCaseUsd,
     budget: result.budget,
   };
@@ -124,6 +125,7 @@ export function rescanPreviewView(result: RescanPreview) {
 export function rescanQueuedView(scanId: string, result: RescanPreview) {
   const {
     thirdParty: _thirdParty,
+    estimatedUsd: _estimate,
     worstCaseUsd: _cost,
     budget: _budget,
     ...shown

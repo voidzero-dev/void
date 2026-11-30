@@ -48,7 +48,7 @@ Each one has tests (named) or a spike that checks it.
 | I4  | Every controller write carries `(scan, attempt)`; a write from an ended or reaped attempt is refused                                                 | lease + attempt fence in `control.ts`                                                        | `security-scan-control.test.ts`                                                                                                                                                                        |
 | I5  | Only a human closes a finding; a scan adds, confirms or reopens. A human severity is never changed by a scan                                         | `findings.ts` `decideSeenFinding`                                                            | `security-findings-rules.test.ts`                                                                                                                                                                      |
 | I6  | No project goes public through a gated request without a gate pass or a recorded bypass; no bypass while an urgent finding is open (D46, D50)        | `public-gate-judge.ts`, bypass under the project lock                                        | `security-gate-bypass.test.ts` ("public gate bypass races", #94), `security-public-gate.test.ts` (bypass refused while urgent open), `security-gate-judge.test.ts`, `security-gate-zero-trust.test.ts` |
-| I7  | A scan starts only when its worst case fits every cap; each model call is metered against the hold; own-key spend counts too (R14)                   | scheduler reserve, proxy `UPDATE … RETURNING`                                                | `security-budget.test.ts`, S11 (caps 12/12)                                                                                                                                                            |
+| I7  | Scan start reserves the scan limit against monthly caps. Each call checks its scan estimate and monthly worst case. Own-key calls count too (R14).   | scheduler reserve, proxy `UPDATE … RETURNING`                                                | `security-budget.test.ts`, S11 (caps 12/12)                                                                                                                                                            |
 | I8  | No code goes to a third-party model before its provider notice is accepted; a fallback never moves a `@cf` scan to a third party                     | model resolve, `fallback.ts`                                                                 | `security-fallback.test.ts`, `api-project-security.test.ts`                                                                                                                                            |
 | I9  | Stored secret values are replaced before any model sees code; a secret finding never stores the value; no runtime copy when a value is in the bundle | `input/redact.ts`, `runtime-copy-plan.ts`                                                    | `security-redact.test.ts`, `security-runtime-copy.test.ts`                                                                                                                                             |
 | I10 | A refused, timed-out, failed or incomplete scan is never "clean" for the gate, the page or the GitHub check                                          | `ingest.ts` outcome table                                                                    | S9 (24/24), `security-ingest.test.ts`                                                                                                                                                                  |
@@ -240,9 +240,9 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   installation notice or the project notice → first priced `@cf` model), bumps `attempt`,
   sets the lease (2× wall clock + 5 min) and re-checks deleting, suspended, 24 h backlog,
   protected under `public`, and the project rule.
-- Then reserve the worst case on both month rows (`skipped:budget` on refusal), then start
-  through the gate. A failed start is retried once after 60 s, then `failed
-  (infrastructure, start_failed)`.
+- Save the attempt's reserve on the scan and reserve that amount on both month rows.
+  A monthly refusal stores `skipped (budget)`. Otherwise, start through the controller gate.
+  A failed start is retried once after 60 s, then `failed (infrastructure, start_failed)`.
 - `@cf` token bucket (10/min/model) and per-session call counts live in DO storage
   (`call-ledger.ts`); a Workers AI 429 puts the bucket into debt.
 - Cancel writes the rows first (that is the fence), then cancels at the controller.
@@ -296,10 +296,36 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   `/v1/responses` (`openai/*`). The model must equal `scan.model_used`.
 - Checks per call: fence and lease, policy on, host passed check 5, notices, session (40)
   and scan call caps, token caps, provider-run tools refused (`tool_not_allowed`).
-- Money: the call's worst case is held on both month rows in one `UPDATE … WHERE spent +
-  worst ≤ cap RETURNING`, always scan → project → platform row. After the answer the hold
-  becomes tokens × list price; an unreadable or lost answer keeps the worst case (the meter
-  errs high). Stops answer 429 (402 for credits) with `x-void-scan-stop`.
+- `limits.maxScanUsd` sets the reserve for every scan, including when monthly caps are off.
+  A `null` or missing value uses list price for `min(maxInputTokens, 1_200_000)` and
+  `maxOutputTokens`. The default raw input cap is 10M. Upgrades keep saved token caps
+  but lower the automatic reserve for saved caps above 1.2M.
+- Each call holds its estimate on the scan row if it fits the remaining reserve. The estimate
+  prices `ceil(forwarded UTF-8 bytes / 2.5)` input tokens and the call's output allowance at
+  list price. Both month rows price one input token per forwarded byte and the same output
+  allowance. Both prices use twice the input price for Messages calls. A call whose estimate
+  does not fit the scan row the proxy read is refused before it takes a session call or a
+  `@cf` rate token; the hold checks again on the fresh row.
+- Settlement replaces each hold with the metered cost, including any cache discounts.
+  Actual costs can take the scan over its limit. A possibly billed call whose usage isn't
+  recorded, including a stream cut off after its usage arrived, adds fallback token counts.
+  The scan keeps its estimate, leaving room for a retry if it fits, and both month rows keep
+  the worst case. A failed settlement also leaves each hold in
+  place. A known upstream rejection costs zero.
+- Stops answer 429 (402 for credits) with `x-void-scan-stop`. The 429 response and
+  `/v1/void/last-failure` report `tokens` for a spend refusal, so runners handle it as a
+  token stop. When a runner reports `incomplete (token_cap)`, ingest stores
+  `spend_cap` if the attempt's recorded failure is a spend refusal. If the ledger is
+  unreadable, it stores `token_cap`.
+- The ledger keeps each attempt's latest stop on the scan's own limits (`session_calls`,
+  `scan_calls`, `tokens`, `spend`). A later `upstream`, `rate_wait`, `not_allowed` or
+  `refused` failure does not replace it, so SDK engines still read the stop and keep the
+  attempt's findings. Any later failure replaces a `budget` or `credits` stop, because
+  those can pass (another scan's hold settles, credits are added) and the session may have
+  gone on. A newer stop replaces an older one: a `credits` stop after a token or spend stop
+  ends the scan `failed (credits)`. If the lookup fails, an engine can report
+  `failed (infrastructure)`, which Void retries if an attempt is left. If the runner's
+  report was already accepted, a later stop can leave the scan `succeeded`.
 - Headers are built from nothing: `cf-aig-gateway-id`, signed `cf-aig-metadata
   {"securityScan":tag}`, payload logging off, cache skipped; `access_programs` for `openai/*`.
 - Caps (§16.2): ceiling = project ceiling → plan cap (`plans:security-caps`) → policy

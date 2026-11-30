@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
+import { checkResultLines } from '../../src/cli/project-security-check.ts';
+import { formatScans, rescanConfirmLines, scanStatusCopy } from '../../src/cli/project-security.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { securityStatus } from '../helpers/security-status.ts';
@@ -51,6 +53,31 @@ function route(handlers: Record<string, () => Response>) {
 const run = (root: string, args: Array<string>) => runProjectCommand(root, parseProjectArgs(args));
 const S = '/projects/project_1/security';
 const F = `${S}/findings`;
+it('explains the per-scan spend limit in project status and scan history', () => {
+  const lastScan = {
+    ...status.lastScan!,
+    status: 'incomplete' as const,
+    statusReason: 'spend_cap',
+  };
+  expect(scanStatusCopy({ ...status, lastScan })).toContain('Last scan reached its spend limit.');
+  expect(formatScans([lastScan]).join('\n')).toContain('scan spend limit reached');
+  const check = { check: { ...lastScan, coverageNotes: [] }, ended: true, result: null };
+  expect(checkResultLines('acme-web', check)[1]).toContain('incomplete (spend limit reached)');
+});
+
+it('calls the rescan cost an estimate, also from a platform that sends only worstCaseUsd', () => {
+  const preview = {
+    deploymentId: 'dep_1',
+    alreadyScanned: false,
+    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    budget: null,
+  };
+  for (const amounts of [{ estimatedUsd: 0.504, worstCaseUsd: 0.504 }, { worstCaseUsd: 0.504 }]) {
+    const text = rescanConfirmLines({ ...preview, ...amounts }).join('\n');
+    expect(text).toContain('Estimated cost: up to $0.50.');
+    expect(text).not.toContain('can cost');
+  }
+});
 const finding = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   verdict: 'confirmed',

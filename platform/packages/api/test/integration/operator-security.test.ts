@@ -1,3 +1,4 @@
+import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
 import {
   afterAll,
@@ -10,6 +11,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import {
+  operatorEvents,
   projectZeroTrust,
   securityFindingEvents,
   securityFindings,
@@ -27,12 +29,14 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  freshEntitlement,
   insertSecurityFinding,
   insertSecurityScan,
   liveProject,
   saveSecurityPolicy,
   securityBindings,
   securityOff,
+  storedSecurityPolicy,
 } from './security-fixtures.ts';
 import { askPublic, setupGate } from './security-gate-fixtures.ts';
 
@@ -87,8 +91,91 @@ async function call(
 }
 
 describe('operator security routes', () => {
+  it('previews and applies input-token and spend limits by revision', async () => {
+    await saveSecurityPolicy(env, {
+      revision: 4,
+      limits: { ...defaultSecurityPolicy().limits, maxInputTokens: 2_000_000 },
+    });
+    const setAmount = await call('/security/policy', {
+      body: { expectedRevision: 4, limits: { maxScanUsd: 2.58 } },
+    });
+    expect(setAmount.status).toBe(200);
+    expect(setAmount.body.policy.limits.maxScanUsd).toBe(2.58);
+    const partial = await call('/security/policy', {
+      body: { expectedRevision: 5, limits: { timeoutMinutes: 30 } },
+    });
+    expect(partial.status).toBe(200);
+    const savedLimits = { maxInputTokens: 2_000_000, maxScanUsd: 2.58, timeoutMinutes: 30 };
+    expect(partial.body.policy.limits).toMatchObject(savedLimits);
+    const limits = { maxInputTokens: 10_000_000, maxScanUsd: null };
+    const previewBody = { dryRun: true, limits };
+    const preview = await call('/security/policy', { body: previewBody });
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({
+      expectedRevision: 6,
+      policy: { limits },
+      changes: {
+        limits: [
+          { key: 'maxInputTokens', from: 2_000_000, to: 10_000_000 },
+          { key: 'maxScanUsd', from: 2.58, to: null },
+        ],
+      },
+    });
+    expect(preview.body.preview).toContainEqual(
+      expect.stringContaining('maxScanUsd $2.58 → automatic'),
+    );
+    expect((await storedSecurityPolicy(env))?.limits).toMatchObject(savedLimits);
+    const applyBody = { expectedRevision: preview.body.expectedRevision, limits };
+    const applied = await call('/security/policy', { body: applyBody });
+    expect(applied.status).toBe(200);
+    expect(applied.body).toMatchObject({ ok: true, policy: { revision: 7, limits } });
+    expect((await call('/security/policy', { body: applyBody })).status).toBe(409);
+    const events = await env.db.select().from(operatorEvents);
+    for (const amount of [2.58, null]) {
+      expect(events.some(({ target }) => JSON.parse(target).limits?.maxScanUsd === amount)).toBe(
+        true,
+      );
+    }
+  });
+
+  it('clamps a saved spend limit and preserves audits, the gate and monthly caps on edit', async () => {
+    const budgets = {
+      platformCapOn: true,
+      platformMonthlyUsd: 55,
+      projectCapsOn: true,
+      projectDefaultMonthlyUsd: 24,
+    };
+    await saveSecurityPolicy(env, {
+      mode: 'all',
+      revision: 4,
+      publicGate: true,
+      entitlement: freshEntitlement(),
+      budgets,
+      limits: { ...defaultSecurityPolicy().limits, maxInputTokens: 2_000_000, maxScanUsd: 12.01 },
+    });
+    const limits = { concurrency: 3 };
+    const preview = await call('/security/policy', { body: { dryRun: true, limits } });
+    expect(preview.status).toBe(200);
+    const applied = await call('/security/policy', {
+      body: { expectedRevision: preview.body.expectedRevision, limits },
+    });
+    expect(applied.status).toBe(200);
+    expect(await storedSecurityPolicy(env)).toMatchObject({
+      mode: 'all',
+      revision: 5,
+      publicGate: true,
+      budgets,
+      limits: { concurrency: 3, maxInputTokens: 2_000_000, maxScanUsd: 12 },
+    });
+  });
+
   it('writes the budget by revision after a preview; writes answer 501 with the capability off', async () => {
-    await saveSecurityPolicy(env, { revision: 4 });
+    const limits = {
+      ...defaultSecurityPolicy().limits,
+      maxInputTokens: 2_000_000,
+      maxScanUsd: 2.58,
+    };
+    await saveSecurityPolicy(env, { revision: 4, limits });
     const body = { expectedRevision: 4, platformMonthlyUsd: 250 };
     const preview = await call('/security/budget', { body: { ...body, dryRun: true } });
     expect(preview.body).toMatchObject({ dryRun: true, to: { platformMonthlyUsd: 250 } });
@@ -98,6 +185,7 @@ describe('operator security routes', () => {
     ).toBe(409);
     const written = await call('/security/budget', { body });
     expect(written.body).toMatchObject({ ok: true, revision: 5 });
+    expect((await storedSecurityPolicy(env))?.limits).toEqual(limits);
     expect((await call('/security/budget', { body, bindings: securityOff(env) })).status).toBe(501);
   });
 

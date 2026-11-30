@@ -194,12 +194,15 @@ export async function previewSecurityLocalCheck(db: Db, project: CheckProject) {
     );
   }
   const host = securityModelThirdPartyHost(model.id);
-  const worstCase = securityScanReserveNano(model.id, policy.limits);
+  const reserve = securityScanReserveNano(model.id, policy.limits);
+  const estimatedUsd = reserve === null ? null : reserve / NANO_USD_PER_USD;
   return {
     model: model.id,
     thirdParty: model.thirdParty,
     notice: host ? [...securityProviderNotice(host)] : null,
-    worstCaseUsd: worstCase === null ? null : worstCase / NANO_USD_PER_USD,
+    estimatedUsd,
+    /** @deprecated The same estimate as `estimatedUsd`, for older CLIs. */
+    worstCaseUsd: estimatedUsd,
     budget: await securityProjectBudgetView(db, project.id, policy, settings.caps),
     limits: SECURITY_LOCAL_CHECK_LIMITS,
   };

@@ -76,10 +76,14 @@ describe('read-only security page', () => {
     await saveSecurityPolicy(env);
     const { project, people } = await projectWithRoles(env);
     const deployment = await createTestDeployment(env.db, project.id);
-    await insertCompletedScan(env, project.id, deployment.id);
+    await insertCompletedScan(env, project.id, deployment.id, {
+      status: 'incomplete',
+      status_reason: 'spend_cap',
+    });
     await insertSecurityFinding(env, project.id, { number: 1, severity: 'critical' });
 
     const owner = await view(await signIn(people.owner.id, project.id));
+    expect(owner).toContain('Last scan reached its spend limit. Confirmed findings are kept.');
     expect(owner).toContain('1 urgent finding is open</strong>');
     expect(owner).toContain('SECRET TITLE 1');
     expect(owner).toContain('src/routes/secret-1.ts:41');

@@ -165,6 +165,9 @@ function failureWhy(scan: SecurityScanSummary): string | null {
         ? 'a platform problem'
         : cleanLine(scan.statusReason ?? 'failed');
     case 'incomplete':
+      if (scan.statusReason === 'spend_cap') {
+        return 'the scan reached its spend limit';
+      }
       return (scan.statusReason ?? '').startsWith('budget')
         ? 'the monthly scan budget ran out'
         : `partial: ${cleanLine(scan.statusReason ?? 'stopped early')}`;

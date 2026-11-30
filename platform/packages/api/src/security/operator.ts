@@ -797,7 +797,8 @@ export async function previewSecurityRescan(
     .limit(1);
   const settings = await readSecurityProjectSettings(db, projectId);
   const model = securityProjectModelView(policy, settings);
-  const worstCase = model.id === null ? null : securityScanReserveNano(model.id, policy.limits);
+  const reserve = model.id === null ? null : securityScanReserveNano(model.id, policy.limits);
+  const estimatedUsd = reserve === null ? null : reserve / NANO_USD_PER_USD;
   return {
     target: { projectId, slug: project.slug, deploymentId: live.id },
     alreadyScanned: scanned !== undefined,
@@ -805,7 +806,9 @@ export async function previewSecurityRescan(
     clientAssets: options.clientAssets === true,
     model: model.id,
     thirdParty: model.thirdParty,
-    worstCaseUsd: worstCase === null ? null : worstCase / NANO_USD_PER_USD,
+    estimatedUsd,
+    /** @deprecated The same estimate as `estimatedUsd`, for older CLIs. */
+    worstCaseUsd: estimatedUsd,
     budget: await securityProjectBudgetView(db, projectId, policy, settings.caps),
   };
 }

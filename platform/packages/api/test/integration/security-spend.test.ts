@@ -1,4 +1,5 @@
 import { securityModelCostNanoUsd } from '@void/platform/security-models';
+import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vite-plus/test';
@@ -11,6 +12,7 @@ import {
 import {
   holdSecurityModelCall,
   reserveSecurityScanBudget,
+  securityScanReserveNano,
   settleSecurityModelCall,
 } from '../../src/security/budget.ts';
 import {
@@ -19,7 +21,7 @@ import {
   SECURITY_STOP_HEADER,
 } from '../../src/security/model-proxy.ts';
 import type { SecurityModelProxyDeps } from '../../src/security/model-proxy.ts';
-import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
+import { changeSecurityPolicy, readSecurityPolicyLenient } from '../../src/security/policy.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -32,6 +34,7 @@ import type { TestEnv } from './helpers.ts';
 import { saveSecurityPolicy } from './security-fixtures.ts';
 
 const CF = '@cf/zai-org/glm-5.3';
+const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 const NOV = '2026-11-01';
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 const LEASE = '2026-11-18T13:00:00.000Z';
@@ -100,6 +103,113 @@ async function scanRow(id: string) {
   const [row] = await env.db.select().from(securityScans).where(eq(securityScans.id, id));
   return row;
 }
+
+describe('per-scan model holds on real SQL', () => {
+  async function fixture(reserved: number, metered = 0, attempt = 1) {
+    const app = await project('scan-hold');
+    await scan(app.id, app.deploymentId, 'ss_hold', {
+      attempt,
+      reserved_nano_usd: reserved,
+      metered_nano_usd: metered,
+      lease_until: '2026-12-02T00:00:00.000Z',
+    });
+    return {
+      scanId: 'ss_hold',
+      attempt,
+      projectId: app.id,
+      maxCalls: 80,
+      maxInputTokens: 10_000_000,
+      maxOutputTokens: 120_000,
+      caps: { projectNano: null, platformNano: null },
+      now: NOW,
+    };
+  }
+
+  test.each([
+    ['one nano-dollar over', 100, 91, 10, 40],
+    ['a zero reserve', 0, 0, 0, 0],
+  ] as const)(
+    'refuses %s without changing either meter',
+    async (_case, reserve, metered, estimateNano, worstNano) => {
+      const input = { ...(await fixture(reserve, metered)), worstNano, estimateNano };
+      const before = await scanRow(input.scanId);
+      await expect(holdSecurityModelCall(env.db, input)).resolves.toEqual({
+        ok: false,
+        reason: 'spend',
+      });
+      expect(await scanRow(input.scanId)).toEqual(before);
+      expect(await projectSpend(input.projectId)).toBeUndefined();
+      expect(await platformSpend()).toBeUndefined();
+    },
+  );
+
+  test('accepts a hold that exactly fits the saved reserve', async () => {
+    const input = { ...(await fixture(101, 91)), worstNano: 40, estimateNano: 10 };
+    await expect(holdSecurityModelCall(env.db, input)).resolves.toMatchObject({ ok: true });
+    expect(await scanRow(input.scanId)).toMatchObject({ metered_nano_usd: 101, model_calls: 1 });
+    expect((await projectSpend(input.projectId)).spent_nano_usd).toBe(40);
+    expect((await platformSpend()).spent_nano_usd).toBe(40);
+  });
+
+  test('a retried attempt counts the spend of earlier attempts against its new reserve', async () => {
+    // The claim keeps `metered_nano_usd`; the new attempt saves a fresh reserve.
+    const input = { ...(await fixture(100, 90, 2)), worstNano: 40 };
+    await expect(holdSecurityModelCall(env.db, { ...input, estimateNano: 11 })).resolves.toEqual({
+      ok: false,
+      reason: 'spend',
+    });
+    await expect(
+      holdSecurityModelCall(env.db, { ...input, estimateNano: 10 }),
+    ).resolves.toMatchObject({ ok: true });
+  });
+
+  // PGlite runs one transaction at a time; the guarantee is the single conditional UPDATE.
+  test('one of two overlapping holds fits, then a refund frees room across month rollover', async () => {
+    const input = { ...(await fixture(100)), estimateNano: 60, worstNano: 120 };
+    const holds = await Promise.all([
+      holdSecurityModelCall(env.db, input),
+      holdSecurityModelCall(env.db, input),
+    ]);
+    expect(holds).toEqual(
+      expect.arrayContaining([
+        { ok: true, month: NOV, holdNano: 120, modelCalls: 1 },
+        { ok: false, reason: 'spend' },
+      ]),
+    );
+    expect(await scanRow(input.scanId)).toMatchObject({ metered_nano_usd: 60, model_calls: 1 });
+    expect((await projectSpend(input.projectId)).spent_nano_usd).toBe(120);
+    expect((await platformSpend()).spent_nano_usd).toBe(120);
+    const december = { ...input, now: Date.parse('2026-12-01T00:01:00.000Z') };
+    await expect(holdSecurityModelCall(env.db, december)).resolves.toMatchObject({
+      reason: 'spend',
+    });
+    await settleSecurityModelCall(env.db, {
+      ...input,
+      month: NOV,
+      holdNano: 120,
+      actualNano: 40,
+      inputTokens: 150,
+      outputTokens: 10,
+    });
+    expect(await scanRow(input.scanId)).toMatchObject({
+      metered_nano_usd: 40,
+      tokens_in: 150,
+      tokens_out: 10,
+    });
+    await expect(holdSecurityModelCall(env.db, december)).resolves.toMatchObject({
+      ok: true,
+      month: '2026-12-01',
+    });
+    expect(await scanRow(input.scanId)).toMatchObject({ metered_nano_usd: 100, model_calls: 2 });
+    for (const [month, expected] of [
+      [NOV, 40],
+      ['2026-12-01', 120],
+    ] as const) {
+      expect((await projectSpend(input.projectId, month)).spent_nano_usd).toBe(expected);
+      expect((await platformSpend(month)).spent_nano_usd).toBe(expected);
+    }
+  });
+});
 
 describe('scan start reserve', () => {
   test('two scans near the platform cap: both reserve, only one fits (edge #51)', async () => {
@@ -204,16 +314,16 @@ describe('model proxy on real SQL', () => {
 
   const savePolicy = (changes: Partial<SecurityPolicy>) => saveSecurityPolicy(env, changes);
 
-  function chat(): Request {
+  function chat(model: string = CF, content = 'scan', stream?: boolean): Request {
     return new Request('http://model.void.internal/v1/chat/completions', {
       method: 'POST',
-      body: JSON.stringify({ model: CF, messages: [{ role: 'user', content: 'scan' }] }),
+      body: JSON.stringify({ model, messages: [{ role: 'user', content }], stream }),
     });
   }
 
   test('meters tokens × list price, and a project cap stops the next call that could cross it', async () => {
     const p = await project('spend-meter');
-    await scan(p.id, p.deploymentId, 'ss_1');
+    await scan(p.id, p.deploymentId, 'ss_1', { reserved_nano_usd: 2 * USD });
     await savePolicy({});
     const run = vi.fn(async () => ({
       response: 'ok',
@@ -239,4 +349,206 @@ describe('model proxy on real SQL', () => {
     expect(stopped.headers.get(SECURITY_STOP_HEADER)).toBe('budget');
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  test.each([
+    { case: 'a paid answer lacks usage', rejectSettlement: false },
+    { case: 'settlement fails', rejectSettlement: true },
+  ])('keeps each hold when $case', async ({ rejectSettlement }) => {
+    const p = await project('spend-unsettled');
+    await scan(p.id, p.deploymentId, 'ss_1', { reserved_nano_usd: 2 * USD });
+    await savePolicy({});
+    let estimate = 0;
+    let worst = 0;
+    const proxy = deps({
+      hold: (input) => {
+        estimate = input.estimateNano;
+        worst = input.worstNano;
+        return holdSecurityModelCall(env.db, input);
+      },
+      ai: {
+        run: async () => {
+          expect(estimate).toBeLessThan(worst);
+          expect((await scanRow('ss_1')).metered_nano_usd).toBe(estimate);
+          expect((await projectSpend(p.id)).spent_nano_usd).toBe(worst);
+          return {
+            response: 'ok',
+            usage: rejectSettlement ? { prompt_tokens: 1, completion_tokens: 1 } : undefined,
+          };
+        },
+      } as unknown as Ai,
+      settle: (input) =>
+        rejectSettlement
+          ? Promise.reject(new Error('fixture settlement failed'))
+          : settleSecurityModelCall(env.db, input),
+    });
+    expect((await handleSecurityModelRequest(proxy, 'ss_1', 1, chat())).status).toBe(200);
+    const row = await scanRow('ss_1');
+    expect(row.metered_nano_usd).toBe(estimate);
+    expect(row.tokens_in).toBe(rejectSettlement ? 0 : 66);
+    expect(row.tokens_out).toBe(rejectSettlement ? 0 : 16_384);
+    expect((await projectSpend(p.id)).spent_nano_usd).toBe(worst);
+    expect((await platformSpend()).spent_nano_usd).toBe(worst);
+  });
+
+  test('the 1.6 MB retry fits the original reserve while the first call is outstanding', async () => {
+    const p = await project('spend-retry');
+    await savePolicy({ defaultModel: DEEPSEEK });
+    const policy = await readSecurityPolicyLenient(env.db);
+    const reserve = securityScanReserveNano(DEEPSEEK, policy.limits)!;
+    await scan(p.id, p.deploymentId, 'ss_1', { reserved_nano_usd: reserve, model_used: DEEPSEEK });
+    const request = () => chat(DEEPSEEK, 'x'.repeat(1_600_000));
+    let markEntered!: () => void;
+    let finishFirstCall!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      finishFirstCall = resolve;
+    });
+    const run = vi.fn(async () => {
+      if (run.mock.calls.length === 1) {
+        markEntered();
+        await release;
+      }
+      return { response: 'ok', usage: { prompt_tokens: 1, completion_tokens: 1 } };
+    });
+    const proxy = deps({ ai: { run } as unknown as Ai });
+    const initial = handleSecurityModelRequest(proxy, 'ss_1', 1, request());
+    try {
+      await entered;
+      expect((await scanRow('ss_1')).metered_nano_usd).toBeLessThan(reserve / 2);
+      expect((await platformSpend()).spent_nano_usd).toBeGreaterThan(reserve / 2);
+      await savePolicy({ defaultModel: DEEPSEEK, limits: { ...policy.limits, maxScanUsd: 0.01 } });
+      expect((await handleSecurityModelRequest(proxy, 'ss_1', 1, request())).status).toBe(200);
+      expect((await scanRow('ss_1')).reserved_nano_usd).toBe(reserve);
+    } finally {
+      finishFirstCall();
+      await initial;
+    }
+    const actual = securityModelCostNanoUsd(DEEPSEEK, 1, 1)! * 2;
+    expect(await scanRow('ss_1')).toMatchObject({ metered_nano_usd: actual, model_calls: 2 });
+    expect((await platformSpend()).spent_nano_usd).toBe(actual);
+  });
+
+  test.each(['connection reset', 'stream cancellation'])(
+    'fits a retry after %s with a saved 2M token limit',
+    async (failure) => {
+      const p = await project('spend-retry-settled');
+      const policy = await savePolicy({
+        defaultModel: DEEPSEEK,
+        limits: { ...defaultSecurityPolicy().limits, maxInputTokens: 2_000_000 },
+      });
+      const reserve = securityScanReserveNano(DEEPSEEK, policy.limits)!;
+      await scan(p.id, p.deploymentId, 'ss_1', {
+        reserved_nano_usd: reserve,
+        model_used: DEEPSEEK,
+      });
+      const stream = failure === 'stream cancellation';
+      const run = vi.fn<() => Promise<unknown>>(async () => ({
+        response: 'ok',
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      }));
+      if (stream) {
+        run.mockResolvedValueOnce(new ReadableStream<Uint8Array>());
+      } else {
+        run.mockRejectedValueOnce(new Error('connection reset by peer'));
+      }
+      const hold = vi.fn<SecurityModelProxyDeps['hold']>((input) =>
+        holdSecurityModelCall(env.db, input),
+      );
+      const proxy = deps({ ai: { run } as unknown as Ai, hold });
+      const request = () => chat(DEEPSEEK, 'x'.repeat(1_600_000), stream);
+      const first = await handleSecurityModelRequest(proxy, 'ss_1', 1, request());
+      expect(first.status).toBe(stream ? 200 : 502);
+      if (stream) {
+        await first.body!.cancel();
+      }
+      const [firstHold] = hold.mock.calls[0];
+      const afterLoss = await scanRow('ss_1');
+      expect((await handleSecurityModelRequest(proxy, 'ss_1', 1, request())).status).toBe(200);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(afterLoss.metered_nano_usd).toBe(firstHold.estimateNano);
+      expect(afterLoss.tokens_in).toBeGreaterThan(1_600_000);
+      const monthly = firstHold.worstNano + securityModelCostNanoUsd(DEEPSEEK, 1, 1)!;
+      expect((await projectSpend(p.id)).spent_nano_usd).toBe(monthly);
+      expect((await platformSpend()).spent_nano_usd).toBe(monthly);
+    },
+  );
+
+  test.each([
+    { name: 'cached default', policySource: 'default', cached: true, refusal: null },
+    { name: 'uncached default', policySource: 'default', cached: false, refusal: 'spend' },
+    { name: 'saved limit', policySource: 'saved', cached: true, refusal: 'tokens' },
+    { name: 'raised limit', policySource: 'raised', cached: true, refusal: null },
+  ])(
+    'applies token and spend limits to the next #966 call ($name)',
+    async ({ policySource, cached, refusal }) => {
+      const p = await project('replay-next-call');
+      const saved = await savePolicy({
+        defaultModel: DEEPSEEK,
+        ...(policySource !== 'default'
+          ? { limits: { ...defaultSecurityPolicy().limits, maxInputTokens: 2_000_000 } }
+          : {}),
+      });
+      if (policySource === 'raised') {
+        await changeSecurityPolicy(
+          env.db,
+          {
+            limits: { maxInputTokens: 10_000_000, maxScanUsd: null },
+            expectedRevision: saved.revision,
+          },
+          { userId: 'fixture', preview: false },
+        );
+      }
+      const policy = await readSecurityPolicyLenient(env.db);
+      const inputTokens = cached ? 2_034_125 : 1_400_000;
+      const metered = cached ? 57_100_000 : securityModelCostNanoUsd(DEEPSEEK, inputTokens, 1200)!;
+      const reserve = securityScanReserveNano(DEEPSEEK, policy.limits)!;
+      expect(metered).toBeLessThan(reserve);
+      await scan(p.id, p.deploymentId, 'ss_966', {
+        model_used: DEEPSEEK,
+        model_calls: 32,
+        started_at: new Date(NOW).toISOString(),
+        tokens_in: inputTokens,
+        tokens_out: 1200,
+        metered_nano_usd: metered,
+      });
+      await reserveSecurityScanBudget(env.db, {
+        scanId: 'ss_966',
+        attempt: 1,
+        projectId: p.id,
+        reserveNano: reserve,
+        caps: { platformNano: null, projectNano: null },
+        now: NOW,
+      });
+      const run = vi.fn(async () => ({
+        response: 'ok',
+        usage: {
+          prompt_tokens: 250_000,
+          prompt_tokens_details: { cached_tokens: cached ? 235_000 : 0 },
+          completion_tokens: 200,
+        },
+      }));
+      const recordFailure = vi
+        .fn<SecurityModelProxyDeps['recordFailure']>()
+        .mockResolvedValue(undefined);
+      const proxy = deps({ ai: { run } as unknown as Ai, recordFailure });
+      const response = await handleSecurityModelRequest(
+        proxy,
+        'ss_966',
+        1,
+        chat(DEEPSEEK, 'x'.repeat(1_600_000)),
+      );
+      expect(response.status).toBe(refusal ? 429 : 200);
+      expect(response.headers.get(SECURITY_STOP_HEADER)).toBe(refusal ? 'tokens' : null);
+      expect(recordFailure.mock.lastCall?.[2].reason ?? null).toBe(refusal);
+      expect(run).toHaveBeenCalledTimes(refusal ? 0 : 1);
+      expect(await scanRow('ss_966')).toMatchObject({
+        model_calls: refusal ? 32 : 33,
+        tokens_in: refusal ? inputTokens : 2_284_125,
+        metered_nano_usd: refusal ? metered : 63_250_000,
+        reserved_nano_usd: 504_000_000,
+      });
+    },
+  );
 });

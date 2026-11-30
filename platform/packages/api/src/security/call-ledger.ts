@@ -17,6 +17,7 @@ export type ModelCallFailureReason =
   | 'session_calls'
   | 'scan_calls'
   | 'tokens'
+  | 'spend'
   | 'budget'
   | 'credits'
   | 'not_allowed'
@@ -124,13 +125,37 @@ export async function modelRateWaitMs(
   return rateWaitMs(refillRateBucket(await storage.get<Bucket>(rateKey(model)), now).tokens);
 }
 
+/**
+ * Stops on the scan's own limits (`spend` is sent to the runner as `tokens`). They end the
+ * attempt with its confirmed findings, so a later transient failure (a 503 from another
+ * call, a rate wait) must not hide them. Calls and tokens only grow, and spend only grows
+ * by more than a settled call gives back. A `budget` or `credits` stop can pass (another
+ * scan's hold settles, credits are added), so a later failure still replaces it.
+ */
+const LIMIT_STOPS: ReadonlySet<ModelCallFailureReason> = new Set([
+  'session_calls',
+  'scan_calls',
+  'tokens',
+  'spend',
+]);
+/** Every failure the runner reads as a stop. A newer stop always replaces an older one. */
+const STOPS: ReadonlySet<ModelCallFailureReason> = new Set([...LIMIT_STOPS, 'budget', 'credits']);
+
+/** Keeps the attempt's latest stop; a transient failure does not replace a limit stop. */
 export async function recordModelCallFailure(
   storage: CallLedgerStorage,
   scanId: string,
   attempt: number,
   failure: ModelCallFailure,
 ): Promise<void> {
-  await storage.put(failureKey(scanId, attempt), failure);
+  const key = failureKey(scanId, attempt);
+  if (!STOPS.has(failure.reason)) {
+    const current = await storage.get<ModelCallFailure>(key);
+    if (current && LIMIT_STOPS.has(current.reason)) {
+      return;
+    }
+  }
+  await storage.put(key, failure);
 }
 
 export async function readModelCallFailure(
