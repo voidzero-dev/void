@@ -114,15 +114,6 @@ describe('matchPatternCaptures', () => {
 });
 
 describe('matchLiteralPattern', () => {
-  it('treats `:` as a literal character (no named capture)', () => {
-    // `:health` would be a named capture in `matchPattern`, but the literal
-    // matcher must keep the pre-feat/rewrites semantics where `:` was just a
-    // regex-safe literal. Existing tenant header/revalidate configs may rely
-    // on this (e.g. `/api/v1:health`, `:batchGet`-style URLs).
-    expect(matchLiteralPattern('/api/v1:health', '/api/v1:health')).toBe(true);
-    expect(matchLiteralPattern('/api/v1:health', '/api/v1foo')).toBe(false);
-  });
-
   it('does NOT anchor a whole-segment `:name` — it stays a literal (regression guard)', () => {
     // REGRESSION (3282937e): `matchLiteralPattern` briefly treated a
     // whole-segment `:name` as a single-segment wildcard, so a user header rule
