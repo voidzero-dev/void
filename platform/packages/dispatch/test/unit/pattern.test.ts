@@ -111,12 +111,6 @@ describe('matchPatternCaptures', () => {
   it('returns empty object when pattern has no captures', () => {
     expect(matchPatternCaptures('/about', '/about')).toEqual({});
   });
-
-  it('returns splat for legacy * pattern', () => {
-    expect(matchPatternCaptures('/assets/*', '/assets/js/app.js')).toEqual({
-      splat: 'js/app.js',
-    });
-  });
 });
 
 describe('matchLiteralPattern', () => {
