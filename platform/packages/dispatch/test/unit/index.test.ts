@@ -5806,6 +5806,7 @@ describe('static asset caching', () => {
     // First request — cache miss, hits worker
     const res1 = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
     expect(res1.status).toBe(200);
+    expect(res1.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(await res1.text()).toBe('favicon');
     expect(workerFetch).toHaveBeenCalledTimes(1);
 
@@ -6015,18 +6016,6 @@ describe('static asset caching', () => {
     expect(await cachedResponse.text()).toBe('user-bob');
     expect(cachedResponse.headers.get(SHARED_CACHE_POLICY_HEADER)).toBeNull();
     expect(workerFetch).toHaveBeenCalledOnce();
-  });
-
-  it('client response omits s-maxage on static cache miss', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-    };
-    const { env } = createEnv({ routing, workerResponse: new Response('favicon') });
-
-    const res = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, createCtx());
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
   });
 
   it('client response omits s-maxage on static cache hit', async () => {
