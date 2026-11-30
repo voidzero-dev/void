@@ -183,6 +183,8 @@ export default defineConfig({
         '@cloudflare/containers',
       ],
       onlyBundle: [
+        // Ship the standalone converter without the project migration CLI and its dependencies.
+        '@cloudflare/autoconfig',
         'fdir',
         'picomatch',
         'tinyglobby',

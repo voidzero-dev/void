@@ -397,7 +397,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@cloudflare/codemods": "catalog:",
+    "@cloudflare/autoconfig": "catalog:",
     "@electric-sql/pglite": "catalog:",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
