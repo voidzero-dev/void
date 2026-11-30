@@ -8,11 +8,10 @@ import type {
 } from './types.ts';
 
 /** Image rendering options combined with the response status and headers. */
-export interface ImageResponseOptions<
+export type ImageResponseOptions<
   Renderer extends AnyImageRenderer = DefaultImageRenderer,
   FontFamily extends string = never,
->
-  extends ResponseInit, RenderImageOptions<Renderer, FontFamily> {}
+> = ResponseInit & RenderImageOptions<Renderer, FontFamily>;
 
 /**
  * A PNG response rendered when its body is read. Use `renderImage` to await
@@ -24,7 +23,8 @@ export class ImageResponse<
   FontFamily extends string = never,
 > extends Response {
   constructor(element: ImageInput, options: ImageResponseOptions<Renderer, FontFamily>) {
-    const { status, statusText, headers: responseHeaders, ...imageOptions } = options;
+    const { status, statusText, headers: responseHeaders, ...rest } = options;
+    const imageOptions = rest as RenderImageOptions<Renderer, FontFamily>;
 
     const headers = new Headers(responseHeaders);
     if (!headers.has('content-type')) {
@@ -86,8 +86,15 @@ export class OgImageResponse<
   Renderer extends AnyImageRenderer = DefaultImageRenderer,
   FontFamily extends string = never,
 > extends ImageResponse<Renderer, FontFamily> {
-  constructor(element: ImageInput, options: OgImageResponseOptions<Renderer, FontFamily> = {}) {
-    const { status, statusText, headers, ...imageOptions } = options;
+  constructor(
+    element: ImageInput,
+    options: OgImageResponseOptions<Renderer, FontFamily> = {} as OgImageResponseOptions<
+      Renderer,
+      FontFamily
+    >,
+  ) {
+    const { status, statusText, headers, ...rest } = options;
+    const imageOptions = rest as RenderOgImageOptions<Renderer, FontFamily>;
     const responseHeaders = new Headers(headers);
     const dev = (import.meta as ImportMeta & { env?: { DEV: boolean } }).env?.DEV;
     if (!dev && !responseHeaders.has('cache-control')) {

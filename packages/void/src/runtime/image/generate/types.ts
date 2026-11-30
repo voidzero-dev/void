@@ -36,27 +36,64 @@ export type AnyImageRenderer = ImageRenderer<never, never, never>;
 export type DefaultImageRenderer = typeof browserRunRenderer;
 
 type RendererSettings<Renderer extends AnyImageRenderer> =
-  Renderer extends ImageRenderer<infer DefaultFontFamily, infer FontData, infer Options>
-    ? { defaultFontFamily: DefaultFontFamily; fontData: FontData; options: Options }
+  Renderer extends ImageRenderer<infer DefaultFontFamily, infer FontData, never>
+    ? { defaultFontFamily: DefaultFontFamily; fontData: FontData }
     : never;
 
-/** Selects a renderer, optionally with its own options. */
-export type ImageRendererOption<Renderer extends AnyImageRenderer> =
-  | Renderer
-  | [Renderer, NoInfer<RendererSettings<Renderer>['options']>];
+type SharedSettingKey = keyof ImageRenderSettings<string, string, unknown>;
 
-/** Rendering options, without HTTP response options. */
-export interface RenderImageOptions<
-  Renderer extends AnyImageRenderer = DefaultImageRenderer,
-  FontFamily extends string = never,
-> extends ImageRenderSettings<
+/**
+ * Selects a renderer, optionally with its own options. A renderer with required
+ * options must be passed in a tuple; renderer options cannot repeat shared
+ * settings such as `width`, which would replace them.
+ */
+export type ImageRendererOption<Renderer extends AnyImageRenderer> =
+  | ({} extends RendererOptions<Renderer> ? Renderer : never)
+  | [Renderer, NoInfer<RendererOptions<Renderer>> & { [Key in SharedSettingKey]?: never }];
+
+/** The renderer's own options, read from its signature without the shared settings. */
+type RendererOptions<Renderer extends AnyImageRenderer> = Renderer extends (
+  element: ImageInput,
+  options: infer Options,
+) => unknown
+  ? Omit<Options, SharedSettingKey>
+  : never;
+
+type IsDefaultRenderer<Renderer extends AnyImageRenderer> = [Renderer] extends [
+  DefaultImageRenderer,
+]
+  ? [DefaultImageRenderer] extends [Renderer]
+    ? true
+    : false
+  : false;
+
+/** Only the default renderer may be omitted; other renderers type fonts differently. */
+export type RendererSelection<Renderer extends AnyImageRenderer> =
+  IsDefaultRenderer<Renderer> extends true
+    ? {
+        /** Defaults to Cloudflare Browser Run using the BROWSER binding. */
+        renderer?: ImageRendererOption<Renderer>;
+      }
+    : {
+        /** Defaults to Cloudflare Browser Run using the BROWSER binding. */
+        renderer: ImageRendererOption<Renderer>;
+      };
+
+/** The shared settings typed for a renderer's fonts. */
+export type RendererRenderSettings<
+  Renderer extends AnyImageRenderer,
+  FontFamily extends string,
+> = ImageRenderSettings<
   RendererSettings<Renderer>['defaultFontFamily'],
   FontFamily,
   RendererSettings<Renderer>['fontData']
-> {
-  /** Defaults to Cloudflare Browser Run using the BROWSER binding. */
-  renderer?: ImageRendererOption<Renderer>;
-}
+>;
+
+/** Rendering options, without HTTP response options. */
+export type RenderImageOptions<
+  Renderer extends AnyImageRenderer = DefaultImageRenderer,
+  FontFamily extends string = never,
+> = RendererRenderSettings<Renderer, FontFamily> & RendererSelection<Renderer>;
 
 interface ImageRenderSettings<
   RendererDefaultFontFamily extends string,

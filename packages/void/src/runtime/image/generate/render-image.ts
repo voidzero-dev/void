@@ -6,6 +6,8 @@ import type {
   ImageFont,
   ImageInput,
   RenderImageOptions,
+  RendererRenderSettings,
+  RendererSelection,
 } from './types.ts';
 
 /** Renders Hono JSX or an escaped HTML template to PNG bytes. */
@@ -38,15 +40,15 @@ export async function renderImage<
 }
 
 /** Open Graph rendering options, with default dimensions of 1200 × 630. */
-export interface RenderOgImageOptions<
+export type RenderOgImageOptions<
   Renderer extends AnyImageRenderer = DefaultImageRenderer,
   FontFamily extends string = never,
-> extends Omit<RenderImageOptions<Renderer, FontFamily>, 'width' | 'height'> {
+> = Omit<RendererRenderSettings<Renderer, FontFamily>, 'width' | 'height'> & {
   /** Image width in pixels. Defaults to 1200. */
   width?: number;
   /** Image height in pixels. Defaults to 630. */
   height?: number;
-}
+} & RendererSelection<Renderer>;
 
 /** Renders PNG bytes at 1200 × 630 by default, or with custom dimensions. */
 export async function renderOgImage<
@@ -54,7 +56,10 @@ export async function renderOgImage<
   FontFamily extends string = never,
 >(
   element: ImageInput,
-  options: RenderOgImageOptions<Renderer, FontFamily> = {},
+  options: RenderOgImageOptions<Renderer, FontFamily> = {} as RenderOgImageOptions<
+    Renderer,
+    FontFamily
+  >,
 ): Promise<Uint8Array<ArrayBuffer>> {
   return renderImage(element, resolveOgImageOptions(options));
 }
@@ -67,5 +72,5 @@ export function resolveOgImageOptions<Renderer extends AnyImageRenderer, FontFam
     ...options,
     width: options.width ?? 1200,
     height: options.height ?? 630,
-  };
+  } as RenderImageOptions<Renderer, FontFamily>;
 }
