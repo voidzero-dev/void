@@ -53,6 +53,9 @@ function harness(
       if (body.dryRun) {
         return { expectedRevision: state.revision };
       }
+      if (body.expectedRevision !== state.revision) {
+        throw new ApiError('POST', '/operator/v1/security/policy', 409, 'revision_conflict');
+      }
       state.mode = String(body.mode);
       state.revision++;
       return { ok: true };
@@ -116,7 +119,6 @@ describe('security smoke flow', () => {
       'GET /projects/p1/security/findings?state=open&limit=100',
       'DELETE /projects/p1',
       'GET /operator/v1/security/policy',
-      'POST /operator/v1/security/policy {"mode":"disabled","dryRun":true}',
       'POST /operator/v1/security/policy {"mode":"disabled","expectedRevision":8}',
       'logout',
     ]);
@@ -191,6 +193,28 @@ describe('security smoke flow', () => {
     expect(await run()).toBe(0);
     expect(log).toContain('Policy settings changed during the run, so it is left as is.');
     expect(calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
+  });
+
+  it('checks the settings again when an admin changes the policy right after cleanup read it', async () => {
+    let deployed = false;
+    let changed = false;
+    const h = harness({
+      onDeploy: () => (deployed = true),
+      routes: {
+        'GET /operator/v1/security/policy': () => {
+          const policy = { mode: h.state.mode, revision: h.state.revision };
+          if (deployed && !changed) {
+            changed = true;
+            h.state.mode = 'all';
+            h.state.revision++;
+          }
+          return { policy };
+        },
+      },
+    });
+    expect(await h.run()).toBe(0);
+    expect(h.log).toContain('Policy is now all; someone changed it, so it is left as is.');
+    expect(h.state.mode).toBe('all');
   });
 
   it('does not turn scanning off, and says so, when the apply call failed', async () => {
@@ -312,6 +336,36 @@ describe('security smoke API client', () => {
       'GET /operator/v1/security/policy Bearer op-SECRET manual',
       'POST /operator/v1/session/logout Bearer op-SECRET manual',
     ]);
+  });
+
+  it('skips expired operator sessions and takes a 401 at logout as already logged out', async () => {
+    let now = 0;
+    let minted = 0;
+    const loggedOut: Array<string> = [];
+    const api = createApi({
+      origin: 'https://api.platform.example.test',
+      token: 'user-SECRET',
+      fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        if (path === '/operator/v1/session') {
+          return Response.json({ token: `op-${++minted}` });
+        }
+        if (path === '/operator/v1/session/logout') {
+          loggedOut.push(auth);
+          return Response.json({ error: 'unauthorized' }, { status: 401 });
+        }
+        return Response.json({ ok: true });
+      },
+      now: () => now,
+    });
+    await api.call('GET', '/operator/v1/security/policy', { operator: true });
+    now = 45 * 60_000; // Renews: op-1 still has 15 minutes.
+    await api.call('GET', '/operator/v1/security/policy', { operator: true });
+    now = 70 * 60_000; // op-1 has expired.
+    await api.logout();
+    expect(minted).toBe(2);
+    expect(loggedOut).toEqual(['Bearer op-2']);
   });
 });
 

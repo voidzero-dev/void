@@ -9,7 +9,8 @@ import { STAGING_API } from './kitchen-sink-staging-env-setup.ts';
 export const PRODUCTION_API = 'https://api.void.cloud';
 /** The route the fixture plants; the scan must report a finding in it. */
 export const PLANTED_FILE = 'routes/api/users/search.ts';
-const OPERATOR_SESSION_MS = 40 * 60 * 1000; // The server gives 60 minutes.
+const OPERATOR_SESSION_LIFE_MS = 60 * 60 * 1000; // What the server gives.
+const OPERATOR_SESSION_MS = 40 * 60 * 1000; // Renew well before that.
 const POLL_MS = 15_000;
 const WAITING = new Set(['pending_input', 'queued', 'running']);
 // Only these error codes are printed; any other response text stays out of the log.
@@ -102,8 +103,7 @@ export function createApi(options: {
   fetch: typeof fetch;
   now: () => number;
 }): Api {
-  const sessions: Array<string> = [];
-  let mintedAt = 0;
+  const sessions: Array<{ token: string; mintedAt: number }> = [];
   const send = async <T>(method: string, path: string, token: string, call: CallOptions = {}) => {
     let response: Response;
     try {
@@ -146,13 +146,12 @@ export function createApi(options: {
   };
   const operatorToken = async () => {
     const current = sessions.at(-1);
-    if (current && options.now() - mintedAt < OPERATOR_SESSION_MS) {
-      return current;
+    if (current && options.now() - current.mintedAt < OPERATOR_SESSION_MS) {
+      return current.token;
     }
     const path = '/operator/v1/session';
     const { token } = await send<{ token: string }>('POST', path, options.token, { body: {} });
-    sessions.push(token);
-    mintedAt = options.now();
+    sessions.push({ token, mintedAt: options.now() });
     return token;
   };
   return {
@@ -160,8 +159,18 @@ export function createApi(options: {
       return send(method, path, call.operator ? await operatorToken() : options.token, call);
     },
     async logout() {
-      for (let token = sessions.pop(); token; token = sessions.pop()) {
-        await send('POST', '/operator/v1/session/logout', token, { body: {} });
+      for (let session = sessions.pop(); session; session = sessions.pop()) {
+        // An expired session is already unusable, and the server answers 401 for it.
+        if (options.now() - session.mintedAt >= OPERATOR_SESSION_LIFE_MS) {
+          continue;
+        }
+        try {
+          await send('POST', '/operator/v1/session/logout', session.token, { body: {} });
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 401) {
+            throw error;
+          }
+        }
       }
     },
   };
@@ -397,15 +406,12 @@ async function restorePolicy(d: SmokeDeps, settings: string | undefined): Promis
       d.log('Policy settings changed during the run, so it is left as is.');
       return true;
     }
-    const preview = await d.api.call<{ expectedRevision: number }>(
-      'POST',
-      '/operator/v1/security/policy',
-      { ...op, body: { mode: 'disabled', dryRun: true } },
-    );
     try {
+      // The revision just inspected: a change since then fails with revision_conflict,
+      // and the retry checks the settings again.
       await d.api.call('POST', '/operator/v1/security/policy', {
         ...op,
-        body: { mode: 'disabled', expectedRevision: preview.expectedRevision },
+        body: { mode: 'disabled', expectedRevision: policy.revision },
       });
       d.log('Policy set back to Off.');
       return true;
