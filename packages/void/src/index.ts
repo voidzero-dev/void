@@ -121,7 +121,6 @@ export function voidPlugin(options?: {
   // because prerendering runs the SSR bundle in Miniflare, which cannot
   // resolve template-literal dynamic imports produced by the minifier)
   const minifyWorkers = !isNodeTarget(config.target) && config.output !== 'static';
-  let defaultWorkerMinify = false;
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
     : undefined;
@@ -433,6 +432,26 @@ export function voidPlugin(options?: {
     envSchemaFacts = facts;
   }
 
+  // Wait for normal plugins' post-order configEnvironment hooks.
+  const workerMinifyPlugin: Plugin = {
+    name: 'void:worker-minify',
+    enforce: 'post',
+    configEnvironment: {
+      order: 'post',
+      handler(name, { build }) {
+        if (minifyWorkers && name === DEFAULT_WORKER_ENVIRONMENT_NAME) {
+          const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
+          if (
+            build?.minify === undefined &&
+            !outputs.some((output) => output?.minify !== undefined)
+          ) {
+            return { build: { minify: true, voidDefaultWorkerMinify: true } };
+          }
+        }
+      },
+    },
+  };
+
   // Plugin that loads the single local `.env` file into worker bindings for
   // local dev and preview only. Production values come from remote secrets;
   // builds never turn local dotenv entries into deployable Worker vars.
@@ -523,25 +542,13 @@ export function voidPlugin(options?: {
 
       return serverConfig;
     },
-    configEnvironment: {
-      order: 'post',
-      handler(name, { build }) {
-        if (minifyWorkers && !framework && name === DEFAULT_WORKER_ENVIRONMENT_NAME) {
-          const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
-          defaultWorkerMinify =
-            build?.minify === undefined && !outputs.some((output) => output?.minify !== undefined);
-          if (defaultWorkerMinify) {
-            return { build: { minify: true } };
-          }
-        }
-      },
-    },
     outputOptions(output) {
       if (
-        defaultWorkerMinify &&
-        this.environment.name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
         output.minify === true &&
-        output.keepNames === undefined
+        output.keepNames === undefined &&
+        this.environment.name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
+        'voidDefaultWorkerMinify' in this.environment.config.build &&
+        this.environment.config.build.voidDefaultWorkerMinify === true
       ) {
         const keepNames = { function: true, class: true };
         return { ...output, minify: { compress: { keepNames }, mangle: { keepNames } } };
@@ -1146,6 +1153,7 @@ export function voidPlugin(options?: {
     }),
     prerenderPlugin(root, config),
     implicitDeployGuard,
+    workerMinifyPlugin,
   ];
 }
 
