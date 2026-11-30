@@ -79,6 +79,7 @@ import {
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
   createDefaultWorkerEnvironmentPlugin,
+  createHonoCompressionPlugin,
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
@@ -1039,6 +1040,7 @@ export function voidPlugin(options?: {
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
+    createHonoCompressionPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),

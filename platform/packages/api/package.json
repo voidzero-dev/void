@@ -43,7 +43,7 @@
     "blake3-jit": "catalog:",
     "cron-parser": "catalog:",
     "drizzle-orm": "^0.45.4",
-    "hono": "catalog:platform",
+    "hono": "catalog:",
     "jose": "catalog:",
     "lucide-react": "catalog:",
     "mime": "catalog:",

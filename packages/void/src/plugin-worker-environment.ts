@@ -75,6 +75,40 @@ export function createBareVoidRedirectPlugin(): Plugin {
   };
 }
 
+/** Preserve route-miss identity across Hono's bodyless compression copy. */
+export function createHonoCompressionPlugin(
+  routingRuntime: string = fileURLToPath(import.meta.resolve('#self/runtime/routing')),
+): Plugin {
+  const prefix = '\0void:hono-compress:';
+  return {
+    name: 'void:hono-compression',
+    resolveId: {
+      order: 'pre',
+      filter: { id: /^hono\/compress$/ },
+      async handler(id, importer, options) {
+        if (this.environment.config.consumer === 'client') {
+          return;
+        }
+        const original = await this.resolve(id, importer, { ...options, skipSelf: true });
+        if (original && !original.external) {
+          return prefix + original.id;
+        }
+      },
+    },
+    load(id) {
+      if (id.startsWith(prefix)) {
+        const original = JSON.stringify(id.slice(prefix.length));
+        return `
+          export * from ${original};
+          import { compress as honoCompress } from ${original};
+          import { trackCompression } from ${JSON.stringify(routingRuntime)};
+          export const compress = (...args) => trackCompression(honoCompress(...args));
+        `;
+      }
+    },
+  };
+}
+
 export function createDefaultWorkerEnvironmentPlugin(): Plugin {
   return {
     name: 'void:default-worker-environment',

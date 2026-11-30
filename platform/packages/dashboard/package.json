@@ -16,7 +16,7 @@
     "@astryxdesign/theme-neutral": "catalog:",
     "@stylexjs/stylex": "catalog:",
     "@void/platform": "workspace:*",
-    "hono": "catalog:platform",
+    "hono": "catalog:",
     "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:"
