@@ -13,6 +13,7 @@ import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
+import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
 import { decodePagePath, isSameOrigin } from './url.ts';
 
@@ -372,7 +373,7 @@ export async function createPageNavigationEngine<Component>(
   let _htmlDeferredRegistry: DeferredRegistry | null = null;
   let _currentFetchUrl = window.location.pathname + window.location.search;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
-  let initialScrollPosition: { x: number; y: number } | null = null;
+  let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
 
@@ -1434,16 +1435,17 @@ export async function createPageNavigationEngine<Component>(
     },
 
     commitInitialRender() {
-      const saved = initialScrollPosition;
-      initialScrollPosition = null;
+      const saved = initialScroll;
+      initialScroll = null;
       scrollRestoration.commit();
       if (saved && _nextNavigationId === 0) {
-        window.scrollTo(saved.x, saved.y);
+        // A reset runs after the render, once a client-rendered page has its hash target.
+        restoreScroll(saved === 'reset' ? null : saved, window.location.hash);
       }
     },
 
     start() {
-      initialScrollPosition = scrollRestoration.start();
+      initialScroll = scrollRestoration.start();
 
       initClientHead(initialPageData.head);
 
@@ -1462,16 +1464,26 @@ export async function createPageNavigationEngine<Component>(
         delete deferredWindow.__deferredQueue;
       }
 
+      if (!SCROLL_RESTORATION) {
+        // A document resumed from the back-forward cache keeps its old offset, and the
+        // browser may not dispatch popstate for it.
+        window.addEventListener('pageshow', (e) => {
+          if (e.persisted) {
+            restoreScroll(null, window.location.hash);
+          }
+        });
+      }
+
       window.addEventListener('popstate', (e) => {
         const url = window.location.pathname + window.location.search + window.location.hash;
         const saved = scrollRestoration.pop(e.state);
         if (!scrollRestoration.ready && url === initialUrl) {
-          initialScrollPosition = saved;
+          initialScroll = saved;
           return;
         }
         const options = {
           preserveState: true,
-          _scrollPosition: saved,
+          _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
         };
         if (popStateHandler) {

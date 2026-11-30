@@ -8,11 +8,12 @@ async function setup(
   {
     scrollRestoration,
     elements = {},
-  }: { scrollRestoration?: boolean; elements?: Record<string, object> } = {},
+    hash = '',
+  }: { scrollRestoration?: boolean; elements?: Record<string, object>; hash?: string } = {},
 ) {
   const frames: Array<FrameRequestCallback> = [];
   const windowStub = Object.assign(new EventTarget(), {
-    location: { origin: 'http://localhost', pathname: '/', search: '', hash: '' },
+    location: { origin: 'http://localhost', pathname: '/', search: '', hash },
     scrollX: 0,
     scrollY: 0,
     scrollTo: vi.fn((x: number, y: number) => {
@@ -285,15 +286,18 @@ describe('Pages scroll restoration', () => {
       );
     }
 
-    it('keeps manual browser restoration and saves no positions', async () => {
+    it('saves no positions and scrolls a reload to the top once its render commits', async () => {
       const { state, storage } = await departedPage(disabled);
       expect(storage.size).toBe(0);
 
       const page = await setup(state, storage, disabled);
       page.engine.start();
       expect(page.history.scrollRestoration).toBe('manual');
-      page.engine.commitInitialRender();
+      page.frame();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
+      page.engine.commitInitialRender();
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     });
 
     it('ignores a position saved while restoration was on', async () => {
@@ -303,7 +307,69 @@ describe('Pages scroll restoration', () => {
       const page = await setup(state, storage, disabled);
       page.engine.start();
       page.engine.commitInitialRender();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+    });
+
+    it('scrolls a reload to the hash target its render created', async () => {
+      const elements: Record<string, object> = {};
+      const page = await setup(
+        { __voidScrollKey: 'earlier' },
+        new Map([['void:scroll:earlier', '{"x":0,"y":700}']]),
+        { ...disabled, elements, hash: '#api' },
+      );
+      page.engine.start();
+      const target = { scrollIntoView: vi.fn() };
+      elements.api = target;
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reload reset when the browser also dispatches popstate', async () => {
+      const { state, storage } = await departedPage(disabled);
+      const page = await setup(state, storage, disabled);
+      page.engine.start();
+      page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+    });
+
+    it('leaves a fresh entry where the browser put it', async () => {
+      const page = await setup({ app: 'new entry' }, undefined, disabled);
+      page.window.scrollY = 120;
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+      expect(page.window.scrollY).toBe(120);
+    });
+
+    it('does not reset over a navigation that starts before the first render commits', async () => {
+      const { state, storage } = await departedPage(disabled);
+      const page = await setup(state, storage, disabled);
+      page.engine.start();
+      page.engine.prepareVisit('#missing-target');
+      page.window.scrollTo.mockClear();
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('scrolls a document resumed from the back-forward cache to its hash target or the top', async () => {
+      const target = { scrollIntoView: vi.fn() };
+      const page = await setup(null, undefined, { ...disabled, elements: { api: target } });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      page.window.scrollY = 3500;
+      page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+
+      page.window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+      page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+
+      page.window.location.hash = '#api';
+      page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.storage.size).toBe(0);
     });
 
     it('scrolls back/forward visits to the top, ignoring browser-saved coordinates', async () => {
