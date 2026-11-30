@@ -15,7 +15,7 @@ import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
-import { decodePagePath, isSameOrigin } from './url.ts';
+import { decodePagePath, isSameOrigin, percentDecode } from './url.ts';
 
 /**
  * The server leaves a named action's key out of the page URL. When the page URL
@@ -316,19 +316,27 @@ async function fetchPageResponse(
   }
 }
 
+/** An element with the fragment as its ID, or else the first `<a>` with it as its name. */
+function findIndicatedElement(fragment: string): HTMLElement | null {
+  return (
+    document.getElementById(fragment) ??
+    Array.from(document.getElementsByName(fragment)).find((el) => el.localName === 'a') ??
+    null
+  );
+}
+
 /** Finds a fragment's target the way the browser does: as written, then percent-decoded. */
 function findHashTarget(fragment: string): HTMLElement | null {
-  const el = document.getElementById(fragment);
+  if (!fragment) {
+    // An empty fragment indicates the top of the document.
+    return null;
+  }
+  const el = findIndicatedElement(fragment);
   if (el) {
     return el;
   }
-  try {
-    const decoded = decodeURIComponent(fragment);
-    return decoded === fragment ? null : document.getElementById(decoded);
-  } catch {
-    // A malformed escape cannot name an element by its decoded ID.
-    return null;
-  }
+  const decoded = percentDecode(fragment);
+  return decoded === fragment ? null : findIndicatedElement(decoded);
 }
 
 function restoreScroll(scrollPosition: VisitOptions['_scrollPosition'], hash: string): void {
@@ -1483,8 +1491,14 @@ export async function createPageNavigationEngine<Component>(
         // A document resumed from the back-forward cache keeps its old offset, and the
         // browser may not dispatch popstate for it.
         window.addEventListener('pageshow', (e) => {
-          if (e.persisted) {
+          if (!e.persisted) {
+            return;
+          }
+          if (scrollRestoration.ready) {
             restoreScroll(null, window.location.hash);
+          } else {
+            // The initial render has not committed, so its hash target may not exist yet.
+            initialScroll = 'reset';
           }
         });
       }
@@ -1493,7 +1507,8 @@ export async function createPageNavigationEngine<Component>(
         const url = window.location.pathname + window.location.search + window.location.hash;
         const saved = scrollRestoration.pop(e.state);
         if (!scrollRestoration.ready && url === initialUrl) {
-          initialScroll = saved;
+          // With restoration off, an unkeyed state keeps the reset the document load found.
+          initialScroll = SCROLL_RESTORATION ? saved : (saved ?? initialScroll);
           return;
         }
         const options = {

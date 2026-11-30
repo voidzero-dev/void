@@ -8,11 +8,13 @@ async function setup(
   {
     scrollRestoration,
     elements = {},
+    names = {},
     hash = '',
     navigationType,
   }: {
     scrollRestoration?: boolean;
     elements?: Record<string, object>;
+    names?: Record<string, Array<{ localName: string }>>;
     hash?: string;
     navigationType?: NavigationTimingType;
   } = {},
@@ -67,6 +69,7 @@ async function setup(
         : id === 'app'
           ? { getAttribute: () => null }
           : (elements[id] ?? null),
+    getElementsByName: (name: string) => names[name] ?? [],
     head: { querySelectorAll: () => [], querySelector: () => null },
   });
   const engine = await createPageNavigationEngine({
@@ -166,6 +169,19 @@ describe('Pages scroll restoration', () => {
     page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
     page.engine.commitInitialRender();
     expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+  });
+
+  it('takes the position of the entry a startup popstate moves to, even when it has none', async () => {
+    const page = await setup(
+      { __voidScrollKey: 'loaded' },
+      new Map([['void:scroll:loaded', '{"x":0,"y":900}']]),
+    );
+    page.engine.start();
+    page.window.dispatchEvent(
+      Object.assign(new Event('popstate'), { state: { __voidScrollKey: 'other' } }),
+    );
+    page.engine.commitInitialRender();
+    expect(page.window.scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not reset a retained BFCache document on pageshow', async () => {
@@ -356,16 +372,24 @@ describe('Pages scroll restoration', () => {
       },
     );
 
-    it('scrolls to a percent-encoded hash target', async () => {
-      const target = { scrollIntoView: vi.fn() };
+    it.each([
+      ['an ID', '#api', 'api', false],
+      ['a percent-encoded ID', '#caf%C3%A9', 'café', false],
+      ['an ID with a literal percent sign', '#100%-caf%C3%A9', '100%-café', false],
+      ['a named anchor', '#api', 'api', true],
+      ['a percent-encoded named anchor', '#caf%C3%A9', 'café', true],
+    ])('scrolls to %s', async (_, hash, name, named) => {
+      const target = { localName: 'a', scrollIntoView: vi.fn() };
+      const field = { localName: 'input', scrollIntoView: vi.fn() };
       const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
         ...disabled,
-        elements: { café: target },
-        hash: '#caf%C3%A9',
+        hash,
+        ...(named ? { names: { [name]: [field, target] } } : { elements: { [name]: target } }),
       });
       page.engine.start();
       page.engine.commitInitialRender();
       expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(field.scrollIntoView).not.toHaveBeenCalled();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
     });
 
@@ -382,6 +406,50 @@ describe('Pages scroll restoration', () => {
       expect(literal.scrollIntoView).toHaveBeenCalledOnce();
       expect(decoded.scrollIntoView).not.toHaveBeenCalled();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('keeps a byte order mark when decoding a fragment', async () => {
+      const target = { scrollIntoView: vi.fn() };
+      const other = { scrollIntoView: vi.fn() };
+      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
+        ...disabled,
+        hash: '#%EF%BB%BFintro',
+        elements: { '\uFEFFintro': target, intro: other },
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(other.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('prefers an ID to a named anchor, and the fragment as written to its decoded form', async () => {
+      const byId = { scrollIntoView: vi.fn() };
+      const named = { localName: 'a', scrollIntoView: vi.fn() };
+      const decoded = { scrollIntoView: vi.fn() };
+      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
+        ...disabled,
+        hash: '#a%20b',
+        elements: { 'a%20b': byId, 'a b': decoded },
+        names: { 'a%20b': [named] },
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(byId.scrollIntoView).toHaveBeenCalledOnce();
+      expect(named.scrollIntoView).not.toHaveBeenCalled();
+      expect(decoded.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('scrolls an empty fragment to the top, not to an anchor with an empty name', async () => {
+      const anchor = { localName: 'a', scrollIntoView: vi.fn() };
+      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
+        ...disabled,
+        hash: '#',
+        names: { '': [anchor] },
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(anchor.scrollIntoView).not.toHaveBeenCalled();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     });
 
     it('scrolls to the top when a hash has a malformed escape', async () => {
@@ -433,6 +501,29 @@ describe('Pages scroll restoration', () => {
       page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       expect(target.scrollIntoView).toHaveBeenCalledOnce();
       expect(page.storage.size).toBe(0);
+    });
+
+    it('waits for the initial render before resetting a back-forward cache return', async () => {
+      const elements: Record<string, object> = {};
+      const page = await setup(null, undefined, { ...disabled, elements, hash: '#api' });
+      page.engine.start();
+      page.window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+      page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+
+      const target = { scrollIntoView: vi.fn() };
+      elements.api = target;
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('keeps a reset for an unkeyed reload when startup popstate has no key', async () => {
+      const page = await setup(null, undefined, { ...disabled, navigationType: 'reload' });
+      page.engine.start();
+      page.window.dispatchEvent(Object.assign(new Event('popstate'), { state: null }));
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     });
 
     it('scrolls back/forward visits to the top, ignoring browser-saved coordinates', async () => {

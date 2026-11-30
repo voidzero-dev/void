@@ -515,6 +515,10 @@ To open back/forward navigation and reloads like a new navigation, at the hash t
 
 ```ts [React]
 // vite.config.ts
+import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
 export default defineConfig({
   plugins: [voidPlugin(), voidReact({ scrollRestoration: false })],
 });
@@ -522,6 +526,10 @@ export default defineConfig({
 
 ```ts [Vue]
 // vite.config.ts
+import { voidVue } from '@void/vue/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
 export default defineConfig({
   plugins: [voidPlugin(), voidVue({ scrollRestoration: false })],
 });
@@ -529,6 +537,10 @@ export default defineConfig({
 
 ```ts [Svelte]
 // vite.config.ts
+import { voidSvelte } from '@void/svelte/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
 export default defineConfig({
   plugins: [voidPlugin(), voidSvelte({ scrollRestoration: false })],
 });
@@ -536,6 +548,10 @@ export default defineConfig({
 
 ```ts [Solid]
 // vite.config.ts
+import { voidSolid } from '@void/solid/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
 export default defineConfig({
   plugins: [voidPlugin(), voidSolid({ scrollRestoration: false })],
 });
