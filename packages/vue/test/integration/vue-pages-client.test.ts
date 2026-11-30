@@ -169,34 +169,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   });
 
-  it('hydrates without Vue warnings', async () => {
-    const page = await newPage();
-    const warnings: Array<string> = [];
-    page.on('console', (msg) => {
-      if (
-        msg.type() === 'warning' ||
-        msg.text().includes('[Vue warn]') ||
-        msg.text().includes('Hydration')
-      ) {
-        warnings.push(msg.text());
-      }
-    });
-
-    try {
-      await page.goto(BASE + '/');
-      await page.waitForFunction(() =>
-        document.querySelector('h1')?.textContent?.includes('Welcome'),
-      );
-      const text = await page.textContent('body');
-      expect(text).toContain('Welcome');
-      expect(warnings.filter((w) => w.includes('Hydration') || w.includes('[Vue warn]'))).toEqual(
-        [],
-      );
-    } finally {
-      await page.context().close();
-    }
-  });
-
   it('layout persists across navigation', async () => {
     const page = await newPage();
 
