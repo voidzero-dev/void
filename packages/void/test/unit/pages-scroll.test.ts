@@ -8,13 +8,11 @@ async function setup(
   {
     scrollRestoration,
     elements = {},
-    names = {},
     hash = '',
     navigationType,
   }: {
     scrollRestoration?: boolean;
     elements?: Record<string, object>;
-    names?: Record<string, Array<{ localName: string }>>;
     hash?: string;
     navigationType?: NavigationTimingType;
   } = {},
@@ -69,7 +67,6 @@ async function setup(
         : id === 'app'
           ? { getAttribute: () => null }
           : (elements[id] ?? null),
-    getElementsByName: (name: string) => names[name] ?? [],
     head: { querySelectorAll: () => [], querySelector: () => null },
   });
   const engine = await createPageNavigationEngine({
@@ -119,6 +116,21 @@ afterEach(() => {
 });
 
 describe('Pages scroll restoration', () => {
+  it.each([undefined, false])(
+    'keeps ordinary hash navigation unchanged with scrollRestoration: %s',
+    async (scrollRestoration) => {
+      const decoded = { scrollIntoView: vi.fn() };
+      const page = await setup(null, undefined, { scrollRestoration, elements: { café: decoded } });
+      page.engine.start();
+      page.engine.commitInitialRender();
+
+      page.engine.prepareVisit('#caf%C3%A9');
+
+      expect(decoded.scrollIntoView).not.toHaveBeenCalled();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+    },
+  );
+
   it('saves the departing entry without mutating the incoming history entry on pagehide', async () => {
     const page = await setup({ app: 'departing' });
     page.engine.start();
@@ -372,24 +384,16 @@ describe('Pages scroll restoration', () => {
       },
     );
 
-    it.each([
-      ['an ID', '#api', 'api', false],
-      ['a percent-encoded ID', '#caf%C3%A9', 'café', false],
-      ['an ID with a literal percent sign', '#100%-caf%C3%A9', '100%-café', false],
-      ['a named anchor', '#api', 'api', true],
-      ['a percent-encoded named anchor', '#caf%C3%A9', 'café', true],
-    ])('scrolls to %s', async (_, hash, name, named) => {
-      const target = { localName: 'a', scrollIntoView: vi.fn() };
-      const field = { localName: 'input', scrollIntoView: vi.fn() };
+    it('scrolls to a percent-encoded hash target', async () => {
+      const target = { scrollIntoView: vi.fn() };
       const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
         ...disabled,
-        hash,
-        ...(named ? { names: { [name]: [field, target] } } : { elements: { [name]: target } }),
+        hash: '#caf%C3%A9',
+        elements: { café: target },
       });
       page.engine.start();
       page.engine.commitInitialRender();
       expect(target.scrollIntoView).toHaveBeenCalledOnce();
-      expect(field.scrollIntoView).not.toHaveBeenCalled();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
     });
 
@@ -406,50 +410,6 @@ describe('Pages scroll restoration', () => {
       expect(literal.scrollIntoView).toHaveBeenCalledOnce();
       expect(decoded.scrollIntoView).not.toHaveBeenCalled();
       expect(page.window.scrollTo).not.toHaveBeenCalled();
-    });
-
-    it('keeps a byte order mark when decoding a fragment', async () => {
-      const target = { scrollIntoView: vi.fn() };
-      const other = { scrollIntoView: vi.fn() };
-      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
-        ...disabled,
-        hash: '#%EF%BB%BFintro',
-        elements: { '\uFEFFintro': target, intro: other },
-      });
-      page.engine.start();
-      page.engine.commitInitialRender();
-      expect(target.scrollIntoView).toHaveBeenCalledOnce();
-      expect(other.scrollIntoView).not.toHaveBeenCalled();
-    });
-
-    it('prefers an ID to a named anchor, and the fragment as written to its decoded form', async () => {
-      const byId = { scrollIntoView: vi.fn() };
-      const named = { localName: 'a', scrollIntoView: vi.fn() };
-      const decoded = { scrollIntoView: vi.fn() };
-      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
-        ...disabled,
-        hash: '#a%20b',
-        elements: { 'a%20b': byId, 'a b': decoded },
-        names: { 'a%20b': [named] },
-      });
-      page.engine.start();
-      page.engine.commitInitialRender();
-      expect(byId.scrollIntoView).toHaveBeenCalledOnce();
-      expect(named.scrollIntoView).not.toHaveBeenCalled();
-      expect(decoded.scrollIntoView).not.toHaveBeenCalled();
-    });
-
-    it('scrolls an empty fragment to the top, not to an anchor with an empty name', async () => {
-      const anchor = { localName: 'a', scrollIntoView: vi.fn() };
-      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
-        ...disabled,
-        hash: '#',
-        names: { '': [anchor] },
-      });
-      page.engine.start();
-      page.engine.commitInitialRender();
-      expect(anchor.scrollIntoView).not.toHaveBeenCalled();
-      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     });
 
     it('scrolls to the top when a hash has a malformed escape', async () => {
@@ -551,10 +511,10 @@ describe('Pages scroll restoration', () => {
       expect(page.storage.size).toBe(0);
     });
 
-    it('scrolls back/forward visits to the hash target', async () => {
+    it('scrolls back/forward visits to a percent-encoded hash target', async () => {
       const target = { scrollIntoView: vi.fn() };
       const storage = new Map([['void:scroll:earlier', '{"x":0,"y":700}']]);
-      const page = await setup(null, storage, { ...disabled, elements: { section: target } });
+      const page = await setup(null, storage, { ...disabled, elements: { café: target } });
       page.engine.start();
       page.engine.commitInitialRender();
       stubPageFetch();
@@ -564,7 +524,7 @@ describe('Pages scroll restoration', () => {
       page.frame();
       page.window.scrollTo.mockClear();
 
-      Object.assign(page.window.location, { pathname: '/', hash: '#section' });
+      Object.assign(page.window.location, { pathname: '/', hash: '#caf%C3%A9' });
       const state = { __voidScrollKey: 'earlier' };
       page.history.state = state;
       page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));

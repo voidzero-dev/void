@@ -14,18 +14,6 @@ function isHexDigit(char: string | undefined): boolean {
   );
 }
 
-const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
-
-/**
- * Percent-decodes like the URL standard, as browsers decode a fragment: every valid escape
- * becomes a UTF-8 byte, a `%` without two hex digits stays as written, and a BOM is kept.
- */
-export function percentDecode(text: string): string {
-  return text.replaceAll(/(?:%[\da-f]{2})+/gi, (run) =>
-    utf8.decode(Uint8Array.from(run.slice(1).split('%'), (hex) => Number.parseInt(hex, 16))),
-  );
-}
-
 function tryDecodeURI(text: string): string {
   try {
     return decodeURI(text);

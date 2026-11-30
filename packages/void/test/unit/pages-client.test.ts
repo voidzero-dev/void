@@ -44,7 +44,6 @@ type TestRouterConfig = Partial<Omit<VoidRouterConfig, 'adapter'>> & {
 function stubClientGlobals(origin = 'http://localhost') {
   const documentStub = {
     createElement: vi.fn(() => ({ appendChild: vi.fn(), style: {} })),
-    getElementsByName: vi.fn((): Array<{ localName: string }> => []),
     getElementById: vi.fn((id: string) => {
       if (id === '__VOID_PAGE_DATA__') {
         return {

@@ -15,7 +15,7 @@ import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
-import { decodePagePath, isSameOrigin, percentDecode } from './url.ts';
+import { decodePagePath, isSameOrigin } from './url.ts';
 
 /**
  * The server leaves a named action's key out of the page URL. When the page URL
@@ -316,36 +316,31 @@ async function fetchPageResponse(
   }
 }
 
-/** An element with the fragment as its ID, or else the first `<a>` with it as its name. */
-function findIndicatedElement(fragment: string): HTMLElement | null {
-  return (
-    document.getElementById(fragment) ??
-    Array.from(document.getElementsByName(fragment)).find((el) => el.localName === 'a') ??
-    null
-  );
-}
-
-/** Finds a fragment's target the way the browser does: as written, then percent-decoded. */
-function findHashTarget(fragment: string): HTMLElement | null {
-  if (!fragment) {
-    // An empty fragment indicates the top of the document.
+function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement | null {
+  // Markdown headings can use the encoded fragment as their literal ID.
+  const target = document.getElementById(fragment);
+  if (target || !decodeFragment || !fragment.includes('%')) {
+    return target;
+  }
+  try {
+    return document.getElementById(decodeURIComponent(fragment));
+  } catch {
+    // A malformed escape has no decoded target.
     return null;
   }
-  const el = findIndicatedElement(fragment);
-  if (el) {
-    return el;
-  }
-  const decoded = percentDecode(fragment);
-  return decoded === fragment ? null : findIndicatedElement(decoded);
 }
 
-function restoreScroll(scrollPosition: VisitOptions['_scrollPosition'], hash: string): void {
+function restoreScroll(
+  scrollPosition: VisitOptions['_scrollPosition'],
+  hash: string,
+  decodeFragment = false,
+): void {
   if (scrollPosition) {
     window.scrollTo(scrollPosition.x, scrollPosition.y);
     return;
   }
   if (hash) {
-    const el = findHashTarget(hash.slice(1));
+    const el = findHashTarget(hash.slice(1), decodeFragment);
     if (el) {
       el.scrollIntoView();
       return;
@@ -769,7 +764,7 @@ export async function createPageNavigationEngine<Component>(
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
-    restoreScroll(options._scrollPosition, hash);
+    restoreScroll(options._scrollPosition, hash, !SCROLL_RESTORATION && options._popstate === true);
   }
 
   async function loadNavigationShell(
@@ -1227,7 +1222,11 @@ export async function createPageNavigationEngine<Component>(
 
       requestAnimationFrame(() => {
         if (!preserveScroll) {
-          restoreScroll(options._scrollPosition, commitTarget.hash);
+          restoreScroll(
+            options._scrollPosition,
+            commitTarget.hash,
+            !SCROLL_RESTORATION && options._popstate === true,
+          );
         }
       });
       return true;
@@ -1463,7 +1462,7 @@ export async function createPageNavigationEngine<Component>(
       scrollRestoration.commit();
       if (saved && _nextNavigationId === 0) {
         // A reset runs after the render, once a client-rendered page has its hash target.
-        restoreScroll(saved === 'reset' ? null : saved, window.location.hash);
+        restoreScroll(saved === 'reset' ? null : saved, window.location.hash, saved === 'reset');
       }
     },
 
@@ -1495,7 +1494,7 @@ export async function createPageNavigationEngine<Component>(
             return;
           }
           if (scrollRestoration.ready) {
-            restoreScroll(null, window.location.hash);
+            restoreScroll(null, window.location.hash, true);
           } else {
             // The initial render has not committed, so its hash target may not exist yet.
             initialScroll = 'reset';
