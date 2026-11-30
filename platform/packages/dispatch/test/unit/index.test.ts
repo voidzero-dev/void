@@ -5812,6 +5812,10 @@ describe('static asset caching', () => {
 
     // Wait for background cache.put
     await waitForBackgroundTasks(ctx);
+    const cached = edgeCacheStore.get('https://test.void.app/favicon.ico?_v=deploy-1');
+    expect(cached?.headers.get('Cache-Control')).toBe(
+      'public, s-maxage=31536000, max-age=0, must-revalidate',
+    );
 
     // Second request — cache hit, worker NOT invoked
     const ctx2 = createCtx();
@@ -6017,25 +6021,6 @@ describe('static asset caching', () => {
     expect(await cachedResponse.text()).toBe('user-bob');
     expect(cachedResponse.headers.get(SHARED_CACHE_POLICY_HEADER)).toBeNull();
     expect(workerFetch).toHaveBeenCalledOnce();
-  });
-
-  it('static edge cache entry retains s-maxage for TTL', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-    };
-    const { env } = createEnv({ routing, workerResponse: new Response('favicon') });
-    const ctx = createCtx();
-
-    await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
-    await waitForBackgroundTasks(ctx);
-
-    const cacheEntry = edgeCacheStore.get('https://test.void.app/favicon.ico?_v=deploy-1');
-    expect(cacheEntry).toBeDefined();
-    expect(cacheEntry!.headers.get('Cache-Control')).toBe(
-      'public, s-maxage=31536000, max-age=0, must-revalidate',
-    );
   });
 
   it('does not write a 206 (Range) worker response to the static edge cache', async () => {
