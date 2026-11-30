@@ -7,6 +7,15 @@ import type { CodemodTranslation } from './cf-config-codemod.ts';
 // The codemod reports what a project must install. Void's translation has no project.
 const projectFollowUp = /^(?:cf-install|vite-plugin-(?:install|upgrade)|wrangler-upgrade)/;
 
+function orderFollowUps(followUps: CodemodTranslation['followUps']) {
+  return [...followUps].sort(
+    (left, right) =>
+      left.code.localeCompare(right.code) ||
+      (left.sourcePath ?? '').localeCompare(right.sourcePath ?? '') ||
+      left.message.localeCompare(right.message),
+  );
+}
+
 function own(raw: Record<string, unknown>, mode: string) {
   try {
     return translateWranglerConfig(raw, mode);
@@ -62,10 +71,9 @@ describe.concurrent('Void translates settings as the installed cf codemod does',
     expect(translated.config).toEqual(expected.config);
     expect(raw).toEqual(input);
     if (expected.config !== null) {
-      // Compare as JSON: the reference crossed a process boundary.
-      // oxlint-disable-next-line unicorn/prefer-structured-clone -- Compare the follow-ups using the JSON emitted by the converter.
-      expect(JSON.parse(JSON.stringify(translated.followUps))).toEqual(
-        expected.followUps.filter(({ code }) => !projectFollowUp.test(code)),
+      // The codemod reports settings and build follow-ups in separate passes.
+      expect(orderFollowUps(translated.followUps ?? [])).toEqual(
+        orderFollowUps(expected.followUps.filter(({ code }) => !projectFollowUp.test(code))),
       );
     }
   });
