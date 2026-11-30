@@ -510,33 +510,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   }
 
-  it('hydrates without React errors', async () => {
-    const page = await newPage();
-    const errors: Array<string> = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error' || msg.text().includes('Hydration')) {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', (error) => {
-      errors.push(error.message);
-    });
-
-    try {
-      await page.goto(BASE + '/');
-      await page.waitForFunction(() =>
-        document.querySelector('h1')?.textContent?.includes('Welcome'),
-      );
-      const text = await page.textContent('body');
-      expect(text).toContain('Welcome');
-      expect(
-        errors.filter((e) => e.includes('Hydration') || e.includes('error while hydrating')),
-      ).toEqual([]);
-    } finally {
-      await page.context().close();
-    }
-  });
-
   it.for(['default', 'commit'] as const)(
     'router.visit resolves after the React navigation commits with %s completion',
     async (completion) => {

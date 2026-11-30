@@ -677,10 +677,22 @@ export function registerSharedClientTests({
   // rendered data, so separate list/detail browser contexts add no coverage.
   it('browser back/forward navigation', async () => {
     const page = await newPage();
+    const errors: Array<string> = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (
+        message.type() === 'error' ||
+        (message.type() === 'warning' && /\[Vue warn\]|hydrat/i.test(message.text()))
+      ) {
+        errors.push(message.text());
+      }
+    });
 
     try {
       await page.goto(BASE + '/');
       await waitForHydration(page);
+      expect(await page.locator('h1').textContent()).toContain('Welcome');
+      expect(errors).toEqual([]);
       await page.evaluate(() => {
         (window as TestWindow).__SPA_MARKER = true;
       });
