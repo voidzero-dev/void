@@ -5817,6 +5817,7 @@ describe('static asset caching', () => {
     const ctx2 = createCtx();
     const res2 = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx2);
     expect(res2.status).toBe(200);
+    expect(res2.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(workerFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -6016,22 +6017,6 @@ describe('static asset caching', () => {
     expect(await cachedResponse.text()).toBe('user-bob');
     expect(cachedResponse.headers.get(SHARED_CACHE_POLICY_HEADER)).toBeNull();
     expect(workerFetch).toHaveBeenCalledOnce();
-  });
-
-  it('client response omits s-maxage on static cache hit', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-    };
-    const { env } = createEnv({ routing, workerResponse: new Response('favicon') });
-    const ctx = createCtx();
-
-    await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
-    await waitForBackgroundTasks(ctx);
-
-    const res = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, createCtx());
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
   });
 
   it('static edge cache entry retains s-maxage for TTL', async () => {
