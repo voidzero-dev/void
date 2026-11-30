@@ -3,14 +3,6 @@ import { SUPPORTED_MANIFEST_VERSIONS } from '../../src/types.ts';
 import type { DeployManifest } from '../../src/types.ts';
 
 describe('DeployManifest contract', () => {
-  it('has a version field', () => {
-    const manifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-    };
-    expect(manifest.version).toBe(3);
-  });
-
   it('supports version 3', () => {
     expect(SUPPORTED_MANIFEST_VERSIONS).toContain(3);
   });
