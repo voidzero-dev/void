@@ -65,6 +65,7 @@ describe('scanRoutes', () => {
     const users = result.routes.find((r) => r.pattern === '/api/users')!;
     expect(users.methods).toEqual(['GET', 'POST']);
     expect(result.jobs).toEqual([]);
+    expect(result.queues).toEqual([]);
   });
 
   it('rejects a HEAD export because GET answers HEAD requests', async () => {
@@ -329,13 +330,6 @@ export default () => {};`,
     createFile('routes/api/hello.ts');
     createFile('queues/_helpers.ts', 'export const x = 1');
     createFile('queues/_private/test.ts', 'export const x = 1');
-
-    const result = await scanRoutes(TMP);
-    expect(result.queues).toEqual([]);
-  });
-
-  it('handles missing queues directory', async () => {
-    createFile('routes/api/hello.ts');
 
     const result = await scanRoutes(TMP);
     expect(result.queues).toEqual([]);
