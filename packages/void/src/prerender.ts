@@ -166,7 +166,7 @@ export function buildPrerenderBindings(input: PrerenderBindingsInput): Prerender
 
 type PrerenderMiniflareOptions = Pick<
   V4WorkerOptionsShape,
-  'd1Databases' | 'kvNamespaces' | 'r2Buckets'
+  'd1Databases' | 'kvNamespaces' | 'r2Buckets' | 'browserRendering'
 > & {
   modules: Array<PrerenderWorkerModule>;
   modulesRoot: string;
@@ -199,6 +199,7 @@ async function createCloudflarePrerenderRunner(options: {
     d1_databases?: Array<{ binding: string; database_id: string }>;
     kv_namespaces?: Array<{ binding: string; id: string }>;
     r2_buckets?: Array<{ binding: string; bucket_name: string }>;
+    browser?: { binding?: string };
   };
   const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
