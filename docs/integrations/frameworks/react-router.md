@@ -5,7 +5,7 @@ outline: deep
 
 # React Router v7
 
-Add `voidPlugin()` alongside the [React Router v7](https://reactrouter.com/) Vite plugin to use Void's database, storage, and deployment features. You don't need a separate Cloudflare adapter.
+Add `voidPlugin()` alongside the [React Router v7](https://reactrouter.com/) Vite plugin to use Void's database, storage, and deployment features. Void includes the Cloudflare adapter.
 
 ## Setup
 
@@ -62,9 +62,7 @@ Otherwise `void deploy` runs `vite build` (or `vp build` with Vite+), which does
 
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with React Router. Use them in loaders and actions:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official React Router integration directly for now.
+Use Void resources in loaders and actions. For authentication, use your framework’s Better Auth integration.
 
 ### Database
 
@@ -80,7 +78,7 @@ export async function loader({}: Route.LoaderArgs) {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
 In dev and preview, `send()` succeeds but doesn't run this app's queue handler. In dev, run the handler with the [manual queue trigger](../../guide/queues.md#local-development), using the dev server's port and the token in `.void/dev-trigger-token`. Preview reads `queues/` and `env.ts` from the source tree, so don't change them between the build and preview.
 

@@ -52,7 +52,7 @@ vp install
 vp run build:all
 ```
 
-Use `vp run dev:docs` to preview the docs. See [TESTING.md](./TESTING.md) for verification, [Platform Development](https://void.cloud/guide/platform-development) for platform changes, and [operations](./platform/meta/operations.md) for repository deployments.
+Use `vp run dev:docs` to preview the docs. See [TESTING.md](./TESTING.md) for verification, [Platform Development](./platform/meta/development/README.md) for platform changes, and [operations](./platform/meta/operations.md) for repository deployments.
 
 ## License
 

@@ -132,23 +132,13 @@ The first request receives rendered HTML. Later navigations run the loader and u
 
 ### After a deploy
 
-An open tab keeps the code it loaded. Deploy while it stays open, and its next navigation asks for chunks that no longer exist.
+After a deployment, navigating from an older tab loads the destination with the new build. Void keeps the query string and fragment and never resubmits a form during recovery.
 
-Void recovers that navigation. The tab sends the build it is running with each page request, and an answer from a different build makes it load the requested page as a document instead of rendering it. The destination keeps its query string and fragment, and the current page stays visible until the load starts.
+If a CDN serves stale HTML, recovery can reach an error page. Purge cached HTML on deploy. Prerendered files in an [`output: "static"`](../ssg.md) app use the page's error boundary. Set `deployRecovery: false` in your adapter options to use your own [error boundary](./errors.md) for all pages.
 
-These never reload the tab:
+### Client-only pages
 
-- A prefetch drops the response and lets the next navigation decide.
-- A form submission keeps its response, so the action never runs twice. If the action redirects, the destination loads as a document.
-- A failed request is not treated as a deploy.
-
-If that document load still returns the old build, for example from a CDN that caches HTML across deploys, the tab shows an error page instead of reloading again. Keep HTML out of shared caches, or purge it on deploy.
-
-Prerendered pages of an [`output: "static"`](../ssg.md) app are served as files and are not covered: a stale tab still reaches its error boundary there.
-
-Recovery is on by default. Set `deployRecovery: false` in your framework plugin's options to keep your own [error boundaries](./errors.md) in charge instead.
-
-To opt a specific route out of server-rendered component HTML, export `ssr = false` from its companion `.server.ts` file:
+To render a page component in the browser, export `ssr = false` from its companion `.server.ts` file:
 
 ```ts
 // pages/dashboard.server.ts

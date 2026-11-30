@@ -221,7 +221,7 @@ Match connections on server-verified state. A session id read from the URL, a qu
 - An unknown action name or a handler error rejects the call. An unknown route, a `defineWebSocket()` route or a missing param throws before any Durable Object is contacted.
 - Do not call an action from the same room's own hooks. Use `ctx.room` there; a call from inside the room waits on the room itself.
 
-Actions are not an endpoint. They run over Durable Object RPC from your Worker, so a browser request or a WebSocket message cannot call one.
+Call room actions from server code.
 
 `getRoom()` reads the current runtime env, so it works in any handler Void runs. Outside one, pass the bindings object you already hold:
 

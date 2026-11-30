@@ -19,8 +19,6 @@ Export `prerender = true` from the companion `.server.ts` file:
 export const prerender = true;
 ```
 
-Pages without dynamic params do not need `getPrerenderPaths()`.
-
 ## Dynamic pages (with params)
 
 For a dynamic page, export `getPrerenderPaths()` to choose which paths to render. Annotate its return type with [`PageParams`](../../reference/api/types.md#route-types) so TypeScript checks the parameter names:
@@ -38,11 +36,9 @@ export async function getPrerenderPaths(): Promise<PageParams<'/blog/[slug]'>[]>
 
 Return an object for each path, with every required parameter. Values can be strings or numbers; Void URL-encodes them. Use a catch-all page such as `pages/docs/[...slug]` for values containing `/`, for example `{ slug: 'guides/intro' }`.
 
-The type annotation is required for TypeScript to check the keys. At deployment, Void reports invalid entries with their server filename and index.
-
 ## Custom SSR
 
-In custom SSR mode (`src/main.ssr.ts`), export `getPrerenderPaths()` at the top level. Since there's no file-based routing, return full path strings:
+For custom SSR, export `getPrerenderPaths()` from `src/main.ssr.ts` and return full paths:
 
 ```ts
 // src/main.ssr.ts

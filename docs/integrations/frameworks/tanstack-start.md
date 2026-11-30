@@ -5,7 +5,7 @@ outline: deep
 
 # TanStack Start
 
-Add `voidPlugin()` alongside the [TanStack Start](https://tanstack.com/start/latest) Vite plugin to use Void's database, storage, and deployment features. You don't need a separate Cloudflare adapter.
+Add `voidPlugin()` alongside the [TanStack Start](https://tanstack.com/start/latest) Vite plugin to use Void's database, storage, and deployment features. Void includes the Cloudflare adapter.
 
 ## Setup
 
@@ -50,9 +50,7 @@ void deploy
 
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with TanStack Start. Use them in server functions:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official TanStack Start integration directly for now.
+Use Void resources in server functions. For authentication, use your framework’s Better Auth integration.
 
 ### Database
 
@@ -68,7 +66,7 @@ const getUsers = createServerFn().handler(async () => {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
 In dev and preview, `send()` succeeds but doesn't run this app's queue handler. In dev, run the handler with the [manual queue trigger](../../guide/queues.md#local-development), using the dev server's port and the token in `.void/dev-trigger-token`. Preview reads `queues/` and `env.ts` from the source tree, so don't change them between the build and preview.
 

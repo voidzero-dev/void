@@ -36,7 +36,7 @@ Files or directories starting with `_` are ignored.
 
 ## Sending messages
 
-Import the typed `queues` proxy from `void/queues` to send messages. Each queue is available as a property matching its name, with full type safety from the consumer's `defineQueue<T>` generic.
+Send messages through the property matching the queue name. TypeScript checks each message against the consumer’s `defineQueue<T>` type.
 
 ```ts
 // routes/api/orders.ts
@@ -113,7 +113,7 @@ export default defineQueue<Message>(async (batch, env) => {
 
 Export each option directly from the queue file as a whole number, such as `export const maxRetries = 5`. Computed values and re-exports aren't supported; repeat shared settings in each queue file.
 
-Set `maxConcurrency` when your consumer calls a rate-limited API or another service that needs bounded parallel work. `maxBatchSize` limits messages in each batch; `maxConcurrency` limits how many batches run at once. It applies to both direct Cloudflare and Void-managed deployments. Omit it to let Cloudflare scale automatically; see [consumer concurrency](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
+Use `maxConcurrency` to protect a rate-limited service. See [Cloudflare consumer concurrency](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
 
 Void-managed deployments require platform version 1.10.0 or later.
 
@@ -133,7 +133,7 @@ Existing deployments keep their queues and messages. To adopt the new naming, pa
 
 ## Local development
 
-In native Void apps, sending a message through a queue binding automatically invokes the consumer in Miniflare. Local delivery uses the same handler as production.
+In a native Void app, sending a message locally invokes its consumer.
 
 You can also manually dispatch a batch by POSTing to the dev endpoint Void exposes:
 
@@ -152,4 +152,4 @@ curl -X POST http://localhost:5173/__void/queue \
   -d '{"queue":"my-queue","messages":[{"id":"1","timestamp":'"$(date +%s000)"',"body":{"hello":"world"},"attempts":1}]}'
 ```
 
-In supported meta-frameworks, use `/__void/queue` to test a consumer manually. It runs inside the framework adapter's development runtime with that adapter's bindings. Sending to a queue binding doesn't automatically invoke the consumer in this mode.
+In supported meta-frameworks, use the development endpoint to run the consumer with your framework’s bindings. Sending to the queue locally does not invoke it.

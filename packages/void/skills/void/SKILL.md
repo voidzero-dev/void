@@ -62,7 +62,6 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Connected apps and artifact preparation    | `docs/guide/platform/administration/connected-apps.md`, `docs/reference/api/deploy.md`    |
 | Deployment and CI                          | `docs/guide/deployment.md`, `docs/reference/cli/deploy.md`                                |
 | Install or maintain a company platform     | `docs/guide/self-hosted-platform.md`, `docs/reference/cli/platform-installation.md`       |
-| Develop or deploy a platform fork          | `docs/guide/platform-development.md`, `docs/guide/self-hosted-platform.md`                |
 | Platform administration                    | `docs/guide/platform-administration.md`, `docs/reference/cli/platform.md`                 |
 | Security audits, scan before public        | `docs/guide/platform/administration/security-audits.md`                                   |
 | Security audit admin commands              | `docs/reference/cli/platform-security.md`                                                 |

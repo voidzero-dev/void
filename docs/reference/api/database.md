@@ -75,11 +75,11 @@ Pass `'first-primary'`, `'first-unconstrained'`, or `{ bookmark: string }`. Wrap
 
 Use bookmarks only with the database that issued them. Keep client-side storage database-specific and clear saved bookmarks when switching databases; clearing them starts a new consistency chain.
 
-The session opens when you read a database property, including extracting a method or accessing `$client`; it does not wait for a query to execute. Awaiting or inspecting the `db` object does not open it.
+Set the starting value before accessing a property or method on `db`, including `db.$client`. The first such access opens the session.
 
 Passing `'first-unconstrained'` preserves any bookmark or primary-first requirement already configured, even before the first use of `db`. Other starting values replace the configuration until the session opens.
 
-After the session opens, repeated calls preserve it when the requirement is already satisfied: the original starting value, `'first-unconstrained'`, or a bookmark no newer than the session's current bookmark. This lets middleware run again during a local server-side fetch without resetting database progress. Repeating `'first-primary'` does not force another primary read.
+Once open, a session accepts its original starting value, `'first-unconstrained'`, or a bookmark no newer than its current bookmark. These calls reuse the session.
 
 A newer bookmark or changing an opened session to `'first-primary'` throws. Configure these before using `db`, or use `createDb(binding, { session })` for an independent session.
 

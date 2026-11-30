@@ -11,16 +11,11 @@ Void infers types from your database schema, route handlers, and page loaders. W
 
 <img src="./type-pipeline.svg" alt="Type pipeline: Drizzle schema flows to DB types, branching into route handlers (typed fetch), page loaders (component props), and page actions (useForm / action())" style="max-width: 720px; width: 100%;" />
 
-1. **Database types** come from your [Drizzle schema](./database.md#schema-definition). Column types are known at compile time.
-2. **Route handlers:** return types and validator schemas become the generated `RouteMap`, which the [typed fetch](./typed-fetch) client consumes.
-3. **Page loaders:** return types flow into page components as props via `InferProps`.
-4. **Page actions:** validator schemas flow into `useForm` and `action()` for typed data, errors, and URL autocomplete.
-
-All generated types live in `.void/` and update automatically when source files or schema change.
+Your [Drizzle schema](./database.md#schema-definition) types your queries. Handler return types and validators type requests made with [typed fetch](./typed-fetch).
 
 ## Database → Handler → Client
 
-Types flow from your Drizzle schema through handlers to the client without any manual annotations:
+Select the fields your handler returns:
 
 ```ts
 // routes/api/users.ts
@@ -47,7 +42,7 @@ await fetch('/api/users', {
 });
 ```
 
-The Drizzle schema defines database columns, runtime validation, handler input types, and client-side type checking all at once. For endpoints that don't map to a table, use any [Standard Schema](./server-routing.md#manual-validators) library.
+For endpoints that don't map to a table, use any [Standard Schema](./server-routing.md#manual-validators) library.
 
 ## Loader → Page Props
 

@@ -11,9 +11,9 @@ Start with the [Quickstart](./quickstart.md) to create and deploy an app. If you
 
 ## Server routes and pages
 
-Files define routes. A handler in `routes/api/users.ts` serves `/api/users`; a component in `pages/users/index.tsx` renders `/users`.
+A handler in `routes/api/users.ts` serves `/api/users`. A page component named `index` in `pages/users/` renders `/users`.
 
-Each page can have a companion `.server.ts` file. Its **loader** reads data and returns typed props to the component. Its **actions** handle forms and other mutations, then update the page. Server code stays on the server; components render there initially and run in the browser for navigation and interaction.
+Each page can have a companion `.server.ts` file. Its **loader** reads data and returns typed props to the component. Its **actions** handle forms and other mutations, then update the page. Page components render on the server for the first request and run in the browser for navigation and interaction.
 
 Use [Pages routing](./pages-routing/overview.md) for a full-stack UI, or keep your own client-side router and call [server routes](./server-routing.md) with [typed fetch](./typed-fetch.md). You can also build an API without a frontend.
 
@@ -30,10 +30,3 @@ Vite runs your app locally with Cloudflare's runtime. `void deploy` builds it, p
 Deploy to [your own Cloudflare account](./deployment.md#deploy-to-cloudflare), or connect to a [Void platform](./self-hosted-platform.md) run by your team. Both use the same application APIs. A platform adds shared access, deployment history, and administration.
 
 Void also deploys [existing frameworks and static sites](./app-types.md). Your framework keeps its routing and rendering; Void handles resources and deployment.
-
-## Next steps
-
-- [Quickstart](./quickstart.md): create your first app
-- [Pages Routing](./pages-routing/overview.md): loaders, layouts, and forms
-- [Database](./database.md): schemas, queries, and migrations
-- [Deployment](./deployment.md): Cloudflare, team platforms, and CI

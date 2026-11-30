@@ -215,7 +215,7 @@ Show request traffic for the linked project, including static assets and edge er
 | `--status <filter>`  | Filter by status: a class (`2xx`, `3xx`, `4xx`, `5xx`) or an exact 3-digit code (e.g. `500`). | none    |
 | `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                               | `1h`    |
 
-Output shows one line per request (`HH:MM:SS METHOD STATUS TYPE DURATION`). 5xx are colored red, 4xx yellow. Note: request paths are not recorded, so this view shows status and type rather than URLs — use `void project logs` for per-URL, per-log detail on requests that do reach your worker.
+Each line shows `HH:MM:SS METHOD STATUS TYPE DURATION`. Use `void project logs` for URL-level detail on requests that reach your Worker.
 
 Examples:
 

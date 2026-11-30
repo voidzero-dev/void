@@ -150,7 +150,7 @@ void platform rollback [id] --runtime /path/to/earlier/runtime --plan
 void platform rollback [id] --runtime /path/to/earlier/runtime
 ```
 
-Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](/guide/platform/development/runtime#deploying-your-runtime) for working with custom builds.
+Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 
 Do not roll back to 0.26.0 or earlier after upgrading to a later release. Void does not refuse this rollback, but those releases reject the credentials that later releases give your apps. Every project deployed or rotated since the upgrade loses AI, email, ISR revalidation, remote D1, KV, and R2, and prerendering until you upgrade again. If you have rolled back that far, upgrade again, then run `void platform system rotate-proxy-tokens --all --yes` and check with `--plan` until nothing is pending or failed.
 
@@ -195,14 +195,11 @@ the CLI without action on the status page. During maintenance, navigating the
 admin UI automatically redirects to `/admin/status`. You can also open it
 directly on your platform API origin and sign in as an administrator.
 
-The read-only page shows the saved operation, source and target versions, and
-the traffic state reported by the API. It refreshes automatically every five
-seconds while visible. If updates fail, it keeps the last confirmed snapshot
+The page shows the operation, source and target versions, and current traffic state. It refreshes every five seconds. If updates fail, it keeps the last confirmed snapshot
 and marks it as out of date. Normal administrator changes remain paused.
 
 Sign-in and status remain available while the API and authentication database
-are reachable. An operation completing
-does not confirm every project's health. A disabled installation keeps traffic
+are reachable. A disabled installation keeps traffic
 paused after an upgrade or rollback.
 
 If an operation fails or waits for DNS or Sandbox drain work, the CLI prints
@@ -244,7 +241,7 @@ Keep a coordinated recovery set for each installation:
 
 Capture and label these items as one recovery point so PostgreSQL, provider data, identity, and encryption keys match. Backup and retention capabilities vary by provider and resource; choose and test the supported recovery process for each resource you use.
 
-During a restore, keep platform and application traffic disabled before changing resources. Restore the matching PostgreSQL and provider data with their supported recovery tools, supply the original identity and keyring, and use the preserved runtime artifact. Then run `discover`, preview `repair` with `--plan`, and review every ownership decision and proposed resource change before applying it. Enable traffic only after the restored data and platform health have been verified. Discovery and repair are not substitutes for those backups and do not provide a recovery bypass when required secrets or data are unavailable.
+During a restore, keep platform and application traffic disabled before changing resources. Restore the matching PostgreSQL and provider data with their supported recovery tools, supply the original identity and keyring, and use the preserved runtime artifact. Then run `discover`, preview `repair` with `--plan`, and review every ownership decision and proposed resource change before applying it. Enable traffic only after the restored data and platform health have been verified.
 
 ### Where local state lives
 

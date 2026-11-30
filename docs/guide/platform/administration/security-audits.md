@@ -5,11 +5,11 @@ outline: deep
 
 # Security Audits
 
-Security audits run an AI review of the code that changed in each deploy, and report serious problems to the people who own the project. The scan starts after the deploy is live. A scan or a finding never blocks, delays, or fails a deploy.
+Security audits review code changes after a deployment goes live and report findings to the project team.
 
-AI review can be wrong. "No findings" means nothing was found, not that the code is safe. Treat it as a second pair of eyes next to human review.
+Review findings before acting on them. A scan can miss vulnerabilities.
 
-This feature is off until you turn it on. Projects deployed directly to Cloudflare are not affected.
+Security audits are opt-in for projects hosted on a Void platform.
 
 ## Requirements
 
@@ -41,7 +41,7 @@ The probe checks that the account can run scans and names anything missing. Spen
 | Public projects only | Projects that are public, or that have no Zero Trust protection |
 | All projects         | Every project                                                   |
 
-A mode change scans nothing right away. Each project is scanned at its next deploy: the first scan reviews the whole deployment, later scans what changed since the last good scan. Use `--plan` to preview how many projects a change reaches. To scan apps that are already live, see [Scan live apps again](#scan-live-apps).
+The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
@@ -75,7 +75,7 @@ Developers who can deploy a project can scan their code first with `void project
 
 A model run by a third party sees the project's changed code, the files it uses, and past findings and comments. The provider may keep request data for a limited time and may refuse security-looking code; a refused scan shows as refused, never as passed. So code does not go to a third party until someone accepts the notice: you once for a third-party platform default, and a project owner or administrator once per project. Until then the project uses a Cloudflare model. To keep all code in Cloudflare, block the third-party models.
 
-A third-party model also needs an AI permission on the platform's runtime token, unless you [saved your own key](#own-provider-key). See [Permissions to select for each token](/guide/platform/installation/credentials). The probe names a missing permission and lists models that cannot be picked yet. For these models the probe also copies a scanner image into the account's container registry, which can take more than one probe run; a provider whose models are all blocked gets no copy.
+A third-party model also needs an AI permission on the platform's runtime token, unless you [saved your own key](#own-provider-key). See [Permissions to select for each token](/guide/platform/installation/credentials). The probe names a missing permission and lists models that cannot be picked yet. If a scanner image is still being prepared, run the probe again.
 
 Project owners and administrators pick their project's model from the same list with `void project security model`.
 
@@ -88,13 +88,13 @@ printf "%s" "$ANTHROPIC_API_KEY" | void platform security models --provider anth
 void platform security probe
 ```
 
-Void saves the key, encrypted, only if a 1-token test call with it works. Calls still go through AI Gateway, are metered at list price, and count toward the [spending caps](#spending-caps). Run the probe after saving if that provider's models could not be picked before. Saving a new key replaces the old one. `--remove-key` deletes it: scans go back to Unified Billing, and the models cannot be picked until the probe passes again. `void platform security status` shows which keys are saved, never the key.
+Void tests the key before saving it encrypted. Calls still go through AI Gateway, are metered at list price, and count toward the [spending caps](#spending-caps). Run the probe after saving if that provider's models could not be picked before. Saving a new key replaces the old one. `--remove-key` deletes it: scans go back to Unified Billing, and the models cannot be picked until the probe passes again. `void platform security status` shows which keys are saved, never the key.
 
 ## Findings
 
-Only a human closes a finding. A scan can add one, confirm it again, or reopen it, never close it. Resolve a finding as fixed, false positive, or accepted risk, with a comment of up to 4,000 characters. The comment and resolution feed the next scan, so the same false alarm does not come back. Comments never hide anything; only a false-positive resolution does.
+Resolve a finding as fixed, false positive, or accepted risk, with a comment of up to 4,000 characters. Subsequent scans can confirm or reopen findings. Only a person can close one.
 
-A finding is **urgent** when it is confirmed, critical or high, and still open. Leads and lower severities are never urgent.
+An **urgent** finding is open, confirmed, and rated critical or high.
 
 A project admin or the owner can change the severity of an open finding, with a comment: `void project security severity F-12 medium --comment "Only reachable by admins"`. The new severity sticks across scans; lowering a critical or high finding takes it out of the urgent count, as a resolve does.
 
@@ -118,7 +118,7 @@ Open urgent findings show:
 
 Export findings as SARIF with `void project security list --format sarif` (or `void platform security findings --format sarif` for every project).
 
-A scan that does not succeed says what happened, and the next scan covers those changes. A refused, timed-out, or failed scan is never counted as clean.
+After a failed scan, the next scan includes the unreviewed changes.
 
 ## Scan live apps again {#scan-live-apps}
 
@@ -210,4 +210,4 @@ A bypass never skips an open urgent finding: it is refused and nothing is record
 
 ## What users see
 
-Project members use `void project security status`, `list --urgent`, `check`, and `void project zero-trust status`. See [Projects](/reference/cli/project#void-project-security). A new CLI talking to a platform without security audits says so. Older CLIs print nothing extra after a deploy, and never report a held request as public.
+Project members can check findings and public requests with [`void project security` and `void project zero-trust status`](/reference/cli/project#void-project-security).

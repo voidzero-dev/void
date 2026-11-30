@@ -5,7 +5,7 @@ outline: deep
 
 # Pages Adapters {#framework-adaptors}
 
-Framework adaptors for [Pages Routing](../../guide/pages-routing/overview). Each adaptor provides a Vite plugin and client-side runtime.
+Install the adapter for your framework to use [Pages Routing](../../guide/pages-routing/overview).
 
 ## Error components
 
@@ -60,41 +60,47 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
 
+## Shared runtime API
+
+Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, `@void/svelte`, or `@void/solid`).
+
+| Export                             | Usage                                                                                                                                                                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`.  |
+| `useRouter()`                      | Read `url`, `path`, `query`, and `params`. Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                |
+| `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                         |
+| `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                       |
+| `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                        |
+| `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                     |
+| `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types). |
+| `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).       |
+| `isVoidActionError(error)`         | Narrows a thrown action error to `VoidActionError`.                                                                                                                                                                                 |
+| `isCallSiteActionError(error)`     | Recognizes expected action errors such as `409` or `422`.                                                                                                                                                                           |
+| `getValidationErrors(body)`        | Reads field errors from `error.body`. Returns `null` when there are none.                                                                                                                                                           |
+
+On GET links, `data` adds query parameters to the rendered `href`. Primitive values become strings and arrays become repeated keys. Void skips `null` and `undefined` and rejects nested objects. Only GET links accept `prefetch` and `reloadDocument`. Style the current link with [`data-void-active`](../../guide/pages-routing/overview.md#active-links) or `aria-current="page"`, and the pending destination with [`data-void-pending`](../../guide/pages-routing/overview.md#pending-links).
+
+`useForm()` exposes `data`, `pending`, `errors`, `error`, `hasChanges`, `wasSuccessful`, and `recentlySuccessful`. Use `reset`, `setError`, `clearErrors`, and `clearError` to update the form. React and Solid also provide `setData`. Vue and Svelte island forms also provide `submit(url, method)`.
+
+## Shared plugin options
+
+All four adapter plugins accept [`prefetch`](#prefetching), [`viewTransitions`](../../guide/pages-routing/view-transitions.md) to enable animated navigation, and [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy) to control reloading after a deployment (default `true`).
+
 ## `@void/vue` {#void-vue}
 
 ### `voidVue(options?)` {#voidvue-options}
 
-Imported from `"@void/vue/plugin"`. Returns an array of Vite plugins that handle Vue SFC compilation and SSR or hydration entry generation. It already includes `@vitejs/plugin-vue`, so you do not need to install or configure that separately.
-
 ```ts
 import { voidVue } from '@void/vue/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
 
 export default defineConfig({
   plugins: [voidPlugin(), voidVue()],
 });
 ```
 
-**Signature:**
-
-```ts
-function voidVue(options?: VoidVueOptions): Plugin[];
-```
-
-**Options:**
-
-```ts
-interface VoidVueOptions {
-  vue?: VuePluginOptions; // passed through to @vitejs/plugin-vue
-  appSetup?: string; // path from the project root to the Vue app setup module
-  viewTransitions?: boolean; // enable View Transitions API for navigations
-  prefetch?: {
-    defaultStrategy?: boolean | LinkPrefetchStrategy | LinkPrefetchStrategy[]; // default: false
-    hoverDelay?: number; // default: 75 (ms)
-    cacheFor?: number | string | [string, string]; // default: '30s'
-  };
-  deployRecovery?: boolean; // reload a tab whose build is gone. default: true
-}
-```
+`VoidVueOptions` accepts the [shared plugin options](#shared-plugin-options) and `vue` for the included `@vitejs/plugin-vue` plugin. Use `appSetup` to configure the [Vue app](#vue-app-setup).
 
 ### Vue app setup {#vue-app-setup}
 
@@ -126,23 +132,7 @@ export default function setup(app: App) {
 
 ### Vue Runtime {#vue-runtime}
 
-Imported from `"@void/vue"`.
-
-| Export                             | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Link`                             | Vue component for SPA navigation. Renders `<a>` for GET, `<button>` for non-GET methods. Props: `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, `onNavigate`. Adds `aria-current="page"` and `data-void-active` to the link to the current page ([active links](../../guide/pages-routing/overview.md#active-links)), and `data-void-pending` to links to a page while it loads ([pending links](../../guide/pages-routing/overview.md#pending-links)). |
-| `useRouter()`                      | Returns the Void Router with current route state (`url`, `path`, `query`, `params`) and navigation methods: `visit`, `refresh`, awaitable `prefetch`, `flush`, `flushAll`.                                                                                                                                                                                                                                                                                                                                                                                 |
-| `useParams()`                      | Returns dynamic route params for the page currently being rendered. Pass the page's pattern as the type argument, such as `useParams<'/users/[id]'>()`, to type them.                                                                                                                                                                                                                                                                                                                                                                                      |
-| `useNavigation()`                  | Returns pending navigation state: `{ state, location, method }`, where `state` is `"idle"`, `"loading"`, or `"submitting"` and `location` is the pending destination.                                                                                                                                                                                                                                                                                                                                                                                      |
-| `useForm(url, defaults, options?)` | Typed reactive form helper bound to a page action URL. Returns `{ data, post, put, patch, delete, pending, errors, error, hasChanges, wasSuccessful, recentlySuccessful, reset, setError, clearErrors, clearError }`.                                                                                                                                                                                                                                                                                                                                      |
-| `useIslandForm(defaults)`          | Form helper for island components. Same form state as `useForm()`, plus `submit(url, method)`. `post(url)`, `put(url)`, `patch(url)`, and `delete(url)` take the action URL and submit with `fetch()`. With [`routing.typedRoutes`](../config.md#routing-typedroutes), the URL is a [`RouteUrl`](./types.md#route-types).                                                                                                                                                                                                                                  |
-| `action(url, options?)`            | Awaitable one-shot page action helper. Uses `POST` by default and accepts `{ data, method, params, preserveScroll }`, where `method` can be `"PUT"`, `"PATCH"`, or `"DELETE"`. Returns an [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper).                                                                                                                                                                                                                                                                                  |
-| `isVoidActionError(error)`         | Checks and narrows `error` to `VoidActionError`, including thrown `401`, `403`, and `500` errors. See [Handling action errors](../../guide/pages-routing/actions-and-forms.md#validation-errors).                                                                                                                                                                                                                                                                                                                                                          |
-| `isCallSiteActionError(error)`     | Recognizes the expected errors returned by `action()`, such as `409` or `422`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `getValidationErrors(body)`        | Returns the field-error map from a failed action's `error.body`, or `null` when the body has no field errors. Use it to show validation errors from `action()`.                                                                                                                                                                                                                                                                                                                                                                                            |
-| `useShared()`                      | Returns shared data. Middleware sets it with `c.set("shared", {...})`; a loader or action can update it. See [Shared data](../../guide/pages-routing/layouts.md#shared-data).                                                                                                                                                                                                                                                                                                                                                                              |
-
-Vue `Link` GET `data` is merged into the rendered `href` query string. Primitive values are serialized with `String(value)`, arrays become repeated keys, `null` and `undefined` are omitted, and nested objects throw. `prefetch` and `reloadDocument` are GET-only and throw for mutation links.
+Import the [shared runtime API](#shared-runtime-api) from `@void/vue`.
 
 Vue GET navigation remounts the page so `useForm()` picks up the destination record's URL and defaults; layouts persist. Mutations and `router.refresh()` preserve page state by default. Set `preserveState` explicitly to override the default for navigation within the same record.
 
@@ -150,68 +140,25 @@ Vue GET navigation remounts the page so `useForm()` picks up the destination rec
 
 ### `voidReact(options?)` {#voidreact-options}
 
-Imported from `"@void/react/plugin"`. Returns an array of Vite plugins that handle SSR and hydration entry generation. It already includes `@vitejs/plugin-react`, so you do not need to install or configure that separately.
-
 ```ts
 import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
 
 export default defineConfig({
   plugins: [voidPlugin(), voidReact()],
 });
 ```
 
-**Signature:**
-
-```ts
-function voidReact(options?: VoidReactOptions): Plugin[];
-```
-
-**Options:**
-
-```ts
-interface VoidReactOptions {
-  react?: ReactPluginOptions; // passed through to @vitejs/plugin-react
-  viewTransitions?: boolean; // enable View Transitions API for navigations
-  prefetch?: {
-    defaultStrategy?: boolean | LinkPrefetchStrategy | LinkPrefetchStrategy[]; // default: false
-    hoverDelay?: number; // default: 75 (ms)
-    cacheFor?: number | string | [string, string]; // default: '30s'
-  };
-  deployRecovery?: boolean; // reload a tab whose build is gone. default: true
-}
-```
+`VoidReactOptions` accepts the [shared plugin options](#shared-plugin-options) and `react` for the included `@vitejs/plugin-react` plugin.
 
 ### React Runtime {#react-runtime}
 
-Imported from `"@void/react"`.
-
-| Export                             | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Link`                             | React component for SPA navigation. Renders `<a>` for GET, `<button>` for non-GET methods. Props: `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, `onNavigate`. Adds `aria-current="page"` and `data-void-active` to the link to the current page ([active links](../../guide/pages-routing/overview.md#active-links)), and `data-void-pending` to links to a page while it loads ([pending links](../../guide/pages-routing/overview.md#pending-links)). |
-| `useRouter()`                      | Returns the Void Router with current route state (`url`, `path`, `query`, `params`) and navigation methods: `visit`, `refresh`, awaitable `prefetch`, `flush`, `flushAll`. React navigations are scheduled as transitions.                                                                                                                                                                                                                                                                                                                                   |
-| `useParams()`                      | Returns dynamic route params for the page currently being rendered. Pass the page's pattern as the type argument, such as `useParams<'/users/[id]'>()`, to type them.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `useNavigation()`                  | Returns pending navigation state: `{ state, location, method }`, where `state` is `"idle"`, `"loading"`, or `"submitting"` and `location` is the pending destination.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `useForm(url, defaults, options?)` | Form helper hook. Returns `{ data, setData, post, put, patch, delete, pending, errors, error, hasChanges, wasSuccessful, recentlySuccessful, reset, setError, clearErrors, clearError }`.                                                                                                                                                                                                                                                                                                                                                                    |
-| `useIslandForm(defaults)`          | Form helper hook for island components. Same form state as `useForm()`. `post(url)`, `put(url)`, `patch(url)`, and `delete(url)` take the action URL and submit with `fetch()`. With [`routing.typedRoutes`](../config.md#routing-typedroutes), the URL is a [`RouteUrl`](./types.md#route-types).                                                                                                                                                                                                                                                           |
-| `action(url, options?)`            | Awaitable one-shot page action helper. Uses `POST` by default and accepts `{ data, method, params, preserveScroll }`, where `method` can be `"PUT"`, `"PATCH"`, or `"DELETE"`. Returns an [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper).                                                                                                                                                                                                                                                                                    |
-| `isVoidActionError(error)`         | Checks and narrows `error` to `VoidActionError`, including thrown `401`, `403`, and `500` errors. See [Handling action errors](../../guide/pages-routing/actions-and-forms.md#validation-errors).                                                                                                                                                                                                                                                                                                                                                            |
-| `isCallSiteActionError(error)`     | Recognizes the expected errors returned by `action()`, such as `409` or `422`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `getValidationErrors(body)`        | Returns the field-error map from a failed action's `error.body`, or `null` when the body has no field errors. Use it to show validation errors from `action()`.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `useShared()`                      | Returns shared data. Middleware sets it with `c.set("shared", {...})`; a loader or action can update it. See [Shared data](../../guide/pages-routing/layouts.md#shared-data).                                                                                                                                                                                                                                                                                                                                                                                |
-| `Deferred<T>`                      | React-only prop type for `defer()` results. It is `Promise<T>` and is consumed with React `use()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-
-React `Link` GET `data` is merged into the rendered `href` query string. Primitive values are serialized with `String(value)`, arrays become repeated keys, `null` and `undefined` are omitted, and nested objects throw. `prefetch` and `reloadDocument` are GET-only and throw for mutation links.
+Import the [shared runtime API](#shared-runtime-api) from `@void/react`. React schedules navigations as transitions.
 
 React `useForm()` accepts `onSuccess?: () => void | Promise<void>` and `onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>`. `pending` stays true until callbacks finish. See [submission callbacks](../../guide/pages-routing/actions-and-forms.md#react-submission-callbacks).
 
-React deferred props returned from `defer()` are Suspense resources. Read them
-with React's `use()` inside a `<Suspense>` boundary. React Pages requires React
-19 and uses streaming SSR for the initial deferred shell. Rejections throw from
-`use()`, so use a normal React error boundary for custom deferred error UI. Vue,
-Svelte, and Solid keep the `{ loading, value, error }` deferred state object.
-When explicitly annotating props, import `Deferred` from the framework adapter
-package (`@void/react`, `@void/vue`, `@void/svelte`, or `@void/solid`) so the
-type matches that adapter's client runtime shape.
+React Pages requires React 19. Read a deferred prop with `use()` inside `<Suspense>` and handle rejections with an error boundary. Import `Deferred<T>` from your adapter when annotating props. In React it is a `Promise<T>`. Vue, Svelte, and Solid expose `{ loading, value, error }`.
 
 ### React navigation completion {#react-navigation-completion}
 
@@ -236,125 +183,47 @@ The DOM and URL may still show the previous page after `await`. Use an effect or
 
 ### `voidSvelte(options?)` {#voidsvelte-options}
 
-Imported from `"@void/svelte/plugin"`. Returns an array of Vite plugins that handle SSR and hydration entry generation for Svelte 5. It already includes `@sveltejs/vite-plugin-svelte`, so you do not need to install or configure that separately.
-
 ```ts
 import { voidSvelte } from '@void/svelte/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
 
 export default defineConfig({
   plugins: [voidPlugin(), voidSvelte()],
 });
 ```
 
-**Signature:**
-
-```ts
-function voidSvelte(options?: VoidSvelteOptions): Plugin[];
-```
-
-**Options:**
-
-```ts
-interface VoidSvelteOptions {
-  svelte?: SveltePluginOptions; // passed through to @sveltejs/vite-plugin-svelte
-  viewTransitions?: boolean; // enable View Transitions API
-  prefetch?: {
-    defaultStrategy?: boolean | LinkPrefetchStrategy | LinkPrefetchStrategy[]; // default: false
-    hoverDelay?: number; // default: 75 (ms)
-    cacheFor?: number | string | [string, string]; // default: '30s'
-  };
-  deployRecovery?: boolean; // reload a tab whose build is gone. default: true
-}
-```
+`VoidSvelteOptions` accepts the [shared plugin options](#shared-plugin-options) and `svelte` for the included `@sveltejs/vite-plugin-svelte` plugin.
 
 ### Svelte Runtime {#svelte-runtime}
 
-Imported from `"@void/svelte"`.
-
-| Export                             | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Link`                             | Svelte component for SPA navigation. Renders `<a>` for GET, `<button>` for non-GET methods. Props: `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, `onNavigate`. Adds `aria-current="page"` and `data-void-active` to the link to the current page ([active links](../../guide/pages-routing/overview.md#active-links)), and `data-void-pending` to links to a page while it loads ([pending links](../../guide/pages-routing/overview.md#pending-links)). |
-| `useForm(url, defaults, options?)` | Form helper using Svelte 5 runes. Returns `{ data, post, put, patch, delete, pending, errors, error, hasChanges, wasSuccessful, recentlySuccessful, reset, setError, clearErrors, clearError }`.                                                                                                                                                                                                                                                                                                                                                              |
-| `useIslandForm(defaults)`          | Form helper for island components. Same form state as `useForm()`, plus `submit(url, method)`. `post(url)`, `put(url)`, `patch(url)`, and `delete(url)` take the action URL and submit with `fetch()`. With [`routing.typedRoutes`](../config.md#routing-typedroutes), the URL is a [`RouteUrl`](./types.md#route-types).                                                                                                                                                                                                                                     |
-| `action(url, options?)`            | Awaitable one-shot page action helper. Uses `POST` by default and accepts `{ data, method, params, preserveScroll }`, where `method` can be `"PUT"`, `"PATCH"`, or `"DELETE"`. Returns an [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper).                                                                                                                                                                                                                                                                                     |
-| `isVoidActionError(error)`         | Checks and narrows `error` to `VoidActionError`, including thrown `401`, `403`, and `500` errors. See [Handling action errors](../../guide/pages-routing/actions-and-forms.md#validation-errors).                                                                                                                                                                                                                                                                                                                                                             |
-| `isCallSiteActionError(error)`     | Recognizes the expected errors returned by `action()`, such as `409` or `422`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `getValidationErrors(body)`        | Returns the field-error map from a failed action's `error.body`, or `null` when the body has no field errors. Use it to show validation errors from `action()`.                                                                                                                                                                                                                                                                                                                                                                                               |
-| `useShared()`                      | Returns shared data. Middleware sets it with `c.set("shared", {...})`; a loader or action can update it. See [Shared data](../../guide/pages-routing/layouts.md#shared-data).                                                                                                                                                                                                                                                                                                                                                                                 |
-| `useRouter()`                      | Returns the Void Router with current route state (`url`, `path`, `query`, `params`) and navigation methods: `visit`, `refresh`, awaitable `prefetch`, `flush`, `flushAll`.                                                                                                                                                                                                                                                                                                                                                                                    |
-| `useParams()`                      | Returns dynamic route params for the page currently being rendered. Pass the page's pattern as the type argument, such as `useParams<'/users/[id]'>()`, to type them.                                                                                                                                                                                                                                                                                                                                                                                         |
-| `useNavigation()`                  | Returns pending navigation state: `{ state, location, method }`, where `state` is `"idle"`, `"loading"`, or `"submitting"` and `location` is the pending destination.                                                                                                                                                                                                                                                                                                                                                                                         |
-
-Svelte `Link` GET `data` is merged into the rendered `href` query string. Primitive values are serialized with `String(value)`, arrays become repeated keys, `null` and `undefined` are omitted, and nested objects throw. `prefetch` and `reloadDocument` are GET-only and throw for mutation links.
+Import the [shared runtime API](#shared-runtime-api) from `@void/svelte`. The adapter uses Svelte 5 runes.
 
 ## `@void/solid` {#void-solid}
 
 ### `voidSolid(options?)` {#voidsolid-options}
 
-Imported from `"@void/solid/plugin"`. Returns an array of Vite plugins that handle SSR and hydration entry generation for Solid. It already includes `vite-plugin-solid`, so you do not need to install or configure that separately.
-
 ```ts
 import { voidSolid } from '@void/solid/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
 
 export default defineConfig({
   plugins: [voidPlugin(), voidSolid()],
 });
 ```
 
-**Signature:**
-
-```ts
-function voidSolid(options?: VoidSolidOptions): Plugin[];
-```
-
-**Options:**
-
-```ts
-interface VoidSolidOptions {
-  solid?: SolidPluginOptions; // passed through to vite-plugin-solid
-  viewTransitions?: boolean; // enable View Transitions API
-  prefetch?: {
-    defaultStrategy?: boolean | LinkPrefetchStrategy | LinkPrefetchStrategy[]; // default: false
-    hoverDelay?: number; // default: 75 (ms)
-    cacheFor?: number | string | [string, string]; // default: '30s'
-  };
-  deployRecovery?: boolean; // reload a tab whose build is gone. default: true
-}
-```
+`VoidSolidOptions` accepts the [shared plugin options](#shared-plugin-options) and `solid` for the included `vite-plugin-solid` plugin.
 
 ### Solid Runtime {#solid-runtime}
 
-Imported from `"@void/solid"`.
-
-| Export                             | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Link`                             | Solid component for SPA navigation. Renders `<a>` for GET, `<button>` for non-GET methods. Props: `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, `onNavigate`. Adds `aria-current="page"` and `data-void-active` to the link to the current page ([active links](../../guide/pages-routing/overview.md#active-links)), and `data-void-pending` to links to a page while it loads ([pending links](../../guide/pages-routing/overview.md#pending-links)). |
-| `useForm(url, defaults, options?)` | Form helper using Solid stores. Returns `{ data, setData, post, put, patch, delete, pending, errors, error, hasChanges, wasSuccessful, recentlySuccessful, reset, setError, clearErrors, clearError }`.                                                                                                                                                                                                                                                                                                                                                      |
-| `useIslandForm(defaults)`          | Form helper for island components. Same form state as `useForm()`. `post(url)`, `put(url)`, `patch(url)`, and `delete(url)` take the action URL and submit with `fetch()`. With [`routing.typedRoutes`](../config.md#routing-typedroutes), the URL is a [`RouteUrl`](./types.md#route-types).                                                                                                                                                                                                                                                                |
-| `action(url, options?)`            | Awaitable one-shot page action helper. Uses `POST` by default and accepts `{ data, method, params, preserveScroll }`, where `method` can be `"PUT"`, `"PATCH"`, or `"DELETE"`. Returns an [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper).                                                                                                                                                                                                                                                                                    |
-| `isVoidActionError(error)`         | Checks and narrows `error` to `VoidActionError`, including thrown `401`, `403`, and `500` errors. See [Handling action errors](../../guide/pages-routing/actions-and-forms.md#validation-errors).                                                                                                                                                                                                                                                                                                                                                            |
-| `isCallSiteActionError(error)`     | Recognizes the expected errors returned by `action()`, such as `409` or `422`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `getValidationErrors(body)`        | Returns the field-error map from a failed action's `error.body`, or `null` when the body has no field errors. Use it to show validation errors from `action()`.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `useShared()`                      | Returns shared data. Middleware sets it with `c.set("shared", {...})`; a loader or action can update it. See [Shared data](../../guide/pages-routing/layouts.md#shared-data).                                                                                                                                                                                                                                                                                                                                                                                |
-| `useRouter()`                      | Returns the Void Router with current route state (`url`, `path`, `query`, `params`) and navigation methods: `visit`, `refresh`, awaitable `prefetch`, `flush`, `flushAll`.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `useParams()`                      | Returns dynamic route params for the page currently being rendered. Pass the page's pattern as the type argument, such as `useParams<'/users/[id]'>()`, to type them.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `useNavigation()`                  | Returns pending navigation state: `{ state, location, method }`, where `state` is `"idle"`, `"loading"`, or `"submitting"` and `location` is the pending destination.                                                                                                                                                                                                                                                                                                                                                                                        |
-
-Solid `Link` GET `data` is merged into the rendered `href` query string. Primitive values are serialized with `String(value)`, arrays become repeated keys, `null` and `undefined` are omitted, and nested objects throw. `prefetch` and `reloadDocument` are GET-only and throw for mutation links.
+Import the [shared runtime API](#shared-runtime-api) from `@void/solid`.
 
 Solid re-creates the page on GET navigation and whenever the route or its params change, so `useForm()` picks up the destination record's URL and defaults; layouts persist. Within the same record, back/forward, mutations, and `router.refresh()` keep the page and update its props in place, as do resolved deferred props, so read props inside JSX or memos instead of copying them in the component body. Set `preserveState` explicitly to override the default for navigation within the same record.
 
 ## Markdown Package {#markdown-package}
 
-The optional `@void/md` package adds Markdown pages to Pages Routing. Install it alongside a Pages adapter and add `voidMarkdown()` to your Vite plugins.
-
-```ts
-import { voidMarkdown } from '@void/md/plugin';
-
-export default defineConfig({
-  plugins: [voidPlugin(), voidReact(), voidMarkdown()],
-});
-```
+Install `@void/md` alongside your Pages adapter and add `voidMarkdown()` to your Vite plugins. See [Markdown Pages](../../guide/pages-routing/markdown.md) for setup.
 
 | Import path                  | Contents                                                                                 |
 | ---------------------------- | ---------------------------------------------------------------------------------------- |
@@ -365,8 +234,6 @@ export default defineConfig({
 | `@void/md/theme-content.css` | Content-only Markdown styles for apps that provide their own shell/layout                |
 
 `FrontmatterContext` and `setFrontmatter()` are deprecated. Use `useFrontmatter()`.
-
-See [Markdown Pages](../../guide/pages-routing/markdown.md) for setup and framework-specific examples.
 
 ## Form
 

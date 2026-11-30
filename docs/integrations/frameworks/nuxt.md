@@ -5,7 +5,7 @@ outline: deep
 
 # Nuxt
 
-Use Void with [Nuxt](https://nuxt.com/) for resource detection, typed database queries, and migrations. Nuxt keeps its own build and Cloudflare integration; Void plugs into its Vite configuration.
+Use Void with [Nuxt](https://nuxt.com/) for resource detection, typed database queries, and migrations.
 
 ## Setup
 
@@ -21,8 +21,6 @@ cd my-app
 ```bash
 npm install -D void
 ```
-
-Void includes the Cloudflare tooling used by Nuxt's platform proxy during development.
 
 ### 3. Configure `nuxt.config.ts`
 
@@ -47,13 +45,11 @@ export default defineNuxtConfig({
 });
 ```
 
-The `void/nitro` module gives Nuxt server routes your app's `void/db` and `@schema`. The top-level `alias` lets `nuxi typecheck` resolve `@schema`, because Nuxt also checks server routes with the app's types. `cloudflare.dev` gives the development server the bindings from Void's generated Cloudflare config; Nuxt runs it in development when `compatibilityDate` is `2025-07-15` or later.
+Use `void/nitro` to access `void/db` and `@schema` from server routes. Keep the top-level `@schema` alias for `nuxi typecheck`. Nuxt requires `compatibilityDate` of `2025-07-15` or later for local Cloudflare bindings.
 
-The database module supports Nitro 2 and Nitro 3 prereleases. Use the Cloudflare development configuration for your Nuxt version; Nitro 3 uses its own Worker runner.
+For Nitro 2 or Nitro 3 prereleases, use the Cloudflare development configuration for your Nuxt version.
 
 ### 4. Create `void.config.ts`
-
-Void generates the Cloudflare config used by Nuxt's development runtime:
 
 ```ts
 import { defineConfig } from 'void/config';
@@ -78,9 +74,7 @@ void deploy
 
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with Nuxt. Use them in server routes, API handlers, and middleware:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official Nuxt integration directly for now.
+Use Void resources in server routes and middleware. For authentication, use your framework’s Better Auth integration.
 
 ### Database
 
@@ -96,13 +90,13 @@ export default defineEventHandler(async () => {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
 ### Environment Variables
 
 Declare variables in `env.ts` and read them with `import { env } from "void/env"`. See [Environment Variables](../../guide/env-vars.md) for local values, production secrets, and public `VITE_*` values.
 
-`void/env` replaces `useRuntimeConfig()` and `event.context.cloudflare.env` for env-var access. Keep `event.context.cloudflare.env` around when you need raw binding access (D1, KV, R2, etc.), and `useRuntimeConfig()` when you need non-env runtime config.
+Use `useRuntimeConfig()` for other Nuxt runtime settings.
 
 ## Accessing Bindings Directly
 

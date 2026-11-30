@@ -17,7 +17,7 @@ When `output` is `"static"`:
 
 - Pages default to `prerender = true` and are written as HTML files to `dist/client/`.
 - Use `export const prerender = false` in a page's `.server.ts` to opt out. That page will be server-rendered on request.
-- Dynamic pages without `getPrerenderPaths()` are implicitly not prerendered (the paths aren't known at build time).
+- For dynamic pages, export `getPrerenderPaths()` to choose which URLs to prerender.
 - The build output is self-contained and works for direct Cloudflare deployment, self-hosting, or `void deploy`.
 
 ## Trailing slashes and directory indexes

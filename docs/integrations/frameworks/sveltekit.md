@@ -5,7 +5,7 @@ outline: deep
 
 # SvelteKit
 
-Use Void with [SvelteKit](https://svelte.dev/docs/kit) for resource detection, typed database queries, and migrations. SvelteKit keeps its own build and Cloudflare integration; Void plugs into its Vite configuration.
+Use Void with [SvelteKit](https://svelte.dev/docs/kit) for resource detection, typed database queries, and migrations.
 
 Void supports SvelteKit 3 and SvelteKit 2.62 or later. The setup below uses SvelteKit 3 with `@sveltejs/adapter-cloudflare` 8.
 
@@ -87,9 +87,7 @@ void deploy
 
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with SvelteKit. Use them in server load functions, actions, and API routes:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official SvelteKit integration directly for now.
+Use Void resources in server load functions, actions, and API routes. For authentication, use your framework’s Better Auth integration.
 
 ### Database
 
@@ -105,7 +103,7 @@ export async function load() {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
 ### Environment Variables
 

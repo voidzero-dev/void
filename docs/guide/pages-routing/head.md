@@ -179,7 +179,7 @@ interface HeadDescriptor {
 
 ## Markdown pages
 
-Markdown pages (`.md` files) automatically generate head tags from frontmatter. You do not need a `.server.ts` file:
+Markdown pages (`.md` files) generate head tags from frontmatter:
 
 ```md
 ---
@@ -196,4 +196,4 @@ This produces `<title>Getting Started</title>` and `<meta name="description" con
 
 Titles, meta tags, and links update automatically on client-side navigation.
 
-`script`, `htmlAttrs`, and `bodyAttrs` are SSR-only. They are not re-applied on client-side navigation.
+`script`, `htmlAttrs`, and `bodyAttrs` are SSR-only.

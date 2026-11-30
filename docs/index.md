@@ -36,7 +36,6 @@ features:
     highlights:
       - Types from your database schema
       - Typed loaders, actions, and APIs
-      - Server code stays on the server
     guide:
       text: Explore Type Safety
       link: /guide/type-safety
@@ -80,8 +79,8 @@ platform_features:
     image_alt: List of Void platform commands for access, builds, invitations, and administration
   - id: platform-security
     iconify: lucide:shield-check
-    title: Bring your Own Security
-    details: Fork and customize your own Void platform based on your team's security standards.
+    title: Manage Platform Access
+    details: Choose how your team signs in and who can deploy.
     highlights:
       - Manage access through Cloudflare Access, Google, GitHub, or OIDC
       - Control who can sign in and deploy

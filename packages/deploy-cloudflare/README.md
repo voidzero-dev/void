@@ -6,6 +6,6 @@ To deploy an application to your Cloudflare account, run `void deploy --platform
 
 ## Documentation
 
-See the [Cloudflare guide](https://void.cloud/integrations/cloudflare) for configuration and credentials, or [Platform Development](https://void.cloud/guide/platform-development) for building a runtime or adapter.
+See the [Cloudflare guide](https://void.cloud/integrations/cloudflare) for configuration and credentials, or [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/README.md) for building a runtime or adapter.
 
 Read the [Void documentation](https://void.cloud) online or use the Markdown guides and references in `node_modules/void/docs/`, included with the `void` package.
