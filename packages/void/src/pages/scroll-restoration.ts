@@ -36,6 +36,20 @@ function newKey(): string {
   return crypto.getRandomValues(new Uint32Array(4)).join('-');
 }
 
+/**
+ * Whether this document was loaded by reload or back/forward. It covers an entry the
+ * client never keyed, such as a page reloaded before its client script ran.
+ */
+function revisitedDocument(): boolean {
+  try {
+    const type = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming)
+      ?.type;
+    return type === 'reload' || type === 'back_forward';
+  } catch {
+    return false;
+  }
+}
+
 function currentUrl(): string {
   return window.location.pathname + window.location.search + window.location.hash;
 }
@@ -104,7 +118,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       // Do not mutate history here: WebKit can already expose the incoming entry.
       window.addEventListener('pagehide', save);
       if (!restore) {
-        return returning ? 'reset' : null;
+        return returning || revisitedDocument() ? 'reset' : null;
       }
       return read(renderedKey);
     },

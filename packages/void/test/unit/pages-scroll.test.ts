@@ -9,8 +9,19 @@ async function setup(
     scrollRestoration,
     elements = {},
     hash = '',
-  }: { scrollRestoration?: boolean; elements?: Record<string, object>; hash?: string } = {},
+    navigationType,
+  }: {
+    scrollRestoration?: boolean;
+    elements?: Record<string, object>;
+    hash?: string;
+    navigationType?: NavigationTimingType;
+  } = {},
 ) {
+  if (navigationType) {
+    vi.stubGlobal('performance', {
+      getEntriesByType: (type: string) => (type === 'navigation' ? [{ type: navigationType }] : []),
+    });
+  }
   const frames: Array<FrameRequestCallback> = [];
   const windowStub = Object.assign(new EventTarget(), {
     location: { origin: 'http://localhost', pathname: '/', search: '', hash },
@@ -334,8 +345,45 @@ describe('Pages scroll restoration', () => {
       expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     });
 
+    it.each(['reload', 'back_forward'] as const)(
+      'resets a %s of an entry the client never keyed',
+      async (navigationType) => {
+        const page = await setup({ app: 'unkeyed' }, undefined, { ...disabled, navigationType });
+        page.window.scrollY = 900;
+        page.engine.start();
+        page.engine.commitInitialRender();
+        expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+      },
+    );
+
+    it('scrolls to a percent-encoded hash target', async () => {
+      const target = { scrollIntoView: vi.fn() };
+      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
+        ...disabled,
+        elements: { café: target },
+        hash: '#caf%C3%A9',
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('scrolls to the top when a hash has a malformed escape', async () => {
+      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
+        ...disabled,
+        hash: '#100%',
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+    });
+
     it('leaves a fresh entry where the browser put it', async () => {
-      const page = await setup({ app: 'new entry' }, undefined, disabled);
+      const page = await setup({ app: 'new entry' }, undefined, {
+        ...disabled,
+        navigationType: 'navigate',
+      });
       page.window.scrollY = 120;
       page.engine.start();
       page.engine.commitInitialRender();

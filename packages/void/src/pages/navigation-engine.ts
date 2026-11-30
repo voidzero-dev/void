@@ -316,13 +316,28 @@ async function fetchPageResponse(
   }
 }
 
+/** Finds a fragment's target the way the browser does: as written, then percent-decoded. */
+function findHashTarget(fragment: string): HTMLElement | null {
+  const el = document.getElementById(fragment);
+  if (el) {
+    return el;
+  }
+  try {
+    const decoded = decodeURIComponent(fragment);
+    return decoded === fragment ? null : document.getElementById(decoded);
+  } catch {
+    // A malformed escape cannot name an element by its decoded ID.
+    return null;
+  }
+}
+
 function restoreScroll(scrollPosition: VisitOptions['_scrollPosition'], hash: string): void {
   if (scrollPosition) {
     window.scrollTo(scrollPosition.x, scrollPosition.y);
     return;
   }
   if (hash) {
-    const el = document.getElementById(hash.slice(1));
+    const el = findHashTarget(hash.slice(1));
     if (el) {
       el.scrollIntoView();
       return;
