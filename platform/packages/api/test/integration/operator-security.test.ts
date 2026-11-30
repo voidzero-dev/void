@@ -121,7 +121,9 @@ describe('operator security routes', () => {
         ],
       },
     });
-    expect(preview.body.preview).toContainEqual(expect.stringContaining('maxScanUsd 2.58 → null'));
+    expect(preview.body.preview).toContainEqual(
+      expect.stringContaining('maxScanUsd $2.58 → automatic'),
+    );
     expect((await storedSecurityPolicy(env))?.limits).toMatchObject(savedLimits);
     const applyBody = { expectedRevision: preview.body.expectedRevision, limits };
     const applied = await call('/security/policy', { body: applyBody });

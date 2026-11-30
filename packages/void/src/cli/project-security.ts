@@ -151,8 +151,8 @@ export function budgetSkipCopy(
   }
   const resets = `Resets ${day(budget.resetsAt)}.`;
   const reserve = typeof budget.scanReserveUsd === 'number' ? budget.scanReserveUsd : null;
-  // `one scan with <model> can cost up to $2.04, more than is left of …`
-  const oneScan = `one scan with ${cleanLine(model ?? 'this model')} can cost${reserve === null ? '' : ` up to ${usd(reserve)},`}`;
+  // `one scan with <model> needs $2.04, more than is left of …`
+  const oneScan = `one scan with ${cleanLine(model ?? 'this model')} needs${reserve === null ? '' : ` ${usd(reserve)},`}`;
   const cheaper = 'pick a cheaper model: void project security model';
   if (cause === 'platform_cap') {
     return { ...none, why: "the platform's monthly scan budget is used up", resets };
@@ -721,14 +721,12 @@ export type ProjectSecurityDeps = {
   check?: SecurityCheckDeps;
 };
 
-/** The rescan cost confirm (spec §13.4 rescan rule): what it runs and what it can cost. */
+/** The rescan cost confirm (spec §13.4 rescan rule): what it runs and its estimated cost. */
 export function rescanConfirmLines(preview: SecurityRescanPreview): Array<string> {
   const id = cleanLine(preview.deploymentId);
   const model = cleanLine(preview.model ?? 'the scan model');
-  const cost =
-    typeof preview.worstCaseUsd === 'number'
-      ? ` It can cost up to ${usd(preview.worstCaseUsd)}.`
-      : '';
+  const estimate = preview.estimatedUsd ?? preview.worstCaseUsd;
+  const cost = typeof estimate === 'number' ? ` Estimated cost: up to ${usd(estimate)}.` : '';
   const whole = preview.clientAssets
     ? 'This reviews the whole app, and the sources of its client bundles.'
     : 'This reviews the whole app.';
@@ -1156,9 +1154,10 @@ async function runSecurityCheck(
     if (preview.notice) {
       lines.push('', ...preview.notice.map((line) => `  ${cleanLine(line)}`));
     }
+    const estimate = preview.estimatedUsd ?? preview.worstCaseUsd;
     lines.push(
       '',
-      `  The code goes to the platform and is reviewed by ${model}.${typeof preview.worstCaseUsd === 'number' ? ` It can cost up to ${usd(preview.worstCaseUsd)}; monthly caps apply.` : ' Monthly caps apply.'}`,
+      `  The code goes to the platform and is reviewed by ${model}.${typeof estimate === 'number' ? ` Estimated cost: up to ${usd(estimate)}; monthly caps apply.` : ' Monthly caps apply.'}`,
       '  The result is not saved as project findings. The platform keeps it for 30 days.',
     );
     log(lines);

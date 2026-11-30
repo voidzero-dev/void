@@ -179,27 +179,26 @@ Both caps are off by default. The platform pays for scans separately from a plan
 
 ### Scan spend limit {#scan-spend-limit}
 
-Every scan has a spend limit, including when monthly caps are off. To start a scan, Void reserves that amount against the monthly caps that apply. Commands that start scans show it as what the scan “can cost up to”.
+Every scan has a spend limit, including when monthly caps are off. To start a scan, Void reserves that amount against the monthly caps that apply. Commands that start scans show it as the estimated cost.
+
+Before each model call, Void estimates what the call costs. If that is more than what is left of the limit, Void refuses the call. The scan ends as incomplete (spend limit reached) and keeps the findings it has confirmed. A call can cost more than its estimate, so a scan can go a little over its limit.
 
 Spending counts cached input at the model's cached price. Only DeepSeek and GLM have one. For the other models, cached input counts at full price.
 
-Before each model call, Void estimates its cost as if none of its input is cached. For Anthropic models, the estimate uses twice the input price. If the estimate is more than what is left of the limit, Void refuses the call, and the scan normally ends as incomplete. With OpenAI and Anthropic models, if another call's failure is recorded after the refusal, the scan can fail without its findings instead. Void retries it if it has an attempt left, but the money and tokens it has already used still count toward its limits. A call can cost more than its estimate, so a scan can go over its limit.
+By default, the limit is the model's list price for the smaller of the input-token limit and 1.2 million tokens, plus the output-token limit. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $7.20 for Opus. The input-token limit counts cached input in full and defaults to 10 million. To set one limit for every model, from $0.01 to $12:
 
-`limits.maxScanUsd` sets a per-scan amount from $0.01 to $12 in whole cents for every model. When the setting is `null` or missing, Void uses the model's list price for the smaller of `maxInputTokens` and 1.2 million, plus the configured `maxOutputTokens`. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $7.20 for Opus. `maxInputTokens` counts cached input in full and defaults to 10 million.
-
-Turning scans on saves the token limits, and upgrading doesn't change saved values. An installation that turned scans on when the default was 1.2 million keeps that limit until you raise it. For a saved input limit above 1.2 million, upgrading lowers the automatic spend limit. For example, a DeepSeek policy with 2 million input tokens and the default output limit goes from $0.744 to $0.504.
-
-To set the input-token limit to 10 million and reset any custom spend limit to `null`, send this JSON body to `POST /operator/v1/security/policy` on your platform API URL. Use an [administrator operator token](../../../reference/cli/platform.md#operator-authentication).
-
-```json
-{ "dryRun": true, "limits": { "maxInputTokens": 10000000, "maxScanUsd": null } }
+```sh
+void platform security limits --scan-usd 2.50
+void platform security limits --scan-usd auto   # back to the default
 ```
 
-Apply with a second POST to the same path. Use the `expectedRevision` from the preview response, shown as 4 here.
+Turning scans on saves the token limits, and upgrading doesn't change saved values. An installation that turned scans on when the default was 1.2 million input tokens keeps that limit until you raise it:
 
-```json
-{ "expectedRevision": 4, "limits": { "maxInputTokens": 10000000, "maxScanUsd": null } }
+```sh
+void platform security limits --scan-input-tokens 10000000
 ```
+
+A saved input-token limit above 1.2 million no longer raises the default spend limit. For example, a DeepSeek policy with 2 million input tokens and the default output limit goes from $0.744 to $0.504. Set `--scan-usd` to keep a higher limit.
 
 ## Emails
 

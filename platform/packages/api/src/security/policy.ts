@@ -511,11 +511,22 @@ export function proposeSecurityPolicyChange(
     blocked: next.blockedModels.filter((id) => !current.blockedModels.includes(id)),
     unblocked: current.blockedModels.filter((id) => !next.blockedModels.includes(id)),
     noticeAccepted: request.acceptProviderNoticeVersion ?? null,
-    limits: SECURITY_LIMIT_KEYS.flatMap((key) =>
-      limits[key] === current.limits[key]
+    limits: [
+      ...SECURITY_LIMIT_KEYS.flatMap((key) =>
+        limits[key] === current.limits[key]
+          ? []
+          : [{ key, from: current.limits[key], to: limits[key] }],
+      ),
+      ...((limits.maxScanUsd ?? null) === (current.limits.maxScanUsd ?? null)
         ? []
-        : [{ key, from: current.limits[key], to: limits[key] }],
-    ),
+        : [
+            {
+              key: 'maxScanUsd' as const,
+              from: current.limits.maxScanUsd ?? null,
+              to: limits.maxScanUsd ?? null,
+            },
+          ]),
+    ],
     publicGateOn: !current.publicGate && next.publicGate,
     publicGateOff: current.publicGate && !next.publicGate,
     sweeps:
@@ -564,6 +575,14 @@ function projectsText(count: number, adjective = ''): string {
 
 function scansText(count: number, adjective: string): string {
   return `${count} ${adjective} ${count === 1 ? 'scan' : 'scans'}`;
+}
+
+/** A limit value for the preview: the spend limit is USD, and `null` means automatic. */
+function limitText(key: string, value: number | null): string {
+  if (key !== 'maxScanUsd') {
+    return String(value);
+  }
+  return value === null ? 'automatic' : `$${value.toFixed(2)}`;
 }
 
 /** The first non-blocked, priced `@cf` model: where a project without the notice stays. */
@@ -770,7 +789,7 @@ export function securityPolicyPreviewLines(
   }
   if (changes.limits.length > 0) {
     lines.push(
-      `Limits: ${changes.limits.map((limit) => `${limit.key} ${limit.from} → ${limit.to}`).join(', ')}`,
+      `Limits: ${changes.limits.map((limit) => `${limit.key} ${limitText(limit.key, limit.from)} → ${limitText(limit.key, limit.to)}`).join(', ')}`,
     );
   }
   if (changes.publicGateOn) {

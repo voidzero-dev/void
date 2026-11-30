@@ -132,6 +132,7 @@ function ingest(scanId: string, report: ReturnType<typeof scanResult>, attempt =
 describe('scan result ingest', () => {
   it.each([
     ['spend', 'spend_cap'],
+    ['spend-then-upstream', 'spend_cap'],
     ['tokens', 'token_cap'],
     ['previous-attempt', 'token_cap'],
     ['unavailable', 'token_cap'],
@@ -151,6 +152,15 @@ describe('scan result ingest', () => {
       if (latest === 'tokens') {
         await recordModelCallFailure(storage, id, 2, { ...spend, reason: 'tokens', at: 200 });
       }
+      if (latest === 'spend-then-upstream') {
+        // Another call fails after the refusal; the stop must still decide the result.
+        await recordModelCallFailure(storage, id, 2, {
+          reason: 'upstream',
+          httpStatus: 503,
+          at: 200,
+        });
+      }
+      const keepsFindings = latest === 'spend' || latest === 'spend-then-upstream';
       const operations: Array<string> = [];
       onEnv = securityBindings(env, {
         scheduler: {
@@ -162,7 +172,7 @@ describe('scan result ingest', () => {
             return readModelCallFailure(storage, scanId, attempt);
           },
           forgetModelCalls: async (scanId: string, attempt: number) => {
-            if (latest === 'spend') {
+            if (keepsFindings) {
               expect((await scan(id)).status_reason).toBe('spend_cap');
             }
             operations.push('forget:' + attempt);
@@ -173,7 +183,7 @@ describe('scan result ingest', () => {
       await expect(
         ingest(
           id,
-          scanResult(id, latest === 'spend' ? [findingRecord()] : [], {
+          scanResult(id, keepsFindings ? [findingRecord()] : [], {
             attempt: 2,
             status: 'incomplete',
             reason: 'token_cap',
@@ -186,7 +196,7 @@ describe('scan result ingest', () => {
         status_reason: expected,
         attempt: 2,
       });
-      if (latest === 'spend') {
+      if (keepsFindings) {
         expect(await findingsOf(p.id)).toMatchObject([{ verdict: 'confirmed' }]);
       }
       expect(operations).toEqual(['read:2', 'forget:2']);

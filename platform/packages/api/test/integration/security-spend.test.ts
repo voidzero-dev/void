@@ -105,16 +105,17 @@ async function scanRow(id: string) {
 }
 
 describe('per-scan model holds on real SQL', () => {
-  async function fixture(reserved: number, metered = 0) {
+  async function fixture(reserved: number, metered = 0, attempt = 1) {
     const app = await project('scan-hold');
     await scan(app.id, app.deploymentId, 'ss_hold', {
+      attempt,
       reserved_nano_usd: reserved,
       metered_nano_usd: metered,
       lease_until: '2026-12-02T00:00:00.000Z',
     });
     return {
       scanId: 'ss_hold',
-      attempt: 1,
+      attempt,
       projectId: app.id,
       maxCalls: 80,
       maxInputTokens: 10_000_000,
@@ -150,6 +151,19 @@ describe('per-scan model holds on real SQL', () => {
     expect((await platformSpend()).spent_nano_usd).toBe(40);
   });
 
+  test('a retried attempt counts the spend of earlier attempts against its new reserve', async () => {
+    // The claim keeps `metered_nano_usd`; the new attempt saves a fresh reserve.
+    const input = { ...(await fixture(100, 90, 2)), worstNano: 40 };
+    await expect(holdSecurityModelCall(env.db, { ...input, estimateNano: 11 })).resolves.toEqual({
+      ok: false,
+      reason: 'spend',
+    });
+    await expect(
+      holdSecurityModelCall(env.db, { ...input, estimateNano: 10 }),
+    ).resolves.toMatchObject({ ok: true });
+  });
+
+  // PGlite runs one transaction at a time; the guarantee is the single conditional UPDATE.
   test('one of two overlapping holds fits, then a refund frees room across month rollover', async () => {
     const input = { ...(await fixture(100)), estimateNano: 60, worstNano: 120 };
     const holds = await Promise.all([

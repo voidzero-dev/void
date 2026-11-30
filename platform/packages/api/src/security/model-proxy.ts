@@ -8,8 +8,8 @@
  *   ─► usage from the JSON or SSE answer ─► settle
  *
  * A stop the runner must act on carries `x-void-scan-stop` (402 for credits); other
- * refusals are retried once. `GET /v1/void/last-failure` returns the attempt's last
- * failure and reports a spend refusal as `tokens`.
+ * refusals are retried once. `GET /v1/void/last-failure` returns the attempt's latest stop,
+ * or its latest failure when it had no stop, and reports a spend refusal as `tokens`.
  */
 import {
   getSecurityModel,
@@ -132,6 +132,9 @@ export type SecurityModelScan = Readonly<{
   modelCalls: number;
   tokensIn: number;
   tokensOut: number;
+  /** The scan's spend so far (open call estimates included) and its spend limit. */
+  meteredNano: number;
+  reservedNano: number;
   /** `project_security_settings`; `null` when the project has no row. */
   projectNoticeVersion: number | null;
   monthlyCapCents: number | null;
@@ -237,6 +240,8 @@ export async function loadSecurityModelScan(
       modelCalls: securityScans.model_calls,
       tokensIn: securityScans.tokens_in,
       tokensOut: securityScans.tokens_out,
+      meteredNano: securityScans.metered_nano_usd,
+      reservedNano: securityScans.reserved_nano_usd,
       projectNoticeVersion: projectSecuritySettings.provider_notice_version,
       monthlyCapCents: projectSecuritySettings.monthly_cap_cents,
       capCeilingCents: projectSecuritySettings.cap_ceiling_cents,
@@ -1072,6 +1077,11 @@ export async function handleSecurityModelRequest(
   const estimateInput = Math.ceil((worstInput * 2) / 5);
   const estimateNano =
     securityModelCostNanoUsd(model, estimateInput * inputMultiplier, callOutput) ?? 0;
+  // A call the scan's spend limit cannot fit is refused before it takes a session call or
+  // a `@cf` rate token. The hold checks again on the fresh row.
+  if (scan.meteredNano + estimateNano > scan.reservedNano) {
+    return failed('spend', stop('tokens'));
+  }
 
   // Session count and `@cf` rate token. Waiting here does not use a model call.
   const waitUntil = deps.now() + SECURITY_RATE_WAIT_LIMIT_MS;

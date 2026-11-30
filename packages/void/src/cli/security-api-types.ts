@@ -1,7 +1,7 @@
 import type { SecurityPickProblem } from '@void/platform/security-models';
 /** Replies of the project security routes (spec §13.5), as the CLI reads them. */
 
-/** `*_cap`: that cap is used up; `*_reserve`: one scan's worst case does not fit in what is left. */
+/** `*_cap`: that cap is used up; `*_reserve`: one scan's spend limit does not fit in what is left. */
 export type SecurityBudgetCause =
   | 'project_cap'
   | 'platform_cap'
@@ -90,7 +90,7 @@ export type ProjectSecurityStatus = {
     spentUsd: number;
     month: string;
     resetsAt: string;
-    /** The most one scan with the current model can cost; older platforms do not send it. */
+    /** One scan's spend limit with the current model; older platforms do not send it. */
     scanReserveUsd?: number | null;
   } | null;
   lastScan: SecurityScanSummary | null;
@@ -193,6 +193,9 @@ export type SecurityRescanPreview = {
   /** M31: the scan also reads client bundle sources; older platforms omit it. */
   clientAssets?: boolean;
   model: string | null;
+  /** The scan's estimated cost (its spend limit); older platforms send only `worstCaseUsd`. */
+  estimatedUsd?: number | null;
+  /** @deprecated Read `estimatedUsd`. */
   worstCaseUsd: number | null;
   budget: ProjectSecurityStatus['budget'];
 };
@@ -214,6 +217,9 @@ export type SecurityCheckPreview = {
   model: string;
   /** The provider notice, for a third-party model; `null` for a Cloudflare model. */
   notice: Array<string> | null;
+  /** The check's estimated cost (its spend limit); older platforms send only `worstCaseUsd`. */
+  estimatedUsd?: number | null;
+  /** @deprecated Read `estimatedUsd`. */
   worstCaseUsd: number | null;
 };
 

@@ -1186,7 +1186,7 @@ export class PlatformClient {
     });
   }
 
-  /** What a local check would run (model, provider notice, most it can cost). Sends no code. */
+  /** What a local check would run (model, provider notice, estimated cost). Sends no code. */
   async previewProjectSecurityCheck(
     projectId: string,
     tree: SecurityCheckTree,

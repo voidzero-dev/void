@@ -303,7 +303,9 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - Each call holds its estimate on the scan row if it fits the remaining reserve. The estimate
   prices `ceil(forwarded UTF-8 bytes / 2.5)` input tokens and the call's output allowance at
   list price. Both month rows price one input token per forwarded byte and the same output
-  allowance. Both prices use twice the input price for Messages calls.
+  allowance. Both prices use twice the input price for Messages calls. A call whose estimate
+  does not fit the scan row the proxy read is refused before it takes a session call or a
+  `@cf` rate token; the hold checks again on the fresh row.
 - Settlement replaces each hold with the metered cost, including any cache discounts.
   Actual costs can take the scan over its limit. A possibly billed call whose usage isn't
   recorded, including a stream cut off after its usage arrived, adds fallback token counts.
@@ -313,13 +315,16 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - Stops answer 429 (402 for credits) with `x-void-scan-stop`. The 429 response and
   `/v1/void/last-failure` report `tokens` for a spend refusal, so runners handle it as a
   token stop. When a runner reports `incomplete (token_cap)`, ingest stores
-  `spend_cap` if the attempt's last recorded failure is a spend refusal, even after a raw
-  token stop. If the ledger is unreadable or another failure was recorded later, it stores
-  `token_cap`.
-- SDK engines use the last recorded failure to recognize a stop. If that lookup fails, or
-  another failure such as `upstream` or `credits` is recorded after a token or spend stop,
-  they can report `failed (infrastructure)` or `failed (credits)` without the attempt's
-  findings. Void retries `failed (infrastructure)` if an attempt is left. If the runner's
+  `spend_cap` if the attempt's recorded failure is a spend refusal. If the ledger is
+  unreadable, it stores `token_cap`.
+- The ledger keeps each attempt's latest stop on the scan's own limits (`session_calls`,
+  `scan_calls`, `tokens`, `spend`). A later `upstream`, `rate_wait`, `not_allowed` or
+  `refused` failure does not replace it, so SDK engines still read the stop and keep the
+  attempt's findings. Any later failure replaces a `budget` or `credits` stop, because
+  those can pass (another scan's hold settles, credits are added) and the session may have
+  gone on. A newer stop replaces an older one: a `credits` stop after a token or spend stop
+  ends the scan `failed (credits)`. If the lookup fails, an engine can report
+  `failed (infrastructure)`, which Void retries if an attempt is left. If the runner's
   report was already accepted, a later stop can leave the scan `succeeded`.
 - Headers are built from nothing: `cf-aig-gateway-id`, signed `cf-aig-metadata
   {"securityScan":tag}`, payload logging off, cache skipped; `access_programs` for `openai/*`.

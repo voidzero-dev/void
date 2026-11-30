@@ -2,6 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import { securityModelCostNanoUsd } from '@void/platform/security-models';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { SecurityCallHold, SecurityCallRefusal } from '../../src/security/budget.ts';
+import { readModelCallFailure, recordModelCallFailure } from '../../src/security/call-ledger.ts';
 import type { AdmitModelCallResult, ModelCallFailure } from '../../src/security/call-ledger.ts';
 import {
   handleSecurityModelRequest,
@@ -10,6 +11,7 @@ import {
   SECURITY_STOP_HEADER,
 } from '../../src/security/model-proxy.ts';
 import type { SecurityModelProxyDeps, SecurityModelScan } from '../../src/security/model-proxy.ts';
+import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import { onPolicy, passingEntitlement } from '../helpers/security-policy.ts';
 
 // The runner's own mapping, so a proxy stop is checked end to end (spec §8.4). A
@@ -33,6 +35,8 @@ function scanRow(overrides: Partial<SecurityModelScan> = {}): SecurityModelScan 
     modelCalls: 0,
     tokensIn: 0,
     tokensOut: 0,
+    meteredNano: 0,
+    reservedNano: 12_000_000_000,
     projectNoticeVersion: 1,
     monthlyCapCents: null,
     capCeilingCents: null,
@@ -43,6 +47,8 @@ function scanRow(overrides: Partial<SecurityModelScan> = {}): SecurityModelScan 
 
 function harness() {
   const clock = { now: NOW };
+  // The real ledger rule decides what `last-failure` returns.
+  const { storage: ledger } = memoryDurableStorage();
   const state = {
     scan: scanRow() as SecurityModelScan | undefined,
     policy: onPolicy(),
@@ -71,10 +77,11 @@ function harness() {
     loadScan: async () => state.scan,
     readPolicy: async () => state.policy,
     admit: state.admit,
-    recordFailure: async (_scanId, _attempt, failure) => {
+    recordFailure: async (scanId, attempt, failure) => {
       state.failures.push(failure);
+      await recordModelCallFailure(ledger, scanId, attempt, failure);
     },
-    lastFailure: async () => state.failures.at(-1) ?? null,
+    lastFailure: (scanId, attempt) => readModelCallFailure(ledger, scanId, attempt),
     rateLimited: async () => {},
     hold: state.hold,
     settle: async (input) => {
@@ -227,6 +234,42 @@ describe('metering (I7)', () => {
       new Request('http://model.void.internal/v1/void/last-failure'),
     );
     expect(await last.json()).toMatchObject({ failure: { reason: 'tokens', httpStatus: 429 } });
+  });
+
+  it('refuses a call the spend limit cannot fit before it takes a session call or rate token', async () => {
+    h.scan = scanRow({ meteredNano: 12_000_000_000 });
+    const response = await call('/v1/chat/completions', chatBody(), { 'x-void-scan-session': '1' });
+    expect(response.status).toBe(429);
+    expect(stop(response)).toBe('tokens');
+    expect(h.failures.at(-1)).toMatchObject({ reason: 'spend' });
+    expect(h.admit).not.toHaveBeenCalled();
+    expect(h.hold).not.toHaveBeenCalled();
+  });
+
+  it('keeps reporting the spend stop after a later call fails upstream', async () => {
+    h.scan = scanRow({ modelUsed: TERRA });
+    h.hold.mockResolvedValueOnce({ ok: false, reason: 'spend' });
+    expect(stop(await call('/v1/responses', { model: TERRA, input: 'x' }))).toBe('tokens');
+    // A smaller call still fits, then the provider answers 503.
+    h.fetch.mockResolvedValue(Response.json({ error: { message: 'busy' } }, { status: 503 }));
+    const failedCall = await call('/v1/responses', { model: TERRA, input: 'y' });
+    expect(failedCall.status).toBe(503);
+    expect(h.failures.map((failure) => failure.reason)).toEqual(['spend', 'upstream']);
+    const last = await handleSecurityModelRequest(
+      h.deps,
+      'ss_1',
+      2,
+      new Request('http://model.void.internal/v1/void/last-failure'),
+    );
+    const { failure } = await last.json<{ failure: ModelCallFailure }>();
+    expect(failure).toMatchObject({ reason: 'tokens', httpStatus: 429 });
+    const runner = (await import(/* @vite-ignore */ RUNNER_STATUS)) as {
+      classifyProxyStop(httpStatus: number, reason: unknown): unknown;
+      readProxyStopReason(value: string | null): unknown;
+    };
+    expect(
+      runner.classifyProxyStop(failure.httpStatus, runner.readProxyStopReason(failure.reason)),
+    ).toEqual({ kind: 'stopped', reason: 'tokens' });
   });
 
   it('runs @cf on the binding with fixed gateway options and settles the hold to the real cost', async () => {

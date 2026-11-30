@@ -6,9 +6,10 @@ import {
   parseSecurityPolicy,
   readSecurityPolicy,
   SECURITY_ENTITLEMENT_MAX_AGE_MS,
+  SECURITY_LIMIT_KEYS,
   SECURITY_LIMIT_RANGES,
 } from '../../src/security-policy.ts';
-import type { SecurityPolicy } from '../../src/security-policy.ts';
+import type { SecurityPolicy, SecurityPolicyLimits } from '../../src/security-policy.ts';
 
 const CHECKED_AT = '2026-11-18T03:00:00.000Z';
 const CF_DEFAULT = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
@@ -57,6 +58,17 @@ describe('security policy', () => {
     expect(readSecurityPolicy(row).limits.maxScanUsd).toBe(expected);
     expect(() => parseSecurityPolicy(row)).toThrow('maxScanUsd');
     expect(() => parseSecurityLimitsPatch({ maxScanUsd })).toThrow('maxScanUsd');
+  });
+
+  it('keeps every exported limit key paired with its range', () => {
+    expect(SECURITY_LIMIT_KEYS).toEqual(Object.keys(SECURITY_LIMIT_RANGES));
+    for (const key of SECURITY_LIMIT_KEYS) {
+      expect(SECURITY_LIMIT_RANGES[key].max).toBeGreaterThan(SECURITY_LIMIT_RANGES[key].min);
+    }
+    // Limits written without the spend limit still type-check and read as automatic.
+    const { maxScanUsd: _, ...whole } = defaultSecurityPolicy().limits;
+    const limits: SecurityPolicyLimits = whole;
+    expect(readSecurityPolicy(stored({ limits })).limits.maxScanUsd).toBeNull();
   });
 
   it('rejects a stored or requested spend limit of the wrong type', () => {

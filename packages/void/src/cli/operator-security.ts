@@ -77,6 +77,12 @@ function number(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 }
 
+/** The preview's estimated cost. Older platforms send it only as `worstCaseUsd`. */
+function estimateOf(preview: Record<string, unknown>): number | undefined {
+  const value = preview.estimatedUsd ?? preview.worstCaseUsd;
+  return typeof value === 'number' ? value : undefined;
+}
+
 /** Reads. `show` takes comma-separated finding ids. */
 async function runRead(client: OperatorClient, args: OperatorArgs, io: SecurityIo): Promise<void> {
   if (args.action === 'show') {
@@ -316,7 +322,7 @@ async function runRescan(
     );
   }
   if (!args.json && !args.plan) {
-    // The server's preview is the cost check (edge #43): say what it would run and what it can cost.
+    // The server's preview is the cost check (edge #43): say what it would run and its estimated cost.
     const id =
       typeof preview.deploymentId === 'string' ? preview.deploymentId : String(preview.target);
     const model = typeof preview.model === 'string' ? preview.model : 'the scan model';
@@ -329,7 +335,7 @@ async function runRescan(
         ? `Live deployment ${id} was already scanned. Run a full scan with ${model}? ${whole}`
         : `Run a full scan of live deployment ${id} with ${model}? ${whole}`;
     process.stderr.write(
-      `${first}${typeof preview.worstCaseUsd === 'number' ? ` It can cost up to ${money(preview.worstCaseUsd)}.` : ''}\n${dim('Monthly caps apply; raise the cap first if a rescan is refused.')}\n`,
+      `${first}${estimateOf(preview) === undefined ? '' : ` Estimated cost: up to ${money(estimateOf(preview))}.`}\n${dim('Monthly caps apply; raise the cap first if a rescan is refused.')}\n`,
     );
   }
   const result = await apply(client, origin, args, io, args.body, preview);
@@ -362,10 +368,9 @@ async function runBackfill(
   const count = number(preview.willQueue) ?? 0;
   if (!args.json && !args.plan) {
     const remaining = number(preview.remaining) ?? 0;
+    const estimate = estimateOf(preview);
     const cost =
-      typeof preview.worstCaseUsd === 'number'
-        ? ` Together they can cost up to ${money(preview.worstCaseUsd)}.`
-        : '';
+      typeof estimate === 'number' ? ` Estimated cost together: up to ${money(estimate)}.` : '';
     const missing = number(preview.noStoredCode) ?? 0;
     const missingText =
       missing > 0

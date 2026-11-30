@@ -250,7 +250,7 @@ export function securityProjectModelView(
 /**
  * `capUsd` is the cap that applies now (the lower of the limit and the project's own) and
  * `ceilingUsd` the most a project admin may set; `null` is none. `scanReserveUsd` is the
- * most one scan with `model` can cost (spec §16.1): a scan starts only when it still fits.
+ * spend limit of one scan with `model` (spec §16.1): a scan starts only when it still fits.
  */
 export async function securityProjectBudgetView(
   db: DbOrTx,
@@ -327,7 +327,7 @@ type ScanRow = Awaited<ReturnType<typeof scanRows>>[number];
 
 /**
  * Why the budget skipped a scan (spec §16.1), from the scheduler's `error_class`: `*_cap`
- * = that cap is used up, `*_reserve` = one scan's worst case does not fit in what is left.
+ * = that cap is used up, `*_reserve` = one scan's spend limit does not fit in what is left.
  */
 const BUDGET_CAUSES = [
   'project_cap',

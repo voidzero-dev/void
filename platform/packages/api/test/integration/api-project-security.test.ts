@@ -152,7 +152,7 @@ describe('project security routes', () => {
     const path = `/projects/${project.id}/security/scans`;
     const preview = await call(path, people.owner.jwt, { method: 'POST', body: { dryRun: true } });
     expect(preview.status).toBe(200);
-    expect(await json(preview)).toMatchObject({ worstCaseUsd: 2.58 });
+    expect(await json(preview)).toMatchObject({ estimatedUsd: 2.58, worstCaseUsd: 2.58 });
     const queued = await call(path, people.owner.jwt, { method: 'POST', body: {} });
     expect(queued.status).toBe(202);
     const { scanId } = await json(queued);
