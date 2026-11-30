@@ -10,6 +10,10 @@ export default function Home() {
         Examples of <code>ImageResponse</code> from <code>void/image</code>. Each has a live
         preview, source links, and expected results.
       </p>
+      <p>
+        <Link href="/prerendered">Prerendered image</Link>: a page that renders an image during{' '}
+        <code>vp build</code>.
+      </p>
       <div className="examples">
         {examples.map((example) => {
           const href = `/examples/${example.id}`;
