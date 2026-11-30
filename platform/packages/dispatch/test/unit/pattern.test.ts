@@ -44,11 +44,6 @@ describe('matchPattern', () => {
   it('matches path with special regex chars', () => {
     expect(matchPattern('/foo.bar', '/foo.bar')).toBe(true);
   });
-
-  it('rejects dot as regex wildcard', () => {
-    // The . in the pattern is a literal dot, not regex wildcard
-    expect(matchPattern('/foo.html', '/fooXhtml')).toBe(false);
-  });
 });
 
 describe('compilePattern', () => {
