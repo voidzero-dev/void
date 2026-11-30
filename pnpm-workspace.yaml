@@ -42,6 +42,7 @@ catalog:
   tsrs: 7.1.0-beta.tsrs4
   '@voidzero-dev/vitepress-theme': ^5.0.7
   pathslash: ^0.1.0
+  svelte2tsx: ^0.7.63
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
   wrangler: ^4.168.0
@@ -105,8 +106,7 @@ catalog:
   '@react-router/dev': ^8.5.2
   arktype: ^2.2.10
   cron-parser: 5.10.6
-  # Hono 4.13.20 drops HEAD response bodies in compress() before Void can resolve asset misses.
-  hono: '>=4.13.19 <4.13.20'
+  hono: ^4.13.19
   ignore: ^7.0.16
   jose: 6.2.18
   mime: ^4.1.2
@@ -129,8 +129,6 @@ catalogs:
     typescript: 6.0.3
   platform:
     '@cloudflare/workers-types': ^5.20261125.1
-    # The dashboard consumes Void's Hono context and must use the same version.
-    hono: 4.13.19
     wrangler: ^4.168.0
   sveltekit:
     typescript: 6.0.3
@@ -144,6 +142,10 @@ packageExtensions:
   '@analogjs/vite-plugin-angular@*':
     peerDependencies:
       typescript: '*'
+  # Keep the declaration emitter's TS 6 separate from Vite's workspace peer.
+  svelte2tsx:
+    dependencies:
+      typescript: '*'
 
 overrides:
   # Keep Vite+'s pinned Vitest internals on the same patch as the runner.
@@ -154,6 +156,8 @@ overrides:
   '@vitest/utils': 5.1.1
   esbuild: ^0.28.2
   react-server-dom-webpack: 19.3.1
+  'svelte2tsx>typescript:peer': '-'
+  'svelte2tsx>typescript:prod': 'catalog:sveltekit'
   vite@*: 'catalog:'
 
 peerDependencyRules:

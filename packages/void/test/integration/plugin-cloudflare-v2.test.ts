@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   getRootConfigPath,
   getWorkerAssetsDir,
@@ -19,6 +19,7 @@ import {
 import { createBuilder, createServer, normalizePath, preview, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
 import {
   nativeAuxiliaryWorkers,
@@ -177,6 +178,61 @@ describe('Cloudflare v2 compatibility', () => {
     await expect(prepareCfBuildOutput(root)).rejects.toThrow('Invalid Void Container');
     // Two real Vite builds take about four seconds, near the default timeout.
   }, 15_000);
+
+  it('preserves app-relative Container image paths when writing the built Worker config', async () => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      "export class Box {}\nexport default { fetch: () => new Response('ok') };\n",
+    );
+    mkdirSync(join(root, 'sandbox'));
+    writeFileSync(join(root, 'sandbox', 'Dockerfile'), 'FROM scratch\n');
+    const images = {
+      default: { dockerfile: './sandbox/Dockerfile', build_context: './sandbox' },
+      absolute: { dockerfile: join(root, 'sandbox', 'Dockerfile') },
+      remote: { image: 'docker.io/example/box:1' },
+    };
+    const containers = [
+      { name: 'box', class_name: 'Box', scheduling_policy: 'durable_object', images },
+    ] as const;
+    const builder = await createBuilder({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: cloudflare({
+        config: () => ({
+          name: 'container-app',
+          account_id: 'account-id',
+          main: 'worker.js',
+          durable_objects: { bindings: [{ name: 'BOX', class_name: 'Box' }] },
+          migrations: [{ tag: 'v1', new_sqlite_classes: ['Box'] }],
+          containers: [...containers],
+        }),
+        viteEnvironment: { name: 'ssr' },
+      }),
+    });
+    await builder.buildApp();
+    expect(
+      verifyGeneratedDeployConfig(root, {
+        accountId: 'account-id',
+        workerName: 'container-app',
+        expectedContainers: [...containers],
+      }),
+    ).toEqual({ ok: true });
+    const output = join(root, 'dist', 'ssr');
+    const built = JSON.parse(readFileSync(join(output, 'wrangler.json'), 'utf8')) as {
+      containers: Array<{ images: typeof images }>;
+    };
+    const emitted = built.containers[0].images;
+    expect(resolve(output, emitted.default.dockerfile)).toBe(join(root, 'sandbox', 'Dockerfile'));
+    expect(resolve(output, emitted.default.build_context)).toBe(join(root, 'sandbox'));
+    expect(emitted.absolute).toEqual(images.absolute);
+    expect(emitted.remote).toEqual(images.remote);
+    expect(images.default).toEqual({
+      dockerfile: './sandbox/Dockerfile',
+      build_context: './sandbox',
+    });
+  });
 
   // The plugin does not support local Containers on Windows.
   it.skipIf(process.platform === 'win32')(
@@ -370,6 +426,35 @@ export default {
     expect(existsSync(join(root, '.gitignore'))).toBe(false);
   });
 
+  it('keeps inferred local producers out of auxiliary Worker config callbacks', async () => {
+    const root = project();
+    vi.stubEnv('CLOUDFLARE_VITE_BUILD', undefined);
+    const helperProducers = vi.fn();
+    const plugins = cloudflare({
+      config: () => ({ name: 'entry', main: 'virtual:entry' }),
+      viteEnvironment: { name: 'ssr' },
+      localQueueProducers: () => ({
+        queues: [{ filePath: 'inbox.ts', name: 'inbox', bindingName: 'QUEUE_INBOX' }],
+        reserved: [],
+      }),
+      auxiliaryWorkers: [
+        {
+          config(_config, { entryWorkerConfig }) {
+            const producers = entryWorkerConfig.queues?.producers ?? [
+              { binding: 'QUEUE_INBOX', queue: 'helper-original' },
+            ];
+            helperProducers(producers);
+            return { name: 'helper', main: 'helper.js', queues: { producers } };
+          },
+        },
+      ],
+    });
+    await resolveConfig({ root, configFile: false, plugins }, 'serve');
+    expect(helperProducers).toHaveBeenCalledExactlyOnceWith([
+      { binding: 'QUEUE_INBOX', queue: 'helper-original' },
+    ]);
+  });
+
   it("starts no Worker in Vitest's server, in any mode, but keeps it in servers that tests start", async () => {
     const root = project();
     const plugins = () =>
@@ -406,7 +491,16 @@ export default {
     writeFileSync(join(oldOutput, 'config.json'), '{}');
     writeFileSync(
       join(root, 'worker.js'),
-      "export default { fetch: (_request, env) => new Response(env.PREVIEW_VALUE ?? 'built-worker') };",
+      `export default { async fetch(_request, env) {
+        await env.QUEUE_INBOX?.send({ test: true });
+        return Response.json({
+          value: env.PREVIEW_VALUE ?? 'built-worker',
+          sent: Boolean(env.QUEUE_INBOX),
+          dotenv: env.QUEUE_DOTENV,
+          reserved: 'QUEUE_RESERVED' in env,
+          collision: 'QUEUE_TWO_NAMES' in env,
+        });
+      } };`,
     );
     writeFileSync(join(root, 'index.html'), '<p>asset</p>');
     const plugins = () =>
@@ -420,6 +514,16 @@ export default {
         }),
         inspectorPort: false,
         viteEnvironment: { name: 'ssr' },
+        localQueueProducers: () => ({
+          queues: [
+            { filePath: 'inbox.ts', name: 'inbox', bindingName: 'QUEUE_INBOX' },
+            { filePath: 'dotenv.ts', name: 'dotenv', bindingName: 'QUEUE_DOTENV' },
+            { filePath: 'reserved.ts', name: 'reserved', bindingName: 'QUEUE_RESERVED' },
+            { filePath: 'two-names.ts', name: 'two-names', bindingName: 'QUEUE_TWO_NAMES' },
+            { filePath: 'two_names.ts', name: 'two_names', bindingName: 'QUEUE_TWO_NAMES' },
+          ],
+          reserved: ['QUEUE_RESERVED'],
+        }),
       });
     const builder = await createBuilder({
       root,
@@ -436,26 +540,35 @@ export default {
     expect(existsSync(join(root, 'dist/ssr/index.js'))).toBe(true);
     expect(existsSync(join(root, 'dist/client/index.html'))).toBe(true);
     expect(existsSync(join(getWorkerAssetsDir(root), 'index.html'))).toBe(true);
-    expect(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')).toContain(
-      '"main": "index.js"',
-    );
-    writeFileSync(join(root, '.env'), 'PREVIEW_VALUE=local-preview-only');
-    // Exercise the native plugin's Worker runtime as well as its build output.
-    const server = await preview({
-      root,
-      configFile: false,
-      plugins: plugins(),
-      logLevel: 'silent',
-      server: { port: 0 },
-    });
-    try {
-      const response = await fetch(server.resolvedUrls!.local[0]);
-      expect(await response.text()).toBe('local-preview-only');
-      expect((await readBuildOutput(root)).workers.default.config.env).not.toHaveProperty(
-        'PREVIEW_VALUE',
-      );
-    } finally {
-      await server.close();
+    const files = [output.workers.default.configPath, join(root, 'dist/ssr/wrangler.json')];
+    const buildConfigs = files.map((file) => readFileSync(file, 'utf8'));
+    expect(buildConfigs[1]).toContain('"main": "index.js"');
+    expect(buildConfigs.every((text) => !text.includes('QUEUE_INBOX'))).toBe(true);
+    writeFileSync(join(root, '.env'), 'PREVIEW_VALUE=local-preview-only\nQUEUE_DOTENV=kept');
+    // Framework prerendering opens preview while the build flag is set.
+    // Clear the flag for the second check to simulate a separate CLI invocation.
+    for (const building of [true, false]) {
+      vi.stubEnv('CLOUDFLARE_VITE_BUILD', building ? 'true' : undefined);
+      const server = await preview({
+        root,
+        configFile: false,
+        plugins: plugins(),
+        logLevel: 'silent',
+        server: { port: 0 },
+      });
+      try {
+        const response = await fetch(server.resolvedUrls!.local[0]);
+        expect(await response.json()).toEqual({
+          value: 'local-preview-only',
+          sent: !building,
+          dotenv: 'kept',
+          reserved: false,
+          collision: false,
+        });
+      } finally {
+        await server.close();
+      }
+      expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(buildConfigs);
     }
   });
 });

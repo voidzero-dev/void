@@ -1,8 +1,3 @@
----
-description: 'Clone the repository, install workspace dependencies, and run the platform locally with Vite+.'
-outline: deep
----
-
 # Local Development
 
 ## Setting Up the Repository

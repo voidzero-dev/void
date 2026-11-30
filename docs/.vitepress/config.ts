@@ -202,17 +202,6 @@ const platformSidebar = [
       { text: 'Operations', link: '/guide/platform/administration/operations' },
     ],
   },
-  {
-    text: 'Development & Customization',
-    icon: 'lucide:code',
-    collapsed: false,
-    items: [
-      { text: 'Overview', link: '/guide/platform-development' },
-      { text: 'Local Development', link: '/guide/platform/development/local' },
-      { text: 'Runtime and Source Builds', link: '/guide/platform/development/runtime' },
-      { text: 'Schema and CI', link: '/guide/platform/development/schema-ci' },
-    ],
-  },
 ];
 
 const socialLinks = [
@@ -276,14 +265,12 @@ export default extendConfig(
         {
           text: 'Guide',
           link: '/guide/',
-          activeMatch:
-            '^/guide/(?!platform/|self-hosted-platform|platform-administration|platform-development)',
+          activeMatch: '^/guide/(?!platform/|self-hosted-platform|platform-administration)',
         },
         {
           text: 'Platform',
           link: '/guide/self-hosted-platform',
-          activeMatch:
-            '^/guide/(platform/|self-hosted-platform|platform-administration|platform-development)',
+          activeMatch: '^/guide/(platform/|self-hosted-platform|platform-administration)',
         },
         referenceLinks,
         integrationLinks,
@@ -295,7 +282,6 @@ export default extendConfig(
         '/guide/platform/': platformSidebar,
         '/guide/self-hosted-platform': platformSidebar,
         '/guide/platform-administration': platformSidebar,
-        '/guide/platform-development': platformSidebar,
         '/guide/': [
           {
             text: 'Getting Started',

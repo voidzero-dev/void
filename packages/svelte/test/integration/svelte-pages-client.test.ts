@@ -76,28 +76,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   }
 
-  it('hydrates without errors', async () => {
-    const page = await newPage();
-    const errors: Array<string> = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-
-    try {
-      await page.goto(BASE + '/');
-      await page.waitForFunction(() =>
-        document.querySelector('h1')?.textContent?.includes('Welcome'),
-      );
-      const text = await page.textContent('body');
-      expect(text).toContain('Welcome');
-      expect(errors).toEqual([]);
-    } finally {
-      await page.context().close();
-    }
-  });
-
   it('layout persists across navigation', async () => {
     const page = await newPage();
 

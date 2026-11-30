@@ -15,7 +15,7 @@ You can also use your own client-side router and call Void's APIs with [typed fe
 
 In an empty project, `void init` can set up Pages for you. Choose Vite+ or plain Vite, then React, Vue, Svelte, or Solid and a database or static starter. The generated app includes the matching Vite config and page files.
 
-With TypeScript 7 and Vue 3.5’s default compiler, `_error.vue`, `_not-found.vue`, and regular components used by pages fail to compile when `defineProps<T>()` uses a type imported from a relative file or a package. New Vue starters default to TypeScript 6 so these imports work. In existing projects on TypeScript 7, install `typescript@6` or declare the props type in the component. [vuejs/core#15085](https://github.com/vuejs/core/pull/15085)
+New Vue starters use TypeScript 6 so `defineProps<T>()` can import a props type. If you use TypeScript 7 with Vue 3.5’s default compiler and a page, error component, or child component fails on an imported props type, declare the type in the component or install `typescript@6`. [Vue compiler issue](https://github.com/vuejs/core/pull/15085)
 
 If you're adding Pages mode manually, install a framework adapter alongside `void`:
 
@@ -132,23 +132,13 @@ The first request receives rendered HTML. Later navigations run the loader and u
 
 ### After a deploy
 
-An open tab keeps the code it loaded. Deploy while it stays open, and its next navigation asks for chunks that no longer exist.
+Say someone opens your blog, leaves the tab open, and follows a link after you deploy. Void loads the destination as a fresh page so the tab gets the new build. The URL keeps its query string and fragment. If the visitor was submitting a form, Void won’t send it twice.
 
-Void recovers that navigation. The tab sends the build it is running with each page request, and an answer from a different build makes it load the requested page as a document instead of rendering it. The destination keeps its query string and fragment, and the current page stays visible until the load starts.
+If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md).
 
-These never reload the tab:
+### Client-only pages
 
-- A prefetch drops the response and lets the next navigation decide.
-- A form submission keeps its response, so the action never runs twice. If the action redirects, the destination loads as a document.
-- A failed request is not treated as a deploy.
-
-If that document load still returns the old build, for example from a CDN that caches HTML across deploys, the tab shows an error page instead of reloading again. Keep HTML out of shared caches, or purge it on deploy.
-
-Prerendered pages of an [`output: "static"`](../ssg.md) app are served as files and are not covered: a stale tab still reaches its error boundary there.
-
-Recovery is on by default. Set `deployRecovery: false` in your framework plugin's options to keep your own [error boundaries](./errors.md) in charge instead.
-
-To opt a specific route out of server-rendered component HTML, export `ssr = false` from its companion `.server.ts` file:
+To render a page component in the browser, export `ssr = false` from its companion `.server.ts` file:
 
 ```ts
 // pages/dashboard.server.ts
@@ -518,6 +508,56 @@ Void manages scroll position for Pages automatically:
 - **New navigation** scrolls to the top of the page.
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch entirely.
+
+To open back/forward navigation and reloads like a new navigation, at the hash target or the top of the page, pass `scrollRestoration: false` to the adapter plugin:
+
+::: code-group
+
+```ts [React]
+// vite.config.ts
+import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact({ scrollRestoration: false })],
+});
+```
+
+```ts [Vue]
+// vite.config.ts
+import { voidVue } from '@void/vue/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidVue({ scrollRestoration: false })],
+});
+```
+
+```ts [Svelte]
+// vite.config.ts
+import { voidSvelte } from '@void/svelte/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidSvelte({ scrollRestoration: false })],
+});
+```
+
+```ts [Solid]
+// vite.config.ts
+import { voidSolid } from '@void/solid/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidSolid({ scrollRestoration: false })],
+});
+```
+
+:::
 
 To keep the current scroll position, pass `preserveScroll: true`:
 

@@ -12,11 +12,11 @@ cd my-app
 npm run dev
 ```
 
-Choose Vite+ (recommended) or Vite, then React, Vue, Svelte, or Solid. Pick a D1, PostgreSQL, MySQL, or Static Pages starter. The wizard installs dependencies and sets up TypeScript and coding agents; choose Cloudflare to deploy to your account, or connect to a team platform.
+The setup command asks which framework and starter to use. Choose React, Vue, Svelte, or Solid, then pick a database (D1, PostgreSQL, or MySQL) or Static Pages. It installs dependencies and configures TypeScript and coding agents for the new app.
 
-Vite+ starters include the Cloudflare Oxlint config. Run `vp lint` to check your code.
+Vite+ is the recommended toolchain. Its starters include the Cloudflare Oxlint config, so you can run `vp lint` alongside the dev server. Plain Vite is also available.
 
-When you're ready to deploy:
+Choose Cloudflare during setup to deploy to your own account, or connect to your team’s Void platform. When you’re ready to publish, run:
 
 ```sh
 npx void deploy

@@ -5,13 +5,9 @@ outline: deep
 
 # Install a Void Platform
 
-A Void platform lets your team deploy apps into a shared Cloudflare account. As an administrator, you install and maintain the platform. Developers connect the Void CLI to its URL, sign in through an enabled login method, and deploy their apps.
+On a Void platform, your team can run `void deploy` against the same Cloudflare account. You install the platform once, choose a sign-in method (GitHub, Google, OIDC, or Cloudflare Access), and share its URL. Each developer connects to that URL and deploys with their own login.
 
-For an individual app, [deploy directly to Cloudflare](/integrations/cloudflare#deploy-to-your-own-cloudflare-account).
-
-The core platform supports GitHub, Google, generic OIDC, and Cloudflare Access login, CLI deploys, D1, KV, R2, Queues, cron jobs, Workers AI, WebSockets, SSE, ISR, routing, logs, and rollback.
-
-The core installation also includes managed Sandboxes and an email gateway. Configure a shared mail domain and zone to enable email, and add `--custom-domains` for [project custom domains](/guide/platform/installation/domains#project-custom-domains). A user dashboard and managed GitHub builds require a [custom platform build](/guide/platform-development).
+If your apps need email, configure a shared mail domain and zone. If you’re deploying a single app to your own account, you can [deploy directly to Cloudflare](/integrations/cloudflare#deploy-to-your-own-cloudflare-account).
 
 ## Deployment features
 
@@ -30,7 +26,7 @@ Both targets use the same application APIs. A core platform adds shared access a
 | Security audits of each deploy                   | Not available                    | Enable with `--security-audits`; needs Workers Paid, Containers, and Workers AI access or credits |
 | Custom application domains                       | Supported                        | Enable with `--custom-domains`                                                                    |
 | Generated GitHub deployment workflow             | Supported                        | Use your CI with a scoped developer token                                                         |
-| User dashboard and managed GitHub builds         | Not required                     | Not included in a standard installation                                                           |
+| User dashboard and managed GitHub builds         | Not required                     | Requires a custom installation                                                                    |
 
 A team platform requires Workers for Platforms and the [documented infrastructure](/guide/platform/installation/domains#cloudflare-footprint). Features depend on the installation's configuration.
 

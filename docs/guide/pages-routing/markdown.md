@@ -289,7 +289,7 @@ Wrap your markdown content in a `.void-md` element to scope the styles:
 The theme covers:
 
 - **Prose:** headings, paragraphs, lists, blockquotes, tables, inline code, links, horizontal rules, task lists, `<kbd>`, `<mark>`, definition lists, and footnotes. Dark mode works through `prefers-color-scheme` and the `data-theme` attribute.
-- **Code blocks:** dual-theme syntax highlighting with CSS-driven switching and zero JS.
+- **Code blocks:** highlighted code follows the page’s light or dark theme.
 - **Containers:** styles for `:::tip`, `:::warning`, `:::danger`, `:::info`, and `:::details`.
 - **GitHub alerts:** support for `> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`, and similar syntax.
 
@@ -371,7 +371,7 @@ Custom titles work too: `::: tip Pro Tip`.
 
 ### Syntax Highlighting
 
-Code blocks are highlighted with the `github-light` and `github-dark` themes by default. A code block in a language that is not supported renders as plain text.
+A fenced code block uses `github-light` in light mode and `github-dark` in dark mode. If the highlighter doesn’t recognize the language, readers see plain text.
 
 ### Line Highlighting
 

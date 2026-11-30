@@ -62,7 +62,7 @@ Content-Type: application/json
 
 Set `cron` to an expression exported by your job. A successful call returns `{ "ok": true }`.
 
-The endpoint requires a local dev trigger token. Void prints a paste-ready curl command with the current token when the dev server starts. The development trigger is unavailable in `vp preview` and `vite preview`.
+Start the dev server and copy the `curl` command it prints. It includes the port and trigger token. You can run the job from a native Void app or a supported framework this way. The trigger is available only on the dev server.
 
 ```bash
 curl -X POST http://localhost:5173/__void/scheduled \
@@ -71,10 +71,8 @@ curl -X POST http://localhost:5173/__void/scheduled \
   -d '{"cron":"0 * * * *","scheduledTime":'"$(date +%s000)"'}'
 ```
 
-The endpoint works in native Void apps and supported frameworks. Framework jobs run in the adapter's development runtime and use the bindings it provides.
-
 ## Deployment behavior
 
-Native scheduled events do not require a manual HTTP token. For framework deployments, HTTP requests to `/__void/scheduled` require a matching `x-void-internal` token: the managed platform supplies its proxy token, or you can explicitly configure `CRON_SECRET` for manual calls. An absent or mismatched token returns `401` without running a job.
+To trigger a framework job manually on a direct Cloudflare deployment, set `CRON_SECRET` and send its value in the `x-void-internal` header of a POST to `/__void/scheduled`.
 
 On a Void platform, each project can use up to 100 different cron expressions and 1,000 schedules (each expression a job exports counts as one schedule). Jobs that share an expression count once toward the expression limit. When you deploy to your own Cloudflare account, Cloudflare's [Cron Trigger limits](https://developers.cloudflare.com/workers/platform/limits/) apply instead.

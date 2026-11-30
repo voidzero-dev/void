@@ -49,7 +49,14 @@ void platform project ai-logging <project-id> <inherit|off|metadata|full> [--pla
 
 Search matches a project's slug, ID, or owner's login. `show` includes resources, domains, the latest 10 deployments, and the latest 20 builds. `delete` removes the project and its resources.
 
-If deployment reports that a project requires normalization, an operator can preview `normalize <id> --plan`, then apply it with `--yes`. It verifies the serving deployment and any recorded queue names before updating project records. It leaves traffic and Cloudflare resources in place and refuses changes while deployment or recovery is active. If a verified queue name differs from the expected delivery routing name, normalization refuses the change; reconcile that queue routing before retrying. If the serving deployment cannot be verified, investigate the reported route before retrying. Finish interrupted deployment recovery on the previous compatible platform runtime before upgrading a project whose active deployment is missing.
+If a deployment asks you to normalize the project, finish any active deployment or recovery first. Then preview the repair and apply it:
+
+```sh
+void platform project normalize <id> --plan
+void platform project normalize <id> --yes
+```
+
+The project keeps serving traffic with its existing Cloudflare resources. If verification fails, check the route or queue name in the error before retrying. If the active deployment is missing, finish recovery on the previous compatible runtime before you upgrade.
 
 `owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports active-work blockers and the account plan that will apply. The former owner becomes a project administrator, existing project-scoped CI deploy credentials are revoked, and usage already incurred remains with the former owner.
 

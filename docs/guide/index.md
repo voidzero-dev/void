@@ -5,23 +5,32 @@ outline: deep
 
 # What is Void?
 
-Void is a full-stack framework for Cloudflare Workers, powered by Vite. Build your UI with React, Vue, Svelte, or Solid, and write server code in the same project. Void connects routing, data access, and deployment while keeping types shared across your app.
+Void is a full-stack framework for Cloudflare Workers, powered by Vite. You can build pages with React, Vue, Svelte, or Solid and write the server code they call in the same project.
 
-Start with the [Quickstart](./quickstart.md) to create and deploy an app. If you already use a meta framework, follow its [integration guide](../integrations/frameworks/overview.md).
+To create your first app, follow the [Quickstart](./quickstart.md). If you already use a framework like Nuxt or TanStack Start, start with its [integration guide](../integrations/frameworks/overview.md).
 
 ## Server routes and pages
 
-Files define routes. A handler in `routes/api/users.ts` serves `/api/users`; a component in `pages/users/index.tsx` renders `/users`.
+Imagine you’re building a directory of people. Once you’ve defined a `users` table in your [database schema](./database.md#schema-definition), you can serve their names at `/api/users` by creating this file:
 
-Each page can have a companion `.server.ts` file. Its **loader** reads data and returns typed props to the component. Its **actions** handle forms and other mutations, then update the page. Server code stays on the server; components render there initially and run in the browser for navigation and interaction.
+```ts
+// routes/api/users.ts
+import { users } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
 
-Use [Pages routing](./pages-routing/overview.md) for a full-stack UI, or keep your own client-side router and call [server routes](./server-routing.md) with [typed fetch](./typed-fetch.md). You can also build an API without a frontend.
+export const GET = defineHandler(async () => {
+  return await db.select({ name: users.name }).from(users);
+});
+```
+
+The file gives the route its URL. The query gives it a response type. When you call the route with [typed fetch](./typed-fetch.md), TypeScript knows that each item has a `name`. If you rename that field, your editor shows you which callers need updating.
+
+To render a page at `/users`, put an `index` component in `pages/users/`. Its companion `index.server.ts` can export a **loader** that reads the users and returns typed props to the component. Add an **action** there when you want a form to save a new user. See [Pages routing](./pages-routing/overview.md) for a complete example. You can also use [server routes](./server-routing.md) with your own client-side router or build an API on its own.
 
 ## Resources from your code
 
-Import `db` from `void/db` to query your database. Void provides a local database during development and provisions one when you deploy. Imports also enable resources such as [KV](./kv.md), [object storage](./storage.md), and [queues](./queues.md). Use configuration when you need to connect existing resources.
-
-Your Drizzle schema defines database types. Handlers infer response types, and typed fetch checks their callers. Page loaders and actions carry the same types into components and forms. Changing a field shows you which parts of the app need to change.
+In the example above, importing `db` tells Void that the app needs a database. With the default D1 database, you can work on the directory locally, then let Void provision its database when you deploy. Use [KV](./kv.md) to store a value by key, [object storage](./storage.md) for files, or a [queue](./queues.md) to process work in the background.
 
 ## From local development to production
 
@@ -30,10 +39,3 @@ Vite runs your app locally with Cloudflare's runtime. `void deploy` builds it, p
 Deploy to [your own Cloudflare account](./deployment.md#deploy-to-cloudflare), or connect to a [Void platform](./self-hosted-platform.md) run by your team. Both use the same application APIs. A platform adds shared access, deployment history, and administration.
 
 Void also deploys [existing frameworks and static sites](./app-types.md). Your framework keeps its routing and rendering; Void handles resources and deployment.
-
-## Next steps
-
-- [Quickstart](./quickstart.md): create your first app
-- [Pages Routing](./pages-routing/overview.md): loaders, layouts, and forms
-- [Database](./database.md): schemas, queries, and migrations
-- [Deployment](./deployment.md): Cloudflare, team platforms, and CI

@@ -21,6 +21,7 @@ import { planStaticEdgeRouting } from '../../src/cli/deploy-cloudflare-static.ts
 import type { StaticEdgeRouting } from '../../src/cli/deploy-cloudflare-static.ts';
 import type { RoutingConfig } from '../../src/config.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
+import { createHonoCompressionPlugin } from '../../src/plugin-worker-environment.ts';
 
 const runtimeSource = (file: string) => join(import.meta.dirname, '../../src/runtime', file);
 
@@ -168,6 +169,7 @@ beforeAll(async () => {
   mkdirSync(join(assets, 'api/files'));
   writeFileSync(join(assets, 'api/files/open.json'), '{"static":"api miss"}');
   writeFileSync(join(assets, 'api/files/hidden.json'), '{"static":"hidden"}');
+  writeFileSync(join(assets, 'api/files/hidden-empty.json'), '{"static":"hidden empty"}');
   writeFileSync(join(assets, 'api/files/probe.json'), '{"static":"probe"}');
   writeFileSync(join(assets, 'api/files/clone.json'), '{"static":"clone"}');
   writeFileSync(join(assets, 'api/files/compressed.json'), '{"static":"compressed"}');
@@ -192,7 +194,7 @@ beforeAll(async () => {
     entry,
     `
     import { Hono } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono')))};
-    import { compress } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono/compress')))};
+    import { compress } from 'hono/compress';
     import { createPagesFallback, createSsrFallback, createAssetNotFound } from ${JSON.stringify(runtimeSource('routing/pages.ts'))};
     import { applyAssetCachePolicy, createAssetFallback } from ${JSON.stringify(runtimeSource('routing/worker.ts'))};
     import { createRoutingRuntime } from ${JSON.stringify(runtimeSource('routing/index.ts'))};
@@ -216,7 +218,13 @@ beforeAll(async () => {
           ? createSsrFallback({ routing, assetsDir: 'static', load: async () => ({ render: () => new Response('document') }), assets: async () => ({ css: '', body: '', preloads: '' }) })
           : createAssetNotFound({ routing, assetsDir: 'static' })));
       if (pages) {
-        if (mode === 'compressed') app.use(compress());
+        if (mode === 'compressed') {
+          app.use('/api/files/compressed.json', async (c, next) => {
+            await next();
+            c.res = c.res.clone();
+          });
+          app.use(compress());
+        }
         app.use('/api/files/clone-original.json', async (c, next) => {
           await next();
           await c.res.clone().arrayBuffer();
@@ -246,6 +254,15 @@ beforeAll(async () => {
             c.res = c.text('Hidden', 404);
           }
         });
+        app.use('/api/files/hidden-empty.json', async (c, next) => {
+          await next();
+          if (c.res.status === 404) {
+            c.res = new Response(null, { status: 404, headers: c.res.headers });
+            if (c.req.query('encoded')) {
+              c.res.headers.set('Content-Encoding', 'gzip');
+            }
+          }
+        });
         app.get('/api/:name', (c) => c.json({ error: 'missing' }, 404));
       }
       apps[mode] = app;
@@ -273,8 +290,11 @@ beforeAll(async () => {
   `,
   );
   await build({
+    root: join(import.meta.dirname, '../..'),
     configFile: false,
     logLevel: 'silent',
+    plugins: [createHonoCompressionPlugin(runtimeSource('routing/index.ts'))],
+    resolve: { dedupe: ['hono'] },
     ssr: { noExternal: true },
     build: {
       outDir: output,
@@ -850,3 +870,20 @@ it('keeps asset misses and intentional 404s distinct through compression', async
     }
   }
 });
+
+it.each(['native', 'compressed'])(
+  'keeps intentional empty 404s with or without encoding in %s mode',
+  async (mode) => {
+    for (const method of ['GET', 'HEAD']) {
+      for (const encoded of [false, true]) {
+        const outcome = `${method} ${encoded ? 'encoded' : 'unencoded'}`;
+        const response = await runtime!.dispatchFetch(
+          `https://app.test/api/files/hidden-empty.json?mode=${mode}${encoded ? '&encoded=1' : ''}`,
+          { method, headers: { 'Accept-Encoding': 'gzip' } },
+        );
+        expect(response.status, outcome).toBe(404);
+        expect(await response.text(), outcome).toBe('');
+      }
+    }
+  },
+);

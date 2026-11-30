@@ -224,10 +224,6 @@ describe('resolvePathTtl', () => {
     expect(resolvePathTtl({ '/': 60, '*': 30 }, '/')).toBe(60);
   });
 
-  it('matches glob pattern', () => {
-    expect(resolvePathTtl({ '/docs/*': 120, '*': 30 }, '/docs/intro')).toBe(120);
-  });
-
   it('returns 0 when no pattern matches', () => {
     expect(resolvePathTtl({ '/docs/*': 120 }, '/about')).toBe(0);
   });

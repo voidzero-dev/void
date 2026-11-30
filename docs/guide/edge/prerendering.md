@@ -5,21 +5,19 @@ outline: deep
 
 # Edge Prerendering
 
-Prerender pages at deploy time so the first visitor receives cached HTML.
+Render a page during deployment and its first visitor can read the cached HTML immediately. Void already does this for two kinds of pages:
 
 - [Markdown pages](../pages-routing/markdown.md) are auto-prerendered.
 - [Island pages](../pages-routing/islands) with no companion loader and no dynamic params are also auto-prerendered.
 
 ## Static pages (no params)
 
-Export `prerender = true` from the companion `.server.ts` file:
+To prerender your About page, export `prerender` from its companion `.server.ts` file.
 
 ```ts
 // pages/about.server.ts
 export const prerender = true;
 ```
-
-Pages without dynamic params do not need `getPrerenderPaths()`.
 
 ## Dynamic pages (with params)
 
@@ -38,11 +36,9 @@ export async function getPrerenderPaths(): Promise<PageParams<'/blog/[slug]'>[]>
 
 Return an object for each path, with every required parameter. Values can be strings or numbers; Void URL-encodes them. Use a catch-all page such as `pages/docs/[...slug]` for values containing `/`, for example `{ slug: 'guides/intro' }`.
 
-The type annotation is required for TypeScript to check the keys. At deployment, Void reports invalid entries with their server filename and index.
-
 ## Custom SSR
 
-In custom SSR mode (`src/main.ssr.ts`), export `getPrerenderPaths()` at the top level. Since there's no file-based routing, return full path strings:
+For custom SSR, export `getPrerenderPaths()` from `src/main.ssr.ts` and return full paths:
 
 ```ts
 // src/main.ssr.ts

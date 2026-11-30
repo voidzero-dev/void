@@ -160,7 +160,7 @@ Void infers `contentType` from the filename if you omit it. An explicit value mu
 
 ## Calendar invitations
 
-Pass iCalendar text in `calendar.content` to include a calendar invitation in an email. Set `calendar.method` to `REQUEST` for an invitation or update, or to `CANCEL` for a cancellation. Use the same `METHOD` in the iCalendar text and include a `text` or `html` message for recipients whose mail client does not render invitations.
+To invite someone to a meeting, include the iCalendar text in `calendar.content`. Here’s a kickoff email with a plain-text message for mail clients that can’t display the invitation.
 
 ```ts
 import { sendEmail } from 'void/email';
@@ -174,6 +174,8 @@ function sendInvite(to: string, icsText: string) {
   });
 }
 ```
+
+Use `REQUEST` for an invitation or an update and `CANCEL` to cancel the event. Set `METHOD` in the iCalendar text to the same value. Include either `text` or `html` for the email itself.
 
 ## Result and errors {#result-and-errors}
 

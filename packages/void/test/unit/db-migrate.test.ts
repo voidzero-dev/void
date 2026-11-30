@@ -65,6 +65,7 @@ vi.mock('../../src/cli/auth.ts', async (importOriginal) => ({
   getToken: vi.fn(() => null),
 }));
 
+vi.mock('../../src/cli/interactive-prompts.ts', () => import('@voidzero-dev/vite-plus-prompts'));
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   intro: (...args: Array<unknown>) => mockIntro(...args),
   outro: (...args: Array<unknown>) => mockOutro(...args),
@@ -283,6 +284,22 @@ describe('void db migrate', () => {
     expect(mockRunMigrations).toHaveBeenCalled();
     expect(mockLog.info).toHaveBeenCalledWith('All migrations are up to date.');
     expect(mockLog.error).not.toHaveBeenCalled();
+  });
+
+  it('rejects Drizzle Kit 1.0 folders for D1', async () => {
+    const root = createProjectRoot({});
+    const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
+    writeFileSync(join(folder, 'snapshot.json'), '{}');
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      "db: Unsupported nested migration folder '" +
+        toSlash(folder) +
+        "'. Void migrations use flat .sql files from drizzle-kit 0.x.",
+    );
+    expect(mockGetAppliedMigrations).not.toHaveBeenCalled();
+    expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
   it('rejects remote migrate for PostgreSQL before falling through to the D1 endpoint', async () => {

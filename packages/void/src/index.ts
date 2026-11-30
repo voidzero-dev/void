@@ -41,7 +41,6 @@ import { cloudflare } from './plugin-cloudflare.ts';
 import type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare.ts';
 import {
   afterServerReady,
-  warnIfPackageJsonIsNotEsm,
   isViteBuildOrPreview,
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
@@ -80,6 +79,7 @@ import {
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
   createDefaultWorkerEnvironmentPlugin,
+  createHonoCompressionPlugin,
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
@@ -108,7 +108,6 @@ export function voidPlugin(options?: {
     // needs it, because build prerendering can open a remote session too.
     selectVoidCloudflareLogin();
   }
-  warnIfPackageJsonIsNotEsm(root);
   // Token only matters in serve — the dispatch module that uses it is
   // DCE'd from production worker bundles. In build/preview we still need
   // *some* string (the wrapper embeds it for completeness), but we skip
@@ -809,6 +808,10 @@ export function voidPlugin(options?: {
         auxiliaryWorkers: options?.auxiliaryWorkers,
         viteEnvironment,
         config: mergeBindings,
+        localQueueProducers: () => ({
+          queues: application.queues,
+          reserved: envSchemaFacts?.serverKeys ?? [],
+        }),
       }),
       implicitDeployGuard,
     ];
@@ -1037,6 +1040,7 @@ export function voidPlugin(options?: {
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
+    createHonoCompressionPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),

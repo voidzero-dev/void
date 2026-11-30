@@ -27,6 +27,6 @@ The platform is open source. Use it as provided, contribute improvements, or for
 - [Installation and prerequisites](https://void.cloud/guide/self-hosted-platform)
 - [Administration](https://void.cloud/guide/platform-administration)
 - [Maintenance and recovery](https://void.cloud/guide/platform/installation/maintenance)
-- [Platform development](https://void.cloud/guide/platform-development)
+- [Platform development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/README.md)
 
 Read the [Void documentation](https://void.cloud) online or use the Markdown guides and references in `node_modules/void/docs/`, included with the `void` package.

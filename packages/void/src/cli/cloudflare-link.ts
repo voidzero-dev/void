@@ -9,14 +9,15 @@ import type {
   CloudflareCommandRunner,
   ApprovedCloudflareKvBinding,
 } from '@void/deploy-cloudflare';
-import { confirm, isCancel, log } from '@voidzero-dev/vite-plus-prompts';
 import { applyEdits, modify, parse } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { basename, join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
+import { isUnchangedDeploySeed } from '../config-write.ts';
 import { isVersionIdChain } from './cloudflare-candidate.ts';
 import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
+import { confirm, isCancel, log } from './interactive-prompts.ts';
 import { readDeploymentPlatform, writeDeploymentPlatform } from './project.ts';
 
 const LINK_FILE = '.void/cloudflare-link.json';
@@ -225,7 +226,13 @@ export async function maybeLinkCloudflareDeploy(
       ...discoverFrameworkWranglerFiles(root),
     ]),
   ];
-  if (!files.length && !existsSync(join(root, 'void.config.ts'))) {
+  const typedPath = join(root, 'void.config.ts');
+  if (
+    !files.length &&
+    (!existsSync(typedPath) ||
+      (!existsSync(join(root, 'void.lock.json')) &&
+        isUnchangedDeploySeed(readFileSync(typedPath, 'utf8'))))
+  ) {
     return null;
   }
   if (files.length > 1) {

@@ -11,16 +11,11 @@ Void infers types from your database schema, route handlers, and page loaders. W
 
 <img src="./type-pipeline.svg" alt="Type pipeline: Drizzle schema flows to DB types, branching into route handlers (typed fetch), page loaders (component props), and page actions (useForm / action())" style="max-width: 720px; width: 100%;" />
 
-1. **Database types** come from your [Drizzle schema](./database.md#schema-definition). Column types are known at compile time.
-2. **Route handlers:** return types and validator schemas become the generated `RouteMap`, which the [typed fetch](./typed-fetch) client consumes.
-3. **Page loaders:** return types flow into page components as props via `InferProps`.
-4. **Page actions:** validator schemas flow into `useForm` and `action()` for typed data, errors, and URL autocomplete.
-
-All generated types live in `.void/` and update automatically when source files or schema change.
+Your [Drizzle schema](./database.md#schema-definition) types your queries. Handler return types and validators type requests made with [typed fetch](./typed-fetch).
 
 ## Database → Handler → Client
 
-Types flow from your Drizzle schema through handlers to the client without any manual annotations:
+Select the fields your handler returns:
 
 ```ts
 // routes/api/users.ts
@@ -47,7 +42,7 @@ await fetch('/api/users', {
 });
 ```
 
-The Drizzle schema defines database columns, runtime validation, handler input types, and client-side type checking all at once. For endpoints that don't map to a table, use any [Standard Schema](./server-routing.md#manual-validators) library.
+For endpoints that don't map to a table, use any [Standard Schema](./server-routing.md#manual-validators) library.
 
 ## Loader → Page Props
 
@@ -335,7 +330,16 @@ import { routeUrl } from 'void/routes';
 
 :::
 
-Links also accept same-page queries and hashes (`?page=2`, `#comments`), and `http://`, `https://`, `mailto:`, and `tel:` URLs. A `routeUrl()` result takes the same query or hash suffix, so `` `${routeUrl('/users/[id]', { params: { id } })}?tab=activity` `` is checked too. Use absolute paths within your app; relative paths such as `../settings` are rejected. Static path segments accept raw text such as `/café menu` or uppercase percent encoding such as `/caf%C3%A9%20menu`.
+A link can include a query or fragment, even when you build its path with `routeUrl()`. For example, you can build a typed link to the activity tab on a user’s profile.
+
+```ts
+import { routeUrl, type RouteUrl } from 'void/routes';
+
+const userId = 42;
+const activityUrl: RouteUrl = `${routeUrl('/users/[id]', { params: { id: userId } })}?tab=activity`;
+```
+
+Use an absolute path within the app, such as `/settings`. On the current page, `?page=2` and `#comments` also work. For a static path like `/café menu`, you can use the text itself or its uppercase percent encoding (`/caf%C3%A9%20menu`). External links accept `http://`, `https://`, `mailto:`, and `tel:`.
 
 With `routing.typedRoutes`, URLs handled only by root dynamic routes (`/[slug]`, `/[...slug]`, or `/[...]`) require `routeUrl()`, for example `routeUrl('/[...slug]', { params: { slug: 'dashboard' } })`. Other declared routes still accept checked URL strings. For a custom 404 page, use [`_not-found`](./pages-routing/errors.md#missing-pages).
 

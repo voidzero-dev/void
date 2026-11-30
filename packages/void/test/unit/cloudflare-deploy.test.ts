@@ -1217,6 +1217,52 @@ it('reaches the native Worker build for VitePress with a configured Void backend
   }
 });
 
+it.each([undefined, 'void'] as const)(
+  'selects Versions API asset redirects with a vinext dependency and appType %s',
+  async (appType) => {
+    const config = { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' };
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*', vinext: '*' } }),
+      'void.config.ts': `export default ${JSON.stringify({
+        inference: { appType, build: 'node build.mjs' },
+        cloudflare: config,
+      })};`,
+      'dist/ssr/wrangler.json': JSON.stringify({ ...config, main: 'index.js' }),
+      'dist/ssr/index.js': 'export default { fetch: () => new Response("hello") };',
+    });
+    const [cloudflareDeployHelpers, cfVersionRunner] = await Promise.all([
+      import('../../src/cli/deploy-cloudflare-helpers.ts'),
+      import('../../src/cli/cf-version-runner.ts'),
+    ]);
+    const connect = cloudflareDeployHelpers.connectCloudflareDeployAccount;
+    const connectAccount = vi
+      .spyOn(cloudflareDeployHelpers, 'connectCloudflareDeployAccount')
+      .mockImplementation(async (options) => {
+        const connection = await connect(options);
+        return connection && { ...connection, usesCf: true, cfUploaderIsPinned: () => true };
+      });
+    const pinSecrets = vi.spyOn(cfVersionRunner, 'createActiveSecretPinner');
+    const { deps } = harness({
+      activateVersion: async () => ({
+        ok: true,
+        versionId: '22222222-2222-4222-8222-222222222222',
+        previewUrl: 'https://site.example.com',
+        previousVersionId: null,
+      }),
+    });
+    try {
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+      expect(pinSecrets).toHaveBeenCalledOnce();
+      expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
+        appType === undefined ? true : undefined,
+      );
+    } finally {
+      pinSecrets.mockRestore();
+      connectAccount.mockRestore();
+    }
+  },
+);
+
 describe('existing Cloudflare site handoff', () => {
   const existing = {
     versionId: 'original',
@@ -7952,42 +7998,45 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     expect(trace).toContain('wrangler:deploy');
   });
 
-  it('persists framework queue bindings before building', async () => {
-    const root = makeProject({
-      'package.json': JSON.stringify({
-        name: 'skapp',
-        dependencies: { '@sveltejs/kit': '2.0.0' },
-      }),
-      'void.json': JSON.stringify({}),
-      'queues/email.ts': [
-        'export const maxBatchSize = 25;',
-        'export const maxBatchTimeout = 10;',
-        'export const maxConcurrency = 2;',
-        'export const maxRetries = 4;',
-        'export const retryDelay = 30;',
-        'export default async function email() {}',
-      ].join('\n'),
-      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'skapp' }, null, 2),
-    });
-    const { deps } = harness();
-    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+  it.each(['@sveltejs/kit', '@tanstack/react-start'])(
+    'persists framework queue bindings before building %s',
+    async (framework) => {
+      const root = makeProject({
+        'package.json': JSON.stringify({
+          name: 'skapp',
+          dependencies: { [framework]: '2.0.0' },
+        }),
+        'void.json': JSON.stringify({}),
+        'queues/email.ts': [
+          'export const maxBatchSize = 25;',
+          'export const maxBatchTimeout = 10;',
+          'export const maxConcurrency = 2;',
+          'export const maxRetries = 4;',
+          'export const retryDelay = 30;',
+          'export default async function email() {}',
+        ].join('\n'),
+        'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'skapp' }, null, 2),
+      });
+      const { deps } = harness();
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
-    expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
-      queues: {
-        producers: [{ binding: 'QUEUE_EMAIL', queue: 'skapp-email' }],
-        consumers: [
-          {
-            queue: 'skapp-email',
-            max_batch_size: 25,
-            max_batch_timeout: 10,
-            max_concurrency: 2,
-            max_retries: 4,
-            retry_delay: 30,
-          },
-        ],
-      },
-    });
-  });
+      expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
+        queues: {
+          producers: [{ binding: 'QUEUE_EMAIL', queue: 'skapp-email' }],
+          consumers: [
+            {
+              queue: 'skapp-email',
+              max_batch_size: 25,
+              max_batch_timeout: 10,
+              max_concurrency: 2,
+              max_retries: 4,
+              retry_delay: 30,
+            },
+          ],
+        },
+      });
+    },
+  );
 
   it('clears removed framework concurrency from generated config and the lock before building', async () => {
     const root = makeProject({

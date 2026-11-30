@@ -59,7 +59,7 @@ set `CF_ACCESS_APP_URL` to that same HTTPS origin. The local token helper uses
 `cloudflared` to refresh its Access session before Vite starts; automation can
 supply `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` instead.
 
-See [Platform Development](../../../docs/guide/platform-development.md) for the
+See [Platform Development](../../meta/development/README.md) for the
 full setup and source-runtime workflow. The core platform installer does not
 install the dashboard; running this app locally does not add it to an installation.
 

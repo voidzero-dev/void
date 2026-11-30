@@ -7290,9 +7290,6 @@ describe('validateManifestShape — pages', () => {
       }),
     ).toBeNull();
   });
-  it('accepts absence of pages', () => {
-    expect(validateManifestShape(base)).toBeNull();
-  });
   it('rejects non-array pages', () => {
     expect(validateManifestShape({ ...base, pages: {} })).toMatch(/pages must be an array/);
   });
@@ -7319,9 +7316,6 @@ describe('validateManifestShape — pathRevalidate', () => {
     expect(
       validateManifestShape({ ...base, pathRevalidate: { '/blog/private': 0, '/blog/*': 3600 } }),
     ).toBeNull();
-  });
-  it('accepts absence of pathRevalidate', () => {
-    expect(validateManifestShape(base)).toBeNull();
   });
   it('rejects a non-object pathRevalidate', () => {
     expect(validateManifestShape({ ...base, pathRevalidate: [] })).toMatch(

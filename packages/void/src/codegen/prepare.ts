@@ -4,7 +4,7 @@ import { join } from 'pathslash';
 import { analyzeApplication } from '../application-routing.ts';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
 import { generateVoidAuthDatabaseModule, generateVoidAuthDrizzleSchema } from '../auth/drizzle.ts';
-import { getDatabaseCasing, readConfig } from '../config.ts';
+import { getDatabaseAuthDateType, getDatabaseCasing, readConfig } from '../config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { loadLocalEnv } from '../shared/env.ts';
 import { generateAuthTypes } from './auth-types.ts';
@@ -121,6 +121,7 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   if (authEnabled) {
     const authRuntime = {
       dialect,
+      authDateType: getDatabaseAuthDateType(config),
       providers: config.auth?.providers ?? null,
       userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)),
     };

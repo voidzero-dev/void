@@ -50,6 +50,14 @@ void db migrate
 void deploy
 ```
 
+### Auth date columns
+
+If an auth field stores a birthday, you may need to save dates before 1970. Set `database.authDateType` to `"datetime"` to generate `DATETIME(3)` columns. New MySQL starters already use this setting. If you omit it, Void generates `TIMESTAMP(3)`.
+
+To switch an existing database, run `void db generate` and review the migration. Try it on a copy of the database in the same session time zone as your app. Check your stored dates, including session expirations, before committing the migration and applying it with `void db migrate`.
+
+### Applying migrations on Cloudflare
+
 For direct Cloudflare deploys, export the production `DATABASE_URL` in the shell running `void deploy --platform cloudflare`. Void uses it to provision Hyperdrive and apply pending checked-in migrations before uploading the Worker; it is not written to the Worker config.
 
 Only one migration run changes a database at a time, whether it comes from `void db migrate`, `void db reset`, the reset that `void db seed` does before it loads data, `void deploy --platform cloudflare`, or a `void deploy` of any project that uses the database. Better Auth's table changes run inside the same run. Another run waits for it, up to about 20 seconds for a command that connects with `DATABASE_URL` and about 2 minutes for a `void deploy` to the Void platform, then stops with an error that asks you to try again.

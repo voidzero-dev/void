@@ -13,6 +13,7 @@ import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
+import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
 import { decodePagePath, isSameOrigin } from './url.ts';
 
@@ -103,6 +104,8 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   prefetchDefaultStrategy?: LinkPrefetchValue;
   /** Reuse successful GET page shells on later visits, refreshing stale shells in the background. */
   cacheVisitedPageData?: boolean;
+  /** Restore saved scroll positions on back/forward and reload. Defaults to `true`. */
+  scrollRestoration?: boolean;
 };
 
 export type PageNavigationResult<Component = unknown> = {
@@ -313,13 +316,31 @@ async function fetchPageResponse(
   }
 }
 
-function restoreScroll(scrollPosition: VisitOptions['_scrollPosition'], hash: string): void {
+function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement | null {
+  // Markdown headings can use the encoded fragment as their literal ID.
+  const target = document.getElementById(fragment);
+  if (target || !decodeFragment || !fragment.includes('%')) {
+    return target;
+  }
+  try {
+    return document.getElementById(decodeURIComponent(fragment));
+  } catch {
+    // A malformed escape has no decoded target.
+    return null;
+  }
+}
+
+function restoreScroll(
+  scrollPosition: VisitOptions['_scrollPosition'],
+  hash: string,
+  decodeFragment = false,
+): void {
   if (scrollPosition) {
     window.scrollTo(scrollPosition.x, scrollPosition.y);
     return;
   }
   if (hash) {
-    const el = document.getElementById(hash.slice(1));
+    const el = findHashTarget(hash.slice(1), decodeFragment);
     if (el) {
       el.scrollIntoView();
       return;
@@ -348,6 +369,7 @@ export async function createPageNavigationEngine<Component>(
     prefetchDefaultCacheFor: PREFETCH_DEFAULT_CACHE_FOR,
     prefetchDefaultStrategy: PREFETCH_DEFAULT_STRATEGY = false,
     cacheVisitedPageData: CACHE_VISITED_PAGE_DATA = false,
+    scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
   const matchRoute = (url: string) =>
@@ -369,9 +391,9 @@ export async function createPageNavigationEngine<Component>(
   let _htmlDeferredRegistry: DeferredRegistry | null = null;
   let _currentFetchUrl = window.location.pathname + window.location.search;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
-  let initialScrollPosition: { x: number; y: number } | null = null;
+  let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
-  const scrollRestoration = createScrollRestoration();
+  const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
 
   async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
@@ -742,7 +764,7 @@ export async function createPageNavigationEngine<Component>(
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
-    restoreScroll(options._scrollPosition, hash);
+    restoreScroll(options._scrollPosition, hash, !SCROLL_RESTORATION && options._popstate === true);
   }
 
   async function loadNavigationShell(
@@ -1200,7 +1222,11 @@ export async function createPageNavigationEngine<Component>(
 
       requestAnimationFrame(() => {
         if (!preserveScroll) {
-          restoreScroll(options._scrollPosition, commitTarget.hash);
+          restoreScroll(
+            options._scrollPosition,
+            commitTarget.hash,
+            !SCROLL_RESTORATION && options._popstate === true,
+          );
         }
       });
       return true;
@@ -1431,16 +1457,17 @@ export async function createPageNavigationEngine<Component>(
     },
 
     commitInitialRender() {
-      const saved = initialScrollPosition;
-      initialScrollPosition = null;
+      const saved = initialScroll;
+      initialScroll = null;
       scrollRestoration.commit();
       if (saved && _nextNavigationId === 0) {
-        window.scrollTo(saved.x, saved.y);
+        // A reset runs after the render, once a client-rendered page has its hash target.
+        restoreScroll(saved === 'reset' ? null : saved, window.location.hash, saved === 'reset');
       }
     },
 
     start() {
-      initialScrollPosition = scrollRestoration.start();
+      initialScroll = scrollRestoration.start();
 
       initClientHead(initialPageData.head);
 
@@ -1459,16 +1486,33 @@ export async function createPageNavigationEngine<Component>(
         delete deferredWindow.__deferredQueue;
       }
 
+      if (!SCROLL_RESTORATION) {
+        // A document resumed from the back-forward cache keeps its old offset, and the
+        // browser may not dispatch popstate for it.
+        window.addEventListener('pageshow', (e) => {
+          if (!e.persisted) {
+            return;
+          }
+          if (scrollRestoration.ready) {
+            restoreScroll(null, window.location.hash, true);
+          } else {
+            // The initial render has not committed, so its hash target may not exist yet.
+            initialScroll = 'reset';
+          }
+        });
+      }
+
       window.addEventListener('popstate', (e) => {
         const url = window.location.pathname + window.location.search + window.location.hash;
         const saved = scrollRestoration.pop(e.state);
         if (!scrollRestoration.ready && url === initialUrl) {
-          initialScrollPosition = saved;
+          // With restoration off, an unkeyed state keeps the reset the document load found.
+          initialScroll = SCROLL_RESTORATION ? saved : (saved ?? initialScroll);
           return;
         }
         const options = {
           preserveState: true,
-          _scrollPosition: saved,
+          _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
         };
         if (popStateHandler) {

@@ -285,7 +285,7 @@ Void restores recorded triggers along with the code. Versions without a complete
 
 #### Clear a deployment with a candidate at 0%
 
-A failed deploy can leave the live version at 100% and a candidate at 0%.
+If `void deploy` reports two versions, one at 100% and one at 0%, the live version is still serving all traffic. To clear the unused candidate before retrying, check the deployment in Cloudflare.
 
 1. Pause other deploys and let any in progress finish. In the Cloudflare dashboard, select the account and Worker named in the error, then open **Deployments**.
 2. Confirm **Active Deployment** still shows the exact versions and percentages Void reported. Continue only if the 0% version is unused, including by version overrides.

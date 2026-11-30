@@ -252,22 +252,6 @@ export function registerSharedClientTests({
     }
   });
 
-  it('keeps the current path for a query-only Link', async ({ expect }) => {
-    const page = await newPage();
-    try {
-      await page.goto(BASE + '/link-behavior');
-      await waitForHydration(page);
-      await page.evaluate(() => {
-        (window as TestWindow).__SPA_MARKER = true;
-      });
-      await page.getByTestId('query-only-link').click();
-      await page.waitForURL(BASE + '/link-behavior?view=compact');
-      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
-    } finally {
-      await page.context().close();
-    }
-  });
-
   it('Link matches absolute URLs consistently during SSR and hydration', async ({ expect }) => {
     const page = await newPage();
     const hydrationErrors: Array<string> = [];
@@ -317,8 +301,12 @@ export function registerSharedClientTests({
       assert(match, 'Expected inline page data for the link page.');
       const pageUrl = deserializePageData<{ url: string }>(match[1]).url;
       expect(pageUrl).toBe('/link-behavior');
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
       await page.getByTestId('query-only-link').click();
       await page.waitForURL(BASE + '/link-behavior?view=compact');
+      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
       await page.waitForSelector('[data-testid="query-only-link"][aria-current="page"]');
       expect(await links()).toEqual([...expected.slice(0, 3), ['?view=compact', 'page', '']]);
     } finally {
@@ -689,10 +677,22 @@ export function registerSharedClientTests({
   // rendered data, so separate list/detail browser contexts add no coverage.
   it('browser back/forward navigation', async () => {
     const page = await newPage();
+    const errors: Array<string> = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (
+        message.type() === 'error' ||
+        (message.type() === 'warning' && /\[Vue warn\]|hydrat/i.test(message.text()))
+      ) {
+        errors.push(message.text());
+      }
+    });
 
     try {
       await page.goto(BASE + '/');
       await waitForHydration(page);
+      expect(await page.locator('h1').textContent()).toContain('Welcome');
+      expect(errors).toEqual([]);
       await page.evaluate(() => {
         (window as TestWindow).__SPA_MARKER = true;
       });

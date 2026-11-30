@@ -10,6 +10,8 @@ Declare your environment variables in `env.ts`, then read them through `env` fro
 
 Create `env.ts` at the project root:
 
+For a package with `"type": "commonjs"` in `package.json`, use `env.mts`.
+
 ```ts
 import { defineEnv, number, string, url } from 'void/env';
 

@@ -5,7 +5,7 @@ outline: deep
 
 # Receiving Email {#inbound}
 
-Receive mail with handlers in the top-level `email/` directory. Inbound handlers require a native Void app; framework and Node.js, Bun, or Deno builds do not support them.
+In a native Void app on Cloudflare, create inbound mail handlers in the top-level `email/` directory.
 
 ```ts
 // email/_default.ts — fallback for any unmatched recipient
@@ -61,7 +61,7 @@ Files are matched against the local-part of the `To` address (the portion before
 
 The first pattern that matches wins. Within a shape, a literal tag beats a captured tag — `support+vip@` reaches `support+vip.ts`, and every other `support+…@` reaches `support+[ticket].ts`. Handlers of the same shape are tried alphabetically.
 
-If nothing matches and there's no `_default.ts`, control returns to Cloudflare and the sender receives a non-delivery report. Nested folders under `email/` are ignored — the recipient is a flat string, not a path.
+If nothing matches and there's no `_default.ts`, control returns to Cloudflare and the sender receives a non-delivery report. Place handlers directly under `email/`.
 
 ## Threaded replies {#threaded-replies}
 

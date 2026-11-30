@@ -7,9 +7,11 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path/posix';
 import { fileURLToPath } from 'node:url';
@@ -357,9 +359,57 @@ try {
         mkdirSync(join(fixture, 'public'), { recursive: true });
         writeFileSync(join(fixture, 'public/packed.txt'), label);
         await run(process.execPath, [vite, 'build'], fixture);
+        if (framework === 'svelte') {
+          const adapter = join(fixture, 'node_modules/@void/svelte');
+          const manifest = JSON.parse(readFileSync(join(adapter, 'package.json'), 'utf8'));
+          const rootExport = manifest.exports['.'];
+          assert.equal(Object.keys(rootExport)[0], 'types');
+          mkdirSync(join(fixture, 'src'), { recursive: true });
+          const probe = join(fixture, 'src/packed-svelte-root.mts');
+          writeFileSync(
+            probe,
+            `import { Form, Link } from '@void/svelte';
+import type { ComponentProps } from 'svelte';
+// @ts-expect-error Form requires a model
+export const missingForm: ComponentProps<typeof Form> = {};
+// @ts-expect-error Link href excludes numbers
+export const wrongHref: ComponentProps<typeof Link>['href'] = 123;
+export const href: ComponentProps<typeof Link>['href'] = '/';
+`,
+          );
+          const require = createRequire(join(root, 'packages/svelte/package.json'));
+          const ts = createRequire(require.resolve('svelte2tsx'))('typescript');
+          const program = ts.createProgram([probe], {
+            module: ts.ModuleKind.Node16,
+            target: ts.ScriptTarget.ES2022,
+            strict: true,
+            customConditions: ['svelte'],
+          });
+          const directory = realpathSync(adapter);
+          assert(program.getSourceFile(join(directory, rootExport.types)));
+          for (const file of program.getSourceFiles()) {
+            if (file.fileName.startsWith(directory + '/')) {
+              assert(file.isDeclarationFile, file.fileName);
+            } else if (file.fileName !== probe) {
+              continue;
+            }
+            const errors = program.getSemanticDiagnostics(file);
+            assert.equal(
+              errors.length,
+              0,
+              errors
+                .map((error) => String(ts.flattenDiagnosticMessageText(error.messageText, '\n')))
+                .join('\n'),
+            );
+          }
+        }
         await run(
           process.execPath,
-          [join(fixture, 'node_modules/typescript/bin/tsc'), '--noEmit'],
+          [
+            join(fixture, 'node_modules/typescript/bin/tsc'),
+            '--noEmit',
+            ...(framework === 'svelte' ? ['--customConditions', 'svelte'] : []),
+          ],
           fixture,
         );
         if (useVitePlus) {

@@ -167,7 +167,7 @@ const response = await ai.provider('openai').fetch('/chat/completions', {
 });
 ```
 
-If the signal aborts while you read a streaming response, reading it rejects with the signal's reason instead of ending with a `void:error` event.
+If you cancel while reading the stream, the read rejects with `signal.reason`. Catch it where you read the response. An aborted stream won’t send a final `void:error` event.
 
 ### OpenAI
 

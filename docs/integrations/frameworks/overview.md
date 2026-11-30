@@ -5,11 +5,9 @@ outline: deep
 
 # Meta-Frameworks
 
-Keep your framework's routes and rendering, and add Void for databases, storage, jobs, and deployment. The guides in this section show how to connect each framework to Void.
+Use your framework’s routes and rendering with Void’s [database](../../guide/database.md), [storage](../../guide/storage.md), and [deployment](../../guide/deployment.md).
 
-Add `voidPlugin()` to the framework's Vite config. It detects resource usage, generates database types, manages migrations, and prepares the app for `void deploy`.
-
-TanStack Start and React Router use the Cloudflare Vite plugin provided by Void. SvelteKit, Nuxt, Analog, and Astro use their own Cloudflare adapters. The setup differs, but your framework continues to handle routing and rendering.
+Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Router use the Cloudflare plugin included with Void. SvelteKit, Nuxt, Analog, and Astro use their own Cloudflare integrations.
 
 ![void relationships with meta frameworks and deployment targets](./void-relationships.svg)
 
@@ -30,17 +28,17 @@ In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`.
 
 ## Feature Support
 
-With `voidPlugin()` added to the framework's Vite config, frameworks get most of the same backend/platform features as [Void apps](../../guide/app-types.md#void-apps):
-
 - **Binding inference:** D1, KV, R2, AI, and queues are detected from source code.
 - **Typed database:** query types come from your Drizzle schema.
 - **Migrations:** local D1 is updated on dev startup, and migrations are validated and deployed with `void deploy`.
-- **Runtime helpers:** `void/db`, `void/kv`, `void/storage`, and `void/ai` give you typed access to Cloudflare bindings in dev and production.
+- **Runtime helpers:** [`void/db`](../../guide/database.md), [`void/kv`](../../guide/kv.md), [`void/storage`](../../guide/storage.md), and [`void/ai`](../../guide/ai.md) give you typed access to Cloudflare bindings in dev and production.
 - **Environment variables:** TanStack Start, React Router, and vinext support validated values from [`void/env`](#environment-variables).
-- **Auth:** Void-managed auth is not supported in framework mode yet. For now, use Better Auth's official integration for your framework.
-- **Cron jobs:** scheduled handlers via the `crons/` directory.
-- **Queue consumers:** typed producers and consumers via the `queues/` directory.
-- **Revalidation and prerendering:** configure them with [`routing.revalidate`](../../guide/edge/revalidation.md) and [`routing.prerender`](../../guide/edge/prerendering.md) in `void.config.ts`. Void apps can also set these per page in companion `.server.ts` files.
+- **Auth:** Use Better Auth’s integration for your framework.
+- **[Cron jobs](../../guide/jobs.md):** scheduled handlers via the `crons/` directory.
+- **[Queue consumers](../../guide/queues.md):** typed producers and consumers via the `queues/` directory.
+- **Revalidation and prerendering:** configure them with [`routing.revalidate`](../../guide/edge/revalidation.md) and [`routing.prerender`](../../guide/edge/prerendering.md) in `void.config.ts`.
+
+To test a queue consumer in vinext, start the dev server and use the [manual queue trigger](../../guide/queues.md#local-development) with the port it prints and the token in `.void/dev-trigger-token`. Calling `send()` in dev or preview accepts the message without running the local consumer. Keep `queues/` and `env.ts` as they were at build time when using preview.
 
 For framework apps, Void revalidation caches public HTML document responses with both `void deploy` and `void deploy --platform cloudflare`. Client data requests continue to use the framework's own behavior. A response with `Set-Cookie` or `Cache-Control: private`, `no-store`, or `no-cache` is never shared.
 
@@ -74,14 +72,14 @@ export default defineConfig({
 });
 ```
 
-| Field                | Purpose                                                                                                                                                       |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `inference.build`    | Override the default build command                                                                                                                            |
-| `inference.scanDirs` | Directories to scan for binding inference (defaults vary by framework)                                                                                        |
-| `routing.prerender`  | Paths to prerender as static HTML at deploy time                                                                                                              |
-| `routing.revalidate` | Default revalidation TTL in seconds for cached responses                                                                                                      |
-| `inference.bindings` | Override inferred bindings. You only need this if auto-detection is not doing what you want. Accepts `true` or a custom binding name such as `"db": "MY_DB"`. |
-| `routing.notFound`   | **Ignored.** SvelteKit, Nuxt, Analog, and Astro pin `not_found_handling` to `"none"` — the framework worker owns unmatched HTML. `void deploy` warns if set.  |
+| Field                | Purpose                                                                   |
+| -------------------- | ------------------------------------------------------------------------- |
+| `inference.build`    | Override the default build command                                        |
+| `inference.scanDirs` | Directories to scan for binding inference (defaults vary by framework)    |
+| `routing.prerender`  | Paths to prerender as static HTML at deploy time                          |
+| `routing.revalidate` | Default revalidation TTL in seconds for cached responses                  |
+| `inference.bindings` | Enable, disable, or rename an inferred binding.                           |
+| `routing.notFound`   | Configure unmatched routes in SvelteKit, Nuxt, Analog, or Astro directly. |
 
 See [Configuration](../../reference/config.md) for the full reference.
 
@@ -101,7 +99,7 @@ export default defineConfig({
 });
 ```
 
-Existing bindings are preserved. D1, KV, and R2 use local placeholder IDs until deployment. For a project connected directly to Cloudflare, importing `void/ai` adds a remote Workers AI binding during development; [Cloudflare login](../../guide/ai.md#local-development) is required to use it. Direct deployments also include the inferred AI binding.
+For a project connected directly to Cloudflare, Workers AI runs remotely in development. [Sign in to Cloudflare](../../guide/ai.md#local-development) to use it.
 
 Void combines these settings with inferred bindings and records provisioned resource IDs in `void.lock.json`. Commit both files.
 

@@ -11,7 +11,6 @@ import {
 import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { confirm, isCancel, outro, log, text } from '@voidzero-dev/vite-plus-prompts';
 import { basename, dirname, extname, join, relative, resolve } from 'pathslash';
 import type { QueryResult } from 'pg';
 import {
@@ -25,6 +24,7 @@ import type { DatabaseProviderAdapter } from '../database-provider.ts';
 import { resolveLocalD1Target } from '../local-d1.ts';
 import type { LocalD1Target } from '../local-d1.ts';
 import {
+  assertFlatMigrationLayout,
   collectMigrations,
   readJournal,
   stripSqlExt,
@@ -34,7 +34,7 @@ import type { MySqlClient } from '../migrations/runner-mysql.ts';
 import type { SqliteDatabase, SqliteStatement } from '../migrations/runner.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import { detectFramework } from '../plugin-inference.ts';
-import { readProjectPaths } from '../project-paths.ts';
+import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import type { SeedFn } from '../runtime/db/seed.ts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { loadLocalEnv } from '../shared/env.ts';
@@ -69,6 +69,7 @@ import {
 } from './db-export-sequences.ts';
 import type { SeedModuleImporter } from './db-seed-loader.ts';
 import { formatTimestamp } from './gen.ts';
+import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
 import { Buffer } from './node-buffer.ts';
 import { printSuccess, dim, formatCount, formatUrl, getErrorMessage, pc } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
@@ -220,7 +221,16 @@ export async function runDbCommand(
     console.log();
   }
 
-  const dialect = getDatabaseDialect(readConfig(root));
+  const config = readConfig(root);
+  const dialect = getDatabaseDialect(config);
+  if (
+    args.action === 'migrate' ||
+    args.action === 'status' ||
+    args.action === 'reset' ||
+    args.action === 'seed'
+  ) {
+    assertFlatMigrationLayout(resolveProjectPaths(root, config).migrationsDir);
+  }
 
   if (args.action === 'push') {
     await runPush(root, dialect);

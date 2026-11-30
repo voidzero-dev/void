@@ -92,9 +92,7 @@ Action errors that reach a client boundary keep their HTTP status and public mes
 
 ## HTTP exceptions
 
-Throw an `HTTPException` to show a specific error. Void renders the selected `_error` inside the page's layouts at or above the error component's directory, including any named layout at those positions. Deeper layouts are dropped. With `layout = false`, the error renders on its own. To keep a section's navigation, [add an `_error` in that section](#nested-errors).
-
-A suspended account can return `403` with an explanation.
+If a suspended user visits the account page, you can explain why they can’t open it. Throw an `HTTPException` from the loader with the status and message you want them to see.
 
 ```ts
 // pages/account.server.ts
@@ -113,6 +111,8 @@ Use a 4xx or 5xx status; `404` shows `_not-found`. If middleware throws before t
 Error components handle these exceptions on page GET and HEAD requests. API routes and actions keep their own error handling. Return `c.text()` or `c.json()` to send a custom response, or [throw a redirect](../../integrations/hono.md#redirects) to send the visitor elsewhere. Checks that determine the response status must finish before deferred streaming starts.
 
 Use [`c.status()`](./loaders.md#response-status) instead when you want an error status while rendering the requested page with its normal props.
+
+Void renders the error inside the layouts at or above the `_error` file, including named layouts. With `layout = false`, the error renders on its own. To keep a section’s navigation visible, put an `_error` in that section.
 
 ## Nested errors
 
