@@ -58,7 +58,7 @@ it('computes the automatic and explicit scan reserves', () => {
   }
   expect(securityScanReserveNano(deepseek, limits)).toBe(504_000_000);
   expect(securityScanReserveNano('@cf/zai-org/glm-5.3', limits)).toBe(2_208_000_000);
-  expect(securityScanReserveNano('anthropic/claude-opus-5.5', limits)).toBe(7_200_000_000);
+  expect(securityScanReserveNano('anthropic/claude-opus-5.5', limits)).toBe(8_400_000_000);
   expect(securityScanReserveNano('@cf/zai-org/glm-5.3', { ...limits, maxScanUsd: 2.58 })).toBe(
     2_580_000_000,
   );
