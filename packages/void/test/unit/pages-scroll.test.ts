@@ -369,6 +369,21 @@ describe('Pages scroll restoration', () => {
       expect(page.window.scrollTo).not.toHaveBeenCalled();
     });
 
+    it('prefers the literal fragment ID when a decoded target also exists', async () => {
+      const literal = { scrollIntoView: vi.fn() };
+      const decoded = { scrollIntoView: vi.fn() };
+      const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
+        ...disabled,
+        elements: { 'caf%C3%A9': literal, café: decoded },
+        hash: '#caf%C3%A9',
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(literal.scrollIntoView).toHaveBeenCalledOnce();
+      expect(decoded.scrollIntoView).not.toHaveBeenCalled();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
     it('scrolls to the top when a hash has a malformed escape', async () => {
       const page = await setup({ __voidScrollKey: 'earlier' }, undefined, {
         ...disabled,
