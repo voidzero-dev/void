@@ -41,14 +41,9 @@ describe('playground/node-app dev', () => {
   it('serves API routes via Hono in Node.js', async () => {
     const response = await fetch(`${DEV_BASE}/api/hello`);
     expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('application/json');
     const data = await response.json();
     expect(data).toEqual({ message: 'Hello from Node.js!' });
-  });
-
-  it('returns JSON content-type for API routes', async () => {
-    const response = await fetch(`${DEV_BASE}/api/hello`);
-    const contentType = response.headers.get('content-type') ?? '';
-    expect(contentType).toContain('application/json');
   });
 
   it('serves pages with SSR HTML at root', async () => {
