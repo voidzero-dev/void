@@ -40,14 +40,42 @@ export async function runJsonCommandProcess(
         resolve(signal ? 128 + constants.signals[signal] : (status ?? 1));
       });
     });
+    const result = Buffer.concat(chunks).toString('utf8');
     if (code !== 0) {
       process.exitCode = code;
-    } else if (chunks.length > 0) {
-      process.stdout.write(Buffer.concat(chunks));
+    } else if (args[0] === 'deploy' && !isSingleJsonLine(result)) {
+      // A CI step reads one record. Fail rather than exit 0 with no record (the deploy stopped
+      // early) or with extra bytes (project code wrote to fd 3).
+      log.error('deploy: the deploy finished without a single JSON result, so none was printed.', {
+        output: process.stderr,
+      });
+      process.exitCode = 1;
+    } else if (result) {
+      // A reader that closed stdout early (`| true`) gets an exit code, not a stack trace.
+      process.stdout.once('error', (error: NodeJS.ErrnoException) => {
+        log.error(`Could not write the result to stdout: ${error.code ?? error.message}.`, {
+          output: process.stderr,
+        });
+        process.exitCode = 1;
+      });
+      process.stdout.write(result);
     }
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+  }
+}
+
+/** One line holding one JSON value, as `deploy --json` promises. */
+function isSingleJsonLine(text: string): boolean {
+  if (!text.endsWith('\n') || text.indexOf('\n') !== text.length - 1) {
+    return false;
+  }
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
   }
 }
 

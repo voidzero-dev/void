@@ -101,6 +101,11 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
     return runRollbackCommand(root, args.deployId || undefined, args.platform);
   }
   if (args.subcommand === 'preview') {
+    if (args.action === '') {
+      const { printHelpPage } = await import('./help.ts');
+      printHelpPage(['project', 'preview']);
+      return;
+    }
     // A one-off `deploy --platform cloudflare` keeps the saved platform, as for rollback.
     if (args.platform !== 'cloudflare' && !cloudflare) {
       throw new Error(

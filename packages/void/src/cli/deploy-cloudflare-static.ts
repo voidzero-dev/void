@@ -442,7 +442,15 @@ export async function runCloudflareStaticDeploy(
     routing: voidConfig.routing,
     htmlHandling: readWranglerHtmlHandling(rootConfig),
   });
-  const entryPath = join(root, '.void', 'deploy', 'cloudflare', 'static-edge.mjs');
+  // A preview stages apart from production: its config drops the bindings, and a production
+  // deploy running at the same time in this folder must never upload the preview's config.
+  const stagingDirectory = join(
+    root,
+    '.void',
+    'deploy',
+    options.preview === undefined ? 'cloudflare' : 'cloudflare-preview',
+  );
+  const entryPath = join(stagingDirectory, 'static-edge.mjs');
   mkdirSync(dirname(entryPath), { recursive: true });
 
   // Write the static config separately so the root config, with its Worker-only bindings and
@@ -492,7 +500,7 @@ export async function runCloudflareStaticDeploy(
     assertExistingCloudflareConfig(existingWorker, parseRootWranglerConfig(staticConfigPath), true);
   }
 
-  const stagedAssetsDirectory = join(root, '.void', 'deploy', 'cloudflare', 'assets');
+  const stagedAssetsDirectory = join(stagingDirectory, 'assets');
   stageCloudflareStaticAssets({
     sourceDirectory: preset.outputDir,
     destinationDirectory: stagedAssetsDirectory,

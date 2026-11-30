@@ -129,6 +129,12 @@ export async function runCloudflareDeploy(
       [
         'deploy: --preview currently supports static sites and single-page apps only.',
         'This app needs a Worker (server routes, bindings, migrations or secrets), and a Preview would share or skip them. Deploy it without --preview.',
+        // Without a build there is nothing to recognize a static site by.
+        ...(options.skipBuild
+          ? [
+              'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
+            ]
+          : []),
       ].join('\n'),
     );
     return exit(1);

@@ -407,6 +407,10 @@ describe('security', () => {
 });
 
 describe('parseProjectArgs preview', () => {
+  it('opens the preview help when no action is given', () => {
+    expect(parseProjectArgs(['preview'])).toEqual({ subcommand: 'preview', action: '' });
+  });
+
   it('parses preview delete with an optional platform', () => {
     expect(parseProjectArgs(['preview', 'delete', 'pr-64'])).toEqual({
       subcommand: 'preview',

@@ -81,3 +81,13 @@ it('refuses a project that is not deployed to Cloudflare without --platform clou
     'project: Previews from `void deploy --preview` exist only for direct Cloudflare deploys. Add --platform cloudflare.',
   );
 });
+
+it('shows the preview help page when no action is given', async () => {
+  let printed = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    printed += String(chunk);
+    return true;
+  });
+  await runProjectCommand(root, { subcommand: 'preview', action: '' });
+  expect(printed).toContain('void project preview delete <name>');
+});

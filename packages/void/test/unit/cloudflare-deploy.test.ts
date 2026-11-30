@@ -13005,9 +13005,11 @@ describe('runCloudflareDeploy — previews', () => {
     );
     expect(exitCalls).toEqual([]);
     const staged = parseRootWranglerConfig(
-      join(root, '.void/deploy/cloudflare/wrangler-static.json'),
+      join(root, '.void/deploy/cloudflare-preview/wrangler-static.json'),
     );
     expect(staged).toMatchObject({ name: 'spaapp', account_id: 'acc123' });
+    // Production's staging folder is left alone, so a deploy running beside it keeps its bindings.
+    expect(existsSync(join(root, '.void/deploy/cloudflare/wrangler-static.json'))).toBe(false);
     for (const key of ['kv_namespaces', 'd1_databases', 'vars', 'migrations']) {
       expect(staged).not.toHaveProperty(key);
     }
@@ -13111,6 +13113,31 @@ describe('runCloudflareDeploy — previews', () => {
     );
     expect(exitCalls).toEqual([1]);
     expect(output).toContain('--preview currently supports static sites and single-page apps');
+    expect(output).not.toContain('no earlier build was found');
+    expect(wranglerArgs).toEqual([]);
+  });
+
+  it('says a missing build may be the cause with --skip-build', async () => {
+    // A static site whose build output is missing looks like any other app.
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'staticapp' }),
+      'wrangler.jsonc': JSON.stringify({ name: 'staticapp', account_id: 'acc123' }),
+    });
+    const { deps, exitCalls, wranglerArgs } = previewHarness();
+    const output = await captureDeployOutput(() =>
+      expect(
+        runCloudflareDeploy(
+          root,
+          { platform: 'cloudflare', preview: 'pr-64', skipBuild: true },
+          silentCliLog,
+          deps,
+        ),
+      ).rejects.toThrow(ExitError),
+    );
+    expect(exitCalls).toEqual([1]);
+    expect(unwrap(output)).toContain(
+      'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
+    );
     expect(wranglerArgs).toEqual([]);
   });
 });

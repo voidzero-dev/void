@@ -58,3 +58,23 @@ export default {};
   expect(parseError.stdout).toBe('');
   expect(parseError.stderr).toContain('--json is available only with --preview');
 });
+
+it('fails `void deploy --json` when the deploy exits 0 without a record', () => {
+  const root = mkdtempSync(join(tmpdir(), 'void-deploy-json-stdout-'));
+  roots.push(root);
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'staticapp' }));
+  // Project code that ends the process early, as a signal handler calling process.exit(0) can.
+  writeFileSync(join(root, 'void.config.ts'), 'process.exit(0);\nexport default {};\n');
+
+  const result = runVoid(root, [
+    'deploy',
+    '--platform',
+    'cloudflare',
+    '--preview',
+    'pr-1',
+    '--json',
+  ]);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe('');
+  expect(result.stderr).toContain('the deploy finished without a single JSON result');
+});

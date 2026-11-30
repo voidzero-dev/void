@@ -159,17 +159,17 @@ With `--json`, stdout carries one JSON object on a single line (shown formatted 
 }
 ```
 
-| Field           | Type             | Meaning                                         |
-| --------------- | ---------------- | ----------------------------------------------- |
-| `type`          | `"preview"`      | Record type                                     |
-| `workerName`    | `string`         | The Worker the preview belongs to               |
-| `previewName`   | `string`         | The name passed to `--preview`                  |
-| `previewUrl`    | `string`         | Always serves the latest deploy of this preview |
-| `deploymentId`  | `string`         | This deployment                                 |
-| `deploymentUrl` | `string \| null` | Serves only this deployment                     |
+| Field           | Type             | Meaning                                  |
+| --------------- | ---------------- | ---------------------------------------- |
+| `type`          | `"preview"`      | Record type                              |
+| `workerName`    | `string`         | The Worker the preview belongs to        |
+| `previewName`   | `string`         | The name passed to `--preview`           |
+| `previewUrl`    | `string`         | Serves the latest deploy of this preview |
+| `deploymentId`  | `string`         | This deployment                          |
+| `deploymentUrl` | `string \| null` | Serves only this deployment, right away  |
 
-On failure, stdout is empty and the exit code is not 0; read stderr.
+`previewUrl` can take a few seconds to switch to the new deploy, so test `deploymentUrl` in the same job. On failure, stdout is empty and the exit code is not 0; read stderr.
 
-Preview URLs are public. Protect them with [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) when needed. Workers Free allows 100 previews per Worker; beyond that, Cloudflare deletes the one deployed to least recently.
+Preview URLs are public. Protect them with [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) when needed. Workers Free allows 100 previews per Worker and Workers Paid 500; beyond that, Cloudflare deletes the one deployed to least recently.
 
 Remove a preview with [`void project preview delete`](./project.md#void-project-preview-delete-name). See [Pull request previews](../../integrations/cloudflare.md#pull-request-previews) for a GitHub Actions workflow.

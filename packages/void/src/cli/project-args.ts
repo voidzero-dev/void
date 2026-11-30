@@ -210,6 +210,7 @@ export type ProjectArgs =
     }
   | { subcommand: 'requests'; status: string; range: string }
   | { subcommand: 'rollback'; deployId: string; platform?: 'cloudflare' }
+  | { subcommand: 'preview'; action: '' }
   | { subcommand: 'preview'; action: 'delete'; name: string; platform?: 'cloudflare' }
   | { subcommand: 'cancel'; deployId: string }
   | { subcommand: 'delete'; name: string; force: boolean }
@@ -366,6 +367,10 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
   }
 
   if (subcommand === 'preview') {
+    // Picked from the interactive menu, or typed alone: show its help page, as for team.
+    if (rest.length === 0) {
+      return { subcommand, action: '' };
+    }
     const usage = 'project: Usage: void project preview delete <name> [--platform cloudflare].';
     let platform: 'cloudflare' | undefined;
     const positional: Array<string> = [];
