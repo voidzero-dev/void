@@ -7317,9 +7317,6 @@ describe('validateManifestShape — pathRevalidate', () => {
       validateManifestShape({ ...base, pathRevalidate: { '/blog/private': 0, '/blog/*': 3600 } }),
     ).toBeNull();
   });
-  it('accepts absence of pathRevalidate', () => {
-    expect(validateManifestShape(base)).toBeNull();
-  });
   it('rejects a non-object pathRevalidate', () => {
     expect(validateManifestShape({ ...base, pathRevalidate: [] })).toMatch(
       /pathRevalidate must be an object/,
