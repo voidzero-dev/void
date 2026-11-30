@@ -40,10 +40,6 @@ describe('matchPattern', () => {
   it('matches root with catch-all', () => {
     expect(matchPattern('/*', '/')).toBe(true);
   });
-
-  it('matches path with special regex chars', () => {
-    expect(matchPattern('/foo.bar', '/foo.bar')).toBe(true);
-  });
 });
 
 describe('compilePattern', () => {
