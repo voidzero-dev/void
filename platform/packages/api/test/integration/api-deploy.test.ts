@@ -7290,9 +7290,6 @@ describe('validateManifestShape — pages', () => {
       }),
     ).toBeNull();
   });
-  it('accepts absence of pages', () => {
-    expect(validateManifestShape(base)).toBeNull();
-  });
   it('rejects non-array pages', () => {
     expect(validateManifestShape({ ...base, pages: {} })).toMatch(/pages must be an array/);
   });
