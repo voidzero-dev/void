@@ -62,7 +62,7 @@ Content-Type: application/json
 
 Set `cron` to an expression exported by your job. A successful call returns `{ "ok": true }`.
 
-The endpoint requires a local dev trigger token. Void prints a paste-ready curl command with the current token when the dev server starts. The development trigger is unavailable in `vp preview` and `vite preview`.
+Start the dev server and copy the `curl` command it prints. It includes the port and trigger token. You can run the job from a native Void app or a supported framework this way. The trigger is available only on the dev server.
 
 ```bash
 curl -X POST http://localhost:5173/__void/scheduled \
@@ -70,8 +70,6 @@ curl -X POST http://localhost:5173/__void/scheduled \
   -H "x-void-dev-trigger: <printed-token>" \
   -d '{"cron":"0 * * * *","scheduledTime":'"$(date +%s000)"'}'
 ```
-
-The endpoint works in native Void apps and supported meta-frameworks.
 
 ## Deployment behavior
 

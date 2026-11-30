@@ -5,13 +5,9 @@ outline: deep
 
 # Install a Void Platform
 
-A Void platform lets your team deploy apps into a shared Cloudflare account. As an administrator, you install and maintain the platform. Developers connect the Void CLI to its URL, sign in through an enabled login method, and deploy their apps.
+On a Void platform, your team can run `void deploy` against the same Cloudflare account. You install the platform once, choose a sign-in method (GitHub, Google, OIDC, or Cloudflare Access), and share its URL. Each developer connects to that URL and deploys with their own login.
 
-For an individual app, [deploy directly to Cloudflare](/integrations/cloudflare#deploy-to-your-own-cloudflare-account).
-
-Choose GitHub, Google, OIDC, or Cloudflare Access for sign-in.
-
-Configure a shared mail domain and zone to enable the email gateway.
+If your apps need email, configure a shared mail domain and zone. If you’re deploying a single app to your own account, you can [deploy directly to Cloudflare](/integrations/cloudflare#deploy-to-your-own-cloudflare-account).
 
 ## Deployment features
 

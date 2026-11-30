@@ -118,16 +118,44 @@ Every command takes `--project <slug>` (then `VOID_PROJECT`, then the linked pro
 | `resolve`, `reopen`, `severity`, `scan`, `model` (set), `budget` (set) | Project admins and the owner.                                         |
 | `scans`, `check`, `budget` (show)                                      | Collaborators, admins and the owner.                                  |
 
-- `resolve` needs `--reason` and a `--comment` of up to 4,000 characters. Pass several ids to resolve them together.
-- `severity` changes the severity of an open, confirmed finding and needs a `--comment` of up to 4,000 characters. Your value is what everyone sees from then on: later scans do not change it, and if you then resolve it as false-positive or accepted-risk, a scan reporting a higher severity does not reopen it (a change to its file still does). Lowering a critical or high finding to medium or below takes it out of the urgent count, as a resolve does, so it no longer holds a public request. `scan` goes back to the severity the scans report. Leads have no severity; resolved findings must be reopened first.
-- `list` hides leads unless you pass `--leads`. `--format sarif` prints the list as a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) file for code scanning tools, such as GitHub code scanning: `void project security list --format sarif > void-security.sarif`. Resolved findings in it are marked as suppressed. Notes go to stderr.
-- `model` with a third-party model prints the provider notice. Repeat the command with `--accept-provider-notice` to accept it.
-- `budget --usd` cannot exceed the platform limit. `--off` clears this project's own cap.
-- `scan` runs a full scan of the live deployment. It names the model and the most the scan can cost, then asks first; `--json` and non-interactive shells need `--yes`. Monthly caps apply. `--client-assets` also reviews the sources of your client bundles, read from the source maps deployed with them (`app.js.map` next to `app.js`, or the bundle's `sourceMappingURL`). Without deployed source maps it reviews the bundles only. It sends more code, so it can cost more.
-- `check` scans the code in the current folder before you deploy it. It sends only git-tracked files, as they are on disk now (uncommitted edits included); untracked files, secret-like files (`.env*`, keys, `.npmrc`), lockfiles, binaries and media stay on your machine. It lists what it sends, names the model (with the provider notice for a third-party model) and the most it can cost, then asks first; `--json` and non-interactive shells need `--yes`. Up to 10,000 files and 32 MB of code; run it from the app's folder in a large repository. It waits in the scan queue like any scan, monthly caps apply, and the command waits for the result unless you pass `--no-wait`. The result lists what it found but is not saved as project findings: it does not change the findings list, emails, or a public request. The platform keeps it for 30 days; show it again with `void project security check <check-id>`. The command fails when the check ends without a result, for example when the model refuses it.
-- `open` prints a page link that works for 15 minutes and opens it in a browser when run in a terminal. On the page, members can do what the commands above allow their role: comment, resolve, pick the model, set the budget, and bypass a held public request.
+### Review a finding
 
-On a platform without security audits, these commands tell you to ask the administrator to upgrade. They do not apply to direct Cloudflare deployments.
+List urgent findings, then open one by its ID:
+
+```sh
+void project security list --urgent
+void project security show F-12
+```
+
+Use `--leads` to include unconfirmed leads. To export findings to a code scanning tool, run `void project security list --format sarif > void-security.sarif`. The [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) file marks resolved findings as suppressed. CLI notes go to stderr.
+
+If the issue is fixed, use `resolve --reason fixed --comment "<what changed>"`. You can resolve several IDs together. For an open, confirmed finding, use `severity` to adjust the rating. Both commands require a comment of up to 4,000 characters. Reopen a resolved finding before changing its severity.
+
+Your severity override persists across scans. Lowering a high or critical finding to medium or below removes it from the urgent count and from the findings holding a public request. If you then resolve it as false positive or accepted risk, a change to the affected file can reopen it. A higher severity from a later scan alone won’t reopen it. Set the severity to `scan` to use the scanner’s rating again.
+
+### Check local changes or scan a deployment
+
+Run `check` from the app directory to review code before deploying. Run `scan` to review the full live deployment.
+
+```sh
+void project security check
+void project security scan
+```
+
+Both commands name the model and maximum cost before you confirm. Pass `--yes` with `--json` or in a non-interactive shell. Monthly caps apply.
+
+- **Local changes.** `check` lists the Git-tracked files it will send, including uncommitted edits. Untracked files, secret-like files such as `.env*`, keys and `.npmrc`, lockfiles, binaries, and media stay local. The limit is 10,000 files and 32 MB per check. For a larger repository, run it in the app’s subdirectory.
+- **Live deployment.** Add `--client-assets` to review the original sources of browser bundles. Deploy the source map next to the bundle (for example, `app.js.map`) or reference it with `sourceMappingURL`. Without a map, Void reviews the bundle. Sending the additional code can increase the cost.
+
+By default, `check` waits for a result. Use `--no-wait` to return while the check is queued, then read it with `void project security check <check-id>` for up to 30 days. If the model refuses the check or it finishes without a result, the command fails. A local check does not update the project’s findings, send notification emails, or affect a pending request to go public.
+
+### Project settings and browser access
+
+- Use `model` to choose a provider. For a third-party model, read the notice and rerun the command with `--accept-provider-notice`.
+- Use `budget --usd` to set a cap within the platform limit. Use `--off` to clear the project’s own cap.
+- Use `open` to get a browser link valid for 15 minutes. In a terminal it also opens the page. The page uses your project role for comments, resolutions, model and budget changes, and [requests to go public](#void-project-zero-trust).
+
+These commands require security audits on a Void platform. If your installation doesn’t support them, ask its administrator to upgrade.
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 

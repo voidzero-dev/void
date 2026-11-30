@@ -100,7 +100,7 @@ To drop the suffix entirely for a section, including the config's, set the templ
 
 ## Page title templates
 
-A page's `head()` can also return `titleTemplate`. It replaces the template from middleware and config for that page. Use it when a page's title already names the site, such as a home page:
+Our title template adds the site name to every page. The home page already includes it, so we can skip the suffix on that page by returning an empty `titleTemplate` from `head()`.
 
 ```ts
 // pages/index.server.ts
@@ -112,7 +112,7 @@ export const head = defineHead(() => ({
 }));
 ```
 
-With `"titleTemplate": "%s | My Site"` in config, this page produces `<title>My Site | Guides and Tutorials</title>`, while other pages keep the suffix. An empty string drops the template. Any other value replaces it, so `titleTemplate: '%s - Docs'` gives the page its own suffix.
+The browser tab now reads `My Site | Guides and Tutorials`. Other pages still use `%s | My Site`. You can also give a page its own template, such as `%s - Docs`, to override both the middleware and site defaults.
 
 ## Precedence
 

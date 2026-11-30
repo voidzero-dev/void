@@ -81,7 +81,7 @@ dist/
 
 `vite preview` also uses `app.js` to serve your built app locally.
 
-Installed packages that depend on `void` are bundled into `dist/ssr`. If one of their dependencies uses a native addon or reads files next to its own code, add that dependency, in the version the package uses, to your app's `dependencies`. Deploy that dependency with your server.
+Void bundles packages that depend on `void` into `dist/ssr`. If one of those packages loads a native addon or reads files from a dependency at runtime, add that dependency to your app’s `dependencies`. Match the version the package uses and deploy it alongside the server.
 
 ## What Works
 

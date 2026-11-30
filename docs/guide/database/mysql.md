@@ -52,9 +52,9 @@ void deploy
 
 ### Auth date columns
 
-New MySQL starters set `database.authDateType` to `"datetime"` in `void.config.ts`. Generated Better Auth columns then use `DATETIME(3)`, which supports dates before 1970, such as birthdays. Projects that omit the setting continue to generate `TIMESTAMP(3)`.
+If an auth field stores a birthday, you may need to save dates before 1970. Set `database.authDateType` to `"datetime"` to generate `DATETIME(3)` columns. New MySQL starters already use this setting. If you omit it, Void generates `TIMESTAMP(3)`.
 
-If your database already has `TIMESTAMP(3)` auth columns and you choose to switch, generate and review a migration with `void db generate`. Test it on a copy of your database and verify that stored dates, including session expirations, are preserved using the same session time zone as your app. Commit the migration and apply it with `void db migrate`.
+To switch an existing database, run `void db generate` and review the migration. Try it on a copy of the database in the same session time zone as your app. Check your stored dates, including session expirations, before committing the migration and applying it with `void db migrate`.
 
 ### Applying migrations on Cloudflare
 

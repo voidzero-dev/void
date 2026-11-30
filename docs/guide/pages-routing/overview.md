@@ -15,7 +15,7 @@ You can also use your own client-side router and call Void's APIs with [typed fe
 
 In an empty project, `void init` can set up Pages for you. Choose Vite+ or plain Vite, then React, Vue, Svelte, or Solid and a database or static starter. The generated app includes the matching Vite config and page files.
 
-With TypeScript 7 and Vue 3.5’s default compiler, `_error.vue`, `_not-found.vue`, and regular components used by pages fail to compile when `defineProps<T>()` uses a type imported from a relative file or a package. New Vue starters default to TypeScript 6 so these imports work. In existing projects on TypeScript 7, install `typescript@6` or declare the props type in the component. [vuejs/core#15085](https://github.com/vuejs/core/pull/15085)
+New Vue starters use TypeScript 6 so `defineProps<T>()` can import a props type. If you use TypeScript 7 with Vue 3.5’s default compiler and a page, error component, or child component fails on an imported props type, declare the type in the component or install `typescript@6`. [Vue compiler issue](https://github.com/vuejs/core/pull/15085)
 
 If you're adding Pages mode manually, install a framework adapter alongside `void`:
 
@@ -132,9 +132,9 @@ The first request receives rendered HTML. Later navigations run the loader and u
 
 ### After a deploy
 
-After a deployment, navigating from an older tab loads the destination with the new build. Void keeps the query string and fragment and never resubmits a form during recovery.
+Say someone opens your blog, leaves the tab open, and follows a link after you deploy. Void loads the destination as a fresh page so the tab gets the new build. The URL keeps its query string and fragment. If the visitor was submitting a form, Void won’t send it twice.
 
-If a CDN serves stale HTML, recovery can reach an error page. Purge cached HTML on deploy. Prerendered files in an [`output: "static"`](../ssg.md) app use the page's error boundary. Set `deployRecovery: false` in your adapter options to use your own [error boundary](./errors.md) for all pages.
+If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md).
 
 ### Client-only pages
 

@@ -11,9 +11,13 @@ outline: deep
 void domain add <hostname> [--project <name>]
 ```
 
-Add a custom domain to the saved target. For a hosted project, configure the DNS records printed by the CLI. On direct Cloudflare, the command adds the domain route immediately and Cloudflare manages DNS and TLS in the selected account’s zone. Convert a legacy `route` field to a `routes` array first.
+To serve your app at `shop.example.com`, run:
 
-Register each subdomain individually.
+```sh
+void domain add shop.example.com
+```
+
+For a hosted project, add the DNS records printed by the CLI. For a direct Cloudflare deployment, Void adds the domain route immediately and Cloudflare manages DNS and TLS in the selected account’s zone. If your config has a legacy `route` field, convert it to a `routes` array first. Register each subdomain individually.
 
 ## `void domain delete` {#void-domain-delete}
 

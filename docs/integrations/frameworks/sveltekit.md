@@ -91,6 +91,8 @@ Use Void resources in server load functions, actions, and API routes. For authen
 
 ### Database
 
+For a `/users` page, load the rows in `+page.server.ts`. SvelteKit passes the result to the page as `data.users`.
+
 ```ts
 // src/routes/users/+page.server.ts
 import { users } from '@schema';

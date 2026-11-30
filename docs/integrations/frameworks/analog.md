@@ -82,6 +82,8 @@ Use Void resources in page server loaders, actions, and API routes. For authenti
 
 ### Database
 
+To show the users from your database on an Analog page, query your `users` table in its server loader.
+
 ```ts
 // src/app/pages/users.server.ts
 import type { PageServerLoad } from '@analogjs/router';

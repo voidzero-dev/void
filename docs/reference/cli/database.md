@@ -92,11 +92,25 @@ void db execute --json "select count(*) as total from users; select id from user
 ]
 ```
 
-Each entry has the same shape as a D1 result and as an entry of `wrangler d1 execute --json`:
+In the example above, the first entry contains the count and the second contains the selected ID. Each entry has the same fields as a D1 result or `wrangler d1 execute --json`:
 
-- `results`: the rows the statement returned, or `[]`. `NULL` prints as `null`, numbers and text keep their types, and binary values print as arrays of bytes. An integer outside ±9007199254740991, which a JSON number cannot hold exactly, prints as a string of its digits, and infinite or not-a-number values print as `"Infinity"`, `"-Infinity"` and `"NaN"`. PostgreSQL `bigint` and `numeric` values print as strings, in arrays too, and numbers in `json` and `jsonb` values keep the digits the database returned. MySQL dates and times print as the text MySQL returns, such as `"2024-01-02 03:04:05.123456"`. A remote D1 database returns values as D1's API reports them. A MySQL `CALL` is one entry, with the rows of every result set the procedure returns. So are an `EXECUTE` of a prepared `CALL`, and a compound statement that MariaDB runs outside a stored program, such as `BEGIN NOT ATOMIC ... END` or `IF ... END IF`.
-- `success`: `true` for a statement that ran.
-- `meta`: what the database reports about the statement. D1 databases report D1's metadata, such as `changes` and `last_row_id` (locally `changes`, `last_row_id` and `duration`). PostgreSQL reports `command` and `rowCount`, and MySQL reports `affectedRows` and `insertId` for a statement that changes data.
+- `results` contains the rows, or an empty array if the statement returned none.
+- `success` is `true` for a statement that ran.
+- `meta` contains the database’s statement metadata. Local D1 reports `changes`, `last_row_id`, and `duration`. Remote D1 returns the D1 API’s values. PostgreSQL reports `command` and `rowCount`. MySQL reports `affectedRows` and `insertId` for writes.
+
+When reading results from a script, use these representations:
+
+| Database value                                      | JSON output                                         |
+| --------------------------------------------------- | --------------------------------------------------- |
+| SQL `NULL`, text, ordinary numbers                  | `null`, strings, and numbers                        |
+| Binary data                                         | An array of bytes                                   |
+| Integers outside the safe range (±9007199254740991) | A string containing the digits                      |
+| Non-finite numbers                                  | `"Infinity"`, `"-Infinity"`, or `"NaN"`             |
+| PostgreSQL `bigint` and `numeric`                   | Strings, including inside arrays                    |
+| Numbers inside PostgreSQL `json` or `jsonb`         | JSON numbers with the digits returned by PostgreSQL |
+| MySQL dates and times                               | Strings such as `"2024-01-02 03:04:05.123456"`      |
+
+A MySQL `CALL` can return several result sets. Their rows appear together in one entry. This also applies to a prepared `CALL` and to MariaDB compound statements such as `BEGIN NOT ATOMIC … END` or `IF … END IF` run outside a stored program.
 
 `--json` is not available for a direct Cloudflare D1 import of a file larger than 100 KB, which returns no rows. On a Void platform D1 database, `--remote --json` runs one statement per command; a `CREATE TRIGGER` counts as one statement. On MySQL, `--json` stops without running anything when it cannot tell which results belong to which statement:
 

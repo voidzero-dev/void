@@ -128,7 +128,9 @@ Disable the domain assignment and record cleanup. Zone resources used by another
 void email status --platform cloudflare
 ```
 
-Check the domain configured in `email.from`: permissions, sending, and the email binding, plus routing and handler addresses when the app has `email/` handlers. Exits unsuccessfully when setup is incomplete or cannot be verified. Sending-only apps need an onboarded sending domain. Apps with inbound handlers can be ready on Workers Free with sending limited to verified destinations; run `void email setup --platform cloudflare` after upgrading to Workers Paid.
+Use this command to check whether the domain in `email.from` is ready to send. It checks your permissions and email binding. If the app has `email/` handlers, it also checks routing and handler addresses. An incomplete or unverifiable setup gives a nonzero exit status.
+
+On Workers Free, an app with inbound handlers can be ready to send to verified recipients. A sending-only app needs a domain onboarded for Email Sending. After upgrading to Workers Paid, run `void email setup --platform cloudflare`.
 
 `void email status` reads only your own Cloudflare account, so `--platform cloudflare` is required. On the Void platform, use `void email usage` and `void email destinations`.
 

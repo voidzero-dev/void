@@ -33,7 +33,7 @@ void init [--tsconfig] [--github] [--git | --no-git]
           [--toolchain <name>] [--framework <name>] [--starter <name>] [--deploy <target>]
 ```
 
-Set up a new or existing Void project. In an empty directory, choose Vite+ or Vite, a framework, and a D1, PostgreSQL, MySQL, or Static Pages starter. For a package with `"type": "commonjs"`, starters use `vite.config.mts` and inferred env schemas use `env.mts`. The new app's `void.config.ts` turns on [`routing.typedRoutes`](../config.md#routing-typedroutes).
+Run `void init` in an empty directory to choose your toolchain, framework, starter, and deployment target. New apps enable [typed routes](../config.md#routing-typedroutes). In a CommonJS package, Void writes `vite.config.mts` and uses `env.mts` for an inferred environment schema.
 
 Pass your choices as flags to scaffold from a script or coding agent:
 
@@ -51,7 +51,7 @@ npm create void@latest my-app -- --toolchain vite-plus --framework react --start
 
 `npm create void <name>` takes a single directory name and creates it inside the current directory. Use up to 63 characters from `a-z`, `0-9`, and `-`, with a letter or digit at each end.
 
-When stdin is not a terminal, init ignores piped answers and keeps existing database settings. For full init, pass `--deploy` unless the project already has a saved deployment target. Use `--deploy none` for local setup, or run `void connect <url> --no-login` before choosing a Void platform.
+For a script or coding agent, pass flags directly. Without a terminal, `void init` ignores piped answers and keeps the project’s existing database settings. Pass `--deploy none` for local setup or choose a deployment target with `--deploy` unless one is already saved. For a team platform, run `void connect <url> --no-login` first.
 
 Use a terminal to add demo code through init. For a supported deployment target, see [GitHub Actions deployment](../../guide/deployment.md#github). To associate your app with a Void platform project, see [project linking](./project.md#void-project-link-name).
 
@@ -61,13 +61,9 @@ Vite+ projects install dependencies through `vp install`; no global Vite+ instal
 
 In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add.
 
-The wizard also sets up TypeScript, agent instructions, environment declarations, and a deployment target. Choose Cloudflare, a Void platform, or skip deployment setup. If you skip sign-in, run `void connect` when you're ready. See [Quick Start](../../guide/quickstart.md).
+The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).
 
-Every init run sets up coding agents. New projects get a minimal `AGENTS.md`
-pointing to `node_modules/void/docs/`. Existing projects prompt before the file
-is created, appended to, or updated; CI and non-interactive runs leave existing
-projects' instructions unchanged. Skills are linked for detected agents. See
-[Coding Agents](../../integrations/agents.md).
+For coding agents, a new project gets an `AGENTS.md` that points to `node_modules/void/docs/`. In an existing project, interactive setup asks before editing that file. CI and other non-interactive runs leave it alone. Void also links skills for the agents it detects. See [Coding Agents](../../integrations/agents.md).
 
 Outside an existing repository or workspace package, Void offers to initialize Git. Use `--git` to initialize without a prompt or `--no-git` to skip it. CI requires `--git` to initialize. Workspace packages do not accept these flags.
 

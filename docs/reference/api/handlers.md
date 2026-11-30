@@ -224,7 +224,7 @@ interface RenderAssetTags {
 
 ## `defineHead<P>(handler)` {#definehead-p-handler}
 
-Type-safe wrapper for the page `head()` export in `.server.ts` files. It returns a [`HeadConfig`](./types.md#headconfig). Provides [`CloudContext`](./types.md#cloudcontext) typing for the first argument and generic props typing for the second.
+Use `defineHead<Props>()` in a page’s `.server.ts` file when its title or metadata comes from the loader. The callback receives the request’s [`CloudContext`](./types.md#cloudcontext) and the loader props, and returns a [`HeadConfig`](./types.md#headconfig). Here the browser tab uses the title of the post being read.
 
 ```ts
 import { defineHandler, defineHead } from 'void';

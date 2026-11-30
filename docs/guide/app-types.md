@@ -5,9 +5,9 @@ outline: deep
 
 # Supported App Types
 
-Choose a [Void app](#void-apps) for file-based routes and pages, a [meta-framework integration](#meta-frameworks) for an existing framework app, or a [static deployment](#pre-built-static-sites) for prebuilt files.
+If you’re starting with file-based routes and pages, build a [Void app](#void-apps). If you already use a Vite-based framework, keep its routing and add a [framework integration](#meta-frameworks). For a site that builds to a directory of HTML, CSS, and JavaScript, you can [deploy those files](#pre-built-static-sites) directly.
 
-The type is auto-detected from your project structure, or you can set it explicitly in [`void.config.ts`](../reference/config.md).
+Void detects the app type from your project. You can also set it in [`void.config.ts`](../reference/config.md).
 
 ## Void Apps
 

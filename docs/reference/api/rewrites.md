@@ -9,7 +9,9 @@ Use the Hono context to [rewrite a request](../../guide/edge/rewrites.md) or rea
 
 ## `c.rewrite(destination)` {#c-rewrite-destination}
 
-Re-dispatches the current request at `destination` and returns the resulting `Response`. The browser keeps the original URL. If `destination` has no query string, the original request query is preserved. If `destination` includes a query string, it replaces the original query. `destination` must start with `/`; known generated routes autocomplete via [`RewriteDestination`](#rewritedestination), while arbitrary strings remain accepted for dynamic paths.
+Serve the response from another route while keeping the original URL in the browser. For example, `c.rewrite("/search")` keeps the incoming query, while `c.rewrite("/search?q=void")` replaces it with `?q=void`.
+
+Use a path starting with `/`. [`RewriteDestination`](#rewritedestination) suggests known routes in your editor and accepts strings for paths you build at runtime.
 
 Pass a [`RouteDestination`](./types.md#route-types) object to check the route pattern and its parameters:
 

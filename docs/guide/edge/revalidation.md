@@ -5,15 +5,13 @@ outline: deep
 
 # Revalidation (ISR)
 
-[Incremental Static Regeneration (ISR)](https://vercel.com/docs/incremental-static-regeneration) caches rendered pages for a time you choose.
+A public product page can serve the same HTML to several visitors. With [Incremental Static Regeneration (ISR)](https://vercel.com/docs/incremental-static-regeneration), you choose how long that HTML stays fresh. Once it’s stale, visitors can keep reading the cached page while Void renders the next version.
 
-Use revalidation with [Void SSR](../ssr.md), [Pages mode](../pages-routing/overview), or a [supported SSR framework](../../integrations/frameworks/overview.md). For framework apps, Void caches public HTML document responses, not framework data requests.
-
-Set `routing.isr: false` in `void.config.ts` to disable all ISR and edge prerendering. Build-time [static generation](../ssg.md) remains available.
+Use revalidation with [Void SSR](../ssr.md), [Pages mode](../pages-routing/overview), or a [supported SSR framework](../../integrations/frameworks/overview.md). In a framework app, Void caches public HTML documents. The framework handles its own data requests.
 
 ## Enabling revalidation
 
-Add a `routing.revalidate` field to `void.config.ts` with a TTL in seconds:
+To keep a rendered page fresh for one minute, set `routing.revalidate` to `60` in `void.config.ts`. The value is in seconds.
 
 ```json
 {
@@ -23,7 +21,7 @@ Add a `routing.revalidate` field to `void.config.ts` with a TTL in seconds:
 }
 ```
 
-Setting `revalidate` to `0` disables revalidation (equivalent to plain SSR).
+Set the TTL to `0` to render on each request. To turn off ISR and edge prerendering across the app, set `routing.isr: false`. You can still generate [static HTML at build time](../ssg.md).
 
 ## Per-path revalidation
 

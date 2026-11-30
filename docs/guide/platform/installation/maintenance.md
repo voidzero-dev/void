@@ -116,9 +116,10 @@ An upgrade validates the runtime, applies supported pending migrations, deploys 
 
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
 
-Before starting, Void checks access to the installation's Cloudflare account, Workers, and existing R2 buckets. It lists every missing permission at once and names the credential Cloudflare rejected. If the management credential is rejected, set `CLOUDFLARE_API_TOKEN` to a management token scoped to that account and retry. This overrides the installation's saved management token.
+If the upgrade reports a permission error, look for the credential name. Void checks access to the Cloudflare account, Workers, and existing R2 buckets before it starts, and lists the missing permissions together.
 
-With browser login, Void uses the runtime token for AI Gateway: `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN`, or the one saved on this machine. If an error names the runtime token, set `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN` to a valid runtime token, or set `CLOUDFLARE_API_TOKEN` to a management token with **Account → AI Gateway → Edit**. Void then uses that token instead of browser login.
+- **Management token.** Set `CLOUDFLARE_API_TOKEN` to a valid management token scoped to the installation’s account, then retry. It overrides the saved token.
+- **Runtime token.** With browser login, Void uses the runtime token for AI Gateway. Set `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN` to replace the token saved on this machine. You can also use a management token with **Account → AI Gateway → Edit** in `CLOUDFLARE_API_TOKEN` to switch from browser login.
 
 Some upgrades pause application traffic until the new version passes health checks. If a command fails while traffic is paused:
 
@@ -126,7 +127,7 @@ Some upgrades pause application traffic until the new version passes health chec
 2. Fix the reported problem.
 3. Run the printed resume command with the same runtime. Traffic resumes when it succeeds.
 
-If the upgrade adds the security scan scheduler, Void pauses traffic while it provisions the new Durable Object class. Once Cloudflare creates the class, resume the upgrade with the same runtime if it stops. Cloudflare can no longer activate an older API Worker that lacks the class.
+An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
 
 ::: details Migration safety, credential rotation, and rollback
 

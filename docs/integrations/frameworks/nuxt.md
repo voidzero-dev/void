@@ -78,6 +78,8 @@ Use Void resources in server routes and middleware. For authentication, use your
 
 ### Database
 
+To serve a list of users at `/api/users`, query the `users` table in a Nuxt server route.
+
 ```ts
 // server/api/users.get.ts
 import { users } from '@schema';

@@ -302,7 +302,7 @@ WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use
 
 ### `storage.locationHint`
 
-Choose a preferred region when Void creates your app's R2 bucket, on either a Void platform or a direct Cloudflare deployment:
+If most of your users are in Asia Pacific, you can ask Cloudflare to create your app’s R2 bucket near them. Set `locationHint` before the first deployment that uses R2. This works on both direct Cloudflare and Void platform deployments.
 
 ```json
 { "storage": { "locationHint": "apac" } }
@@ -310,7 +310,7 @@ Choose a preferred region when Void creates your app's R2 bucket, on either a Vo
 
 Supported hints are `apac` (Asia Pacific), `eeur` (Eastern Europe), `enam` (Eastern North America), `weur` (Western Europe), `wnam` (Western North America), and `oc` (Oceania). Cloudflare treats these as [best-effort location hints](https://developers.cloudflare.com/r2/reference/data-location/), not data residency guarantees.
 
-The project setting overrides the platform's default. Without either, Cloudflare chooses automatically. This only affects new buckets: changing the hint never moves or replaces an existing bucket. Apps that do not use R2 create no bucket.
+Void uses your project’s hint first, then the platform default. If neither is set, Cloudflare chooses the location. Changing the hint later leaves existing buckets where they are. Void creates a bucket only for apps that use R2.
 
 ### `worker`
 
@@ -623,4 +623,4 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 
 #### `inference.outputDir`
 
-Output directory for static deploys, relative to the project root. Only relevant when `inference.appType` is `"spa"` or `"static"`. Defaults to `"dist"`, or `"dist/client"` when the project depends on `void`, because `voidPlugin()` writes browser files there and server files to `dist/ssr`.
+Set this to the directory your build writes, relative to the project root, when `inference.appType` is `"spa"` or `"static"`. The default is `dist`. In an app that depends on `void`, the default is `dist/client`, where `voidPlugin()` builds the browser files.

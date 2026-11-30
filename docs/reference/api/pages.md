@@ -104,13 +104,20 @@ export default defineConfig({
 
 ### Vue app setup {#vue-app-setup}
 
-Set `voidVue({ appSetup: './src/vue-app.ts' })` in your Vite config to install Vue plugins, provide values, or configure the app before it renders. Default-export a synchronous setup function from that file. Void calls it on the server for each request that renders a Vue app, and in the browser before mounting the page app and each island app.
+To use a Pinia store in your Vue pages, install `pinia` in your app. Then set `appSetup` to the path of a setup module, relative to the project root.
 
-Guard browser APIs in the setup module with `if (!import.meta.env.SSR)`.
+```ts
+// vite.config.ts
+import { voidVue } from '@void/vue/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
 
-Return optional synchronous `dehydrate()` and `hydrate(state)` functions to transfer state for server-rendered pages with hydration enabled. Void calls `dehydrate()` as soon as the page finishes rendering, before running deferred callbacks. When `dehydrate()` returns a value, Void includes it in the initial HTML and passes it to `hydrate(state)` before mounting the page app.
+export default defineConfig({
+  plugins: [voidPlugin(), voidVue({ appSetup: './src/vue-app.ts' })],
+});
+```
 
-Each island in the browser starts with the state its own `setup(app)` creates. Pass server data to islands as props, including any values that the page or its loaders changed on the server.
+Create the store inside `setup(app)` so each server request gets its own instance. The optional `dehydrate()` and `hydrate(state)` functions let the browser start with the state the server used to render the page.
 
 ```ts
 // src/vue-app.ts
@@ -129,6 +136,10 @@ export default function setup(app: App) {
   };
 }
 ```
+
+Void calls `setup(app)` on the server for each request that renders a Vue app, and in the browser before mounting the page or an island. Keep setup and both state functions synchronous. Guard browser-only APIs with `if (!import.meta.env.SSR)`.
+
+For a hydrated page, `dehydrate()` runs after rendering and before deferred callbacks. Its return value goes into the HTML, then `hydrate(state)` restores it before the page mounts. Each island gets its own store from `setup(app)`. Pass any server values an island needs as props.
 
 ### Vue Runtime {#vue-runtime}
 

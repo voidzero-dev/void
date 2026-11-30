@@ -5,14 +5,14 @@ outline: deep
 
 # Edge Prerendering
 
-Prerender pages at deploy time so the first visitor receives cached HTML.
+Render a page during deployment and its first visitor can read the cached HTML immediately. Void already does this for two kinds of pages:
 
 - [Markdown pages](../pages-routing/markdown.md) are auto-prerendered.
 - [Island pages](../pages-routing/islands) with no companion loader and no dynamic params are also auto-prerendered.
 
 ## Static pages (no params)
 
-Export `prerender = true` from the companion `.server.ts` file:
+To prerender your About page, export `prerender` from its companion `.server.ts` file.
 
 ```ts
 // pages/about.server.ts

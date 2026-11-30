@@ -330,7 +330,16 @@ import { routeUrl } from 'void/routes';
 
 :::
 
-Links also accept same-page queries and hashes (`?page=2`, `#comments`), and `http://`, `https://`, `mailto:`, and `tel:` URLs. A `routeUrl()` result takes the same query or hash suffix, so `` `${routeUrl('/users/[id]', { params: { id } })}?tab=activity` `` is checked too. Use absolute paths within your app; relative paths such as `../settings` are rejected. Static path segments accept raw text such as `/café menu` or uppercase percent encoding such as `/caf%C3%A9%20menu`.
+A link can include a query or fragment, even when you build its path with `routeUrl()`. For example, you can build a typed link to the activity tab on a user’s profile.
+
+```ts
+import { routeUrl, type RouteUrl } from 'void/routes';
+
+const userId = 42;
+const activityUrl: RouteUrl = `${routeUrl('/users/[id]', { params: { id: userId } })}?tab=activity`;
+```
+
+Use an absolute path within the app, such as `/settings`. On the current page, `?page=2` and `#comments` also work. For a static path like `/café menu`, you can use the text itself or its uppercase percent encoding (`/caf%C3%A9%20menu`). External links accept `http://`, `https://`, `mailto:`, and `tel:`.
 
 With `routing.typedRoutes`, URLs handled only by root dynamic routes (`/[slug]`, `/[...slug]`, or `/[...]`) require `routeUrl()`, for example `routeUrl('/[...slug]', { params: { slug: 'dashboard' } })`. Other declared routes still accept checked URL strings. For a custom 404 page, use [`_not-found`](./pages-routing/errors.md#missing-pages).
 

@@ -72,7 +72,7 @@ Deploys and rollbacks wait until a project's protection change is finished. If o
 
 ## Scan Before Public
 
-If you turn on [scan before a project goes public](./security-audits.md#scan-before-public), making a protected project public no longer takes effect at once. The project stays protected until a scan of its live deployment finds no urgent finding, or until an allowed person bypasses the scan with a reason. Deploys keep working while the request waits.
+With [scan before a project goes public](./security-audits.md#scan-before-public) enabled, `void project zero-trust public` opens a request. The app stays protected while Void scans its live deployment. It can go public after a scan finds no urgent issues, or after an authorized bypass. Your team can keep deploying while the request is open.
 
 While it is on, `void platform zero-trust disable` and public-only configuration are refused. Turn the gate off first with `void platform security public-gate off`. In the administrator UI, **Disable** and the public-only option are unavailable, and **Make project public** says that the project stays protected until the scan passes.
 

@@ -172,7 +172,7 @@ Import attributes require `"module": "ESNext"` in your `tsconfig.json`:
 
 ## Hydration Strategies
 
-Put Svelte `<svelte:head>` content in a page or layout. Svelte matches head blocks by component, so islands that hydrate independently can claim another instance's head tags. If the tags do not match, Svelte can remount the island and reset its DOM state.
+In Svelte, put `<svelte:head>` in a page or layout. If multiple copies of an island each set head tags, Svelte can remount an island during hydration and reset its inputs.
 
 The `island` attribute value controls _when_ the component hydrates:
 

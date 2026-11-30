@@ -39,18 +39,10 @@ export default defineConfig({
 
 For React Router v7, set `future.v8_viteEnvironmentApi` to `true` in `react-router.config.ts` to enable the Vite Environment API.
 
-### 4. Deploy
-
-```bash
-void connect --platform cloudflare
-void deploy
-```
-
-`void connect` signs you in to Cloudflare, asks which account to use, and saves it as the deploy target. To deploy to a Void platform run by your team instead, see [Deployment](../../guide/deployment.md).
-
-If you use React Router 8 and `react-router.config.ts` sets `prerender`, tell Void to build with React Router's CLI:
+If you use React Router 8 with `prerender` in `react-router.config.ts`, set the build command before your first deployment:
 
 ```ts
+// void.config.ts
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
@@ -58,13 +50,24 @@ export default defineConfig({
 });
 ```
 
-Otherwise `void deploy` runs `vite build` (or `vp build` with Vite+), which doesn't exit after React Router 8 prerenders ([remix-run/react-router#15427](https://github.com/remix-run/react-router/issues/15427)), so the deploy never reaches the upload.
+This lets the build finish after prerendering so Void can upload the app. The default Vite build can stay open at that point. [React Router issue](https://github.com/remix-run/react-router/issues/15427)
+
+### 4. Deploy
+
+```bash
+void connect --platform cloudflare
+void deploy
+```
+
+On the first command, sign in and select your Cloudflare account. `void deploy` builds the app and publishes it to that account. To deploy to your team’s Void platform, see [Deployment](../../guide/deployment.md).
 
 ## Using Void Features
 
 Use Void resources in loaders and actions. For authentication, use your framework’s Better Auth integration.
 
 ### Database
+
+To show the users in your database, query the `users` table in the route’s `loader`. React Router passes the result to the route component.
 
 ```tsx
 import { users } from '@schema';
@@ -80,7 +83,7 @@ export async function loader({}: Route.LoaderArgs) {
 
 See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
-In dev and preview, `send()` succeeds but doesn't run this app's queue handler. In dev, run the handler with the [manual queue trigger](../../guide/queues.md#local-development), using the dev server's port and the token in `.void/dev-trigger-token`. Preview reads `queues/` and `env.ts` from the source tree, so don't change them between the build and preview.
+To run a queue consumer locally, start the dev server and use the [manual queue trigger](../../guide/queues.md#local-development). Use the dev server’s port and the token in `.void/dev-trigger-token`. Calling `send()` in dev or preview accepts the message without running the consumer. Preview reads `queues/` and `env.ts` from your project, so keep both as they were when you built the app.
 
 ### Environment Variables
 

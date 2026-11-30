@@ -5,7 +5,7 @@ outline: deep
 
 # Quickstart
 
-Create a Void app, run it locally, and deploy it. You can also [add Void to an existing Vite app](#adding-to-an-existing-vite-app).
+Let’s build a small app with a `/api/hello` route, call it from the browser, and deploy it. If you already have a Vite app, you can [start there](#adding-to-an-existing-vite-app).
 
 ## Create an app
 
@@ -41,13 +41,11 @@ vpx void init
 
 :::
 
-If `pnpm add` stops with `ERR_PNPM_IGNORED_BUILDS`, run `pnpm void init` anyway. Setup writes the build permissions Void needs to `pnpm-workspace.yaml`.
+Choose your UI framework, a starter, and a deployment target. For this example, choose D1 if you want a database you can run locally. You can connect your Cloudflare account now or skip deployment setup until the app is running.
 
-Choose your UI framework, a starter, and a deployment target. Vite+ is the default build tool. D1 is a good first database: it runs locally without a separate database server. Choose Cloudflare to deploy to your own account, or skip deployment setup for now.
+By default, setup installs Vite+ for the project and keeps your package manager and lockfile. With pnpm, `pnpm create void my-app` can create the directory and configure build permissions in one step.
 
-You do not need to install Vite+ globally. Setup preserves your existing package-manager versions and lockfiles.
-
-With pnpm, `pnpm create void my-app` also creates the project directory and configures native build permissions for you.
+If `pnpm add` reports `ERR_PNPM_IGNORED_BUILDS`, continue with `pnpm void init`. It writes the required permissions to `pnpm-workspace.yaml`.
 
 ## Run locally
 
@@ -89,7 +87,7 @@ export const GET = defineHandler(() => {
 });
 ```
 
-Visit `http://localhost:5173/api/hello` to see the response. From your client code, call it with Void's typed fetch:
+Open `http://localhost:5173/api/hello`. You should see `{"message":"Hello from Void"}`. Now call the same route from your client code.
 
 ```ts
 import { fetch } from 'void/client';
@@ -97,7 +95,7 @@ import { fetch } from 'void/client';
 const { message } = await fetch('/api/hello');
 ```
 
-The file path defines the URL, and the handler defines the response type. Change `message` in the handler and TypeScript checks the client against the new shape.
+Hover over `message` in your editor. TypeScript knows it’s a string because that’s what the handler returns. Try renaming it to `greeting` in the handler. TypeScript will point you to the client code that still reads `message`.
 
 Database starters also include `db/schema.ts`. Its Drizzle schema defines your tables and query types; Void runs a local database and provisions one when you deploy.
 

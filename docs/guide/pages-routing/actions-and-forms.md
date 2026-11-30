@@ -34,9 +34,9 @@ Middleware does not run again after the action. To change [shared data](./layout
 
 ## Form
 
-Pair `Form` with `useForm` to submit values. Inputs stay editable when a submission fails. `Form` shows an alert above the fields when there is an error. The alert shows the action error from `form.error` when present and joins the messages from `form.errors` otherwise.
+A `Form` submits the values you manage with `useForm`. For example, the form below sends a name and email address to the `/users` action. If the action rejects the email, the user can correct it and submit again without retyping their name.
 
-Import `Form` from your adapter. Pass `form` and optionally set `method` to `"put"`, `"patch"`, or `"delete"`. The default is `"post"`. Use `renderError` for custom action-error text (a snippet in Svelte). Field messages use the alert with or without `renderError`.
+Import `Form` from your adapter and pass it the `form` object. The default method is `"post"`. Set `method` to `"put"`, `"patch"`, or `"delete"` for other actions.
 
 ## `useForm`
 
@@ -133,7 +133,9 @@ export default function CreateUser() {
 
 :::
 
-The types are inferred from your action's `withValidator()` schema in the companion `.server.ts` file. If no validator is defined, the body type falls back to `Record<string, unknown>`, and you still get URL autocomplete.
+The validator in `index.server.ts` supplies the types for `name` and `email`. Without a validator you still get URL completion, and the body type is `Record<string, unknown>`.
+
+`Form` displays `form.error` in an alert above the inputs. If there’s no action error, it joins the field messages from `form.errors` in the same alert. Use `renderError` to customize the action-error text (a snippet in Svelte). Field messages still appear in the alert.
 
 ### `useForm` API
 
@@ -156,7 +158,7 @@ The types are inferred from your action's `withValidator()` schema in the compan
 | `clearErrors(...fields)`         | Clear validation errors. Field names autocomplete. Clearing a parent field also clears the errors of its nested fields.                                                                                  |
 | `clearError()`                   | Clear `error`.                                                                                                                                                                                           |
 
-Use `setError()` for client-side validation. Editing a value clears its error and the errors of the nested values that changed with it. Fields you did not change keep their errors.
+For a nested field, call `form.setError('profile.name', 'Please enter a name')`. Editing that name clears its error and keeps errors on other fields. Call `form.clearErrors('profile')` to clear errors on the whole profile.
 
 For a native React form, use `form.post`, `form.put`, `form.patch`, or `form.delete` as a native form action. For an awaitable mutation, use `action()`. In Vue, Svelte, and Solid, form submissions return `Promise<void>`; catch thrown errors or use your framework's error handling.
 

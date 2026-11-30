@@ -83,7 +83,7 @@ export const prerender = false;
 
 ### Database
 
-Use `void/db` in API routes and server-side code:
+For an API route that returns the current list of users, query the `users` table on each request.
 
 ```ts
 import { users } from '@schema';

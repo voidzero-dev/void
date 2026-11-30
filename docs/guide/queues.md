@@ -113,7 +113,7 @@ export default defineQueue<Message>(async (batch, env) => {
 
 Export each option directly from the queue file as a whole number, such as `export const maxRetries = 5`. Computed values and re-exports aren't supported; repeat shared settings in each queue file.
 
-Use `maxConcurrency` to protect a rate-limited service. See [Cloudflare consumer concurrency](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
+If the email provider in this example can handle two batches at a time, export `maxConcurrency = 2`. Cloudflare can still deliver up to `maxBatchSize` messages in each batch. See [consumer concurrency](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
 
 Void-managed deployments require platform version 1.10.0 or later.
 
@@ -133,9 +133,7 @@ Existing deployments keep their queues and messages. To adopt the new naming, pa
 
 ## Local development
 
-In a native Void app, sending a message locally invokes its consumer.
-
-You can also manually dispatch a batch by POSTing to the dev endpoint Void exposes:
+In a native Void app, sending a message to `queues.emails` on the dev server runs your email consumer. To try a specific batch, send it to the local queue endpoint.
 
 ```
 POST /__void/queue
@@ -143,13 +141,13 @@ Content-Type: application/json
 { "queue": "<queue-name>", "messages": [{ "id": "1", "timestamp": <unix_ms>, "body": <any>, "attempts": 1 }] }
 ```
 
-The endpoint requires a local dev trigger token. Void prints a paste-ready curl command with the current token when the dev server starts. The development trigger is unavailable in `vp preview` and `vite preview`.
+Start the dev server and copy the `curl` command it prints. The command includes the local port and trigger token. This example sends an order confirmation to the `emails` consumer.
 
 ```bash
 curl -X POST http://localhost:5173/__void/queue \
   -H "Content-Type: application/json" \
   -H "x-void-dev-trigger: <printed-token>" \
-  -d '{"queue":"my-queue","messages":[{"id":"1","timestamp":'"$(date +%s000)"',"body":{"hello":"world"},"attempts":1}]}'
+  -d '{"queue":"emails","messages":[{"id":"1","timestamp":'"$(date +%s000)"',"body":{"to":"alice@example.com","subject":"Order confirmed"},"attempts":1}]}'
 ```
 
-In supported meta-frameworks, use the development endpoint to run the consumer with your framework’s bindings. Sending to the queue locally does not invoke it.
+In a supported meta-framework, use the dev endpoint to run the consumer with your framework’s bindings. A local send alone won’t run it. The manual trigger is available in the dev server only.

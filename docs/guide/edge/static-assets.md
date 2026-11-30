@@ -5,11 +5,11 @@ outline: deep
 
 # Static Assets Caching
 
-Void caches static assets on Cloudflare’s edge. Hashed files can be reused across deployments.
+When someone returns to your app after a deploy, their browser can reuse the scripts and styles that haven’t changed. Vite gives a changed file a new name so the browser knows to fetch it.
 
 ## Hashed assets
 
-Files in Vite’s `build.assetsDir` (default `assets/`) have content hashes in their names, such as `assets/app-Ab3xK9.js`. Browsers and the edge can cache them for a year:
+For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files in `build.assetsDir` (default `assets/`) get this header so browsers and the edge can keep them for a year.
 
 ```
 Cache-Control: public, max-age=31536000, immutable

@@ -108,7 +108,7 @@ The setting covers the whole platform. To change it later, see [Change runtime l
 
 ## Choose a default storage location
 
-Set a preferred location for new project R2 buckets:
+If most of your team’s apps serve users in Asia Pacific, you can request that region for new R2 buckets when you install the platform.
 
 ```sh
 void platform install --storage-location apac
@@ -116,7 +116,7 @@ void platform install --storage-location apac
 
 Supported hints are `apac`, `eeur`, `enam`, `weur`, `wnam`, and `oc`. The default is automatic placement by Cloudflare. Projects can override the default with [`storage.locationHint`](/reference/config#storage-locationhint).
 
-To change the default later, use `void platform upgrade <id> --storage-location weur`. Use `--storage-location automatic` to clear it; omitting the flag keeps the current setting. Changes affect only newly created project buckets, not existing buckets or the platform's own asset bucket. Location hints are [best effort](https://developers.cloudflare.com/r2/reference/data-location/), not data residency guarantees.
+To request Western Europe for future buckets, run `void platform upgrade <id> --storage-location weur`. Omit the flag to keep the current setting or use `--storage-location automatic` to let Cloudflare choose. Existing buckets and the platform’s own asset bucket stay in place. If you need a data residency guarantee, a [location hint](https://developers.cloudflare.com/r2/reference/data-location/) alone is insufficient.
 
 ## Finish login configuration
 

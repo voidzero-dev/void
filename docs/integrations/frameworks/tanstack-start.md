@@ -54,6 +54,8 @@ Use Void resources in server functions. For authentication, use your frameworkâ€
 
 ### Database
 
+To fetch your users from a TanStack Start component, define a server function that queries the `users` table.
+
 ```tsx
 import { users } from '@schema';
 import { createServerFn } from '@tanstack/react-start';
@@ -68,7 +70,7 @@ const getUsers = createServerFn().handler(async () => {
 
 See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
-In dev and preview, `send()` succeeds but doesn't run this app's queue handler. In dev, run the handler with the [manual queue trigger](../../guide/queues.md#local-development), using the dev server's port and the token in `.void/dev-trigger-token`. Preview reads `queues/` and `env.ts` from the source tree, so don't change them between the build and preview.
+To run a queue consumer locally, start the dev server and use the [manual queue trigger](../../guide/queues.md#local-development). Use the dev serverâ€™s port and the token in `.void/dev-trigger-token`. Calling `send()` in dev or preview accepts the message without running the consumer. Preview reads `queues/` and `env.ts` from your project, so keep both as they were when you built the app.
 
 ### Environment Variables
 
