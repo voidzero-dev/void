@@ -23,6 +23,7 @@ import {
   liveProject,
   saveSecurityPolicy,
   securityBindings,
+  securityOff,
   storedSecurityPolicy,
 } from './security-fixtures.ts';
 import { askPublic, setupGate } from './security-gate-fixtures.ts';
@@ -91,10 +92,11 @@ async function readPolicy(): Promise<SecurityPolicy> {
 describe('admin security pages', () => {
   it('capability off: shows the install command, hides the nav item, refuses every write (I13)', async () => {
     const { project } = await liveProject(env);
-    expect(text(await (await get('/admin/security', env)).text())).toContain(
+    const offEnv = securityOff(env);
+    expect(text(await (await get('/admin/security', offEnv)).text())).toContain(
       'void platform upgrade --security-audits',
     );
-    expect(text(await (await get('/admin/users', env)).text())).not.toContain('/admin/security');
+    expect(text(await (await get('/admin/users', offEnv)).text())).not.toContain('/admin/security');
     for (const path of [
       '/admin/security/policy',
       '/admin/security/budget',
@@ -102,7 +104,7 @@ describe('admin security pages', () => {
       `/admin/projects/${project.id}/security/model`,
       `/admin/projects/${project.id}/security/rescan`,
     ]) {
-      expect([path, (await post(path, {}, env)).status]).toEqual([path, 501]);
+      expect([path, (await post(path, {}, offEnv)).status]).toEqual([path, 501]);
     }
     expect(await env.db.select().from(operatorEvents)).toEqual([]);
   });

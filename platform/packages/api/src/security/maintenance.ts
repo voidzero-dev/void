@@ -151,7 +151,11 @@ export async function runSecurityMaintenance(
     releaseStrandedSecurityScanReserves(db),
   );
   // After the reaper, so a copy of a scan it just ended goes in the same run.
-  const copiesReaped = await step('runtime copies', 0, () => deps.reapCopies());
+  // A copy needs the scanner, which only the probe sets up and records as the entitlement.
+  // Before the first probe (hosted with Scan never turned on) skip the Cloudflare listing.
+  const copiesReaped = await step('runtime copies', 0, () =>
+    policy.entitlement ? deps.reapCopies() : Promise.resolve(0),
+  );
   // Ended scans keep their cost row while the policy is Off too (Scans screen, spec §16).
   const gatewayCosts = await step('gateway cost', 0, () => deps.gatewayCosts(now));
   // Email rows wait for the alarm whatever the policy says: a lost poke is retried here.
