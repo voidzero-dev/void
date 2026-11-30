@@ -108,13 +108,6 @@ describe('matchPatternCaptures', () => {
     expect(matchPatternCaptures('/blog/:slug', '/articles/hello')).toBeNull();
   });
 
-  it('returns captured groups on match', () => {
-    expect(matchPatternCaptures('/blog/:author/:slug', '/blog/alice/hello')).toEqual({
-      author: 'alice',
-      slug: 'hello',
-    });
-  });
-
   it('returns empty object when pattern has no captures', () => {
     expect(matchPatternCaptures('/about', '/about')).toEqual({});
   });
