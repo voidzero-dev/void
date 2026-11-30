@@ -305,6 +305,12 @@ async function createCloudflarePrerenderRunner(options: {
     mfOptions.r2Buckets = buckets;
   }
 
+  // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.
+  const browserBinding = wranglerConfig.browser?.binding;
+  if (typeof browserBinding === 'string') {
+    mfOptions.browserRendering = { binding: browserBinding };
+  }
+
   // One persistence root for every local resource: miniflare 5 replaced the
   // per-product `d1Persist`/`kvPersist`/`r2Persist` with `resourcePersistencePath`,
   // which it splits into `<root>/d1`, `<root>/kv`, `<root>/r2`. The root is

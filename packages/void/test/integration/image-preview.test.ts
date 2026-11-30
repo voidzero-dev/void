@@ -133,14 +133,13 @@ export const loader = defineHandler(async () => {
     });
     expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
 
-    const page = readdirSync(fixture.root, { recursive: true, encoding: 'utf8' }).find(
-      (file) =>
-        !file.includes('node_modules') &&
-        /(?:^|[\\/])prerendered-image(?:\.html|[\\/]index\.html)$/.test(file),
+    const clientDir = join(fixture.root, 'dist/client');
+    const page = readdirSync(clientDir, { recursive: true, encoding: 'utf8' }).find((file) =>
+      /(?:^|[\\/])prerendered-image(?:\.html|[\\/]index\.html)$/.test(file),
     );
     expect(page, 'prerendered HTML file').toBeDefined();
     const src = /id="prerendered" src="data:image\/png;base64,([^"]+)"/.exec(
-      readFileSync(join(fixture.root, page!), 'utf8'),
+      readFileSync(join(clientDir, page!), 'utf8'),
     )?.[1];
     expect(src, 'image data URL in the prerendered page').toBeDefined();
     const image = decodePng(Buffer.from(src!, 'base64'));
