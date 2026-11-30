@@ -267,6 +267,7 @@ export function pagesPlugin(
           options?.viewTransitions,
           options?.prefetch,
           staticPageData,
+          options?.scrollRestoration,
         );
       },
       config({ isDev }): UserConfig | undefined {
@@ -376,6 +377,7 @@ function generateClientEntry(
   viewTransitions?: boolean,
   prefetch?: PrefetchConfig,
   staticPageData?: StaticPageDataBuildOptions,
+  scrollRestoration?: boolean,
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   const errorHandler = appSetup
@@ -441,6 +443,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     staticPageData: ${!!staticPageData?.enabled},
     staticPageDataFastPath: ${!!staticPageData?.fastPath},
     viewTransitions: ${!!viewTransitions},
+    scrollRestoration: ${scrollRestoration !== false},
     prefetchHoverDelay: ${hoverDelay},
     prefetchDefaultCacheFor: parseCacheFor(${JSON.stringify(cacheFor)}),
     prefetchDefaultStrategy: ${JSON.stringify(defaultStrategy)},

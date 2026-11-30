@@ -173,6 +173,19 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     );
   });
 
+  it.each([
+    [undefined, 'scrollRestoration: true'],
+    [false, 'scrollRestoration: false'],
+  ])('passes scrollRestoration: %s to the client router', async (scrollRestoration, expected) => {
+    const { plugin, write } = setup({ scrollRestoration });
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false });
+    await handler(plugin.buildStart)();
+
+    expect(await handler(plugin.load)('\0virtual:void-pages-client')).toContain(expected);
+  });
+
   it('rescans structural and Markdown changes, invalidating both modules in every environment', async () => {
     const { plugin, pagesDir, write } = setup();
     write(`index.${adapter.extension}`);

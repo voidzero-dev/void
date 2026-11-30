@@ -9,6 +9,7 @@ export type VoidReactOptions = Readonly<{
   react?: Parameters<typeof react>[0];
   viewTransitions?: boolean;
   prefetch?: PrefetchConfig;
+  scrollRestoration?: boolean;
   deployRecovery?: boolean;
 }>;
 

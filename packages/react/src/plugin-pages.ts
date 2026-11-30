@@ -54,6 +54,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.viewTransitions,
         options?.prefetch,
         staticPageData,
+        options?.scrollRestoration,
       );
     },
     async config({ isDev, scan }) {
@@ -219,6 +220,7 @@ function generateClientEntry(
   viewTransitions?: boolean,
   prefetch?: PrefetchConfig,
   staticPageData?: StaticPageDataBuildOptions,
+  scrollRestoration?: boolean,
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
@@ -237,6 +239,7 @@ function generateClientEntry(
 	  staticPageData: ${!!staticPageData?.enabled},
 	  staticPageDataFastPath: ${!!staticPageData?.fastPath},
 	  viewTransitions: ${!!viewTransitions},
+	  scrollRestoration: ${scrollRestoration !== false},
 	  prefetchHoverDelay: ${hoverDelay},
 	  prefetchDefaultCacheFor: parseCacheFor(${JSON.stringify(cacheFor)}),
 	  prefetchDefaultStrategy: ${JSON.stringify(defaultStrategy)},

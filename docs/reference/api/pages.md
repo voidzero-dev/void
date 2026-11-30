@@ -84,7 +84,7 @@ On GET links, `data` adds query parameters to the rendered `href`. Primitive val
 
 ## Shared plugin options
 
-All four adapter plugins accept [`prefetch`](#prefetching), [`viewTransitions`](../../guide/pages-routing/view-transitions.md) to enable animated navigation, and [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy) to control reloading after a deployment (default `true`).
+All four adapter plugins accept [`prefetch`](#prefetching), [`viewTransitions`](../../guide/pages-routing/view-transitions.md) to enable animated navigation, [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) to restore the saved scroll position on back/forward and reload (default `true`), and [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy) to control reloading after a deployment (default `true`).
 
 ## `@void/vue` {#void-vue}
 
