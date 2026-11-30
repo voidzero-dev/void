@@ -5,6 +5,10 @@ import { parseCacheFor } from '../../src/pages/prefetch.ts';
 async function setup(
   state: Record<string, unknown> | null = null,
   storage = new Map<string, string>(),
+  {
+    scrollRestoration,
+    elements = {},
+  }: { scrollRestoration?: boolean; elements?: Record<string, object> } = {},
 ) {
   const frames: Array<FrameRequestCallback> = [];
   const windowStub = Object.assign(new EventTarget(), {
@@ -50,7 +54,7 @@ async function setup(
         ? { textContent: JSON.stringify({ component: 'home', props: {} }) }
         : id === 'app'
           ? { getAttribute: () => null }
-          : null,
+          : (elements[id] ?? null),
     head: { querySelectorAll: () => [], querySelector: () => null },
   });
   const engine = await createPageNavigationEngine({
@@ -67,9 +71,11 @@ async function setup(
     viewTransitions: false,
     prefetchHoverDelay: 75,
     prefetchDefaultCacheFor: parseCacheFor('30s'),
+    scrollRestoration,
   });
+  let popVisit: ReturnType<typeof engine.prepareVisit> | undefined;
   engine.setPopStateHandler((url, options) => {
-    engine.prepareVisit(url, options);
+    popVisit = engine.prepareVisit(url, options);
   });
   return {
     engine,
@@ -77,11 +83,12 @@ async function setup(
     history: historyStub,
     storage,
     frame: () => frames.splice(0).forEach((callback) => callback(0)),
+    popVisit: () => popVisit,
   };
 }
 
-async function departedPage() {
-  const page = await setup({ app: 'retained' });
+async function departedPage(options?: Parameters<typeof setup>[2]) {
+  const page = await setup({ app: 'retained' }, undefined, options);
   page.engine.start();
   page.engine.commitInitialRender();
   const state = structuredClone(page.history.state);
@@ -264,5 +271,89 @@ describe('Pages scroll restoration', () => {
     page.window.scrollY = 640;
     page.window.dispatchEvent(new Event('pagehide'));
     expect([...page.storage]).toEqual([[`void:scroll:${key}`, '{"x":0,"y":640}']]);
+  });
+
+  describe('with scrollRestoration: false', () => {
+    const disabled = { scrollRestoration: false };
+
+    function stubPageFetch() {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+        ),
+      );
+    }
+
+    it('keeps manual browser restoration and saves no positions', async () => {
+      const { state, storage } = await departedPage(disabled);
+      expect(storage.size).toBe(0);
+
+      const page = await setup(state, storage, disabled);
+      page.engine.start();
+      expect(page.history.scrollRestoration).toBe('manual');
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('ignores a position saved while restoration was on', async () => {
+      const { state, storage } = await departedPage();
+      expect(storage.size).toBe(1);
+
+      const page = await setup(state, storage, disabled);
+      page.engine.start();
+      page.engine.commitInitialRender();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('scrolls back/forward visits to the top, ignoring browser-saved coordinates', async () => {
+      const page = await setup(null, undefined, disabled);
+      page.engine.start();
+      page.engine.commitInitialRender();
+      const state = { ...structuredClone(page.history.state), scrollX: 0, scrollY: 900 };
+      stubPageFetch();
+      page.window.scrollY = 3500;
+      const visit = page.engine.prepareVisit('/next');
+      await visit.shell;
+      await visit.commit();
+      page.frame();
+      page.window.scrollTo.mockClear();
+
+      page.window.scrollY = 1200;
+      Object.assign(page.window.location, { pathname: '/', hash: '' });
+      page.history.state = state;
+      page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
+      const back = page.popVisit()!;
+      await back.shell;
+      await back.commit();
+      page.frame();
+      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+      expect(page.storage.size).toBe(0);
+    });
+
+    it('scrolls back/forward visits to the hash target', async () => {
+      const target = { scrollIntoView: vi.fn() };
+      const storage = new Map([['void:scroll:earlier', '{"x":0,"y":700}']]);
+      const page = await setup(null, storage, { ...disabled, elements: { section: target } });
+      page.engine.start();
+      page.engine.commitInitialRender();
+      stubPageFetch();
+      const visit = page.engine.prepareVisit('/next');
+      await visit.shell;
+      await visit.commit();
+      page.frame();
+      page.window.scrollTo.mockClear();
+
+      Object.assign(page.window.location, { pathname: '/', hash: '#section' });
+      const state = { __voidScrollKey: 'earlier' };
+      page.history.state = state;
+      page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
+      const back = page.popVisit()!;
+      await back.shell;
+      await back.commit();
+      page.frame();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    });
   });
 });

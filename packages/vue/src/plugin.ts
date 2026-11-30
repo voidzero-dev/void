@@ -13,6 +13,7 @@ export type VoidVueOptions = Readonly<{
   appSetup?: string;
   viewTransitions?: boolean;
   prefetch?: PrefetchConfig;
+  scrollRestoration?: boolean;
   deployRecovery?: boolean;
 }>;
 

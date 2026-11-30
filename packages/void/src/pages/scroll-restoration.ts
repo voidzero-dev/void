@@ -34,15 +34,19 @@ function currentUrl(): string {
   return window.location.pathname + window.location.search + window.location.hash;
 }
 
-/** Positions belong to the rendered entry, even after the browser starts a traversal. */
-export function createScrollRestoration(): ScrollRestoration {
+/**
+ * Positions belong to the rendered entry, even after the browser starts a traversal.
+ * With `restore` off, entries keep their keys but no position is saved or returned, so
+ * back/forward and reload scroll like a new visit.
+ */
+export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
   let renderedUrl = currentUrl();
   let ready = false;
 
   function read(key: string | null): ScrollPosition | null {
-    if (!key) {
+    if (!restore || !key) {
       return null;
     }
     const position = positions.get(key);
@@ -63,7 +67,7 @@ export function createScrollRestoration(): ScrollRestoration {
   }
 
   function save(): void {
-    if (!ready || !renderedKey) {
+    if (!restore || !ready || !renderedKey) {
       return;
     }
     const position = { x: window.scrollX, y: window.scrollY };
@@ -127,7 +131,7 @@ export function createScrollRestoration(): ScrollRestoration {
         key = newKey();
         history.replaceState({ ...state, __voidScrollKey: key }, '');
       }
-      return newFragment
+      return newFragment || !restore
         ? null
         : (read(key) ?? readPosition({ x: state?.scrollX, y: state?.scrollY }));
     },

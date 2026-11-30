@@ -509,6 +509,40 @@ Void manages scroll position for Pages automatically:
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch entirely.
 
+To open back/forward navigation and reloads like a new navigation, at the hash target or the top of the page, pass `scrollRestoration: false` to the adapter plugin:
+
+::: code-group
+
+```ts [React]
+// vite.config.ts
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact({ scrollRestoration: false })],
+});
+```
+
+```ts [Vue]
+// vite.config.ts
+export default defineConfig({
+  plugins: [voidPlugin(), voidVue({ scrollRestoration: false })],
+});
+```
+
+```ts [Svelte]
+// vite.config.ts
+export default defineConfig({
+  plugins: [voidPlugin(), voidSvelte({ scrollRestoration: false })],
+});
+```
+
+```ts [Solid]
+// vite.config.ts
+export default defineConfig({
+  plugins: [voidPlugin(), voidSolid({ scrollRestoration: false })],
+});
+```
+
+:::
+
 To keep the current scroll position, pass `preserveScroll: true`:
 
 ```ts

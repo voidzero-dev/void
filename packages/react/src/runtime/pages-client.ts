@@ -68,6 +68,7 @@ export type ReactPagesConfig = Readonly<{
   prefetchDefaultCacheFor: CacheForResult;
   prefetchDefaultStrategy?: LinkPrefetchValue;
   cacheVisitedPageData?: boolean;
+  scrollRestoration?: boolean;
   /** Show this fallback for client visits whose destination remains pending at the next paint. */
   navigationFallback?: ComponentType<{ initialPageData: PageObject }>;
 }>;
@@ -856,6 +857,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     prefetchDefaultCacheFor: config.prefetchDefaultCacheFor,
     prefetchDefaultStrategy: config.prefetchDefaultStrategy,
     cacheVisitedPageData: config.cacheVisitedPageData,
+    scrollRestoration: config.scrollRestoration,
     boundaryManifest: config.boundaryManifest,
     dev: config.dev,
   }).catch((error: unknown) => {

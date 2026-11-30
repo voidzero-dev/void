@@ -103,6 +103,8 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   prefetchDefaultStrategy?: LinkPrefetchValue;
   /** Reuse successful GET page shells on later visits, refreshing stale shells in the background. */
   cacheVisitedPageData?: boolean;
+  /** Restore saved scroll positions on back/forward and reload. Defaults to `true`. */
+  scrollRestoration?: boolean;
 };
 
 export type PageNavigationResult<Component = unknown> = {
@@ -348,6 +350,7 @@ export async function createPageNavigationEngine<Component>(
     prefetchDefaultCacheFor: PREFETCH_DEFAULT_CACHE_FOR,
     prefetchDefaultStrategy: PREFETCH_DEFAULT_STRATEGY = false,
     cacheVisitedPageData: CACHE_VISITED_PAGE_DATA = false,
+    scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
   const matchRoute = (url: string) =>
@@ -371,7 +374,7 @@ export async function createPageNavigationEngine<Component>(
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
   let initialScrollPosition: { x: number; y: number } | null = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
-  const scrollRestoration = createScrollRestoration();
+  const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
 
   async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
