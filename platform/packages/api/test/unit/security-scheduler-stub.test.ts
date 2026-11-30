@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vite-plus/test';
+import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { SecurityScanScheduler } from '../../src/security/scheduler.ts';
 
 // I13: with the capability off the scheduler class ships idle and reads no binding.
@@ -11,7 +12,7 @@ it('does no work and reads no binding when the alarm fires with the capability o
         if (key !== 'PLATFORM_CAPABILITIES') {
           throw new Error(`unexpected binding ${String(key)}`);
         }
-        return undefined;
+        return JSON.stringify({ ...getPlatformCapabilities({}), securityAudits: false });
       },
     },
   );

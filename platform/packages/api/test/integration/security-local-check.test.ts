@@ -28,6 +28,7 @@ import {
   saveSecurityPolicy,
   scanResult,
   securityBindings,
+  securityOff,
 } from './security-fixtures.ts';
 
 const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
@@ -124,7 +125,9 @@ describe('local checks (I12)', () => {
     const { archive, request } = tree();
     const path = `/projects/${project.id}/security/checks`;
     expect((await call(path, reader.jwt, { body: request })).status).toBe(403);
-    expect((await call(path, owner.jwt, { body: request, bindings: env })).status).toBe(501);
+    expect(
+      (await call(path, owner.jwt, { body: request, bindings: securityOff(env) })).status,
+    ).toBe(501);
 
     const response = await call(path, owner.jwt, { body: request });
     expect(response.status).toBe(201);

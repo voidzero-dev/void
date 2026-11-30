@@ -15,6 +15,7 @@ import {
   insertSecurityFinding,
   projectWithRoles,
   saveSecurityPolicy,
+  securityOff,
   securityOn,
 } from './security-fixtures.ts';
 import {
@@ -170,7 +171,7 @@ describe('project security routes', () => {
         body,
         bindings,
       });
-    expect((await put({ model: '@cf/zai-org/glm-5.3' }, env)).status).toBe(501);
+    expect((await put({ model: '@cf/zai-org/glm-5.3' }, securityOff(env))).status).toBe(501);
     expect(await env.db.select().from(projectSecuritySettings)).toEqual([]);
 
     const needsNotice = await put({ model: FOREIGN });

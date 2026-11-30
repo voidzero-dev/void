@@ -32,6 +32,7 @@ import {
   liveProject,
   saveSecurityPolicy,
   securityBindings,
+  securityOff,
 } from './security-fixtures.ts';
 import { askPublic, setupGate } from './security-gate-fixtures.ts';
 
@@ -97,7 +98,7 @@ describe('operator security routes', () => {
     ).toBe(409);
     const written = await call('/security/budget', { body });
     expect(written.body).toMatchObject({ ok: true, revision: 5 });
-    expect((await call('/security/budget', { body, bindings: env })).status).toBe(501);
+    expect((await call('/security/budget', { body, bindings: securityOff(env) })).status).toBe(501);
   });
 
   it('resolves and reopens a finding as the installation admin, with a preview first', async () => {

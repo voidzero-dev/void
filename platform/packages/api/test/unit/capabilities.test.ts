@@ -12,7 +12,7 @@ describe('platform capabilities', () => {
       googleOAuth: true,
       managedBuilds: true,
       sandbox: true,
-      securityAudits: false,
+      securityAudits: true,
     });
   });
 

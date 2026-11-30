@@ -1388,9 +1388,11 @@ describe('GET /admin/ (dashboard)', () => {
                 heading.textContent?.startsWith('Builds ('),
               )!.parentElement!;
               const zeroTrust = document.getElementById('zero-trust')!;
+              // Security audits are on in the hosted test env: its section sits in between.
+              const security = document.getElementById('security')!;
               const team = document.getElementById('team')!;
               const ownership = document.getElementById('owner-transfer')!;
-              const sections = [builds, zeroTrust, team, ownership];
+              const sections = [builds, zeroTrust, security, team, ownership];
               return sections.slice(1).map((section, index) => {
                 const previous = sections[index].getBoundingClientRect();
                 return section.getBoundingClientRect().top - previous.bottom;
@@ -1410,11 +1412,11 @@ describe('GET /admin/ (dashboard)', () => {
             const configure = (await zeroTrust
               .getByRole('link', { name: 'Configure Zero Trust' })
               .boundingBox())!;
-            const teamHeading = (await page
-              .locator('#team')
-              .getByRole('heading', { name: 'Team members (1)' })
+            const nextHeading = (await page
+              .locator('#security')
+              .getByRole('heading', { name: 'Security' })
               .boundingBox())!;
-            expect(teamHeading.y - (configure.y + configure.height)).toBeCloseTo(32, 0);
+            expect(nextHeading.y - (configure.y + configure.height)).toBeCloseTo(32, 0);
             expect(configure.width).toBeLessThan((await zeroTrust.boundingBox())!.width);
             const teamTables = page.locator('.void-admin-team-table-scroll');
             expect(await teamTables.count()).toBe(2);

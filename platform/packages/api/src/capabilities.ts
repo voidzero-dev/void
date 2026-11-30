@@ -12,8 +12,8 @@ const HOSTED_CAPABILITIES: PlatformCapabilities = {
   googleOAuth: true,
   managedBuilds: true,
   sandbox: true,
-  // Off until hosted turns it on in wrangler.jsonc (AI binding) and here.
-  securityAudits: false,
+  // The admin Security page turns scanning on (Scan defaults to Off).
+  securityAudits: true,
 };
 
 const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;

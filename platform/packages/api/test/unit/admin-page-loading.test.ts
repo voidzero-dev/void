@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import { expect, it, vi } from 'vite-plus/test';
+import { adminComponents, adminLayoutTree, matchAdminRoute } from '../../src/admin/react/pages.ts';
+import { renderAdminPage } from '../../src/admin/react/server.ts';
 import type { ApiEnv } from '../../src/env.ts';
 
 const { loaded } = vi.hoisted(() => ({ loaded: [] as Array<string> }));
@@ -14,11 +16,9 @@ vi.mock('../../src/admin/react/views/DashboardPage.tsx', () => {
   return { DashboardPage: () => null };
 });
 
+// Top-level imports: a cold import of the admin graph is slow under a loaded test run and
+// must not count toward the test timeout. vi.mock is hoisted, so the views stay unloaded.
 it('loads only requested views and skips them for page-protocol responses', async () => {
-  const { adminComponents, adminLayoutTree, matchAdminRoute } =
-    await import('../../src/admin/react/pages.ts');
-  const { renderAdminPage } = await import('../../src/admin/react/server.ts');
-
   expect(loaded).toEqual([]);
   expect(adminLayoutTree.dashboard).toEqual(['adminLayout']);
   expect(matchAdminRoute('/admin/')).toBe('dashboard');
