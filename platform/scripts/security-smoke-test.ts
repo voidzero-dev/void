@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { Agent } from 'undici';
 import { createIsolatedPlayground } from '../../test/integration-helpers.ts';
 import {
   createApi,
@@ -94,6 +95,7 @@ if (import.meta.main) {
   };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
+  const noHeaderWait = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
   let fixture: ReturnType<typeof prepareSecuritySmokeFixture> | undefined;
   try {
     process.exitCode = await runSecuritySmoke({
@@ -104,7 +106,10 @@ if (import.meta.main) {
           accessId && accessSecret
             ? { 'CF-Access-Client-Id': accessId, 'CF-Access-Client-Secret': accessSecret }
             : {},
-        fetch: globalThis.fetch,
+        // Leaving Off runs a probe that can answer after fetch's default 300-second wait for
+        // headers. Each call still ends by its own timeout signal.
+        fetch: (url, init) =>
+          globalThis.fetch(url, Object.assign({}, init, { dispatcher: noHeaderWait })),
         now: Date.now,
       }),
       origin: target.origin,
@@ -135,5 +140,6 @@ if (import.meta.main) {
     });
   } finally {
     fixture?.cleanup();
+    await noHeaderWait.close();
   }
 }
