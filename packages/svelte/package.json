@@ -19,6 +19,7 @@
   "type": "module",
   "exports": {
     ".": {
+      "types": "./dist/runtime/index.d.ts",
       "svelte": "./src/runtime/index.ts",
       "default": "./src/runtime/index.ts"
     },
@@ -36,7 +37,7 @@
   },
   "scripts": {
     "build": "vp pack",
-    "dev": "vp pack --watch",
+    "dev": "vp pack --watch src/runtime",
     "typecheck": "tsrs --noEmit --rootDir ../.."
   },
   "dependencies": {
@@ -46,6 +47,7 @@
     "@types/node": "catalog:",
     "pathslash": "catalog:",
     "svelte": "catalog:",
+    "svelte2tsx": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "void": "workspace:*"
