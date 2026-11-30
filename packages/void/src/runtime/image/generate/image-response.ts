@@ -1,3 +1,4 @@
+import { observeImageInput } from './input.ts';
 import { renderImage, type RenderOgImageOptions, resolveOgImageOptions } from './render-image.ts';
 import type {
   AnyImageRenderer,
@@ -30,9 +31,8 @@ export class ImageResponse<
       headers.set('content-type', 'image/png');
     }
 
-    // Async templates are already running even while rendering stays lazy.
-    // Observe their rejection now; reading the original input still throws it.
-    void Promise.resolve(element).catch(() => {});
+    // The input's async work is already running even while rendering stays lazy.
+    observeImageInput(element);
 
     super(
       lazyImageBody(() => renderImage(element, imageOptions)),

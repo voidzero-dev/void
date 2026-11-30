@@ -1,4 +1,5 @@
 import type { BrowserRunFontData } from './browser-run/fonts.ts';
+import { observeImageInput } from './input.ts';
 import type {
   AnyImageRenderer,
   DefaultImageRenderer,
@@ -15,6 +16,8 @@ export async function renderImage<
   element: ImageInput,
   options: RenderImageOptions<Renderer, FontFamily>,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  // A renderer can fail before it reads the input.
+  observeImageInput(element);
   const { renderer: selection, ...renderOptions } = options;
   if (!selection) {
     const { browserRunRenderer } = await import('./browser-run/index.ts');

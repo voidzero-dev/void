@@ -1,4 +1,5 @@
 import { html, raw } from '../../../html.ts';
+import { imageInputToString } from '../input.ts';
 import type { ImageInput } from '../types.ts';
 import { browserFontFamily } from './fonts.ts';
 
@@ -17,7 +18,7 @@ export async function imageDocument(
 
   // Hono escapes normal JSX and template interpolations. Authored markup is
   // trusted in both forms; Browser Run still enforces the CSP and disables JS.
-  const body = raw(String(await element.toString()));
+  const body = raw(await imageInputToString(element));
   const fontPolicy = fontCss ? ' font-src https: data:;' : '';
   const styles = raw(
     `${fontCss}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}body{font-family:${browserFontFamily(font)}}${debug ? 'body *{outline:1px solid magenta}' : ''}`,

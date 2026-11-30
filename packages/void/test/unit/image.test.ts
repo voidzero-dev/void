@@ -87,6 +87,22 @@ describe('void/image', () => {
     });
   });
 
+  it('does not call JSX components of a response that is never read', async () => {
+    const component = vi.fn(async () => jsx('p', {}, 'loaded'));
+    const response = new ImageResponse(
+      jsx(
+        'main',
+        {},
+        jsx(component, {}),
+        jsx(Suspense, { fallback: 'loading' }, jsx(component, {})),
+      ),
+      { width: 320, height: 200, renderer: async () => png },
+    );
+    await setImmediate();
+    await response.body?.cancel();
+    expect(component).not.toHaveBeenCalled();
+  });
+
   it('does not start a render if the body is cancelled before reading', async () => {
     const renderer = vi.fn(async () => png);
     const response = new ImageResponse(html`<div>Hello</div>`, {
