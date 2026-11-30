@@ -28,9 +28,9 @@ export default defineConfig({
 });
 ```
 
-For local development, `remote: true` (defaults to `false`) lets `void dev` use Browser Run in your Cloudflare account.
+For local development, `remote: true` (defaults to `false`) lets `void dev` use Browser Run in your Cloudflare account; if you haven't connected the project yet, run `void connect --platform cloudflare`. `vp preview` and build-time [prerendering](./edge/prerendering.md) render with local Chromium.
 
-If you haven't connected the project yet, run `void connect --platform cloudflare`. Rendering uses your account's [Browser Run limits](https://developers.cloudflare.com/browser-run/limits/).
+The binding works with direct Cloudflare deploys and Void platform deploys. Rendering uses the [Browser Run limits](https://developers.cloudflare.com/browser-run/limits/) of the Cloudflare account that hosts your app: your own account with `void deploy --platform cloudflare`, or the platform's account on a Void platform. Deploying an app with Browser Run to a Void platform requires a platform release that supports it; older platforms reject the deployment.
 
 ### JSX Types
 
