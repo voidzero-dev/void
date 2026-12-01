@@ -32,6 +32,7 @@ import {
   PlatformCloudflareApiError,
   PlatformRuntimeTokenEmailPermissionError,
   verifyPlatformRuntimeTokenPermissions,
+  PlatformCloudflarePrerequisiteError,
 } from './platform-cloudflare.ts';
 import type { CloudflareAccount } from './platform-cloudflare.ts';
 import { platformCredentialHelp } from './platform-credential-label.ts';
@@ -391,6 +392,18 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     (await selectAccount(accounts, args.account)) !== existing.account.id
   ) {
     throw new Error('platform: The installation belongs to a different Cloudflare account.');
+  }
+  // Fail before the domain questions when Workers for Platforms is off. Planning
+  // repeats this read and reports permission denials together, so only the
+  // missing-product error stops here.
+  try {
+    await withPlatformProgress('Checking Workers for Platforms', () =>
+      client.listDispatchNamespaces(accountId),
+    );
+  } catch (error) {
+    if (error instanceof PlatformCloudflarePrerequisiteError) {
+      throw error;
+    }
   }
   const recorded = existing?.deployment;
   if (

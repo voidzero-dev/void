@@ -90,6 +90,7 @@ beforeEach(() => {
     { id: 'account', name: 'Account' },
   ]);
   vi.spyOn(PlatformCloudflareClient.prototype, 'listHyperdriveConfigs').mockResolvedValue([]);
+  vi.spyOn(PlatformCloudflareClient.prototype, 'listDispatchNamespaces').mockResolvedValue([]);
   mocks.text.mockImplementation(async ({ defaultValue }) => defaultValue ?? '');
   mocks.select.mockImplementation(async ({ message, options }) =>
     message === 'How should Void set up Hyperdrive?' ||
