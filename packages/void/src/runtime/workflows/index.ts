@@ -25,17 +25,20 @@ export type WorkflowContext<TEnv> = {
 };
 
 /** Options for starting one Workflow instance. */
-export type WorkflowCreateOptions<TParams> = Omit<WorkflowInstanceCreateOptions, 'params'> & {
-  params?: TParams;
-};
+export type WorkflowCreateOptions<TParams> = Omit<WorkflowInstanceCreateOptions, 'params'> &
+  (undefined extends TParams ? { params?: TParams } : { params: TParams });
+
+type WorkflowCreateArguments<TParams> = undefined extends TParams
+  ? [options?: WorkflowCreateOptions<TParams>]
+  : [options: WorkflowCreateOptions<TParams>];
 
 export type WorkflowApi<TClass, TParams> = {
   class: TClass;
   /** @internal Called by Void's generated Worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   /** Start a new instance. Params are validated when the definition has a `params` schema. */
-  create(options?: WorkflowCreateOptions<TParams>): Promise<WorkflowInstance>;
-  create(binding: Workflow, options?: WorkflowCreateOptions<TParams>): Promise<WorkflowInstance>;
+  create(...args: WorkflowCreateArguments<TParams>): Promise<WorkflowInstance>;
+  create(binding: Workflow, ...args: WorkflowCreateArguments<TParams>): Promise<WorkflowInstance>;
   /** Start up to 100 instances. Each instance's params are validated first. */
   createBatch(
     instances: ReadonlyArray<WorkflowCreateOptions<TParams>>,

@@ -17,6 +17,7 @@ import { isWebSocketPatternFile } from './router/websocket.ts';
 import { conventionFileGlobs, isRouteFile } from './shared/convention-files.ts';
 import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
+import { scanWorkflowModules } from './workflows/scan.ts';
 
 const SOURCE_GLOB = '**/*.{ts,tsx,mts,js,jsx,mjs,astro}';
 
@@ -58,7 +59,6 @@ export const DEFAULT_SCAN_DIRS = [
   'crons',
   'email',
   'durable-objects',
-  'workflows',
   'src',
 ] as const;
 
@@ -119,6 +119,8 @@ export type InferenceOptions = {
   environment?: RouteEnvironment;
   /** Also filter Void page files and their `.server` companions by environment. Off for framework apps. */
   filterPages?: boolean;
+  /** Whether the application has a Workflow definition and its convention directory is active. */
+  hasWorkflows?: boolean;
 };
 
 function extractAstroFrontmatter(code: string): string {
@@ -152,9 +154,11 @@ export function inferProjectBindings(
   scanDirs?: ReadonlyArray<string>,
 ): InferredBindings {
   const paths = options?.paths ?? readProjectPaths(root);
-  const dirs =
-    scanDirs ??
-    (paths.sourceDir ? [paths.sourceDir, 'durable-objects', 'workflows'] : DEFAULT_SCAN_DIRS);
+  const hasWorkflows = options?.hasWorkflows ?? scanWorkflowModules(root).length > 0;
+  const dirs = scanDirs ?? [
+    ...(paths.sourceDir ? [paths.sourceDir, 'durable-objects'] : DEFAULT_SCAN_DIRS),
+    ...(hasWorkflows ? ['workflows'] : []),
+  ];
   const allBindings: Array<InferredBindings> = [];
   const scannedFiles = new Set<string>();
   const routesPrefix = `${toSlash(paths.routesDir).replace(/\/$/, '')}/`;

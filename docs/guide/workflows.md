@@ -33,7 +33,7 @@ export default Onboarding;
 
 Default-export the object returned by `defineWorkflow()`. Named-export it too so routes can import it.
 
-TypeScript and JavaScript files are supported. Subdirectories are scanned too, and files or directories starting with `_` are ignored, so keep shared step helpers in files such as `workflows/_email.ts`.
+TypeScript and JavaScript files are supported, including subdirectories. Void discovers default exports created using a helper imported from `void/workflows`. Files and directories starting with `_` are excluded from Workflow discovery.
 
 `run` receives:
 
@@ -56,7 +56,7 @@ export const POST = defineHandler(async () => {
 });
 ```
 
-`create()` accepts the same options as Cloudflare's [`Workflow.create()`](https://developers.cloudflare.com/workflows/build/workers-api/#create), such as `id` and `retention`. Its `params` are typed from your definition. Use `createBatch()` to start up to 100 instances at once.
+`create()` accepts the same options as Cloudflare's [`Workflow.create()`](https://developers.cloudflare.com/workflows/build/workers-api/#create), such as `id` and `retention`. Use `createBatch()` to start up to 100 instances at once. Both methods require `params` when your definition requires a payload.
 
 Check on an instance with `get()`:
 
@@ -154,6 +154,8 @@ export default defineConfig({
   },
 });
 ```
+
+If the generated Cloudflare Workflow name exceeds 64 characters, use this entry to give it a shorter name.
 
 ## Deployment support
 

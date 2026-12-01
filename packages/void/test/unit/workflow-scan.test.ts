@@ -12,6 +12,8 @@ import {
 } from '../../src/workflows/scan.ts';
 
 const roots: Array<string> = [];
+const definition = `import { defineWorkflow } from 'void/workflows';
+export default defineWorkflow({ async run() {} });`;
 
 function createRoot(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'void-workflow-scan-'));
@@ -31,6 +33,16 @@ afterEach(() => {
 });
 
 describe('scanWorkflowModules', () => {
+  it('ignores ordinary modules in the workflows directory', () => {
+    const root = createRoot({
+      'maintenance.ts': 'export default { run() {} }',
+      'unrelated.ts': 'const defineWorkflow = (value) => value; export default defineWorkflow({});',
+    });
+
+    expect(scanWorkflowModules(root)).toEqual([]);
+    expect(() => assertNoWorkflowsForPlatform(root)).not.toThrow();
+  });
+
   it('returns nothing without a workflows directory', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-workflow-scan-'));
     roots.push(root);
@@ -39,7 +51,7 @@ describe('scanWorkflowModules', () => {
   });
 
   it('derives binding, class, and resource names from filenames', () => {
-    const root = createRoot({ 'send-welcome.ts': 'export default {}', 'types.d.ts': '' });
+    const root = createRoot({ 'send-welcome.ts': definition, 'types.d.ts': '' });
     expect(scanWorkflowModules(root)).toEqual([
       {
         filePath: toSlash(join(root, 'workflows', 'send-welcome.ts')),
@@ -52,7 +64,7 @@ describe('scanWorkflowModules', () => {
   });
 
   it('joins nested directories into the name, as queues do', () => {
-    const root = createRoot({ 'order/notifications.ts': 'export default {}' });
+    const root = createRoot({ 'order/notifications.ts': definition });
     expect(scanWorkflowModules(root)).toEqual([
       {
         filePath: toSlash(join(root, 'workflows', 'order', 'notifications.ts')),
@@ -66,18 +78,19 @@ describe('scanWorkflowModules', () => {
 
   it('ignores files and directories starting with an underscore', () => {
     const root = createRoot({
-      'welcome.ts': 'export default {}',
-      '_steps.ts': 'export const send = () => {};',
-      '_lib/email.ts': 'export const send = () => {};',
-      'order/_shared.ts': 'export const total = 0;',
+      'welcome.ts': definition,
+      '_steps.ts': definition,
+      '_lib/email.ts': definition,
+      'order/_shared.ts': definition,
+      'order/ordinary.ts': 'export const total = 0;',
     });
     expect(scanWorkflowModules(root).map((module) => module.relativePath)).toEqual(['welcome.ts']);
   });
 
   it('rejects a nested path and a file that produce the same name', () => {
     const root = createRoot({
-      'order/notifications.ts': 'export default {}',
-      'order-notifications.ts': 'export default {}',
+      'order/notifications.ts': definition,
+      'order-notifications.ts': definition,
     });
     expect(() => scanWorkflowModules(root)).toThrow('duplicate generated name');
   });
@@ -96,14 +109,14 @@ describe('scanWorkflowModules', () => {
 
   it('rejects files that normalize to the same generated names', () => {
     const root = createRoot({
-      'send-welcome.ts': 'export default {}',
-      'send_welcome.ts': 'export default {}',
+      'send-welcome.ts': definition,
+      'send_welcome.ts': definition,
     });
     expect(() => scanWorkflowModules(root)).toThrow('duplicate generated name');
   });
 
   it('rejects Void platform deploys while workflows exist', () => {
-    const root = createRoot({ 'welcome.ts': 'export default {}' });
+    const root = createRoot({ 'welcome.ts': definition });
     expect(() => assertNoWorkflowsForPlatform(root)).toThrow('void deploy --platform cloudflare');
   });
 });
@@ -112,7 +125,29 @@ describe('Cloudflare Workflow names', () => {
   it('prefixes the account-scoped name with the Worker name', () => {
     expect(cloudflareWorkflowName('welcome', 'My_App')).toBe('my-app-welcome');
     expect(cloudflareWorkflowName('welcome')).toBe('welcome');
-    expect(cloudflareWorkflowName('w'.repeat(80), 'app')).toHaveLength(64);
+    expect(cloudflareWorkflowName('w'.repeat(60), 'app')).toHaveLength(64);
+  });
+
+  it('rejects an overlong generated name and accepts an explicit provider name', () => {
+    const modules = [
+      deriveWorkflowResourceIdentity('welcome'),
+      deriveWorkflowResourceIdentity('reporting'),
+    ];
+    const worker = 'w'.repeat(63);
+    expect(() => planWorkflowAdditions([], modules, worker)).toThrow(
+      /64 characters.*cloudflare\.workflows/,
+    );
+    expect(
+      planWorkflowAdditions(
+        modules.map((module) => ({
+          binding: module.bindingName,
+          class_name: module.className,
+          name: module.resourceName,
+        })),
+        modules,
+        worker,
+      ),
+    ).toEqual([]);
   });
 
   it('adds only unconfigured modules and keeps an authored entry for the same class', () => {

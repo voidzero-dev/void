@@ -94,7 +94,6 @@ export function mergeCloudflareConfig(patch: object, fallback: object): WorkerCo
   return result;
 }
 
-/** Translate Void's Wrangler-shaped settings to the configuration that the Cloudflare plugin takes. */
 /** The Worker name a Void app gets when its config does not set one: its package or directory name. */
 export function defaultCloudflareWorkerName(root: string): string {
   const packagePath = join(root, 'package.json');
@@ -110,6 +109,7 @@ export function defaultCloudflareWorkerName(root: string): string {
   );
 }
 
+/** Translate Void's Wrangler-shaped settings to the configuration that the Cloudflare plugin takes. */
 export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): CloudflareConfig {
   const name = defaultCloudflareWorkerName(root);
   const { env, vars, ...base } = raw;

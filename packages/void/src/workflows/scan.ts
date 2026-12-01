@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
 import { globSync } from 'tinyglobby';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
 import { resourceNameWords } from '../shared/resource-name.ts';
+import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 export type WorkflowModule = {
   filePath: string;
@@ -43,11 +44,9 @@ function listWorkflowFiles(directory: string): Array<string> {
     .sort((a, b) => a.localeCompare(b));
 }
 
-export function deriveWorkflowResourceIdentity(name: string): {
-  bindingName: string;
-  className: string;
-  resourceName: string;
-} {
+export function deriveWorkflowResourceIdentity(
+  name: string,
+): Pick<WorkflowModule, 'bindingName' | 'className' | 'resourceName'> {
   const parts = resourceNameWords(name);
   const classBase = parts.map((part) => part[0].toUpperCase() + part.slice(1)).join('');
   return {
@@ -63,11 +62,14 @@ export function deriveWorkflowResourceIdentity(name: string): {
  * uses the resource name alone.
  */
 export function cloudflareWorkflowName(resourceName: string, workerName?: string): string {
-  if (!workerName) {
-    return resourceName;
+  const prefix = workerName?.toLowerCase().replaceAll('_', '-');
+  const name = prefix ? `${prefix}-${resourceName}` : resourceName;
+  if (name.length > 64) {
+    throw new Error(
+      `workflows: generated Workflow name '${name}' exceeds Cloudflare's limit of 64 characters. Choose a shorter name in cloudflare.workflows.`,
+    );
   }
-  const prefix = workerName.toLowerCase().replaceAll('_', '-');
-  return `${prefix}-${resourceName}`.slice(0, 64);
+  return name;
 }
 
 export function scanWorkflowModules(root: string): Array<WorkflowModule> {
@@ -76,24 +78,27 @@ export function scanWorkflowModules(root: string): Array<WorkflowModule> {
     return [];
   }
 
-  const modules = listWorkflowFiles(directory).map((relativePath) => {
+  const modules = listWorkflowFiles(directory).flatMap((relativePath) => {
     const filePath = join(directory, relativePath);
-    const definition = readResourceDefinition(
-      filePath,
-      readFileSync(filePath, 'utf8'),
-      WORKFLOW_HELPERS,
+    const definition = deriveFromSource(filePath, 'workflow-definition', (source) =>
+      readResourceDefinition(filePath, source, WORKFLOW_HELPERS, { requireImportedHelper: true }),
     );
-    const name = definition?.name;
+    if (!definition) {
+      return [];
+    }
+    const { name } = definition;
     const resourceName = name ?? inferWorkflowResourceName(relativePath);
     if (resourceNameWords(resourceName).length === 0) {
       throw new Error(`workflows: cannot derive a name from workflows/${relativePath}.`);
     }
-    return {
-      filePath,
-      relativePath,
-      ...deriveWorkflowResourceIdentity(resourceName),
-      ...(name === undefined ? {} : { name }),
-    };
+    return [
+      {
+        filePath,
+        relativePath,
+        ...deriveWorkflowResourceIdentity(resourceName),
+        ...(name === undefined ? {} : { name }),
+      },
+    ];
   });
 
   const bindings = new Set<string>();

@@ -25,6 +25,8 @@ function defineWorkflow<TParams, TEnv>(definition: {
 
 With `params`, `run` receives the schema's output type and `create()` accepts its input type. Without it, the params type comes from the `event` annotation.
 
+When the params type requires a payload, pass `params` to `create()` and to every entry in `createBatch()`.
+
 ## `defineWorkflowEntrypoint(definition)` {#defineworkflowentrypoint-definition}
 
 Registers a class that extends Cloudflare's `WorkflowEntrypoint` without changing it. The params type is read from the class's `run(event)` annotation.

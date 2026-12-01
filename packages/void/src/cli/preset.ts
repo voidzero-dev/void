@@ -9,6 +9,7 @@ import {
   readPackageJson,
 } from '../shared/package-json.ts';
 import { getSsrServerEntryPath, hasSsrEntry } from '../ssr/entry.ts';
+import { scanWorkflowModules } from '../workflows/scan.ts';
 import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
 import { findWorkspaceMemberRoot, parsePackageManagerField } from './workspace.ts';
 import type { PackageManager } from './workspace.ts';
@@ -471,6 +472,9 @@ export function findBackendSources(root: string): Array<string> {
   if (ssrEntry) {
     found.push(relative(root, ssrEntry));
   }
+  if (scanWorkflowModules(root).length > 0) {
+    found.push('workflows/');
+  }
   return found;
 }
 
@@ -479,7 +483,11 @@ export function findBackendSources(root: string): Array<string> {
  */
 export function hasBackendFiles(root: string): boolean {
   const paths = readProjectPaths(root);
-  return backendDirs(paths).some((dir) => existsSync(dir)) || hasSsrEntry(root, paths);
+  return (
+    backendDirs(paths).some((dir) => existsSync(dir)) ||
+    hasSsrEntry(root, paths) ||
+    scanWorkflowModules(root).length > 0
+  );
 }
 
 function backendDirs(paths: ProjectPaths): Array<string> {

@@ -94,7 +94,11 @@ describe('void info', () => {
 
   it('reports Workflow identities with inferred and explicit names', () => {
     const root = project();
-    write(root, 'workflows/send-welcome.ts', 'export default defineWorkflow({ async run() {} });');
+    write(
+      root,
+      'workflows/send-welcome.ts',
+      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+    );
     write(
       root,
       'workflows/import-v2.ts',

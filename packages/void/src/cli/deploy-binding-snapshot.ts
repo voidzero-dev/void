@@ -291,7 +291,6 @@ type DurableObjectSnapshot = {
   migrations: Array<Record<string, unknown>>;
 };
 
-/** Reconstruct the Durable Object state emitted after the pre-build root config is synced. */
 /**
  * The exact `workflows` entries the build should emit: the root config's, plus one
  * per `workflows/` module that the root config does not already bind.
@@ -308,6 +307,7 @@ export function reconstructExpectedWorkflows(
   return [...configured, ...planWorkflowAdditions(configured, modules, workerName)];
 }
 
+/** Reconstruct the Durable Object state emitted after the pre-build root config is synced. */
 export function reconstructExpectedDurableObjectState(
   config: VoidConfig,
   root: string,

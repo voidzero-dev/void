@@ -608,7 +608,10 @@ export function voidPlugin(options?: {
     name: 'void:binding-watch',
     apply: 'serve',
     configureServer(server) {
-      const effectiveDirs = scanDirs ?? DEFAULT_SCAN_DIRS;
+      const effectiveDirs = scanDirs ?? [
+        ...DEFAULT_SCAN_DIRS,
+        ...(workflows.length > 0 ? ['workflows'] : []),
+      ];
       const watchDirs = [...new Set([...effectiveDirs, 'src'])].map((d) => join(root, d));
       let hintShown = false;
       const check = (path: string) => {

@@ -22,6 +22,7 @@ export function readResourceDefinition(
   filename: string,
   source: string,
   helpers: ReadonlySet<string>,
+  options?: { requireImportedHelper?: boolean },
 ): { helper: string; options?: AstNode; name?: string } | null {
   let program: AstProgram;
   try {
@@ -176,7 +177,8 @@ export function readResourceDefinition(
   let helper: string | undefined;
   if (isIdentifier(callee)) {
     helper =
-      importedHelpers.get(callee.name) ?? (helpers.has(callee.name) ? callee.name : undefined);
+      importedHelpers.get(callee.name) ??
+      (!options?.requireImportedHelper && helpers.has(callee.name) ? callee.name : undefined);
   } else if (isMemberExpression(callee) && isIdentifier(callee.object)) {
     const property =
       !callee.computed && isIdentifier(callee.property)
@@ -193,7 +195,7 @@ export function readResourceDefinition(
   if (!helper) {
     return null;
   }
-  const options = resolve(call.arguments?.[0]);
-  const name = readName(options).value;
-  return { helper, options, ...(name === undefined ? {} : { name }) };
+  const definitionOptions = resolve(call.arguments?.[0]);
+  const name = readName(definitionOptions).value;
+  return { helper, options: definitionOptions, ...(name === undefined ? {} : { name }) };
 }

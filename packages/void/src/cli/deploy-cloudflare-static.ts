@@ -257,7 +257,8 @@ export async function resolveCloudflareVoidStaticPreset(
       hasLive: bindings.needsLive === true,
     }) ||
     analysis.jobs.length > 0 ||
-    analysis.queues.length > 0;
+    analysis.queues.length > 0 ||
+    analysis.workflows.length > 0;
   if (hasRuntimeBackend) {
     return null;
   }

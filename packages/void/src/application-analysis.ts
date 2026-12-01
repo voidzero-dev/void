@@ -80,6 +80,7 @@ export async function getNativeWorkerSourceFiles(
     ...analysis.queues.map(({ filePath }) => join(paths.queuesDir, filePath)),
     ...emailFiles.map((filePath) => join(paths.emailDir, filePath)),
     ...analysis.durableObjects.map(({ filePath }) => filePath),
+    ...analysis.workflows.map(({ filePath }) => filePath),
     ...(envFile !== null ? [envFile] : []),
   ];
 }
@@ -96,10 +97,17 @@ export function analyzeApplicationSync(
   const { config, environment } = options;
   const paths = resolveProjectPaths(root, config);
   const framework = detectFramework(root);
+  const workflows = scanWorkflowModules(root);
   const scanDirs = config.inference?.scanDirs ?? (framework ? FRAMEWORK_SCAN_DIRS : undefined);
   const inferred = inferProjectBindings(
     root,
-    { paths, environment, filterPages: !framework, bindings: config.inference?.bindings },
+    {
+      paths,
+      environment,
+      filterPages: !framework,
+      bindings: config.inference?.bindings,
+      hasWorkflows: workflows.length > 0,
+    },
     scanDirs,
   );
   const authConfigPath = findVoidAuthConfig(root, paths);
@@ -119,7 +127,6 @@ export function analyzeApplicationSync(
   );
   // Typed durable modules currently use the root convention on every target.
   const durableObjects = scanDurableObjectModules(root);
-  const workflows = scanWorkflowModules(root);
   const email = scanEmailHandlersSync(paths.sourceRoot);
   const overrides = config.inference?.bindings;
   const bindingReason = (

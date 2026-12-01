@@ -389,11 +389,27 @@ describe('inferProjectBindings', () => {
     writeFileSync(
       join(root, 'workflows', 'order', 'summary.ts'),
       `import { createAi } from 'void/ai';
-      export const ai = (env) => createAi(env);`,
+      import { defineWorkflow } from 'void/workflows';
+      import { files } from '../_storage';
+      export default defineWorkflow({ async run(event, step, { env }) {
+        const storage = files(env);
+        const ai = createAi(env);
+      } });`,
     );
     expect(inferProjectBindings(root)).toMatchObject({ needsAI: true, needsR2: true });
     writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
     expect(inferProjectBindings(root)).toMatchObject({ needsAI: true, needsR2: true });
+  });
+
+  it('does not infer bindings from an unrelated workflows directory', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'workflows'));
+    writeFileSync(
+      join(root, 'workflows', '_maintenance.ts'),
+      "import { db } from 'void/db'; export const maintenance = () => db;",
+    );
+
+    expect(inferProjectBindings(root).needsD1).toBe(false);
   });
 
   it('detects live from a stream module outside the default directories only when scanned', () => {
@@ -885,7 +901,7 @@ describe('detectFramework', () => {
     writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => new Response("ok");');
     writeFileSync(
       join(root, 'workflows', 'send-welcome.ts'),
-      'export default { class: class SendWelcome {}, __bind() {} }',
+      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
     );
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -911,15 +927,23 @@ describe('detectFramework', () => {
       join(framework, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
     );
-    writeFileSync(join(framework, 'workflows', 'welcome.ts'), 'export default {}');
+    const definition =
+      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });";
     const node = createTempRoot();
     mkdirSync(join(node, 'routes'), { recursive: true });
     mkdirSync(join(node, 'workflows'), { recursive: true });
     writeFileSync(join(node, 'void.json'), JSON.stringify({ target: 'node' }));
-    writeFileSync(join(node, 'workflows', 'welcome.ts'), 'export default {}');
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(framework);
 
     try {
+      for (const root of [framework, node]) {
+        writeFileSync(join(root, 'workflows', 'maintenance.ts'), 'export const run = () => {};');
+        cwd.mockReturnValue(root);
+        expect(() => voidPlugin()).not.toThrow();
+      }
+      writeFileSync(join(framework, 'workflows', 'welcome.ts'), definition);
+      writeFileSync(join(node, 'workflows', 'welcome.ts'), definition);
+      cwd.mockReturnValue(framework);
       expect(() => voidPlugin()).toThrow('workflows/ is currently supported in Void apps only');
       cwd.mockReturnValue(node);
       expect(() => voidPlugin()).toThrow('workflows/ requires target: "cloudflare"');

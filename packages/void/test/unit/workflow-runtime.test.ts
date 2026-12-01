@@ -114,6 +114,7 @@ describe('defineWorkflow', () => {
       const invalid = Welcome.create({ params: { userId: 1 as unknown as string } });
       await expect(invalid).rejects.toBeInstanceOf(WorkflowParamsError);
       await expect(invalid).rejects.toThrow('workflows: invalid params: userId: Expected a string');
+      // @ts-expect-error JavaScript callers can omit required params, so still validate at runtime.
       await expect(Welcome.create()).rejects.toThrow('invalid params');
       await expect(
         Welcome.createBatch([{ params: { userId: 'ok' } }, { params: {} as { userId: string } }]),

@@ -290,6 +290,13 @@ export async function preflightCloudflareWorker(input: {
   } = connection;
   rootConfig = connection.rootConfig;
   const workerName = readWranglerTopLevelString(rootConfig, 'name') ?? deriveWorkerName(root);
+  const expectedWorkflows = reconstructExpectedWorkflows(
+    voidConfig,
+    root,
+    rootConfig,
+    workerName,
+    source.analysis,
+  );
   printDeployContext(workerName, 'Cloudflare');
 
   // Email setup makes credentialed calls, so it runs before the env-schema probe runs any
@@ -692,13 +699,6 @@ export async function preflightCloudflareWorker(input: {
     root,
     preBuildRootConfig,
     { needsSandbox, needsLive, analysis: source.analysis },
-  );
-  const expectedWorkflows = reconstructExpectedWorkflows(
-    voidConfig,
-    root,
-    preBuildRootConfig,
-    workerName,
-    source.analysis,
   );
   return {
     apiBaseUrl,
