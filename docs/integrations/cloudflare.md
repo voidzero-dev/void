@@ -264,7 +264,7 @@ If readiness or trigger updates fail, Void restores the previous deployment. If 
 
 Finish or cancel gradual rollouts in Cloudflare before deploying through Void.
 
-If Cloudflare cannot stage a change to a Durable Object or Workflow class on an existing Worker, review the changes and run the following command.
+If you add, rename, or remove a Workflow or Durable Object class, Cloudflare may ask you to deploy the existing Worker atomically. Review the class changes, then run the deploy again with `--atomic`.
 
 ```sh
 void deploy --platform cloudflare --atomic

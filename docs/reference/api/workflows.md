@@ -1,44 +1,48 @@
 ---
-description: 'Durable multi-step Workflows from void/workflows.'
+description: 'Define a Cloudflare Workflow, start instances, and check their status with void/workflows.'
 outline: deep
 ---
 
 # Workflows
 
-Imported from `"void/workflows"`. See [Workflows](../../guide/workflows.md) for the file convention and deployment support.
+Import the Workflow helpers from `void/workflows` in server code. The [Workflows guide](../../guide/workflows.md) shows how to schedule a post and start an instance from a route.
 
 ## `defineWorkflow(definition)` {#defineworkflow-definition}
 
-Defines a Cloudflare Workflow from a run function. The returned object must be the default export of a module under `workflows/`; named-export the same object to start instances elsewhere in the app.
+Pass a `run` method to `defineWorkflow()`. You can also supply `params` and `name`. Default-export the definition from a module in `workflows/` and import it wherever you want to start an instance.
 
-The definition accepts an optional `name`, an optional Standard Schema for `params`, and an async `run(event, step, { env, ctx })` function.
+- **`run(event, step, { env, ctx })`** receives the instance event, Cloudflare's `WorkflowStep`, your app's typed Worker bindings, and its execution context. The value you return is available as `output` on the completed instance's status.
+- **`params`** accepts a Standard Schema. Callers send its input type. Void validates the payload when the instance starts and passes the schema's output to `run` as `event.payload`. For example, a schema can accept a timestamp string and give your handler a `Date`. The same rule applies when Cloudflare starts an instance outside Void.
+- **`name`** pins the resource identity when you rename or move the file. Run `void info` to see which name to use.
 
-With a schema, `create()` and `createBatch()` accept its input and send its parsed output to Cloudflare. Instances started directly through Cloudflare must supply the payload that `run` expects. Without a schema, the params type comes from the `event` annotation or the type parameter to `defineWorkflow()`.
+With no schema, annotate the event as `WorkflowEvent<MyParams>` or supply the type as `defineWorkflow<MyParams>()`. The default environment type is `CloudBindings`, just like `c.env` in a route. You can supply your own environment type with `defineWorkflow<MyParams, MyEnv>()`.
 
-Pass `params` to `create()` and to every entry in `createBatch()` when the definition requires a payload. Cloudflare delivers an empty object as `event.payload` if params are omitted or the schema returns `undefined`. When your handler accepts optional params, check the fields it needs.
+Cloudflare delivers an empty object when a caller omits params. If a schema should supply defaults in that case, make it accept `{}`. The handler receives exactly what the schema returns, including `undefined`.
 
 ## `defineWorkflowEntrypoint(definition)` {#defineworkflowentrypoint-definition}
 
-Registers a class that extends Cloudflare's `WorkflowEntrypoint`. The params type comes from the class's `run(event)` annotation. You can omit params when the declared payload accepts an empty object.
+Use `defineWorkflowEntrypoint({ class: MyWorkflow })` to register a native Cloudflare `WorkflowEntrypoint` class. You can also pass a `name` to pin its identity. Void infers the payload type from the class's `run(event, step)` method. Callers can omit params when that type accepts an empty object.
 
 ## `WorkflowApi` {#workflowapi}
 
-| Member                         | Description                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `class`                        | The Workflow entrypoint class for this definition.                                                       |
-| `create(options?)`             | Starts an instance. Options match Cloudflare's `create()`; `params` are typed and validated.             |
-| `createBatch(instances)`       | Starts up to 100 instances and returns Cloudflare's `{ created, errors }` result.                        |
-| `get(id)`                      | Returns a `WorkflowInstance` for `status()`, `pause()`, `resume()`, `terminate()`, and `sendEvent()`.    |
-| `create(binding, options?)`, … | Each method accepts an explicit `Workflow` binding for the handler’s payload type as its first argument. |
+Both helpers return a definition with these members.
 
-`name` optionally fixes the resource identity instead of deriving it from the filename. Run `void info` and pin the displayed name before moving a deployed definition.
+| Member                           | What you can do                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `create(options?)`               | Start one instance. Pass `params` when the definition requires input. Use `id` to choose the instance ID.      |
+| `createBatch({ instances })`     | Start up to 100 instances with individual IDs and options. Each entry accepts the same options as `create()`.  |
+| `createBatch({ count, params })` | Start 1–100 instances with generated IDs and shared options. You can also pass `retention` and `locationHint`. |
+| `get(id)`                        | Get an instance to read its status, send it an event, pause, resume, restart, or terminate it.                 |
+| `class`                          | Access the registered entrypoint class.                                                                        |
 
-Run `void prepare` to type the generated binding on a route's `c.env`. For example, `Onboarding.create(c.env.WORKFLOW_ONBOARDING, { params: { userId } })` checks the params against the definition.
+Both batch forms return `{ created, errors }`. For example, if an ID already exists, Cloudflare reports that entry's `index`, `id`, `code`, and `message` in `errors`. A successfully created instance can still fail when it runs. [Cloudflare batch API](https://developers.cloudflare.com/workflows/build/workers-api/#createbatch)
+
+You can pass an explicit binding as the first argument to `create()`, `createBatch()`, or `get()`. After `void prepare`, TypeScript checks calls such as `PublishPost.create(c.env.WORKFLOW_PUBLISH_POST, { params })` against the Workflow's input type.
 
 ## `WorkflowParamsError` {#workflowparamserror}
 
-Thrown by `create()` and `createBatch()` when params fail the definition's schema. `issues` is an array of `{ message, path? }`.
+Void throws `WorkflowParamsError` at the entrypoint when the schema rejects the incoming payload. Its `issues` array contains a message and an optional field path for each problem. The instance fails before your `run` callback executes. Use `await instance.status()` to inspect the failure.
 
 ## Types {#types}
 
-`WorkflowEvent`, `WorkflowStep`, `WorkflowContext`, `WorkflowCreateOptions`, `WorkflowApi`, and `WorkflowRun`.
+`WorkflowEvent`, `WorkflowStep`, `WorkflowContext`, `WorkflowCreateOptions`, `WorkflowBatchOptions`, `WorkflowApi`, and `WorkflowRun` are available from `void/workflows`.
