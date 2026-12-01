@@ -75,9 +75,12 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
 
   let hasClientModule = false;
   const requiredClientNamespaces = new Set<AstNode>();
-  function recordModuleReference(source: string): void {
+  function recordModuleReference(source: string, required?: AstNode): void {
     if (CLIENT_MODULES.has(source)) {
       hasClientModule = true;
+      if (required) {
+        requiredClientNamespaces.add(required);
+      }
     }
     switch (source) {
       case 'void/db':
@@ -114,33 +117,6 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     recordModuleReference(reference.source);
   }
 
-  // The parser's module metadata omits CommonJS imports. Resolve the callee so a local
-  // function named require cannot cause a project to provision unrelated resources.
-  if (/\brequire\b|\\u/.test(code)) {
-    const imports = new Map<AstNode, string>();
-    const resolve = bindingResolver(asAstProgram(parsed.program), {
-      names: new Set(['require']),
-      visit(node) {
-        if (isCallExpression(node) && isIdentifier(node.callee) && node.callee.name === 'require') {
-          const source = staticLiteral(node.arguments?.[0]);
-          if (typeof source === 'string' && source.startsWith('void/')) {
-            imports.set(node, source);
-            return true;
-          }
-        }
-        return false;
-      },
-    });
-    for (const [node, source] of imports) {
-      if (!resolve(node, 'require')) {
-        recordModuleReference(source);
-        if (CLIENT_MODULES.has(source)) {
-          requiredClientNamespaces.add(node);
-        }
-      }
-    }
-  }
-
   for (const reference of parsed.module.dynamicImports) {
     // Parse just the argument so literal decoding does not materialize the whole file's AST.
     const argument = code.slice(reference.moduleRequest.start, reference.moduleRequest.end);
@@ -152,14 +128,6 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     if (typeof source === 'string') {
       recordModuleReference(source);
     }
-  }
-
-  if (hasClientModule) {
-    result.needsAuth ||= inferClientAuth(parsed, code, requiredClientNamespaces);
-  }
-
-  if (!ENV_BINDING_RE.test(code) || !RESOURCE_BINDING_RE.test(code)) {
-    return result;
   }
 
   function recordBinding(name: string | undefined): void {
@@ -207,28 +175,55 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     }
   }
 
-  walk(parsed.program as Parameters<typeof walk>[0], {
-    enter(node) {
-      const current = node as AstNode;
-      if (isMemberExpression(current) && isEnv(current.object)) {
-        recordBinding(propertyName(current));
-      } else if (current.type === 'VariableDeclarator' || current.type === 'AssignmentExpression') {
-        inspectPattern(
-          (current.id ?? current.left) as AstNode,
-          isEnv((current.init ?? current.right) as AstNode),
-        );
-      } else if (
-        ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(
-          current.type,
-        )
-      ) {
-        for (const parameter of (current.params as Array<AstNode> | undefined) ?? []) {
-          inspectPattern(parameter);
+  let resolve: ReturnType<typeof bindingResolver> | undefined;
+  if (
+    (ENV_BINDING_RE.test(code) && RESOURCE_BINDING_RE.test(code)) ||
+    /\brequire\b|\\u/.test(code)
+  ) {
+    walk(parsed.program as Parameters<typeof walk>[0], {
+      enter(node) {
+        const current = node as AstNode;
+        if (
+          isCallExpression(current) &&
+          isIdentifier(current.callee) &&
+          current.callee.name === 'require'
+        ) {
+          const source = staticLiteral(current.arguments?.[0]);
+          if (typeof source === 'string' && source.startsWith('void/')) {
+            // A local require function is not a CommonJS import.
+            resolve ??= bindingResolver(asAstProgram(parsed.program), {
+              names: new Set(['require']),
+              visit: isCallExpression,
+            });
+            if (!resolve(current, 'require')) {
+              recordModuleReference(source, current);
+            }
+          }
+        } else if (isMemberExpression(current) && isEnv(current.object)) {
+          recordBinding(propertyName(current));
+        } else if (
+          current.type === 'VariableDeclarator' ||
+          current.type === 'AssignmentExpression'
+        ) {
+          inspectPattern(
+            (current.id ?? current.left) as AstNode,
+            isEnv((current.init ?? current.right) as AstNode),
+          );
+        } else if (
+          ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(
+            current.type,
+          )
+        ) {
+          for (const parameter of (current.params as Array<AstNode> | undefined) ?? []) {
+            inspectPattern(parameter);
+          }
         }
-      }
-    },
-  });
-
+      },
+    });
+  }
+  if (hasClientModule) {
+    result.needsAuth ||= inferClientAuth(parsed, code, requiredClientNamespaces);
+  }
   return result;
 }
 

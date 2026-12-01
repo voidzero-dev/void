@@ -24,6 +24,7 @@ import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, getErrorMessage, pc } from './output.ts';
 import {
+  isStaticAppType,
   defaultViteClientDir,
   detectPreset,
   formatProjectCommand,
@@ -382,7 +383,7 @@ export function resolveStaticDeployPreset(
   }
 
   const appType = voidConfig.inference?.appType;
-  if (appType === 'static' || appType === 'spa') {
+  if (isStaticAppType(appType)) {
     const outputDir = voidConfig.inference?.outputDir;
     const detected = detectPreset(root, { spa: options?.spa, explicitStatic: { outputDir } });
     return {

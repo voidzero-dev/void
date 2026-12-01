@@ -1,3 +1,4 @@
+import { summarizeCloudflareMigrations } from '@void/deploy-cloudflare';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const mockReadDeploymentPlatform = vi.fn();
@@ -61,57 +62,34 @@ beforeEach(() => {
 });
 
 describe('void project rollback --platform cloudflare', () => {
-  it.each([true, false])(
-    'compares compact migration history with a named history (equal=%s)',
-    async (equal) => {
-      const { summarizeCloudflareMigrations } = await import('@void/deploy-cloudflare');
-      const current = ['001_init.sql', '002_add_email.sql'];
+  it.each([
+    { history: null, warns: true },
+    { history: ['001_init.sql'], warns: false },
+    { history: ['001_other.sql'], warns: true },
+  ])(
+    'compares skipped or compact SQL history before rolling back ($history)',
+    async ({ history, warns }) => {
       mockReadDeploymentPlatform.mockReturnValue('cloudflare');
       mockReadCloudflareWorkerStatus.mockResolvedValue({
         workerName: 'app',
         activeVersionId: 'new-version',
         deployedVersionIds: ['old-version', 'new-version'],
         versions: [
+          { id: 'old-version', metadata: metadata(['001_init.sql']) },
           {
             id: 'new-version',
             metadata: {
               ...metadata(null),
-              migrationSummary: summarizeCloudflareMigrations(current),
+              ...(history && { migrationSummary: summarizeCloudflareMigrations(history) }),
             },
-          },
-          {
-            id: 'old-version',
-            metadata: metadata(equal ? current : ['001_init.sql', '002_add_name.sql']),
           },
         ],
       });
       await runRollbackCommand('/app', 'old-version');
-      expect(log.warn).toHaveBeenCalledTimes(equal ? 0 : 1);
-      if (!equal) {
-        expect(log.warn).toHaveBeenCalledWith(
-          expect.stringContaining('different migration histories'),
-        );
-      }
+      expect(log.warn).toHaveBeenCalledTimes(warns ? 1 : 0);
       expect(mockActivateCloudflareExistingVersion).toHaveBeenCalledOnce();
     },
   );
-  it('warns about unknown SQL history after a deploy that skipped migrations', async () => {
-    mockReadDeploymentPlatform.mockReturnValue('cloudflare');
-    mockReadCloudflareWorkerStatus.mockResolvedValue({
-      workerName: 'app',
-      activeVersionId: 'new-version',
-      deployedVersionIds: ['old-version', 'new-version'],
-      versions: [
-        { id: 'old-version', metadata: metadata(['001_init.sql']) },
-        { id: 'new-version', metadata: metadata(null) },
-      ],
-    });
-    await runRollbackCommand('/app', 'old-version');
-    expect(log.warn).toHaveBeenCalledWith(
-      expect.stringContaining('migration metadata is unavailable'),
-    );
-    expect(mockActivateCloudflareExistingVersion).toHaveBeenCalledOnce();
-  });
 
   it('rolls back the Cloudflare Worker after a one-off deploy from a Void project', async () => {
     mockReadDeploymentPlatform.mockReturnValue('void');

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   cloudflareCommandDiagnostic,
+  encodeCloudflareVersionMessage,
   CloudflareWorkerInspectionError,
   parseCloudflareVersionMessage,
   parseRootWranglerConfig,
@@ -1734,165 +1734,120 @@ describe('existing Cloudflare site handoff', () => {
     expect(lookups).toEqual([{ ok: true, subdomain: 'team.fed' }]);
   });
 
-  it('refuses an atomic deploy for a Worker that only binds an external Workflow', async () => {
-    const root = site();
-    const activateVersion = vi.fn();
-    const assertDurableObjectLifecycle = vi.fn();
-    const { deps } = harness({
-      runBuild: () => build(root),
-      readExistingWorker: async () => ({
-        ...existing,
-        bindings: [
-          { type: 'workflow', name: 'EXTERNAL', workflow_name: 'shared', script_name: 'other' },
-        ],
-      }),
-      activateVersion,
-      assertDurableObjectLifecycle,
-    });
-    const output = vi.spyOn(log, 'error').mockImplementation(() => {});
-    try {
-      await expect(
-        runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
-      ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(
-        expect.stringContaining('Durable Object migration history or a local Workflow'),
-      );
-      expect(activateVersion).not.toHaveBeenCalled();
-      expect(assertDurableObjectLifecycle).not.toHaveBeenCalled();
-    } finally {
-      output.mockRestore();
-    }
-  });
-
-  it.each([
-    'add',
-    'add export only',
-    'remove',
-    'remove export only',
-    'remove to static',
-    'retry cleanup',
-    'completed cleanup',
-  ] as const)(
-    'supports the %s operation for a local Workflow in an atomic deployment',
-    async (operation) => {
+  it.each(['convention', 'export only'] as const)(
+    'authorizes atomic publication for a new local Workflow (%s)',
+    async (kind) => {
       const root = site();
       const configPath = join(root, 'wrangler.jsonc');
-      const config = parseRootWranglerConfig(configPath);
-      config.preview_urls = false;
-      if (operation === 'add export only') {
-        config.exports = { NotifyWorkflow: { type: 'workflow', name: 'site_notify' } };
-      }
-      if (operation === 'add') {
+      const workflow = {
+        name: 'site_notify',
+        class_name: 'NotifyWorkflow',
+        binding: 'WORKFLOW_NOTIFY',
+      };
+      if (kind === 'convention') {
         mkdirSync(join(root, 'workflows'));
         writeFileSync(
           join(root, 'workflows/notify.ts'),
           "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
         );
+      } else {
+        writeFileSync(
+          configPath,
+          JSON.stringify({
+            ...parseRootWranglerConfig(configPath),
+            exports: { NotifyWorkflow: { type: 'workflow', name: workflow.name } },
+          }),
+        );
       }
-      writeFileSync(configPath, JSON.stringify(config));
-      if (operation === 'remove to static') {
-        mkdirSync(join(root, 'dist'));
-        writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
-      }
-      const readExistingWorker = vi.fn().mockResolvedValue({
-        ...existing,
-        bindings: [
-          {
-            type: 'workflow',
-            name: 'WORKFLOW_NOTIFY',
-            workflow_name: 'site-notify',
-            class_name: 'NotifyWorkflow',
-          },
-        ],
-        ...(operation === 'remove export only' && {
-          bindings: [],
-          runtime: {
-            ...existing.runtime,
-            exports: { NotifyWorkflow: { type: 'workflow', name: 'site_notify' } },
-          },
-        }),
-        ...((operation === 'retry cleanup' || operation === 'completed cleanup') && {
-          bindings: [],
-          versionMessage:
-            'void:' +
-            JSON.stringify({
-              schema: 2,
-              migrations: [],
-              triggerConfig: {
-                workers_dev: true,
-                preview_urls: false,
-                crons: [],
-                routes: [],
-                queueConsumers: [],
-                workflows: [],
-                workflowScheduleCleanup: [
-                  { workflowName: 'site-notify', className: 'NotifyWorkflow' },
-                ],
-              },
-            }),
-        }),
-      });
-      const activateVersion = vi
-        .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
-        .mockResolvedValue({
-          ok: true,
-          versionId: 'new',
-          previousVersionId: existing.versionId,
-          previewUrl: 'https://site.example.com',
-        });
+      const readExistingWorker = vi.fn();
       const { deps } = harness({
+        readExistingWorker,
+        verifyDeployConfig: verifyGeneratedDeployConfig,
         runBuild: () => {
           build(root);
-          if (operation === 'add') {
+          if (kind === 'convention') {
             const path = join(root, 'dist/ssr/wrangler.json');
             writeFileSync(
               path,
-              JSON.stringify({
-                ...parseRootWranglerConfig(path),
-                workflows: [
-                  { name: 'site_notify', binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow' },
-                ],
-              }),
+              JSON.stringify({ ...parseRootWranglerConfig(path), workflows: [workflow] }),
             );
           }
         },
-        readExistingWorker,
-        verifyDeployConfig: verifyGeneratedDeployConfig,
-        activateVersion,
       });
-      const defaultRunner = deps.runWrangler;
-      if (defaultRunner) {
-        deps.runWrangler = (request, command) =>
-          request.type === 'triggers.clear-workflow-schedules' && request.inspectOnly
-            ? { ...cleanExit, data: operation === 'retry cleanup' }
-            : defaultRunner(request, command);
-      }
-      if (operation === 'completed cleanup') {
-        await expect(
-          runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
-        ).rejects.toBeInstanceOf(ExitError);
-        expect(activateVersion).not.toHaveBeenCalled();
-        return;
-      }
-      await runCloudflareDeploy(
-        root,
-        {
-          platform: 'cloudflare',
-          atomic: true,
-          ...(operation === 'remove to static' ? { dir: 'dist' } : {}),
-        },
-        silentCliLog,
-        deps,
-      );
-      expect(readExistingWorker).toHaveBeenCalledTimes(operation.startsWith('add') ? 0 : 1);
-      expect(activateVersion).toHaveBeenCalledWith(
-        expect.objectContaining({
-          atomic: true,
-          expectedPreviousVersionId: operation.startsWith('add') ? undefined : existing.versionId,
-        }),
+      const activate = vi.spyOn(deps, 'activateVersion');
+      await runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps);
+      expect(readExistingWorker).not.toHaveBeenCalled();
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ atomic: true, expectedPreviousVersionId: undefined }),
       );
     },
   );
+
+  it.each([
+    'binding',
+    'export only',
+    'to static',
+    'retry cleanup',
+    'completed cleanup',
+    'external',
+  ] as const)('pins the active Worker when removing its last Workflow (%s)', async (kind) => {
+    const root = site();
+    const binding = { type: 'workflow', name: 'JOB', class_name: 'Job', workflow_name: 'old' };
+    const hasCleanup = kind.endsWith('cleanup');
+    const active = {
+      ...existing,
+      bindings:
+        kind === 'external'
+          ? [{ ...binding, script_name: 'other' }]
+          : kind === 'binding' || kind === 'to static'
+            ? [binding]
+            : [],
+      runtime: {
+        ...existing.runtime,
+        ...(kind === 'export only' && { exports: { Job: { type: 'workflow', name: 'old' } } }),
+      },
+      ...(hasCleanup && {
+        versionMessage: encodeCloudflareVersionMessage([], {
+          workers_dev: true,
+          preview_urls: false,
+          routes: [],
+          crons: [],
+          queueConsumers: [],
+          workflows: [],
+          workflowScheduleCleanup: [{ workflowName: 'old', className: 'Job' }],
+        }),
+      }),
+    };
+    const { deps } = harness({
+      runBuild: () => build(root),
+      readExistingWorker: async () => active,
+    });
+    const run = deps.runWrangler!;
+    deps.runWrangler = (op, options) =>
+      op.type === 'triggers.clear-workflow-schedules' && op.inspectOnly
+        ? { ...cleanExit, data: kind === 'retry cleanup' }
+        : run(op, options);
+    if (kind === 'to static') {
+      mkdirSync(join(root, 'dist'));
+      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+    }
+    const activate = vi.spyOn(deps, 'activateVersion');
+    const deploy = runCloudflareDeploy(
+      root,
+      { platform: 'cloudflare', atomic: true, ...(kind === 'to static' && { dir: 'dist' }) },
+      silentCliLog,
+      deps,
+    );
+    if (kind === 'external' || kind === 'completed cleanup') {
+      await expect(deploy).rejects.toBeInstanceOf(ExitError);
+      expect(activate).not.toHaveBeenCalled();
+    } else {
+      await deploy;
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ atomic: true, expectedPreviousVersionId: existing.versionId }),
+      );
+    }
+  });
 
   it('allows an explicit atomic deploy after the Durable Object migration preflight', async () => {
     const root = site();
@@ -3115,93 +3070,6 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
     expect(output).toMatch(/[│|]\s+1 migration applied\s+[│|]/);
     expect(output).not.toContain('D1 migrations up to date');
   });
-
-  it('publishes a long migration history while keeping its trigger snapshot', async () => {
-    vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
-    const files = Array.from({ length: 180 }, (_, i) => {
-      const month = new Date(Date.UTC(2010, i, 1)).toISOString().slice(0, 7);
-      const name = String(i).padStart(4, '0') + '_create_events_partition_' + month + '.sql';
-      return ['db/migrations/' + name, 'CREATE TABLE partition_' + i + ' (id integer);'];
-    });
-    const root = pgProject(Object.fromEntries(files));
-    const { deps, trace } = harness();
-    const activate = vi.fn(deps.activateVersion);
-    deps.activateVersion = activate;
-    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-    expect(trace).toContain('postgres-migrate');
-    expect(trace).toContain('wrangler:deploy');
-    expect(parseCloudflareVersionMessage(activate.mock.calls[0][0].message)).toMatchObject({
-      schema: 2,
-      migrations: null,
-      migrationSummary: { count: files.length, digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
-      triggerConfig: { workflows: [], crons: [], queueConsumers: [] },
-    });
-  });
-
-  it.each(['authored', 'preserved'] as const)(
-    'keeps oversized %s routes through migration and upload',
-    async (source) => {
-      vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
-      const routes = Array.from({ length: 40 }, (_, i) => {
-        const tenant = createHash('sha256').update(String(i)).digest('hex').slice(0, 32);
-        return tenant + '.example.com/*';
-      });
-      const root = pgProject(INIT_MIGRATION);
-      const path = join(root, 'wrangler.jsonc');
-      if (source === 'authored') {
-        writeFileSync(
-          path,
-          JSON.stringify({
-            ...parseRootWranglerConfig(path),
-            routes,
-            workers_dev: true,
-            preview_urls: true,
-          }),
-        );
-      } else {
-        writeWranglerPublishedTrafficSnapshot(path, {
-          workers_dev: true,
-          preview_urls: true,
-          routes,
-        });
-      }
-      const apply = vi.fn(async () => ['0000_init.sql']);
-      const { deps } = harness({
-        runBuild: () => {
-          mkdirSync(join(root, 'dist/ssr'), { recursive: true });
-          writeFileSync(join(root, 'dist/ssr/wrangler.json'), readFileSync(path));
-        },
-        applyPostgresMigrations: apply,
-        activateVersion: activateCloudflareVersionPrimitive,
-      });
-      const runner = deps.runWrangler!;
-      const active = '11111111-1111-4111-8111-111111111111';
-      let uploadedMessage: string | undefined;
-      deps.runWrangler = (operation, options) => {
-        if (operation.type === 'versions.upload') {
-          uploadedMessage = operation.message;
-          return { ...cleanExit, status: 1, stderr: 'End of test upload' };
-        }
-        if (operation.type === 'versions.view') {
-          return { ...cleanExit, data: { id: active, resources: { bindings: [] } } };
-        }
-        if (operation.type === 'deployments.status') {
-          return { ...cleanExit, data: { versions: [{ version_id: active, percentage: 100 }] } };
-        }
-        if (operation.type === 'versions.list') {
-          return { ...cleanExit, data: [{ id: active, number: 1 }] };
-        }
-        return runner(operation, options);
-      };
-      await expect(
-        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
-      ).rejects.toBeInstanceOf(ExitError);
-      expect(apply).toHaveBeenCalledOnce();
-      expect(parseCloudflareVersionMessage(uploadedMessage)).toMatchObject({
-        triggerConfig: { routes },
-      });
-    },
-  );
 
   it('still deploys a pg app WITHOUT checked-in migrations (external schema — no false-reject)', async () => {
     const root = pgProject();
@@ -4597,78 +4465,70 @@ describe('runCloudflareDeploy — preflight', () => {
   });
 
   it.each([
-    { schedules: '0 * * * *', paid: false, shouldProbe: true },
-    { schedules: ['0 * * * *'], paid: true, shouldProbe: true },
-    { schedules: undefined, concurrency: 101, paid: false, shouldProbe: true },
-    { schedules: undefined, concurrency: 100, paid: false, shouldProbe: false },
-    { schedules: undefined, steps: 25_000, paid: false, shouldProbe: true },
-    { schedules: undefined, steps: 1024, paid: false, shouldProbe: false },
-    { retention: { error_retention: '72 hours' }, paid: false, shouldProbe: false },
+    { settings: {}, allowed: undefined },
     {
-      retention: { success_retention: 259_200_001, error_retention: '1 day' },
-      retentionMs: 259_200_001,
-      paid: false,
-      shouldProbe: true,
+      settings: {
+        schedules: [],
+        limits: { steps: 1024 },
+        concurrency: { limit: 100 },
+        default_retention: { error_retention: '72 hours' },
+      },
+      allowed: undefined,
+    },
+    { settings: { schedules: '0 * * * *' }, allowed: false, expected: { schedules: true } },
+    { settings: { limits: { steps: 1025 } }, allowed: false, expected: { steps: 1025 } },
+    { settings: { concurrency: { limit: 101 } }, allowed: false, expected: { concurrency: 101 } },
+    {
+      settings: { default_retention: { success_retention: 259_200_001 } },
+      allowed: false,
+      expected: { retentionMs: 259_200_001 },
     },
     {
-      exportOnly: true,
-      retention: { error_retention: '7 days' },
-      retentionMs: 604_800_000,
-      paid: true,
-      shouldProbe: true,
+      settings: {
+        schedules: ['0 * * * *'],
+        limits: { steps: 2500 },
+        default_retention: { error_retention: '7 days' },
+      },
+      allowed: true,
+      expected: { schedules: true, steps: 2500, retentionMs: 604_800_000 },
     },
-    { exportOnly: true, steps: 2500, schedules: '0 * * * *', paid: false, shouldProbe: true },
-    { schedules: [], paid: false, shouldProbe: false },
-    { schedules: undefined, paid: false, shouldProbe: false },
   ])(
-    'checks Workflow entitlements for %j',
-    async ({
-      schedules,
-      steps,
-      concurrency,
-      retention,
-      retentionMs,
-      exportOnly,
-      paid,
-      shouldProbe,
-    }) => {
+    'checks Workflow settings before provisioning: $settings',
+    async ({ settings, allowed, expected }) => {
       vi.stubEnv('CLOUDFLARE_API_TOKEN', undefined);
       vi.stubEnv('CF_API_TOKEN', undefined);
-      const workflowSettings = {
-        name: 'myapp_notify',
-        schedules,
-        ...(steps && { limits: { steps } }),
-        ...(concurrency && { concurrency: { limit: concurrency } }),
-        ...(retention && { default_retention: retention }),
-      };
+      const name = 'myapp_notify';
       const root = d1Project(
         {
           ...PROVISIONED_D1,
-          ...(exportOnly
-            ? { exports: { NotifyWorkflow: { type: 'workflow', ...workflowSettings } } }
+          ...(allowed === true
+            ? { exports: { NotifyWorkflow: { type: 'workflow', name, ...settings } } }
             : {
                 workflows: [
-                  { binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow', ...workflowSettings },
+                  { binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow', name, ...settings },
                 ],
               }),
         },
         {
           'workflows/notify.ts':
-            "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run(){}});",
+            "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
         },
       );
       const { deps, trace } = harness();
       const run = deps.runWrangler!;
       deps.runWrangler = (operation, options) => {
-        if (operation.type === 'workflows.entitlement') {
-          expect(operation.steps).toBe(steps ?? 0);
-          expect(operation.concurrency).toBe(concurrency ?? 0);
-          expect(operation.schedules).toBe(Boolean(schedules?.length));
-          expect(operation.retentionMs ?? 0).toBe(retentionMs ?? 0);
-          trace.push('check-workflows');
-          return { ...cleanExit, data: paid };
+        if (operation.type !== 'workflows.entitlement') {
+          return run(operation, options);
         }
-        return run(operation, options);
+        expect(operation).toMatchObject({
+          schedules: false,
+          steps: 0,
+          concurrency: 0,
+          retentionMs: 0,
+          ...expected,
+        });
+        trace.push('check-workflows');
+        return { ...cleanExit, data: allowed };
       };
       const deploy = runCloudflareDeploy(
         root,
@@ -4676,24 +4536,19 @@ describe('runCloudflareDeploy — preflight', () => {
         silentCliLog,
         deps,
       );
-      if (shouldProbe && !paid) {
+      if (allowed === false) {
         await expect(deploy).rejects.toBeInstanceOf(ExitError);
-        expect(trace).toContain('check-workflows');
-        expect(trace).not.toContain('provision');
-        expect(trace).not.toContain('build');
       } else {
         await deploy;
-        expect(trace.includes('check-workflows')).toBe(shouldProbe);
-        expect(trace).toContain('provision');
-        if (shouldProbe) {
-          expect(trace.indexOf('check-workflows')).toBeLessThan(trace.indexOf('provision'));
-        }
-        expect(trace).toContain('build');
       }
-      if (shouldProbe) {
-        expect(trace).toContain('wrangler:whoami');
-        expect(trace.indexOf('wrangler:whoami')).toBeLessThan(trace.indexOf('check-workflows'));
-      }
+      const important = [...new Set(trace)].filter((event) =>
+        ['wrangler:whoami', 'check-workflows', 'provision', 'build'].includes(event),
+      );
+      expect(important).toEqual([
+        'wrangler:whoami',
+        ...(allowed === undefined ? [] : ['check-workflows']),
+        ...(allowed === false ? [] : ['provision', 'build']),
+      ]);
     },
   );
 

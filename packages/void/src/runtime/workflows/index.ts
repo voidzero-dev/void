@@ -1,8 +1,10 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import { isWorkflowName } from '../../shared/resource-name.ts';
+import { flattenIssues } from '../../standard-schema.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
-import { getRuntimeEnv, requireRuntimeBinding, withRuntimeEnv } from '../env/runtime.ts';
+import { getRuntimeEnv, withRuntimeEnv } from '../env/runtime.ts';
+import { createResourceBinding } from '../resource-binding.ts';
 
 export type { WorkflowEvent, WorkflowStep };
 
@@ -109,16 +111,7 @@ export class WorkflowParamsError extends Error {
   readonly issues: ReadonlyArray<{ message: string; path?: string }>;
 
   constructor(issues: ReadonlyArray<StandardSchemaV1.Issue>) {
-    const flattened = Array.from(issues, (issue) => ({
-      message: issue.message,
-      ...(issue.path?.length
-        ? {
-            path: issue.path
-              .map((segment) => String(typeof segment === 'object' ? segment.key : segment))
-              .join('.'),
-          }
-        : {}),
-    }));
+    const flattened = flattenIssues(issues);
     super(
       `workflows: invalid params: ${flattened
         .map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message))
@@ -129,12 +122,12 @@ export class WorkflowParamsError extends Error {
   }
 }
 
-function isWorkflowBinding<TOther>(value: Workflow | TOther): value is Workflow {
+function isWorkflowBinding<T>(value: Workflow | T): value is Workflow {
+  const binding = value as Partial<Workflow> | undefined;
   return (
     typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { create?: unknown }).create === 'function' &&
-    typeof (value as { get?: unknown }).get === 'function'
+    typeof binding?.create === 'function' &&
+    typeof binding.get === 'function'
   );
 }
 
@@ -146,24 +139,19 @@ function createWorkflowApi<TClass, TParams, TBindingParams = TParams>(
   if (definitionName !== undefined && !isWorkflowName(definitionName)) {
     throw new Error('workflows: name must contain a letter or digit.');
   }
-  let bindingName: string | undefined;
-
-  function boundWorkflow(): Workflow {
-    if (!bindingName) {
-      throw new Error(
-        'workflows: this definition is not bound. Default-export it from a file in workflows/.',
-      );
-    }
-    return requireRuntimeBinding<Workflow>(bindingName);
-  }
+  const binding = createResourceBinding<Workflow>(
+    { name: definitionName },
+    'workflows',
+    'the workflow definition',
+  );
 
   async function prepare(
-    options: WorkflowCreateOptions<TParams> | undefined,
-  ): Promise<WorkflowInstanceCreateOptions | undefined> {
+    options: WorkflowInstanceCreateOptions = {},
+  ): Promise<WorkflowInstanceCreateOptions> {
     if (!schema) {
       return options;
     }
-    const result = await schema['~standard'].validate(options?.params);
+    const result = await schema['~standard'].validate(options.params);
     if (result.issues) {
       throw new WorkflowParamsError(result.issues);
     }
@@ -172,43 +160,29 @@ function createWorkflowApi<TClass, TParams, TBindingParams = TParams>(
 
   return {
     class: workflowClass,
-    __bind(name, resourceName) {
-      if (definitionName !== resourceName) {
-        throw new Error(
-          'workflows: name must be statically discoverable in the workflow definition. Run void info to inspect this definition.',
-        );
-      }
-      if (bindingName && bindingName !== name) {
-        throw new Error(
-          `workflows: definition is already bound to '${bindingName}' and cannot also bind to '${name}'.`,
-        );
-      }
-      bindingName = name;
-    },
+    __bind: binding.bind,
     async create(
       bindingOrOptions?: Workflow | WorkflowCreateOptions<TParams>,
       maybeOptions?: WorkflowCreateOptions<TParams>,
     ) {
       const explicit = isWorkflowBinding(bindingOrOptions);
-      const binding = explicit ? bindingOrOptions : boundWorkflow();
+      const target = explicit ? bindingOrOptions : binding.get();
       const options = explicit ? maybeOptions : bindingOrOptions;
-      return binding.create(await prepare(options));
+      return target.create(schema ? await prepare(options) : options);
     },
     async createBatch(
       bindingOrInstances: Workflow | ReadonlyArray<WorkflowCreateOptions<TParams>>,
       maybeInstances?: ReadonlyArray<WorkflowCreateOptions<TParams>>,
     ) {
       const explicit = isWorkflowBinding(bindingOrInstances);
-      const binding = explicit ? bindingOrInstances : boundWorkflow();
+      const target = explicit ? bindingOrInstances : binding.get();
       const instances = explicit ? (maybeInstances ?? []) : bindingOrInstances;
-      const prepared = await Promise.all(
-        Array.from(instances, async (instance) => (await prepare(instance)) ?? {}),
-      );
-      return binding.createBatch({ instances: prepared });
+      const prepared = await Promise.all(Array.from(instances, prepare));
+      return target.createBatch({ instances: prepared });
     },
     get(bindingOrId: Workflow | string, maybeId?: string) {
       if (typeof bindingOrId === 'string') {
-        return boundWorkflow().get(bindingOrId);
+        return binding.get().get(bindingOrId);
       }
       if (maybeId === undefined) {
         throw new Error('workflows: get(binding, id) requires an instance id.');
@@ -218,15 +192,18 @@ function createWorkflowApi<TClass, TParams, TBindingParams = TParams>(
   };
 }
 
-type WorkflowDefinitionBase = {
-  /** Optional persistent resource name. Pin the name reported by `void info` before moving this definition. */
-  name?: string;
-};
+type WorkflowDefinitionBase = { name?: string };
 
 // TypeScript must be able to resolve the binding before checking a step that starts its own
 // Workflow. The callback result is forwarded by the entrypoint and never inferred by the API.
 // oxlint-disable-next-line typescript/no-explicit-any -- An unconstrained contextual return prevents recursive inference.
-type DefinitionRun<TParams, TEnv> = WorkflowCallback<TParams, TEnv, any>;
+type DefinitionRun<TParams, TEnv> = WorkflowCallback<WorkflowPayload<TParams>, TEnv, any>;
+
+type DefinedWorkflow<Input, Output, Env> = WorkflowApi<
+  WorkflowClass<WorkflowPayload<Output>, Env>,
+  Input,
+  WorkflowPayload<Output>
+>;
 
 /**
  * Define a Workflow from a run function. Void generates the Cloudflare
@@ -236,19 +213,19 @@ export function defineWorkflow<TSchema extends StandardSchemaV1, TEnv = Record<s
   definition: WorkflowDefinitionBase & {
     /** Standard Schema that validates params in `create()` and `createBatch()`. */
     params: TSchema;
-    run: DefinitionRun<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>;
+    run: DefinitionRun<StandardSchemaV1.InferOutput<TSchema>, TEnv>;
   },
-): WorkflowApi<
-  WorkflowClass<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>,
+): DefinedWorkflow<
   StandardSchemaV1.InferInput<TSchema>,
-  WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>
+  StandardSchemaV1.InferOutput<TSchema>,
+  TEnv
 >;
 export function defineWorkflow<TParams = unknown, TEnv = Record<string, unknown>>(
   definition: WorkflowDefinitionBase & {
     params?: undefined;
-    run: DefinitionRun<WorkflowPayload<TParams>, TEnv>;
+    run: DefinitionRun<TParams, TEnv>;
   },
-): WorkflowApi<WorkflowClass<WorkflowPayload<TParams>, TEnv>, TParams, WorkflowPayload<TParams>>;
+): DefinedWorkflow<TParams, TParams, TEnv>;
 export function defineWorkflow(
   definition: WorkflowDefinitionBase & {
     params?: StandardSchemaV1;
@@ -265,9 +242,9 @@ export function defineWorkflow(
       event: Readonly<WorkflowEvent<unknown>>,
       step: WorkflowStep,
     ): Promise<unknown> {
-      const env = this.env;
-      const ctx = this.ctx;
-      return withRuntimeEnv(env, () => run(event, step, { env: getRuntimeEnv(), ctx }));
+      return withRuntimeEnv(this.env, () =>
+        run(event, step, { env: getRuntimeEnv(), ctx: this.ctx }),
+      );
     }
   }
 

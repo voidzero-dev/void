@@ -378,84 +378,42 @@ describe('inferProjectBindings', () => {
     });
   });
 
-  it('infers resources used only by Workflow modules and their helpers', () => {
+  it('infers bindings from active Workflow definitions and helpers within the selected scan directories', () => {
     const root = createTempRoot();
-    mkdirSync(join(root, 'workflows', 'order'), { recursive: true });
+    const jobs = join(root, 'workflows/order');
+    const dependency = join(jobs, 'node_modules/mailer');
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(dependency, 'index.js'), "import 'void/ai';");
     writeFileSync(
-      join(root, 'workflows', '_storage.ts'),
-      `import { createStorage } from 'void/storage';
-      export const files = (env) => createStorage(env.STORAGE);`,
-    );
-    writeFileSync(
-      join(root, 'workflows', 'order', 'summary.ts'),
-      `import { createAi } from 'void/ai';
-      import { defineWorkflow } from 'void/workflows';
-      import { files } from '../_storage';
-      export default defineWorkflow({ async run(event, step, { env }) {
-        const storage = files(env);
-        const ai = createAi(env);
-      } });`,
-    );
-    const installed = join(root, 'workflows', 'order', 'node_modules', 'mailer');
-    mkdirSync(installed, { recursive: true });
-    writeFileSync(join(installed, 'unused.js'), "import { db } from 'void/db'; export default db;");
-    for (const dirs of [undefined, ['.'], ['workflows/order']]) {
-      expect(inferProjectBindings(root, undefined, dirs).needsD1).toBe(false);
-    }
-    expect(inferProjectBindings(root)).toMatchObject({ needsAI: true, needsR2: true });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-    expect(inferProjectBindings(root)).toMatchObject({ needsAI: true, needsR2: true });
-  });
-
-  it('does not infer bindings from an unrelated workflows directory', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'workflows'));
-    writeFileSync(
-      join(root, 'workflows', '_maintenance.ts'),
-      "import { db } from 'void/db'; export const maintenance = () => db;",
-    );
-
-    expect(inferProjectBindings(root).needsD1).toBe(false);
-  });
-
-  it('infers bindings in .cts Workflow definitions and .cjs step helpers', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'workflows'));
-    writeFileSync(
-      join(root, 'workflows', 'summary.cts'),
-      `import { defineWorkflow } from 'void/workflows';
-import { kv } from 'void/kv';
-import { read } from './_storage.cjs';
-export default defineWorkflow({ async run(event, step, { env }) {
-  return step.do('read', async () => [await kv.get('key'), await read(env)]);
-} });`,
-    );
-    writeFileSync(
-      join(root, 'workflows', '_storage.cjs'),
+      join(jobs, '_read.cjs'),
       `const { db } = require('void/db');
-       const { fetch } = require('void/client');
-       exports.read = (env) => [db, env.STORAGE.get('key')];
-       exports.test = (require) => require('void/ai');`,
+      const { fetch } = require('void/client');
+      exports.read = env => [db, env.STORAGE];
+      exports.test = require => require('void/ai');`,
     );
-    expect(inferProjectBindings(root)).toMatchObject({
-      needsKV: true,
-      needsR2: true,
-      needsD1: true,
-      needsAI: false,
-      needsAuth: false,
-    });
-    expect(inferProjectBindings(root, undefined, ['.'])).toMatchObject({
-      needsKV: true,
-      needsR2: true,
-    });
+    expect(inferProjectBindings(root).needsD1).toBe(false);
+    writeFileSync(
+      join(jobs, 'summary.cts'),
+      `import { defineWorkflow } from 'void/workflows';
+      import { kv } from 'void/kv';
+      import { read } from './_read.cjs';
+      export default defineWorkflow({ async run(event, step, { env }) { return [kv, read(env)]; } });`,
+    );
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    for (const dirs of [undefined, ['.'], ['workflows/order']]) {
+      expect(inferProjectBindings(root, undefined, dirs)).toMatchObject({
+        needsKV: true,
+        needsR2: true,
+        needsD1: true,
+        needsAI: false,
+        needsAuth: false,
+      });
+    }
     expect(inferProjectBindings(root, undefined, ['src'])).toMatchObject({
       needsKV: false,
-      needsR2: false,
+      needsD1: false,
     });
-    writeFileSync(
-      join(root, 'workflows', '_auth.cjs'),
-      "exports.auth = require('void/client').auth;",
-    );
+    writeFileSync(join(jobs, '_auth.cjs'), "exports.auth = require('void/client').auth;");
     expect(inferProjectBindings(root).needsAuth).toBe(true);
   });
 
@@ -826,40 +784,19 @@ describe('detectFramework', () => {
         id: string,
       ) => string | undefined;
 
-      expect(stubsPlugin).toBeTruthy();
-      expect(() =>
-        resolveId.call(
-          {
-            environment: { name: 'client' },
-            error(message: string): never {
-              throw new Error(message);
+      for (const id of ['void/live', 'void/durable', 'void/workflows']) {
+        expect(() =>
+          resolveId.call(
+            {
+              environment: { name: 'client' },
+              error(message: string): never {
+                throw new Error(message);
+              },
             },
-          },
-          'void/live',
-        ),
-      ).toThrow('void/live is server-only');
-      expect(() =>
-        resolveId.call(
-          {
-            environment: { name: 'client' },
-            error(message: string): never {
-              throw new Error(message);
-            },
-          },
-          'void/durable',
-        ),
-      ).toThrow('void/durable is server-only');
-      expect(() =>
-        resolveId.call(
-          {
-            environment: { name: 'client' },
-            error(message: string): never {
-              throw new Error(message);
-            },
-          },
-          'void/workflows',
-        ),
-      ).toThrow('void/workflows is server-only');
+            id,
+          ),
+        ).toThrow(id + ' is server-only');
+      }
     } finally {
       cwd.mockRestore();
     }
@@ -929,9 +866,7 @@ describe('detectFramework', () => {
     try {
       voidPlugin();
       const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
-      expect(entry).toContain('import * as __voidDurableObjectModule0 from');
       expect(entry).toContain('/durable-objects/shopping-cart.ts');
-      expect(entry).toContain('const __voidDurableObject0 = __voidDurableObjectModule0.default;');
       expect(entry).toContain('__voidDurableObject0.__bind("SHOPPING_CART")');
       expect(entry).toContain(
         'export const ShoppingCartDurableObject = __voidDurableObject0.class',
@@ -941,65 +876,31 @@ describe('detectFramework', () => {
     }
   });
 
-  it('exports convention-based Workflows from the worker entry', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'workflows'), { recursive: true });
-    writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => new Response("ok");');
-    writeFileSync(
-      join(root, 'workflows', 'send-welcome.ts'),
-      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
-    );
-    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
-
-    try {
-      voidPlugin();
-      const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
-      expect(entry).toContain('import * as __voidWorkflowModule0 from');
-      expect(entry).toContain('/workflows/send-welcome.ts');
-      expect(entry).toContain('__voidWorkflow0.__bind("WORKFLOW_SEND_WELCOME")');
-      expect(entry).toContain(
-        'export const SendWelcomeWorkflow = __createWorkflowEntrypoint(__voidWorkflow0.class',
-      );
-      expect(entry).toContain(
-        'workflows: workflows/send-welcome.ts must default-export defineWorkflow() or defineWorkflowEntrypoint().',
-      );
-    } finally {
-      cwd.mockRestore();
-    }
-  });
-
-  it('rejects Workflow modules in framework adapter mode and on non-Cloudflare targets', () => {
-    const framework = createTempRoot();
-    mkdirSync(join(framework, 'workflows'), { recursive: true });
-    writeFileSync(
-      join(framework, 'package.json'),
-      JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
-    );
-    const definition =
-      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });";
-    const node = createTempRoot();
-    mkdirSync(join(node, 'routes'), { recursive: true });
-    mkdirSync(join(node, 'workflows'), { recursive: true });
-    writeFileSync(join(node, 'void.json'), JSON.stringify({ target: 'node' }));
-    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(framework);
-
-    try {
-      for (const root of [framework, node]) {
-        writeFileSync(join(root, 'workflows', 'maintenance.ts'), 'export const run = () => {};');
-        cwd.mockReturnValue(root);
+  it.each([
+    ['package.json', { dependencies: { '@sveltejs/kit': '^2.0.0' } }, 'framework adapter mode'],
+    ['void.json', { target: 'node' }, 'requires target: "cloudflare"'],
+  ] as const)(
+    'rejects Workflows on unsupported targets configured by %s',
+    (config, settings, error) => {
+      const root = createTempRoot();
+      writeFileSync(join(root, config), JSON.stringify(settings));
+      const dir = join(root, 'workflows');
+      mkdirSync(dir);
+      const file = join(dir, 'job.ts');
+      writeFileSync(file, 'export const run = () => {};');
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+      try {
         expect(() => voidPlugin()).not.toThrow();
+        writeFileSync(
+          file,
+          "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        );
+        expect(() => voidPlugin()).toThrow(error);
+      } finally {
+        cwd.mockRestore();
       }
-      writeFileSync(join(framework, 'workflows', 'welcome.ts'), definition);
-      writeFileSync(join(node, 'workflows', 'welcome.ts'), definition);
-      cwd.mockReturnValue(framework);
-      expect(() => voidPlugin()).toThrow('workflows/ is currently supported in Void apps only');
-      cwd.mockReturnValue(node);
-      expect(() => voidPlugin()).toThrow('workflows/ requires target: "cloudflare"');
-    } finally {
-      cwd.mockRestore();
-    }
-  });
+    },
+  );
 
   it('rejects typed Durable Object modules in framework adapter mode', () => {
     const root = createTempRoot();

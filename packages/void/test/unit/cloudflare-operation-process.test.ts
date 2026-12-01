@@ -5,11 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
 import { join, relative } from 'node:path';
 import type { Duplex } from 'node:stream';
-import { getWorkerConfigPath, getWorkerBundleDir } from '@cloudflare/build-output-utils';
+import { getWorkerBundleDir } from '@cloudflare/build-output-utils';
 import {
   cloudflareVersionMessageModule,
   cloudflareVersionMessageReference,
 } from '@void/deploy-cloudflare';
+import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { expect, it as serialIt } from 'vite-plus/test';
 import { isVoidSecretOnlyDraft } from '../../../deploy-cloudflare/src/secret-draft.ts';
 import { voidSecretDraftVersion } from '../../../deploy-cloudflare/test/secret-draft-fixture.ts';
@@ -20,7 +21,7 @@ import {
 } from '../../src/cli/cloudflare-operations.ts';
 import {
   decodeCloudflareOperationResult,
-  prepareCloudflareOperationArgs,
+  encodeCloudflareOperation,
 } from '../../src/cli/cloudflare-process.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
@@ -1215,64 +1216,6 @@ it.each([401, 403, 404, 503])(
   30_000,
 );
 
-it.each(['versions.upload', 'worker.deploy'] as const)(
-  'passes a large recovery snapshot through the %s subprocess',
-  async (type) => {
-    const directory = temporaryDirectory('void-cf-recovery-');
-    const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
-      configPath,
-      JSON.stringify({
-        name: 'test-worker',
-        main: 'index.js',
-        no_bundle: true,
-        account_id: 'test-account',
-      }),
-    );
-    writeFileSync(
-      join(directory, 'index.js'),
-      'export default { fetch() { return new Response("ok"); } };',
-    );
-    const message = 'void:' + JSON.stringify({ schema: 1, migrations: ['例'.repeat(50_000)] });
-    const reference = cloudflareVersionMessageReference(message)!;
-    const name = cloudflareVersionMessageModule(reference);
-    const preload = join(directory, 'capture-upload.mjs');
-    const capture = join(directory, 'capture.json');
-    writeFileSync(
-      preload,
-      `import child from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { syncBuiltinESMExports } from 'node:module';
-child.spawnSync = (_binary, args, {cwd}) => {
-  const config = JSON.parse(readFileSync(join(cwd, ${JSON.stringify(relative(directory, getWorkerConfigPath(directory)))}), 'utf8'));
-  const name = ${JSON.stringify(name)};
-  const message = readFileSync(join(cwd, ${JSON.stringify(relative(directory, getWorkerBundleDir(directory)))}, name), 'utf8');
-  writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: args.slice(1), module: config.manifest.modules[name], message }));
-  return {status:0,stdout:JSON.stringify({id:'11111111-1111-4111-8111-111111111111'}),stderr:''};
-};
-syncBuiltinESMExports();`,
-    );
-    const request = prepareCloudflareOperationArgs({ type, configPath, message });
-    try {
-      expect(request.args.join(' ').length).toBeLessThan(1000);
-      const called = await runOperation(
-        directory,
-        request.args,
-        unproxiedEnv('http://localhost'),
-        preload,
-      );
-      expect(called.status, called.stderr).toBe(0);
-      const actual = JSON.parse(readFileSync(capture, 'utf8'));
-      expect(actual.args).toContain('--message=' + reference);
-      expect(actual.module).toEqual({ type: 'text' });
-      expect(actual.message).toBe(message);
-    } finally {
-      request.dispose?.();
-    }
-  },
-);
-
 it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
   'allows a prebuilt %s upload and scopes installation attribution to the cf child',
   async (uploadType) => {
@@ -1334,15 +1277,23 @@ it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
             }),
       }),
     );
+    const message = 'void:' + JSON.stringify({ schema: 1, migrations: ['例'.repeat(50_000)] });
+    const reference = cloudflareVersionMessageReference(message)!;
+    const name = cloudflareVersionMessageModule(reference);
     const preload = join(directory, 'mock-version-upload.mjs');
     writeFileSync(
       preload,
       `import child from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 const actualSpawnSync=child.spawnSync;
 child.spawnSync = (binary, args, options) => {
   if(args.slice(1,4).join(' ') !== 'workers versions create' && args[1] !== 'deploy') return actualSpawnSync(binary,args,options);
+  if (args.includes('--message=' + ${JSON.stringify(reference)})) {
+    const bundle = join(options.cwd, ${JSON.stringify(relative(directory, getWorkerBundleDir(directory)))});
+    writeFileSync(${JSON.stringify(join(directory, 'recovery.txt'))}, readFileSync(join(bundle, ${JSON.stringify(name)})));
+  }
   writeFileSync(${JSON.stringify(join(directory, 'upload-environment.json'))}, JSON.stringify({version:options.env.CLI_VERSION,telemetry:options.env.CF_SEND_TELEMETRY}));
   return ${
     uploadType === 'worker.deploy'
@@ -1353,13 +1304,20 @@ child.spawnSync = (binary, args, options) => {
 };
 syncBuiltinESMExports();`,
     );
-    const output = await runOperation(
-      directory,
-      { type: uploadType === 'ordinary' ? 'versions.upload' : uploadType, configPath },
-      unproxiedEnv(api),
-      preload,
+    using files = new DisposableStack();
+    const args = encodeCloudflareOperation(
+      {
+        type: uploadType === 'ordinary' ? 'versions.upload' : uploadType,
+        configPath,
+        ...(uploadType !== 'ordinary' && { message }),
+      },
+      files,
     );
+    const output = await runOperation(directory, args, unproxiedEnv(api), preload);
     expect(output.status, output.stderr).toBe(0);
+    if (uploadType !== 'ordinary') {
+      expect(readFileSync(join(directory, 'recovery.txt'), 'utf8')).toBe(message);
+    }
     expect(JSON.parse(output.stdout).data).toEqual({
       versionId: '11111111-1111-4111-8111-111111111111',
     });
@@ -1940,120 +1898,68 @@ syncBuiltinESMExports();`,
   30_000,
 );
 
-const workflowEntitlementCases: Array<{
-  name: string;
-  entitlements: Array<unknown>;
-  eligible?: boolean;
-  status?: number;
-  fedramp?: boolean;
-  schedules?: boolean;
-  steps?: number;
-  concurrency?: number;
-  retentionMs?: number;
-}> = [
-  {
-    name: 'Workers Paid',
-    entitlements: [{ id: 'workers.enabled', allocation: { type: 'bool', value: true } }],
-    eligible: true,
-  },
-  {
-    name: 'paid Workflow allocation',
-    entitlements: [
-      {
-        id: 'workflows.max_concurrent_instances',
-        allocation: { type: 'max_count', value: 10_000 },
-      },
-    ],
-    eligible: true,
-  },
-  {
-    name: 'Free Workflow allocation',
-    entitlements: [
-      { id: 'workflows.max_concurrent_instances', allocation: { type: 'max_count', value: 100 } },
-    ],
-    eligible: false,
-  },
-  ...[2000, 2001].map((steps) => ({
-    name: `requested ${steps} steps against a custom 2000-step allocation`,
-    entitlements: [
-      { id: 'workflows.max_step_count', allocation: { type: 'max_count', value: 2000 } },
-    ],
-    schedules: false,
-    steps,
-    eligible: steps === 2000,
-  })),
-  ...[100, 101].map((concurrency) => ({
-    name: `requested concurrency of ${concurrency} on Free`,
-    entitlements: [],
-    concurrency,
-    schedules: false,
-    eligible: concurrency <= 100,
-  })),
-  ...[259_200_000, 259_200_001].map((retentionMs) => ({
-    name: `requested retention of ${retentionMs} ms on Free`,
-    entitlements: [],
-    schedules: false,
-    retentionMs,
-    eligible: retentionMs === 259_200_000,
-  })),
-  ...[2_592_000_000, 2_592_000_001].map((retentionMs) => ({
-    name: `requested retention of ${retentionMs} ms on Paid`,
-    entitlements: [{ id: 'workers.enabled', allocation: { type: 'bool', value: true } }],
-    schedules: false,
-    retentionMs,
-    eligible: retentionMs === 2_592_000_000,
-  })),
-  { name: 'absent entitlements', entitlements: [], eligible: false },
-  { name: 'FedRAMP default allocation', entitlements: [], fedramp: true, eligible: true },
-  {
-    name: 'lower step allocation on FedRAMP',
-    fedramp: true,
-    entitlements: [
-      { id: 'workflows.max_step_count', allocation: { type: 'max_count', value: 1024 } },
-    ],
-    eligible: false,
-  },
-  {
-    name: 'expired Workers entitlement',
-    entitlements: [
-      {
-        id: 'workers.enabled',
-        deleted_date: '2025-01-01',
-        allocation: { type: 'bool', value: true },
-      },
-    ],
-    eligible: false,
-  },
-  { name: 'missing token permission', entitlements: [], status: 403 },
-];
+const paidWorkers = { id: 'workers.enabled', allocation: { type: 'bool', value: true } };
+const workflowGrant = (key: string, value: number) => ({
+  id: 'workflows.' + key,
+  allocation: { type: 'max_count', value },
+});
+const stepsGrant = workflowGrant('max_step_count', 2000);
+const freeRetention = 3 * 86_400_000;
+const paidRetention = 30 * 86_400_000;
 
-it.each(workflowEntitlementCases)(
-  'reads scheduled Workflow eligibility using the pinned account: $name',
-  async ({
-    entitlements,
-    eligible,
-    status,
-    fedramp = false,
-    schedules = true,
-    steps = 0,
-    concurrency = 0,
-    retentionMs = 0,
-  }) => {
-    const requests: Array<string> = [];
+type WorkflowsRequest = Extract<CloudflareOperation, { type: 'workflows.entitlement' }>;
+const workflowPlans: Array<
+  [string, Array<unknown>, Partial<WorkflowsRequest>, boolean | undefined]
+> = [
+  ['Paid', [paidWorkers], { schedules: true, retentionMs: paidRetention }, true],
+  [
+    'paid allocation',
+    [workflowGrant('max_concurrent_instances', 10_000)],
+    { schedules: true },
+    true,
+  ],
+  [
+    'Free allocation overrides Paid',
+    [paidWorkers, workflowGrant('max_concurrent_instances', 100)],
+    { schedules: true },
+    false,
+  ],
+  ['custom step limit', [stepsGrant], { steps: 2000 }, true],
+  ['over custom step limit', [stepsGrant], { steps: 2001 }, false],
+  ['Free limits', [], { steps: 1024, concurrency: 100, retentionMs: freeRetention }, true],
+  ['over Free concurrency', [], { concurrency: 101 }, false],
+  ['over Free retention', [], { retentionMs: freeRetention + 1 }, false],
+  ['over Paid retention', [paidWorkers], { retentionMs: paidRetention + 1 }, false],
+  ['expired plan', [{ ...paidWorkers, deleted_date: '2025-01-01' }], { schedules: true }, false],
+  ['FedRAMP', [], { fedramp: true, schedules: true }, true],
+  ['restricted FedRAMP', [stepsGrant], { fedramp: true, schedules: true }, false],
+  ['missing permission', [], {}, undefined],
+];
+it.each(workflowPlans)(
+  'checks Workflow account limits for %s',
+  async (_name, grants, request, eligible) => {
     const api = await listen(
-      createServer((request, response) => {
-        requests.push(`${request.method} ${request.url}`);
-        response.writeHead(status ?? 200, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ success: !status, result: entitlements }));
+      createServer((req, res) => {
+        expect(req.method).toBe('GET');
+        expect(req.url).toBe('/client/v4/accounts/test-account/entitlements');
+        res.writeHead(eligible === undefined ? 403 : 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: eligible !== undefined, result: grants }));
       }),
     );
     const output = await runOperation(
       temporaryDirectory('void-workflow-plan-'),
-      { type: 'workflows.entitlement', fedramp, schedules, steps, concurrency, retentionMs },
+      {
+        type: 'workflows.entitlement',
+        fedramp: false,
+        schedules: false,
+        steps: 0,
+        concurrency: 0,
+        retentionMs: 0,
+        ...request,
+      },
       tokenEnv(api),
     );
-    expect(requests).toEqual(['GET /client/v4/accounts/test-account/entitlements']);
-    expect(output.status).toBe(status ? 1 : 0);
+    expect(output.status).toBe(eligible === undefined ? 1 : 0);
     expect(decodeCloudflareOperationResult(output).data).toBe(eligible);
   },
 );

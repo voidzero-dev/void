@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
 import { globSync } from 'tinyglobby';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
@@ -20,29 +19,10 @@ export type WorkflowModule = {
 const MODULE_PATTERN = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MODULE_GLOB = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
-const WORKFLOW_HELPERS = new Set(['defineWorkflow', 'defineWorkflowEntrypoint']);
+const WORKFLOW_HELPERS = ['defineWorkflow', 'defineWorkflowEntrypoint'] as const;
 
-/**
- * The name a module gets without an explicit `name`: its path relative to
- * `workflows/` without the extension, with directories joined by `-`, as
- * queue names are (`order/notifications.ts` → `order-notifications`).
- */
 export function inferWorkflowResourceName(relativePath: string): string {
   return relativePath.replaceAll('\\', '/').replace(MODULE_PATTERN, '').replaceAll('/', '-');
-}
-
-/** Module files under `workflows/`, skipping declarations and `_`-prefixed files or directories. */
-function listWorkflowFiles(directory: string): Array<string> {
-  return globSync(MODULE_GLOB, { cwd: directory, ignore: ['**/node_modules/**'] })
-    .map((file) => file.replaceAll('\\', '/'))
-    .filter(
-      (file) =>
-        !file.endsWith('.d.ts') &&
-        !file.endsWith('.d.mts') &&
-        !file.endsWith('.d.cts') &&
-        file.split('/').every((segment) => !segment.startsWith('_')),
-    )
-    .sort((a, b) => a.localeCompare(b));
 }
 
 export function deriveWorkflowResourceIdentity(
@@ -57,11 +37,6 @@ export function deriveWorkflowResourceIdentity(
   };
 }
 
-/**
- * Cloudflare Workflow names are unique per account. Deploys prefix them with the
- * Worker name; local development, where names only need to be unique per Worker,
- * uses the resource name alone.
- */
 export function cloudflareWorkflowName(resourceName: string, workerName?: string): string {
   // Resource names contain only letters, digits and hyphens. The last underscore
   // always separates the original Worker name from its resource.
@@ -76,47 +51,40 @@ export function cloudflareWorkflowName(resourceName: string, workerName?: string
 
 export function scanWorkflowModules(root: string): Array<WorkflowModule> {
   const directory = join(root, 'workflows');
-  if (!existsSync(directory)) {
-    return [];
-  }
-
-  const modules = listWorkflowFiles(directory).flatMap<WorkflowModule>((relativePath) => {
+  const files = globSync(MODULE_GLOB, {
+    cwd: directory,
+    ignore: ['**/_*', '**/_*/**', '**/node_modules/**', '**/*.d.{ts,mts,cts}'],
+  }).sort((a, b) => a.localeCompare(b));
+  const modules: Array<WorkflowModule> = [];
+  const seen = new Set<string>();
+  for (const relativePath of files) {
     const filePath = join(directory, relativePath);
     const definition = deriveFromSource(filePath, 'workflow-definition', (source) =>
-      readResourceDefinition(filePath, source, WORKFLOW_HELPERS, 'workflows'),
+      readResourceDefinition(filePath, source, 'void/workflows', WORKFLOW_HELPERS),
     );
     if (!definition) {
-      return [];
+      continue;
     }
     const { name } = definition;
     const resourceName = name ?? inferWorkflowResourceName(relativePath);
-    if (resourceNameWords(resourceName).length === 0) {
+    const identity = deriveWorkflowResourceIdentity(resourceName);
+    if (!identity.resourceName) {
       throw new Error(`workflows: cannot derive a name from workflows/${relativePath}.`);
     }
-    return [
-      {
-        filePath,
-        relativePath,
-        definition:
-          definition.helper === 'defineWorkflowEntrypoint'
-            ? 'defineWorkflowEntrypoint'
-            : 'defineWorkflow',
-        ...deriveWorkflowResourceIdentity(resourceName),
-        ...(name === undefined ? {} : { name }),
-      },
-    ];
-  });
-
-  const bindings = new Set<string>();
-  const classes = new Set<string>();
-  for (const module of modules) {
-    if (bindings.has(module.bindingName) || classes.has(module.className)) {
+    if (seen.has(identity.bindingName) || seen.has(identity.className)) {
       throw new Error(
-        `workflows: duplicate generated name for 'workflows/${module.relativePath}'. Choose a different resource name or rename one of the workflows files.`,
+        `workflows: duplicate generated name for 'workflows/${relativePath}'. Choose a different resource name or rename one of the workflows files.`,
       );
     }
-    bindings.add(module.bindingName);
-    classes.add(module.className);
+    seen.add(identity.bindingName);
+    seen.add(identity.className);
+    modules.push({
+      filePath,
+      relativePath,
+      definition: definition.helper,
+      ...identity,
+      ...(name === undefined ? {} : { name }),
+    });
   }
   return modules;
 }

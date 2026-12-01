@@ -85,11 +85,11 @@ function getPropertyName(node: AstNode | undefined): string | null {
   return null;
 }
 
-const WEBSOCKET_HELPERS = new Set(['defineRoom', 'defineWebSocket']);
+const WEBSOCKET_HELPERS = ['defineRoom', 'defineWebSocket'] as const;
 
 export function detectWebSocketDefinition(absPath: string): WebSocketSourceInfo | null {
   const code = readFileSync(absPath, 'utf8');
-  const definition = readResourceDefinition(absPath, code, WEBSOCKET_HELPERS);
+  const definition = readResourceDefinition(absPath, code, 'void/ws', WEBSOCKET_HELPERS);
   if (!definition) {
     return null;
   }

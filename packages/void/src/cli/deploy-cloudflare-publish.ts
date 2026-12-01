@@ -64,14 +64,16 @@ export async function publishCloudflareWorker(input: {
     input.migration;
 
   const queueConsumerCleanup = readWranglerManagedQueueCleanupCandidates(configPath);
-  assertCloudflareDeployTargetUnchanged({
-    root,
-    existingWorker,
-    pinnedHandoffLink,
-    initialCloudflareCandidate,
-    accountId,
-    workerName,
-  });
+  const verifyTarget = () =>
+    assertCloudflareDeployTargetUnchanged({
+      root,
+      existingWorker,
+      pinnedHandoffLink,
+      initialCloudflareCandidate,
+      accountId,
+      workerName,
+    });
+  verifyTarget();
   if (usesCf && !cfUploaderIsPinned()) {
     return exit(1);
   }
@@ -132,14 +134,7 @@ export async function publishCloudflareWorker(input: {
         applyMigrations &&
         (async () => {
           appliedMigrations = await applyMigrations();
-          assertCloudflareDeployTargetUnchanged({
-            root,
-            existingWorker,
-            pinnedHandoffLink,
-            initialCloudflareCandidate,
-            accountId,
-            workerName,
-          });
+          verifyTarget();
         }),
       allowFirstDeploymentBootstrap: workerWasMissingBeforeSecretProvisioning,
       ...(pinActiveSecrets ? { pinActiveSecrets } : {}),
@@ -180,8 +175,7 @@ export async function publishCloudflareWorker(input: {
     formatDeploySummary({
       workerName,
       migrations: appliedMigrations,
-      d1MigrationsCurrent:
-        input.migration.migrationHistory !== null && d1MigrateToken !== undefined,
+      d1MigrationsCurrent: applyMigrations !== undefined && d1MigrateToken !== undefined,
       // Existing Worker handoffs preserve remote triggers rather than publishing source jobs.
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,

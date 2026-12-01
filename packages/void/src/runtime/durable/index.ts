@@ -1,6 +1,7 @@
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import { isResourceName } from '../../shared/resource-name.ts';
-import { requireRuntimeBinding, withRuntimeEnv } from '../env/runtime.ts';
+import { withRuntimeEnv } from '../env/runtime.ts';
+import { createResourceBinding } from '../resource-binding.ts';
 
 const DEFAULT_STORAGE_KEY = '__void_durable_state';
 
@@ -30,35 +31,19 @@ export function defineDurableObject<TClass extends NativeDurableClass>(definitio
   if (definition.name !== undefined && !isResourceName(definition.name)) {
     throw new Error('durable: name must contain a word starting with a letter.');
   }
-  let bindingName: string | undefined;
-  function boundNamespace(): DurableObjectNamespace<InstanceType<TClass>> {
-    if (!bindingName) {
-      throw new Error(
-        'durable: this definition is not bound. Default-export it from a file in durable-objects/.',
-      );
-    }
-    return requireRuntimeBinding<DurableObjectNamespace<InstanceType<TClass>>>(bindingName);
-  }
+  const binding = createResourceBinding<DurableObjectNamespace<InstanceType<TClass>>>(
+    definition,
+    'durable-objects',
+    'defineDurableObject()',
+  );
   return {
     class: definition.class,
-    __bind(name, resourceName) {
-      if (definition.name !== resourceName) {
-        throw new Error(
-          'durable: name must be statically discoverable in defineDurableObject(). Run void info to inspect this definition.',
-        );
-      }
-      if (bindingName && bindingName !== name) {
-        throw new Error(
-          `durable: definition is already bound to '${bindingName}' and cannot also bind to '${name}'.`,
-        );
-      }
-      bindingName = name;
-    },
+    __bind: binding.bind,
     get(
       namespaceOrName: DurableObjectNamespace<InstanceType<TClass>> | string,
       maybeName?: string,
     ) {
-      const namespace = typeof namespaceOrName === 'string' ? boundNamespace() : namespaceOrName;
+      const namespace = typeof namespaceOrName === 'string' ? binding.get() : namespaceOrName;
       return namespace.get(
         // oxlint-disable-next-line typescript/no-non-null-assertion -- The namespace overload requires the second argument to be the object name.
         namespace.idFromName(typeof namespaceOrName === 'string' ? namespaceOrName : maybeName!),
@@ -70,7 +55,7 @@ export function defineDurableObject<TClass extends NativeDurableClass>(definitio
     ) {
       const namespace = maybeId
         ? (namespaceOrId as DurableObjectNamespace<InstanceType<TClass>>)
-        : boundNamespace();
+        : binding.get();
       return namespace.get(maybeId ?? (namespaceOrId as DurableObjectId));
     },
   };
@@ -207,16 +192,11 @@ export function defineDurableState<
   }
   const migrations = assertMigrations(version, definition.migrations ?? []);
   const storageKey = definition.storageKey ?? DEFAULT_STORAGE_KEY;
-  let bindingName: string | undefined;
-
-  function boundNamespace(): DurableObjectNamespace {
-    if (!bindingName) {
-      throw new Error(
-        'durable: this state definition is not bound. Default-export it from a file in durable-objects/.',
-      );
-    }
-    return requireRuntimeBinding<DurableObjectNamespace>(bindingName);
-  }
+  const binding = createResourceBinding<DurableObjectNamespace>(
+    definition,
+    'durable-objects',
+    'defineDurableState()',
+  );
 
   class VoidDurableState extends CloudflareDurableObject<TEnv> {
     #value!: TState;
@@ -360,27 +340,15 @@ export function defineDurableState<
 
   return {
     class: VoidDurableState as DurableStateClass<TMethods>,
-    __bind(name, resourceName) {
-      if (definition.name !== resourceName) {
-        throw new Error(
-          'durable: name must be statically discoverable in defineDurableState(). Run void info to inspect this definition.',
-        );
-      }
-      if (bindingName && bindingName !== name) {
-        throw new Error(
-          `durable: state definition is already bound to '${bindingName}' and cannot also bind to '${name}'.`,
-        );
-      }
-      bindingName = name;
-    },
+    __bind: binding.bind,
     get(namespaceOrName: DurableObjectNamespace | string, maybeName?: string) {
-      const namespace = typeof namespaceOrName === 'string' ? boundNamespace() : namespaceOrName;
+      const namespace = typeof namespaceOrName === 'string' ? binding.get() : namespaceOrName;
       // oxlint-disable-next-line typescript/no-non-null-assertion -- The namespace overload requires the second argument to be the object name.
       const name = typeof namespaceOrName === 'string' ? namespaceOrName : maybeName!;
       return namespace.get(namespace.idFromName(name)) as TypedDurableObjectStub<TMethods>;
     },
     getById(namespaceOrId: DurableObjectNamespace | DurableObjectId, maybeId?: DurableObjectId) {
-      const namespace = maybeId ? (namespaceOrId as DurableObjectNamespace) : boundNamespace();
+      const namespace = maybeId ? (namespaceOrId as DurableObjectNamespace) : binding.get();
       const id = maybeId ?? (namespaceOrId as DurableObjectId);
       return namespace.get(id) as TypedDurableObjectStub<TMethods>;
     },

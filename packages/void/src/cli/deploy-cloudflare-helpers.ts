@@ -2,9 +2,12 @@ import { existsSync } from 'node:fs';
 import {
   assertCloudflareBindingsPreserved,
   parseCloudflareVersionMessage,
+  resolveCloudflareVersionMessage,
   parseRootWranglerConfig,
   readExistingCloudflareWorker,
   readWranglerTopLevelString,
+  inspectWorkflowSchedule,
+  isLocalWorkflow,
   workflowExports,
 } from '@void/deploy-cloudflare';
 import type {
@@ -44,7 +47,6 @@ import {
   createCloudflareEmptyCronPublisher,
   createCloudflareEmptyDomainPublisher,
 } from './cloudflare-operations.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import {
   readCloudflareWorkersDevSubdomain,
   rememberCloudflareWorkersDevSubdomain,
@@ -136,7 +138,7 @@ function logCloudflareAuthFailure(error: unknown): void {
   }
 }
 
-type CloudflareDeployConnection = {
+export type CloudflareDeployConnection = {
   apiBaseUrl: string;
   /** The workers.dev region, pinned with the API base. Undefined if it does not resolve. */
   complianceRegion: ComplianceRegion | undefined;
@@ -334,30 +336,23 @@ export async function activeWorkflowVersionForRemoval(
     (binding) =>
       binding.type === 'workflow' &&
       typeof binding.class_name === 'string' &&
-      (binding.script_name === undefined || binding.script_name === options.workerName),
+      isLocalWorkflow(binding, options.workerName),
   );
   if (ownsWorkflow || Object.keys(workflowExports(active.runtime.exports)).length > 0) {
     return active.versionId;
   }
-  const metadata = parseCloudflareVersionMessage(active.versionMessage);
+  const metadata = parseCloudflareVersionMessage(
+    await resolveCloudflareVersionMessage(active.versionMessage ?? null, active.versionId, options),
+  );
   if (metadata?.schema === 2) {
     for (const cleanup of metadata.triggerConfig.workflowScheduleCleanup ?? []) {
-      const checked = await options.runWrangler(
-        {
-          ...cleanup,
-          type: 'triggers.clear-workflow-schedules',
-          workerName: options.workerName,
-          configPath: options.configPath,
-          inspectOnly: true,
-        },
-        { capture: true },
-      );
-      if (!isCleanCloudflareExit(checked) || typeof checked.data !== 'boolean') {
+      const scheduled = await inspectWorkflowSchedule(options, cleanup);
+      if (scheduled === null) {
         throw new Error(
           'deploy: could not verify outstanding Workflow schedule cleanup before atomic publication.',
         );
       }
-      if (checked.data) {
+      if (scheduled) {
         return active.versionId;
       }
     }

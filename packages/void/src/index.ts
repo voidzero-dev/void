@@ -271,43 +271,29 @@ export function voidPlugin(options?: {
   if (detected && workflows.length > 0) {
     throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
   }
-  for (const module of workflows) {
-    const owner =
-      websocketRoutes.find(
-        (route) => route.bindingName === module.bindingName || route.className === module.className,
-      )?.filePath ??
-      durableObjects.find(
-        (durable) =>
-          durable.bindingName === module.bindingName || durable.className === module.className,
-      )?.filePath;
-    if (
-      owner !== undefined ||
-      (sandboxConfig &&
-        (sandboxConfig.binding === module.bindingName ||
-          sandboxConfig.className === module.className))
-    ) {
-      throw new Error(
-        `workflows: workflows/${module.relativePath} conflicts with ${owner === undefined ? 'the configured Sandbox binding or class' : `'${owner}'`}. Rename one of the files.`,
-      );
-    }
-  }
-  for (const module of durableObjects) {
-    const websocketCollision = websocketRoutes.find(
-      (route) => route.bindingName === module.bindingName || route.className === module.className,
+  const reservedResources = websocketRoutes.map(({ bindingName, className, filePath }) => ({
+    bindingName,
+    className,
+    source: `WebSocket route '${filePath}'`,
+  }));
+  for (const module of [...durableObjects, ...workflows]) {
+    const { bindingName, className, filePath } = module;
+    const existing = reservedResources.find(
+      (resource) => resource.bindingName === bindingName || resource.className === className,
     );
-    if (websocketCollision) {
-      throw new Error(
-        `durable: durable-objects/${module.filePath.split('/').pop()} conflicts with WebSocket route '${websocketCollision.filePath}'. Rename one of the files.`,
-      );
-    }
-    if (
+    const sandboxCollision =
       sandboxConfig &&
-      (sandboxConfig.binding === module.bindingName || sandboxConfig.className === module.className)
-    ) {
+      (bindingName === sandboxConfig.binding || className === sandboxConfig.className);
+    if (existing || sandboxCollision) {
+      const source =
+        'relativePath' in module
+          ? `workflows: workflows/${module.relativePath}`
+          : `durable: durable-objects/${filePath.split('/').pop()}`;
       throw new Error(
-        `durable: durable-objects/${module.filePath.split('/').pop()} conflicts with the configured Sandbox binding or class. Rename the Durable Object file.`,
+        `${source} conflicts with ${existing?.source ?? 'the configured Sandbox binding or class'}. Rename the conflicting resource.`,
       );
     }
+    reservedResources.push({ bindingName, className, source: `'${filePath}'` });
   }
   let websocketTombstones: Array<string> = [];
   if (!isNodeTarget(config.target)) {
@@ -324,15 +310,9 @@ export function voidPlugin(options?: {
   const liveConfig = !isNodeTarget(config.target)
     ? bindings.needsLive
       ? resolveLiveBindingConfig(root, {
-          reservedBindings: [
-            ...websocketRoutes.map((route) => route.bindingName),
-            ...durableObjects.map((module) => module.bindingName),
-            ...workflows.map((module) => module.bindingName),
-          ],
+          reservedBindings: reservedResources.map(({ bindingName }) => bindingName),
           reservedClasses: [
-            ...websocketRoutes.map((route) => route.className),
-            ...durableObjects.map((module) => module.className),
-            ...workflows.map((module) => module.className),
+            ...reservedResources.map(({ className }) => className),
             sandboxConfig?.className,
           ],
         })
@@ -434,7 +414,6 @@ export function voidPlugin(options?: {
       devTriggerToken,
       queues,
       durableObjects,
-      workflows,
       sandboxConfig,
       shouldEmitLive,
       liveConfig,

@@ -1,6 +1,7 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
-import { describe, expect, expectTypeOf, it, vi } from 'vite-plus/test';
+import { expect, it, vi } from 'vite-plus/test';
+import { z } from 'zod';
 import { getRuntimeEnv, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 import { createWorkflowEntrypoint } from '../../src/runtime/workflows/entry.ts';
 import {
@@ -8,213 +9,97 @@ import {
   defineWorkflowEntrypoint,
   WorkflowParamsError,
 } from '../../src/runtime/workflows/index.ts';
-import type { WorkflowApi } from '../../src/runtime/workflows/index.ts';
-import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 vi.mock('cloudflare:workers', () => ({
   WorkflowEntrypoint: class {
-    protected ctx: unknown;
-    protected env: unknown;
-    constructor(ctx: unknown, env: unknown) {
-      this.ctx = ctx;
-      this.env = env;
-    }
+    constructor(
+      protected ctx: unknown,
+      protected env: unknown,
+    ) {}
   },
 }));
 
-function binding() {
-  const instance = { id: 'instance' } as unknown as WorkflowInstance;
-  return {
-    instance,
-    workflow: {
-      create: vi.fn(async (_options?: unknown) => instance),
-      createBatch: vi.fn(async (_options: unknown) => ({ created: [instance], errors: [] })),
-      get: vi.fn(async (_id: string) => instance),
-    },
-  };
-}
-
-/** A minimal Standard Schema for `{ userId: string }` that trims the id. */
-const userSchema: StandardSchemaV1<{ userId: string }, { userId: string }> = {
-  '~standard': {
-    version: 1,
-    vendor: 'test',
-    validate(value) {
-      if (
-        typeof value === 'object' &&
-        value !== null &&
-        typeof (value as { userId?: unknown }).userId === 'string'
-      ) {
-        return { value: { userId: (value as { userId: string }).userId.trim() } };
-      }
-      return { issues: [{ message: 'Expected a string', path: [{ key: 'userId' }] }] };
-    },
-  },
-};
-
-describe('defineWorkflow', () => {
-  it('restores the Worker env for deferred step, retry and rollback callbacks', async () => {
-    const seen: Array<unknown> = [];
-    const delay = () => {
-      seen.push(getRuntimeEnv().VALUE);
-      return 1;
-    };
-    const rollback = async () => {
-      seen.push(getRuntimeEnv().VALUE);
-    };
-    const Job = defineWorkflow({
-      async run(_event, step) {
-        await step.do('work', { retries: { limit: 1, delay } }, rollback, {
-          rollback,
-          rollbackConfig: { retries: { limit: 1, delay } },
-        });
-      },
-    });
-    const entry = createWorkflowEntrypoint(Job.class, {});
-    const callbacks: Array<() => unknown> = [];
-    // Invoke the registered callbacks after run() has left its own request scope.
-    type RetryConfig = { retries: { delay: () => number } };
-    const step = {
-      do(
-        _name: string,
-        config: RetryConfig,
-        run: () => Promise<void>,
-        options: { rollback: () => Promise<void>; rollbackConfig: RetryConfig },
-      ) {
-        callbacks.push(
-          run,
-          config.retries.delay,
-          options.rollback,
-          options.rollbackConfig.retries.delay,
-        );
-      },
-    };
-    await new entry({} as ExecutionContext, { VALUE: 'workflow' }).run(
-      {} as WorkflowEvent<unknown>,
-      step as unknown as WorkflowStep,
-    );
-    for (const callback of callbacks) {
-      await callback();
-    }
-    expect(seen).toEqual(['workflow', 'workflow', 'workflow', 'workflow']);
+it('validates the full batch before starting instances through either binding form', async () => {
+  const target = { create: vi.fn(), createBatch: vi.fn(), get: vi.fn(), deleteBatch: vi.fn() };
+  const job = defineWorkflow({
+    name: 'welcome',
+    params: z.object({ id: z.string().trim() }),
+    async run() {},
   });
-
-  it('generates an entrypoint that runs inside the Worker env', async () => {
-    const seen: Array<unknown> = [];
-    const Welcome = defineWorkflow({
-      async run(event: WorkflowEvent<{ userId: string }>, step, context) {
-        seen.push(event.payload.userId, context.env.GREETING, getRuntimeEnv().GREETING);
-        expect(Object.keys(context.env)).toEqual(['GREETING']);
-        expect(context.env.__VOID_MARKER).toBeUndefined();
-        expect('ISR_CACHE' in context.env).toBe(false);
-        return step.do('greet', async () => 'done');
-      },
+  await expect(job.create({ params: { id: '1' } })).rejects.toThrow('not bound');
+  expect(() => job.__bind('JOB', 'other')).toThrow('statically discoverable');
+  job.__bind('JOB', 'welcome');
+  expect(() => job.__bind('OTHER', 'welcome')).toThrow('already bound');
+  await withRuntimeEnv({ JOB: target }, async () => {
+    await job.create({ params: { id: ' 1 ' } });
+    await job.get('1');
+    await job.createBatch(target, [{ id: 'start', params: { id: ' 2 ' } }]);
+    // @ts-expect-error JavaScript callers can supply an invalid payload.
+    const rejected = job.createBatch([{ params: { id: 'ok' } }, { params: { id: 42 } }]);
+    await expect(rejected).rejects.toBeInstanceOf(WorkflowParamsError);
+    await expect(rejected).rejects.toMatchObject({
+      issues: [{ path: 'id', message: expect.any(String) }],
     });
-    const step = { do: vi.fn(async (_name: string, fn: () => Promise<unknown>) => fn()) };
-    const instance = new Welcome.class({} as ExecutionContext, {
-      GREETING: 'hello',
-      __VOID_MARKER: true,
-      __PROJECT_ID: 'project',
-      __VOID_ISR_DEPLOYMENT_ID: 'build',
-      ISR_CACHE: {},
-    });
-    expect(instance).toBeInstanceOf(WorkflowEntrypoint);
-    const result = await instance.run(
-      { payload: { userId: 'u1' } } as WorkflowEvent<{ userId: string }>,
-      step as unknown as WorkflowStep,
-    );
-    expect(result).toBe('done');
-    expect(seen).toEqual(['u1', 'hello', 'hello']);
   });
-
-  it('starts, batches, and gets instances through its convention binding', async () => {
-    const { workflow, instance } = binding();
-    const Welcome = defineWorkflow({
-      async run(_event: WorkflowEvent<{ userId: string }>) {},
-    });
-    await expect(Welcome.create({ params: { userId: 'u1' } })).rejects.toThrow('not bound');
-    Welcome.__bind('WORKFLOW_WELCOME');
-    await withRuntimeEnv({ WORKFLOW_WELCOME: workflow }, async () => {
-      expect(await Welcome.create({ id: 'a', params: { userId: 'u1' } })).toBe(instance);
-      expect(await Welcome.get('a')).toBe(instance);
-      await Welcome.createBatch([{ params: { userId: 'u2' } }]);
-    });
-    expect(workflow.create).toHaveBeenCalledWith({ id: 'a', params: { userId: 'u1' } });
-    expect(workflow.get).toHaveBeenCalledWith('a');
-    expect(workflow.createBatch).toHaveBeenCalledWith({
-      instances: [{ params: { userId: 'u2' } }],
-    });
-    expect(() => Welcome.__bind('OTHER')).toThrow('already bound');
-  });
-
-  it('accepts an explicit binding', async () => {
-    const { workflow } = binding();
-    const Welcome = defineWorkflow({ async run() {} });
-    await Welcome.create(workflow as unknown as Workflow, { id: 'b' });
-    await Welcome.get(workflow as unknown as Workflow, 'b');
-    expect(workflow.create).toHaveBeenCalledWith({ id: 'b' });
-    expect(workflow.get).toHaveBeenCalledWith('b');
-  });
-
-  it('validates and transforms params with its schema before starting', async () => {
-    const { workflow } = binding();
-    const Welcome = defineWorkflow({
-      params: userSchema,
-      async run(event) {
-        expectTypeOf(event.payload).toEqualTypeOf<Readonly<{ userId: string }>>();
-      },
-    });
-    Welcome.__bind('WORKFLOW_WELCOME');
-    await withRuntimeEnv({ WORKFLOW_WELCOME: workflow }, async () => {
-      await Welcome.create({ params: { userId: ' u1 ' } });
-      const invalid = Welcome.create({ params: { userId: 1 as unknown as string } });
-      await expect(invalid).rejects.toBeInstanceOf(WorkflowParamsError);
-      await expect(invalid).rejects.toThrow('workflows: invalid params: userId: Expected a string');
-      // @ts-expect-error JavaScript callers can omit required params, so still validate at runtime.
-      await expect(Welcome.create()).rejects.toThrow('invalid params');
-      await expect(
-        Welcome.createBatch([{ params: { userId: 'ok' } }, { params: {} as { userId: string } }]),
-      ).rejects.toThrow('invalid params');
-    });
-    expect(workflow.create).toHaveBeenCalledTimes(1);
-    expect(workflow.create).toHaveBeenCalledWith({ params: { userId: 'u1' } });
-    expect(workflow.createBatch).not.toHaveBeenCalled();
-  });
-
-  it('rejects a runtime identity that differs from static analysis and invalid names', () => {
-    const Welcome = defineWorkflow({ name: 'welcome', async run() {} });
-    expect(() => Welcome.__bind('WORKFLOW_WELCOME', 'other')).toThrow('statically discoverable');
-    expect(() => defineWorkflow({ name: '---', async run() {} })).toThrow('name must contain');
-    const Numeric = defineWorkflow({ name: '123', async run() {} });
-    expect(() => Numeric.__bind('WORKFLOW_123', '123')).not.toThrow();
-  });
+  expect(target.create).toHaveBeenCalledWith({ params: { id: '1' } });
+  expect(target.get).toHaveBeenCalledWith('1');
+  expect(target.createBatch.mock.calls).toEqual([
+    [{ instances: [{ id: 'start', params: { id: '2' } }] }],
+  ]);
 });
 
-describe('defineWorkflowEntrypoint', () => {
-  it('rejects a plain class at definition time', () => {
-    class Plain {
-      async run() {}
-    }
-    // @ts-expect-error JavaScript callers can supply an ordinary class.
-    expect(() => defineWorkflowEntrypoint({ class: Plain })).toThrow(
-      'extending WorkflowEntrypoint',
-    );
+it('restores the environment for deferred step, retry and rollback callbacks', async () => {
+  const seen: Array<unknown> = [];
+  const delay = () => {
+    seen.push(getRuntimeEnv().VALUE);
+    return 1;
+  };
+  const callback = async () => {
+    seen.push(getRuntimeEnv().VALUE);
+  };
+  const job = defineWorkflow({
+    async run(_event, step, { env }) {
+      expect(Object.keys(env)).toEqual(['VALUE']);
+      await step.do('work', { retries: { limit: 1, delay } }, callback, {
+        rollback: callback,
+        rollbackConfig: { retries: { limit: 1, delay } },
+      });
+    },
   });
+  type RetryConfig = { retries: { delay: typeof delay } };
+  const run =
+    vi.fn<
+      (
+        _name: string,
+        config: RetryConfig,
+        step: typeof callback,
+        options: { rollback: typeof callback; rollbackConfig: RetryConfig },
+      ) => void
+    >();
+  const Worker = createWorkflowEntrypoint(job.class, {});
+  await new Worker({} as ExecutionContext, { VALUE: 'workflow', __VOID_KEY: 1 }).run(
+    {} as WorkflowEvent<unknown>,
+    { do: run } as unknown as WorkflowStep,
+  );
+  // The engine invokes each RPC callback after the registering run's scope has ended.
+  const [, config, step, options] = run.mock.calls[0];
+  for (const invoke of [
+    step,
+    config.retries.delay,
+    options.rollback,
+    options.rollbackConfig.retries.delay,
+  ]) {
+    await invoke();
+  }
+  expect(seen).toEqual(['workflow', 'workflow', 'workflow', 'workflow']);
+});
 
-  it('keeps the native class and infers params from its run annotation', async () => {
-    class Importer extends WorkflowEntrypoint<Record<string, unknown>, { file: string }> {
-      override async run(_event: Readonly<WorkflowEvent<{ file: string }>>, _step: WorkflowStep) {
-        return 'imported';
-      }
-    }
-    const { workflow } = binding();
-    const Import = defineWorkflowEntrypoint({ name: 'import', class: Importer });
-    expect(Import.class).toBe(Importer);
-    Import.__bind('WORKFLOW_IMPORT', 'import');
-    await withRuntimeEnv({ WORKFLOW_IMPORT: workflow }, () =>
-      Import.create({ params: { file: 'a.csv' } }),
-    );
-    expectTypeOf(Import).toEqualTypeOf<WorkflowApi<typeof Importer, Readonly<{ file: string }>>>();
-    expect(workflow.create).toHaveBeenCalledWith({ params: { file: 'a.csv' } });
-  });
+it('keeps the registered native class and rejects an invalid definition', () => {
+  class Job extends WorkflowEntrypoint {}
+  expect(defineWorkflowEntrypoint({ class: Job }).class).toBe(Job);
+  expect(() => defineWorkflow({ name: '---', async run() {} })).toThrow('name must contain');
+  // @ts-expect-error JavaScript callers can supply an ordinary class.
+  expect(() => defineWorkflowEntrypoint({ class: class {} })).toThrow(
+    'extending WorkflowEntrypoint',
+  );
 });

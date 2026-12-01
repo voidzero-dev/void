@@ -2,13 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'pathslash';
 import type { Framework } from '../plugin-inference.ts';
 import { readProjectPaths } from '../project-paths.ts';
-import type { ProjectPaths } from '../project-paths.ts';
 import {
   getPackageDependencies,
   hasPackageDependency,
   readPackageJson,
 } from '../shared/package-json.ts';
-import { getSsrServerEntryPath, hasSsrEntry } from '../ssr/entry.ts';
+import { getSsrServerEntryPath } from '../ssr/entry.ts';
 import { scanWorkflowModules } from '../workflows/scan.ts';
 import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
 import { findWorkspaceMemberRoot, parsePackageManagerField } from './workspace.ts';
@@ -230,6 +229,10 @@ export function formatProjectCommand(root: string, command: string): string {
   return args.length > 0 ? `${formattedBin} ${args.join(' ')}` : formattedBin;
 }
 
+export function isStaticAppType(appType: string | undefined): appType is StaticPreset['appType'] {
+  return appType === 'static' || appType === 'spa';
+}
+
 /**
  * Detect a static deploy preset based on the project root.
  * Returns null when the project requires a full worker deploy.
@@ -286,10 +289,7 @@ export function detectPreset(
   }
 
   // 3. Has backend files → full deploy
-  const hasBackend = hasBackendFiles(root, {
-    skipWorkflowDiscovery: Boolean(options?.explicitStatic),
-  });
-  if (hasBackend && !options?.explicitStatic) {
+  if (!options?.explicitStatic && hasBackendFiles(root)) {
     return null;
   }
 
@@ -314,7 +314,7 @@ export function detectPreset(
   // 5. No build tool — look for pre-built output
   if (
     options?.explicitStatic &&
-    (hasBackend || options.explicitStatic.outputDir || !canServeStaticProjectRoot(root))
+    (options.explicitStatic.outputDir || !canServeStaticProjectRoot(root))
   ) {
     // A mixed project can have an index.html beside server source. Use its configured
     // output directory (or dist) and never select the project root as public assets.
@@ -345,7 +345,7 @@ export function detectPreset(
 
 function canServeStaticProjectRoot(root: string): boolean {
   try {
-    return scanWorkflowModules(root).length === 0;
+    return !hasBackendFiles(root);
   } catch {
     // Explicit static deployments can use built assets while the Worker sources are incomplete.
     return false;
@@ -494,45 +494,33 @@ function findVitePlusRoot(root: string, pkg = readPackageJson(root)): string | u
  * static deploy can tell the user exactly what would have been dropped.
  */
 export function findBackendSources(root: string): Array<string> {
-  const paths = readProjectPaths(root);
-  const found: Array<string> = [];
-  for (const dir of backendDirs(paths)) {
-    if (existsSync(dir)) {
-      found.push(`${relative(root, dir)}/`);
-    }
-  }
-  const ssrEntry = getSsrServerEntryPath(root, paths);
-  if (ssrEntry) {
-    found.push(relative(root, ssrEntry));
-  }
-  if (scanWorkflowModules(root).length > 0) {
-    found.push('workflows/');
-  }
-  return found;
+  return [...backendSources(root)];
 }
 
-/**
- * Check whether the project has backend files that require a full worker deploy.
- */
-export function hasBackendFiles(
-  root: string,
-  options?: { skipWorkflowDiscovery?: boolean },
-): boolean {
-  const paths = readProjectPaths(root);
-  return (
-    backendDirs(paths).some((dir) => existsSync(dir)) ||
-    hasSsrEntry(root, paths) ||
-    (!options?.skipWorkflowDiscovery && scanWorkflowModules(root).length > 0)
-  );
+/** Stop at the first backend, before reading Workflow sources if an earlier convention matched. */
+export function hasBackendFiles(root: string): boolean {
+  return !backendSources(root).next().done;
 }
 
-function backendDirs(paths: ProjectPaths): Array<string> {
-  return [
+function* backendSources(root: string): Generator<string> {
+  const paths = readProjectPaths(root);
+  for (const dir of [
     paths.routesDir,
     paths.pagesDir,
     paths.middlewareDir,
     paths.cronsDir,
     paths.queuesDir,
     paths.emailDir,
-  ];
+  ]) {
+    if (existsSync(dir)) {
+      yield relative(root, dir) + '/';
+    }
+  }
+  const ssrEntry = getSsrServerEntryPath(root, paths);
+  if (ssrEntry) {
+    yield relative(root, ssrEntry);
+  }
+  if (scanWorkflowModules(root).length) {
+    yield 'workflows/';
+  }
 }

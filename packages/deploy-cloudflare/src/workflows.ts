@@ -1,4 +1,20 @@
 import { isRecord } from '@void/deploy-core';
+import { isCleanCommandExit } from './execute.ts';
+import type { CloudflareCommandRunner } from './execute.ts';
+import type { WorkflowScheduleCleanup } from './operations.ts';
+
+export function isLocalWorkflow(
+  value: unknown,
+  workerName: unknown,
+): value is Record<string, unknown> {
+  return isRecord(value) && (value.script_name === undefined || value.script_name === workerName);
+}
+
+export function workflowScheduleCount(value: unknown): number {
+  return Array.isArray(value)
+    ? value.length
+    : Number(typeof value === 'string' && value.length > 0);
+}
 
 export function workflowExports(value: unknown): Record<string, Record<string, unknown>> {
   return Object.fromEntries(
@@ -18,10 +34,9 @@ export function readWorkflowDeclarations(config: Record<string, unknown>): Array
     let bound = false;
     for (const [index, binding] of workflows.entries()) {
       if (
-        isRecord(binding) &&
+        isLocalWorkflow(binding, config.name) &&
         binding.class_name === className &&
-        binding.name === settings.name &&
-        (binding.script_name === undefined || binding.script_name === config.name)
+        binding.name === settings.name
       ) {
         workflows[index] = { ...settings, ...binding };
         bound = true;
@@ -32,4 +47,23 @@ export function readWorkflowDeclarations(config: Record<string, unknown>): Array
     }
   }
   return workflows;
+}
+
+/** null when the provider could not confirm the recorded schedule's current owner and state. */
+export async function inspectWorkflowSchedule(
+  target: { runWrangler: CloudflareCommandRunner; workerName: string; configPath?: string },
+  entry: WorkflowScheduleCleanup,
+): Promise<boolean | null> {
+  const { runWrangler, workerName, configPath } = target;
+  const checked = await runWrangler(
+    {
+      ...entry,
+      type: 'triggers.clear-workflow-schedules',
+      workerName,
+      configPath,
+      inspectOnly: true,
+    },
+    { capture: true },
+  );
+  return isCleanCommandExit(checked) && typeof checked.data === 'boolean' ? checked.data : null;
 }

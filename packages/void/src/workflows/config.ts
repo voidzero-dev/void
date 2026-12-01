@@ -1,64 +1,47 @@
-import { isRecord } from '@void/deploy-core';
+import { workflowExports, isLocalWorkflow } from '@void/deploy-cloudflare';
+import { bindingEntriesForField } from '../cli/wrangler.ts';
 import { cloudflareWorkflowName } from './scan.ts';
 import type { WorkflowModule } from './scan.ts';
 
-export type WorkflowConfigEntry = Record<string, unknown> & {
-  name?: unknown;
-  binding?: unknown;
-  class_name?: unknown;
-  script_name?: unknown;
-};
+type InferredWorkflow = { name: string; binding: string; class_name: string };
+type WorkflowPlan = { additions: Array<InferredWorkflow>; entries: Array<Record<string, unknown>> };
 
-export function workflowConfigEntries(value: unknown): Array<WorkflowConfigEntry> {
-  if (value === undefined) {
-    return [];
-  }
-  if (
-    !Array.isArray(value) ||
-    value.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))
-  ) {
-    throw new Error('Cloudflare workflows configuration must be an array of objects.');
-  }
-  return value as Array<WorkflowConfigEntry>;
-}
-
-/**
- * The `workflows` entries Void adds for `workflows/` modules, given the entries
- * already configured. A module whose binding is already configured for the same
- * local class is kept as configured, so an authored entry can pin the name.
- */
-export function planWorkflowAdditions(
-  existing: ReadonlyArray<WorkflowConfigEntry>,
+/** Keep authored bindings and add only the missing local definitions. */
+export function planWorkflows(
+  config: { workflows?: unknown; exports?: unknown },
   modules: ReadonlyArray<Pick<WorkflowModule, 'bindingName' | 'className' | 'resourceName'>>,
   workerName: string,
-  workerExports?: unknown,
-): Array<{ name: string; binding: string; class_name: string }> {
-  const additions: Array<{ name: string; binding: string; class_name: string }> = [];
+): WorkflowPlan {
+  const existing = bindingEntriesForField('workflows', config.workflows).map(({ entry }) => entry);
+  const byBinding = new Map(existing.map((entry) => [entry.binding, entry]));
+  if (byBinding.size !== existing.length) {
+    throw new Error('workflows: each configured Workflow needs a unique binding.');
+  }
+  const declarations = workflowExports(config.exports);
+  const bindingByName = new Map(existing.map(({ name, binding }) => [name, binding]));
+  const additions: Array<InferredWorkflow> = [];
   for (const module of modules) {
-    const configured = existing.find((entry) => entry.binding === module.bindingName);
+    const configured = byBinding.get(module.bindingName);
     if (configured) {
-      if (
-        configured.class_name !== module.className ||
-        (configured.script_name !== undefined && configured.script_name !== workerName)
-      ) {
+      if (configured.class_name !== module.className || !isLocalWorkflow(configured, workerName)) {
         throw new Error(
           `workflows: binding '${module.bindingName}' is already configured for another Workflow, but workflows/ requires class '${module.className}'.`,
         );
       }
       continue;
     }
-    const declared = isRecord(workerExports) ? workerExports[module.className] : undefined;
+    const declaredName = declarations[module.className]?.name;
     const name =
-      isRecord(declared) && declared.type === 'workflow' && typeof declared.name === 'string'
-        ? declared.name
+      typeof declaredName === 'string'
+        ? declaredName
         : cloudflareWorkflowName(module.resourceName, workerName);
-    const owner = [...existing, ...additions].find((entry) => entry.name === name);
-    if (owner) {
+    if (bindingByName.has(name)) {
       throw new Error(
-        `workflows: Workflow name '${name}' is already configured for binding '${String(owner.binding)}'.`,
+        `workflows: Workflow name '${name}' is already configured for binding '${String(bindingByName.get(name))}'.`,
       );
     }
+    bindingByName.set(name, module.bindingName);
     additions.push({ name, binding: module.bindingName, class_name: module.className });
   }
-  return additions;
+  return { additions, entries: [...existing, ...additions] };
 }

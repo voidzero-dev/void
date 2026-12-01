@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
+  cloudflareVersionAnnotation,
   encodeCloudflareVersionMessage,
   deployCloudflareVersionTraffic,
   parseCloudflareVersionMessage,
@@ -421,12 +422,7 @@ export function parseCloudflareVersions(value: unknown): Array<CloudflareWorkerV
       'metadata' in entry && typeof entry.metadata === 'object' && entry.metadata !== null
         ? (entry.metadata as Record<string, unknown>)
         : undefined;
-    const annotations =
-      'annotations' in entry && typeof entry.annotations === 'object' && entry.annotations !== null
-        ? (entry.annotations as Record<string, unknown>)
-        : undefined;
-    const message =
-      typeof annotations?.['workers/message'] === 'string' ? annotations['workers/message'] : null;
+    const message = cloudflareVersionAnnotation(entry);
     return {
       id: entry.id,
       createdAt: typeof metadata?.created_on === 'string' ? metadata.created_on : null,
@@ -441,16 +437,7 @@ export async function resolveCloudflareWorkerVersion(
   context: CloudflareOperationContext,
   version: CloudflareWorkerVersion,
 ): Promise<CloudflareWorkerVersion> {
-  const message = await resolveCloudflareVersionMessage(version.message, version.id, async () => {
-    const source = await run(context, {
-      type: 'versions.view',
-      versionId: version.id,
-      workerName: context.workerName,
-      configPath: context.configPath,
-      includeSource: true,
-    });
-    return source.data;
-  });
+  const message = await resolveCloudflareVersionMessage(version.message, version.id, context);
   return message === version.message
     ? version
     : { ...version, message, metadata: parseCloudflareVersionMessage(message) };

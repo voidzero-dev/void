@@ -190,20 +190,10 @@ async function runCloudflareRollback(
       'This rollback keeps the current domains, routes, and schedules. The selected version has no complete trigger snapshot.',
     );
   }
-  if (current?.metadata?.migrations && target.metadata?.migrations) {
-    const targetSet = new Set(target.metadata.migrations);
-    const migrationDiff = current.metadata.migrations.filter(
-      (migration) => !targetSet.has(migration),
-    );
-    await confirmUnrevertedMigrations(migrationDiff, 'version', restorePlatformFlag);
-  } else {
-    const { summarizeCloudflareMigrations } = await import('@void/deploy-cloudflare');
-    const currentHistory = current?.metadata?.migrations
-      ? summarizeCloudflareMigrations(current.metadata.migrations)
-      : current?.metadata?.migrationSummary;
-    const targetHistory = target.metadata?.migrations
-      ? summarizeCloudflareMigrations(target.metadata.migrations)
-      : target.metadata?.migrationSummary;
+  if (!current?.metadata?.migrations || !target.metadata?.migrations) {
+    const { cloudflareMigrationSummary } = await import('@void/deploy-cloudflare');
+    const currentHistory = cloudflareMigrationSummary(current?.metadata);
+    const targetHistory = cloudflareMigrationSummary(target.metadata);
     if (!currentHistory || !targetHistory || currentHistory.digest !== targetHistory.digest) {
       log.warn(
         currentHistory && targetHistory
@@ -212,6 +202,12 @@ async function runCloudflareRollback(
       );
       await confirmRollbackOrExit();
     }
+  } else {
+    const targetSet = new Set(target.metadata.migrations);
+    const migrationDiff = current.metadata.migrations.filter(
+      (migration) => !targetSet.has(migration),
+    );
+    await confirmUnrevertedMigrations(migrationDiff, 'version', restorePlatformFlag);
   }
 
   const spinner = createSpinner();

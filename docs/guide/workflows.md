@@ -5,9 +5,7 @@ outline: deep
 
 # Workflows
 
-Use a Workflow for work that runs across several steps and must finish even if one fails, such as onboarding emails, imports, or payment follow-ups. Each step's result is saved, failed steps are retried, and a Workflow can sleep for minutes or days between steps.
-
-Create a module in `workflows/` with `defineWorkflow()`. Void creates the Cloudflare Workflow and its binding for you. Workflows run in local development and in direct Cloudflare deployments (`void deploy --platform cloudflare`).
+A Cloudflare Workflow runs a job in durable steps. Cloudflare saves each step’s result, retries failed steps, and can resume a job after a delay. Use Workflows in native Void apps targeting Cloudflare Workers, both locally and with `void deploy --platform cloudflare`.
 
 ## Define a workflow
 
@@ -31,21 +29,11 @@ export const Onboarding = defineWorkflow({
 export default Onboarding;
 ```
 
-Default-export the object returned by `defineWorkflow()`. Named-export it too so routes can import it.
+Default-export the definition from a module under the project-root `workflows/` directory, including when using `sourceDir`. Add a named export if routes need to start instances. Nested directories are supported. A leading underscore on a file or directory excludes it from discovery.
 
-Keep `workflows/` at the project root, including when `sourceDir` is set. Write Workflow definitions as TypeScript or JavaScript ES modules with an import from `void/workflows` and a default export. Use `.tsx` or `.jsx` for definitions containing JSX. In CommonJS projects, use `.mjs` or `.mts` for definitions. Subdirectories are supported. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
+Use ES modules for definitions and local step helpers. Use `.mjs` or `.mts` in CommonJS projects and `.tsx` or `.jsx` for JSX. Add `workflows` to an explicit tsconfig `include` list so TypeScript checks every definition.
 
-Use ES modules for local step helpers too. For example, export a helper from `workflows/_read.mjs` and import it from the Workflow. The development Worker loads these files as ES modules.
-
-`run` receives:
-
-- `event`, with the `payload` passed to `create()`, the `instanceId`, and a `timestamp`
-- `step`, Cloudflare's [`WorkflowStep`](https://developers.cloudflare.com/workflows/build/workers-api/#workflowstep) with `step.do()`, `step.sleep()`, `step.sleepUntil()`, and `step.waitForEvent()`
-- a context with the Worker `env`
-
-Imports such as `void/env`, `void/db`, and `void/kv` work inside steps. Keep side effects inside `step.do()` so a retry or a resumed instance doesn't repeat them.
-
-Each step attempt has its own D1 session. To start from a bookmark, call `setSession({ bookmark })` inside the step before its first query.
+Use [WorkflowStep](https://developers.cloudflare.com/workflows/build/workers-api/#workflowstep) for side effects that must survive a retry. Steps can read the Worker environment and use `void/db` and `void/kv`. Each attempt opens its own D1 session. To resume from a bookmark, call `setSession({ bookmark })` inside the step before its first query.
 
 ## Start an instance from a route
 
@@ -60,22 +48,7 @@ export const POST = defineHandler(async () => {
 });
 ```
 
-`create()` accepts the same options as Cloudflare's [`Workflow.create()`](https://developers.cloudflare.com/workflows/build/workers-api/#create), such as `id` and `retention`. Use `createBatch()` to start up to 100 instances at once. Both methods require `params` when your definition requires a payload. If you omit optional params, Cloudflare delivers an empty object as `event.payload`. A schema can supply a different default.
-
-Check on an instance with `get()`:
-
-```ts
-// routes/api/onboarding/[id].ts
-import { defineHandler } from 'void';
-import { Onboarding } from '../../../workflows/onboarding';
-
-export const GET = defineHandler(async (c) => {
-  const instance = await Onboarding.get(c.req.param('id'));
-  return instance.status();
-});
-```
-
-The returned instance can also `pause()`, `resume()`, `restart()`, `terminate()`, and `sendEvent()`.
+Use `Onboarding.get(id)` to retrieve an instance, then call `status()`, `pause()`, `resume()`, `restart()`, `terminate()`, or `sendEvent()`. Use `createBatch()` for up to 100 instances. The [API reference](../reference/api/workflows.md) describes payloads, explicit bindings, and validation errors.
 
 ## Validate params
 
@@ -125,26 +98,9 @@ export default Report;
 
 ## Names and bindings
 
-Void derives the names from the file's path in `workflows/`, joining directories with `-` as it does for [queues](./queues.md#defining-queues). `workflows/send-welcome.ts` creates:
+For `workflows/send-welcome.ts`, Void generates the binding `WORKFLOW_SEND_WELCOME`, the class `SendWelcomeWorkflow`, and the account-wide name `<worker-name>_send-welcome`. Nested path segments join with a hyphen. A leading digit moves the class prefix to the front, as in `Workflow2026Report`.
 
-- the `WORKFLOW_SEND_WELCOME` binding
-- the exported `SendWelcomeWorkflow` class
-- a Cloudflare Workflow named `<worker-name>_send-welcome`, since Workflow names must be unique within your Cloudflare account
-
-`workflows/order/notifications.ts` creates `WORKFLOW_ORDER_NOTIFICATIONS`, `OrderNotificationsWorkflow`, and `<worker-name>_order-notifications`. A path that starts with a digit, such as `2026-report.ts`, exports the class `Workflow2026Report` and uses the binding `WORKFLOW_2026_REPORT`. Each Workflow must have a unique name.
-
-Instances belong to the Workflow name. Changing the generated Workflow name directs new instances to a different Workflow. To move a file without changing its name, run `void info` first and add the name it suggests:
-
-```ts
-export const Onboarding = defineWorkflow({
-  name: 'onboarding',
-  async run(event, step) {
-    // ...
-  },
-});
-```
-
-`name` must be a static string containing at least one ASCII letter or digit. To choose the Cloudflare Workflow name yourself, add an entry for the generated binding and class in `void.config.ts`:
+Instances belong to the Workflow name. Before moving a deployed file, run `void info` and copy the suggested `name` into its definition. Use a static string containing at least one ASCII letter or digit. To pin the account-wide name, or to shorten one that exceeds Cloudflare’s 64-character limit, configure the generated binding and class:
 
 ```ts
 // void.config.ts
@@ -159,8 +115,6 @@ export default defineConfig({
 });
 ```
 
-If the generated Cloudflare Workflow name exceeds 64 characters, use this entry to give it a shorter name.
-
 If you already declare the Workflow in `cloudflare.exports`, use the generated class name as the export key. Void uses that export's Workflow name and settings for the generated binding.
 
 ## Deployment support
@@ -172,5 +126,3 @@ Scheduled Workflows, more than 1,024 steps, concurrency above 100, and default r
 If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 
 To publish the same project's static assets to a connected Void platform, build the app and run `void deploy --platform void --dir dist/client`. You can also set `inference.appType` to `static` or `spa` and run `void deploy --platform void`. If you customize the build output, set `inference.outputDir` to the directory containing your public assets.
-
-Workflows require a native Void app targeting Cloudflare Workers.

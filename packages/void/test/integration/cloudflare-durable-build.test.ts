@@ -10,7 +10,6 @@ import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-valid
 import {
   reconstructExpectedContainers,
   reconstructExpectedDurableObjectState,
-  reconstructExpectedWorkflows,
   snapshotBindingIdentities,
   snapshotPassthroughIdentities,
   snapshotPassthroughRawFields,
@@ -58,6 +57,20 @@ describe('real Cloudflare Durable Object configuration merge', () => {
         writeFileSync(join(root, path), source);
       };
       try {
+        const nightly = {
+          name: 'legacy-nightly',
+          binding: 'WORKFLOW_NIGHTLY',
+          class_name: 'NightlyWorkflow',
+        };
+        const daily = { type: 'workflow', name: 'authored-daily', limits: { steps: 2000 } };
+        if (options.name === 'native') {
+          for (const file of ['nightly', 'daily', 'welcome']) {
+            write(
+              'workflows/' + file + '.ts',
+              "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+            );
+          }
+        }
         if (options.websocket) {
           write(
             'routes/chat.ws.ts',
@@ -97,6 +110,10 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             cloudflare: {
               name: `durable-merge-${options.name}`,
               account_id: accountId,
+              ...(options.name === 'native' && {
+                workflows: [nightly],
+                exports: { DailyWorkflow: daily },
+              }),
               ...(options.name === 'native'
                 ? {
                     compatibility_date: '2026-02-24',
@@ -138,12 +155,24 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           needsLive: options.live,
           analysis,
         });
+        const workflows =
+          options.name === 'native'
+            ? [
+                nightly,
+                { name: daily.name, binding: 'WORKFLOW_DAILY', class_name: 'DailyWorkflow' },
+                {
+                  name: 'deploy-target_welcome',
+                  binding: 'WORKFLOW_WELCOME',
+                  class_name: 'WelcomeWorkflow',
+                },
+              ]
+            : [];
         const expected = {
           accountId,
           workerName: `durable-merge-${options.name}`,
           desired: signals.desired,
           bindingIdentitySnapshot: snapshotBindingIdentities(rootConfig),
-          passthroughIdentitySnapshot: snapshotPassthroughIdentities(rootConfig),
+          passthroughIdentitySnapshot: snapshotPassthroughIdentities({ ...rootConfig, workflows }),
           passthroughRawFields: snapshotPassthroughRawFields(rootConfig),
           needsAI: false,
           expectedContainers: reconstructExpectedContainers(
@@ -154,13 +183,6 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           ),
           expectedCrons: signals.expectedCrons,
           expectedDurableObjectBindings: durable.bindings,
-          expectedWorkflows: reconstructExpectedWorkflows(
-            config,
-            root,
-            rootConfig,
-            `durable-merge-${options.name}`,
-            analysis,
-          ),
           expectedMigrations: durable.migrations,
         };
         const build = () => {
@@ -172,6 +194,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             env: {
               ...process.env,
               [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1',
+              [CLOUDFLARE_WORKER_NAME_BUILD_ENV]: 'deploy-target',
               CLOUDFLARE_API_TOKEN: '',
               CLOUDFLARE_API_KEY: '',
             },
@@ -188,8 +211,25 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           };
         };
         const emitted = build();
-        // Workflows are opt-in: an app without workflows/ emits no Workflow config.
-        expect(emitted.workflows).toBeUndefined();
+        if (options.name === 'native') {
+          expect(
+            (await readBuildOutput(root)).workers.default.config.exports?.DailyWorkflow,
+          ).toMatchObject(daily);
+          expect(
+            verifyGeneratedDeployConfig(root, {
+              ...expected,
+              passthroughIdentitySnapshot: snapshotPassthroughIdentities(rootConfig),
+            }).ok,
+          ).toBe(false);
+          expect(
+            verifyGeneratedDeployConfig(root, {
+              ...expected,
+              passthroughRawFields: snapshotPassthroughRawFields({ ...rootConfig, exports: {} }),
+            }).ok,
+          ).toBe(false);
+        } else {
+          expect(emitted.workflows).toBeUndefined();
+        }
         // Exercise worker/cloudflare overlap through the actual provider plugin,
         // alongside the existing native build rather than booting another one.
         if (options.name === 'native') {
@@ -230,133 +270,4 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
       }
     },
   );
-
-  it('emits Workflow entries named after the deployed Worker and keeps authored ones', async () => {
-    const fixture = createIsolatedPlayground(repository, 'playground/ssr');
-    const root = fixture.root;
-    try {
-      mkdirSync(join(root, 'workflows'), { recursive: true });
-      writeFileSync(
-        join(root, 'workflows/welcome.ts'),
-        `import { defineWorkflow } from 'void/workflows';
-export default defineWorkflow({ async run(event, step) { return step.do('greet', async () => 'hi'); } });\n`,
-      );
-      writeFileSync(
-        join(root, 'workflows/nightly-import.ts'),
-        `import { WorkflowEntrypoint } from 'cloudflare:workers';
-import { defineWorkflowEntrypoint } from 'void/workflows';
-class Importer extends WorkflowEntrypoint { async run() { return 'imported'; } }
-export default defineWorkflowEntrypoint({ class: Importer });\n`,
-      );
-      writeFileSync(
-        join(root, 'workflows/daily.ts'),
-        `import { defineWorkflow } from 'void/workflows';
-export default defineWorkflow({ async run() { return 'done'; } });\n`,
-      );
-      const pinned = {
-        name: 'legacy-import',
-        binding: 'WORKFLOW_NIGHTLY_IMPORT',
-        class_name: 'NightlyImportWorkflow',
-      };
-      const workflowExport = {
-        type: 'workflow',
-        name: pinned.name,
-        schedules: ['0 2 * * *'],
-        limits: { steps: 3000 },
-        default_retention: { success_retention: '7 days' },
-      };
-      const exportOnly = { type: 'workflow', name: 'existing-daily', concurrency: { limit: 9 } };
-      writeFileSync(
-        join(root, 'void.config.ts'),
-        renderVoidConfig({
-          ...readConfig(root),
-          cloudflare: {
-            name: 'workflow-merge',
-            account_id: accountId,
-            workflows: [pinned],
-            exports: { NightlyImportWorkflow: workflowExport, DailyWorkflow: exportOnly },
-          },
-        }),
-      );
-      const config = readConfig(root);
-      const analysis = analyzeApplicationSync(root, { config });
-      const configPath = materializeCloudflareConfig(root);
-      const rootConfig = parseRootWranglerConfig(configPath);
-      const expectedWorkflows = reconstructExpectedWorkflows(
-        config,
-        root,
-        rootConfig,
-        'deployed-app',
-        analysis,
-      );
-      expect(expectedWorkflows).toEqual([
-        pinned,
-        {
-          name: exportOnly.name,
-          binding: 'WORKFLOW_DAILY',
-          class_name: 'DailyWorkflow',
-        },
-        {
-          name: 'deployed-app_welcome',
-          binding: 'WORKFLOW_WELCOME',
-          class_name: 'WelcomeWorkflow',
-        },
-      ]);
-      const result = spawn.sync('vp', ['build'], {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 60_000,
-        maxBuffer: 10 * 1024 * 1024,
-        env: {
-          ...process.env,
-          [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1',
-          [CLOUDFLARE_WORKER_NAME_BUILD_ENV]: 'deployed-app',
-          CLOUDFLARE_API_TOKEN: '',
-          CLOUDFLARE_API_KEY: '',
-        },
-      });
-      expect(result.status, `${result.stdout ?? ''}${result.stderr ?? ''}`).toBe(0);
-      const emitted = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
-        workflows?: Array<Record<string, unknown>>;
-      };
-      expect(emitted.workflows).toEqual(expect.arrayContaining(expectedWorkflows));
-      expect(emitted.workflows).toHaveLength(expectedWorkflows.length);
-      const built = await readBuildOutput(root);
-      expect(built.workers.default.config.exports?.DailyWorkflow).toMatchObject(exportOnly);
-      expect(
-        verifyGeneratedDeployConfig(root, {
-          accountId,
-          workerName: 'workflow-merge',
-          passthroughRawFields: snapshotPassthroughRawFields({ ...rootConfig, exports: {} }),
-        }),
-      ).toMatchObject({ ok: false, reason: expect.stringContaining('Workflow exports') });
-      expect(built.workers.default.config.exports?.NightlyImportWorkflow).toMatchObject({
-        type: 'workflow',
-        name: pinned.name,
-        schedules: workflowExport.schedules,
-        limits: workflowExport.limits,
-        defaultRetention: { successRetention: '7 days' },
-      });
-      const worker = readFileSync(join(root, 'dist/ssr/index.js'), 'utf8');
-      expect(worker).toMatch(/WelcomeWorkflow/);
-      expect(worker).toMatch(/NightlyImportWorkflow/);
-      expect(
-        verifyGeneratedDeployConfig(root, {
-          accountId,
-          workerName: 'workflow-merge',
-          passthroughIdentitySnapshot: snapshotPassthroughIdentities(rootConfig),
-          expectedWorkflows,
-        }),
-      ).toEqual({ ok: true });
-      expect(
-        verifyGeneratedDeployConfig(root, {
-          accountId,
-          workerName: 'workflow-merge',
-          expectedWorkflows: [pinned],
-        }),
-      ).toMatchObject({ ok: false, reason: expect.stringContaining('workflows differ') });
-    } finally {
-      fixture.cleanup();
-    }
-  }, 120_000);
 });

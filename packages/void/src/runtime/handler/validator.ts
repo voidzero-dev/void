@@ -1,3 +1,4 @@
+import { flattenIssues } from '../../standard-schema.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { CloudContext } from './index.ts';
 
@@ -22,15 +23,6 @@ export type HandlerInput<V extends ValidatorSlots> = {
     ? StandardSchemaV1.InferOutput<V[K]>
     : never;
 };
-
-function flattenIssues(
-  issues: ReadonlyArray<StandardSchemaV1.Issue>,
-): Array<{ message: string; path?: string }> {
-  return Array.from(issues, (issue) => ({
-    message: issue.message,
-    path: issue.path?.map((p) => (typeof p === 'object' ? p.key : p)).join('.'),
-  }));
-}
 
 async function validateSlot(
   schema: StandardSchemaV1,

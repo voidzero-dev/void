@@ -425,28 +425,20 @@ describe('resolveFullDeployBuildCommand', () => {
 });
 
 describe('resolveStaticDeployPreset', () => {
-  it('keeps root static assets when workflows/ only contains illustrations', () => {
+  it('selects the public asset directory for an explicitly static project as backend sources are added', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
     tempDirs.push(root);
     mkdirSync(join(root, 'workflows'));
     writeFileSync(join(root, 'workflows', 'chart.svg'), '<svg/>');
     writeFileSync(join(root, 'index.html'), '<main/>');
-    expect(resolveStaticDeployPreset(root, { inference: { appType: 'static' } })?.outputDir).toBe(
-      toSlash(root),
-    );
+    const config = { inference: { appType: 'static' as const } };
+    expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(toSlash(root));
     writeFileSync(
       join(root, 'workflows/job.ts'),
       "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run() {}})",
     );
-    expect(resolveStaticDeployPreset(root, { inference: { appType: 'static' } })?.outputDir).toBe(
-      toSlash(join(root, 'dist')),
-    );
-  });
-  it('builds the client of an explicitly static Vite app with routes and Workflows', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-workflows-'));
-    tempDirs.push(root);
+    expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(toSlash(join(root, 'dist')));
     mkdirSync(join(root, 'routes'));
-    mkdirSync(join(root, 'workflows'));
     writeFileSync(
       join(root, 'vite.config.ts'),
       "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",

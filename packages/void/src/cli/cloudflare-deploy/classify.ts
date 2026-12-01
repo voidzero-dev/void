@@ -16,7 +16,7 @@ import { CANDIDATE_FILE } from '../cloudflare-candidate.ts';
 import { log } from '../deploy-helpers.ts';
 import { deriveWorkerName } from '../deploy-resources.ts';
 import { getErrorMessage } from '../output.ts';
-import { detectPreset, hasBackendFiles } from '../preset.ts';
+import { detectPreset, hasBackendFiles, isStaticAppType } from '../preset.ts';
 import {
   LATEST_KNOWN_COMPAT_DATE,
   syncWranglerDurableObjects,
@@ -62,8 +62,7 @@ export function classifyCloudflareDeployApp(
     framework || configuredAppType
       ? null
       : detectPreset(root, { dir: options.dir, spa: options.spa });
-  const configuredStatic = configuredAppType === 'static' || configuredAppType === 'spa';
-  if (staticPreset || configuredStatic || options.dir || options.spa) {
+  if (staticPreset || isStaticAppType(configuredAppType) || options.dir || options.spa) {
     const appType = staticPreset?.appType ?? (options.spa ? 'spa' : 'static');
     return unsupported(
       [

@@ -41,6 +41,15 @@ export async function runCloudflareDeploy(
   options = withRecordedReadinessAccessOrigin(options);
   const initialCloudflareLink = readCloudflareLink(root);
   const initialCloudflareCandidate = readCloudflareCandidate(root);
+  let d1RestoreCommand: string | undefined;
+  // When migrations were applied, every later failure names the restore point again.
+  const reportRestore = () => {
+    const command = d1RestoreCommand;
+    d1RestoreCommand = undefined;
+    if (command) {
+      logD1RestoreAfterDeployFailure(command);
+    }
+  };
   const exitProcess = deps.exit ?? ((code: number): never => process.exit(code));
   // Most failures leave through exit(), which skips the deploy_end that runDeploy writes on a
   // throw. Record it here. The logger keeps only the first deploy_end, so a path that already
@@ -49,6 +58,7 @@ export async function runCloudflareDeploy(
     if (code === 0) {
       cliLog.info('deploy_end', { ok: true, exitCode: code });
     } else {
+      reportRestore();
       cliLog.error('deploy_end', undefined, { ok: false, exitCode: code });
     }
     return exitProcess(code);
@@ -187,47 +197,21 @@ export async function runCloudflareDeploy(
     source,
     preflight,
   });
-  let d1RestoreCommand: string | undefined;
-  // When migrations were applied, every later failure names the restore point again.
-  let restoreReported = false;
-  const reportRestore = () => {
-    if (d1RestoreCommand && !restoreReported) {
-      restoreReported = true;
-      logD1RestoreAfterDeployFailure(d1RestoreCommand);
-    }
-  };
-  const exitAfterMigrations = (code: number): never => {
-    if (code !== 0) {
-      reportRestore();
-    }
-    return exit(code);
-  };
+  const deployment = { root, deps, exit, cliLog, source, preflight, build };
   const migration = await prepareCloudflareWorkerMigrations({
-    root,
-    deps,
-    exit: exitAfterMigrations,
+    ...deployment,
+    skipMigrations: options.skipMigrations,
     onD1Restore: (command) => {
       d1RestoreCommand = command;
     },
-    cliLog,
-    source,
-    preflight,
-    build,
-    skipMigrations: options.skipMigrations,
   });
   try {
     await publishCloudflareWorker({
-      root,
-      deps,
-      exit: exitAfterMigrations,
-      cliLog,
+      ...deployment,
       reporter,
       atomic,
       detectedFramework,
       initialCloudflareCandidate,
-      source,
-      preflight,
-      build,
       migration,
     });
   } catch (error) {

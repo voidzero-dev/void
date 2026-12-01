@@ -1,48 +1,25 @@
 import { spawnSync } from 'node:child_process';
-import type { SpawnSyncReturns } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { join } from 'pathslash';
 import { CF_VERSION_SOURCE_MAX_OUTPUT_BYTES } from './cf-command-values.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
 
 /** Operations contain public targets only. Secret values travel through stdin. */
-export function encodeCloudflareOperation(operation: CloudflareOperation): Array<string> {
-  return [JSON.stringify(operation)];
-}
-
-type PreparedOperationArgs = { args: Array<string>; dispose?: () => void };
-
-/** Keep recovery records off the command line while leaving stdin available to the operation. */
-export function prepareCloudflareOperationArgs(
+export function encodeCloudflareOperation(
   operation: CloudflareOperation,
-): PreparedOperationArgs {
-  if (
-    (operation.type === 'versions.upload' ||
-      operation.type === 'worker.deploy' ||
-      operation.type === 'versions.deploy') &&
-    operation.message
-  ) {
-    const reference = cloudflareVersionMessageReference(operation.message);
-    if (reference) {
-      if (operation.type === 'versions.deploy') {
-        return { args: encodeCloudflareOperation({ ...operation, message: reference }) };
-      }
-      const directory = mkdtempSync(join(tmpdir(), 'void-cf-operation-'));
-      const path = join(directory, 'operation.json');
-      const dispose = () => rmSync(directory, { recursive: true, force: true });
-      try {
-        writeFileSync(path, JSON.stringify(operation), { flag: 'wx', mode: 0o600 });
-        return { args: ['--operation-file=' + path], dispose };
-      } catch (error) {
-        dispose();
-        throw error;
-      }
-    }
+  files?: DisposableStack,
+): Array<string> {
+  const json = JSON.stringify(operation);
+  // Leave room for cf's executable and the remaining argv on Windows. Stdin belongs to the operation.
+  if (!files || json.length < 8 * 1024) {
+    return [json];
   }
-  return { args: encodeCloudflareOperation(operation) };
+  const directory = files.use(mkdtempDisposableSync(join(tmpdir(), 'void-cf-operation-')));
+  const path = join(directory.path, 'operation.json');
+  writeFileSync(path, json, { mode: 0o600 });
+  return ['--operation-file=' + path];
 }
 
 type ProcessResult = {
@@ -175,30 +152,25 @@ export function createCloudflareProcessRunner(options: {
     const streaming =
       !run.capture && (operation.type === 'auth.login' || operation.type === 'tail');
     const env = typeof options.env === 'function' ? options.env() : (options.env ?? process.env);
-    const prepared = prepareCloudflareOperationArgs(operation);
-    let result: SpawnSyncReturns<string>;
-    try {
-      result = spawnSync(command, [...prefix, ...prepared.args], {
-        cwd: run.cwd ?? options.root,
-        env: {
-          ...env,
-          ...(options.accountId ? { CLOUDFLARE_ACCOUNT_ID: options.accountId } : {}),
-          ...(options.apiBaseUrl ? { CLOUDFLARE_API_BASE_URL: options.apiBaseUrl } : {}),
-        },
-        input: run.input,
-        encoding: 'utf8',
-        shell: false,
-        windowsHide: true,
-        maxBuffer:
-          operation.type === 'versions.view' && operation.includeSource
-            ? CF_VERSION_SOURCE_MAX_OUTPUT_BYTES
-            : 32 * 1024 * 1024,
-        timeout: options.timeoutMs,
-        stdio: streaming ? ['inherit', 'inherit', 'inherit'] : ['pipe', 'pipe', 'pipe'],
-      });
-    } finally {
-      prepared.dispose?.();
-    }
+    using files = new DisposableStack();
+    const result = spawnSync(command, [...prefix, ...encodeCloudflareOperation(operation, files)], {
+      cwd: run.cwd ?? options.root,
+      env: {
+        ...env,
+        ...(options.accountId ? { CLOUDFLARE_ACCOUNT_ID: options.accountId } : {}),
+        ...(options.apiBaseUrl ? { CLOUDFLARE_API_BASE_URL: options.apiBaseUrl } : {}),
+      },
+      input: run.input,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      maxBuffer:
+        operation.type === 'versions.view' && operation.includeSource
+          ? CF_VERSION_SOURCE_MAX_OUTPUT_BYTES
+          : 32 * 1024 * 1024,
+      timeout: options.timeoutMs,
+      stdio: streaming ? ['inherit', 'inherit', 'inherit'] : ['pipe', 'pipe', 'pipe'],
+    });
     const raw = {
       status: result.status ?? 1,
       stdout: result.stdout ?? '',

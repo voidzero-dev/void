@@ -1,4 +1,5 @@
 import { parseSync } from 'vite';
+import { bindingNames } from './ast-bindings.ts';
 import {
   asAstProgram,
   isCallExpression,
@@ -7,29 +8,23 @@ import {
   isObjectExpression,
   moduleExportName,
 } from './ast.ts';
-import type {
-  AstExportNamedDeclaration,
-  AstImportDeclaration,
-  AstImportNamespaceSpecifier,
-  AstImportSpecifier,
-  AstNode,
-  AstVariableDeclaration,
-} from './ast.ts';
+import type { AstNode, AstVariableDeclaration } from './ast.ts';
 import { isResourceName, isWorkflowName } from './resource-name.ts';
 import { staticLiteral, unwrapStaticExpression } from './static-exports.ts';
 
 /** Inspect default helper definitions without running application code. */
-export function readResourceDefinition(
+export function readResourceDefinition<Helper extends string>(
   filename: string,
   source: string,
-  helpers: ReadonlySet<string>,
-  convention?: 'workflows',
-): { helper: string; options?: AstNode; name?: string } | null {
+  module: 'void/ws' | 'void/durable' | 'void/workflows',
+  helpers: ReadonlyArray<Helper>,
+): { helper: Helper; options?: AstNode; name?: string } | null {
+  const isWorkflow = module === 'void/workflows';
   let parsed: ReturnType<typeof parseSync>;
   try {
     parsed = parseSync(filename, source);
   } catch (error) {
-    if (convention === 'workflows' && source.includes('void/workflows')) {
+    if (isWorkflow && source.includes('void/workflows')) {
       throw new Error(`workflows: could not parse ${filename}`, { cause: error });
     }
     return null;
@@ -37,7 +32,7 @@ export function readResourceDefinition(
   // A fatal parse error can leave the AST empty and even stop before the import.
   // Keep unrelated scripts in workflows/ outside the convention.
   if (
-    convention === 'workflows' &&
+    isWorkflow &&
     parsed.errors.length > 0 &&
     (parsed.module.staticImports.some(
       ({ moduleRequest }) => moduleRequest.value === 'void/workflows',
@@ -53,39 +48,35 @@ export function readResourceDefinition(
 
   const constants = new Map<string, AstNode>();
   const definitions = new Map<string, AstNode>();
-  const importedHelpers = new Map<string, string>();
-  const namespaces = new Map<string, ReadonlySet<string>>();
+  const importedHelpers = new Map<string, Helper>();
+  const namespaces = new Set<string>();
   const destructured: Array<{ pattern: AstNode; source: AstNode }> = [];
   const bindings = new Set<string>();
   let defaultExport: AstNode | undefined;
   let commonJsExport: AstNode | undefined;
   const isWorkflowRequire = (node: AstNode | undefined) =>
-    convention === 'workflows' &&
+    isWorkflow &&
     isCallExpression(node) &&
     isIdentifier(node.callee) &&
     node.callee.name === 'require' &&
     staticLiteral(node.arguments?.[0]) === 'void/workflows';
-  function recordBindings(node: AstNode | undefined): void {
-    if (isIdentifier(node)) {
-      bindings.add(node.name);
-    } else if (node?.type === 'ObjectPattern') {
-      for (const property of (node.properties as Array<AstNode> | undefined) ?? []) {
-        recordBindings(
-          (property.type === 'RestElement' ? property.argument : property.value) as
-            | AstNode
-            | undefined,
-        );
+  for (const { moduleRequest, entries } of parsed.module.staticImports) {
+    for (const { importName, localName } of entries) {
+      bindings.add(localName.value);
+      if (moduleRequest.value !== module) {
+        continue;
       }
-    } else if (node?.type === 'ArrayPattern') {
-      for (const element of (node.elements as Array<AstNode> | undefined) ?? []) {
-        recordBindings(element);
+      if (importName.kind === 'NamespaceObject') {
+        namespaces.add(localName.value);
       }
-    } else if (node?.type === 'AssignmentPattern' || node?.type === 'RestElement') {
-      recordBindings((node.left ?? node.argument) as AstNode | undefined);
+      const helper = helpers.find((name) => name === importName.name);
+      if (helper) {
+        importedHelpers.set(localName.value, helper);
+      }
     }
   }
   for (const statement of program.body ?? []) {
-    if (convention === 'workflows' && statement.type === 'ExpressionStatement') {
+    if (isWorkflow && statement.type === 'ExpressionStatement') {
       const assignment = statement.expression as AstNode;
       const left = assignment.left as AstNode | undefined;
       if (
@@ -101,59 +92,22 @@ export function readResourceDefinition(
     }
     if (statement.type === 'ExportDefaultDeclaration') {
       defaultExport = statement.declaration as AstNode;
-    } else if (
-      convention === 'workflows' &&
-      statement.type === 'ExportNamedDeclaration' &&
-      !statement.source &&
-      statement.exportKind !== 'type'
-    ) {
-      const named = statement as AstExportNamedDeclaration;
-      const specifier = named.specifiers?.find(
-        (item) => item.exportKind !== 'type' && moduleExportName(item.exported) === 'default',
-      );
-      if (specifier) {
-        defaultExport = specifier.local;
-      }
-    }
-    if (statement.type === 'ImportDeclaration') {
-      const declaration = statement as AstImportDeclaration;
-      const source = declaration.source.value;
-      const supported =
-        source === 'void/ws'
-          ? new Set(['defineRoom', 'defineWebSocket'])
-          : source === 'void/durable'
-            ? new Set(['defineDurableState', 'defineDurableObject'])
-            : source === 'void/workflows'
-              ? new Set(['defineWorkflow', 'defineWorkflowEntrypoint'])
-              : new Set<string>();
-      for (const specifier of declaration.specifiers ?? []) {
-        const local = specifier.local as AstNode | undefined;
-        recordBindings(local);
-        if (specifier.type === 'ImportNamespaceSpecifier') {
-          namespaces.set((specifier as AstImportNamespaceSpecifier).local.name, supported);
-        } else if (specifier.type === 'ImportSpecifier') {
-          const named = specifier as AstImportSpecifier;
-          const imported = isIdentifier(named.imported)
-            ? named.imported.name
-            : staticLiteral(named.imported);
-          if (typeof imported === 'string' && supported.has(imported) && helpers.has(imported)) {
-            importedHelpers.set(named.local.name, imported);
-          }
-        }
-      }
-      continue;
     }
     const declaration =
       statement.type === 'ExportNamedDeclaration'
         ? (statement.declaration as AstNode | undefined)
         : statement;
-    recordBindings(declaration?.id as AstNode | undefined);
+    for (const name of bindingNames(declaration?.id as AstNode | undefined)) {
+      bindings.add(name);
+    }
     if (declaration?.type !== 'VariableDeclaration') {
       continue;
     }
     for (const variable of (declaration as AstVariableDeclaration).declarations ?? []) {
-      recordBindings(variable.id);
-      if (convention === 'workflows' && variable.init && variable.id?.type === 'ObjectPattern') {
+      for (const name of bindingNames(variable.id)) {
+        bindings.add(name);
+      }
+      if (isWorkflow && variable.init && variable.id?.type === 'ObjectPattern') {
         destructured.push({ pattern: variable.id, source: variable.init });
       }
       if (isIdentifier(variable.id) && variable.init) {
@@ -174,24 +128,27 @@ export function readResourceDefinition(
     return resolve(constants.get(node.name), seen);
   }
 
-  // Imports are hoisted. Resolve namespace aliases once all top-level declarations are known.
-  for (const { pattern, source } of destructured) {
-    const namespace = resolve(source);
-    const supported = isIdentifier(namespace) ? namespaces.get(namespace.name) : undefined;
-    if (!supported && !isWorkflowRequire(namespace)) {
-      continue;
+  function memberHelper(object: AstNode | undefined, key: unknown) {
+    const namespace = resolve(object);
+    if (
+      (isIdentifier(namespace) && namespaces.has(namespace.name)) ||
+      isWorkflowRequire(namespace)
+    ) {
+      return helpers.find((name) => name === key);
     }
+  }
+
+  // Namespace imports are hoisted, including those destructured before their declaration.
+  for (const { pattern, source } of destructured) {
     for (const property of pattern.properties as Array<AstNode>) {
       const key = property.key as AstNode | undefined;
-      const name = property.computed ? staticLiteral(resolve(key)) : moduleExportName(key);
+      const helper = memberHelper(
+        source,
+        property.computed ? staticLiteral(resolve(key)) : moduleExportName(key),
+      );
       const local = property.value as AstNode | undefined;
-      if (
-        typeof name === 'string' &&
-        helpers.has(name) &&
-        (!supported || supported.has(name)) &&
-        isIdentifier(local)
-      ) {
-        importedHelpers.set(local.name, name);
+      if (helper && isIdentifier(local)) {
+        importedHelpers.set(local.name, helper);
       }
     }
   }
@@ -240,10 +197,9 @@ export function readResourceDefinition(
         continue;
       }
       const value = staticLiteral(resolve(valueNode));
-      const validName = convention === 'workflows' ? isWorkflowName : isResourceName;
+      const validName = isWorkflow ? isWorkflowName : isResourceName;
       if (!validName(value)) {
-        const requirement =
-          convention === 'workflows' ? 'a letter or digit' : 'a word starting with a letter';
+        const requirement = isWorkflow ? 'a letter or digit' : 'a word starting with a letter';
         throw new Error(
           `${filename}: resource name must be a static string containing ${requirement}.`,
         );
@@ -260,25 +216,16 @@ export function readResourceDefinition(
       return null;
     }
     const callee = resolve(call.callee);
-    let helper: string | undefined;
+    let helper: Helper | undefined;
     if (isIdentifier(callee)) {
       helper =
         importedHelpers.get(callee.name) ??
-        (convention !== 'workflows' && helpers.has(callee.name) ? callee.name : undefined);
+        (!isWorkflow ? helpers.find((name) => name === callee.name) : undefined);
     } else if (isMemberExpression(callee)) {
-      const namespace = resolve(callee.object);
-      const property =
-        !callee.computed && isIdentifier(callee.property)
-          ? callee.property.name
-          : staticLiteral(callee.property);
-      if (
-        typeof property === 'string' &&
-        helpers.has(property) &&
-        ((isIdentifier(namespace) && namespaces.get(namespace.name)?.has(property)) ||
-          isWorkflowRequire(namespace))
-      ) {
-        helper = property;
-      }
+      const key = callee.computed
+        ? staticLiteral(callee.property)
+        : moduleExportName(callee.property);
+      helper = memberHelper(callee.object, key);
     }
     if (!helper) {
       return null;
@@ -286,12 +233,18 @@ export function readResourceDefinition(
     return { helper, options: resolve(call.arguments?.[0]) };
   }
 
+  // A local export list can alias a definition to default without a default declaration.
+  const alias =
+    isWorkflow &&
+    parsed.module.staticExports
+      .flatMap(({ entries }) => entries)
+      .find((entry) => !entry.isType && !entry.moduleRequest && entry.exportName.name === 'default')
+      ?.localName.name;
   const declaration = unwrapStaticExpression(defaultExport);
-  const definition = resourceCall(
-    isIdentifier(declaration) ? definitions.get(declaration.name) : declaration,
-  );
+  const nameOfExport = isIdentifier(declaration) ? declaration.name : alias;
+  const definition = resourceCall(nameOfExport ? definitions.get(nameOfExport) : declaration);
   if (!definition) {
-    if (convention === 'workflows') {
+    if (isWorkflow) {
       if (resourceCall(commonJsExport)) {
         throw new Error(
           `workflows: ${filename} uses CommonJS. Use an ES module such as .mjs with import and export default for this Workflow definition.`,

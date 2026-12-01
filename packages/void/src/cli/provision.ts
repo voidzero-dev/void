@@ -28,7 +28,7 @@ import { voidLog, voidWarn } from '../log.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { scanWranglerDotenvKeys } from '../shared/dotenv.ts';
 import {
-  prepareCloudflareOperationArgs,
+  encodeCloudflareOperation,
   decodeCloudflareOperationResult,
 } from './cloudflare-process.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
@@ -1364,12 +1364,8 @@ export function createDefaultRunWrangler(
       }
     });
   return async (args, opts) => {
-    const prepared = prepareCloudflareOperationArgs(args);
-    try {
-      return await execute(args, opts, prepared.args);
-    } finally {
-      prepared.dispose?.();
-    }
+    using files = new DisposableStack();
+    return await execute(args, opts, encodeCloudflareOperation(args, files));
   };
 }
 

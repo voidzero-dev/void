@@ -1,9 +1,12 @@
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { getLocalD1Target } from '../../src/cli/db.ts';
+import { openSqliteDatabase } from '../../src/migrations/runner.ts';
 
 const roots: Array<string> = [];
 afterEach(() => {
@@ -11,9 +14,6 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-const source = (path: string) =>
-  pathToFileURL(join(import.meta.dirname, '..', '..', 'src', path)).href;
 
 const cli = fileURLToPath(new URL('../../dist/cli/cli.mjs', import.meta.url));
 
@@ -24,18 +24,13 @@ it('keeps config and subprocess output off `void db execute --json` stdout', asy
   writeFileSync(preload, 'globalThis.voidDbPreloaded = true;\n');
   const args = ['--require', preload, cli, 'db', 'execute', '--json'];
   writeFileSync(join(root, 'fork.mjs'), "console.log('fork');\n");
-  const harness = join(root, 'harness.mjs');
+  const { databasePath } = getLocalD1Target(root);
+  mkdirSync(dirname(databasePath), { recursive: true });
+  (await openSqliteDatabase(databasePath)).close();
+  const configPath = join(root, 'void.config.ts');
   writeFileSync(
-    harness,
-    `import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-const { getLocalD1Target } = await import(${JSON.stringify(source('cli/db.ts'))});
-const { openSqliteDatabase } = await import(${JSON.stringify(source('migrations/runner.ts'))});
-// The database is created before the config exists, so the setup prints nothing.
-const { databasePath } = getLocalD1Target(process.cwd());
-mkdirSync(dirname(databasePath), { recursive: true });
-(await openSqliteDatabase(databasePath)).close();
-writeFileSync('void.config.ts', ${JSON.stringify(`import { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
+    configPath,
+    `import { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
 import { writeSync } from 'node:fs';
 if (!(globalThis as { voidDbPreloaded?: boolean }).voidDbPreloaded) {
   throw new Error('Node preload missing');
@@ -65,24 +60,17 @@ if (execFileSync(process.execPath, print('captured'), { encoding: 'utf8' }) !== 
   throw new Error('captured output changed');
 }
 export default {};
-`)});
 `,
   );
-
-  execFileSync(process.execPath, [harness], { cwd: root });
-
-  const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(
-    (resolve, reject) => {
-      execFile(
-        process.execPath,
-        [...args, 'SELECT 1 AS one'],
-        { cwd: root, encoding: 'utf8', timeout: 30_000 },
-        (error, stdout, stderr) =>
-          error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve({ stdout, stderr }),
-      );
+  const { stdout, stderr } = await promisify(execFile)(
+    process.execPath,
+    [...args, 'SELECT 1 AS one'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30_000,
     },
   );
-
   expect(JSON.parse(stdout)).toEqual([
     { results: [{ one: 1 }], success: true, meta: expect.any(Object) },
   ]);
@@ -101,6 +89,11 @@ export default {};
       'spawn stderr to stdout',
       '',
     ]),
+  );
+  // The success case already exercised each subprocess stream. Keep just the config output on failure.
+  writeFileSync(
+    configPath,
+    "import { writeSync } from 'node:fs'; writeSync(1, 'config fd\\n'); export default {};\n",
   );
   const failure = spawnSync(process.execPath, [...args, 'SELECT * FROM missing'], {
     cwd: root,

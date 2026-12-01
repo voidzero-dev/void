@@ -1,16 +1,16 @@
 import {
   constants,
   cpSync,
-  mkdtempSync,
+  mkdtempDisposableSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   cloudflareVersionMessageModule,
   cloudflareVersionMessageReference,
+  workflowExports,
 } from '@void/deploy-cloudflare';
 import { isRecord } from '@void/deploy-core';
 import { join, resolve, toSlash } from 'pathslash';
@@ -26,47 +26,45 @@ export async function withCloudflareVersionMessage<T>(
   if (!reference && !options.deferWorkflowSchedules?.length) {
     return upload(directory, message);
   }
-  const staged = realpathSync(mkdtempSync(join(tmpdir(), 'void-cf-version-')));
-  try {
-    cpSync(directory, staged, {
-      recursive: true,
-      verbatimSymlinks: true,
-      mode: constants.COPYFILE_FICLONE,
-    });
-    const { getWorkerConfigPath, readBuildOutput } = await import('@cloudflare/build-output-utils');
-    const configPath = getWorkerConfigPath(staged);
-    if (toSlash(realpathSync(configPath)) !== resolve(configPath)) {
-      throw new Error('The private Cloudflare Worker config cannot be changed through a symlink.');
-    }
-    const config: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
-    if (!isRecord(config)) {
-      throw new Error('The private Cloudflare Worker config was not readable.');
-    }
-    if (options.deferWorkflowSchedules?.length) {
-      await deferWorkflowSchedules(config, options.deferWorkflowSchedules);
-    }
-    if (reference && message) {
-      const worker = (await readBuildOutput(staged)).workers.default;
-      const manifest = worker.config.manifest;
-      if (!worker.bundleDir || !manifest || manifest.type !== 'complete') {
-        throw new Error('The Cloudflare recovery snapshot requires a complete Worker bundle.');
-      }
-      if (toSlash(realpathSync(worker.bundleDir)) !== resolve(worker.bundleDir)) {
-        throw new Error('The Cloudflare recovery snapshot cannot be written through a symlink.');
-      }
-      const name = cloudflareVersionMessageModule(reference);
-      if (Object.hasOwn(manifest.modules, name)) {
-        throw new Error(`Worker module ${name} conflicts with the Cloudflare recovery snapshot.`);
-      }
-      // An undeclared file or dangling symlink must also retain its original contents.
-      writeFileSync(join(worker.bundleDir, name), message, { flag: 'wx', mode: 0o600 });
-      config.manifest = { ...manifest, modules: { ...manifest.modules, [name]: { type: 'text' } } };
-    }
-    writeFileSync(configPath, JSON.stringify(config));
-    return await upload(staged, reference || message);
-  } finally {
-    rmSync(staged, { force: true, recursive: true });
+  using temp = mkdtempDisposableSync(join(tmpdir(), 'void-cf-version-'));
+  const staged = realpathSync(temp.path);
+  cpSync(directory, staged, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+  const { getWorkerConfigPath, getWorkerBundleDir } =
+    await import('@cloudflare/build-output-utils');
+  const configPath = getWorkerConfigPath(staged);
+  if (toSlash(realpathSync(configPath)) !== resolve(configPath)) {
+    throw new Error('The private Cloudflare Worker config cannot be changed through a symlink.');
   }
+  const config: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
+  if (!isRecord(config)) {
+    throw new Error('The private Cloudflare Worker config was not readable.');
+  }
+  if (options.deferWorkflowSchedules?.length) {
+    await deferWorkflowSchedules(config, options.deferWorkflowSchedules);
+  }
+  if (reference && message) {
+    const manifest = config.manifest;
+    if (!isRecord(manifest) || manifest.type !== 'complete' || !isRecord(manifest.modules)) {
+      throw new Error('The Cloudflare recovery snapshot requires a complete Worker bundle.');
+    }
+    const bundleDir = getWorkerBundleDir(staged);
+    if (toSlash(realpathSync(bundleDir)) !== resolve(bundleDir)) {
+      throw new Error('The Cloudflare recovery snapshot cannot be written through a symlink.');
+    }
+    const name = cloudflareVersionMessageModule(reference);
+    if (Object.hasOwn(manifest.modules, name)) {
+      throw new Error(`Worker module ${name} conflicts with the Cloudflare recovery snapshot.`);
+    }
+    // An undeclared file or dangling symlink must also retain its original contents.
+    writeFileSync(join(bundleDir, name), message, { flag: 'wx', mode: 0o600 });
+    manifest.modules[name] = { type: 'text' };
+  }
+  writeFileSync(configPath, JSON.stringify(config));
+  return await upload(staged, reference || message);
 }
 
 /** cf deploy uses the export declarations both for its upload and for its separate Workflow PUTs. */
@@ -82,13 +80,8 @@ async function deferWorkflowSchedules(
     ...unsafe,
     metadata: { exports: exportsFromOutput(config.exports, []), ...metadata },
   };
-  for (const declaration of Object.values(isRecord(config.exports) ? config.exports : {})) {
-    if (
-      isRecord(declaration) &&
-      declaration.type === 'workflow' &&
-      typeof declaration.name === 'string' &&
-      names.includes(declaration.name)
-    ) {
+  for (const declaration of Object.values(workflowExports(config.exports))) {
+    if (typeof declaration.name === 'string' && names.includes(declaration.name)) {
       delete declaration.schedules;
     }
   }

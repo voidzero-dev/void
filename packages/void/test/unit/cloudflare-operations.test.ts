@@ -271,6 +271,15 @@ describe('Cloudflare secret operations', () => {
 
 describe('Cloudflare version operations', () => {
   it('reads deployment status and recent versions', async () => {
+    const message = encodeCloudflareVersionMessage(['001.sql'], {
+      workers_dev: true,
+      preview_urls: true,
+      routes: ['x'.repeat(1100)],
+      crons: [],
+      queueConsumers: [],
+      workflows: [],
+    });
+    const reference = cloudflareVersionMessageReference(message)!;
     const runner = vi.fn<CloudflareOperationRunner>((args) => {
       if (args.type === 'deployments.status') {
         return ok({ versions: [{ version_id: 'v2', percentage: 100 }] });
@@ -279,14 +288,21 @@ describe('Cloudflare version operations', () => {
         return ok([{ versions: [{ version_id: 'v1', percentage: 100 }] }]);
       }
       return ok([
-        { id: 'v1', metadata: {}, annotations: {} },
-        { id: 'v2', metadata: {}, annotations: {} },
+        {
+          id: 'v1',
+          annotations: { 'workers/message': reference.split(':').slice(0, 3).join(':') },
+        },
+        { id: 'v2', annotations: { 'workers/message': reference } },
       ]);
     });
     const status = await readCloudflareWorkerStatus(context(runner));
     expect(status.activeVersionId).toBe('v2');
     expect(status.deployedVersionIds).toEqual(['v1', 'v2']);
-    expect(status.versions.map((version) => version.id)).toEqual(['v1', 'v2']);
+    expect(status.versions.map((version) => version.metadata?.migrationSummary?.count)).toEqual([
+      undefined,
+      1,
+    ]);
+    expect(runner).toHaveBeenCalledTimes(3);
   });
 
   it('reads recovery data only for the selected large version', async () => {
@@ -316,6 +332,7 @@ describe('Cloudflare version operations', () => {
         ],
       }),
     );
+    expect(selected.metadata?.migrationSummary?.count).toBe(1);
     const resolved = await resolveCloudflareWorkerVersion(context(runner), selected);
     expect(resolved.metadata).toMatchObject({
       migrations: ['001.sql'],

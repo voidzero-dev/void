@@ -39,7 +39,7 @@ import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
-import { detectPreset, FRAMEWORK_PRESETS } from './preset.ts';
+import { detectPreset, FRAMEWORK_PRESETS, isStaticAppType } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
@@ -177,7 +177,7 @@ async function runManagedDeploy(
   if (
     !options.dir &&
     existsSync(join(root, 'workflows')) &&
-    !resolveStaticDeployPreset(root, readConfig(root), options)
+    !isStaticAppType(readConfig(root).inference?.appType)
   ) {
     assertNoWorkflowsForPlatform(root);
   }
@@ -319,10 +319,7 @@ async function runManagedDeploy(
         output: voidConfig.output,
       });
 
-      let preset = resolveStaticDeployPreset(root, voidConfig, {
-        dir: options?.dir,
-        spa: options?.spa,
-      });
+      let preset = resolveStaticDeployPreset(root, voidConfig, options);
       // Check for known framework after static overrides.
       const detected = detectFramework(root);
       // Detect git commit before build (only when not skipping build). Same scrub as

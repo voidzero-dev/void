@@ -77,7 +77,7 @@ export async function buildCloudflareWorker(input: {
     assertUploaderStillPinned,
     runWrangler,
     approvedHandoffKv,
-    bindingIdentitySnapshot,
+    verification: { bindingIdentitySnapshot },
   } = input.preflight;
 
   const buildChildEnv = scrubManagedDeployBuildMarkers(

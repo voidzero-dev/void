@@ -107,13 +107,7 @@ type RoutingPluginOptions = {
     filePath: string;
     name?: string;
   }>;
-  workflows?: Array<{
-    bindingName: string;
-    className: string;
-    filePath: string;
-    relativePath?: string;
-    name?: string;
-  }>;
+  workflows?: ApplicationAnalysis['workflows'];
   /** Data-preserving exports for removed WebSocket Durable Object routes. */
   websocketTombstones?: Array<string>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;

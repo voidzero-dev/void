@@ -51,3 +51,12 @@ export declare namespace StandardSchemaV1 {
     Schema['~standard']['types']
   >['output'];
 }
+
+export function flattenIssues(
+  issues: ReadonlyArray<StandardSchemaV1.Issue>,
+): Array<{ message: string; path?: string }> {
+  return Array.from(issues, (issue) => ({
+    message: issue.message,
+    path: issue.path?.map((p) => String(typeof p === 'object' ? p.key : p)).join('.'),
+  }));
+}

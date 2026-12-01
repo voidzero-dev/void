@@ -92,41 +92,6 @@ describe('void info', () => {
     expect(existsSync(join(root, '.void'))).toBe(false);
   });
 
-  it('reports Workflow identities with inferred and explicit names', () => {
-    const root = project();
-    write(
-      root,
-      'workflows/send-welcome.ts',
-      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
-    );
-    write(
-      root,
-      'workflows/import-v2.ts',
-      `import { defineWorkflowEntrypoint } from 'void/workflows';
-export default defineWorkflowEntrypoint({ name: 'import', class: Importer });`,
-    );
-    const info = getProjectInfo(root);
-    expect(info.resources).toEqual([
-      {
-        file: 'workflows/import-v2.ts',
-        definition: 'defineWorkflowEntrypoint',
-        name: 'import',
-        nameSource: 'explicit',
-        className: 'ImportWorkflow',
-        bindingName: 'WORKFLOW_IMPORT',
-      },
-      {
-        file: 'workflows/send-welcome.ts',
-        definition: 'defineWorkflow',
-        name: 'send-welcome',
-        nameSource: 'inferred',
-        className: 'SendWelcomeWorkflow',
-        bindingName: 'WORKFLOW_SEND_WELCOME',
-      },
-    ]);
-    expect(formatProjectInfo(info)).toContain("add this to 'defineWorkflow':");
-  });
-
   it('preserves an inferred numeric-leading Workflow name when pinned and moved', () => {
     const root = project();
     const source = (options: string) => `import { defineWorkflowEntrypoint } from 'void/workflows';

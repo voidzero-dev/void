@@ -15,7 +15,7 @@ import type {
 } from '@void/deploy-cloudflare';
 import { parse } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
-import { FREE_WORKFLOW_RETENTION_MS, PAID_WORKFLOW_RETENTION_MS } from '../workflows/retention.ts';
+import { workflowSettingsFit } from '../workflows/limits.ts';
 import {
   CF_VERSION_SOURCE_MAX_OUTPUT_BYTES,
   isD1Bookmark,
@@ -359,17 +359,29 @@ function accountId(): string {
   return accountId;
 }
 
+/** Account API reads and trigger replacements use the same pinned credentials and request bounds. */
+function fetchCloudflareResource(
+  url: string,
+  headers: Record<string, string>,
+  replacement?: unknown,
+): Promise<Response> {
+  return fetch(url, {
+    method: replacement === undefined ? 'GET' : 'PUT',
+    headers:
+      replacement === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(replacement),
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
 async function cloudflareApiGet(
   path: string,
   failure: string,
   extraHeaders: Record<string, string> = {},
 ): Promise<Json> {
   const url = `${apiBaseUrl()}${path}`;
-  const response = await fetch(url, {
-    headers: { ...(await apiHeaders()), ...extraHeaders },
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
+  const response = await fetchCloudflareResource(url, { ...(await apiHeaders()), ...extraHeaders });
   const body = object(await response.json());
   if (!response.ok || body.success !== true) {
     throw new Error(`${failure} (HTTP ${response.status})`);
@@ -379,13 +391,7 @@ async function cloudflareApiGet(
 
 async function clearWorkerCronSchedules(worker: string): Promise<Result> {
   const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workers/scripts/${encodeURIComponent(worker)}/schedules`;
-  const response = await fetch(endpoint, {
-    method: 'PUT',
-    headers: { ...(await apiHeaders()), 'Content-Type': 'application/json' },
-    body: '[]',
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
+  const response = await fetchCloudflareResource(endpoint, await apiHeaders(), []);
   const body = object(await response.json());
   const schedules = object(body.result).schedules;
   if (
@@ -408,11 +414,7 @@ async function clearWorkflowSchedules(
   }
   const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workflows/${encodeURIComponent(workflow)}`;
   const headers = await apiHeaders();
-  const current = await fetch(endpoint, {
-    headers,
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
+  const current = await fetchCloudflareResource(endpoint, headers);
   const body = object(await current.json());
   if (
     current.status === 404 &&
@@ -436,30 +438,23 @@ async function clearWorkflowSchedules(
   if (
     active.script_name !== worker ||
     active.class_name !== className ||
-    active.schedules === undefined ||
-    (Array.isArray(active.schedules) && active.schedules.length === 0)
+    active.schedules === undefined
   ) {
     return result(0, '', '', false);
   }
   if (!Array.isArray(active.schedules)) {
     throw new Error(`Cloudflare returned invalid schedules for Workflow ${workflow}.`);
   }
-  if (request.inspectOnly) {
-    return result(0, '', '', true);
+  if (request.inspectOnly || !active.schedules.length) {
+    return result(0, '', '', active.schedules.length > 0);
   }
-  const cleared = await fetch(endpoint, {
-    method: 'PUT',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      script_name: worker,
-      class_name: className,
-      schedules: [],
-      limits: request.limits,
-      concurrency: request.concurrency,
-      default_retention: request.default_retention,
-    }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+  const cleared = await fetchCloudflareResource(endpoint, headers, {
+    script_name: worker,
+    class_name: className,
+    schedules: [],
+    limits: request.limits,
+    concurrency: request.concurrency,
+    default_retention: request.default_retention,
   });
   if (!cleared.ok || object(await cleared.json()).success !== true) {
     throw new Error(
@@ -471,17 +466,11 @@ async function clearWorkflowSchedules(
 
 async function clearWorkerCustomDomains(worker: string): Promise<Result> {
   const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workers/scripts/${encodeURIComponent(worker)}/domains/records`;
-  const response = await fetch(endpoint, {
-    method: 'PUT',
-    headers: { ...(await apiHeaders()), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      override_scope: true,
-      override_existing_origin: false,
-      override_existing_dns_record: false,
-      origins: [],
-    }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+  const response = await fetchCloudflareResource(endpoint, await apiHeaders(), {
+    override_scope: true,
+    override_existing_origin: false,
+    override_existing_dns_record: false,
+    origins: [],
   });
   if (!response.ok) {
     throw new Error(`Cloudflare rejected the empty custom-domain set (HTTP ${response.status}).`);
@@ -841,17 +830,15 @@ async function checkWorkflowEntitlement(
     concurrency !== undefined
       ? concurrency >= 10_000
       : request.fedramp || (plan?.type === 'bool' && plan.value === true);
-  const stepLimit = count('workflows.max_step_count') ?? (paid ? 25_000 : 1024);
-  const schedulesAllowed = paid && (concurrency !== undefined || stepLimit >= 25_000);
-  const concurrencyLimit = concurrency ?? (paid ? 50_000 : 100);
   return result(
     0,
     '',
     '',
-    request.steps <= stepLimit &&
-      request.concurrency <= concurrencyLimit &&
-      request.retentionMs <= (paid ? PAID_WORKFLOW_RETENTION_MS : FREE_WORKFLOW_RETENTION_MS) &&
-      (!request.schedules || schedulesAllowed),
+    workflowSettingsFit(request, {
+      paid,
+      concurrency,
+      steps: count('workflows.max_step_count'),
+    }),
   );
 }
 

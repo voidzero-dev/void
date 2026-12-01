@@ -11,6 +11,7 @@ import type { Duplex } from 'node:stream';
 import timers from 'node:timers/promises';
 import {
   getWorkerAssetsDir,
+  getWorkerBundleDir,
   getWorkerConfigPath,
   readBuildOutput,
   writeContainerConfig,
@@ -21,6 +22,8 @@ import { describe, expect, it as serialIt, vi } from 'vite-plus/test';
 import { cloudflareCommandDiagnostic } from '../../../deploy-cloudflare/src/diagnostics.ts';
 import {
   activateCloudflareVersion,
+  cloudflareVersionMessageModule,
+  cloudflareVersionMessageReference,
   deployCloudflareVersionTriggers,
   encodeCloudflareVersionMessage,
   readCloudflareTriggerConfig,
@@ -997,18 +1000,39 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
         }),
       );
     });
-    const uploaded = await uploadPinnedCloudflareVersion({
+    const message = encodeCloudflareVersionMessage(['migration-例'.repeat(200)]);
+    const reference = cloudflareVersionMessageReference(message)!;
+    const name = cloudflareVersionMessageModule(reference);
+    const runner = createCfVersionRunner({
       output: prepared,
-      accountId: 'account-id',
-      apiBaseUrl: await listen(server),
       workerName: 'void-test',
-      token: 'synthetic-token',
-      atomic: false,
-      verifyUploader: () => true,
+      runCf: () => {
+        throw new Error('Expected pinned API upload');
+      },
+      verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+      pinnedUpload: {
+        accountId: 'account-id',
+        apiBaseUrl: await listen(server),
+        verifyUploader: () => true,
+        getToken: async () => ({ ok: true, token: 'synthetic-token' }),
+      },
     });
-    expect(uploaded.id).toBe('22222222-2222-4222-8222-222222222222');
+    const uploaded = await runner(
+      { type: 'versions.upload', workerName: 'void-test', message },
+      { capture: true },
+    );
+    expect(uploaded.status, uploaded.stderr).toBe(0);
+    expect(existsSync(join(getWorkerBundleDir(prepared.directory), name))).toBe(false);
     expect(uploads).toHaveLength(1);
     expect(uploads[0]).toMatchObject({
+      annotations: { 'workers/message': reference },
+      modules: expect.arrayContaining([
+        {
+          name,
+          content_type: 'text/plain',
+          content_base64: Buffer.from(message).toString('base64'),
+        },
+      ]),
       limits: { cpu_ms: 30_000 },
       placement: { mode: 'smart' },
       cache_options: { enabled: true, cross_version_cache: true },
@@ -2379,7 +2403,8 @@ it.each([undefined, false, true])(
           return { status: 0, stdout: '', stderr: '' };
         },
       });
-      for (const message of [undefined, 'Void automatic rollback after readiness failed.']) {
+      const large = encodeCloudflareVersionMessage(['migration'.repeat(200)]);
+      for (const message of [undefined, 'Void automatic rollback after readiness failed.', large]) {
         const result = await runner(
           {
             type: 'versions.deploy',
@@ -2394,6 +2419,11 @@ it.each([undefined, false, true])(
         const args = calls.at(-1)!;
         expect(args.includes('--bypass-deployment-checks')).toBe(bypassDeploymentChecks === true);
         expect(args.includes('--body')).toBe(message !== undefined);
+        if (message === large) {
+          expect(JSON.parse(args[args.indexOf('--body') + 1]).annotations['workers/message']).toBe(
+            cloudflareVersionMessageReference(large),
+          );
+        }
         expect(args).toContain('--versions');
       }
     } finally {
@@ -2654,6 +2684,8 @@ it(
       binding: 'JOB',
       schedules: ['0 0 * * *'],
       limits: { steps: 400 },
+      concurrency: { limit: 2 },
+      default_retention: { success_retention: '1 day' },
     };
     const prepared = await output({
       workers_dev: false,
@@ -2731,100 +2763,23 @@ it(
       );
       const detail = JSON.stringify({ paths, result });
       expect(result, detail).toMatchObject({ status: 0, data: { versionId } });
-      expect(uploaded, detail).toEqual([
-        {
-          Job: { type: 'workflow', name: 'new', schedules: ['0 0 * * *'], limits: { steps: 400 } },
-        },
-      ]);
-      expect(registered, detail).toEqual([
-        { script_name: 'void-test', class_name: 'Job', limits: { steps: 400 } },
-      ]);
-      expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(original);
-    } finally {
-      await prepared.dispose();
-    }
-  },
-  REAL_CF_TIMEOUT_MS,
-);
-
-it(
-  'applies all local Workflow settings through the real pinned cf trigger transport',
-  async () => {
-    const workflow = {
-      binding: 'JOB',
-      name: 'void-job',
-      class_name: 'Job',
-      limits: { steps: 7 },
-      concurrency: { limit: 2 },
-      schedules: ['0 * * * *'],
-      default_retention: { success_retention: '1 day', error_retention: '3 days' },
-    };
-    const prepared = await output({
-      workers_dev: false,
-      preview_urls: false,
-      workflows: [workflow],
-    });
-    const original = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
-    const requests: Array<{ method: string; path: string; body: unknown }> = [];
-    const server = createServer(async (request, response) => {
-      const chunks: Array<Buffer> = [];
-      for await (const chunk of request) {
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = Buffer.concat(chunks).toString('utf8');
-      requests.push({
-        method: request.method ?? '',
-        path: request.url ?? '',
-        body: body ? JSON.parse(body) : undefined,
-      });
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(
-        JSON.stringify({
-          success: true,
-          errors: [],
-          result: request.url?.endsWith('/workers/subdomain')
-            ? { subdomain: 'fixture' }
-            : { subdomain: { enabled: false, previews_enabled: false } },
-        }),
-      );
-    });
-    const apiBaseUrl = await listen(server);
-    try {
-      const runner = createCfVersionRunner({
-        output: prepared,
+      const { binding: _binding, class_name, schedules, ...settings } = workflow;
+      expect(uploaded, detail).toEqual([{ Job: { type: 'workflow', ...settings, schedules } }]);
+      const { name: _name, ...provider } = settings;
+      const registration = { script_name: 'void-test', class_name, ...provider };
+      expect(registered, detail).toEqual([registration]);
+      const configPath = join(outputRoot(prepared), 'dist', 'ssr', 'wrangler.json');
+      const reconciled = await deployCloudflareVersionTriggers({
         workerName: 'void-test',
-        runCf: pinnedCf(apiBaseUrl),
-        verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
-      });
-      const result = await deployCloudflareVersionTriggers({
-        workerName: 'void-test',
-        configPath: join(outputRoot(prepared), 'dist', 'ssr', 'wrangler.json'),
+        configPath,
+        triggerConfig: readCloudflareTriggerConfig(configPath),
         runWrangler: runner,
-        triggerConfig: {
-          workers_dev: false,
-          preview_urls: false,
-          routes: [],
-          crons: [],
-          queueConsumers: [],
-          workflows: [workflow],
-        },
       });
-      expect(result, result.stdout + result.stderr).toMatchObject({ status: 0 });
-      expect(requests.filter(({ path }) => path.includes('/workflows/'))).toEqual([
-        {
-          method: 'PUT',
-          path: '/client/v4/accounts/account-id/workflows/void-job',
-          body: {
-            script_name: 'void-test',
-            class_name: 'Job',
-            limits: { steps: 7 },
-            concurrency: { limit: 2 },
-            schedules: [{ cron: '0 * * * *' }],
-            default_retention: { success_retention: '1 day', error_retention: '3 days' },
-          },
-        },
+      expect(reconciled, reconciled.stderr).toMatchObject({ status: 0 });
+      expect(registered).toEqual([
+        registration,
+        { ...registration, schedules: [{ cron: schedules[0] }] },
       ]);
-      expect(requests.some(({ path }) => path.includes('/versions'))).toBe(false);
       expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(original);
     } finally {
       await prepared.dispose();

@@ -1,5 +1,4 @@
 import type {
-  WorkflowEntrypoint,
   WorkflowEvent,
   WorkflowStep,
   WorkflowStepConfig,
@@ -8,6 +7,7 @@ import type {
 } from 'cloudflare:workers';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { RuntimeEnv } from '../env/runtime.ts';
+import type { WorkflowClass } from './index.ts';
 
 type StepCallback<T> = (context: WorkflowStepContext) => Promise<T>;
 
@@ -68,20 +68,15 @@ function scopedStep(step: WorkflowStep, env: RuntimeEnv): WorkflowStep {
   };
 }
 
-type Entrypoint = new (
-  ctx: ExecutionContext,
-  env: RuntimeEnv,
-) => WorkflowEntrypoint<RuntimeEnv, unknown>;
-
 /** Create the class exported by the generated Worker for either Workflow definition form. */
 export function createWorkflowEntrypoint(
-  Workflow: Entrypoint,
+  Workflow: WorkflowClass<unknown, RuntimeEnv>,
   options: {
     isrDeploymentId?: string;
     validateEnv?: (env: RuntimeEnv) => Promise<void>;
     remoteEnv?: (env: RuntimeEnv) => RuntimeEnv;
   },
-): Entrypoint {
+): WorkflowClass<unknown, RuntimeEnv> {
   return class extends Workflow {
     constructor(ctx: ExecutionContext, env: RuntimeEnv) {
       super(ctx, env.__VOID_REMOTE === '1' && options.remoteEnv ? options.remoteEnv(env) : env);

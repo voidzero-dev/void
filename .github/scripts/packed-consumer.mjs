@@ -339,27 +339,26 @@ declare const receiver: Workflow<{ id: string; recipient: string }>;
 void job.create(receiver, { params: { id: '1' } });
 export default job;`,
           );
-          writeFileSync(
-            join(fixture, 'tsconfig.workflow.json'),
-            JSON.stringify({
-              compilerOptions: {
-                module: 'NodeNext',
-                target: 'ES2022',
-                lib: ['ES2022'],
-                types: [],
-                strict: true,
-                noEmit: true,
-              },
-              files: ['workflow.mts'],
-            }),
-          );
           await run(
             process.execPath,
-            [join(fixture, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.workflow.json'],
+            [
+              join(fixture, 'node_modules/typescript/bin/tsc'),
+              '--ignoreConfig',
+              '--noEmit',
+              '--strict',
+              '--module',
+              'NodeNext',
+              '--target',
+              'ES2022',
+              '--lib',
+              'ES2022',
+              '--typeRoots',
+              './no-ambient-types',
+              'workflow.mts',
+            ],
             fixture,
           );
           rmSync(join(fixture, 'workflow.mts'));
-          rmSync(join(fixture, 'tsconfig.workflow.json'));
         }
         await run(process.execPath, [cli, 'prepare'], fixture);
         await run(manager, manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'], fixture);

@@ -1,4 +1,4 @@
-import { appendSqliteClassMigration, isRecord } from '@void/deploy-core';
+import { appendSqliteClassMigration } from '@void/deploy-core';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { SEND_EMAIL_BINDING } from './cli/email-cloudflare.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
@@ -35,7 +35,7 @@ import {
   CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV,
   selectNativeVersionMetadataBinding,
 } from './shared/version-metadata.ts';
-import { planWorkflowAdditions, workflowConfigEntries } from './workflows/config.ts';
+import { planWorkflows } from './workflows/config.ts';
 
 type DurableObjectBinding = { name: string; class_name: string };
 type DurableObjectMigration = {
@@ -65,35 +65,6 @@ function currentMigrations(
   return Array.isArray(current) ? (current as Array<DurableObjectMigration>) : [];
 }
 
-/**
- * Add a `workflows` entry for each `workflows/` module. The Cloudflare plugin
- * concatenates this patch with the resolved config, so only additions are emitted.
- */
-function mergeWorkflowBindings(
-  result: Record<string, unknown>,
-  resolved: WorkerConfig,
-  workflows: ApplicationAnalysis['workflows'],
-  root: string,
-): void {
-  if (workflows.length === 0) {
-    return;
-  }
-  const patchEntries = workflowConfigEntries(result.workflows);
-  const deployWorkerName =
-    process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1'
-      ? process.env[CLOUDFLARE_WORKER_NAME_BUILD_ENV]
-      : undefined;
-  const additions = planWorkflowAdditions(
-    [...patchEntries, ...workflowConfigEntries((resolved as Record<string, unknown>).workflows)],
-    workflows,
-    deployWorkerName || ((resolved as { name?: string }).name ?? defaultCloudflareWorkerName(root)),
-    { ...resolved.exports, ...(isRecord(result.exports) ? result.exports : {}) },
-  );
-  if (additions.length > 0) {
-    result.workflows = [...patchEntries, ...additions];
-  }
-}
-
 type WorkerBindingPatch = {
   patch: Partial<WorkerConfig>;
   versionMetadataBinding: string | undefined;
@@ -117,7 +88,6 @@ export function mergeWorkerBindings(
     readonly devTriggerToken: string;
     readonly queues: ApplicationAnalysis['queues'];
     readonly durableObjects: ApplicationAnalysis['durableObjects'];
-    readonly workflows: ApplicationAnalysis['workflows'];
     readonly sandboxConfig: ReturnType<typeof resolveSandboxConfig> | undefined;
     readonly shouldEmitLive: () => boolean;
     readonly liveConfig: ReturnType<typeof resolveLiveBindingConfig> | undefined;
@@ -141,7 +111,6 @@ export function mergeWorkerBindings(
     devTriggerToken,
     queues,
     durableObjects,
-    workflows,
     sandboxConfig,
     shouldEmitLive,
     liveConfig,
@@ -428,7 +397,20 @@ export function mergeWorkerBindings(
     }
   }
 
-  mergeWorkflowBindings(result, resolved, workflows, root);
+  if (application.workflows.length) {
+    const deployName =
+      process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1' &&
+      process.env[CLOUDFLARE_WORKER_NAME_BUILD_ENV];
+    const { additions } = planWorkflows(
+      resolved,
+      application.workflows,
+      deployName || (resolved.name ?? defaultCloudflareWorkerName(root)),
+    );
+    // The provider appends the patch to the authored bindings.
+    if (additions.length) {
+      result.workflows = additions;
+    }
+  }
 
   if (bindings.needsSandbox && sandboxConfig) {
     assertSandboxNamespaceConfig({ ...resolved, ...result }, sandboxConfig);

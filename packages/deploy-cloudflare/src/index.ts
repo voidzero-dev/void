@@ -40,12 +40,13 @@ export {
   deployCloudflareVersionTriggers,
   deployCloudflareVersionTraffic,
   encodeCloudflareVersionMessage,
+  summarizeCloudflareMigrations,
+  cloudflareMigrationSummary,
+  cloudflareVersionAnnotation,
   cloudflareVersionMessageReference,
   cloudflareVersionMessageModule,
   resolveCloudflareVersionMessage,
-  summarizeCloudflareMigrations,
   extractWorkersDevSubdomain,
-  hasWorkflowSchedules,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
   parseCloudflareVersionMessage,
@@ -79,4 +80,10 @@ export type {
   CloudflareProviderError,
 } from './operations.ts';
 
-export { readWorkflowDeclarations, workflowExports } from './workflows.ts';
+export {
+  inspectWorkflowSchedule,
+  isLocalWorkflow,
+  readWorkflowDeclarations,
+  workflowExports,
+  workflowScheduleCount,
+} from './workflows.ts';
