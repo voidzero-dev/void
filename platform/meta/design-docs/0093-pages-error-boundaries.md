@@ -206,9 +206,12 @@ with middleware response headers, including Set-Cookie, authentication, and
 security headers. Remove stale representation headers (Content-Length,
 Content-Type, Content-Encoding, Content-Range, ETag, Last-Modified), replace
 cache/Vary headers with the Pages/error contract, and preserve multiple cookies.
-Do not rerun the failed page's head function. Use successfully established
-middleware/config defaults and a deterministic fallback title (`Not Found` or
-`Internal Server Error`) if no title exists; clear stale abandoned-page metadata.
+Do not rerun the failed page's head function. If the boundary has a `.server`
+companion, call its `head(c, { error })` and merge the result with the
+established middleware/config defaults; if loading it, calling it, or reading
+its result fails, log and continue without it. Use a deterministic fallback
+title (`Not Found` or `Internal Server Error`) if no title exists; clear stale
+abandoned-page metadata.
 
 Client recovery owns its navigation generation and attempted URL. Commit the
 attempted destination when an active error view is shown, even if normal page

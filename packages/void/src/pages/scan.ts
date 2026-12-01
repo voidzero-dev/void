@@ -311,25 +311,24 @@ function resolvePageRendering(
   return { ssrMode, prerenderMode, renderMode, shouldPrerender };
 }
 
+const BOUNDARY_COMPONENT_EXTENSIONS = new Set(['.tsx', '.jsx', '.vue', '.svelte']);
+
 /**
  * The environment a file under pages/ is limited to, read from its name the way
  * scanPages does: `home.dev.tsx`, `home.dev.island.vue` and `home.dev.server.ts`
- * give 'dev'. Boundary files count too: `_error.dev.server.ts` gives 'dev'. Files the
- * scanner skips (other `_` segments, other extensions) give null.
+ * give 'dev'. Boundary files count too: `_error.dev.tsx` and `_error.dev.server.ts`
+ * give 'dev'. Files the scanner skips (other `_` names, other extensions) give null.
  */
 export function pageFileEnvironment(relativePath: string): RouteEnvironment | null {
   const segments = toSlash(relativePath).split('/');
-  const file = segments.at(-1) ?? '';
-  const stem = file.split('.')[0];
-  if (
-    segments.slice(0, -1).some((segment) => segment.startsWith('_')) ||
-    (stem.startsWith('_') && stem !== '_error' && stem !== '_not-found')
-  ) {
+  if (segments.slice(0, -1).some((segment) => segment.startsWith('_'))) {
     return null;
   }
+  const file = segments.at(-1) ?? '';
   const ext = extname(file);
   let base = basename(file, ext);
-  if (ROUTE_EXTENSIONS_SET.has(ext) && base.endsWith('.server')) {
+  const server = ROUTE_EXTENSIONS_SET.has(ext) && base.endsWith('.server');
+  if (server) {
     base = base.slice(0, -'.server'.length);
   } else if (COMPONENT_EXTENSIONS.includes(ext.slice(1))) {
     if (base.endsWith('.island')) {
@@ -338,7 +337,17 @@ export function pageFileEnvironment(relativePath: string): RouteEnvironment | nu
   } else {
     return null;
   }
-  return base.endsWith('.dev') ? 'dev' : base.endsWith('.prod') ? 'prod' : null;
+  const env = base.endsWith('.dev') ? 'dev' : base.endsWith('.prod') ? 'prod' : null;
+  if (base.startsWith('_')) {
+    // Only the exact boundary names are scanned: `_error[.dev|.prod].{tsx,jsx,vue,svelte}`
+    // and their `.server` companions. Any other `_` file is an ignored helper.
+    const name = env ? base.slice(0, -env.length - 1) : base;
+    const boundaryFile =
+      (name === '_error' || name === '_not-found') &&
+      (server || (BOUNDARY_COMPONENT_EXTENSIONS.has(ext) && !file.includes('.island.')));
+    return boundaryFile ? env : null;
+  }
+  return env;
 }
 
 export async function scanPages(root: string, options?: PageScanOptions): Promise<PageScanResult> {
