@@ -165,7 +165,7 @@ If the generated Cloudflare Workflow name exceeds 64 characters, use this entry 
 
 Workflows are available on the Workers Free plan, within [Cloudflare's Workflows limits](https://developers.cloudflare.com/workflows/reference/limits/). Deploy to your own Cloudflare account with `void deploy --platform cloudflare`.
 
-To start instances on a cron schedule through `cloudflare.workflows[].schedules`, [enable Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). For scheduled Workflows, give your deployment API token **Account Settings: Read** to check the account's entitlements and **Workers Scripts: Edit** to publish. Omit `schedules` to start instances from application code on Workers Free.
+To start instances on a cron schedule through `cloudflare.workflows[].schedules`, set `limits.steps` above 1,024, or set `concurrency.limit` above 100, [enable Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Workers Paid supports up to 25,000 steps per instance. For these settings, give your deployment API token **Account Settings: Read** to check your account's allocation and **Workers Scripts: Edit** to publish.
 
 If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 

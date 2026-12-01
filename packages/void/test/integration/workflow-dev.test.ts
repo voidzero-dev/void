@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
@@ -89,6 +89,18 @@ export default defineWorkflow<{ id: string }, CloudBindings>({
   },
 });`,
   );
+  writeFileSync(
+    join(directory, 'bill.mts'),
+    `import { WorkflowEntrypoint, type WorkflowEvent } from 'cloudflare:workers';
+import type { CloudBindings } from 'void/handler';
+import { defineWorkflowEntrypoint } from 'void/workflows';
+class Bill extends WorkflowEntrypoint<CloudBindings, { invoice: number }> {
+  async run(event: WorkflowEvent<{ invoice: number }>) {
+    if (event.payload.invoice === 1) return (await this.env.WORKFLOW_BILL.create({ params: { invoice: 2 } })).id;
+  }
+}
+export default defineWorkflowEntrypoint({ class: Bill });`,
+  );
   const { prepareProject } = await import('../../src/codegen/prepare.ts');
   await prepareProject(fixture.root);
   const declaration = join(fixture.root, '.void', 'bindings.d.ts');
@@ -99,6 +111,10 @@ export default defineWorkflow<{ id: string }, CloudBindings>({
 import Notify from './workflows/notify';
 export const GET = defineHandler(async c => {
   await Notify.create(c.env.WORKFLOW_NOTIFY, { params: { id: 'hello' } });
+  // @ts-expect-error Bill requires an invoice, so it cannot receive Notify's payload.
+  await Notify.create(c.env.WORKFLOW_BILL, { params: { id: 'hello' } });
+  // @ts-expect-error Raw creation on a local binding checks its payload too.
+  await c.env.WORKFLOW_NOTIFY.create({ params: { invoice: 123 } });
   // @ts-expect-error The Workflow requires a string id.
   await Notify.create(c.env.WORKFLOW_NOTIFY, { params: { id: 42 } });
   return 'ok';
@@ -115,16 +131,67 @@ export const GET = defineHandler(async c => {
         moduleResolution: 'Bundler',
         target: 'ES2022',
         types: ['void/env'],
+        lib: ['ES2022'],
         skipLibCheck: true,
       },
       include: ['binding.ts'],
     }),
   );
-  execFileSync(
+  const tsc = spawnSync(
     process.execPath,
     [join(repository, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.binding.json'],
-    { cwd: fixture.root },
+    { cwd: fixture.root, encoding: 'utf8' },
   );
+  expect(tsc.status, tsc.stdout + tsc.stderr).toBe(0);
+});
+
+it('types JavaScript Workflow bindings with and without allowJs', async () => {
+  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+  onTestFinished(() => fixture.cleanup());
+  mkdirSync(join(fixture.root, 'workflows'));
+  writeFileSync(
+    join(fixture.root, 'workflows', 'archive.mjs'),
+    `
+import { defineWorkflow } from 'void/workflows';
+export default defineWorkflow({
+  /** @param {import('void/workflows').WorkflowEvent<{ days: number }>} event */
+  async run(event) { return event.payload.days; },
+});`,
+  );
+  const { prepareProject } = await import('../../src/codegen/prepare.ts');
+  await prepareProject(fixture.root);
+  for (const allowJs of [false, true]) {
+    writeFileSync(
+      join(fixture.root, 'binding.mts'),
+      `
+import type {} from 'void/workflows';
+declare const env: VoidGeneratedEnvBindings;
+void env.WORKFLOW_ARCHIVE.create({ params: { days: 3 } });
+${allowJs ? '// @ts-expect-error Checked JavaScript requires a numeric days field.' : ''}
+void env.WORKFLOW_ARCHIVE.create({ params: { days: "three" } });`,
+    );
+    writeFileSync(
+      join(fixture.root, 'tsconfig.binding.json'),
+      JSON.stringify({
+        compilerOptions: {
+          allowJs,
+          strict: true,
+          noEmit: true,
+          module: 'NodeNext',
+          target: 'ES2022',
+          lib: ['ES2022'],
+          types: [],
+        },
+        files: ['binding.mts', '.void/bindings.d.ts'],
+      }),
+    );
+    const tsc = spawnSync(
+      process.execPath,
+      [join(repository, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.binding.json'],
+      { cwd: fixture.root, encoding: 'utf8' },
+    );
+    expect(tsc.status, tsc.stdout + tsc.stderr).toBe(0);
+  }
 });
 
 it.each(['cjs', 'cts'])(

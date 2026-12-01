@@ -4490,16 +4490,27 @@ describe('runCloudflareDeploy — preflight', () => {
   it.each([
     { schedules: '0 * * * *', paid: false, shouldProbe: true },
     { schedules: ['0 * * * *'], paid: true, shouldProbe: true },
+    { schedules: undefined, concurrency: 101, paid: false, shouldProbe: true },
+    { schedules: undefined, concurrency: 100, paid: false, shouldProbe: false },
+    { schedules: undefined, steps: 25_000, paid: false, shouldProbe: true },
+    { schedules: undefined, steps: 1024, paid: false, shouldProbe: false },
     { schedules: [], paid: false, shouldProbe: false },
     { schedules: undefined, paid: false, shouldProbe: false },
   ])(
-    'checks Workers Paid only for scheduled Workflows ($schedules, paid=$paid)',
-    async ({ schedules, paid, shouldProbe }) => {
+    'checks Workflow entitlements when required ($schedules, $steps steps, paid=$paid)',
+    async ({ schedules, steps, concurrency, paid, shouldProbe }) => {
       const root = d1Project(
         {
           ...PROVISIONED_D1,
           workflows: [
-            { binding: 'WORKFLOW_NOTIFY', name: 'notify', class_name: 'NotifyWorkflow', schedules },
+            {
+              binding: 'WORKFLOW_NOTIFY',
+              name: 'notify',
+              class_name: 'NotifyWorkflow',
+              schedules,
+              ...(steps && { limits: { steps } }),
+              ...(concurrency && { concurrency: { limit: concurrency } }),
+            },
           ],
         },
         {
@@ -4510,7 +4521,10 @@ describe('runCloudflareDeploy — preflight', () => {
       const { deps, trace } = harness();
       const run = deps.runWrangler!;
       deps.runWrangler = (operation, options) => {
-        if (operation.type === 'workflows.schedules.entitlement') {
+        if (operation.type === 'workflows.entitlement') {
+          expect(operation.steps).toBe(steps ?? 0);
+          expect(operation.concurrency).toBe(concurrency ?? 0);
+          expect(operation.schedules).toBe(Boolean(schedules?.length));
           trace.push('check-schedules');
           return { ...cleanExit, data: paid };
         }

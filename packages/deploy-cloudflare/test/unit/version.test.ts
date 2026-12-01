@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2760,6 +2761,35 @@ describe('Cloudflare version activation', () => {
       expect.any(String),
       '--env=',
     ]);
+  });
+
+  it('round-trips schedule cleanup within the 1000-byte version annotation', () => {
+    const workflows = Array.from({ length: 5 }, (_, i) => ({
+      name: 'app_modified-batch-' + i,
+      binding: 'WORKFLOW_BATCH_' + i,
+      class_name: 'Batch' + i + 'Workflow',
+      schedules: ['0 * * * *'],
+    }));
+    const triggers = triggersWith({
+      workflows,
+      workflowScheduleCleanup: workflows.map((workflow, i) => ({
+        workflowName: 'app_previous-batch-' + i,
+        className: workflow.class_name,
+      })),
+    });
+    const message = encodeCloudflareVersionMessage([], triggers);
+    expect(new TextEncoder().encode(message).byteLength).toBeLessThanOrEqual(1000);
+    expect(parseCloudflareVersionMessage(message)).toMatchObject({ triggerConfig: triggers });
+  });
+
+  it('refuses recovery metadata that cannot fit even when compressed', () => {
+    const history = Array.from({ length: 64 }, (_, i) =>
+      createHash('sha256').update(String(i)).digest('hex'),
+    );
+    expect(() => encodeCloudflareVersionMessage(history)).toThrow(
+      '1000-byte version message limit',
+    );
+    expect(parseCloudflareVersionMessage('void:z:invalid')).toBeNull();
   });
 
   it('retains failed schedule cleanup across atomic deploy retries and retires it after success', async () => {

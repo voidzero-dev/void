@@ -535,6 +535,13 @@ export async function runCloudflareStaticDeploy(
   if (usesCf && !cfUploaderIsPinned()) {
     return exit(1);
   }
+  const message =
+    options.preview === undefined
+      ? encodeCloudflareVersionMessage([], {
+          ...readCloudflareTriggerConfig(staticConfigPath, configPath),
+          ...(existingWorker ? { preserve: true } : {}),
+        })
+      : '';
   const cfOutput = usesCf
     ? await prepareCfStaticBuildOutput({
         projectRoot: root,
@@ -605,10 +612,7 @@ export async function runCloudflareStaticDeploy(
       verifyUploader: cfOutput ? cfUploaderIsPinned : assertUploaderStillPinned,
       requireVersionMetadata: existingWorker === null || versionMetadataBinding !== undefined,
       requirePreviewForReadiness: existingWorker !== null && versionMetadataBinding === undefined,
-      message: encodeCloudflareVersionMessage([], {
-        ...readCloudflareTriggerConfig(staticConfigPath, configPath),
-        ...(existingWorker ? { preserve: true } : {}),
-      }),
+      message,
       assetsDirectoryOverride: stagedAssetsDirectory,
       ...(options.atomic
         ? {

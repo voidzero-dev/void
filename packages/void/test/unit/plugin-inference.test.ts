@@ -396,6 +396,12 @@ describe('inferProjectBindings', () => {
         const ai = createAi(env);
       } });`,
     );
+    const installed = join(root, 'workflows', 'order', 'node_modules', 'mailer');
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, 'unused.js'), "import { db } from 'void/db'; export default db;");
+    for (const dirs of [undefined, ['.'], ['workflows/order']]) {
+      expect(inferProjectBindings(root, undefined, dirs).needsD1).toBe(false);
+    }
     expect(inferProjectBindings(root)).toMatchObject({ needsAI: true, needsR2: true });
     writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
     expect(inferProjectBindings(root)).toMatchObject({ needsAI: true, needsR2: true });

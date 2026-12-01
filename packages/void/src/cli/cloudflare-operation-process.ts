@@ -790,10 +790,12 @@ async function readAllQueues(): Promise<Array<Json>> {
   throw new Error('Cloudflare Queue list exceeded the supported page limit.');
 }
 
-async function checkWorkflowSchedulesEntitlement(fedramp: boolean): Promise<Result> {
+async function checkWorkflowEntitlement(
+  request: Extract<CloudflareOperation, { type: 'workflows.entitlement' }>,
+): Promise<Result> {
   const body = await cloudflareApiGet(
     `/accounts/${encodeURIComponent(accountId())}/entitlements`,
-    'Could not read account entitlements for scheduled Workflows.',
+    'Could not read account entitlements for Workflows.',
   );
   if (!Array.isArray(body.result)) {
     throw new Error('Cloudflare returned an invalid account entitlement list.');
@@ -819,20 +821,28 @@ async function checkWorkflowSchedulesEntitlement(fedramp: boolean): Promise<Resu
     return limit.value;
   }
   const concurrency = count('workflows.max_concurrent_instances');
-  // A paid concurrency allocation also enables the paid step limit.
-  if (concurrency !== undefined) {
-    return result(0, '', '', concurrency >= 10_000);
-  }
   const plan = allocation('workers.enabled');
-  const paid = fedramp || (plan?.type === 'bool' && plan.value === true);
-  const steps = count('workflows.max_step_count');
-  return result(0, '', '', paid && (steps === undefined || steps >= 25_000));
+  const paid =
+    concurrency !== undefined
+      ? concurrency >= 10_000
+      : request.fedramp || (plan?.type === 'bool' && plan.value === true);
+  const stepLimit = count('workflows.max_step_count') ?? (paid ? 25_000 : 1024);
+  const schedulesAllowed = paid && (concurrency !== undefined || stepLimit >= 25_000);
+  const concurrencyLimit = concurrency ?? (paid ? 50_000 : 100);
+  return result(
+    0,
+    '',
+    '',
+    request.steps <= stepLimit &&
+      request.concurrency <= concurrencyLimit &&
+      (!request.schedules || schedulesAllowed),
+  );
 }
 
 async function resources(): Promise<Result> {
   switch (operation.type) {
-    case 'workflows.schedules.entitlement':
-      return checkWorkflowSchedulesEntitlement(operation.fedramp);
+    case 'workflows.entitlement':
+      return checkWorkflowEntitlement(operation);
     case 'd1.import': {
       const database = d1Database(operation.database);
       await importD1SqlFile({

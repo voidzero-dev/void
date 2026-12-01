@@ -167,17 +167,22 @@ export function inferProjectBindings(
   const workflowsDir = join(root, 'workflows');
   const scanSourceFiles = (dirPath: string): Array<string> => {
     const patterns = conventionFileGlobs(dirPath, SOURCE_GLOB, paths.routesDir);
+    const prefix = relative(dirPath, workflowsDir);
+    const insideWorkflows = dirPath === workflowsDir || dirPath.startsWith(`${workflowsDir}/`);
     if (hasWorkflows) {
       // Workflow modules also accept .cts and .cjs. Match step helpers with those
       // extensions even when a custom scan directory starts above or inside workflows/.
-      const prefix = relative(dirPath, workflowsDir);
-      if (dirPath.startsWith(`${workflowsDir}/`)) {
+      if (insideWorkflows) {
         patterns.push('**/*.{cts,cjs}');
       } else if (prefix !== '..' && !prefix.startsWith('../')) {
         patterns.push(join(prefix, '**/*.{cts,cjs}'));
       }
     }
-    return globSync(patterns, { cwd: dirPath, absolute: true });
+    return globSync(patterns, {
+      cwd: dirPath,
+      absolute: true,
+      ignore: [join(insideWorkflows ? '' : prefix, '**/node_modules/**')],
+    });
   };
   const addFile = (file: string): void => {
     const normalizedFile = toSlash(file);

@@ -80,6 +80,10 @@ export async function publishCloudflareWorker(input: {
   if (usesCf && !cfUploaderIsPinned()) {
     return exit(1);
   }
+  const message = encodeCloudflareVersionMessage(input.migration.migrationHistory, {
+    ...readCloudflareTriggerConfig(generatedConfigPath, configPath),
+    ...(existingWorker ? { preserve: true } : {}),
+  });
   const cfOutput = usesCf ? await prepareBuildOutput() : null;
   if (!cfOutput && usesCf) {
     log.error('deploy: cf could not prepare the built Worker for deployment.');
@@ -131,10 +135,7 @@ export async function publishCloudflareWorker(input: {
       verifyUploader: cfOutput ? cfUploaderIsPinned : assertUploaderStillPinned,
       requireVersionMetadata: existingWorker === null || hasVersionMetadata,
       requirePreviewForReadiness: existingWorker !== null && !hasVersionMetadata,
-      message: encodeCloudflareVersionMessage(input.migration.migrationHistory, {
-        ...readCloudflareTriggerConfig(generatedConfigPath, configPath),
-        ...(existingWorker ? { preserve: true } : {}),
-      }),
+      message,
       allowFirstDeploymentBootstrap: workerWasMissingBeforeSecretProvisioning,
       ...(pinActiveSecrets ? { pinActiveSecrets } : {}),
       atomic,

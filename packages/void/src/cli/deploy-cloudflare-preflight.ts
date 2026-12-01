@@ -11,6 +11,7 @@ import type {
   ExistingCloudflareWorker,
   ApprovedCloudflareKvBinding,
 } from '@void/deploy-cloudflare';
+import { isRecord } from '@void/deploy-core';
 import { basename, dirname, relative } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
@@ -301,19 +302,32 @@ export async function preflightCloudflareWorker(input: {
   );
   printDeployContext(workerName, 'Cloudflare');
 
-  if (
-    expectedWorkflows.some(
-      (workflow) =>
-        (workflow.script_name === undefined || workflow.script_name === workerName) &&
-        hasWorkflowSchedules(workflow.schedules),
-    )
-  ) {
+  const localWorkflows = expectedWorkflows.filter(
+    (workflow) => workflow.script_name === undefined || workflow.script_name === workerName,
+  );
+  const schedules = localWorkflows.some((workflow) => hasWorkflowSchedules(workflow.schedules));
+  const steps = Math.max(
+    0,
+    ...localWorkflows.map(({ limits }) =>
+      isRecord(limits) && typeof limits.steps === 'number' ? limits.steps : 0,
+    ),
+  );
+  const concurrency = Math.max(
+    0,
+    ...localWorkflows.map(({ concurrency }) =>
+      isRecord(concurrency) && typeof concurrency.limit === 'number' ? concurrency.limit : 0,
+    ),
+  );
+  if (schedules || steps > 1024 || concurrency > 100) {
     if (!assertUploaderStillPinned()) {
       return exit(1);
     }
     const checked = await runWrangler(
       {
-        type: 'workflows.schedules.entitlement',
+        type: 'workflows.entitlement',
+        schedules,
+        steps,
+        concurrency,
         configPath,
         fedramp: complianceRegion === 'fedramp_high',
       },
@@ -322,8 +336,17 @@ export async function preflightCloudflareWorker(input: {
     if (!isCleanCloudflareExit(checked) || checked.data !== true) {
       log.error(
         [
-          `deploy: could not confirm scheduled Workflow access for Cloudflare account ${accountId}.`,
-          `Workflow schedules require Workers Paid. Enable the plan at ${CLOUDFLARE_WORKERS_PAID_URL} or remove schedules to use Workers Free.`,
+          `deploy: could not confirm the requested Workflow settings for Cloudflare account ${accountId}.`,
+          ...(schedules ? ['Remove Workflow schedules to use Workers Free.'] : []),
+          ...(steps > 1024
+            ? [
+                `Requested ${steps} steps per Workflow. Workers Free allows 1,024; Workers Paid allows up to 25,000.`,
+              ]
+            : []),
+          ...(concurrency > 100
+            ? [`Requested ${concurrency} concurrent instances. Workers Free allows 100.`]
+            : []),
+          `Enable Workers Paid at ${CLOUDFLARE_WORKERS_PAID_URL} or use settings within your account limits.`,
           'The deploy token needs Account Settings: Read to check entitlements and Workers Scripts: Edit to publish.',
         ].join('\n'),
       );

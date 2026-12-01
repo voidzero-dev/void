@@ -1,8 +1,10 @@
+import { Buffer as NodeBuffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { canonicalJson, isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { parseRootWranglerConfig } from './config.ts';
@@ -179,6 +181,10 @@ type RecentCloudflareVersion = Readonly<{
   inspection: Record<string, unknown>;
 }>;
 
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- workers-types declares Buffer as any in this Node package.
+const Buffer = NodeBuffer as BufferConstructor;
+const MAX_VERSION_MESSAGE_BYTES = 1000;
+
 /** Encode migration state into Cloudflare's version annotation for safe rollback diagnostics. */
 export function encodeCloudflareVersionMessage(
   migrations: ReadonlyArray<string> | null,
@@ -188,7 +194,20 @@ export function encodeCloudflareVersionMessage(
   const metadata: CloudflareVersionMetadata = triggerConfig
     ? { schema: 2, migrations, triggerConfig, ...(contentHash ? { contentHash } : {}) }
     : { schema: 1, migrations };
-  return `void:${JSON.stringify(metadata)}`;
+  const json = JSON.stringify(metadata);
+  const message = 'void:' + json;
+  // Cloudflare truncates workers/message at 1000 bytes. Keep the existing format
+  // when it fits, and compress larger recovery snapshots before publication.
+  if (Buffer.byteLength(message) <= MAX_VERSION_MESSAGE_BYTES) {
+    return message;
+  }
+  const compressed = 'void:z:' + deflateRawSync(json).toString('base64url');
+  if (compressed.length > MAX_VERSION_MESSAGE_BYTES) {
+    throw new Error(
+      "deploy: Worker recovery metadata exceeds Cloudflare's 1000-byte version message limit even after compression. Reduce the deployment's trigger or migration configuration before retrying.",
+    );
+  }
+  return compressed;
 }
 
 /** Read migration state written by {@link encodeCloudflareVersionMessage}. */
@@ -199,7 +218,16 @@ export function parseCloudflareVersionMessage(
     return null;
   }
   try {
-    const value: unknown = JSON.parse(message.slice(5));
+    const compressed = message.startsWith('void:z:');
+    if (compressed && message.length > MAX_VERSION_MESSAGE_BYTES) {
+      return null;
+    }
+    const json = compressed
+      ? inflateRawSync(Buffer.from(message.slice(7), 'base64url'), {
+          maxOutputLength: 1024 * 1024,
+        }).toString('utf8')
+      : message.slice(5);
+    const value: unknown = JSON.parse(json);
     if (
       !isRecord(value) ||
       (value.schema !== 1 && value.schema !== 2) ||

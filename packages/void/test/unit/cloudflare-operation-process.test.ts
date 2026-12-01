@@ -1867,7 +1867,16 @@ syncBuiltinESMExports();`,
   30_000,
 );
 
-it.each([
+const workflowEntitlementCases: Array<{
+  name: string;
+  entitlements: Array<unknown>;
+  eligible?: boolean;
+  status?: number;
+  fedramp?: boolean;
+  schedules?: boolean;
+  steps?: number;
+  concurrency?: number;
+}> = [
   {
     name: 'Workers Paid',
     entitlements: [{ id: 'workers.enabled', allocation: { type: 'bool', value: true } }],
@@ -1890,6 +1899,22 @@ it.each([
     ],
     eligible: false,
   },
+  ...[2000, 2001].map((steps) => ({
+    name: `requested ${steps} steps against a custom 2000-step allocation`,
+    entitlements: [
+      { id: 'workflows.max_step_count', allocation: { type: 'max_count', value: 2000 } },
+    ],
+    schedules: false,
+    steps,
+    eligible: steps === 2000,
+  })),
+  ...[100, 101].map((concurrency) => ({
+    name: `requested concurrency of ${concurrency} on Free`,
+    entitlements: [],
+    concurrency,
+    schedules: false,
+    eligible: concurrency <= 100,
+  })),
   { name: 'absent entitlements', entitlements: [], eligible: false },
   { name: 'FedRAMP default allocation', entitlements: [], fedramp: true, eligible: true },
   {
@@ -1912,9 +1937,19 @@ it.each([
     eligible: false,
   },
   { name: 'missing token permission', entitlements: [], status: 403 },
-])(
+];
+
+it.each(workflowEntitlementCases)(
   'reads scheduled Workflow eligibility using the pinned account: $name',
-  async ({ entitlements, eligible, status, fedramp = false }) => {
+  async ({
+    entitlements,
+    eligible,
+    status,
+    fedramp = false,
+    schedules = true,
+    steps = 0,
+    concurrency = 0,
+  }) => {
     const requests: Array<string> = [];
     const api = await listen(
       createServer((request, response) => {
@@ -1925,7 +1960,7 @@ it.each([
     );
     const output = await runOperation(
       temporaryDirectory('void-workflow-plan-'),
-      { type: 'workflows.schedules.entitlement', fedramp },
+      { type: 'workflows.entitlement', fedramp, schedules, steps, concurrency },
       tokenEnv(api),
     );
     expect(requests).toEqual(['GET /client/v4/accounts/test-account/entitlements']);

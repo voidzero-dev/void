@@ -6,7 +6,11 @@ import { getRuntimeEnv, requireRuntimeBinding, withRuntimeEnv } from '../env/run
 
 export type { WorkflowEvent, WorkflowStep };
 
-type NativeWorkflowClass = new (...args: Array<never>) => WorkflowEntrypoint<unknown, never>;
+// Inferring a binding needs the event parameter. Inspecting the return type here would
+// make a class that starts its own Workflow depend on its own inferred result.
+type NativeWorkflowClass = new (...args: Array<never>) => Rpc.WorkflowEntrypointBranded & {
+  run(...args: Array<never>): void;
+};
 
 /** Params type of a native class, read from its `run(event)` annotation. */
 export type NativeWorkflowParams<TClass extends NativeWorkflowClass> = Parameters<
@@ -68,11 +72,13 @@ export type WorkflowApi<TClass, TParams, TBindingParams = TParams> = {
   get(binding: Workflow<TBindingParams>, id: string): Promise<WorkflowInstance>;
 };
 
-export type WorkflowRun<TParams, TEnv> = (
+type WorkflowCallback<TParams, TEnv, TResult> = (
   event: Readonly<WorkflowEvent<TParams>>,
   step: WorkflowStep,
   context: WorkflowContext<TEnv>,
-) => Promise<unknown>;
+) => TResult;
+
+export type WorkflowRun<TParams, TEnv> = WorkflowCallback<TParams, TEnv, Promise<unknown>>;
 
 export type WorkflowClass<TParams, TEnv = Record<string, unknown>> = new (
   ctx: ExecutionContext,
@@ -198,6 +204,11 @@ type WorkflowDefinitionBase = {
   name?: string;
 };
 
+// TypeScript must be able to resolve the binding before checking a step that starts its own
+// Workflow. The callback result is forwarded by the entrypoint and never inferred by the API.
+// oxlint-disable-next-line typescript/no-explicit-any -- An unconstrained contextual return prevents recursive inference.
+type DefinitionRun<TParams, TEnv> = WorkflowCallback<TParams, TEnv, any>;
+
 /**
  * Define a Workflow from a run function. Void generates the Cloudflare
  * `WorkflowEntrypoint` class. Default-export the result from a file in `workflows/`.
@@ -206,7 +217,7 @@ export function defineWorkflow<TSchema extends StandardSchemaV1, TEnv = Record<s
   definition: WorkflowDefinitionBase & {
     /** Standard Schema that validates params in `create()` and `createBatch()`. */
     params: TSchema;
-    run: WorkflowRun<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>;
+    run: DefinitionRun<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>;
   },
 ): WorkflowApi<
   WorkflowClass<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>,
@@ -216,13 +227,13 @@ export function defineWorkflow<TSchema extends StandardSchemaV1, TEnv = Record<s
 export function defineWorkflow<TParams = unknown, TEnv = Record<string, unknown>>(
   definition: WorkflowDefinitionBase & {
     params?: undefined;
-    run: WorkflowRun<WorkflowPayload<TParams>, TEnv>;
+    run: DefinitionRun<WorkflowPayload<TParams>, TEnv>;
   },
 ): WorkflowApi<WorkflowClass<WorkflowPayload<TParams>, TEnv>, TParams, WorkflowPayload<TParams>>;
 export function defineWorkflow(
   definition: WorkflowDefinitionBase & {
     params?: StandardSchemaV1;
-    run: WorkflowRun<unknown, Record<string, unknown>>;
+    run: WorkflowCallback<unknown, Record<string, unknown>, unknown>;
   },
 ): WorkflowApi<WorkflowClass<unknown>, unknown> {
   if (typeof definition.run !== 'function') {
@@ -231,7 +242,10 @@ export function defineWorkflow(
   const run = definition.run;
 
   class VoidWorkflow extends WorkflowEntrypoint<Record<string, unknown>, unknown> {
-    override run(event: Readonly<WorkflowEvent<unknown>>, step: WorkflowStep): Promise<unknown> {
+    override async run(
+      event: Readonly<WorkflowEvent<unknown>>,
+      step: WorkflowStep,
+    ): Promise<unknown> {
       const env = this.env;
       const ctx = this.ctx;
       return withRuntimeEnv(env, () => run(event, step, { env: getRuntimeEnv(), ctx }));

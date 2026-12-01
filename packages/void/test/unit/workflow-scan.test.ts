@@ -52,6 +52,21 @@ describe('scanWorkflowModules', () => {
     expect(() => assertNoWorkflowsForPlatform(root)).not.toThrow();
   });
 
+  it('ignores definitions in installed packages', () => {
+    const root = createRoot({ 'team/node_modules/mailer/send.js': definition });
+    expect(scanWorkflowModules(root)).toEqual([]);
+    expect(() => assertNoWorkflowsForPlatform(root)).not.toThrow();
+  });
+
+  it('resolves a specialized TypeScript helper alias', () => {
+    const root = createRoot({
+      'digest.ts': `import { defineWorkflow } from 'void/workflows';
+const defineDigest = defineWorkflow<{ id: string }>;
+export default defineDigest({ name: 'daily', async run() {} });`,
+    });
+    expect(scanWorkflowModules(root)).toMatchObject([{ bindingName: 'WORKFLOW_DAILY' }]);
+  });
+
   it('returns nothing without a workflows directory', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-workflow-scan-'));
     roots.push(root);

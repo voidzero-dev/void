@@ -33,7 +33,7 @@ export function inferWorkflowResourceName(relativePath: string): string {
 
 /** Module files under `workflows/`, skipping declarations and `_`-prefixed files or directories. */
 function listWorkflowFiles(directory: string): Array<string> {
-  return globSync(MODULE_GLOB, { cwd: directory })
+  return globSync(MODULE_GLOB, { cwd: directory, ignore: ['**/node_modules/**'] })
     .map((file) => file.replaceAll('\\', '/'))
     .filter(
       (file) =>
