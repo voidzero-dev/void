@@ -251,7 +251,6 @@ renderPage.preambleScript = ${JSON.stringify(preambleScript)};`;
         method: 'POST',
         body: { message: 'destructured handler' },
       });
-      const asset = await runtime.dispatchFetch('https://app.test/static/client-abcdefgh.js');
       expect(await (await runtime.dispatchFetch('https://app.test/quoted')).json()).toEqual({
         method: 'GET',
       });
@@ -266,6 +265,7 @@ renderPage.preambleScript = ${JSON.stringify(preambleScript)};`;
       });
       expect(quotedAction.status).toBe(200);
       expect(await quotedAction.text()).toBe('quoted action');
+      const asset = await runtime.dispatchFetch('https://app.test/static/client-abcdefgh.js');
       expect(asset.headers.get('x-user-middleware')).toBe('ran');
       expect(asset.headers.get('x-edge-rule')).toBe('ran');
       expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
