@@ -484,6 +484,104 @@ A pending link matches the destination's path, query, and hash. A link to `/user
 
 A `data-void-pending` you pass to `Link` replaces the computed value. For a loading indicator that covers the whole page, use [`useNavigation()`](../../reference/api/pages.md).
 
+### Reading link status
+
+Use `useLinkStatus(href, options?)` when a surrounding component needs a link’s state, such as a sidebar item that highlights its whole row. Pass the same `href`, `method`, `data`, and `activeMatch` as the `Link`:
+
+::: code-group
+
+```tsx [React]
+import { Link, useLinkStatus } from '@void/react';
+import type { Href } from 'void/routes';
+
+function SidebarItem({ href, label }: { href: Href; label: string }) {
+  const { active } = useLinkStatus(href, { activeMatch: 'prefix' });
+  return (
+    <li className={active ? 'item item-active' : 'item'}>
+      <Link href={href} activeMatch="prefix">
+        {label}
+      </Link>
+    </li>
+  );
+}
+```
+
+```vue [Vue]
+<script setup lang="ts">
+import { Link, useLinkStatus } from '@void/vue';
+import type { Href } from 'void/routes';
+
+const props = defineProps<{ href: Href; label: string }>();
+const status = useLinkStatus(() => props.href, { activeMatch: 'prefix' });
+</script>
+
+<template>
+  <li :class="['item', { 'item-active': status.active }]">
+    <Link :href="href" active-match="prefix">{{ label }}</Link>
+  </li>
+</template>
+```
+
+```svelte [Svelte]
+<script lang="ts">
+  import { Link, useLinkStatus } from '@void/svelte';
+  import type { Href } from 'void/routes';
+
+  let { href, label }: { href: Href; label: string } = $props();
+  const status = useLinkStatus(() => href, { activeMatch: 'prefix' });
+</script>
+
+<li class="item" class:item-active={status.active}>
+  <Link {href} activeMatch="prefix">{label}</Link>
+</li>
+```
+
+```tsx [Solid]
+import { Link, useLinkStatus } from '@void/solid';
+import type { Href } from 'void/routes';
+
+function SidebarItem(props: { href: Href; label: string }) {
+  const status = useLinkStatus(() => props.href, { activeMatch: 'prefix' });
+  return (
+    <li class="item" classList={{ 'item-active': status().active }}>
+      <Link href={props.href} activeMatch="prefix">
+        {props.label}
+      </Link>
+    </li>
+  );
+}
+```
+
+:::
+
+For content inside a `Link`, read the same state from its children:
+
+::: code-group
+
+```tsx [React]
+<Link href="/users">{({ pending }) => (pending ? 'Loading users…' : 'Users')}</Link>
+```
+
+```vue [Vue]
+<Link href="/users" v-slot="{ pending }">{{ pending ? 'Loading users…' : 'Users' }}</Link>
+```
+
+```svelte [Svelte]
+<Link href="/users">
+  {#snippet children({ pending })}
+    {pending ? 'Loading users…' : 'Users'}
+  {/snippet}
+</Link>
+```
+
+```tsx [Solid]
+<Link href="/users">{({ pending }) => (pending ? 'Loading users…' : 'Users')}</Link>
+```
+
+:::
+
+See [Link status](../../reference/api/pages.md#link-status) for reactive inputs and how to match a list of destinations.
+
 ### Prefetching
 
 Add `prefetch` to a `Link` to load its page before the user clicks. This markup works in all four adapters:

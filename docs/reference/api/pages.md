@@ -28,6 +28,42 @@ With [`routing.typedRoutes`](../config.md#routing-typedroutes), `href` and route
 
 See [Typed navigation](../../guide/pages-routing/overview.md#typed-navigation) for framework examples.
 
+## Link status
+
+All four adapters export `useLinkStatus(href, options?)`. Pass the same `href`, `method`, `data`, and `activeMatch` you would give a `Link`. The `LinkStatus` result contains three booleans.
+
+| Field     | When it is true                                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `current` | The link matches the current page under the [active link rules](../../guide/pages-routing/overview.md#active-links). Void sets `aria-current="page"`.          |
+| `active`  | The link is current, or matches a parent section with `activeMatch="prefix"`. Void sets `data-void-active`.                                                    |
+| `pending` | A visit to this destination is in progress under the [pending link rules](../../guide/pages-routing/overview.md#pending-links). Void sets `data-void-pending`. |
+
+| Adapter | Reading the result                                            | Reactive inputs                           |
+| ------- | ------------------------------------------------------------- | ----------------------------------------- |
+| React   | `status.active`                                               | Pass the current props on each render.    |
+| Vue     | `status.value.active` in script, `status.active` in templates | Pass refs or getters for changing inputs. |
+| Svelte  | `status.active` (destructuring reads the values only once)    | Pass getters for changing inputs.         |
+| Solid   | `status().active`                                             | Pass accessors for changing inputs.       |
+
+For a list of destinations, use `isLinkActive(router, href, options?)` and `isLinkPending(router, navigation, href, options?)`, which take the same options. Get `router` and `navigation` from `useRouter()` and `useNavigation()`:
+
+```ts
+import { isLinkActive, useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+import type { Href } from 'void/routes';
+
+const sections: { href: Href; label: string }[] = [
+  { href: '/admin/users', label: 'Users' },
+  { href: '/admin/billing', label: 'Billing' },
+];
+
+// In a component:
+const router = useRouter();
+const activeLabel = () =>
+  sections.find(({ href }) => isLinkActive(router, href, { activeMatch: 'prefix' }))?.label;
+```
+
+Call `activeLabel()` where your framework tracks changes: during render in React, in the template or a `computed()` in Vue, in markup or `$derived()` in Svelte, and in JSX or a `createMemo()` in Solid.
+
 ## Prefetching {#prefetching}
 
 `Link`'s `prefetch` prop takes `true`, `false`, a strategy, or an array of strategies:
@@ -64,19 +100,21 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 
 Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, `@void/svelte`, or `@void/solid`).
 
-| Export                             | Usage                                                                                                                                                                                                                               |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`.  |
-| `useRouter()`                      | Read `url`, `path`, `query`, and `params`. Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                |
-| `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                         |
-| `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                       |
-| `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                        |
-| `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                     |
-| `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types). |
-| `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).       |
-| `isVoidActionError(error)`         | Narrows a thrown action error to `VoidActionError`.                                                                                                                                                                                 |
-| `isCallSiteActionError(error)`     | Recognizes expected action errors such as `409` or `422`.                                                                                                                                                                           |
-| `getValidationErrors(body)`        | Reads field errors from `error.body`. Returns `null` when there are none.                                                                                                                                                           |
+| Export                             | Usage                                                                                                                                                                                                                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`. Children can read the [link status](#link-status). |
+| `useRouter()`                      | Read `url`, `path`, `query`, and `params`. Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                                                                  |
+| `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                                                                           |
+| `useLinkStatus(href, options?)`    | Read a destination's [link status](#link-status): `current`, `active`, and `pending`. Takes `method`, `data`, and `activeMatch`.                                                                                                                                                      |
+| `isLinkActive`, `isLinkPending`    | Plain functions that match a [list of destinations](#link-status) with the same rules.                                                                                                                                                                                                |
+| `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                                                                         |
+| `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                                                                          |
+| `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                       |
+| `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types).                                                   |
+| `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).                                                         |
+| `isVoidActionError(error)`         | Narrows a thrown action error to `VoidActionError`.                                                                                                                                                                                                                                   |
+| `isCallSiteActionError(error)`     | Recognizes expected action errors such as `409` or `422`.                                                                                                                                                                                                                             |
+| `getValidationErrors(body)`        | Reads field errors from `error.body`. Returns `null` when there are none.                                                                                                                                                                                                             |
 
 On GET links, `data` adds query parameters to the rendered `href`. Primitive values become strings and arrays become repeated keys. Void skips `null` and `undefined` and rejects nested objects. Only GET links accept `prefetch` and `reloadDocument`. Style the current link with [`data-void-active`](../../guide/pages-routing/overview.md#active-links) or `aria-current="page"`, and the pending destination with [`data-void-pending`](../../guide/pages-routing/overview.md#pending-links).
 
