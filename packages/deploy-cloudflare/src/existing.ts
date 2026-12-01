@@ -10,6 +10,7 @@ import {
   isWranglerSecretOnlyDraft,
 } from './secret-draft.ts';
 import { cloudflareStagingPairGuidance } from './staging-guidance.ts';
+import { resolveCloudflareVersionMessage } from './version.ts';
 
 export type ExistingCloudflareWorker = {
   versionId: string;
@@ -134,6 +135,12 @@ async function readCloudflareWorker(
       isSecretOnlyDraft = isVoidSecretOnlyDraft(source);
     }
   }
+  const annotation = isRecord(version.annotations) ? version.annotations['workers/message'] : null;
+  const versionMessage = await resolveCloudflareVersionMessage(
+    typeof annotation === 'string' ? annotation : null,
+    versionId,
+    () => read({ type: 'versions.view', versionId, includeSource: true, ...target }),
+  );
   const after = options.versionId
     ? deployment
     : await read({ type: 'deployments.status', ...target });
@@ -146,10 +153,7 @@ async function readCloudflareWorker(
   return {
     snapshot: {
       versionId,
-      ...(isRecord(version.annotations) &&
-      typeof version.annotations['workers/message'] === 'string'
-        ? { versionMessage: version.annotations['workers/message'] }
-        : {}),
+      ...(versionMessage === null ? {} : { versionMessage }),
       bindings: resources.bindings,
       runtime: resources.script_runtime,
       script: resources.script,

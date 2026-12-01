@@ -77,6 +77,8 @@ export type CloudflareOperation =
       secretsFilePath?: string;
       assetsDirectory?: string;
       previewAlias?: string;
+      /** Install these schedules after removed schedules have released their account slots. */
+      deferWorkflowSchedules?: ReadonlyArray<string>;
       noBundle?: boolean;
       /**
        * Attach the Cloudflare CLI to this terminal so that it can ask the

@@ -5,6 +5,7 @@ import {
   encodeCloudflareVersionMessage,
   deployCloudflareVersionTraffic,
   parseCloudflareVersionMessage,
+  resolveCloudflareVersionMessage,
   parseRootWranglerConfig,
   readCloudflareTriggerConfig,
   stabilizeCloudflareVersionTriggers,
@@ -433,6 +434,26 @@ export function parseCloudflareVersions(value: unknown): Array<CloudflareWorkerV
       metadata: parseCloudflareVersionMessage(message),
     };
   });
+}
+
+/** Read a large rollback snapshot only for the selected versions. */
+export async function resolveCloudflareWorkerVersion(
+  context: CloudflareOperationContext,
+  version: CloudflareWorkerVersion,
+): Promise<CloudflareWorkerVersion> {
+  const message = await resolveCloudflareVersionMessage(version.message, version.id, async () => {
+    const source = await run(context, {
+      type: 'versions.view',
+      versionId: version.id,
+      workerName: context.workerName,
+      configPath: context.configPath,
+      includeSource: true,
+    });
+    return source.data;
+  });
+  return message === version.message
+    ? version
+    : { ...version, message, metadata: parseCloudflareVersionMessage(message) };
 }
 
 export function parseActiveVersionId(value: unknown): string | null {

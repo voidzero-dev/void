@@ -232,6 +232,7 @@ export async function preflightCloudflareWorker(input: {
   expectedContainers: ReturnType<typeof reconstructExpectedContainers>;
   expectedDurableObjectState: ReturnType<typeof reconstructExpectedDurableObjectState>;
   expectedWorkflows: ReturnType<typeof reconstructExpectedWorkflows>;
+  hasLocalWorkflows: boolean;
 }> {
   const {
     root,
@@ -811,5 +812,6 @@ export async function preflightCloudflareWorker(input: {
     expectedContainers,
     expectedDurableObjectState,
     expectedWorkflows,
+    hasLocalWorkflows: localWorkflows.length > 0,
   };
 }

@@ -5,6 +5,7 @@ import {
   parseRootWranglerConfig,
   readExistingCloudflareWorker,
   readWranglerTopLevelString,
+  workflowExports,
 } from '@void/deploy-cloudflare';
 import type {
   ApprovedCloudflareKvBinding,
@@ -335,7 +336,7 @@ export async function activeWorkflowVersionForRemoval(
       typeof binding.class_name === 'string' &&
       (binding.script_name === undefined || binding.script_name === options.workerName),
   );
-  if (ownsWorkflow) {
+  if (ownsWorkflow || Object.keys(workflowExports(active.runtime.exports)).length > 0) {
     return active.versionId;
   }
   const metadata = parseCloudflareVersionMessage(active.versionMessage);

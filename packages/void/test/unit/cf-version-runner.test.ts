@@ -2646,6 +2646,108 @@ it.each(['restore', 'remove', 'rename'] as const)(
 );
 
 it(
+  'preserves version exports while deferring replacement schedules in the real atomic cf upload',
+  async () => {
+    const workflow = {
+      name: 'new',
+      class_name: 'Job',
+      binding: 'JOB',
+      schedules: ['0 0 * * *'],
+      limits: { steps: 400 },
+    };
+    const prepared = await output({
+      workers_dev: false,
+      preview_urls: false,
+      workflows: [workflow],
+    });
+    const original = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
+    const uploaded: Array<unknown> = [];
+    const registered: Array<unknown> = [];
+    const paths: Array<string> = [];
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const api = await listen(
+      createServer(async (request, response) => {
+        const path = new URL(request.url!, 'http://localhost').pathname;
+        paths.push(request.method + ' ' + path);
+        const chunks: Array<Buffer> = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        const body = Buffer.concat(chunks);
+        let result: unknown = {};
+        if (path.endsWith('/workers/workers/void-test')) {
+          result = { subdomain: { enabled: false, previews_enabled: false } };
+        } else if (path.endsWith('/secrets')) {
+          result = [];
+        } else if (path.endsWith('/workers/services/void-test')) {
+          result = {
+            default_environment: {
+              environment: 'production',
+              script: { id: 'void-test', last_deployed_from: 'wrangler' },
+            },
+          };
+        } else if (request.headers['content-type']?.includes('multipart/form-data')) {
+          const form = await new Request('http://localhost', {
+            method: 'POST',
+            headers: { 'content-type': request.headers['content-type'] },
+            body,
+          }).formData();
+          uploaded.push(JSON.parse(String(form.get('metadata'))).exports);
+          result = {
+            id: versionId,
+            deployment_id: versionId,
+            version_id: versionId,
+            number: 2,
+            resources: { script: { etag: 'test' } },
+            startup_time_ms: 2,
+            available_on_subdomain: false,
+          };
+        } else if (path.endsWith('/workflows/new')) {
+          if (request.method === 'PUT') {
+            registered.push(JSON.parse(body.toString('utf8')));
+          }
+          result = { name: 'new', class_name: 'Job', script_name: 'void-test' };
+        } else if (path.endsWith('/workers/subdomain')) {
+          result = { subdomain: 'fixture' };
+        } else if (path.endsWith('/subdomain')) {
+          result = { enabled: false, previews_enabled: false };
+        } else if (path.endsWith('/deployments')) {
+          result = { deployments: [] };
+        }
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ success: true, errors: [], messages: [], result }));
+      }),
+    );
+    try {
+      const runner = createCfVersionRunner({
+        output: prepared,
+        workerName: 'void-test',
+        runCf: pinnedCf(api),
+        verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+      });
+      const result = await runner(
+        { type: 'worker.deploy', workerName: 'void-test', deferWorkflowSchedules: ['new'] },
+        { capture: true },
+      );
+      const detail = JSON.stringify({ paths, result });
+      expect(result, detail).toMatchObject({ status: 0, data: { versionId } });
+      expect(uploaded, detail).toEqual([
+        {
+          Job: { type: 'workflow', name: 'new', schedules: ['0 0 * * *'], limits: { steps: 400 } },
+        },
+      ]);
+      expect(registered, detail).toEqual([
+        { script_name: 'void-test', class_name: 'Job', limits: { steps: 400 } },
+      ]);
+      expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(original);
+    } finally {
+      await prepared.dispose();
+    }
+  },
+  REAL_CF_TIMEOUT_MS,
+);
+
+it(
   'applies all local Workflow settings through the real pinned cf trigger transport',
   async () => {
     const workflow = {

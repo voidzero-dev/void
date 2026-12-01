@@ -74,6 +74,8 @@ export type CloudflareTriggerConfig = Readonly<{
   workflows: ReadonlyArray<unknown>;
   /** Replay a previous name's schedule removal until the provider confirms it is clear. */
   workflowScheduleCleanup?: ReadonlyArray<WorkflowScheduleCleanup>;
+  /** Scheduled names waiting for the old names to release capacity, including on an atomic retry. */
+  deferredWorkflowSchedules?: ReadonlyArray<string>;
   /**
    * Email Routing addresses (`addresses` in Wrangler config). The Cloudflare CLI applies its
    * Email Routing plan inside `triggers deploy` — `undefined` skips the plan entirely, while
@@ -222,21 +224,83 @@ export function encodeCloudflareVersionMessage(
     // Keep trigger recovery lossless. The digest still lets rollback distinguish
     // identical migration histories when the individual filenames do not fit.
     if (migrationState.migrations?.length) {
-      return encodeCloudflareVersionMessage(
+      const summary = encodeCloudflareVersionMessage(
         summarizeCloudflareMigrations(migrationState.migrations),
         triggerConfig,
         contentHash,
       );
+      if (Buffer.byteLength(summary) <= MAX_VERSION_MESSAGE_BYTES) {
+        return summary;
+      }
     }
-    if (migrationState.migrationSummary) {
-      // Rollback asks for confirmation when even the digest cannot fit alongside the triggers.
-      return encodeCloudflareVersionMessage(null, triggerConfig, contentHash);
-    }
-    throw new Error(
-      "deploy: Worker recovery metadata exceeds Cloudflare's 1000-byte version message limit even after compression. Reduce the deployment's trigger configuration before retrying.",
-    );
+    // The uploader places the full snapshot in an immutable Worker module and
+    // records its digest in the annotation when even the trigger state alone is too large.
+    return message;
   }
   return compressed;
+}
+
+const VERSION_REFERENCE = /^void:ref:([a-f0-9]{64})$/;
+
+/** The provider annotation for a recovery record that needs its own Worker module. */
+export function cloudflareVersionMessageReference(message: string): string | undefined {
+  if (
+    Buffer.byteLength(message) <= MAX_VERSION_MESSAGE_BYTES ||
+    !parseCloudflareVersionMessage(message)
+  ) {
+    return undefined;
+  }
+  return 'void:ref:' + createHash('sha256').update(message).digest('hex');
+}
+
+export function cloudflareVersionMessageModule(reference: string): string {
+  const match = VERSION_REFERENCE.exec(reference);
+  if (!match) {
+    throw new Error('Invalid Cloudflare recovery metadata reference.');
+  }
+  return '__void_recovery_' + match[1] + '.txt';
+}
+
+class CloudflareVersionRecoveryError extends Error {}
+
+/** Resolve only references written by Void, using the exact immutable Worker's modules. */
+export async function resolveCloudflareVersionMessage(
+  message: string | null,
+  versionId: string,
+  // oxlint-disable-next-line quality/no-unknown-returns -- Validate the provider response before reading module bytes.
+  readVersionSource: () => Promise<unknown>,
+): Promise<string | null> {
+  if (!message || !VERSION_REFERENCE.test(message)) {
+    return message;
+  }
+  try {
+    const name = cloudflareVersionMessageModule(message);
+    const version = await readVersionSource();
+    if (isRecord(version) && version.id === versionId && Array.isArray(version.modules)) {
+      const modules: Array<unknown> = version.modules;
+      const matching = modules.filter((module) => isRecord(module) && module.name === name);
+      const module = matching[0];
+      if (
+        matching.length === 1 &&
+        isRecord(module) &&
+        module.content_type === 'text/plain' &&
+        typeof module.content_base64 === 'string'
+      ) {
+        const value = Buffer.from(module.content_base64, 'base64').toString('utf8');
+        if (cloudflareVersionMessageReference(value) === message) {
+          return value;
+        }
+      }
+    }
+  } catch (cause) {
+    throw new CloudflareVersionRecoveryError(
+      `Could not read the recovery metadata for Cloudflare Worker version ${versionId}.`,
+      { cause },
+    );
+  }
+  throw new CloudflareVersionRecoveryError(
+    `Could not verify the recovery metadata for Cloudflare Worker version ${versionId}.`,
+  );
 }
 
 /** Read migration state written by {@link encodeCloudflareVersionMessage}. */
@@ -363,13 +427,7 @@ export async function deployCloudflareVersionTriggers(options: {
   const configPath = join(directory, 'wrangler.json');
   try {
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-    const deployed = await options.runWrangler(
-      { type: 'triggers.deploy', configPath, workerName: options.workerName },
-      { capture: false },
-    );
-    if (!isCleanCommandExit(deployed)) {
-      return deployed;
-    }
+    // Workflow schedules share an account quota. Release the retired names before registering replacements.
     for (const workflow of workflowsToClear(
       options.workerName,
       options.triggerConfig,
@@ -392,6 +450,13 @@ export async function deployCloudflareVersionTriggers(options: {
       if (!isCleanCommandExit(cleared)) {
         return cleared;
       }
+    }
+    const deployed = await options.runWrangler(
+      { type: 'triggers.deploy', configPath, workerName: options.workerName },
+      { capture: false },
+    );
+    if (!isCleanCommandExit(deployed)) {
+      return deployed;
     }
     if (options.triggerConfig.crons.length === 0 && options.publishEmptyCrons) {
       const published = await options.publishEmptyCrons();
@@ -703,6 +768,21 @@ function workflowsToClear(
   return [...pending.values()];
 }
 
+function localWorkflowScheduleCounts(workerName: string, workflows: ReadonlyArray<unknown>) {
+  const counts = new Map<string, number>();
+  for (const workflow of workflows) {
+    if (
+      isRecord(workflow) &&
+      typeof workflow.name === 'string' &&
+      (workflow.script_name === undefined || workflow.script_name === workerName) &&
+      hasWorkflowSchedules(workflow.schedules)
+    ) {
+      counts.set(workflow.name, Array.isArray(workflow.schedules) ? workflow.schedules.length : 1);
+    }
+  }
+  return counts;
+}
+
 // After an atomic publication the version can stay live even if trigger sync fails.
 // Carry unconfirmed removals into its successor; a successful read retires the record.
 async function recordWorkflowScheduleCleanup(
@@ -735,7 +815,24 @@ async function recordWorkflowScheduleCleanup(
       removed.push(candidate);
     }
   }
-  return removed.length ? { ...desired, workflowScheduleCleanup: removed } : desired;
+  if (!removed.length) {
+    return desired;
+  }
+  const previousCounts = localWorkflowScheduleCounts(options.workerName, previous.workflows);
+  const desiredCounts = localWorkflowScheduleCounts(options.workerName, desired.workflows);
+  // An earlier atomic publish may have gone live before any replacement was registered.
+  // Older annotations listed the outstanding removals but could not identify those replacements.
+  const deferredWorkflowSchedules: Array<string> = [];
+  for (const [name, count] of desiredCounts) {
+    if (
+      count > (previousCounts.get(name) ?? 0) ||
+      (previous.deferredWorkflowSchedules?.includes(name) ??
+        Boolean(previous.workflowScheduleCleanup?.length))
+    ) {
+      deferredWorkflowSchedules.push(name);
+    }
+  }
+  return { ...desired, workflowScheduleCleanup: removed, deferredWorkflowSchedules };
 }
 
 function hasCustomDomains(routes: ReadonlyArray<unknown> | undefined): boolean {
@@ -781,7 +878,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
   // rollback do not accidentally reopen the public workers.dev hostname.
   const workersDev =
     typeof config.workers_dev === 'boolean' ? config.workers_dev : routes.length === 0;
-  const addresses = readEmailAddresses(config.addresses);
+  const addresses = readStringArray(config.addresses);
   return {
     ...(config.routes === undefined && config.route === undefined ? { preserveRoutes: true } : {}),
     ...(config.workers_dev === undefined ? { preserveWorkersDev: true } : {}),
@@ -810,8 +907,8 @@ function desiredTriggerConfigFor(
   return configPath ? readCloudflareTriggerConfig(configPath) : triggerConfigFromWrangler({});
 }
 
-/** A well-formed `addresses` array, or `undefined` when the field is absent or malformed. */
-function readEmailAddresses(value: unknown): ReadonlyArray<string> | undefined {
+/** A string array, or undefined when the field is absent or malformed. */
+function readStringArray(value: unknown): ReadonlyArray<string> | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
     ? value
     : undefined;
@@ -830,8 +927,9 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
   if (!isRecord(value)) {
     return null;
   }
-  const addresses = readEmailAddresses(value.addresses);
+  const addresses = readStringArray(value.addresses);
   const cleanup = value.workflowScheduleCleanup;
+  const deferred = readStringArray(value.deferredWorkflowSchedules);
   if (
     ['preserve', 'preserveRoutes', 'preserveWorkersDev', 'preservePreviewUrls', 'logpush'].some(
       (key) => value[key] !== undefined && typeof value[key] !== 'boolean',
@@ -844,6 +942,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     !Array.isArray(value.crons) ||
     !Array.isArray(value.queueConsumers) ||
     !Array.isArray(value.workflows) ||
+    (value.deferredWorkflowSchedules !== undefined && deferred === undefined) ||
     (cleanup !== undefined &&
       (!Array.isArray(cleanup) ||
         !cleanup.every(
@@ -871,6 +970,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     queueConsumers: value.queueConsumers,
     workflows: value.workflows,
     ...(cleanup && { workflowScheduleCleanup: cleanup }),
+    ...(deferred && { deferredWorkflowSchedules: deferred }),
     ...(addresses === undefined ? {} : { addresses }),
   };
 }
@@ -2296,11 +2396,28 @@ async function readCloudflareVersionInspection(
           }
         }
       }
+      const resolvedMessage = await resolveCloudflareVersionMessage(
+        typeof message === 'string' ? message : null,
+        versionId,
+        async () => {
+          const source = await options.runWrangler(
+            {
+              type: 'versions.view',
+              versionId,
+              configPath: options.configPath,
+              workerName: options.workerName,
+              includeSource: true,
+            },
+            { capture: true },
+          );
+          return isCleanCommandExit(source) ? source.data : null;
+        },
+      );
       const inspectedDraft = draft;
       const isVoidDraft = isVoidSecretOnlyDraft(inspectedDraft);
       return {
-        metadata: typeof message === 'string' ? parseCloudflareVersionMessage(message) : null,
-        message: typeof message === 'string' ? message : null,
+        metadata: parseCloudflareVersionMessage(resolvedMessage),
+        message: resolvedMessage,
         isSecretOnlyDraft: isWranglerSecretOnlyDraft(draft) || isVoidDraft,
         isVoidSecretOnlyDraft: isVoidDraft,
         voidDraftSecretNames: isVoidDraft
@@ -2309,7 +2426,10 @@ async function readCloudflareVersionInspection(
         draftUnknown,
       };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof CloudflareVersionRecoveryError) {
+      throw error;
+    }
     return null;
   }
   return null;
@@ -2573,12 +2693,17 @@ async function bootstrapFirstDeployment(
   options.onProgress?.(
     atomic ? 'Publishing the Worker atomically...' : 'Publishing the first Worker deployment...',
   );
+  const desiredMetadata = parseCloudflareVersionMessage(options.message);
+  const desiredTriggerConfig = desiredTriggerConfigFor(desiredMetadata, options.configPath);
   const bootstrap = await options.runWrangler(
     {
       type: 'worker.deploy',
       configPath: options.configPath,
       workerName: options.workerName,
       message: options.message,
+      ...(desiredTriggerConfig.deferredWorkflowSchedules?.length && {
+        deferWorkflowSchedules: desiredTriggerConfig.deferredWorkflowSchedules,
+      }),
       secretsFilePath: options.candidateSecretsFilePath,
       assetsDirectory: options.assetsDirectoryOverride,
     },
@@ -2597,8 +2722,6 @@ async function bootstrapFirstDeployment(
   }
   const published = readUploadResult(bootstrap);
   const versionId = published?.versionId;
-  const desiredMetadata = parseCloudflareVersionMessage(options.message);
-  const desiredTriggerConfig = desiredTriggerConfigFor(desiredMetadata, options.configPath);
   const reportedUrl = published?.previewUrl ?? published?.workersDevUrl;
   let reportedOrConfiguredUrl =
     reportedUrl ??

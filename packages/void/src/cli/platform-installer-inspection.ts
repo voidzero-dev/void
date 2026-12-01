@@ -1,6 +1,7 @@
 import {
   parseCloudflareVersionMessage,
   readCloudflareVersionMigrationTag,
+  resolveCloudflareVersionMessage,
 } from '@void/deploy-cloudflare';
 import type { CloudflareTriggerConfig } from '@void/deploy-cloudflare';
 import {
@@ -121,7 +122,15 @@ export async function platformWorkerVersionHasTriggerRecord(
     annotations && typeof annotations === 'object'
       ? (annotations as Record<string, unknown>)['workers/message']
       : null;
-  return parseCloudflareVersionMessage(typeof message === 'string' ? message : null)?.schema === 2;
+  const resolved = await resolveCloudflareVersionMessage(
+    typeof message === 'string' ? message : null,
+    versionId,
+    () =>
+      readCloudflare(
+        `/accounts/${encodeURIComponent(accountId)}/workers/workers/${encodeURIComponent(workerName)}/versions/${encodeURIComponent(versionId)}?include=modules`,
+      ),
+  );
+  return parseCloudflareVersionMessage(resolved)?.schema === 2;
 }
 
 export async function readPlatformWorkerDeployments(
@@ -380,7 +389,17 @@ export async function readPlatformWorkerVersionSnapshot(
     typeof (annotations as Record<string, unknown>)['workers/message'] === 'string'
       ? ((annotations as Record<string, string>)['workers/message'] ?? null)
       : null;
-  const metadata = parseCloudflareVersionMessage(message);
+  const resolved = await resolveCloudflareVersionMessage(message, versionId, async () => {
+    const source = await runner(
+      { type: 'versions.view', versionId, configPath, workerName, includeSource: true },
+      accountId,
+      process.cwd(),
+      true,
+    );
+    assertCleanPlatformWrangler(source, `read recovery metadata for ${workerName}`, accountId);
+    return source.data;
+  });
+  const metadata = parseCloudflareVersionMessage(resolved);
   // A version made outside Void has no Void record of its triggers. Only a run
   // that replaces those changes, with the operator's consent, gives Void's own.
   if (metadata?.schema !== 2 && unrecordedTriggerConfig) {

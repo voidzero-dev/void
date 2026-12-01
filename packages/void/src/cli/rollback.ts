@@ -123,6 +123,7 @@ async function runCloudflareRollback(
   const {
     activateCloudflareExistingVersion,
     readCloudflareWorkerStatus,
+    resolveCloudflareWorkerVersion,
     resolveCloudflareOperationContext,
   } = await import('./cloudflare-operations.ts');
   const context = resolveCloudflareOperationContext(root);
@@ -176,7 +177,9 @@ async function runCloudflareRollback(
     target = selected;
   }
 
-  const current = status.versions.find((version) => version.id === status.activeVersionId);
+  const active = status.versions.find((version) => version.id === status.activeVersionId);
+  target = await resolveCloudflareWorkerVersion(context, target);
+  const current = active && (await resolveCloudflareWorkerVersion(context, active));
   if (
     target.metadata?.schema !== 2 ||
     current?.metadata?.schema !== 2 ||

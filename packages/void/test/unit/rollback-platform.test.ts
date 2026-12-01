@@ -20,6 +20,7 @@ vi.mock('../../src/cli/auth.ts', () => ({ getToken: () => null }));
 vi.mock('../../src/cli/cloudflare-operations.ts', () => ({
   activateCloudflareExistingVersion: mockActivateCloudflareExistingVersion,
   readCloudflareWorkerStatus: mockReadCloudflareWorkerStatus,
+  resolveCloudflareWorkerVersion: (_context: unknown, version: unknown) => version,
   resolveCloudflareOperationContext: () => ({ workerName: 'app' }),
 }));
 

@@ -1764,13 +1764,24 @@ describe('existing Cloudflare site handoff', () => {
     }
   });
 
-  it.each(['add', 'remove', 'remove to static', 'retry cleanup', 'completed cleanup'] as const)(
+  it.each([
+    'add',
+    'add export only',
+    'remove',
+    'remove export only',
+    'remove to static',
+    'retry cleanup',
+    'completed cleanup',
+  ] as const)(
     'supports the %s operation for a local Workflow in an atomic deployment',
     async (operation) => {
       const root = site();
       const configPath = join(root, 'wrangler.jsonc');
       const config = parseRootWranglerConfig(configPath);
       config.preview_urls = false;
+      if (operation === 'add export only') {
+        config.exports = { NotifyWorkflow: { type: 'workflow', name: 'site_notify' } };
+      }
       if (operation === 'add') {
         mkdirSync(join(root, 'workflows'));
         writeFileSync(
@@ -1793,6 +1804,13 @@ describe('existing Cloudflare site handoff', () => {
             class_name: 'NotifyWorkflow',
           },
         ],
+        ...(operation === 'remove export only' && {
+          bindings: [],
+          runtime: {
+            ...existing.runtime,
+            exports: { NotifyWorkflow: { type: 'workflow', name: 'site_notify' } },
+          },
+        }),
         ...((operation === 'retry cleanup' || operation === 'completed cleanup') && {
           bindings: [],
           versionMessage:
@@ -1866,11 +1884,11 @@ describe('existing Cloudflare site handoff', () => {
         silentCliLog,
         deps,
       );
-      expect(readExistingWorker).toHaveBeenCalledTimes(operation === 'add' ? 0 : 1);
+      expect(readExistingWorker).toHaveBeenCalledTimes(operation.startsWith('add') ? 0 : 1);
       expect(activateVersion).toHaveBeenCalledWith(
         expect.objectContaining({
           atomic: true,
-          expectedPreviousVersionId: operation === 'add' ? undefined : existing.versionId,
+          expectedPreviousVersionId: operation.startsWith('add') ? undefined : existing.versionId,
         }),
       );
     },
@@ -3121,7 +3139,7 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
   });
 
   it.each(['authored', 'preserved'] as const)(
-    'refuses an oversized %s trigger snapshot before applying pending migrations',
+    'keeps oversized %s routes through migration and upload',
     async (source) => {
       vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
       const routes = Array.from({ length: 40 }, (_, i) => {
@@ -3131,7 +3149,15 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
       const root = pgProject(INIT_MIGRATION);
       const path = join(root, 'wrangler.jsonc');
       if (source === 'authored') {
-        writeFileSync(path, JSON.stringify({ ...parseRootWranglerConfig(path), routes }));
+        writeFileSync(
+          path,
+          JSON.stringify({
+            ...parseRootWranglerConfig(path),
+            routes,
+            workers_dev: true,
+            preview_urls: true,
+          }),
+        );
       } else {
         writeWranglerPublishedTrafficSnapshot(path, {
           workers_dev: true,
@@ -3150,7 +3176,15 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
       });
       const runner = deps.runWrangler!;
       const active = '11111111-1111-4111-8111-111111111111';
+      let uploadedMessage: string | undefined;
       deps.runWrangler = (operation, options) => {
+        if (operation.type === 'versions.upload') {
+          uploadedMessage = operation.message;
+          return { ...cleanExit, status: 1, stderr: 'End of test upload' };
+        }
+        if (operation.type === 'versions.view') {
+          return { ...cleanExit, data: { id: active, resources: { bindings: [] } } };
+        }
         if (operation.type === 'deployments.status') {
           return { ...cleanExit, data: { versions: [{ version_id: active, percentage: 100 }] } };
         }
@@ -3161,8 +3195,11 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
       };
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
-      ).rejects.toThrow('1000-byte version message limit');
-      expect(apply).not.toHaveBeenCalled();
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(apply).toHaveBeenCalledOnce();
+      expect(parseCloudflareVersionMessage(uploadedMessage)).toMatchObject({
+        triggerConfig: { routes },
+      });
     },
   );
 
@@ -3621,7 +3658,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     "producers": [{ "binding": "BILLING", "queue": "billing" }],
     "consumers": [{ "queue": "billing" }]
   },
-  "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }]
+  "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }],
+  "exports": { "BillingFlow": { "type": "workflow", "name": "billing-flow", "schedules": ["0 0 * * *"] } }
 }\n`;
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'switchable-app' }),
@@ -3641,6 +3679,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(generated.durable_objects).toEqual({ bindings: [] });
     expect(generated.queues).toEqual({ producers: [], consumers: [] });
     expect(generated.workflows).toEqual([]);
+    expect(generated.exports).not.toHaveProperty('BillingFlow');
     expect(output).toMatch(/[╭+].*https:\/\/preview\.example\.workers\.dev.*[╮+]/);
     expect(output).toContain('switchable-app → Cloudflare');
     expect(output.indexOf('switchable-app → Cloudflare')).toBeLessThan(

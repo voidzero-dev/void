@@ -182,9 +182,7 @@ export async function buildCloudflareWorker(input: {
     if (
       atomic &&
       !Array.isArray(parseRootWranglerConfig(lifecycleConfigPath).migrations) &&
-      !input.preflight.expectedWorkflows.some(
-        (workflow) => workflow.script_name === undefined || workflow.script_name === workerName,
-      )
+      !input.preflight.hasLocalWorkflows
     ) {
       previousWorkflowVersionId = await activeWorkflowVersionForRemoval(
         { runWrangler, configPath, workerName, accountId },

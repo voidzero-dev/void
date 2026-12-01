@@ -8,6 +8,9 @@ import {
   assertCloudflareDurableObjectLifecycleSupported,
   deployCloudflareVersionTriggers,
   encodeCloudflareVersionMessage,
+  cloudflareVersionMessageReference,
+  cloudflareVersionMessageModule,
+  resolveCloudflareVersionMessage,
   extractWorkersDevSubdomain,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
@@ -388,6 +391,8 @@ function recoveryActivation(setup: {
             return { ...ok(), data: setup.previousSource };
           }
           return { stdout: '', stderr: 'Version view is unavailable.', status: 1 };
+        case 'triggers.clear-workflow-schedules':
+          return { ...ok(), data: true };
         case 'versions.upload':
           uploaded = true;
           return {
@@ -2827,20 +2832,54 @@ describe('Cloudflare version activation', () => {
     }
   });
 
-  it('refuses recovery metadata that cannot fit even when compressed', () => {
+  it('authenticates a large recovery module from the exact Worker version', async () => {
     const routes = Array.from(
       { length: 64 },
       (_, i) =>
         createHash('sha256').update(String(i)).digest('hex').slice(0, 32) + '.example.com/*',
     );
     const triggers = triggersWith({ routes });
-    expect(() => encodeCloudflareVersionMessage([], triggers)).toThrow(
-      '1000-byte version message limit',
-    );
+    const message = encodeCloudflareVersionMessage([], triggers);
+    const reference = cloudflareVersionMessageReference(message)!;
+    const module = {
+      name: cloudflareVersionMessageModule(reference),
+      content_type: 'text/plain',
+      content_base64: btoa(message),
+    };
+    const source = { id: CURRENT, modules: [module] };
+    const read = vi.fn(async () => source);
+    expect(reference).toMatch(/^void:ref:[a-f0-9]{64}$/);
+    expect(await resolveCloudflareVersionMessage(message, CURRENT, read)).toBe(message);
+    expect(read).not.toHaveBeenCalled();
+    expect(
+      parseCloudflareVersionMessage(
+        await resolveCloudflareVersionMessage(reference, CURRENT, read),
+      ),
+    ).toMatchObject({ triggerConfig: triggers });
+    for (const bad of [
+      { ...source, id: NEXT },
+      { ...source, modules: [] },
+      { ...source, modules: [module, module] },
+      { ...source, modules: [{ ...module, content_base64: btoa(message + ' ') }] },
+    ]) {
+      await expect(
+        resolveCloudflareVersionMessage(reference, CURRENT, async () => bad),
+      ).rejects.toThrow('verify the recovery metadata');
+    }
+    const recovery = recoveryActivation({
+      previous: { id: CURRENT, number: 1, annotations: { 'workers/message': reference } },
+      previousSource: source,
+      triggers: [TRIGGER_FAILURE],
+    });
+    expect(await activateCloudflareVersion(recovery.options)).toMatchObject({
+      ok: false,
+      rollback: 'succeeded',
+      triggersRestored: 'yes',
+    });
     expect(parseCloudflareVersionMessage('void:z:invalid')).toBeNull();
   });
 
-  it('keeps the full trigger snapshot when even a migration digest would exceed the limit', () => {
+  it('keeps the migration filenames with a trigger snapshot that requires a module', () => {
     const routes = Array.from(
       { length: 28 },
       (_, i) =>
@@ -2852,7 +2891,7 @@ describe('Cloudflare version activation', () => {
       parseCloudflareVersionMessage(encodeCloudflareVersionMessage(history, triggers)),
     ).toEqual({
       schema: 2,
-      migrations: null,
+      migrations: history,
       triggerConfig: triggers,
     });
   });
@@ -2879,7 +2918,7 @@ describe('Cloudflare version activation', () => {
     },
   );
 
-  it('checks the combined size of new routes and removed Workflow schedules before migrations', async () => {
+  it('keeps new routes and removed Workflow schedules together across an atomic publish', async () => {
     const tenants = Array.from({ length: 16 }, (_, i) =>
       createHash('sha256').update(String(i)).digest('hex'),
     );
@@ -2909,11 +2948,73 @@ describe('Cloudflare version activation', () => {
         message: encodeCloudflareVersionMessage([], desired),
         beforeUpload,
       }),
-    ).rejects.toThrow('1000-byte version message limit');
-    expect(beforeUpload).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ ok: true });
+    expect(beforeUpload).toHaveBeenCalledOnce();
+    const publish = fixture.options.runWrangler.mock.calls
+      .map(([operation]) => operation)
+      .find((operation) => operation.type === 'worker.deploy');
+    const message = (publish?.type === 'worker.deploy' && publish.message) || '';
+    expect(cloudflareVersionMessageReference(message)).toMatch(/^void:ref:/);
+    const metadata = parseCloudflareVersionMessage(message);
+    expect(metadata).toMatchObject({ triggerConfig: { routes: desired.routes } });
     expect(
-      fixture.options.runWrangler.mock.calls.map(([operation]) => operation.type),
-    ).not.toContain('worker.deploy');
+      metadata?.schema === 2 &&
+        metadata.triggerConfig.workflowScheduleCleanup?.map((entry) => entry.workflowName),
+    ).toEqual(tenants.map((tenant) => 'job_' + tenant.slice(0, 32)));
+  });
+
+  it('replaces a scheduled Workflow at the account quota during atomic publication', async () => {
+    const job = { name: 'old', binding: 'JOB', class_name: 'Job', schedules: ['0 0 * * *'] };
+    const steady = { ...job, name: 'steady', binding: 'STEADY', class_name: 'Steady' };
+    const next = { ...job, name: 'new' };
+    const previous = triggersWith({ workflows: [job, steady] });
+    const desired = triggersWith({ workflows: [next, steady] });
+    const fixture = recoveryActivation({
+      atomic: true,
+      previous: {
+        id: CURRENT,
+        number: 1,
+        annotations: { 'workers/message': encodeCloudflareVersionMessage([], previous) },
+      },
+    });
+    const installed = new Set(['old', 'steady']);
+    const publishNew = () => {
+      // Another 98 schedules belong to other Workers in this account.
+      if (!installed.has('new') && installed.size === 2) {
+        return { ...ok(), status: 1, stderr: 'Account schedule limit exceeded' };
+      }
+      installed.add('new');
+      return ok();
+    };
+    const result = await activateCloudflareVersion({
+      ...fixture.options,
+      message: encodeCloudflareVersionMessage([], desired),
+      runWrangler: async (operation) => {
+        if (
+          operation.type === 'worker.deploy' &&
+          !operation.deferWorkflowSchedules?.includes('new')
+        ) {
+          const registered = publishNew();
+          if (registered.status !== 0) {
+            return registered;
+          }
+        }
+        if (operation.type === 'worker.deploy') {
+          expect(operation.deferWorkflowSchedules).toEqual(['new']);
+        }
+        if (operation.type === 'triggers.clear-workflow-schedules') {
+          expect(operation.workflowName).toBe('old');
+          installed.delete(operation.workflowName);
+          return ok();
+        }
+        if (operation.type === 'triggers.deploy') {
+          return publishNew();
+        }
+        return fixture.options.runWrangler(operation);
+      },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect([...installed].sort()).toEqual(['new', 'steady']);
   });
 
   it('retains failed schedule cleanup across atomic deploy retries and retires it after success', async () => {
@@ -2941,6 +3042,7 @@ describe('Cloudflare version activation', () => {
         message: desired,
         runWrangler: async (operation) => {
           if (operation.type === 'worker.deploy') {
+            expect(operation.deferWorkflowSchedules).toEqual(attempt < 3 ? ['pinned'] : undefined);
             activeMessage = operation.message ?? '';
           }
           if (operation.type === 'triggers.clear-workflow-schedules') {

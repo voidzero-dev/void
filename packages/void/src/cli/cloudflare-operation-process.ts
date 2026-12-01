@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
  * Execute typed Cloudflare operations using the pinned provider CLI and API.
  * Secret values arrive on stdin; captured results use one structured envelope.
  */
+import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
@@ -24,6 +25,7 @@ import {
 import { importD1SqlFile } from './cf-d1-import.ts';
 import { persistCfKeyringPreference, readCfSessionCredential } from './cf-session.ts';
 import { getCfCliVersion, getVoidUserAgent } from './cf-user-agent.ts';
+import { withCloudflareVersionMessage } from './cf-version-message.ts';
 import { publishCloudflareWorkerSettings } from './cf-worker-settings.ts';
 import {
   cloudflareDeviceCode,
@@ -41,7 +43,12 @@ type Json = Record<string, unknown>;
 const cf = join(dirname(fileURLToPath(import.meta.resolve('cf/package.json'))), 'bin', 'cf');
 const operation = (() => {
   try {
-    const parsed: unknown = JSON.parse(process.argv[2] ?? 'null');
+    const argument = process.argv[2];
+    const fileFlag = '--operation-file=';
+    const encoded = argument?.startsWith(fileFlag)
+      ? readFileSync(argument.slice(fileFlag.length), 'utf8')
+      : argument;
+    const parsed: unknown = JSON.parse(encoded ?? 'null');
     return parsed;
   } catch {
     return null;
@@ -214,7 +221,8 @@ function runInteractiveCf(command: Array<string>): Promise<Result> {
 async function withBuildOutput(
   raw: Json,
   sourceMain: string | null,
-  action: (directory: string) => Result,
+  action: (directory: string, annotation: string | undefined) => Result,
+  options: { message?: string; deferWorkflowSchedules?: ReadonlyArray<string> } = {},
 ): Promise<Result> {
   const scratch = mkdtempSync(join(tmpdir(), 'void-cf-command-'));
   try {
@@ -240,8 +248,14 @@ async function withBuildOutput(
       throw new Error('Could not prepare the Cloudflare Worker build output.');
     }
     try {
-      await assertExistingProvisionableResources(output.directory, accountId);
-      return action(output.directory);
+      return await withCloudflareVersionMessage(
+        output.directory,
+        options,
+        async (directory, annotation) => {
+          await assertExistingProvisionableResources(directory, accountId);
+          return action(directory, annotation);
+        },
+      );
     } finally {
       await output.dispose();
     }
@@ -1297,14 +1311,15 @@ async function workerHistory(): Promise<Result> {
         return called;
       }
       const version = object(parsedJson(called.stdout));
-      if (version.id !== versionId || !Array.isArray(version.bindings)) {
+      const bindings = version.bindings === undefined ? [] : version.bindings;
+      if (version.id !== versionId || !Array.isArray(bindings)) {
         throw new Error('Worker version bindings were malformed.');
       }
       if (operation.includeSource) {
-        return result(0, '', called.stderr, version);
+        return result(0, '', called.stderr, { ...version, bindings });
       }
       const resources = await readVersionResources(worker, versionId);
-      return result(0, '', called.stderr, { ...version, resources });
+      return result(0, '', called.stderr, { ...version, bindings, resources });
     }
     case 'versions.deploy': {
       const versions = operation.versions.map((value) => ({
@@ -1334,7 +1349,14 @@ async function workerHistory(): Promise<Result> {
         JSON.stringify({
           strategy: 'percentage',
           versions,
-          ...(operation.message ? { annotations: { 'workers/message': operation.message } } : {}),
+          ...(operation.message
+            ? {
+                annotations: {
+                  'workers/message':
+                    cloudflareVersionMessageReference(operation.message) ?? operation.message,
+                },
+              }
+            : {}),
         }),
         ...(operation.bypassDeploymentChecks ? ['--bypass-deployment-checks'] : []),
       ]);
@@ -1445,19 +1467,23 @@ async function workerChanges(): Promise<Result> {
     }
     const source = resolve(dirname(path), raw.main);
     const request = operation;
-    const called = await withBuildOutput(raw, source, (directory) =>
-      runCf(
-        [
-          ...(request.type === 'worker.deploy' ? ['deploy'] : ['workers', 'versions', 'create']),
-          '--prebuilt',
-          // One argv item, so a message that starts with "-" is not read as a flag.
-          ...(request.message ? [`--message=${request.message}`] : []),
-          ...(request.secretsFilePath ? ['--secrets-file', request.secretsFilePath] : []),
-        ],
-        directory,
-        undefined,
-        request.interactive === true,
-      ),
+    const called = await withBuildOutput(
+      raw,
+      source,
+      (directory, annotation) =>
+        runCf(
+          [
+            ...(request.type === 'worker.deploy' ? ['deploy'] : ['workers', 'versions', 'create']),
+            '--prebuilt',
+            // One argv item, so a message that starts with "-" is not read as a flag.
+            ...(annotation ? [`--message=${annotation}`] : []),
+            ...(request.secretsFilePath ? ['--secrets-file', request.secretsFilePath] : []),
+          ],
+          directory,
+          undefined,
+          request.interactive === true,
+        ),
+      request,
     );
     // cf wrote an interactive upload to the terminal, so only its exit status is known.
     if (called.status !== 0 || request.interactive === true) {

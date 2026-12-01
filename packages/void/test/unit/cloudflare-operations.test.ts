@@ -1,7 +1,11 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encodeCloudflareVersionMessage } from '@void/deploy-cloudflare';
+import {
+  cloudflareVersionMessageModule,
+  cloudflareVersionMessageReference,
+  encodeCloudflareVersionMessage,
+} from '@void/deploy-cloudflare';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   activateCloudflareExistingVersion,
@@ -20,6 +24,7 @@ import {
   readCloudflareWorkerStatus,
   readCloudflareD1Migrations,
   resolveCloudflareD1Context,
+  resolveCloudflareWorkerVersion,
   restoreCloudflareD1Database,
   syncCloudflareSecrets,
   tailCloudflareWorker,
@@ -282,6 +287,46 @@ describe('Cloudflare version operations', () => {
     expect(status.activeVersionId).toBe('v2');
     expect(status.deployedVersionIds).toEqual(['v1', 'v2']);
     expect(status.versions.map((version) => version.id)).toEqual(['v1', 'v2']);
+  });
+
+  it('reads recovery data only for the selected large version', async () => {
+    const crons = ['0 0 * * *'];
+    const routes = Array.from({ length: 1000 }, (_, i) => i + '.example.com/*');
+    const message = encodeCloudflareVersionMessage(['001.sql'], {
+      workers_dev: true,
+      preview_urls: true,
+      routes,
+      crons,
+      queueConsumers: [],
+      workflows: [],
+    });
+    const reference = cloudflareVersionMessageReference(message)!;
+    const [selected] = parseCloudflareVersions([
+      { id: 'v2', annotations: { 'workers/message': reference } },
+    ]);
+    const runner = vi.fn<CloudflareOperationRunner>(() =>
+      ok({
+        id: 'v2',
+        modules: [
+          {
+            name: cloudflareVersionMessageModule(reference),
+            content_type: 'text/plain',
+            content_base64: btoa(message),
+          },
+        ],
+      }),
+    );
+    const resolved = await resolveCloudflareWorkerVersion(context(runner), selected);
+    expect(resolved.metadata).toMatchObject({
+      migrations: ['001.sql'],
+      triggerConfig: { routes, crons },
+    });
+    expect(runner).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'versions.view', versionId: 'v2', includeSource: true }),
+      { capture: true },
+    );
+    expect(await resolveCloudflareWorkerVersion(context(runner), resolved)).toBe(resolved);
+    expect(runner).toHaveBeenCalledOnce();
   });
 
   it('activates the selected version and restores its versioned triggers', async () => {

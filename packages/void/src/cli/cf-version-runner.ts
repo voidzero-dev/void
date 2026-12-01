@@ -3,7 +3,10 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { getWorkerConfigPath, readBuildOutput } from '@cloudflare/build-output-utils';
-import { parseCloudflareVersionMessage } from '@void/deploy-cloudflare';
+import {
+  cloudflareVersionMessageReference,
+  parseCloudflareVersionMessage,
+} from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult,
   CloudflareCommandRunner,
@@ -23,6 +26,7 @@ import { migrateBuiltWranglerConfig } from './cf-config-migrate.ts';
 import { getCfCliVersion } from './cf-user-agent.ts';
 import { isSecretBindingType, uploadPinnedCloudflareVersion } from './cf-version-api.ts';
 import type { CfCommand } from './cf-version-api.ts';
+import { withCloudflareVersionMessage } from './cf-version-message.ts';
 import { publishCloudflareWorkerSettings } from './cf-worker-settings.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import type { WranglerAuthTokenResult } from './deploy-cloudflare-auth.ts';
@@ -500,25 +504,10 @@ export function createCfVersionRunner(options: {
       return failed('Cloudflare resources could not be verified before upload.');
     }
   };
-  /** Return a failure when the upload target drifted or its resources are not verified. */
-  const checkUploadTarget = async (
-    operation: Extract<CloudflareOperation, { type: 'versions.upload' | 'worker.deploy' }>,
-    targetChanged: string,
-  ): Promise<CloudflareCommandResult | null> => {
-    if (
-      operation.workerName !== workerName ||
-      (operation.assetsDirectory !== undefined &&
-        operation.assetsDirectory !== output.assetsDirectory)
-    ) {
-      return failed(targetChanged);
-    }
-    const verified = await verifyResources(output.directory);
-    return isCleanCloudflareExit(verified) ? null : verified;
-  };
-
   const uploadPinnedVersion = async (
     operation: Extract<CloudflareOperation, { type: 'versions.upload' | 'worker.deploy' }>,
     atomic: boolean,
+    directory: string,
   ) => {
     if (!options.pinnedUpload || !options.pinnedUpload.verifyUploader()) {
       return failed('The version-aware Cloudflare uploader is unavailable.');
@@ -533,7 +522,7 @@ export function createCfVersionRunner(options: {
     const { token } = credential;
     try {
       const version = await uploadPinnedCloudflareVersion({
-        output,
+        output: { ...output, directory },
         accountId: options.pinnedUpload.accountId,
         apiBaseUrl: options.pinnedUpload.apiBaseUrl,
         workerName,
@@ -711,36 +700,58 @@ export function createCfVersionRunner(options: {
       };
     }
 
-    if (operation.type === 'versions.upload') {
-      const blocked = await checkUploadTarget(
-        operation,
-        'The Cloudflare version upload target changed.',
-      );
-      if (blocked) {
-        return blocked;
+    if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+      const atomic = operation.type === 'worker.deploy';
+      if (
+        operation.workerName !== workerName ||
+        (operation.assetsDirectory !== undefined &&
+          operation.assetsDirectory !== output.assetsDirectory)
+      ) {
+        return failed(
+          atomic
+            ? 'The Cloudflare bootstrap target changed.'
+            : 'The Cloudflare version upload target changed.',
+        );
       }
-      const settings = await prepareSettingsCredential(operation.message);
-      if (settings) {
-        return settings;
+      try {
+        return await withCloudflareVersionMessage(
+          output.directory,
+          output.activeSecrets ? { message: operation.message } : operation,
+          async (directory, message) => {
+            const verified = await verifyResources(directory);
+            if (!isCleanCloudflareExit(verified)) {
+              return verified;
+            }
+            const settings = await prepareSettingsCredential(operation.message);
+            if (settings) {
+              return settings;
+            }
+            if (output.activeSecrets) {
+              return uploadPinnedVersion({ ...operation, message }, atomic, directory);
+            }
+            return uploadedResult(
+              await run(
+                [
+                  ...(atomic ? ['deploy'] : ['workers', 'versions', 'create']),
+                  '--prebuilt',
+                  // One argv item, so a message starting with "-" is never read as a flag.
+                  ...(message ? [`--message=${message}`] : []),
+                  ...(operation.secretsFilePath
+                    ? ['--secrets-file', operation.secretsFilePath]
+                    : []),
+                  ...(!atomic && operation.previewAlias
+                    ? ['--preview-alias', operation.previewAlias]
+                    : []),
+                ],
+                command.capture,
+                directory,
+              ),
+            );
+          },
+        );
+      } catch (cause) {
+        return failed(cause instanceof Error ? cause.message : 'Cloudflare version upload failed.');
       }
-      if (output.activeSecrets) {
-        return uploadPinnedVersion(operation, false);
-      }
-      return uploadedResult(
-        await run(
-          [
-            'workers',
-            'versions',
-            'create',
-            '--prebuilt',
-            // One argv item, so a message that starts with "-" is not read as a flag.
-            ...(operation.message ? [`--message=${operation.message}`] : []),
-            ...(operation.secretsFilePath ? ['--secrets-file', operation.secretsFilePath] : []),
-            ...(operation.previewAlias ? ['--preview-alias', operation.previewAlias] : []),
-          ],
-          command.capture,
-        ),
-      );
     }
 
     if (operation.type === 'previews.deploy') {
@@ -803,42 +814,16 @@ export function createCfVersionRunner(options: {
                 JSON.stringify({
                   strategy: 'percentage',
                   versions: parsed,
-                  annotations: { 'workers/message': operation.message },
+                  annotations: {
+                    'workers/message':
+                      cloudflareVersionMessageReference(operation.message) ?? operation.message,
+                  },
                 }),
               ]
             : []),
           ...(operation.bypassDeploymentChecks ? ['--bypass-deployment-checks'] : []),
         ],
         command.capture,
-      );
-    }
-
-    if (operation.type === 'worker.deploy') {
-      const blocked = await checkUploadTarget(
-        operation,
-        'The Cloudflare bootstrap target changed.',
-      );
-      if (blocked) {
-        return blocked;
-      }
-      const settings = await prepareSettingsCredential(operation.message);
-      if (settings) {
-        return settings;
-      }
-      if (output.activeSecrets) {
-        return uploadPinnedVersion(operation, true);
-      }
-      return uploadedResult(
-        await run(
-          [
-            'deploy',
-            '--prebuilt',
-            // One argv item, so a message that starts with "-" is not read as a flag.
-            ...(operation.message ? [`--message=${operation.message}`] : []),
-            ...(operation.secretsFilePath ? ['--secrets-file', operation.secretsFilePath] : []),
-          ],
-          command.capture,
-        ),
       );
     }
 

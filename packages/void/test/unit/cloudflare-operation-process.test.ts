@@ -3,8 +3,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { getWorkerConfigPath, getWorkerBundleDir } from '@cloudflare/build-output-utils';
+import {
+  cloudflareVersionMessageModule,
+  cloudflareVersionMessageReference,
+} from '@void/deploy-cloudflare';
 import { expect, it as serialIt } from 'vite-plus/test';
 import { isVoidSecretOnlyDraft } from '../../../deploy-cloudflare/src/secret-draft.ts';
 import { voidSecretDraftVersion } from '../../../deploy-cloudflare/test/secret-draft-fixture.ts';
@@ -13,7 +18,10 @@ import {
   importCloudflareD1Sql,
   resolveCloudflareD1Context,
 } from '../../src/cli/cloudflare-operations.ts';
-import { decodeCloudflareOperationResult } from '../../src/cli/cloudflare-process.ts';
+import {
+  decodeCloudflareOperationResult,
+  prepareCloudflareOperationArgs,
+} from '../../src/cli/cloudflare-process.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   cleanups,
@@ -183,7 +191,14 @@ it.each([false, true])(
         userAgents.push(request.headers['user-agent']);
         request.resume();
         response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ success: true, errors: [], messages: [], result: draft }));
+        response.end(
+          JSON.stringify({
+            success: true,
+            errors: [],
+            messages: [],
+            result: large ? { ...draft, bindings: undefined } : draft,
+          }),
+        );
       }),
     );
     const configPath = join(directory, 'wrangler.json');
@@ -206,7 +221,7 @@ it.each([false, true])(
       stderr: '',
     });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.data).toEqual(draft);
+    expect(result.data).toEqual(large ? { ...draft, bindings: [] } : draft);
     expect(isVoidSecretOnlyDraft(result.data as Record<string, unknown>)).toBe(!large);
     expect(requests).toEqual([
       `/client/v4/accounts/test-account/workers/workers/test-worker/versions/${draft.id}?include=modules`,
@@ -1198,6 +1213,64 @@ it.each([401, 403, 404, 503])(
     expect(requests).toEqual(['GET /client/v4/accounts/test-account/r2/buckets/missing-bucket']);
   },
   30_000,
+);
+
+it.each(['versions.upload', 'worker.deploy'] as const)(
+  'passes a large recovery snapshot through the %s subprocess',
+  async (type) => {
+    const directory = temporaryDirectory('void-cf-recovery-');
+    const configPath = join(directory, 'wrangler.json');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        name: 'test-worker',
+        main: 'index.js',
+        no_bundle: true,
+        account_id: 'test-account',
+      }),
+    );
+    writeFileSync(
+      join(directory, 'index.js'),
+      'export default { fetch() { return new Response("ok"); } };',
+    );
+    const message = 'void:' + JSON.stringify({ schema: 1, migrations: ['例'.repeat(50_000)] });
+    const reference = cloudflareVersionMessageReference(message)!;
+    const name = cloudflareVersionMessageModule(reference);
+    const preload = join(directory, 'capture-upload.mjs');
+    const capture = join(directory, 'capture.json');
+    writeFileSync(
+      preload,
+      `import child from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+child.spawnSync = (_binary, args, {cwd}) => {
+  const config = JSON.parse(readFileSync(join(cwd, ${JSON.stringify(relative(directory, getWorkerConfigPath(directory)))}), 'utf8'));
+  const name = ${JSON.stringify(name)};
+  const message = readFileSync(join(cwd, ${JSON.stringify(relative(directory, getWorkerBundleDir(directory)))}, name), 'utf8');
+  writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: args.slice(1), module: config.manifest.modules[name], message }));
+  return {status:0,stdout:JSON.stringify({id:'11111111-1111-4111-8111-111111111111'}),stderr:''};
+};
+syncBuiltinESMExports();`,
+    );
+    const request = prepareCloudflareOperationArgs({ type, configPath, message });
+    try {
+      expect(request.args.join(' ').length).toBeLessThan(1000);
+      const called = await runOperation(
+        directory,
+        request.args,
+        unproxiedEnv('http://localhost'),
+        preload,
+      );
+      expect(called.status, called.stderr).toBe(0);
+      const actual = JSON.parse(readFileSync(capture, 'utf8'));
+      expect(actual.args).toContain('--message=' + reference);
+      expect(actual.module).toEqual({ type: 'text' });
+      expect(actual.message).toBe(message);
+    } finally {
+      request.dispose?.();
+    }
+  },
 );
 
 it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
