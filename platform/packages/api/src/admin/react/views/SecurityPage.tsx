@@ -316,14 +316,15 @@ function SettingsSection({
                 label="Scans at once"
                 name="concurrency"
                 initialValue={settings.limits.concurrency}
-                width={160}
+                width={200}
                 required
               />
               <FormNumberInput
-                label="Timeout (minutes)"
+                label="Timeout"
                 name="timeoutMinutes"
                 initialValue={settings.limits.timeoutMinutes}
-                width={160}
+                width={200}
+                units="minutes"
                 required
               />
             </div>
@@ -423,10 +424,12 @@ function FindingsSection({
           <TableBody>
             {findings.findings.map((finding) => (
               <TableRow key={`${finding.projectId}:${finding.id}`}>
-                <TableCell>{finding.id}</TableCell>
+                <TableCell>
+                  <span className="void-admin-nowrap">{finding.id}</span>
+                </TableCell>
                 <TableCell>
                   <a
-                    className="void-admin-resource-link"
+                    className="void-admin-resource-link void-admin-nowrap"
                     href={`/admin/projects/${finding.projectId}#security`}
                   >
                     {finding.project}
@@ -570,7 +573,7 @@ function ScansSection({
                   </TableCell>
                   <TableCell>
                     <a
-                      className="void-admin-resource-link"
+                      className="void-admin-resource-link void-admin-nowrap"
                       href={`/admin/projects/${scan.projectId}#security`}
                     >
                       {scan.project}
@@ -658,7 +661,7 @@ function RequestsSection({
                 <TableRow key={request.id}>
                   <TableCell>
                     <a
-                      className="void-admin-resource-link"
+                      className="void-admin-resource-link void-admin-nowrap"
                       href={`/admin/projects/${request.projectId}#zero-trust`}
                     >
                       {request.project}
@@ -710,7 +713,7 @@ function RequestsSection({
                 <TableRow key={bypass.id}>
                   <TableCell>
                     <a
-                      className="void-admin-resource-link"
+                      className="void-admin-resource-link void-admin-nowrap"
                       href={`/admin/projects/${bypass.projectId}#zero-trust`}
                     >
                       {bypass.project}

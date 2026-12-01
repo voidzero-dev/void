@@ -826,6 +826,14 @@ body {
   max-width: none;
   white-space: nowrap;
 }
+/* Short identifiers (finding IDs, project slugs) stay on one line; long columns wrap instead. */
+.void-admin-nowrap {
+  white-space: nowrap;
+}
+.void-admin-content td:has(.void-admin-nowrap) {
+  max-width: none;
+  white-space: nowrap;
+}
 .void-admin-projects-table {
   min-width: 58rem;
 }

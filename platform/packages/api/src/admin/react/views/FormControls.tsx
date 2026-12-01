@@ -172,6 +172,7 @@ export function FormNumberInput({
   min = 1,
   max,
   required = false,
+  units,
 }: {
   label: string;
   name: string;
@@ -180,6 +181,8 @@ export function FormNumberInput({
   min?: number;
   max?: number;
   required?: boolean;
+  /** Unit text shown at the end of the input, e.g. `minutes`. */
+  units?: string;
 }) {
   const [value, setValue] = useResettableState(initialValue);
   return (
@@ -195,6 +198,7 @@ export function FormNumberInput({
       isIntegerOnly
       hasClear
       width={width}
+      units={units}
     />
   );
 }
