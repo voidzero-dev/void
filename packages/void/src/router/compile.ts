@@ -1077,10 +1077,16 @@ function compilePageRoutes(
     }
     boundaryHeadLoaders[plan.id] = loader;
   }
-  const boundaryHeadsOption = boundaryHeadModules.size
-    ? `boundaryHeads: { ${Object.entries(boundaryHeadLoaders)
+  // Emitted once and shared by reference, so route count doesn't multiply its size.
+  if (boundaryHeadModules.size) {
+    lines.push(
+      `const __voidBoundaryHeads = { ${Object.entries(boundaryHeadLoaders)
         .map(([id, loader]) => `${JSON.stringify(id)}: ${loader}`)
-        .join(', ')} }, `
+        .join(', ')} };`,
+    );
+  }
+  const boundaryHeadsOption = boundaryHeadModules.size
+    ? 'boundaryHeads: __voidBoundaryHeads, '
     : '';
   const assetMetadata = {
     pageCssKeys,

@@ -78,7 +78,13 @@ type PageRenderOptions = {
   renderMode?: PageRenderMode;
   /** Dev server build: rejected deferred props keep their raw error message. */
   dev?: boolean;
-  boundaries?: { notFound?: string; notFoundErrors?: Array<string>; errors: Array<string> };
+  boundaries?: {
+    notFound?: string;
+    notFoundErrors?: Array<string>;
+    errors: Array<string>;
+    /** Loads a boundary's `.server` companion, by plan id. Added at runtime, never serialized. */
+    loadHeads?: Readonly<Record<string, () => Promise<{ head?: BoundaryHeadHandler }>>>;
+  };
 };
 type AssetTags = {
   css: string;
@@ -471,23 +477,39 @@ export async function recoverPageHttpException(
 }
 
 /**
- * The head() a boundary's `.server` companion exports. An error page must still render when
- * that file fails, so a failure is logged and the built-in title applies.
+ * The head for one boundary render: its `.server` companion's head() merged with the config
+ * and middleware head, with the built-in title when none is set. An error page must still
+ * render when that file fails, so any failure (import, head(), reading what it returned) is
+ * logged and the default head applies.
  */
-async function declaredHead(
-  load: (() => Promise<{ head?: BoundaryHeadHandler }>) | undefined,
+async function boundaryPageHead(
   c: CloudContext,
+  load: (() => Promise<{ head?: BoundaryHeadHandler }>) | undefined,
   props: Parameters<BoundaryHeadHandler>[1],
-): Promise<HeadConfig | undefined> {
-  if (!load) {
-    return undefined;
+  configHead: HeadConfig | undefined,
+  middlewareHead: HeadConfig | undefined,
+  defaultHead: HeadDescriptor | undefined,
+  defaultTitle: string,
+): Promise<HeadDescriptor> {
+  const build = (declared: HeadConfig | undefined, resolved = defaultHead): HeadDescriptor => ({
+    ...resolved,
+    title:
+      resolved?.title ??
+      resolveHead(configHead, middlewareHead, { ...declared, title: defaultTitle })?.title,
+  });
+  if (load) {
+    try {
+      const declared = (await load()).head?.(c, props);
+      if (declared) {
+        const head = build(declared, resolveRequestHead(c, configHead, middlewareHead, declared));
+        serializePageData({ head });
+        return head;
+      }
+    } catch (failure) {
+      console.error(failure);
+    }
   }
-  try {
-    return (await load()).head?.(c, props);
-  } catch (failure) {
-    console.error(failure);
-    return undefined;
-  }
+  return build(undefined);
 }
 
 /** Recover one completed GET operation without replaying its middleware or loader. */
@@ -554,10 +576,6 @@ async function renderPageFailure(
     }
     attempted.add(component);
     const props = { error: { status, message } };
-    const boundaryHead = await declaredHead(options?.boundaries?.loadHeads?.[component], c, props);
-    const resolved = boundaryHead
-      ? resolveRequestHead(c, configHead, middlewareHead, boundaryHead)
-      : head;
     const page: PageObject = {
       component,
       props,
@@ -565,20 +583,19 @@ async function renderPageFailure(
       params: requestParams(c),
       url: requestPathWithSearch(c),
       errors: null,
-      head: {
-        ...resolved,
-        title:
-          resolved?.title ??
-          resolveHead(configHead, middlewareHead, {
-            ...boundaryHead,
-            title:
-              status === 404
-                ? 'Not Found'
-                : recoverHttpError && status !== 500
-                  ? message
-                  : 'Internal Server Error',
-          })?.title,
-      },
+      head: await boundaryPageHead(
+        c,
+        options?.boundaries?.loadHeads?.[component],
+        props,
+        configHead,
+        middlewareHead,
+        head,
+        status === 404
+          ? 'Not Found'
+          : recoverHttpError && status !== 500
+            ? message
+            : 'Internal Server Error',
+      ),
     };
     try {
       let response: Response;

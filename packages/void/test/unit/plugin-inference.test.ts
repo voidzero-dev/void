@@ -282,6 +282,22 @@ describe('inferProjectBindings', () => {
     expect(analyze('prod')).toBe(false);
   });
 
+  it('filters a dev-only boundary and its .server companion by environment', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'pages'), { recursive: true });
+    writeFileSync(join(root, 'pages/index.tsx'), 'export default () => null;');
+    writeFileSync(join(root, 'pages/_error.dev.tsx'), 'export default () => null;');
+    writeFileSync(
+      join(root, 'pages/_error.dev.server.ts'),
+      "import { db } from 'void/db'; export const head = () => ({ title: String(db) });",
+    );
+    const analyze = (environment: 'dev' | 'prod') =>
+      analyzeApplicationSync(root, { config: readConfig(root), environment }).bindings.needsD1;
+    expect(analyze('dev')).toBe(true);
+    // A production deploy must not provision D1 for a dev-only error page.
+    expect(analyze('prod')).toBe(false);
+  });
+
   it('keeps the bindings of .dev page files in a framework app', () => {
     const root = createTempRoot();
     mkdirSync(join(root, 'pages'), { recursive: true });

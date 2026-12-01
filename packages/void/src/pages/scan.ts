@@ -314,14 +314,19 @@ function resolvePageRendering(
 /**
  * The environment a file under pages/ is limited to, read from its name the way
  * scanPages does: `home.dev.tsx`, `home.dev.island.vue` and `home.dev.server.ts`
- * give 'dev'. Files the scanner skips (`_` segments, other extensions) give null.
+ * give 'dev'. Boundary files count too: `_error.dev.server.ts` gives 'dev'. Files the
+ * scanner skips (other `_` segments, other extensions) give null.
  */
 export function pageFileEnvironment(relativePath: string): RouteEnvironment | null {
   const segments = toSlash(relativePath).split('/');
-  if (segments.some((segment) => segment.startsWith('_'))) {
+  const file = segments.at(-1) ?? '';
+  const stem = file.split('.')[0];
+  if (
+    segments.slice(0, -1).some((segment) => segment.startsWith('_')) ||
+    (stem.startsWith('_') && stem !== '_error' && stem !== '_not-found')
+  ) {
     return null;
   }
-  const file = segments.at(-1) ?? '';
   const ext = extname(file);
   let base = basename(file, ext);
   if (ROUTE_EXTENSIONS_SET.has(ext) && base.endsWith('.server')) {

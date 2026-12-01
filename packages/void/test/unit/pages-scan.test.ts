@@ -1635,6 +1635,12 @@ describe('pageFileEnvironment', () => {
     ['utils.dev.ts', null],
     ['layout.dev.tsx', 'dev'],
     ['_layouts/x.dev.vue', null],
+    ['_error.tsx', null],
+    ['_error.dev.tsx', 'dev'],
+    ['docs/_not-found.prod.server.ts', 'prod'],
+    ['_error.dev.server.ts', 'dev'],
+    ['_lib/_error.dev.tsx', null],
+    ['_errors.dev.tsx', null],
   ])('%s -> %s', (file, env) => {
     expect(pageFileEnvironment(file)).toBe(env);
   });

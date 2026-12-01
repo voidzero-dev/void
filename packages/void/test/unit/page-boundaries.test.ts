@@ -737,7 +737,7 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
     return {
       status: response.status,
       body,
-      head: pages ? deserializePageData(body).head : undefined,
+      head: pages ? deserializePageData<{ head?: HeadConfig }>(body).head : undefined,
     };
   }
   const titleOf = (result: Awaited<ReturnType<typeof request>>) =>
@@ -781,21 +781,27 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
   it('keeps the default title when the boundary exports no head()', async () => {
     expect(titleOf(await request(undefined, 404))).toBe('Not Found | Site');
   });
-  it.each(['head() throws', 'the module fails to load'])(
+  it.each(['head() throws', 'the module fails to load', 'reading its title throws'])(
     'still renders the error page when %s',
     async (failure) => {
       const result = await request(
-        () => {
-          throw new Error('SECRET_HEAD_FAILURE');
-        },
+        failure === 'reading its title throws'
+          ? () => ({
+              get title(): string {
+                throw new Error('SECRET_TITLE_FAILURE');
+              },
+            })
+          : () => {
+              throw new Error('SECRET_HEAD_FAILURE');
+            },
         404,
-        failure === 'head() throws'
-          ? undefined
-          : {
+        failure === 'the module fails to load'
+          ? {
               load: async () => {
                 throw new Error('SECRET_IMPORT_FAILURE');
               },
-            },
+            }
+          : undefined,
       );
       expect(result.status).toBe(404);
       expect(titleOf(result)).toBe('Not Found | Site');
