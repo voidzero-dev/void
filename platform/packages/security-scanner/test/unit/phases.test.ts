@@ -31,6 +31,30 @@ describe('runPhases', () => {
     );
   });
 
+  test('a verify session gets at most 30 turns, the hunt the full session limit', async () => {
+    const run = async (task: ScanTask) => {
+      const engine = scriptedEngine([
+        submitted([confirmed({ fingerprint: 'a' }), lead()]),
+        submitted([confirmed({ fingerprint: 'a' })]),
+        submitted([lead()]),
+      ]);
+      await runPhases({ engine, task, hasMemory: false });
+      return engine.specs.map((spec) => [spec.phase, spec.maxTurns]);
+    };
+    expect(await run(TASK)).toEqual([
+      ['hunt', 40],
+      ['verify', 30],
+      ['verify', 30],
+    ]);
+    // A lower session limit from the task also bounds verify.
+    const low = parseTask({ ...BASE, tier: 'full', limits: { max_turns: 12 } });
+    expect(await run(low)).toEqual([
+      ['hunt', 12],
+      ['verify', 12],
+      ['verify', 12],
+    ]);
+  });
+
   test('a session that read no code cannot clear the scan (spike S9 B5)', async () => {
     for (const raws of [[], [rejected()]]) {
       const result = await runPhases({

@@ -200,6 +200,12 @@ void platform security limits --scan-input-tokens 10000000
 
 A saved input-token limit above 1.2 million no longer raises the default spend limit. For example, a DeepSeek policy with 2 million input tokens and the default output limit goes from $0.744 to $0.504. Set `--scan-usd` to keep a higher limit.
 
+The same applies to the model-call limit and the scan timeout. An installation that turned scans on when the defaults were 80 calls and 20 minutes keeps them, so a first scan of a whole app can end as incomplete (call limit reached) or time out. Raise both to the current defaults:
+
+```sh
+void platform security limits --scan-calls 500 --scan-timeout 60
+```
+
 ## Emails
 
 | Email                                                                  | Sent to                                            |

@@ -280,7 +280,7 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
     if (code !== 0) {
       throw new SmokeError(`void deploy exited with code ${code}.`);
     }
-    const waitMinutes = (before.limits?.timeoutMinutes ?? 20) * 2 + 15;
+    const waitMinutes = (before.limits?.timeoutMinutes ?? 60) * 2 + 15;
     const scan = await waitForScan(d, projectId, d.now() + waitMinutes * 60_000);
     if (scan.status !== 'succeeded') {
       throw new SmokeError(

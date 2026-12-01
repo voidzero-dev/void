@@ -71,8 +71,8 @@ The public gate (`SECURITY_SMOKE_GATE`) is not covered yet. Check the gate by ha
 ## Time and cost
 
 The deploy takes a few minutes. Turning the mode on runs the entitlement probe, which can
-take several minutes. The scan wait ends at `2 × timeoutMinutes + 15` minutes (55 minutes with
-the default 20). One scan of the small fixture usually costs well under the `$5` project
+take several minutes. The scan wait ends at `2 × timeoutMinutes + 15` minutes (135 minutes with
+the default 60). One scan of the small fixture usually costs well under the `$5` project
 ceiling.
 
 ## Manual cleanup

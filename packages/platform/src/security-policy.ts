@@ -36,11 +36,15 @@ export type SecurityLimitRange = Readonly<{ min: number; max: number; default: n
 export const SECURITY_LIMIT_RANGES = {
   /** Running scans per installation. */
   concurrency: { min: 1, max: 10, default: 2 },
-  /** Wall clock per scan, the only timeout setting. */
-  timeoutMinutes: { min: 5, max: 60, default: 20 },
+  /** Wall clock per scan, the only timeout setting. 340 calls at about 9 s each fit in 60. */
+  timeoutMinutes: { min: 5, max: 60, default: 60 },
   maxInputTokens: { min: 50_000, max: 20_000_000, default: 10_000_000 },
   maxOutputTokens: { min: 5000, max: 200_000, default: 120_000 },
-  modelCallsPerScan: { min: 10, max: 200, default: 80 },
+  /**
+   * Model calls per scan. Above the runner's planned worst case (40 + 10 verify x 30 = 340;
+   * 360 for a `standard` sweep). A retried call uses a call but not a turn.
+   */
+  modelCallsPerScan: { min: 10, max: 500, default: 500 },
 } as const;
 
 /** Allowed per-scan spend limit (`maxScanUsd`) in USD, whole cents. */
