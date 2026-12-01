@@ -222,7 +222,7 @@ Add this setting to your existing `void.config.ts`. Void doesn't cache paths und
 
 ## Third-party renderer
 
-See [void-image-takumi](https://github.com/kossnocorp/void-image-takumi) for browser-free rendering.
+See [void-image-takumi](https://github.com/yangshun/void-image-takumi) for browser-free rendering.
 
 If every image in your app uses a third-party renderer, turn off the Browser Run binding:
 
