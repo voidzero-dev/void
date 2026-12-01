@@ -325,7 +325,7 @@ function findingBlock(
     .join(' · ');
   const resolution =
     finding.state === 'resolved'
-      ? `<p>Resolved as ${esc(plainText(finding.resolution))}${
+      ? `<p>Resolved as ${esc(plainText(finding.resolution).split('_').join(' '))}${
           finding.resolvedBy ? ` by ${esc(plainText(finding.resolvedBy))}` : ''
         }.</p>`
       : '';

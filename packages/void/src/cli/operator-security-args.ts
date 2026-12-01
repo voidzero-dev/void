@@ -597,14 +597,15 @@ export function applySecurityArgs(
       return;
     }
     case 'resolve': {
-      const reason =
-        values.reason !== undefined && hasOwnKey(REASONS, values.reason)
-          ? REASONS[values.reason]
-          : undefined;
-      if (!reason) {
+      if (values.reason === undefined) {
         throw new Error('platform: --reason is required: fixed, false-positive or accepted-risk.');
       }
-      parsed.body.reason = reason;
+      if (!hasOwnKey(REASONS, values.reason)) {
+        throw new Error(
+          `platform: Invalid --reason '${values.reason}'. Use one of fixed|false-positive|accepted-risk.`,
+        );
+      }
+      parsed.body.reason = REASONS[values.reason];
       parsed.body.comment = requireText(values.comment, 'comment');
       return;
     }

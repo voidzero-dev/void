@@ -24,6 +24,7 @@ import {
   readSecurityProjectSettings,
   securityProjectBudgetView,
   securityProjectModelView,
+  securityPolicyReasonClause,
   securityProjectPolicyView,
   securityScanView,
   scanColumns,
@@ -170,7 +171,7 @@ export async function previewSecurityLocalCheck(db: Db, project: CheckProject) {
     throw new SecurityApiError(
       409,
       'security_not_in_scope',
-      `${project.slug} is not scanned: ${scope.override === 'never' ? 'a platform admin turned scans off for this project' : scope.reason}.`,
+      `${project.slug} is not scanned: ${scope.override === 'never' ? 'a platform admin turned scans off for this project' : securityPolicyReasonClause(scope.reason)}.`,
     );
   }
   if (row.suspended !== null) {

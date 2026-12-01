@@ -404,6 +404,21 @@ describe('security', () => {
       'comment is required',
     );
   });
+
+  it('tells a missing --reason from an unknown one', () => {
+    expect(() => parseProjectArgs(['security', 'resolve', 'F-1', '--comment', 'x'])).toThrow(
+      'project: --reason is required: fixed, false-positive or accepted-risk.',
+    );
+    expect(() =>
+      parseProjectArgs(['security', 'resolve', 'F-1', '--reason', 'bogus', '--comment', 'x']),
+    ).toThrow("project: Invalid --reason 'bogus'. Use one of fixed|false-positive|accepted-risk.");
+  });
+
+  it('shows the comment command in its own form when the text is empty', () => {
+    expect(() => parseProjectArgs(['security', 'comment', 'F-4', ' '])).toThrow(
+      'project: A comment is required. Say why, for example: void project security comment F-4 "Checked with the team"',
+    );
+  });
 });
 
 describe('parseProjectArgs preview', () => {

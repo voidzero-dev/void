@@ -2168,6 +2168,15 @@ describe('platform security commands', () => {
     );
   });
 
+  it('tells a missing resolve --reason from an unknown one', () => {
+    const resolve = (...flags: Array<string>) =>
+      parseOperatorArgs(['security', 'resolve', 'acme-web', 'F-1', '--comment', 'x', ...flags]);
+    expect(() => resolve()).toThrow('platform: --reason is required');
+    expect(() => resolve('--reason', 'bogus')).toThrow(
+      "platform: Invalid --reason 'bogus'. Use one of fixed|false-positive|accepted-risk.",
+    );
+  });
+
   it('reads a provider key from stdin once and never prints it', async () => {
     const out = quiet();
     vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {

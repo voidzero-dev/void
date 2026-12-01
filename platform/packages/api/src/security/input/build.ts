@@ -32,7 +32,7 @@ import { assertTarPath } from './tar.ts';
 import type { TarEntry } from './tar.ts';
 import { classifyThirdParty } from './third-party.ts';
 import type { SecurityLockfileIndex } from './third-party.ts';
-import { SECURITY_FULL_REASON_NOTES } from './tier.ts';
+import { SECURITY_DROP_NOTES, SECURITY_FULL_REASON_NOTES } from './tier.ts';
 import type { SecurityTierChoice } from './tier.ts';
 
 /** Text sent to the container in all, so a scan input fits the API isolate's memory. */
@@ -58,18 +58,7 @@ export function securityDeployConfigText(manifest: DeployManifest | null): strin
 const SECURITY_DROPPED_PARTIAL_SHARE = 0.05;
 /** The note of a rescan that asked for the client asset pass (M31); a fallback keeps it. */
 export const SECURITY_CLIENT_ASSETS_NOTE = 'client-assets';
-/**
- * `<note> N files` per way a file is dropped. The first three are project files the scan
- * never read, which hold the public gate; client assets and unverified third-party code
- * are noted apart and do not.
- */
-const DROP_NOTES = {
-  bad_path: 'dropped-bad-path',
-  oversize: 'dropped-oversize',
-  binary: 'dropped-binary',
-  asset: 'assets-dropped',
-  unverified: 'third-party-unverified-dropped',
-} as const;
+const DROP_NOTES = SECURITY_DROP_NOTES;
 type DropKind = keyof typeof DROP_NOTES;
 const UNREAD_FILE_NOTES = [DROP_NOTES.bad_path, DROP_NOTES.oversize, DROP_NOTES.binary];
 

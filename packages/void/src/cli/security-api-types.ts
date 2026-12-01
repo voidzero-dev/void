@@ -62,7 +62,16 @@ export type SecurityUrgentFinding = {
 };
 
 export type ProjectSecurityStatus = {
-  policy: { mode: string; applies: boolean; reason: string; publicGate: boolean };
+  policy: {
+    mode: string;
+    applies: boolean;
+    reason: string;
+    publicGate: boolean;
+    /** The project's own rule; older platforms do not send it. */
+    override?: 'inherit' | 'always' | 'never' | null;
+  };
+  /** The models this project can pick; older platforms do not send it. */
+  modelChoices?: { choices: Array<{ id: string; thirdParty: boolean }> };
   urgent: {
     count: number;
     counts: { critical: number; high: number };

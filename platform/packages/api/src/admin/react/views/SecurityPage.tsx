@@ -453,7 +453,7 @@ function FindingsSection({
                 </TableCell>
                 <TableCell>
                   {finding.state}
-                  {finding.resolution ? ` (${finding.resolution})` : ''}
+                  {finding.resolution ? ` (${finding.resolution.split('_').join(' ')})` : ''}
                 </TableCell>
               </TableRow>
             ))}

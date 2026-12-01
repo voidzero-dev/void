@@ -119,6 +119,18 @@ async function scanRow(id: string) {
 }
 
 describe('local checks (I12)', () => {
+  it('names the Off mode in one sentence when it refuses a check', async () => {
+    await saveSecurityPolicy(env, { mode: 'disabled' });
+    const { owner, project } = await setup();
+    const res = await call(`/projects/${project.id}/security/checks`, owner.jwt, {
+      body: tree().request,
+    });
+    expect(res.status).toBe(409);
+    expect((await json(res)).message).toBe(
+      `${project.slug} is not scanned: security audits are off on this platform.`,
+    );
+  });
+
   it('a check is stored apart: it opens no finding, event or email and is no project scan', async () => {
     await saveSecurityPolicy(env);
     const { owner, project, reader } = await setup();
