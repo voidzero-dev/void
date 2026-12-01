@@ -122,7 +122,7 @@ Custom images must include the helper matching Void's installed Sandbox SDK vers
 
 ```dockerfile
 FROM node:26.12.1-trixie-slim
-COPY --from=docker.io/cloudflare/sandbox:1.0.2 /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
+COPY --from=docker.io/cloudflare/sandbox:1.0.3 /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 WORKDIR /workspace
 CMD ["sleep", "infinity"]
 ```
