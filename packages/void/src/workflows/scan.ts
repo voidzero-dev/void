@@ -17,8 +17,8 @@ export type WorkflowModule = {
   name?: string;
 };
 
-const MODULE_PATTERN = /\.(?:[cm]?[jt]s)$/;
-const MODULE_GLOB = '**/*.{ts,mts,cts,js,mjs,cjs}';
+const MODULE_PATTERN = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const MODULE_GLOB = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 const WORKFLOW_HELPERS = new Set(['defineWorkflow', 'defineWorkflowEntrypoint']);
 

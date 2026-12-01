@@ -79,7 +79,7 @@ export function generateBindingTypes(
   const workflowTypes: Array<string> = [];
   for (const { bindingName, relativePath } of workflows) {
     const module = JSON.stringify('../workflows/' + relativePath);
-    if (/\.[cm]?js$/.test(relativePath)) {
+    if (/\.(?:[cm]?js|jsx)$/.test(relativePath)) {
       workflowTypes.push(
         '// @ts-ignore A JavaScript workflow can lack declarations when allowJs is disabled.',
       );

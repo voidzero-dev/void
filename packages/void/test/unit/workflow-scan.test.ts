@@ -130,6 +130,22 @@ module.exports = defineWorkflow({ async run() {} });`,
     ]);
   });
 
+  it.each(['tsx', 'jsx'])('discovers JSX Workflow definitions in .%s files', (extension) => {
+    const root = createRoot({
+      ['mail/welcome.' + extension]: definition.replace(
+        'run() {}',
+        'run() { return <p>Hello</p>; }',
+      ),
+    });
+    expect(scanWorkflowModules(root)).toMatchObject([
+      {
+        bindingName: 'WORKFLOW_MAIL_WELCOME',
+        className: 'MailWelcomeWorkflow',
+        resourceName: 'mail-welcome',
+      },
+    ]);
+  });
+
   it('joins nested directories into the name, as queues do', () => {
     const root = createRoot({ 'order/notifications.ts': definition });
     expect(scanWorkflowModules(root)).toEqual([

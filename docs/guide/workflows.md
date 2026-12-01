@@ -33,7 +33,7 @@ export default Onboarding;
 
 Default-export the object returned by `defineWorkflow()`. Named-export it too so routes can import it.
 
-Keep `workflows/` at the project root, including when `sourceDir` is set. Write Workflow definitions as TypeScript or JavaScript ES modules with an import from `void/workflows` and a default export. In CommonJS projects, use `.mjs` or `.mts` for definitions. Subdirectories are supported. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
+Keep `workflows/` at the project root, including when `sourceDir` is set. Write Workflow definitions as TypeScript or JavaScript ES modules with an import from `void/workflows` and a default export. Use `.tsx` or `.jsx` for definitions containing JSX. In CommonJS projects, use `.mjs` or `.mts` for definitions. Subdirectories are supported. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
 
 Use ES modules for local step helpers too. For example, export a helper from `workflows/_read.mjs` and import it from the Workflow. The development Worker loads these files as ES modules.
 

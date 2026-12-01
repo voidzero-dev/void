@@ -1,6 +1,10 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { defineWorkflow, defineWorkflowEntrypoint } from '../../src/runtime/workflows/index.ts';
-import type { WorkflowEvent } from '../../src/runtime/workflows/index.ts';
+import type {
+  NativeWorkflowParams,
+  WorkflowBinding,
+  WorkflowEvent,
+} from '../../src/runtime/workflows/index.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 declare const binding: Workflow;
@@ -107,7 +111,16 @@ class OptionalNative extends WorkflowEntrypoint<WorkflowEnv, { id: number } | un
   override async run(_event: WorkflowEvent<{ id: number } | undefined>) {}
 }
 const native = defineWorkflowEntrypoint({ class: OptionalNative });
+declare const nativeBinding: WorkflowBinding<NativeWorkflowParams<typeof OptionalNative>>;
 void native.create({ params: { id: 1 } });
+void native.create(nativeBinding, { params: { id: 1 } });
+void native.createBatch(nativeBinding, [{ params: { id: 1 } }]);
+// @ts-expect-error This native Workflow does not supply the recipient required by the receiver.
+void native.create(narrowerBinding, { params: { id: 1 } });
+// @ts-expect-error Each instance would be missing the receiver's required recipient.
+void native.createBatch(narrowerBinding, [{ params: { id: 1 } }]);
+// @ts-expect-error The generated binding also requires params.
+void native.create(nativeBinding);
 // @ts-expect-error This native class can't receive the empty object used for omitted params.
 void native.create();
 // @ts-expect-error Passing undefined would deliver an empty object.

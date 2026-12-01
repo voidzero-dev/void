@@ -432,9 +432,18 @@ export default defineWorkflow({ async run(event, step, { env }) {
     );
     writeFileSync(
       join(root, 'workflows', '_storage.cjs'),
-      "exports.read = (env) => env.STORAGE.get('key');",
+      `const { db } = require('void/db');
+       const { fetch } = require('void/client');
+       exports.read = (env) => [db, env.STORAGE.get('key')];
+       exports.test = (require) => require('void/ai');`,
     );
-    expect(inferProjectBindings(root)).toMatchObject({ needsKV: true, needsR2: true });
+    expect(inferProjectBindings(root)).toMatchObject({
+      needsKV: true,
+      needsR2: true,
+      needsD1: true,
+      needsAI: false,
+      needsAuth: false,
+    });
     expect(inferProjectBindings(root, undefined, ['.'])).toMatchObject({
       needsKV: true,
       needsR2: true,
@@ -443,6 +452,11 @@ export default defineWorkflow({ async run(event, step, { env }) {
       needsKV: false,
       needsR2: false,
     });
+    writeFileSync(
+      join(root, 'workflows', '_auth.cjs'),
+      "exports.auth = require('void/client').auth;",
+    );
+    expect(inferProjectBindings(root).needsAuth).toBe(true);
   });
 
   it('detects live from a stream module outside the default directories only when scanned', () => {

@@ -287,7 +287,7 @@ export function defineWorkflowEntrypoint<TClass extends NativeWorkflowClass>(
 ): WorkflowApi<
   TClass,
   NativeWorkflowInput<NativeWorkflowParams<TClass>>,
-  NativeWorkflowParams<TClass>
+  Exclude<NativeWorkflowParams<TClass>, void>
 > {
   if (!(definition.class?.prototype instanceof WorkflowEntrypoint)) {
     throw new Error(

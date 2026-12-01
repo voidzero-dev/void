@@ -197,15 +197,17 @@ it('types JavaScript Workflow bindings with and without allowJs', async () => {
   const fixture = createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(() => fixture.cleanup());
   mkdirSync(join(fixture.root, 'workflows'));
-  writeFileSync(
-    join(fixture.root, 'workflows', 'archive.mjs'),
-    `
+  for (const file of ['archive.mjs', 'mail.jsx']) {
+    writeFileSync(
+      join(fixture.root, 'workflows', file),
+      `
 import { defineWorkflow } from 'void/workflows';
 export default defineWorkflow({
   /** @param {import('void/workflows').WorkflowEvent<{ days: number }>} event */
   async run(event) { return event.payload.days; },
 });`,
-  );
+    );
+  }
   const { prepareProject } = await import('../../src/codegen/prepare.ts');
   await prepareProject(fixture.root);
   for (const allowJs of [false, true]) {
@@ -216,13 +218,17 @@ import type {} from 'void/workflows';
 declare const env: VoidGeneratedEnvBindings;
 void env.WORKFLOW_ARCHIVE.create({ params: { days: 3 } });
 ${allowJs ? '// @ts-expect-error Checked JavaScript requires a numeric days field.' : ''}
-void env.WORKFLOW_ARCHIVE.create({ params: { days: "three" } });`,
+void env.WORKFLOW_ARCHIVE.create({ params: { days: "three" } });
+void env.WORKFLOW_MAIL.create({ params: { days: 3 } });
+${allowJs ? '// @ts-expect-error Checked JSX also requires a numeric days field.' : ''}
+void env.WORKFLOW_MAIL.create({ params: { days: "three" } });`,
     );
     writeFileSync(
       join(fixture.root, 'tsconfig.binding.json'),
       JSON.stringify({
         compilerOptions: {
           allowJs,
+          jsx: 'preserve',
           strict: true,
           noEmit: true,
           module: 'NodeNext',
