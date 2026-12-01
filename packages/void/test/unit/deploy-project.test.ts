@@ -432,7 +432,7 @@ describe('resolveStaticDeployPreset', () => {
     writeFileSync(join(root, 'workflows', 'chart.svg'), '<svg/>');
     writeFileSync(join(root, 'index.html'), '<main/>');
     const config = { inference: { appType: 'static' as const } };
-    expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(toSlash(root));
+    expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(root);
     writeFileSync(
       join(root, 'workflows/job.ts'),
       "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run() {}})",
