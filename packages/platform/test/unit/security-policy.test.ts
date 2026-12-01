@@ -31,7 +31,21 @@ describe('security policy', () => {
       budgets: { platformCapOn: false, projectCapsOn: false },
     });
     expect(parseSecurityPolicy(stored())).toEqual(policy);
-    expect(policy.limits).toMatchObject({ maxInputTokens: 10_000_000, maxScanUsd: null });
+    expect(policy.limits).toMatchObject({
+      timeoutMinutes: 60,
+      maxInputTokens: 10_000_000,
+      modelCallsPerScan: 500,
+      maxScanUsd: null,
+    });
+  });
+
+  it('keeps a saved 80-call limit until an admin raises it', () => {
+    const row = stored({ limits: { ...defaultSecurityPolicy().limits, modelCallsPerScan: 80 } });
+    expect(readSecurityPolicy(row).limits.modelCallsPerScan).toBe(80);
+    expect(parseSecurityLimitsPatch({ modelCallsPerScan: 500 })).toEqual({
+      modelCallsPerScan: 500,
+    });
+    expect(() => parseSecurityLimitsPatch({ modelCallsPerScan: 501 })).toThrow('modelCallsPerScan');
   });
 
   it.each([1_200_000, 2_000_000])('keeps a saved %s input-token limit', (maxInputTokens) => {

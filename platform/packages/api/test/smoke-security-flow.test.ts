@@ -174,7 +174,7 @@ describe('security smoke flow', () => {
       routes: { 'GET /projects/p1/security/scans?limit=10': () => ({ scans: [scan('running')] }) },
     });
     expect(await run()).toBe(1);
-    expect(state.now).toBe(55 * 60_000);
+    expect(state.now).toBe(135 * 60_000);
     expect(log.join('\n')).toContain('No finished deploy scan before the deadline (ss_1 running)');
     expect(state.mode).toBe('disabled');
   });

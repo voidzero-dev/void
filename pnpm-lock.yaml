@@ -858,9 +858,6 @@ importers:
       '@void/isr':
         specifier: workspace:*
         version: link:../isr
-      '@void/md':
-        specifier: workspace:*
-        version: link:../md
       '@void/platform':
         specifier: workspace:*
         version: link:../platform

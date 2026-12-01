@@ -59,13 +59,14 @@ const commands: Array<Omit<OperatorCommand, 'group'>> = [
   {
     action: 'limits',
     description:
-      'Set scan limits: concurrent scans, the time one scan may run, its input tokens and its spend limit',
+      'Set scan limits: concurrent scans, the time one scan may run, its input tokens, its model calls and its spend limit',
     path: '/security/policy',
     values: {
       concurrency: 'Scans that run at once (1 to 10)',
       'scan-timeout': 'Minutes one scan may run (5 to 60)',
       'scan-input-tokens':
         'Input tokens one scan may send, cached ones included (50000 to 20000000)',
+      'scan-calls': 'Model calls one scan may make (10 to 500)',
       'scan-usd':
         'Spend limit of one scan in USD (0.01 to 12), or auto to price it from the token limits',
     },
@@ -520,6 +521,9 @@ export function applySecurityArgs(
         ...(values['scan-input-tokens']
           ? { maxInputTokens: wholeNumber(values['scan-input-tokens'], 'scan-input-tokens') }
           : {}),
+        ...(values['scan-calls']
+          ? { modelCallsPerScan: wholeNumber(values['scan-calls'], 'scan-calls') }
+          : {}),
         ...(values['scan-usd']
           ? {
               maxScanUsd:
@@ -529,7 +533,7 @@ export function applySecurityArgs(
       };
       if (Object.keys(limits).length === 0) {
         throw new Error(
-          'platform: Usage: void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-usd <usd|auto>].',
+          'platform: Usage: void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>].',
         );
       }
       parsed.body = { limits };

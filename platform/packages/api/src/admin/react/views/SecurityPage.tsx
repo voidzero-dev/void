@@ -316,14 +316,15 @@ function SettingsSection({
                 label="Scans at once"
                 name="concurrency"
                 initialValue={settings.limits.concurrency}
-                width={160}
+                width={200}
                 required
               />
               <FormNumberInput
-                label="Timeout (minutes)"
+                label="Timeout"
                 name="timeoutMinutes"
                 initialValue={settings.limits.timeoutMinutes}
-                width={160}
+                width={200}
+                units="minutes"
                 required
               />
             </div>
@@ -423,9 +424,16 @@ function FindingsSection({
           <TableBody>
             {findings.findings.map((finding) => (
               <TableRow key={`${finding.projectId}:${finding.id}`}>
-                <TableCell>{finding.id}</TableCell>
                 <TableCell>
-                  <a href={`/admin/projects/${finding.projectId}#security`}>{finding.project}</a>
+                  <span className="void-admin-nowrap">{finding.id}</span>
+                </TableCell>
+                <TableCell>
+                  <a
+                    className="void-admin-resource-link void-admin-nowrap"
+                    href={`/admin/projects/${finding.projectId}#security`}
+                  >
+                    {finding.project}
+                  </a>
                 </TableCell>
                 <TableCell>
                   <Badge
@@ -503,7 +511,12 @@ function ScansSection({
             <ol>
               {scans.topSpenders.map((spender) => (
                 <li key={spender.projectId}>
-                  <a href={`/admin/projects/${spender.projectId}#security`}>{spender.slug}</a>
+                  <a
+                    className="void-admin-resource-link"
+                    href={`/admin/projects/${spender.projectId}#security`}
+                  >
+                    {spender.slug}
+                  </a>
                   {': '}
                   {usd(spender.spentUsd)} ({spender.scans} scans)
                 </li>
@@ -559,7 +572,12 @@ function ScansSection({
                     {scan.trigger === 'gate' ? ' gate' : ''}
                   </TableCell>
                   <TableCell>
-                    <a href={`/admin/projects/${scan.projectId}#security`}>{scan.project}</a>
+                    <a
+                      className="void-admin-resource-link void-admin-nowrap"
+                      href={`/admin/projects/${scan.projectId}#security`}
+                    >
+                      {scan.project}
+                    </a>
                   </TableCell>
                   <TableCell>{scan.coverageLabel ?? scan.tier ?? '-'}</TableCell>
                   <TableCell>{scan.model ?? '-'}</TableCell>
@@ -642,7 +660,10 @@ function RequestsSection({
               {requests.requests.map((request) => (
                 <TableRow key={request.id}>
                   <TableCell>
-                    <a href={`/admin/projects/${request.projectId}#zero-trust`}>
+                    <a
+                      className="void-admin-resource-link void-admin-nowrap"
+                      href={`/admin/projects/${request.projectId}#zero-trust`}
+                    >
                       {request.project}
                     </a>
                   </TableCell>
@@ -691,7 +712,12 @@ function RequestsSection({
               {requests.bypasses.map((bypass) => (
                 <TableRow key={bypass.id}>
                   <TableCell>
-                    <a href={`/admin/projects/${bypass.projectId}#zero-trust`}>{bypass.project}</a>
+                    <a
+                      className="void-admin-resource-link void-admin-nowrap"
+                      href={`/admin/projects/${bypass.projectId}#zero-trust`}
+                    >
+                      {bypass.project}
+                    </a>
                     {bypass.unseen ? ' ' : ''}
                     {bypass.unseen && <Badge label="new" variant="warning" />}
                   </TableCell>
