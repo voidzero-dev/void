@@ -123,7 +123,7 @@ async function run(event, step) {
 }
 ${
   form === 'callback'
-    ? `const params = { '~standard': { version: 1, vendor: 'test', validate: ({ increment }) => ({ value: { increment: Number(increment) } }) } };
+    ? `const params = { '~standard': { version: 1, vendor: 'test', async validate({ increment }) { return typeof increment === 'string' ? { value: { increment: Number(increment) } } : { issues: [{ message: 'expected increment string' }] }; } } };
 export default defineWorkflow({ params, run });`
     : 'class Job extends WorkflowEntrypoint { run(event, step) { return run(event, step); } } export default defineWorkflowEntrypoint({ class: Job });'
 }`,
@@ -143,11 +143,18 @@ export default { async fetch() { const instance = await Job.create({ params: { i
     }>();
     const key = isrKey('build', 'example.test', '/news');
     await ISR_CACHE.put(key, 'cached');
-    await expectOutput(await JOB.create({ params: { increment: 1 } }), {
-      value: 42,
+    await expectOutput(await JOB.create({ params: { increment: form === 'callback' ? '2' : 2 } }), {
+      value: 43,
       sameSession: true,
     });
     expect(await ISR_CACHE.get(key)).toBeNull();
+    if (form === 'callback') {
+      await ISR_CACHE.put(key, 'keep');
+      const invalid = await JOB.create({ params: { increment: 2 } });
+      await expect.poll(async () => (await invalid.status()).status).toBe('errored');
+      expect((await invalid.status()).error?.message).toContain('expected increment string');
+      expect(await ISR_CACHE.get(key)).toBe('keep');
+    }
     const id = await (await worker.dispatchFetch('http://localhost/start')).text();
     await expectOutput(await JOB.get(id), { value: 43, sameSession: true });
   },

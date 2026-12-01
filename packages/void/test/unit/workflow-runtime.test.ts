@@ -3,6 +3,7 @@ import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import { expect, it, vi } from 'vite-plus/test';
 import { z } from 'zod';
 import { getRuntimeEnv, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import type { CloudBindings } from '../../src/runtime/handler/index.ts';
 import { createWorkflowEntrypoint } from '../../src/runtime/workflows/entry.ts';
 import {
   defineWorkflow,
@@ -19,12 +20,13 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-it('validates the full batch before starting instances through either binding form', async () => {
+it('forwards wire inputs and parses them only when the instance runs', async () => {
   const target = { create: vi.fn(), createBatch: vi.fn(), get: vi.fn(), deleteBatch: vi.fn() };
+  const run = vi.fn();
   const job = defineWorkflow({
     name: 'welcome',
-    params: z.object({ id: z.string().trim() }),
-    async run() {},
+    params: z.object({ id: z.string().transform(async (id) => Number(id)) }),
+    run,
   });
   await expect(job.create({ params: { id: '1' } })).rejects.toThrow('not bound');
   expect(() => job.__bind('JOB', 'other')).toThrow('statically discoverable');
@@ -33,19 +35,33 @@ it('validates the full batch before starting instances through either binding fo
   await withRuntimeEnv({ JOB: target }, async () => {
     await job.create({ params: { id: ' 1 ' } });
     await job.get('1');
-    await job.createBatch(target, [{ id: 'start', params: { id: ' 2 ' } }]);
-    // @ts-expect-error JavaScript callers can supply an invalid payload.
-    const rejected = job.createBatch([{ params: { id: 'ok' } }, { params: { id: 42 } }]);
-    await expect(rejected).rejects.toBeInstanceOf(WorkflowParamsError);
-    await expect(rejected).rejects.toMatchObject({
-      issues: [{ path: 'id', message: expect.any(String) }],
-    });
+    await job.createBatch(target, { instances: [{ id: 'start', params: { id: ' 2 ' } }] });
+    await job.createBatch({ count: 2, params: { id: '3' }, locationHint: 'weur' });
   });
-  expect(target.create).toHaveBeenCalledWith({ params: { id: '1' } });
+  expect(target.create).toHaveBeenCalledWith({ params: { id: ' 1 ' } });
   expect(target.get).toHaveBeenCalledWith('1');
   expect(target.createBatch.mock.calls).toEqual([
-    [{ instances: [{ id: 'start', params: { id: '2' } }] }],
+    [{ instances: [{ id: 'start', params: { id: ' 2 ' } }] }],
+    [{ count: 2, params: { id: '3' }, locationHint: 'weur' }],
   ]);
+  const entry = new job.class({} as ExecutionContext, {} as CloudBindings);
+  const event = {
+    instanceId: 'test',
+    workflowName: 'welcome',
+    timestamp: new Date(),
+    schedule: { cron: '0 0 * * *', scheduledTime: 123 },
+    payload: { id: '2' },
+  };
+  const step = {} as WorkflowStep;
+  await entry.run(event, step);
+  expect(run).toHaveBeenCalledWith({ ...event, payload: { id: 2 } }, step, expect.anything());
+  // @ts-expect-error A direct trigger can supply invalid input.
+  const rejected = entry.run({ ...event, payload: { id: 42 } }, step);
+  await expect(rejected).rejects.toBeInstanceOf(WorkflowParamsError);
+  await expect(rejected).rejects.toMatchObject({
+    issues: [{ path: 'id', message: expect.any(String) }],
+  });
+  expect(run).toHaveBeenCalledOnce();
 });
 
 it('restores the environment for deferred step, retry and rollback callbacks', async () => {
@@ -57,7 +73,7 @@ it('restores the environment for deferred step, retry and rollback callbacks', a
   const callback = async () => {
     seen.push(getRuntimeEnv().VALUE);
   };
-  const job = defineWorkflow({
+  const job = defineWorkflow<unknown, Record<string, unknown>>({
     async run(_event, step, { env }) {
       expect(Object.keys(env)).toEqual(['VALUE']);
       await step.do('work', { retries: { limit: 1, delay } }, callback, {

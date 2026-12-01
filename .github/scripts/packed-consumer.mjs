@@ -332,8 +332,9 @@ try {
             join(fixture, 'workflow.mts'),
             `import { defineWorkflow } from 'void/workflows';
 const job = defineWorkflow<{ id: string }>({
-  async run(event, step) { return step.do('id', async () => event.payload.id); },
+  async run(event, step, { env }) { return step.do('lookup', () => env.KV.get(event.payload.id)); },
 });
+void job.createBatch({ count: 2, params: { id: '1' } });
 declare const receiver: Workflow<{ id: string; recipient: string }>;
 // @ts-expect-error The receiver also requires a recipient.
 void job.create(receiver, { params: { id: '1' } });

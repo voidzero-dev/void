@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import {
@@ -109,13 +109,20 @@ it('discovers new routes when sourceDir is inside workflows/', async () => {
 
 it('typechecks the generated bindings for typed and native Workflows', async () => {
   const app = project();
+  symlinkSync(
+    join(repository, 'packages/void/node_modules/zod'),
+    join(app.root, 'node_modules/zod'),
+    'junction',
+  );
   app.write(
     'workflows/notify.ts',
     `${workflowImport}
-import type { CloudBindings } from 'void/handler';
-export default defineWorkflow<{ id: string }, CloudBindings>({
+import { z } from 'zod';
+export default defineWorkflow({
+  params: z.object({ id: z.string().transform(Number) }),
   async run(event, step, { env }) {
-    if (event.payload.id === 'first') return step.do('next', async () => (await env.WORKFLOW_NOTIFY.create({ params: { id: 'next' } })).id);
+    const id: number = event.payload.id;
+    if (id === 1) return step.do('next', async () => (await env.WORKFLOW_NOTIFY.create({ params: { id: '2' } })).id);
   },
 });`,
   );
@@ -139,9 +146,12 @@ import type { WorkflowBinding } from 'void/workflows';
 import type { CloudBindings } from 'void/handler';
 declare const env: CloudBindings;
 const notify = env.WORKFLOW_NOTIFY;
-const options = { params: { id: 'hello' } };
+const options = { params: { id: '1' } };
+// @ts-expect-error Both the definition and the raw binding take the unparsed string.
+await notify.create({ params: { id: 1 } });
 await Notify.create(notify, options);
-await Notify.createBatch(notify, [options]);
+await Notify.createBatch(notify, { instances: [options] });
+await Notify.createBatch({ count: 2, ...options });
 await Notify.get(notify, 'hello');
 const instance: WorkflowInstance = await notify.create(options);
 const legacy: WorkflowInstance[] = await notify.createBatch([options]);

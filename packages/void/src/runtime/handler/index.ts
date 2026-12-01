@@ -4,8 +4,8 @@ import type { RewriteDestination, RouteDestination, RouteUrl, RouteUrlInput } fr
 import type { HeadConfig } from '../../pages/head.ts';
 import { base64ToBytes } from '../../shared/base64.ts';
 import type { AuthSession, AuthUser } from '../auth/index.ts';
+import type { CloudBindings } from '../env/bindings.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
-import type { AssetBinding } from '../routing/worker.ts';
 import { executeComposedHandler, setHandlerComposition } from './composition.ts';
 import { convertReturnValue } from './response.ts';
 import { runValidation } from './validator.ts';
@@ -41,33 +41,7 @@ export interface CloudContextVariables {
   [key: string]: unknown;
 }
 
-// Generated env types augment this stable global interface. Public module
-// augmentation alone cannot reach CloudBindings after declaration bundling
-// moves its source interface into a shared declaration chunk.
-declare global {
-  interface VoidGeneratedEnvBindings {
-    readonly [key: string]: unknown;
-  }
-}
-
-/**
- * Hono `Bindings` shape for Void workers.
- *
- * Augmented by the generated `.void/env.d.ts` so user-declared env keys
- * become typed on `c.env`. The index signature keeps untyped access
- * working for bindings that aren't in the schema (queues, custom
- * bindings, etc.).
- */
-export interface CloudBindings extends VoidGeneratedEnvBindings {
-  DB: D1Database;
-  KV: KVNamespace;
-  STORAGE: R2Bucket;
-  AI: Ai;
-  SANDBOX: DurableObjectNamespace<import('../sandbox/index.ts').VoidPlatformSandbox>;
-  /** Node, Bun and Deno targets serve static files through a provider that takes only a `Request`. */
-  ASSETS: AssetBinding;
-  [key: string]: unknown;
-}
+export type { CloudBindings } from '../env/bindings.ts';
 
 export type CloudEnv = Env & {
   Bindings: CloudBindings;
