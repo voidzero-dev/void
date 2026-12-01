@@ -23,6 +23,8 @@ import { defineMiddleware } from 'void';
 export default defineMiddleware(cors({ origin: 'https://example.com' }));
 ```
 
+In `vp dev` and `vp preview`, this middleware answers CORS requests, preflights included, as it does in your deployed app. If you set [`server.cors`](https://vite.dev/config/server-options#server-cors) in `vite.config.ts`, Vite's own CORS handling answers preflight requests before your middleware runs.
+
 ```ts
 // routes/api/products.ts (per-route cache)
 import { cache } from 'hono/cache';
