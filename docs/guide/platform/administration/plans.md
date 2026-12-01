@@ -122,6 +122,19 @@ Moving an account to another plan, replacing a removed plan, or transferring a p
 
 Inspect a plan's default with `void platform config plans show <plan-id>` or the dashboard's user detail page. If the CLI reports that your platform does not support plan defaults, run `void platform upgrade` first.
 
+## Security Scan Cap {#security-scan-cap}
+
+To give every project on the `team` plan a $200 monthly budget for [security scans](./security-audits.md), preview the change and then apply it. You can also edit **Security scan cap** on the plan’s dashboard page.
+
+```sh
+void platform config plans set team --security-cap 200 --plan
+void platform config plans set team --security-cap 200 --yes
+```
+
+The amount is in USD per project per calendar month (UTC). Use `none` to lift the default project cap for this plan, or `inherit` to use that default again. Plan files accept the same values in `securityCap`. A plan amount applies even when default project caps are off. A project-specific limit takes precedence, and the overall platform budget still applies.
+
+The next scan uses the new cap. If you lower it during a scan, the scan can stop at its next model call. Copying a plan copies its cap. Moving an account to another plan gives its projects the new plan’s cap. See [Spending caps](./security-audits.md#spending-caps).
+
 ## Archive or Remove a Plan
 
 Archive a plan to stop assigning it to new accounts while preserving its current accounts:

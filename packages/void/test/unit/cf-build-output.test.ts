@@ -27,8 +27,10 @@ import {
 } from '@cloudflare/build-output-utils';
 import { cloudflare } from '@cloudflare/vite-plugin';
 import {
+  previewStaticWorkerConfig,
   renderCloudflareStaticEntry,
   writeCloudflareFrameworkDeployConfig,
+  writeCloudflareStaticDeployConfig,
 } from '@void/deploy-cloudflare';
 import { toSlash } from 'pathslash';
 import { createBuilder } from 'vite';
@@ -1175,10 +1177,14 @@ it('keeps Durable Objects, Queue triggers, and Containers in cf prebuilt output'
   );
 }, 15_000);
 
-it('bundles a generated static Worker and staged assets into prebuilt cf output', async () => {
+it.each([
+  ['implicit CommonJS', undefined, 'index.mjs'],
+  ['explicit CommonJS', 'commonjs', 'index.mjs'],
+  ['ES module', 'module', 'index.js'],
+])('bundles a generated static Worker and staged assets in %s', async (_label, type, main) => {
   const root = mkdtempSync(packageFixturePath(import.meta.dirname, '.tmp-cf-static-'));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), '{"name":"static-app","type":"module"}');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'static-app', type }));
   mkdirSync(join(root, 'node_modules'));
   symlinkSync(
     fileURLToPath(new URL('../../', import.meta.url)),
@@ -1227,10 +1233,50 @@ it('bundles a generated static Worker and staged assets into prebuilt cf output'
         readFileSync(join(root, 'package.json')),
       );
       const built = await readBuildOutput(prepared.directory);
-      expect(built.workers.default.config.manifest?.mainModule).toBe('index.js');
+      expect(built.workers.default.config.manifest?.mainModule).toBe(main);
       expect(built.workers.default.assetsDir).toBeDefined();
       expect(prepared.assetsDirectory).toBe(toSlash(assets));
+      expect(built.rootConfig.buildContext.isPreview).toBe(false);
       expectCfDryRun(prepared.directory, ['deploy']);
+    },
+  );
+  // `cf previews deploy` accepts only output marked as a Preview build. Stage the config the way a
+  // preview deploy does, from a production config with bindings and migrations.
+  const previewConfigPath = join(generated, 'wrangler-preview.json');
+  writeFileSync(
+    previewConfigPath,
+    JSON.stringify(
+      previewStaticWorkerConfig({
+        name: 'void-static-test',
+        account_id: 'account-id',
+        vars: { SECRET_HINT: 'production' },
+        kv_namespaces: [{ binding: 'CACHE', id: 'kv-id' }],
+        migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
+        version_metadata: { binding: 'CF_VERSION_METADATA' },
+      }),
+    ),
+  );
+  writeCloudflareStaticDeployConfig({
+    configPath: previewConfigPath,
+    name: 'void-static-test',
+    accountId: 'account-id',
+    main: 'static-edge.mjs',
+    assetsDirectory: './assets',
+    compatibilityDate: '2026-09-29',
+    assetConfig: { run_worker_first: true, not_found_handling: 'single-page-application' },
+  });
+  await withPrepared(
+    prepareCfStaticBuildOutput({
+      projectRoot: root,
+      configPath: previewConfigPath,
+      assetsDirectory: assets,
+      accountId: 'account-id',
+      isPreview: true,
+    }),
+    async (prepared) => {
+      const built = await readBuildOutput(prepared.directory);
+      expect(built.rootConfig.buildContext.isPreview).toBe(true);
+      expectCfDryRun(prepared.directory, ['previews', 'deploy', '--preview-name=pr-1']);
     },
   );
 });
@@ -1385,7 +1431,7 @@ serialIt.skipIf(process.platform === 'win32')(
     const calls = readFileSync(log, 'utf8')
       .trim()
       .split('\n')
-      .map((line) => JSON.parse(line));
+      .map((line): unknown => JSON.parse(line));
     expect(calls[0]).toEqual([
       'build',
       '--platform',

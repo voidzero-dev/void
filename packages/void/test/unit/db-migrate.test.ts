@@ -7,29 +7,65 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as output from '../../src/cli/output.ts';
 
-const mockIntro = vi.fn();
-const mockConfirm = vi.fn();
-const mockOutro = vi.fn();
+const mockIntro = vi.fn<(...args: Array<unknown>) => void>();
+const mockConfirm = vi.fn<(...args: Array<unknown>) => Promise<boolean | symbol>>();
+const mockOutro = vi.fn<(...args: Array<unknown>) => void>();
 const mockLog = {
-  error: vi.fn(),
-  info: vi.fn(),
-  step: vi.fn(),
-  success: vi.fn(),
-  warn: vi.fn(),
+  error: vi.fn<(...args: Array<unknown>) => void>(),
+  info: vi.fn<(...args: Array<unknown>) => void>(),
+  step: vi.fn<(...args: Array<unknown>) => void>(),
+  success: vi.fn<(...args: Array<unknown>) => void>(),
+  warn: vi.fn<(...args: Array<unknown>) => void>(),
 };
-const mockGetMiniflareDatabasePath = vi.fn();
-const mockGetAppliedMigrations = vi.fn();
-const mockRunMigrations = vi.fn();
-const mockGetPgAppliedMigrations = vi.fn();
-const mockRunPgMigrations = vi.fn();
-const mockGetMySqlAppliedMigrations = vi.fn();
-const mockRunMySqlMigrations = vi.fn();
+const mockGetMiniflareDatabasePath =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner.ts').getMiniflareDatabasePath>
+  >();
+const mockGetAppliedMigrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner.ts').getAppliedMigrations>
+  >();
+const mockRunMigrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner.ts').runMigrations>
+  >();
+const mockGetPgAppliedMigrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner-pg.ts').getPgAppliedMigrations>
+  >();
+const mockRunPgMigrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner-pg.ts').runPgMigrations>
+  >();
+const mockGetMySqlAppliedMigrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner-mysql.ts').getMySqlAppliedMigrations>
+  >();
+const mockRunMySqlMigrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<typeof import('../../src/migrations/runner-mysql.ts').runMySqlMigrations>
+  >();
 
 vi.mock('../../src/cli/auth.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/auth.ts')>()),
   getToken: vi.fn(() => null),
 }));
 
+vi.mock('../../src/cli/interactive-prompts.ts', () => import('@voidzero-dev/vite-plus-prompts'));
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   intro: (...args: Array<unknown>) => mockIntro(...args),
   outro: (...args: Array<unknown>) => mockOutro(...args),
@@ -149,9 +185,23 @@ function selectCloudflare(root: string): void {
   );
 }
 
-const mockReadCloudflareD1Migrations = vi.fn();
-const mockApplyCloudflareD1Migrations = vi.fn();
-const mockRestoreCloudflareD1Database = vi.fn();
+const mockReadCloudflareD1Migrations =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<
+      typeof import('../../src/cli/cloudflare-operations.ts').readCloudflareD1Migrations
+    >
+  >();
+const mockApplyCloudflareD1Migrations = vi.fn<(...args: Array<unknown>) => Promise<void>>();
+const mockRestoreCloudflareD1Database =
+  vi.fn<
+    (
+      ...args: Array<unknown>
+    ) => ReturnType<
+      typeof import('../../src/cli/cloudflare-operations.ts').restoreCloudflareD1Database
+    >
+  >();
 
 // The D1 context still comes from the real config reader; only the Cloudflare calls are fake.
 vi.mock('../../src/cli/cloudflare-operations.ts', async (importOriginal) => ({
@@ -234,6 +284,22 @@ describe('void db migrate', () => {
     expect(mockRunMigrations).toHaveBeenCalled();
     expect(mockLog.info).toHaveBeenCalledWith('All migrations are up to date.');
     expect(mockLog.error).not.toHaveBeenCalled();
+  });
+
+  it('rejects Drizzle Kit 1.0 folders for D1', async () => {
+    const root = createProjectRoot({});
+    const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
+    writeFileSync(join(folder, 'snapshot.json'), '{}');
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      "db: Unsupported nested migration folder '" +
+        toSlash(folder) +
+        "'. Void migrations use flat .sql files from drizzle-kit 0.x.",
+    );
+    expect(mockGetAppliedMigrations).not.toHaveBeenCalled();
+    expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
   it('rejects remote migrate for PostgreSQL before falling through to the D1 endpoint', async () => {

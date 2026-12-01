@@ -60,9 +60,22 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
       printHelpPage(['project', 'zero-trust']);
       return;
     }
-    const action = args.action;
     const { runProjectZeroTrustCommand } = await import('./project-zero-trust.ts');
-    return runProjectZeroTrustCommand(root, { ...args, action });
+    return runProjectZeroTrustCommand(root, args);
+  }
+  if (args.subcommand === 'security') {
+    if (cloudflare) {
+      throw new Error(
+        'project: Security audits are available only for projects hosted on a Void platform.',
+      );
+    }
+    if (args.action === '') {
+      const { printHelpPage } = await import('./help.ts');
+      printHelpPage(['project', 'security']);
+      return;
+    }
+    const { runProjectSecurityCommand } = await import('./project-security.ts');
+    return runProjectSecurityCommand(root, args);
   }
   if (args.subcommand === 'logs') {
     const { runLogsCommand } = await import('./logs.ts');
@@ -86,6 +99,21 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
   if (args.subcommand === 'rollback') {
     const { runRollbackCommand } = await import('./rollback.ts');
     return runRollbackCommand(root, args.deployId || undefined, args.platform);
+  }
+  if (args.subcommand === 'preview') {
+    if (args.action === '') {
+      const { printHelpPage } = await import('./help.ts');
+      printHelpPage(['project', 'preview']);
+      return;
+    }
+    // A one-off `deploy --platform cloudflare` keeps the saved platform, as for rollback.
+    if (args.platform !== 'cloudflare' && !cloudflare) {
+      throw new Error(
+        'project: Previews from `void deploy --preview` exist only for direct Cloudflare deploys. Add --platform cloudflare.',
+      );
+    }
+    const { runCloudflarePreviewDelete } = await import('./cloudflare-preview.ts');
+    return runCloudflarePreviewDelete(root, { name: args.name });
   }
   if (args.subcommand === 'cancel') {
     if (cloudflare) {

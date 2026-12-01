@@ -20,6 +20,8 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import { projectRouteKey } from '../routing.ts';
 import { buildStaticRoutingJson } from '../routing.ts';
 import { deployments } from '../schema.ts';
+import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
+import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
 import { STATIC_RETENTION_LIMIT } from '../tiers.ts';
 import type {
@@ -31,6 +33,7 @@ import type {
 } from '../types.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
+import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { attachServingStoreMetadata } from './serving-assets.ts';
@@ -56,7 +59,7 @@ export async function publishStaticDeployment(input: {
       currentOwner: Awaited<ReturnType<typeof requireActiveDeployAccess>>['owner'],
     ) => Promise<T>,
   ) => Promise<T>;
-  readonly previousManifest: DeployManifest | null;
+  readonly previousManifest: Pick<PreviousDeployManifest, 'queues'> | null;
   readonly snapshotTrackedQueueConsumer: (queueId: string, scriptName: string) => Promise<void>;
   readonly deleteTrackedRouting: (key: string) => Promise<void>;
   readonly snapshotCronState: () => Promise<void>;
@@ -229,13 +232,14 @@ export async function publishStaticDeployment(input: {
     to: 'live',
     reason: 'static_deploy',
   });
-  await commitCutoverLive(context.get('db'), context.env.ROUTING, {
+  const securityScan = await commitCutoverLive(context.get('db'), context.env.ROUTING, {
     projectId,
     actorId: actor.id,
     deploymentId: deployment.id,
     cutoverOwnerId,
     deployBuild,
     projectType: type,
+    env: context.env,
   });
   input.cutoverCommitted = true;
   input.currentStatus = 'live';
@@ -377,5 +381,7 @@ export async function publishStaticDeployment(input: {
     assets: assetCount,
     workers: 0,
   });
+  await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan);
+  await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

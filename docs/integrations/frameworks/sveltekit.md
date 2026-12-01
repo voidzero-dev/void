@@ -5,7 +5,7 @@ outline: deep
 
 # SvelteKit
 
-Use Void with [SvelteKit](https://svelte.dev/docs/kit) for resource detection, typed database queries, and migrations. SvelteKit keeps its own build and Cloudflare integration; Void plugs into its Vite configuration.
+Use Void with [SvelteKit](https://svelte.dev/docs/kit) for resource detection, typed database queries, and migrations.
 
 Void supports SvelteKit 3 and SvelteKit 2.62 or later. The setup below uses SvelteKit 3 with `@sveltejs/adapter-cloudflare` 8.
 
@@ -21,7 +21,7 @@ cd my-app
 ### 2. Install dependencies
 
 ```bash
-npm install -D @sveltejs/adapter-cloudflare void
+npm install -D @sveltejs/adapter-cloudflare@8 void
 ```
 
 ### 3. Configure `vite.config.ts`
@@ -79,17 +79,19 @@ Run `void prepare` after a fresh clone or before typechecking in CI so `.void/ts
 ### 6. Deploy
 
 ```bash
-void auth login
+void connect --platform cloudflare
 void deploy
 ```
 
+`void connect` signs you in to Cloudflare, asks which account to use, and saves it as the deploy target. To deploy to a Void platform run by your team instead, see [Deployment](../../guide/deployment.md).
+
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with SvelteKit. Use them in server load functions, actions, and API routes:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official SvelteKit integration directly for now.
+Use Void resources in server load functions, actions, and API routes. For authentication, use your framework’s Better Auth integration.
 
 ### Database
+
+For a `/users` page, load the rows in `+page.server.ts`. SvelteKit passes the result to the page as `data.users`.
 
 ```ts
 // src/routes/users/+page.server.ts
@@ -103,7 +105,7 @@ export async function load() {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
 ### Environment Variables
 

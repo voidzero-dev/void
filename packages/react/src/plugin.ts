@@ -9,6 +9,8 @@ export type VoidReactOptions = Readonly<{
   react?: Parameters<typeof react>[0];
   viewTransitions?: boolean;
   prefetch?: PrefetchConfig;
+  scrollRestoration?: boolean;
+  deployRecovery?: boolean;
 }>;
 
 export function voidReact(options?: VoidReactOptions): Array<Plugin> {
@@ -16,11 +18,8 @@ export function voidReact(options?: VoidReactOptions): Array<Plugin> {
   const pagesDir = resolvePagesDir(root);
   return [
     ...react(options?.react),
-    pagesPlugin(pagesDir, {
-      root,
-      viewTransitions: options?.viewTransitions,
-      prefetch: options?.prefetch,
-    }),
+    // Spread so adapter options the pages plugin owns reach it without per-option glue.
+    pagesPlugin(pagesDir, { ...options, root }),
     ...islandsPlugin(pagesDir, { root }),
   ];
 }

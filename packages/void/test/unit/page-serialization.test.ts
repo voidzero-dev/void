@@ -3,12 +3,6 @@ import { normalizePageDataForJsonCache } from '../../../isr/src/core.ts';
 import { deserializePageData, serializePageData } from '../../src/pages/serialize.ts';
 
 describe('page serialization', () => {
-  it('serializes rich page props and shared values without throwing', () => {
-    const date = new Date('2026-11-08T00:00:00Z');
-    const values = { date, map: new Map([['created', date]]), count: 42n };
-    expect(() => serializePageData({ props: values, shared: values })).not.toThrow();
-  });
-
   it('round-trips rich values, cycles, and shared references', () => {
     const date = new Date('2026-11-08T00:00:00Z');
     const values = {

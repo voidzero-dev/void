@@ -12,6 +12,7 @@ void deploy [--project <name>] [--dir <path>] [--spa] [--skip-build] [--skip-mig
 void deploy [--platform <cloudflare|void>] [--require-email]
 void deploy --platform cloudflare --atomic
 void deploy --platform cloudflare --provision
+void deploy --platform cloudflare --preview <name> [--json]
 ```
 
 Auto-detects your project type and chooses the right pipeline. See [Supported App Types](../../guide/app-types.md) and [Deployment](../../guide/deployment.md) for details.
@@ -39,6 +40,8 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--require-email`               | Fail when email cannot be set up instead of deploying without it; requires `--platform cloudflare`               |
 | `--provision`                   | Run resource provisioning again even when every resource exists; requires `--platform cloudflare`                |
 | `--atomic`                      | Publish an existing Durable Object Worker directly; readiness is checked after traffic changes                   |
+| `--preview <name>`              | Deploy a static site or SPA to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))      |
+| `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |
 | `--debug`                       | Mirror the structured deploy log to stderr (also written to `~/.void/logs/`)                                     |
 
 `--atomic` applies to one deployment. For an existing Durable Object Worker that consistently cannot stage, set `deploy: { cloudflare: { mode: 'atomic' } }` in `void.config.ts` so plain `void deploy` uses atomic publication. The default is `staged`.
@@ -81,6 +84,12 @@ project is created. The same applies to `VOID_PROJECT` and to another project on
 the current platform. A first deployment still links the project when no destination
 is configured. See [Deploy to another Void platform](../../guide/deployment.md#deploy-to-another-void-platform).
 
+### Security notice
+
+On a platform with [security audits](../../guide/platform/administration/security-audits.md), the output includes the scan state and open urgent findings. Your deployment is already live. The audit notice leaves the exit code unchanged.
+
+A signed-in developer sees titles and files. In CI or with reader access, the notice shows counts and finding IDs. To inspect the findings, run `void project security list --urgent`.
+
 ## `void deploy --platform cloudflare` {#void-deploy-platform-cloudflare}
 
 Build and deploy to your Cloudflare account using `void.config.ts`:
@@ -106,7 +115,7 @@ Void signs you in through your browser when needed and saves the selected accoun
 
 After `--skip-migrations`, direct Cloudflare deployment history shows the applied migration state as unknown. Rolling back code doesn't reverse database changes.
 
-The token needs Workers Scripts: Edit, read access to bound resources, and edit access to products Void provisions. Commit `void.lock.json` after the first deploy before using other machines or CI.
+When using an API token, grant **Workers Admin** to create the Worker or **Workers Editor** to update it. See [Cloudflare CI credentials](../../integrations/cloudflare.md#deploying-from-ci) for zone and resource permissions. Commit `void.lock.json` after the first deploy before using other machines or CI. If the deploy creates `void.config.ts`, commit it and any `.gitignore` changes too.
 
 Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. Run `void db generate` and commit schema changes before deploying.
 
@@ -115,3 +124,54 @@ Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/worker
 For email, set `email.from` and run `void email setup --platform cloudflare` locally. Commit the lock file and pass `--require-email` in CI. See [Email setup](../../guide/email/domains.md#your-own-cloudflare-account).
 
 For Access credentials, Hyperdrive permissions, readiness, and rollback, see [Cloudflare deployment](../../integrations/cloudflare.md#deploy-to-your-own-cloudflare-account).
+
+## `void deploy --platform cloudflare --preview <name>` {#void-deploy-preview}
+
+Deploy a static site or SPA to a named [Cloudflare Preview](https://developers.cloudflare.com/workers/previews/) of the same Worker. Production traffic, routes and schedules are unchanged.
+
+```sh
+void deploy --platform cloudflare --preview pr-64
+```
+
+Use the same `--dir` and `--spa` flags as your production deploy. Add `--skip-build` or `--dir` to reuse an earlier build.
+
+A Preview keeps its URL across deploys: `https://<name>-<worker>.<subdomain>.workers.dev`.
+
+Before the first preview:
+
+- Deploy the Worker to production once with `void deploy --platform cloudflare`. A preview never creates the Worker.
+- Set the Worker name: `cloudflare.name` in `void.config.ts`, or `name` in `wrangler.jsonc`.
+- Pin the account with `cloudflare.account_id` (`account_id` in `wrangler.jsonc`) or `CLOUDFLARE_ACCOUNT_ID`.
+- Workers that serve only routes or custom domains need `preview_urls: true`.
+
+Only static sites and SPAs can deploy a preview. A static preview gets none of the Worker's bindings, vars or secrets.
+
+Use lowercase letters, digits and single hyphens, starting with a letter. `<name>-<worker>` must fit in 63 characters. Name previews after the pull request, such as `pr-64`.
+
+With `--json`, stdout carries one JSON object on a single line (shown formatted here):
+
+```json
+{
+  "type": "preview",
+  "workerName": "my-app",
+  "previewName": "pr-64",
+  "previewUrl": "https://pr-64-my-app.my-team.workers.dev",
+  "deploymentId": "…",
+  "deploymentUrl": "https://…-my-app.my-team.workers.dev"
+}
+```
+
+| Field           | Type             | Meaning                                  |
+| --------------- | ---------------- | ---------------------------------------- |
+| `type`          | `"preview"`      | Record type                              |
+| `workerName`    | `string`         | The Worker the preview belongs to        |
+| `previewName`   | `string`         | The name passed to `--preview`           |
+| `previewUrl`    | `string`         | Serves the latest deploy of this preview |
+| `deploymentId`  | `string`         | This deployment                          |
+| `deploymentUrl` | `string \| null` | Serves only this deployment, right away  |
+
+`previewUrl` can take a few seconds to switch to the new deploy, so test `deploymentUrl` in the same job. On failure, stdout is empty and the exit code is not 0; read stderr.
+
+Preview URLs are public. Protect them with [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) when needed. Workers Free allows 100 previews per Worker and Workers Paid 500; beyond that, Cloudflare deletes the one deployed to least recently.
+
+Remove a preview with [`void project preview delete`](./project.md#void-project-preview-delete-name). See [Pull request previews](../../integrations/cloudflare.md#pull-request-previews) for a GitHub Actions workflow.

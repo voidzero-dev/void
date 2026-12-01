@@ -158,6 +158,25 @@ await sendEmail({
 
 Void infers `contentType` from the filename if you omit it. An explicit value must be a valid media type. `contentId` names the image referenced by `cid:<id>` in HTML; use an ID such as `logo` or `logo@acme.dev`. The encoded message is limited to 5 MiB and custom headers to 16 KiB. Invalid attachment fields or oversized messages return `MIME_ERROR`.
 
+## Calendar invitations
+
+To invite someone to a meeting, include the iCalendar text in `calendar.content`. Here’s a kickoff email with a plain-text message for mail clients that can’t display the invitation.
+
+```ts
+import { sendEmail } from 'void/email';
+
+function sendInvite(to: string, icsText: string) {
+  return sendEmail({
+    to,
+    subject: 'Project kickoff',
+    text: 'Please join the project kickoff. See the invite for the time.',
+    calendar: { method: 'REQUEST', content: icsText },
+  });
+}
+```
+
+Use `REQUEST` for an invitation or an update and `CANCEL` to cancel the event. Set `METHOD` in the iCalendar text to the same value. Include either `text` or `html` for the email itself.
+
 ## Result and errors {#result-and-errors}
 
 `sendEmail` returns a result instead of throwing. A successful result means the provider accepted the send; it does not confirm delivery to the recipient's mailbox.

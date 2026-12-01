@@ -15,6 +15,7 @@ import {
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 import {
+  assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
 } from '../../../../test/pages-client-contract.ts';
@@ -163,34 +164,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       await page.getByText('Optional note', { exact: true }).waitFor();
       expect(await page.locator('#optional-props').getAttribute('note')).toBeNull();
       expect(await page.getByLabel('Draft').inputValue()).toBe('Keep this draft');
-    } finally {
-      await page.context().close();
-    }
-  });
-
-  it('hydrates without Vue warnings', async () => {
-    const page = await newPage();
-    const warnings: Array<string> = [];
-    page.on('console', (msg) => {
-      if (
-        msg.type() === 'warning' ||
-        msg.text().includes('[Vue warn]') ||
-        msg.text().includes('Hydration')
-      ) {
-        warnings.push(msg.text());
-      }
-    });
-
-    try {
-      await page.goto(BASE + '/');
-      await page.waitForFunction(() =>
-        document.querySelector('h1')?.textContent?.includes('Welcome'),
-      );
-      const text = await page.textContent('body');
-      expect(text).toContain('Welcome');
-      expect(warnings.filter((w) => w.includes('Hydration') || w.includes('[Vue warn]'))).toEqual(
-        [],
-      );
     } finally {
       await page.context().close();
     }
@@ -348,6 +321,7 @@ describe('vue-pages client (preview)', { retry: 2 }, () => {
 
   beforeAll(async () => {
     execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),

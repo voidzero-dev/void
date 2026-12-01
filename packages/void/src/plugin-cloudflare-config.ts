@@ -1,13 +1,58 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { convertToWranglerConfig } from '@cloudflare/config';
+import { bindings, convertToWranglerConfig } from '@cloudflare/config';
 import type { CloudflareConfig, PluginConfig } from '@cloudflare/vite-plugin';
 import { resolve, dirname, basename, join } from 'pathslash';
 import { parse as parseToml } from 'smol-toml';
 import { migrateBuiltWranglerConfig } from './cli/cf-config-migrate.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
+import { voidWarn } from './log.ts';
+import type { QueueDefinition } from './queues/scan.ts';
 
 /** Void keeps its Wrangler-shaped public options independently of the upstream plugin. */
 export type WorkerConfig = ReturnType<typeof convertToWranglerConfig>;
+export type WorkerConfigFields = Record<string, unknown>;
+
+export type LocalQueueProducers = () => {
+  queues: ReadonlyArray<Pick<QueueDefinition, 'filePath' | 'name' | 'bindingName'>>;
+  reserved: ReadonlyArray<string>;
+};
+
+export function addLocalQueueProducers(
+  worker: Pick<CloudflareConfig['worker'], 'env'>,
+  read: LocalQueueProducers | undefined,
+  warn: (message: string) => void = voidWarn,
+): Array<string> | undefined {
+  // A framework can open a dev or preview server while building its pages.
+  if (!read || process.env.CLOUDFLARE_VITE_BUILD === 'true') {
+    return;
+  }
+  const { queues, reserved } = read();
+  if (queues.length === 0) {
+    return;
+  }
+  const taken = new Set(reserved);
+  const byBinding = new Map<string, Array<(typeof queues)[number]>>();
+  for (const queue of queues) {
+    const group = byBinding.get(queue.bindingName) ?? [];
+    group.push(queue);
+    byBinding.set(queue.bindingName, group);
+  }
+  let added: Array<string> | undefined;
+  for (const [binding, group] of byBinding) {
+    if (group.length > 1) {
+      const files = group.map(({ filePath }) => filePath).join(', ');
+      warn(
+        `Queue files ${files} share binding ${binding}. Void skips inference for this binding. Rename the conflicting files so each queue has a distinct binding.`,
+      );
+      continue;
+    }
+    if (!taken.has(binding) && !Object.hasOwn(worker.env ?? {}, binding)) {
+      (worker.env ??= {})[binding] = bindings.queue({ name: group[0].name });
+      (added ??= []).push(binding);
+    }
+  }
+  return added;
+}
 
 type AuxiliaryConfig =
   | Partial<WorkerConfig>
@@ -24,8 +69,10 @@ export type AuxiliaryWorkerConfig = (
 };
 
 /** Match the old plugin's patch semantics, including its array concatenation. */
-export function mergeCloudflareConfig(patch: object, fallback: object): Record<string, unknown> {
-  const result: Record<string, unknown> = { ...fallback };
+// oxlint-disable-next-line quality/no-object-parameters -- The merge preserves the provider's enumerable configuration fields.
+export function mergeCloudflareConfig(patch: object, fallback: object): WorkerConfigFields {
+  // oxlint-disable-next-line quality/no-known-value-widening -- The merge preserves arbitrary fallback keys and adds arbitrary patch keys.
+  const result: WorkerConfigFields = { ...fallback };
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) {
       continue;
@@ -43,6 +90,7 @@ export function mergeCloudflareConfig(patch: object, fallback: object): Record<s
           ? mergeCloudflareConfig(value as Record<string, unknown>, previous)
           : value;
   }
+  // oxlint-disable-next-line quality/no-known-value-widening -- The merged fields are interpreted by the Cloudflare config adapter.
   return result;
 }
 
@@ -113,7 +161,11 @@ export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): Cloud
  * even one with a class of the same name, so it stays as written.
  */
 export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']): void {
-  for (const [name, binding] of Object.entries(worker.env ?? {})) {
+  const env = worker.env;
+  if (!env) {
+    return;
+  }
+  for (const [name, binding] of Object.entries(env)) {
     if (
       binding.type !== 'unsafe:durable_object_namespace' ||
       Object.keys(binding).some((key) => !['type', 'class_name'].includes(key))
@@ -123,7 +175,7 @@ export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']
     const className = binding.class_name as string;
     const declaration = worker.exports?.[className];
     if (declaration && 'container' in declaration) {
-      worker.env![name] = { type: 'durable-object', worker: worker.name, exportName: className };
+      env[name] = { type: 'durable-object', worker: worker.name, exportName: className };
     }
   }
 }
@@ -131,6 +183,7 @@ export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']
 export function nativeAuxiliaryWorkers(
   workers: Array<AuxiliaryWorkerConfig> | undefined,
   root: string,
+  readLocalQueueBindings?: () => ReadonlyArray<string> | undefined,
 ): PluginConfig['auxiliaryWorkers'] {
   return workers?.map(({ configPath, config, ...options }) => ({
     ...options,
@@ -143,11 +196,20 @@ export function nativeAuxiliaryWorkers(
             : readGeneratedWranglerConfigFile(path)
           : {}
       ) as WorkerConfig;
+      let worker = entryWorkerConfig;
+      const localBindings = readLocalQueueBindings?.();
+      if (localBindings && typeof config === 'function') {
+        const env = { ...entryWorkerConfig.env };
+        for (const name of localBindings) {
+          delete env[name];
+        }
+        worker = { ...entryWorkerConfig, env };
+      }
       const patch =
         typeof config === 'function'
           ? config(base, {
               entryWorkerConfig: convertToWranglerConfig({
-                worker: entryWorkerConfig,
+                worker,
                 containers: [],
               }),
             })

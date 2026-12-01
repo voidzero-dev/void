@@ -1,10 +1,11 @@
 /// <reference lib="dom" />
 
-import { PAGES_PROTOCOL_VERSION } from '@void/edge';
+import { buildHeaders, isStaleBuild, PAGES_BUILD_HEADER, PAGES_PROTOCOL_VERSION } from '@void/edge';
 import { PRESERVED_QUERY_HEADER, searchWithoutActionKey } from './action-key.ts';
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
+import { pagesBuildId } from './build-id.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
 import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
@@ -12,6 +13,7 @@ import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
+import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
 import { decodePagePath, isSameOrigin } from './url.ts';
 
@@ -32,8 +34,8 @@ function withoutActionKey(fetchUrl: string, pageUrl: string): string {
     : fetchUrl;
 }
 
-export type PageComponentModule = {
-  default: unknown;
+export type PageComponentModule<Component = unknown> = {
+  default: Component;
 };
 
 export type PageData = PageObject;
@@ -84,11 +86,11 @@ export type VoidRouterAdapter = {
   onDeferredUpdate?(props: Record<string, unknown>): void;
 };
 
-export type PageNavigationEngineConfig = {
+export type PageNavigationEngineConfig<Component = unknown> = {
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
   adapter: VoidRouterAdapter;
-  components: Record<string, () => Promise<PageComponentModule>>;
+  components: Record<string, () => Promise<PageComponentModule<Component>>>;
   layoutTree: Record<string, Array<string>>;
   routeMeta: Record<string, { island?: boolean; prerender?: boolean; boundary?: boolean }>;
   /** Page id for a decoded pathname (see `decodePagePath`). */
@@ -102,15 +104,17 @@ export type PageNavigationEngineConfig = {
   prefetchDefaultStrategy?: LinkPrefetchValue;
   /** Reuse successful GET page shells on later visits, refreshing stale shells in the background. */
   cacheVisitedPageData?: boolean;
+  /** Restore saved scroll positions on back/forward and reload. Defaults to `true`. */
+  scrollRestoration?: boolean;
 };
 
-export type PageNavigationResult = {
+export type PageNavigationResult<Component = unknown> = {
   pageData: PageData;
-  component: unknown;
-  layouts: Array<unknown>;
+  component: Component;
+  layouts: Array<Component>;
 };
 
-export type PageNavigationResource = {
+export type PageNavigationResource<Component = unknown> = {
   id: number;
   url: string;
   fetchUrl: string;
@@ -120,20 +124,20 @@ export type PageNavigationResource = {
   method: string;
   options: VisitOptions;
   immediate: boolean;
-  shell: Promise<PageNavigationResult | undefined>;
+  shell: Promise<PageNavigationResult<Component> | undefined>;
   abort(): void;
   /** Resolves false when a newer visit has already set the URL, so nothing was committed. */
   commit(): Promise<boolean>;
   dispose(): void;
 };
 
-export type PageNavigationEngine = {
+export type PageNavigationEngine<Component = unknown> = {
   _hoverDelay: number;
   _prefetchDefaultStrategy: LinkPrefetchValue;
   initialPageData: PageData;
-  initialComponent: unknown;
-  initialLayouts: Array<unknown>;
-  prepareVisit(url: string, options?: VisitOptions): PageNavigationResource;
+  initialComponent: Component;
+  initialLayouts: Array<Component>;
+  prepareVisit(url: string, options?: VisitOptions): PageNavigationResource<Component>;
   prefetch(url: string, options?: PrefetchOptions): Promise<unknown>;
   flush(url: string, method?: string): void;
   flushAll(): void;
@@ -237,6 +241,58 @@ function abortError(): DOMException {
   return new DOMException('Navigation aborted', 'AbortError');
 }
 
+const DEPLOY_RELOAD_KEY = '__void_pages_deploy_reload';
+/** A reload that lands on the same stale build must not reload again. */
+const DEPLOY_RELOAD_WINDOW_MS = 10_000;
+
+/**
+ * Claims the one reload this tab may spend to recover `url` from `build`. Returns
+ * false when that reload already happened: a cache can keep serving the document
+ * from the old build, and reloading it again would loop.
+ */
+function claimDeployReload(build: string, url: string): boolean {
+  try {
+    const now = Date.now();
+    const previous = JSON.parse(sessionStorage.getItem(DEPLOY_RELOAD_KEY) ?? 'null') as {
+      build?: unknown;
+      url?: unknown;
+      at?: unknown;
+    } | null;
+    if (
+      previous?.build === build &&
+      previous.url === url &&
+      typeof previous.at === 'number' &&
+      now - previous.at < DEPLOY_RELOAD_WINDOW_MS
+    ) {
+      return false;
+    }
+    sessionStorage.setItem(DEPLOY_RELOAD_KEY, JSON.stringify({ build, url, at: now }));
+  } catch {
+    // Storage may be blocked or full. A reload is still better than a dead page.
+  }
+  return true;
+}
+
+/**
+ * Loads `url` as a new document. Setting `location.href` to the current URL with
+ * a fragment only scrolls, and that is the URL a refresh or a back/forward visit
+ * asks for, so that case reloads the page instead.
+ */
+function loadDocument(url: string): void {
+  const { origin, pathname, search, hash } = window.location;
+  const target = new URL(url, `${origin}${pathname}${search}`);
+  const sameDocument =
+    isSameOrigin(target, origin) && target.pathname === pathname && target.search === search;
+  if (!sameDocument || target.hash === '') {
+    window.location.href = url;
+    return;
+  }
+  if (target.hash !== hash) {
+    history.replaceState(history.state, '', url);
+  }
+  window.location.reload();
+}
+
 function abortSignalPromise(signal: AbortSignal): Promise<never> {
   if (signal.aborted) {
     return Promise.reject(abortError());
@@ -260,13 +316,31 @@ async function fetchPageResponse(
   }
 }
 
-function restoreScroll(scrollPosition: VisitOptions['_scrollPosition'], hash: string): void {
+function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement | null {
+  // Markdown headings can use the encoded fragment as their literal ID.
+  const target = document.getElementById(fragment);
+  if (target || !decodeFragment || !fragment.includes('%')) {
+    return target;
+  }
+  try {
+    return document.getElementById(decodeURIComponent(fragment));
+  } catch {
+    // A malformed escape has no decoded target.
+    return null;
+  }
+}
+
+function restoreScroll(
+  scrollPosition: VisitOptions['_scrollPosition'],
+  hash: string,
+  decodeFragment = false,
+): void {
   if (scrollPosition) {
     window.scrollTo(scrollPosition.x, scrollPosition.y);
     return;
   }
   if (hash) {
-    const el = document.getElementById(hash.slice(1));
+    const el = findHashTarget(hash.slice(1), decodeFragment);
     if (el) {
       el.scrollIntoView();
       return;
@@ -281,9 +355,9 @@ function getStaticPageDataUrl(url: string): string {
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
 }
 
-export async function createPageNavigationEngine(
-  config: PageNavigationEngineConfig,
-): Promise<PageNavigationEngine> {
+export async function createPageNavigationEngine<Component>(
+  config: PageNavigationEngineConfig<Component>,
+): Promise<PageNavigationEngine<Component>> {
   const {
     adapter,
     components,
@@ -295,6 +369,7 @@ export async function createPageNavigationEngine(
     prefetchDefaultCacheFor: PREFETCH_DEFAULT_CACHE_FOR,
     prefetchDefaultStrategy: PREFETCH_DEFAULT_STRATEGY = false,
     cacheVisitedPageData: CACHE_VISITED_PAGE_DATA = false,
+    scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
   const matchRoute = (url: string) =>
@@ -303,21 +378,24 @@ export async function createPageNavigationEngine(
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
   const uncachedPayloads = new WeakSet<object>();
+  // Prefetched URLs that another deployment answered, with that build. The visit
+  // that consumes one spends the same single reload as an ordinary navigation.
+  const stalePrefetches = new Map<string, string>();
   let _nextNavigationId = 0;
   // The newest visit whose URL is in the address bar: the last commit, or a back/forward
   // visit, which the browser has already moved to. An older visit must not commit over it.
   let _urlNavigationId = 0;
-  let _pendingResource: PageNavigationResource | null = null;
-  let _committedResource: PageNavigationResource | null = null;
+  let _pendingResource: PageNavigationResource<Component> | null = null;
+  let _committedResource: PageNavigationResource<Component> | null = null;
   let _committedDeferredRegistry: DeferredRegistry | null = null;
   let _htmlDeferredRegistry: DeferredRegistry | null = null;
   let _currentFetchUrl = window.location.pathname + window.location.search;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
-  let initialScrollPosition: { x: number; y: number } | null = null;
+  let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
-  const scrollRestoration = createScrollRestoration();
+  const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
 
-  async function resolveComponent(id: string): Promise<unknown> {
+  async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
     if (!loader) {
       throw new Error(`pages: Unknown page component '${id}'.`);
@@ -325,7 +403,7 @@ export async function createPageNavigationEngine(
     return (await loader()).default;
   }
 
-  async function resolveLayouts(componentId: string): Promise<Array<unknown>> {
+  async function resolveLayouts(componentId: string): Promise<Array<Component>> {
     const ids = layoutTree[componentId] || [];
     return Promise.all(ids.map(async (id: string) => (await components[id]()).default));
   }
@@ -333,7 +411,7 @@ export async function createPageNavigationEngine(
   async function recoverImportFailure(
     page: PageData,
     error: unknown,
-  ): Promise<PageNavigationResult> {
+  ): Promise<PageNavigationResult<Component>> {
     for (const boundary of pageBoundarySlots(config.boundaryManifest, page.component, components)) {
       const pageData: PageData = {
         ...page,
@@ -531,8 +609,14 @@ export async function createPageNavigationEngine(
     }
   }
 
-  const _resourceDeferredRegistries = new WeakMap<PageNavigationResource, DeferredRegistry>();
-  const _preservedDeferredResources = new WeakMap<DeferredRegistry, PageNavigationResource>();
+  const _resourceDeferredRegistries = new WeakMap<
+    PageNavigationResource<Component>,
+    DeferredRegistry
+  >();
+  const _preservedDeferredResources = new WeakMap<
+    DeferredRegistry,
+    PageNavigationResource<Component>
+  >();
 
   /** Route id for a non-island page that static page data can serve, or null. */
   function matchStaticPageId(fetchUrl: string): string | null {
@@ -624,6 +708,7 @@ export async function createPageNavigationEngine(
     const headers = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      ...buildHeaders(pagesBuildId()),
       Accept: 'application/json',
       Purpose: 'prefetch',
     };
@@ -638,6 +723,13 @@ export async function createPageNavigationEngine(
       return fetchPageResponse(url, { method: 'GET', headers }).then(async (result) => {
         const r = result?.response;
         if (!r || result?.redirectedTo) {
+          return null;
+        }
+        // Another deployment answered: cache nothing, so the visit that follows a
+        // hover reloads instead of rendering props this build's chunks cannot show.
+        const servedBy = r.headers.get(PAGES_BUILD_HEADER);
+        if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+          stalePrefetches.set(url, servedBy);
           return null;
         }
         if (!r.headers.get('X-VoidPages')) {
@@ -672,7 +764,7 @@ export async function createPageNavigationEngine(
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
-    restoreScroll(options._scrollPosition, hash);
+    restoreScroll(options._scrollPosition, hash, !SCROLL_RESTORATION && options._popstate === true);
   }
 
   async function loadNavigationShell(
@@ -684,7 +776,7 @@ export async function createPageNavigationEngine(
     signal: AbortSignal,
     commitTarget: NavigationCommitTarget,
     deferredRegistry: DeferredRegistry,
-  ): Promise<PageNavigationResult | undefined> {
+  ): Promise<PageNavigationResult<Component> | undefined> {
     // Page data only comes from this origin. Other http(s) URLs get a full page
     // load. Capacitor's iOS WebView uses capacitor: for local pages.
     // Unsafe schemes (javascript:, data:, ...) must never reach location.href.
@@ -724,6 +816,7 @@ export async function createPageNavigationEngine(
       Partial<Record<typeof PRESERVED_QUERY_HEADER | 'Content-Type', string>> = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      ...buildHeaders(pagesBuildId()),
       Accept: 'application/json',
     };
     if (options._preservedQuery && method !== 'GET') {
@@ -752,7 +845,17 @@ export async function createPageNavigationEngine(
       const cachedPageData = await cacheEntry.response;
       _prefetchCache.consume(fetchUrl, method);
       if (cachedPageData === null) {
-        window.location.href = url;
+        if (signal.aborted) {
+          throw abortError();
+        }
+        const staleBuild = stalePrefetches.get(fetchUrl);
+        stalePrefetches.delete(fetchUrl);
+        if (staleBuild !== undefined && !claimDeployReload(staleBuild, url)) {
+          // The last reload landed on the same old document; see the visit path below.
+          showTerminalPageError(url);
+          return undefined;
+        }
+        loadDocument(url);
         return undefined;
       }
       // Deferred initialization and adapters mutate props; retain the cached wire payload.
@@ -799,10 +902,12 @@ export async function createPageNavigationEngine(
             ? await fetchPageResponse(url, fetchOptions)
             : await fetchPages(url, fetchOptions)
           : null;
-      const response = fetched?.response ?? null;
+      let response = fetched?.response ?? null;
+      // A 307 or 308 answers a mutation with a mutation, whatever URL it lands on.
+      const answeredMethod = fetched?.method ?? method;
 
       if (pageData === undefined && !response) {
-        window.location.href = url;
+        loadDocument(url);
         return undefined;
       }
 
@@ -822,6 +927,36 @@ export async function createPageNavigationEngine(
         commitTarget.method = method;
       }
 
+      // The destination was rendered by another deployment, so this tab's chunks
+      // are gone. Treat the payload as absent: the document load below lands on the
+      // requested destination with its query and hash. A mutation has already run,
+      // so only a GET answer is allowed here, which includes the page a mutation was
+      // redirected to with a 303. A response that names no build, from an older
+      // Void, is not evidence of a new one.
+      const servedBy = response?.headers.get(PAGES_BUILD_HEADER) ?? null;
+      if (answeredMethod === 'GET' && servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+        // A newer visit owns the page now. Leaving it is not this visit's call, and
+        // neither is the reload this tab may spend.
+        if (signal.aborted) {
+          throw abortError();
+        }
+        if (claimDeployReload(servedBy, url)) {
+          response = null;
+          pageData = undefined;
+        } else {
+          // The last reload landed on the same old document, so this payload would
+          // replace the page with components that cannot load here, and reloading
+          // again would loop. Stop, and leave the tab a way out.
+          showTerminalPageError(url);
+          return undefined;
+        }
+      }
+
+      if (pageData === undefined && !response) {
+        loadDocument(url);
+        return undefined;
+      }
+
       if (response && method !== 'GET' && !response.ok) {
         throw await createActionErrorFromResponse(response, fetchUrl);
       }
@@ -838,7 +973,7 @@ export async function createPageNavigationEngine(
             pageData = staticPageData.pageData;
             deferredRegistry.setup(pageData, staticPageData.resolvedDeferred);
           } else {
-            window.location.href = url;
+            loadDocument(url);
             return undefined;
           }
         } else {
@@ -852,7 +987,7 @@ export async function createPageNavigationEngine(
       if (pageData !== undefined) {
         // Static page-data fallback already loaded the page object.
       } else if (!response) {
-        window.location.href = url;
+        loadDocument(url);
         return undefined;
       } else if (contentType.includes('application/x-ndjson')) {
         if (!response.body) {
@@ -949,11 +1084,11 @@ export async function createPageNavigationEngine(
     // Reuse the preload only if the response selects the matched page; redirects
     // or rewrites may select another. Cancellation stops waiting for the imports.
     if (!components[pageData.component]) {
-      window.location.href = url;
+      loadDocument(url);
       return undefined;
     }
-    let component: unknown;
-    let layouts: Array<unknown>;
+    let component: Component;
+    let layouts: Array<Component>;
     try {
       [component, layouts] = await Promise.race([
         matchedComponentId === pageData.component && preloadComponentPromise
@@ -991,10 +1126,10 @@ export async function createPageNavigationEngine(
   function makeCommit(
     commitTarget: NavigationCommitTarget,
     options: VisitOptions,
-    shell: Promise<PageNavigationResult | undefined>,
+    shell: Promise<PageNavigationResult<Component> | undefined>,
     deferredRegistry: DeferredRegistry,
     resourceId: number,
-    getResource: () => PageNavigationResource,
+    getResource: () => PageNavigationResource<Component>,
   ): () => Promise<boolean> {
     let committed = false;
     return async () => {
@@ -1087,7 +1222,11 @@ export async function createPageNavigationEngine(
 
       requestAnimationFrame(() => {
         if (!preserveScroll) {
-          restoreScroll(options._scrollPosition, commitTarget.hash);
+          restoreScroll(
+            options._scrollPosition,
+            commitTarget.hash,
+            !SCROLL_RESTORATION && options._popstate === true,
+          );
         }
       });
       return true;
@@ -1095,8 +1234,8 @@ export async function createPageNavigationEngine(
   }
 
   let initialPageData = readInitialPageData();
-  let initialComponent: unknown;
-  let initialLayouts: Array<unknown>;
+  let initialComponent: Component;
+  let initialLayouts: Array<Component>;
   try {
     [initialComponent, initialLayouts] = await Promise.all([
       resolveComponent(initialPageData.component),
@@ -1135,7 +1274,7 @@ export async function createPageNavigationEngine(
   _committedDeferredRegistry = initialDeferredRegistry;
   _htmlDeferredRegistry = initialDeferredRegistry;
 
-  const engine: PageNavigationEngine = {
+  const engine: PageNavigationEngine<Component> = {
     _hoverDelay: PREFETCH_HOVER_DELAY,
     _prefetchDefaultStrategy: PREFETCH_DEFAULT_STRATEGY,
     initialPageData,
@@ -1218,7 +1357,7 @@ export async function createPageNavigationEngine(
         controller.abort(abortError());
         deferredRegistry.dispose();
       };
-      const resource: PageNavigationResource = {
+      const resource: PageNavigationResource<Component> = {
         id,
         url,
         fetchUrl: effectiveFetchUrl,
@@ -1266,6 +1405,7 @@ export async function createPageNavigationEngine(
           link.rel = 'prefetch';
           link.href = url;
           link.as = 'document';
+          // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
           document.head.appendChild(link);
         }
         return Promise.resolve(undefined);
@@ -1317,16 +1457,17 @@ export async function createPageNavigationEngine(
     },
 
     commitInitialRender() {
-      const saved = initialScrollPosition;
-      initialScrollPosition = null;
+      const saved = initialScroll;
+      initialScroll = null;
       scrollRestoration.commit();
       if (saved && _nextNavigationId === 0) {
-        window.scrollTo(saved.x, saved.y);
+        // A reset runs after the render, once a client-rendered page has its hash target.
+        restoreScroll(saved === 'reset' ? null : saved, window.location.hash, saved === 'reset');
       }
     },
 
     start() {
-      initialScrollPosition = scrollRestoration.start();
+      initialScroll = scrollRestoration.start();
 
       initClientHead(initialPageData.head);
 
@@ -1345,16 +1486,33 @@ export async function createPageNavigationEngine(
         delete deferredWindow.__deferredQueue;
       }
 
+      if (!SCROLL_RESTORATION) {
+        // A document resumed from the back-forward cache keeps its old offset, and the
+        // browser may not dispatch popstate for it.
+        window.addEventListener('pageshow', (e) => {
+          if (!e.persisted) {
+            return;
+          }
+          if (scrollRestoration.ready) {
+            restoreScroll(null, window.location.hash, true);
+          } else {
+            // The initial render has not committed, so its hash target may not exist yet.
+            initialScroll = 'reset';
+          }
+        });
+      }
+
       window.addEventListener('popstate', (e) => {
         const url = window.location.pathname + window.location.search + window.location.hash;
         const saved = scrollRestoration.pop(e.state);
         if (!scrollRestoration.ready && url === initialUrl) {
-          initialScrollPosition = saved;
+          // With restoration off, an unkeyed state keeps the reset the document load found.
+          initialScroll = SCROLL_RESTORATION ? saved : (saved ?? initialScroll);
           return;
         }
         const options = {
           preserveState: true,
-          _scrollPosition: saved,
+          _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
         };
         if (popStateHandler) {

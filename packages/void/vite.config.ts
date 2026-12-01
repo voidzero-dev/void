@@ -141,6 +141,8 @@ export default defineConfig({
       'src/pages/serialize.ts',
       'src/pages/islands-plugin.ts',
       'src/cli/cli.ts',
+      // Runs `db execute --json` and `deploy --json` with stdout kept for the result.
+      'src/cli/json-command-process.ts',
       // Stable entry that deploy spawns as an isolated child.
       'src/cli/env-schema-probe.ts',
       // Private typed Cloudflare transport, spawned by deployment orchestrators.
@@ -182,6 +184,8 @@ export default defineConfig({
         '@cloudflare/containers',
       ],
       onlyBundle: [
+        // Ship the standalone converter without the project migration CLI and its dependencies.
+        '@cloudflare/autoconfig',
         'fdir',
         'picomatch',
         'tinyglobby',

@@ -5,7 +5,7 @@ outline: deep
 
 # Resource Inference
 
-Void automatically detects which Cloudflare resources your project uses by scanning source files at startup. In most cases, there is no manual configuration. Use a resource in code, and Void provisions the matching binding for local development.
+Void configures Cloudflare bindings from the imports and environment bindings your app uses.
 
 ## Detected Bindings
 

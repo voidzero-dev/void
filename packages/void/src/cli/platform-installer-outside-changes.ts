@@ -1,14 +1,15 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { PlatformInstallationManifest } from '@void/platform';
 import type { PlatformRuntime } from '@void/platform/installer';
-import { confirm, isCancel, log } from '@voidzero-dev/vite-plus-prompts';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
+import { confirm, isCancel, log } from './interactive-prompts.ts';
 import { note } from './output.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { PLATFORM_WORKERS_PERMISSION } from './platform-credential-label.ts';
 import {
   interruptedWorkerCutover,
-  workerCutoverUpdatesSecrets,
+  workerCutoverRollsForward,
 } from './platform-installer-cutover.ts';
 import {
   platformWorkerVersionHasTriggerRecord,
@@ -67,7 +68,7 @@ function unreadablePlatformWorker(workerName: string, error: unknown): Error {
       `platform: Void cannot read the platform Worker ${workerName} (${answer}), so it cannot find changes made outside Void.`,
       NO_WORKER_CHANGED,
       status === 401 || status === 403
-        ? 'Make sure that the Cloudflare API token has Account → Workers Scripts → Edit for this account. Then run the command again.'
+        ? `Make sure that the Cloudflare API token has ${PLATFORM_WORKERS_PERMISSION} for this account. Then run the command again.`
         : 'Run the command again.',
     ].join(' '),
     { cause: error },
@@ -118,7 +119,7 @@ function needsReviewUpload(change: PlatformWorkerOutsideChange): boolean {
  * The earlier version of each Worker that the installer makes active again
  * before it deploys. A run that stopped during a Worker cutover left Void's
  * version active, and the next run first restores the earlier one. Like the
- * installer, retain rotated credentials or a configurable sign-in transition
+ * installer, retain a class migration, rotated credentials, or a configurable sign-in transition
  * that already requires sign-in. Every Worker that this check reads exists,
  * so the installation had Workers before.
  */
@@ -129,7 +130,7 @@ async function restoredPlatformWorkerVersions(
   const cutover = interruptedWorkerCutover(installation.manifest);
   if (
     !cutover ||
-    workerCutoverUpdatesSecrets(installation.manifest, cutover.generation) ||
+    workerCutoverRollsForward(installation.manifest, cutover.generation) ||
     (installation.manifest.deployment.authentication.configurable !== true &&
       runtime.manifest.authenticationProtocolVersion === 1 &&
       (await installation.readAuthenticationState?.())?.sessionsRequired === true)

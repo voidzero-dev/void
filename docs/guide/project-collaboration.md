@@ -22,10 +22,7 @@ and remain independent of a member's login session, so collaborators and
 project administrators deploy with their own account instead of minting a
 durable owner credential.
 
-The owner's plan, limits, and suspension state govern the project. A member's
-own plan does not change the project's available usage, and acting through a
-collaborator does not bypass an owner suspension. A project administrator is
-not an installation administrator and receives no platform-wide access.
+The owner’s plan, limits, and suspension status apply to everyone working on the project. Project administrators manage only that project.
 
 ## Invite a Registered User
 

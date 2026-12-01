@@ -13,7 +13,7 @@ type IslandCssApp = {
   /** The adapter's plugin export in `dist/plugin.mjs`, e.g. `voidReact`. */
   pluginName: string;
   /** App files by path. `index` and `about` must ship no JavaScript. */
-  files: Record<string, string>;
+  files: Record<string, string> | ((root: string) => Record<string, string>);
   /** Rules (as minified CSS) every page must link, found once in the client build. */
   expectedCss: Array<string>;
   /** Extra assertions for each page. */
@@ -38,7 +38,7 @@ function stylesheetHrefs(html: string): Array<string> {
 export function buildIslandApp(app: Omit<IslandCssApp, 'expectedCss' | 'check' | 'checkBuild'>): {
   root: string;
   page(file: string): { html: string; css: string };
-  /** The text of every built file under `dist/<dir>`, by path. */
+  /** The text of every built file under `dist/<dir>`, keyed by its URL-style relative path. */
   output(dir: 'client' | 'ssr'): Map<string, string>;
   cleanup(): void;
 } {
@@ -55,7 +55,7 @@ export default { plugins: [voidPlugin(), ${app.pluginName}(), voidMarkdown()] };
 export default defineConfig({ output: 'static', worker: { compatibility_date: '2026-02-24' } });
 `,
       'pages/about.md': '---\ntitle: About\n---\n\n# About\n',
-      ...app.files,
+      ...(typeof app.files === 'function' ? app.files(root) : app.files),
     };
     for (const [file, content] of Object.entries(files)) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
@@ -82,7 +82,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       const files = new Map<string, string>();
       for (const file of readdirSync(out, { recursive: true, encoding: 'utf8' })) {
         if (file.endsWith('.js') || file.endsWith('.css') || file.endsWith('.html')) {
-          files.set(file, readFileSync(join(out, file), 'utf8'));
+          files.set(file.replaceAll('\\', '/'), readFileSync(join(out, file), 'utf8'));
         }
       }
       return files;

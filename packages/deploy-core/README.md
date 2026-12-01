@@ -6,6 +6,6 @@ This package works in Node.js and Cloudflare Workers. To deploy an application, 
 
 ## Documentation
 
-See [Deployment](https://void.cloud/guide/deployment) for deploying an app and [Platform Development](https://void.cloud/guide/platform-development) for building a runtime or adapter.
+See [Deployment](https://void.cloud/guide/deployment) for deploying an app and [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/README.md) for building a runtime or adapter.
 
 Read the [Void documentation](https://void.cloud) online or use the Markdown guides and references in `node_modules/void/docs/`, included with the `void` package.

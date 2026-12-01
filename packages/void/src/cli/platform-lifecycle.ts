@@ -5,16 +5,8 @@ import {
   normalizeInstallationSlug,
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
-import {
-  confirm,
-  isCancel,
-  log,
-  outro,
-  password,
-  select,
-  text,
-} from '@voidzero-dev/vite-plus-prompts';
 import { resolve } from 'pathslash';
+import { confirm, isCancel, log, outro, password, select, text } from './interactive-prompts.ts';
 import { Buffer } from './node-buffer.ts';
 import { printSuccess, cliCommandName, formatUrl, note, pc } from './output.ts';
 import {
@@ -90,6 +82,7 @@ import {
   savePlatformInstallChoices,
   removeSavedPlatformInstallPlan,
 } from './platform-saved-plans.ts';
+import { assertPlatformSecurityAuditsSupported } from './platform-security-audits.ts';
 import {
   completePlatformSetupDraft,
   isPlatformSetupDraft,
@@ -261,6 +254,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           !args.dedicatedZoneSpecified &&
           args.dashboardUrl === undefined &&
           !args.customDomains &&
+          !args.securityAudits &&
           args.runtimeLogs === undefined &&
           args.storageLocation === undefined
             ? listSavedPlatformInstallPlans().filter(
@@ -401,15 +395,16 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
   const recorded = existing?.deployment;
   if (
     existing &&
+    recorded &&
     isPlatformSetupDraft(existing) &&
     ((args.applicationDomain &&
-      normalizeApplicationDomain(args.applicationDomain) !== recorded!.application.baseDomain) ||
-      (args.zone && normalizeApplicationDomain(args.zone) !== recorded!.application.zoneName) ||
-      (args.workersDev && !!recorded!.application.zoneName) ||
+      normalizeApplicationDomain(args.applicationDomain) !== recorded.application.baseDomain) ||
+      (args.zone && normalizeApplicationDomain(args.zone) !== recorded.application.zoneName) ||
+      (args.workersDev && !!recorded.application.zoneName) ||
       (args.controlPlaneDomain &&
         normalizeApplicationDomain(args.controlPlaneDomain) !==
-          recorded!.controlPlane.apiHostname) ||
-      (args.dedicatedZone && !recorded!.application.dedicatedZone))
+          recorded.controlPlane.apiHostname) ||
+      (args.dedicatedZone && !recorded.application.dedicatedZone))
   ) {
     throw new Error(
       'platform: These options differ from the saved setup. Resume its recorded configuration or choose another installation name.',
@@ -797,6 +792,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       controlPlaneDomain,
       ...(args.dashboardUrl !== undefined ? { dashboardUrl: args.dashboardUrl } : {}),
       ...(args.customDomains ? { customDomains: true } : {}),
+      ...(args.securityAudits ? { securityAudits: true } : {}),
       dedicatedZone,
       displayName,
       ...(externalHyperdrive ? { externalHyperdrive } : {}),
@@ -823,6 +819,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       createPlatformInstallPlan(client, planInput, existing, planOptions),
     );
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
+    assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
     assertPlatformStorageSupported(plan.deployment, runtime.manifest);
     const commandOptions = {
       commandName: cliCommandName(),
@@ -834,6 +831,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       controlPlaneDomain,
       ...(args.dashboardUrl !== undefined ? { dashboardUrl: args.dashboardUrl } : {}),
       ...(args.customDomains ? { customDomains: true } : {}),
+      ...(args.securityAudits ? { securityAudits: true } : {}),
       dedicatedZone,
       workersDev,
       authConfig: args.authConfig,
@@ -1010,7 +1008,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     removeSavedPlatformInstallPlan({ ...args, account: accountId, name: installationSlug });
     const setupManifest = existing;
     const credentialSetup = isPlatformSetupDraft(existing);
-    const values: Record<string, string> = { ...checkpoint };
+    const values = { ...checkpoint };
     if (managementAccess) {
       // A verified management token replaces an older, separately collected Access token.
       delete values.accessManagementToken;

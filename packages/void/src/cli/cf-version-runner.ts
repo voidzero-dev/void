@@ -15,6 +15,7 @@ import { dirname, join } from 'pathslash';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import {
   CF_VERSION_SOURCE_MAX_OUTPUT_BYTES,
+  readCfPreviewDeployOutput,
   readCfUploadOutput,
   safePositional,
 } from './cf-command-values.ts';
@@ -60,7 +61,7 @@ function publishesWorkerSettings(message: string | undefined): boolean {
   );
 }
 
-function parseJson(value: string): unknown {
+function parseJson(value: string) {
   try {
     return JSON.parse(value) as unknown;
   } catch {
@@ -638,7 +639,10 @@ export function createCfVersionRunner(options: {
               }
               const numbers = next.versions.map((item) => item.number);
               if (Math.min(...numbers) <= last) {
-                return failed('The Cloudflare Worker version history changed during inspection.');
+                return {
+                  ...failed('The Cloudflare Worker version history changed during inspection.'),
+                  failure: 'version-history-changed',
+                };
               }
               versions.push(...next.versions);
               last = Math.max(...numbers);
@@ -650,7 +654,10 @@ export function createCfVersionRunner(options: {
               }
             }
           } else if (Math.max(...secondNumbers) >= Math.min(...firstNumbers)) {
-            return failed('The Cloudflare Worker version history changed during inspection.');
+            return {
+              ...failed('The Cloudflare Worker version history changed during inspection.'),
+              failure: 'version-history-changed',
+            };
           }
         }
       }
@@ -727,6 +734,25 @@ export function createCfVersionRunner(options: {
           command.capture,
         ),
       );
+    }
+
+    if (operation.type === 'previews.deploy') {
+      if (operation.workerName !== workerName) {
+        return failed('The Cloudflare preview target changed.');
+      }
+      const verified = await verifyResources(output.directory);
+      if (!isCleanCloudflareExit(verified)) {
+        return verified;
+      }
+      // One argv item, so a name that starts with "-" is never read as a flag.
+      const deployed = await run(
+        ['previews', 'deploy', '--prebuilt', `--preview-name=${operation.previewName}`],
+        command.capture,
+      );
+      if (!isCleanCloudflareExit(deployed)) {
+        return deployed;
+      }
+      return { ...deployed, data: readCfPreviewDeployOutput(deployed.data) };
     }
 
     if (operation.type === 'versions.deploy') {

@@ -1,7 +1,6 @@
 import {
   chmodSync,
   closeSync,
-  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -10,7 +9,6 @@ import {
 } from 'node:fs';
 import { join } from 'pathslash';
 import type { Plugin, PluginOption, ViteDevServer } from 'vite';
-import { voidWarn } from './log.ts';
 
 /**
  * Whether Vite is resolving the server that Vitest creates to run tests, whatever its `--mode`.
@@ -214,38 +212,4 @@ export function devTriggerSecretGuardPlugin(): Plugin {
       });
     },
   };
-}
-
-/**
- * Warn when the project's `package.json` does not declare `"type": "module"`.
- *
- * Vite's default `configLoader: "bundle"` bundles `vite.config.ts`,
- * externalizes deps, and then loads the bundle. When `package.json` is non-ESM
- * the bundle is written as `.js` and loaded via CJS `require()`, which throws
- * `ERR_REQUIRE_ASYNC_MODULE` if any externalized dep's ESM graph contains
- * top-level await. `@cloudflare/vite-plugin` (which voidPlugin pulls in) has
- * exactly such a TLA, so non-ESM consumers hit this on every Vite invocation.
- *
- * Runs once per Vite process (factory time), single sync read.
- */
-export function warnIfPackageJsonIsNotEsm(root: string): void {
-  const pkgPath = join(root, 'package.json');
-  if (!existsSync(pkgPath)) {
-    return;
-  }
-  let pkg: { type?: unknown };
-  try {
-    pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { type?: unknown };
-  } catch {
-    return;
-  }
-  if (pkg.type === 'module') {
-    return;
-  }
-  voidWarn(
-    'package.json is missing `"type": "module"`. Vite\'s default config loader ' +
-      'will fail with ERR_REQUIRE_ASYNC_MODULE on transitive top-level await ' +
-      '(e.g. @cloudflare/vite-plugin). Add `"type": "module"` to package.json, ' +
-      'or run vite build with `--configLoader runner`.',
-  );
 }

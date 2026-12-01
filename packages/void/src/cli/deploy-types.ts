@@ -30,6 +30,8 @@ import type { DeploymentPlatform } from './project.ts';
 import type { provisionCloudflareResources } from './provision.ts';
 import type { DeployEvent, DeployTargetAdapter } from './types.ts';
 
+export type DeployVerification = { ok: true; reason?: never } | { ok: false; reason: string };
+
 export type RunDeployOptions = {
   /** Accepted the existing-Worker handoff in this invocation. */
   reuseExistingWorker?: boolean;
@@ -50,6 +52,18 @@ export type RunDeployOptions = {
   requireEmail?: boolean;
   /** Publish an existing Durable Object Worker atomically after explicit operator choice. */
   atomic?: boolean;
+  /**
+   * Create or update this named Cloudflare Preview instead of deploying production.
+   * `--platform cloudflare` only; production traffic is never changed.
+   */
+  preview?: string;
+  /** Print the deployment result as one JSON record on stdout; logs go to stderr. */
+  json?: boolean;
+  /**
+   * Internal: receives the `--json` result record. Only the `--json` child process sets it; its
+   * stdout is the parent's stderr.
+   */
+  writeResult?: (text: string) => void;
   /**
    * `CF_ACCESS_READINESS_ORIGIN` as recorded before project code ran (`null` when unset).
    * `--platform cloudflare` only.

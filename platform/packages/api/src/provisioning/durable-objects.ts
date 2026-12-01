@@ -314,8 +314,12 @@ export async function prepareManagedDurableObjects(
       }
       const resource = (await getProjectResources(tx, projectId)).find(
         (value) => value.type === 'durable-object' && value.binding_name === binding.className,
-      )!;
-      if (resource.cf_id !== worker || resource.metadata.dispatchNamespace !== namespace(env)) {
+      );
+      if (
+        !resource ||
+        resource.cf_id !== worker ||
+        resource.metadata.dispatchNamespace !== namespace(env)
+      ) {
         throw new Error('Custom Durable Object resource identity differs from this installation.');
       }
       let bindings = await readBindings(env, worker);
@@ -477,8 +481,26 @@ export async function storeDurableObjectSnapshot(
     .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)));
 }
 
+/**
+ * The application modules a stored release snapshot holds (`bundle_stored`).
+ * Security scans read a recovered inline deploy from here (design doc 0095, M10).
+ */
+export async function loadStoredWorkerModules(
+  env: Pick<
+    Env,
+    'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
+  >,
+  projectId: string,
+  deploymentId: string,
+): Promise<Array<WorkerModule>> {
+  return (await loadSnapshot(env, projectId, deploymentId)).modules;
+}
+
 async function loadSnapshot(
-  env: Env,
+  env: Pick<
+    Env,
+    'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
+  >,
   projectId: string,
   deploymentId: string,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
@@ -614,7 +636,7 @@ async function restoreObject(
         }
         bytesByHash.set(hash, {
           bytes: new Uint8Array(await object.arrayBuffer()),
-          contentType: contentTypes.get(hash)!,
+          contentType: contentTypes.get(hash) ?? 'application/octet-stream',
         });
       }
       const jwt = await uploadAssetBuckets(

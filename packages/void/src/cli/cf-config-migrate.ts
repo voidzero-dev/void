@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { convertWranglerConfig } from '@cloudflare/autoconfig/wrangler-to-cf';
+import type { MigrationFollowUp, OutputValue } from '@cloudflare/autoconfig/wrangler-to-cf';
 import {
   bindings,
   CloudflareConfigSchema,
@@ -6,8 +8,6 @@ import {
   triggers,
 } from '@cloudflare/config';
 import { isRecord } from '@void/deploy-core';
-import { convertWranglerConfig } from './cf-config-convert/config-converter.ts';
-import type { MigrationFollowUp, OutputValue } from './cf-config-convert/types.ts';
 
 type JsonObject = Record<string, unknown>;
 
@@ -24,14 +24,11 @@ function empty(value: unknown): boolean {
   );
 }
 
-function normalizeQueueConcurrency(raw: JsonObject): JsonObject {
-  const queues = record(raw.queues);
-  if (!Array.isArray(queues?.consumers)) {
-    return { ...raw };
-  }
-  return {
-    ...raw,
-    queues: {
+function normalizeQueueConcurrency(raw: JsonObject) {
+  const result = { ...raw };
+  const queues = record(result.queues);
+  if (Array.isArray(queues?.consumers)) {
+    result.queues = {
       ...queues,
       consumers: queues.consumers.map((value: unknown) => {
         const consumer = record(value);
@@ -42,8 +39,9 @@ function normalizeQueueConcurrency(raw: JsonObject): JsonObject {
         const { max_concurrency: _automatic, ...rest } = consumer;
         return rest;
       }),
-    },
-  };
+    };
+  }
+  return result;
 }
 
 /** Remove build-only fields and settings translated into cf's typed config below. */
@@ -211,11 +209,6 @@ function assertHandledFollowUps(followUps: Array<MigrationFollowUp>): void {
     if (!item.blocking) {
       continue;
     }
-    // We consume only Worker settings for prebuilt output, never the generated Vite config.
-    // Upgrading that unused config's plugin is unnecessary; keep other follow-ups blocking.
-    if (item.code === 'vite-plugin-install-disabled' && item.sourcePath === undefined) {
-      continue;
-    }
     const path = item.sourcePath ?? item.code;
     const handled =
       ((path === 'assets.directory' || /^env\.[^.]+\.assets\.directory$/.test(path)) &&
@@ -230,15 +223,21 @@ function assertHandledFollowUps(followUps: Array<MigrationFollowUp>): void {
   }
 }
 
-function durableObjectExports(raw: JsonObject): JsonObject {
+type DurableObjectExport = { type: 'durable-object' } & (
+  | { storage: 'legacy-kv' | 'sqlite' }
+  | { state: 'renamed'; renamedTo: string }
+  | { state: 'deleted' }
+);
+
+function durableObjectExports(raw: JsonObject) {
+  const exports: Record<string, DurableObjectExport> = {};
   const migrations = raw.migrations;
   if (migrations === undefined || (Array.isArray(migrations) && migrations.length === 0)) {
-    return {};
+    return exports;
   }
   if (!Array.isArray(migrations) || !migrations.every((entry) => record(entry))) {
     throw new Error('Invalid Durable Object migrations in the built Cloudflare config.');
   }
-  const exports: JsonObject = {};
   for (const migration of migrations as Array<JsonObject>) {
     const known = new Set([
       'tag',
@@ -370,13 +369,15 @@ function containersFromWrangler(raw: JsonObject, exports: JsonObject): Array<Jso
   });
 }
 
-// oxlint-disable-next-line quality/no-chained-type-assertions -- The config converter supplies the arguments for the dynamically selected Cloudflare helper.
+// oxlint-disable-next-line quality/no-chained-type-assertions, quality/no-known-value-widening -- The config converter supplies the arguments for the dynamically selected Cloudflare helper.
 const configHelpers = { bindings, exports: workerExports, triggers } as unknown as Record<
   string,
+  // oxlint-disable-next-line quality/no-unknown-returns -- The selected helper determines its output at runtime.
   Record<string, (...args: Array<unknown>) => unknown>
 >;
 
 /** Build the value that the converter describes, calling cf's config helpers where it names one. */
+// oxlint-disable-next-line quality/no-unknown-returns -- Preserve the selected helper's output in the generated config.
 function outputValue(value: OutputValue): unknown {
   if (value === null || typeof value !== 'object') {
     return value;
@@ -399,19 +400,21 @@ function outputValue(value: OutputValue): unknown {
   );
 }
 
+interface WranglerTranslation {
+  config: unknown;
+  followUps: Array<MigrationFollowUp>;
+}
+
 /**
  * Translate Wrangler-format settings to a parsed cf configuration and the follow-ups that the
  * converter could not translate. `mode` selects a Wrangler environment by name.
  */
-export function translateWranglerConfig(
-  raw: JsonObject,
-  mode: string,
-): { config: unknown; followUps: Array<MigrationFollowUp> } {
+export function translateWranglerConfig(raw: JsonObject, mode: string): WranglerTranslation {
   // Settings are JSON: a key without a value is absent. The copy also keeps the converter from
   // sharing objects with the caller.
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- Normalize the value to the JSON configuration written to disk.
   const serialized = JSON.parse(JSON.stringify(raw)) as JsonObject;
-  const converted = convertWranglerConfig(serialized, 'vite', []);
+  const converted = convertWranglerConfig(serialized, { bundler: 'vite' });
   const branch = converted.environments.get(mode) ?? converted.base;
   const input = record(outputValue(branch.config));
   const worker = record(input?.worker);

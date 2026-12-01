@@ -1,6 +1,6 @@
-import { select, text, isCancel, cancel, confirm } from '@voidzero-dev/vite-plus-prompts';
 import { getSiteDomain } from './auth.ts';
 import type { ProjectResponse } from './client.ts';
+import { select, text, isCancel, cancel, confirm } from './interactive-prompts.ts';
 import { validateProjectSlug } from './project-slug.ts';
 
 type SelectResult = {
@@ -74,7 +74,10 @@ export async function promptProjectSelection(
     return { action: 'create' };
   }
 
-  const project = projects.find((p) => p.id === result)!;
+  const project = projects.find((p) => p.id === result);
+  if (!project) {
+    throw new Error('The selected project is unavailable.');
+  }
   if (options.confirmExisting) {
     const confirmed = await confirm({
       message:

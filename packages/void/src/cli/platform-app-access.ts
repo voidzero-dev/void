@@ -10,8 +10,8 @@ import type {
   PlatformAppAccessSetup,
   PlatformDeploymentManifest,
 } from '@void/platform';
-import { confirm, log, multiselect, password, select } from '@voidzero-dev/vite-plus-prompts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { confirm, log, multiselect, password, select } from './interactive-prompts.ts';
 import {
   PlatformAccessClient,
   platformAccessIdentityProvider,
@@ -468,13 +468,14 @@ export async function turnOffInstalledProjectZeroTrust(
     redirect: 'manual',
     signal: AbortSignal.timeout(60_000),
   });
-  let result: {
+  type TurnOffResponse = {
     turnedOff?: boolean;
     usersExist?: boolean;
     installationId?: string;
     error?: string;
     code?: string;
-  } = {};
+  };
+  let result: TurnOffResponse = {};
   try {
     result = await response.json<typeof result>();
   } catch {

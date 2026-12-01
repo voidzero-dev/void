@@ -62,7 +62,7 @@ When set, those conventions move under the configured directory:
 { "sourceDir": "src" }
 ```
 
-With that config, Void reads `src/pages`, `src/routes`, `src/db/schema.ts`, `src/db/migrations`, `src/auth.ts`, and `src/env.ts`. Project files such as `void.config.ts`, `vite.config.ts`, `package.json`, `tsconfig.json`, `public/`, and the local-only `.env` stay at the project root. Void does not scan both locations; if source conventions exist in both places during dev/build, remove one copy so the active source tree is unambiguous.
+With that config, Void reads `src/pages`, `src/routes`, `src/db/schema.ts`, `src/db/migrations`, `src/auth.ts`, and `src/env.ts`. Project files such as `void.config.ts`, `vite.config.ts`, `package.json`, `tsconfig.json`, `public/`, and the local-only `.env` stay at the project root. Keep source files in the configured directory. Duplicate conventions at the root and under `sourceDir` cause a build error.
 
 ### `ai`
 
@@ -144,7 +144,7 @@ Database backend. Omit for D1/SQLite (default). Set to `"pg"` or `"mysql"` for a
 | `"pg"`      | PostgreSQL via Hyperdrive; bring your own database      |
 | `"mysql"`   | MySQL via Hyperdrive; bring your own database           |
 
-Use an object to also set how Drizzle names columns declared without a name:
+Use an object to set database options:
 
 ```json
 {
@@ -157,6 +157,7 @@ Use an object to also set how Drizzle names columns declared without a name:
 | `dialect`         | `"sqlite"` (default), `"pg"`, `"mysql"` | Database backend. `"sqlite"` is D1                                                                                                                                                         |
 | `casing`          | `"snake_case"`, `"camelCase"`           | [Drizzle casing](https://orm.drizzle.team/docs/sql-schema-declaration#camel-and-snake-casing) for `void/db` queries and `void db` commands. Omit to use each key as its column name        |
 | `readReplication` | `boolean` (optional)                    | D1 only. Enable (`true`) or disable (`false`) [read replication](../guide/database/d1.md#read-replication) on deployment. Omit to preserve existing settings; new databases default to off |
+| `authDateType`    | `"timestamp"`, `"datetime"`             | MySQL only. Type used for generated [auth date columns](../guide/database/mysql.md#auth-date-columns). Omit to use `TIMESTAMP(3)`. New MySQL starters set `"datetime"`.                    |
 
 When using an external database:
 
@@ -293,7 +294,7 @@ Deploy target runtime. Defaults to `"cloudflare"`.
 
 Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
 
-Void-managed WebSocket route files (`*.ws.ts`) are Cloudflare-only because they compile to Durable Objects. The `void/ws` subpath itself is not blocked on non-CF targets so client-side `connect()` code can still be bundled where a browser-like `WebSocket` runtime is available.
+WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target.
 
 ```json
 { "target": "node" }
@@ -301,7 +302,7 @@ Void-managed WebSocket route files (`*.ws.ts`) are Cloudflare-only because they 
 
 ### `storage.locationHint`
 
-Choose a preferred region when Void creates your app's R2 bucket, on either a Void platform or a direct Cloudflare deployment:
+If most of your users are in Asia Pacific, you can ask Cloudflare to create your app’s R2 bucket near them. Set `locationHint` before the first deployment that uses R2. This works on both direct Cloudflare and Void platform deployments.
 
 ```json
 { "storage": { "locationHint": "apac" } }
@@ -309,7 +310,7 @@ Choose a preferred region when Void creates your app's R2 bucket, on either a Vo
 
 Supported hints are `apac` (Asia Pacific), `eeur` (Eastern Europe), `enam` (Eastern North America), `weur` (Western Europe), `wnam` (Western North America), and `oc` (Oceania). Cloudflare treats these as [best-effort location hints](https://developers.cloudflare.com/r2/reference/data-location/), not data residency guarantees.
 
-The project setting overrides the platform's default. Without either, Cloudflare chooses automatically. This only affects new buckets: changing the hint never moves or replaces an existing bucket. Apps that do not use R2 create no bucket.
+Void uses your project’s hint first, then the platform default. If neither is set, Cloudflare chooses the location. Changing the hint later leaves existing buckets where they are. Void creates a bucket only for apps that use R2.
 
 ### `worker`
 
@@ -352,7 +353,7 @@ Managed deployments include `worker.vars` as plain-text bindings. A remote secre
 
 ### `cloudflare`
 
-The complete Cloudflare Worker configuration for direct Cloudflare builds and deployment. Put custom bindings, `name`, `account_id`, routes, services, vars, migrations, and any other Cloudflare fields here. Void passes these fields through to the generated Cloudflare build configuration. Settings you edit here take precedence over values Void previously recorded in `void.lock.json`.
+The complete Cloudflare Worker configuration for direct Cloudflare builds and deployment. Put custom bindings, `name`, `account_id`, routes, services, vars, migrations, and any other Cloudflare fields here. Settings you edit here take precedence over values Void previously recorded in `void.lock.json`.
 
 ```ts
 // Inside defineConfig({ ... })
@@ -622,4 +623,4 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 
 #### `inference.outputDir`
 
-Output directory for static deploys, relative to the project root. Only relevant when `inference.appType` is `"spa"` or `"static"`. Defaults to `"dist"`, or `"dist/client"` when the project depends on `void`, because `voidPlugin()` writes browser files there and server files to `dist/ssr`.
+Set this to the directory your build writes, relative to the project root, when `inference.appType` is `"spa"` or `"static"`. The default is `dist`. In an app that depends on `void`, the default is `dist/client`, where `voidPlugin()` builds the browser files.

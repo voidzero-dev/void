@@ -44,6 +44,8 @@ export type PlatformRuntimeManifest = Readonly<{
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
   storageLocationHint?: 1;
+  /** The runtime ships the `SecurityScanScheduler` class and reads `capabilities.securityAudits`. */
+  securityAudits?: 1;
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution?: 1;
   authenticationProtocolVersion?: 1;
@@ -113,6 +115,9 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (root.runtimeLogs !== undefined && root.runtimeLogs !== 1) {
     throw new Error('Unsupported runtime logs protocol.');
   }
+  if (root.securityAudits !== undefined && root.securityAudits !== 1) {
+    throw new Error('Unsupported security audits protocol.');
+  }
   if (root.deploymentExecution !== undefined && root.deploymentExecution !== 1) {
     throw new Error('Unsupported deployment execution protocol.');
   }
@@ -132,16 +137,15 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (artifactsValue.emailGateway !== undefined && root.emailProtocolVersion !== 1) {
     throw new Error('An emailGateway runtime artifact requires email protocol version 1.');
   }
-  const artifactNames = [
-    'api',
-    'dispatch',
-    'proxy',
-    'tail',
-    ...(artifactsValue.emailGateway === undefined ? [] : ['emailGateway']),
-  ] as const;
-  const artifacts = Object.fromEntries(
-    artifactNames.map((name) => [name, parseArtifact(artifactsValue[name], name)]),
-  ) as PlatformRuntimeManifest['artifacts'];
+  const artifacts = {
+    api: parseArtifact(artifactsValue.api, 'api'),
+    dispatch: parseArtifact(artifactsValue.dispatch, 'dispatch'),
+    proxy: parseArtifact(artifactsValue.proxy, 'proxy'),
+    tail: parseArtifact(artifactsValue.tail, 'tail'),
+    ...(artifactsValue.emailGateway === undefined
+      ? {}
+      : { emailGateway: parseArtifact(artifactsValue.emailGateway, 'emailGateway') }),
+  } satisfies PlatformRuntimeManifest['artifacts'];
   let assets: PlatformRuntimeManifest['assets'];
   if (root.assets !== undefined) {
     const assetsValue = record(root.assets, 'runtime manifest assets');
@@ -234,6 +238,7 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
+    ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),
     ...(root.deploymentExecution === 1 ? { deploymentExecution: 1 as const } : {}),
     ...(assets ? { assets } : {}),
     ...(root.authenticationProtocolVersion === 1

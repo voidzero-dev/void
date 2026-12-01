@@ -9,14 +9,15 @@ import type {
   CloudflareCommandRunner,
   ApprovedCloudflareKvBinding,
 } from '@void/deploy-cloudflare';
-import { confirm, isCancel, log } from '@voidzero-dev/vite-plus-prompts';
 import { applyEdits, modify, parse } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { basename, join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
+import { isUnchangedDeploySeed } from '../config-write.ts';
 import { isVersionIdChain } from './cloudflare-candidate.ts';
 import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
+import { confirm, isCancel, log } from './interactive-prompts.ts';
 import { readDeploymentPlatform, writeDeploymentPlatform } from './project.ts';
 
 const LINK_FILE = '.void/cloudflare-link.json';
@@ -119,6 +120,14 @@ export function completeCloudflareLink(root: string): void {
   }
 }
 
+type LinkedWorkerPatch = Partial<
+  Pick<ExistingCloudflareWorker['runtime'], 'compatibility_date' | 'compatibility_flags' | 'limits'>
+> & {
+  account_id: string;
+  keep_vars: boolean;
+  version_metadata?: { binding: string };
+};
+
 export async function prepareExistingCloudflareDeploy(options: {
   root: string;
   configPath: string;
@@ -152,8 +161,9 @@ export async function prepareExistingCloudflareDeploy(options: {
     runWrangler: options.runWrangler,
     configPath: options.configPath,
     workerName: config.name,
+    accountId: options.accountId,
   });
-  const patch: Record<string, unknown> = { account_id: options.accountId, keep_vars: true };
+  const patch: LinkedWorkerPatch = { account_id: options.accountId, keep_vars: true };
   // Native deploys may add version metadata only to their generated artifact.
   // Reuse the inspected binding when omitted; authored replacements still fail validation.
   const metadataBindings = existing.bindings.filter(
@@ -164,12 +174,13 @@ export async function prepareExistingCloudflareDeploy(options: {
     metadataBindings.length === 1 &&
     typeof metadataBindings[0].name === 'string'
   ) {
-    config.version_metadata = { binding: metadataBindings[0].name };
-    patch.version_metadata = config.version_metadata;
+    const metadata = { binding: metadataBindings[0].name };
+    config.version_metadata = metadata;
+    patch.version_metadata = metadata;
   }
   assertExistingCloudflareConfig(existing, config, false, options.approvedKv);
   let updated = text;
-  for (const key of ['compatibility_date', 'compatibility_flags', 'limits']) {
+  for (const key of ['compatibility_date', 'compatibility_flags', 'limits'] as const) {
     if (config[key] === undefined && existing.runtime[key] !== undefined) {
       patch[key] = existing.runtime[key];
     }
@@ -181,10 +192,12 @@ export async function prepareExistingCloudflareDeploy(options: {
     );
   }
   // Save the guard before the destination so a retry cannot enter provisioning unguarded.
+  assertCloudflareLinkUnchanged(options.root, pending);
+  const receipt = pending?.candidateReceipt;
   saveCloudflareLink(options.root, {
-    ...(pending ?? {}),
     accountId: options.accountId,
     workerName: config.name,
+    ...(receipt?.parentVersionId === existing.versionId ? { candidateReceipt: receipt } : {}),
   });
   writeFileSync(options.configPath, updated);
   persistCloudflareConfig(options.root);
@@ -213,7 +226,13 @@ export async function maybeLinkCloudflareDeploy(
       ...discoverFrameworkWranglerFiles(root),
     ]),
   ];
-  if (!files.length && !existsSync(join(root, 'void.config.ts'))) {
+  const typedPath = join(root, 'void.config.ts');
+  if (
+    !files.length &&
+    (!existsSync(typedPath) ||
+      (!existsSync(join(root, 'void.lock.json')) &&
+        isUnchangedDeploySeed(readFileSync(typedPath, 'utf8'))))
+  ) {
     return null;
   }
   if (files.length > 1) {

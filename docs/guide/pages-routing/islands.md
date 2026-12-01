@@ -172,6 +172,8 @@ Import attributes require `"module": "ESNext"` in your `tsconfig.json`:
 
 ## Hydration Strategies
 
+In Svelte, put `<svelte:head>` in a page or layout. If multiple copies of an island each set head tags, Svelte can remount an island during hydration and reset its inputs.
+
 The `island` attribute value controls _when_ the component hydrates:
 
 | Strategy          | Hydrates when...            | Use case                                   |
@@ -353,26 +355,14 @@ Successful submissions reload the page; redirects navigate to their destination.
 
 ## Navigation
 
-Island pages do not have a Void Router. Use regular `<a>` tags for navigation:
-
-```tsx
-// ✅ Use regular links in island pages
-<a href="/blog/my-post">Read more</a>
-
-// ❌ Don't use <Link>; there is no Void Router to handle it
-<Link href="/blog/my-post">Read more</Link>
-```
-
-When navigating _from_ a regular page to an island page (e.g., via `<Link>`), the router detects that the target is an island page and falls back to a full-page navigation automatically.
+Use HTML links such as `<a href="/blog/my-post">Read more</a>` on island pages. Navigating to or from an island page loads a new document.
 
 ## Layouts
 
-Island pages support [layouts](./layouts) the same way as regular pages. The layout wraps the page during server rendering. Layout components in island pages are **static only**, so they are not hydrated on the client.
+Island pages use the same [layouts](./layouts) as regular pages. Their layouts render as static HTML.
 
 ## Mixing Island and Regular Pages
 
 Island pages and regular pages can coexist in the same app:
 
 <FileTree :items="mixedItems" adapter-tabs default-expanded />
-
-The Void Router handles navigation between regular pages. Navigating to or from an island page triggers a full-page load.

@@ -1,3 +1,4 @@
+import { recordInstallationStep } from '@void/platform';
 import type { createPlatformWorkerConfigs } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { writePlatformTiming } from './platform-installer-process.ts';
@@ -34,7 +35,12 @@ export function platformWorkerAction(
   workerActions: ReadonlyArray<PlatformInstallPlanAction>,
   key: PlatformWorkerKey,
 ): PlatformInstallPlanAction {
-  return workerActions.find((entry) => entry.key === platformWorkerResourceKey(key))!;
+  const resourceKey = platformWorkerResourceKey(key);
+  const action = workerActions.find((entry) => entry.key === resourceKey);
+  if (!action) {
+    throw new Error(`platform: The plan is missing the ${resourceKey} Worker action.`);
+  }
+  return action;
 }
 
 /** Deploy callbacks shared by the upload and enable phases for one platform Worker. */
@@ -46,6 +52,7 @@ export function platformWorkerDeployCallbacks(input: {
   readonly key: PlatformWorkerKey;
   readonly action: PlatformInstallPlanAction;
   readonly generation: number;
+  readonly provisionsDurableObject?: boolean;
   readonly now: () => string;
   readonly readManifest: () => PlatformInstallationManifest;
   readonly writeManifest: (manifest: PlatformInstallationManifest) => Promise<void>;
@@ -78,18 +85,30 @@ export function platformWorkerDeployCallbacks(input: {
     readCloudflare: (path) => client.request(path),
     onStaged: async (previousVersionId, stagedVersionId, previousTriggers) => {
       await checkpoint(async () => {
-        await writeManifest(
-          recordWorkerCutoverStage(
-            readManifest(),
-            generation,
-            key,
-            previousVersionId,
-            stagedVersionId,
-            action.name,
-            previousTriggers,
-            now(),
-          ),
+        const completedAt = now();
+        let next = recordWorkerCutoverStage(
+          readManifest(),
+          generation,
+          key,
+          previousVersionId,
+          stagedVersionId,
+          action.name,
+          previousTriggers,
+          completedAt,
         );
+        // Save roll-forward intent with the version id, before Cloudflare can activate it.
+        if (input.provisionsDurableObject) {
+          next = recordInstallationStep(
+            next,
+            {
+              key: `worker-scheduler-migration:${generation}`,
+              resultHash: 'SecurityScanScheduler',
+              completedAt,
+            },
+            completedAt,
+          );
+        }
+        await writeManifest(next);
       });
     },
     onTrafficPublished: async () => {
@@ -139,6 +158,7 @@ export async function uploadInstallationWorkers(input: {
   readonly state: PlatformInstallRunState;
   readonly dependencies: PlatformInstallerDependencies;
   readonly requiresStagedCommit: boolean;
+  readonly provisionsDurableObject?: boolean;
   readonly recoveringUnsafeTraffic: boolean;
   readonly workerActions: ReadonlyArray<PlatformInstallPlanAction>;
   readonly workerKeys: ReadonlyArray<PlatformWorkerKey>;
@@ -227,6 +247,7 @@ export async function uploadInstallationWorkers(input: {
   }> = [];
   const acquireUploadSlot = async (): Promise<(failure?: unknown) => void> => {
     if (uploadFailure !== undefined) {
+      // oxlint-disable-next-line typescript/only-throw-error -- Forward the captured upload failure to the next waiter.
       throw uploadFailure;
     }
     if (availableUploadSlots === 0) {
@@ -313,6 +334,7 @@ export async function uploadInstallationWorkers(input: {
             key,
             action,
             generation: workerCutoverGeneration,
+            provisionsDurableObject: input.provisionsDurableObject,
             now,
             readManifest: () => state.manifest,
             writeManifest,
@@ -330,6 +352,7 @@ export async function uploadInstallationWorkers(input: {
                 .map((route) => route.pattern),
           preservedRoutes,
           previousConfig: previousWorkerConfig,
+          provisionsDurableObject: input.provisionsDurableObject,
           previousPublicEndpoints,
           ...(dependencies.replaceOutsideChanges?.includes(action.name)
             ? { replaceOutsideChanges: true }
@@ -364,6 +387,7 @@ export async function uploadInstallationWorkers(input: {
         ready.resolve();
         const batch = await uploadBatch;
         if (batch.error !== null) {
+          // oxlint-disable-next-line typescript/only-throw-error -- Forward the original rejection into the completion promise.
           throw batch.error;
         }
       });

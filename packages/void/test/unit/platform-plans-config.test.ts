@@ -13,6 +13,7 @@ vi.mock('../../src/cli/operator-auth.ts', () => ({
   resolveOperatorOrigin: () => 'https://api.example.com',
   readOperatorToken: () => 'operator-fixture',
 }));
+vi.mock('../../src/cli/interactive-prompts.ts', () => import('@voidzero-dev/vite-plus-prompts'));
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   outro: vi.fn(),
   confirm: vi.fn(),
@@ -121,7 +122,7 @@ describe('platform config plans', () => {
     );
     const output = vi
       .mocked(console.log)
-      .mock.calls.map((call) => call[0])
+      .mock.calls.map(([line]) => String(line ?? ''))
       .join('\n');
     expect(output).toContain('Move accounts to free (free)');
     expect(output).toContain('Requests per billing month: unlimited → 3,000,000');

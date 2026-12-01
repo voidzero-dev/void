@@ -1,5 +1,4 @@
 import type { PlatformAuthenticationDiscovery } from '@void/platform';
-import { outro, log, select, isCancel, cancel } from '@voidzero-dev/vite-plus-prompts';
 import {
   getToken,
   getApiUrl,
@@ -9,6 +8,7 @@ import {
   savePlatformToken,
 } from './auth.ts';
 import { isExpiredTokenError, PlatformClient } from './client.ts';
+import { outro, log, select, isCancel, cancel } from './interactive-prompts.ts';
 import { printSuccess, createSpinner, formatUrl, pc } from './output.ts';
 
 export type LoginPlatform = {
@@ -57,7 +57,11 @@ export async function selectPlatformLoginMethod(
     cancel('Login cancelled.');
     process.exit(0);
   }
-  return methods.find((method) => method.id === provider)!;
+  const method = methods.find((entry) => entry.id === provider);
+  if (!method) {
+    throw new Error('Selected login method is unavailable.');
+  }
+  return method;
 }
 
 export async function promptForLoginToken(

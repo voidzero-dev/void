@@ -12,6 +12,7 @@ import {
   statSync,
 } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
+import { stripVTControlCharacters } from 'node:util';
 import { join } from 'pathslash';
 import { createSpinner } from './output.ts';
 
@@ -191,6 +192,7 @@ export async function runBehindSpinner(
     /** Removes partial changes after a failure or interruption. */
     undo?: () => void;
   },
+  retryNpx?: (directory: string) => { args: Array<string>; env: NodeJS.ProcessEnv } | undefined,
 ): Promise<SubprocessResult> {
   const { failed, undo, ...spawnOptions } = options;
   const directory = mkdtempSync(join(tmpdir(), 'void-init-'));
@@ -224,7 +226,7 @@ export async function runBehindSpinner(
     const startedAt = performance.now();
     let status: number | null = null;
     try {
-      status = await new Promise<number | null>((resolve, reject) => {
+      const run = (resolve: (status: number | null) => void, reject: (error: Error) => void) => {
         // Both writers share the same file offset. Inheriting a file instead
         // of a pipe lets init finish even if a background child keeps it open.
         const fd = openSync(path, 'wx');
@@ -239,7 +241,17 @@ export async function runBehindSpinner(
         } finally {
           closeSync(fd);
         }
-      });
+      };
+      status = await new Promise<number | null>(run);
+      const mismatch =
+        /^(?:npm warn .*\r?\n)*npm error code EBADDEVENGINES\r?\n(?:npm error EBADDEVENGINES .*\r?\n)*npm error EBADDEVENGINES Invalid (?:devEngines\.packageManager|engine "packageManager")(?=\r?\n|$)/;
+      const output = status === 1 && command === 'npx' ? readFileSync(path, 'utf8') : '';
+      const retry = mismatch.test(stripVTControlCharacters(output)) && retryNpx?.(directory);
+      if (retry) {
+        ({ args, env: spawnOptions.env } = retry);
+        rmSync(path);
+        status = await new Promise<number | null>(run);
+      }
     } finally {
       if (status !== 0 && !progress.isCancelled && undo) {
         // A failed generator can still have children writing its outputs.

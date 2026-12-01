@@ -5,7 +5,7 @@ outline: deep
 
 # Analog
 
-Use Void with [Analog](https://analogjs.org/) for resource detection, typed database queries, and migrations. Analog keeps its own build and Cloudflare integration; Void plugs into its Vite configuration.
+Use Void with [Analog](https://analogjs.org/) for resource detection, typed database queries, and migrations.
 
 ## Setup
 
@@ -22,7 +22,7 @@ cd my-app
 npm install -D void nitro-cloudflare-dev
 ```
 
-Void provides the local Cloudflare binding runtime. `nitro-cloudflare-dev` creates the platform proxy during development so that `void/db`, `void/kv`, and other runtime helpers can access bindings.
+Use `nitro-cloudflare-dev` for local Cloudflare bindings.
 
 ### 3. Configure `vite.config.ts`
 
@@ -53,8 +53,6 @@ The `void/nitro` module gives Analog API routes and page server loads your app's
 
 ### 4. Create `void.config.ts`
 
-Void generates the Cloudflare config used by Analog's development runtime:
-
 ```ts
 import { defineConfig } from 'void/config';
 
@@ -72,17 +70,19 @@ export default defineConfig({
 ### 5. Deploy
 
 ```bash
-void auth login
+void connect --platform cloudflare
 void deploy
 ```
 
+`void connect` signs you in to Cloudflare, asks which account to use, and saves it as the deploy target. To deploy to a Void platform run by your team instead, see [Deployment](../../guide/deployment.md).
+
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with Analog. Use them in page server loaders, actions, and API routes:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official integration directly for now.
+Use Void resources in page server loaders, actions, and API routes. For authentication, use your framework’s Better Auth integration.
 
 ### Database
+
+To show the users from your database on an Analog page, query your `users` table in its server loader.
 
 ```ts
 // src/app/pages/users.server.ts
@@ -97,13 +97,11 @@ export const load = async ({ event }: PageServerLoad) => {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
 ### Environment Variables
 
 Declare variables in `env.ts` and read them with `import { env } from "void/env"`. See [Environment Variables](../../guide/env-vars.md) for local values, production secrets, and public `VITE_*` values.
-
-`void/env` replaces the H3 event context and `import { env } from "cloudflare:workers"` for env-var access. Keep those around when you need raw binding access (D1, KV, R2, etc.).
 
 ## Accessing Bindings Directly
 

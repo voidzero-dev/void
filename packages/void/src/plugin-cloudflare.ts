@@ -10,13 +10,19 @@ import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
+import { voidWarn } from './log.ts';
 import {
+  addLocalQueueProducers,
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
   restoreLocalContainerBindings,
   toNativeCloudflareConfig,
 } from './plugin-cloudflare-config.ts';
-import type { AuxiliaryWorkerConfig, WorkerConfig } from './plugin-cloudflare-config.ts';
+import type {
+  AuxiliaryWorkerConfig,
+  LocalQueueProducers,
+  WorkerConfig,
+} from './plugin-cloudflare-config.ts';
 import { withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
@@ -55,16 +61,21 @@ export function cloudflare(options: {
   inspectorPort?: PluginConfig['inspectorPort'];
   persistState?: PluginConfig['persistState'];
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
+  localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
 }): Array<Plugin> {
   const root = process.cwd();
   let workerConfig: WorkerConfig;
   let native: ReturnType<typeof toNativeCloudflareConfig>;
   let pluginNative: ReturnType<typeof toNativeCloudflareConfig>;
+  let localQueueBindings: Array<string> | undefined;
+  let localQueueWarnings: Array<string> | undefined;
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
     config(_userConfig, environment) {
+      localQueueBindings = undefined;
+      localQueueWarnings = undefined;
       if (environment.isPreview) {
         return;
       }
@@ -101,7 +112,15 @@ export function cloudflare(options: {
         }
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
+        localQueueBindings = addLocalQueueProducers(
+          pluginNative.worker,
+          options.localQueueProducers,
+          (message) => (localQueueWarnings ??= []).push(message),
+        );
       }
+    },
+    configureServer() {
+      localQueueWarnings?.forEach(voidWarn);
     },
   };
   const directories: Plugin = {
@@ -154,8 +173,11 @@ export function cloudflare(options: {
         const built = await readBuildOutput(root);
         const worker = built.workers.default;
         const environment = options.viteEnvironment.name ?? 'ssr';
-        const destination = outputDirectories.get(environment)!;
-        const client = outputDirectories.get('client')!;
+        const destination = outputDirectories.get(environment);
+        const client = outputDirectories.get('client');
+        if (!destination || !client) {
+          throw new Error('Void requires configured Worker and client output directories.');
+        }
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
         }
@@ -191,6 +213,29 @@ export function cloudflare(options: {
             : {}),
         };
         delete config.env;
+        if (config.containers) {
+          // The emitted config lives in the Worker output directory, but the input paths
+          // are relative to the app root.
+          const rebase = (path: string) =>
+            isAbsolute(path) ? path : relative(destination, resolve(root, path)) || '.';
+          config.containers = config.containers.map((container) => {
+            if (!container.images) {
+              return container;
+            }
+            const images = { ...container.images };
+            for (const [name, image] of Object.entries(images)) {
+              if (image.dockerfile === undefined) {
+                continue;
+              }
+              const local = { ...image, dockerfile: rebase(image.dockerfile) };
+              if (image.build_context !== undefined) {
+                local.build_context = rebase(image.build_context);
+              }
+              images[name] = local;
+            }
+            return { ...container, images };
+          });
+        }
         writeFileAtomic(join(destination, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
         if (options.finalizeAssets) {
           options.finalizeAssets(client, builder.environments.client);
@@ -245,7 +290,11 @@ export function cloudflare(options: {
         inspectorPort: options.inspectorPort,
         persistState: options.persistState,
         viteEnvironment: options.viteEnvironment,
-        auxiliaryWorkers: nativeAuxiliaryWorkers(options.auxiliaryWorkers, root),
+        auxiliaryWorkers: nativeAuxiliaryWorkers(
+          options.auxiliaryWorkers,
+          root,
+          () => localQueueBindings,
+        ),
         types: { generate: false },
         config() {
           // Replace the complete parsed configuration, including account settings
@@ -254,6 +303,7 @@ export function cloudflare(options: {
         },
       }),
       root,
+      options.localQueueProducers,
     ),
     output,
   ]);

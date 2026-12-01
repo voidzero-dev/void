@@ -1,4 +1,4 @@
-import { extname } from 'node:path';
+import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
@@ -667,7 +667,7 @@ export async function deleteUnreferencedAssets(
  */
 async function runUntilFirstError<T>(
   items: ReadonlyArray<T>,
-  fn: (item: T) => Promise<unknown>,
+  fn: (item: T) => Promise<void>,
 ): Promise<void> {
   let index = 0;
   let failed = false;
@@ -768,6 +768,8 @@ export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Prom
   await paginatedR2Delete(r2, `assets/${projectId}/`);
   await paginatedR2Delete(r2, `deployment-inputs/${projectId}/`);
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
+  // Security scan inputs, backlog and raw results (spec §6.2).
+  await paginatedR2Delete(r2, `security-scans/${projectId}/`);
 }
 
 /**

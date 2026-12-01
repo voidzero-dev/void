@@ -50,13 +50,13 @@ Programmatic seed modules must export either a default function or a named `seed
 ## `void db execute` {#void-db-execute}
 
 ```
-void db execute <sql>
-void db execute --file <path>
-void db execute --remote <sql> [--yes]
-void db execute --remote --file <path> [--yes]
+void db execute <sql> [--json]
+void db execute --file <path> [--json]
+void db execute --remote <sql> [--yes] [--json]
+void db execute --remote --file <path> [--yes] [--json]
 ```
 
-Run ad-hoc SQL against the database. Provide SQL inline or from a file. A statement that returns rows prints them as a formatted table, and statements that change data print nothing. SQL with several statements runs as a script without printed results.
+Run ad-hoc SQL against the database. Provide SQL inline or from a file. A statement that returns rows prints them as a formatted table, and statements that change data print nothing. SQL with several statements runs as a script without printed results. Pass `--json` to get every statement's rows.
 
 By default, targets the local database. Pass `--remote` to run against the deployed database selected in `.void/project.json`:
 
@@ -69,13 +69,61 @@ On direct Cloudflare D1 deployments, a `--file` larger than 100 KB runs as a D1 
 
 For destructive statements (`DELETE`, `UPDATE`, `DROP`, etc.) when running in a TTY, you will be prompted to confirm before the query is sent to the deployed database. A TTY also asks before a D1 import, whatever the file contains. Pass `--yes` to skip the prompt. Non-TTY environments (CI) never prompt, so `--yes` is optional there.
 
+### JSON output {#void-db-execute-json}
+
+Pass `--json` to write one JSON array to stdout, with an entry per SQL statement. Diagnostics go to stderr. On failure the command exits with a nonzero status and leaves stdout empty.
+
+```sh
+void db execute --json "select count(*) as total from users; select id from users limit 1"
+```
+
+```json
+[
+  {
+    "results": [{ "total": 2 }],
+    "success": true,
+    "meta": { "changes": 0, "last_row_id": 0, "duration": 0.04 }
+  },
+  {
+    "results": [{ "id": 1 }],
+    "success": true,
+    "meta": { "changes": 0, "last_row_id": 0, "duration": 0.02 }
+  }
+]
+```
+
+In the example above, the first entry contains the count and the second contains the selected ID. Each entry has the same fields as a D1 result or `wrangler d1 execute --json`:
+
+- `results` contains the rows, or an empty array if the statement returned none.
+- `success` is `true` for a statement that ran.
+- `meta` contains the database’s statement metadata. Local D1 reports `changes`, `last_row_id`, and `duration`. Remote D1 returns the D1 API’s values. PostgreSQL reports `command` and `rowCount`. MySQL reports `affectedRows` and `insertId` for writes.
+
+When reading results from a script, use these representations:
+
+| Database value                                      | JSON output                                         |
+| --------------------------------------------------- | --------------------------------------------------- |
+| SQL `NULL`, text, ordinary numbers                  | `null`, strings, and numbers                        |
+| Binary data                                         | An array of bytes                                   |
+| Integers outside the safe range (±9007199254740991) | A string containing the digits                      |
+| Non-finite numbers                                  | `"Infinity"`, `"-Infinity"`, or `"NaN"`             |
+| PostgreSQL `bigint` and `numeric`                   | Strings, including inside arrays                    |
+| Numbers inside PostgreSQL `json` or `jsonb`         | JSON numbers with the digits returned by PostgreSQL |
+| MySQL dates and times                               | Strings such as `"2024-01-02 03:04:05.123456"`      |
+
+A MySQL `CALL` can return several result sets. Their rows appear together in one entry. This also applies to a prepared `CALL` and to MariaDB compound statements such as `BEGIN NOT ATOMIC … END` or `IF … END IF` run outside a stored program.
+
+`--json` is not available for a direct Cloudflare D1 import of a file larger than 100 KB, which returns no rows. On a Void platform D1 database, `--remote --json` runs one statement per command; a `CREATE TRIGGER` counts as one statement. On MySQL, `--json` stops without running anything when it cannot tell which results belong to which statement:
+
+- Prepare statements from quoted SQL before executing them. After a `CALL`, prepare the statement again. Omit `--json` when preparing from a variable such as `@sql`.
+- Set `sql_mode` to a quoted list such as `'ANSI_QUOTES'` or change it in a separate command if ambiguous backslash escaping prevents JSON output.
+
 ## `void db migrate` {#void-db-migrate}
 
 ```
 void db migrate [--remote]
 ```
 
-Apply pending migrations to the local database without resetting. Unlike `void db reset`, this preserves existing data and only runs migrations that haven't been applied yet.
+Apply pending migrations to the local database. To allow a destructive migration, add `-- void:allow-destructive` on its own line in the SQL file.
 
 Pass `--remote` to apply pending migrations to the saved target. Hosted projects require a Void login and link. Direct Cloudflare D1 projects use the binding's configured migration directory, table, and pattern. The D1 binding must set `migrations_dir`. Direct PostgreSQL and MySQL projects use the shell `DATABASE_URL`.
 
@@ -85,7 +133,7 @@ Pass `--remote` to apply pending migrations to the saved target. Hosted projects
 void db studio [--remote]
 ```
 
-Open [Drizzle Studio](https://orm.drizzle.team/docs/drizzle-kit-studio) for the database. Launches a web-based GUI for browsing and editing your data.
+Browse and edit your data in [Drizzle Studio](https://orm.drizzle.team/docs/drizzle-kit-studio).
 
 By default, targets the local database. Pass `--remote` to open Studio against the deployed database:
 

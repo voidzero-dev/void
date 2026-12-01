@@ -264,6 +264,8 @@ Use `db/seed.ts` for a programmatic seed or `db/seed.sql` for SQL. JavaScript an
 
 Use `db/seed.ts` when you want to generate seed data in code. Export a default function or a named `seed` function.
 
+You can use your app’s TypeScript aliases in seed files and schema modules. For example, import a table from `@schema` just as you would in a route. Dynamic `import()` works too. If your `tsconfig.json` extends `.void/tsconfig.json`, run `void prepare` before seeding a fresh checkout.
+
 ```ts
 // db/seed.ts
 import { defineSeed } from 'void/seed';

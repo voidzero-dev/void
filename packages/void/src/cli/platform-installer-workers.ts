@@ -31,14 +31,14 @@ import {
   PlatformWorkerCustomDomainsChangedError,
   PlatformWorkerRoutesChangedError,
 } from './platform-cloudflare.ts';
-import type { CloudflareWorkerCustomDomainOrigin } from './platform-cloudflare.ts';
+import type { CloudflareWorkerCustomDomainOrigin, ReadCloudflare } from './platform-cloudflare.ts';
 import {
   readTriggerConfigFromObject,
   recordWorkerCutoverResolution,
   recordWorkerTrafficState,
   withoutCompletedPlatformWorkerMigrations,
   resolvePlatformPreviousTriggerConfig,
-  workerCutoverUpdatesSecrets,
+  workerCutoverRollsForward,
 } from './platform-installer-cutover.ts';
 import {
   assertPlatformTriggerStabilization,
@@ -165,10 +165,7 @@ export async function recoverInterruptedPlatformWorkerCutover(
   } = input;
   let { manifest, workerActions } = input;
   if (interruptedCutover) {
-    const retainUpdatedCredentials = workerCutoverUpdatesSecrets(
-      manifest,
-      interruptedCutover.generation,
-    );
+    const rollForward = workerCutoverRollsForward(manifest, interruptedCutover.generation);
     const recoveryOrder: ReadonlyArray<PlatformWorkerKey> = [
       'dispatch',
       'tail',
@@ -176,8 +173,11 @@ export async function recoverInterruptedPlatformWorkerCutover(
       'proxy',
       'api',
     ];
-    for (const key of recoveryOrder.filter((key) => interruptedCutover.staged.has(key))) {
-      const snapshot = interruptedCutover.staged.get(key)!;
+    for (const key of recoveryOrder) {
+      const snapshot = interruptedCutover.staged.get(key);
+      if (!snapshot) {
+        continue;
+      }
       const preservedRoutes = dependencies.recoverWorkerCutover
         ? []
         : await inventoryUnmanagedPlatformWorkerTraffic(
@@ -193,10 +193,9 @@ export async function recoverInterruptedPlatformWorkerCutover(
         { ...previousConfigs[key], name: snapshot.workerName },
         preservedRoutes,
       );
-      if (retainUpdatedCredentials) {
-        // Recovery may have restored some Workers before Cloudflare refused an
-        // old secret version. Accept only this cutover's old or staged version;
-        // the next guarded generation reapplies the authorized credentials.
+      if (rollForward) {
+        // A class migration or secret rotation can make the old version undeployable.
+        // Only the checkpointed old or staged version belongs to this cutover.
         const directory = mkdtempSync(join(tmpdir(), 'void-platform-resume-'));
         try {
           const configPath = join(directory, 'wrangler.json');
@@ -212,7 +211,7 @@ export async function recoverInterruptedPlatformWorkerCutover(
             (snapshot.previousVersionId === null || currentVersionId !== snapshot.previousVersionId)
           ) {
             throw new Error(
-              `Worker ${snapshot.workerName} changed concurrently after the credential update; refusing to overwrite it.`,
+              `Worker ${snapshot.workerName} changed concurrently during the retained cutover; refusing to overwrite it.`,
             );
           }
         } finally {
@@ -261,15 +260,13 @@ export async function recoverInterruptedPlatformWorkerCutover(
     manifest = recordWorkerCutoverResolution(
       manifest,
       interruptedCutover.generation,
-      retainUpdatedCredentials ? 'committed' : 'restored',
+      rollForward ? 'committed' : 'restored',
       now(),
     );
     manifest = recordWorkerTrafficState(
       manifest,
       interruptedCutover.generation,
-      !retainUpdatedCredentials &&
-        previousPublicEndpoints &&
-        interruptedCutover.unsafeTraffic.size === 0,
+      !rollForward && previousPublicEndpoints && interruptedCutover.unsafeTraffic.size === 0,
       now(),
     );
     onManifestChange(manifest);
@@ -405,7 +402,10 @@ export function platformWorkerUploadFingerprint(
       return null;
     }
     const mainSha256 = createHash('sha256').update(readFileSync(config.main)).digest('hex');
-    const normalized: Record<string, unknown> = { ...config, main: { sha256: mainSha256 } };
+    const normalized: WorkerUploadSnapshot<{ sha256: string }> = {
+      ...config,
+      main: { sha256: mainSha256 },
+    };
     if (config.assets !== undefined) {
       const assets = config.assets;
       if (!assets || typeof assets !== 'object' || Array.isArray(assets)) {
@@ -432,17 +432,22 @@ export function platformWorkerUploadFingerprint(
   }
 }
 
+type WorkerUploadSnapshot<Main> = {
+  main: Main;
+  assets?: object;
+};
+
 function snapshotPlatformWorkerUploadInputs(
   config: Record<string, unknown>,
   directory: string,
-): Record<string, unknown> {
+): WorkerUploadSnapshot<string> {
   const main = config.main;
   if (typeof main !== 'string') {
     throw new Error('platform: Worker upload has no script artifact.');
   }
   const snapshotMain = join(directory, 'worker-upload.js');
   copyFileSync(main, snapshotMain);
-  const snapshot: Record<string, unknown> = { ...config, main: snapshotMain };
+  const snapshot: WorkerUploadSnapshot<string> = { ...config, main: snapshotMain };
   if (config.assets !== undefined) {
     const assets = config.assets as Record<string, unknown>;
     const sourceDirectory = assets.directory;
@@ -459,7 +464,7 @@ function snapshotPlatformWorkerUploadInputs(
 function platformWorkerApiReadRunner(
   accountId: string,
   workerName: string,
-  readCloudflare: (path: string) => Promise<unknown>,
+  readCloudflare: ReadCloudflare,
   fallback: typeof runPlatformWrangler,
 ): typeof runPlatformWrangler {
   const base = `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}`;
@@ -705,7 +710,7 @@ export async function deployPlatformWorker(
           `platform: Worker ${workerName} changed concurrently while its deployment lineage was inspected.`,
         );
       }
-      previousDeployment = deployments[0]!;
+      previousDeployment = deployments[0];
       previousDeploymentId = previousDeployment.id;
       if (
         contentHash &&
@@ -945,11 +950,16 @@ export async function deployPlatformWorker(
       await options.publishRoutes(workerName, options.managedRoutes);
     }
     await options.onTrafficPublished();
+    if (options.provisionsDurableObject) {
+      // The previous version lacks the class Cloudflare has now provisioned.
+      return null;
+    }
+    const committedVersionId = uploadedVersionId;
     const rollback = () =>
       rollbackPlatformWorker({
         accountId,
         activatedDeploymentId,
-        activatedVersionId: uploadedVersionId!,
+        activatedVersionId: committedVersionId,
         config,
         nextTriggers,
         previousConfig: options.previousConfig,
@@ -970,7 +980,8 @@ export async function deployPlatformWorker(
     const unsafeTraffic =
       error instanceof PlatformWorkerCustomDomainsChangedError ||
       error instanceof PlatformWorkerRoutesChangedError;
-    const rollbackVersionId = activatedVersionId && uploadedVersionId ? uploadedVersionId : null;
+    const rollbackVersionId =
+      activatedVersionId && !options.provisionsDurableObject ? uploadedVersionId : null;
     const recoveryFailures = await recoverFailedPlatformWorkerDeployment({
       checkpointUnsafeTraffic: options.onUnsafeTraffic,
       closeRoutingGate: options.retainNewWorker,
@@ -1025,7 +1036,7 @@ export async function deployPlatformWorker(
 export async function uploadPlatformWorkerForReview(
   config: Record<string, unknown>,
   options: Readonly<{
-    readCloudflare: (path: string) => Promise<unknown>;
+    readCloudflare: ReadCloudflare;
     runner: typeof runPlatformWrangler;
   }>,
 ): Promise<CloudflareCommandResult> {

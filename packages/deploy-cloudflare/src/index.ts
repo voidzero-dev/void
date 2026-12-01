@@ -36,6 +36,7 @@ export {
 } from './static.ts';
 export {
   activateCloudflareVersion,
+  STALE_VERSION_HISTORY_DELAYS_MS,
   deployCloudflareVersionTriggers,
   deployCloudflareVersionTraffic,
   encodeCloudflareVersionMessage,
@@ -53,12 +54,22 @@ export {
   type CloudflareVersionMetadata,
   type CloudflareWorkersDevSubdomainLookup,
 } from './version.ts';
+export {
+  CLOUDFLARE_HOST_LABEL_MAX,
+  deleteCloudflarePreview,
+  cloudflarePreviewNameProblem,
+  deployCloudflarePreview,
+  previewStaticWorkerConfig,
+  type CloudflarePreviewDeleteResult,
+  type CloudflarePreviewDeployResult,
+} from './preview.ts';
 export { createCloudflareMetadataRunner } from './metadata.ts';
 export { cloudflareCommandDiagnostic } from './diagnostics.ts';
 export { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } from './secret-draft.ts';
 
 export type {
   CloudflareOperation,
+  CloudflarePreviewUploadResult,
   CloudflareUploadResult,
   CloudflareProviderError,
 } from './operations.ts';

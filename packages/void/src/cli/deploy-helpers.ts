@@ -1,6 +1,5 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { isCancel, log as clackLog, text } from '@voidzero-dev/vite-plus-prompts';
 import { join, resolve } from 'pathslash';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
@@ -12,7 +11,7 @@ import type { QueueDefinition } from '../queues/scan.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
 import type { DeploymentResponse, ProjectResponse } from './client.ts';
-import { formatCloudflareUserMessage } from './cloudflare-user-output.ts';
+import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { promptAndCreateProject, reportProjectCreationWarnings } from './create-project.ts';
 import type {
   PrerenderSourceInputs,
@@ -21,6 +20,7 @@ import type {
   RunDeployOptions,
 } from './deploy-types.ts';
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
+import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, getErrorMessage, pc } from './output.ts';
 import { detectPreset, formatProjectCommand, resolveProjectCommand } from './preset.ts';
@@ -44,7 +44,7 @@ export const log: Record<
   'error' | 'info' | 'message' | 'step' | 'warn',
   (message: string) => void
 > = {
-  error: (message: string) => clackLog.error(formatCloudflareUserMessage(message)),
+  error: logCloudflareUserError,
   info: (message: string) => clackLog.info(formatCloudflareUserMessage(message)),
   message: (message: string) => clackLog.message(formatCloudflareUserMessage(message)),
   step: (message: string) => clackLog.step(formatCloudflareUserMessage(message)),
@@ -288,6 +288,8 @@ export function resolveStaticBuildCommand(
   return buildOverride ?? preset.buildCommand;
 }
 
+type ResolvedBuildCommand = { label: string; command: string };
+
 /**
  * Resolve the build command for a FULL (Class A / Void app) deploy.
  *
@@ -307,7 +309,7 @@ export function resolveFullDeployBuildCommand(
   root: string,
   buildOverride?: string,
   fallbackBuildCommand = 'vite build',
-): { label: string; command: string } {
+): ResolvedBuildCommand {
   if (buildOverride) {
     return { label: buildOverride, command: buildOverride };
   }
@@ -514,11 +516,13 @@ export async function ensureManagedHyperdrive(
   log.step('Hyperdrive provisioned.');
 }
 
+type ManifestSchedulesAndQueues = { schedules: Array<ScheduleMeta>; queues: Array<QueueMeta> };
+
 /** Convert scanned cron jobs and queues into deploy-manifest entries. */
 export function toManifestSchedulesAndQueues(
   jobs: Array<JobDefinition>,
   queues: Array<QueueDefinition>,
-): { schedules: Array<ScheduleMeta>; queues: Array<QueueMeta> } {
+): ManifestSchedulesAndQueues {
   return {
     schedules: jobs.flatMap((job) => job.crons.map((cron) => ({ name: job.name, cron }))),
     queues: queues.map((q) => ({

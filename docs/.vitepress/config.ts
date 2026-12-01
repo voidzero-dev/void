@@ -110,6 +110,7 @@ const referenceItems: Array<SidebarItem> = [
       { text: 'Platform Configuration', link: '/reference/cli/platform-config' },
       { text: 'Platform Users and Projects', link: '/reference/cli/platform-users' },
       { text: 'Project Zero Trust', link: '/reference/cli/platform-zero-trust' },
+      { text: 'Platform Security Audits', link: '/reference/cli/platform-security' },
       { text: 'Platform Operations', link: '/reference/cli/platform-operations' },
       { text: 'Platform Email', link: '/reference/cli/platform-email' },
     ],
@@ -197,19 +198,9 @@ const platformSidebar = [
       { text: 'Users and Projects', link: '/guide/platform/administration/projects' },
       { text: 'Plans and Limits', link: '/guide/platform/administration/plans' },
       { text: 'Project Zero Trust', link: '/guide/platform/administration/zero-trust' },
+      { text: 'Security Audits', link: '/guide/platform/administration/security-audits' },
       { text: 'Email', link: '/guide/platform/administration/email' },
       { text: 'Operations', link: '/guide/platform/administration/operations' },
-    ],
-  },
-  {
-    text: 'Development & Customization',
-    icon: 'lucide:code',
-    collapsed: false,
-    items: [
-      { text: 'Overview', link: '/guide/platform-development' },
-      { text: 'Local Development', link: '/guide/platform/development/local' },
-      { text: 'Runtime and Source Builds', link: '/guide/platform/development/runtime' },
-      { text: 'Schema and CI', link: '/guide/platform/development/schema-ci' },
     ],
   },
 ];
@@ -275,14 +266,12 @@ export default extendConfig(
         {
           text: 'Guide',
           link: '/guide/',
-          activeMatch:
-            '^/guide/(?!platform/|self-hosted-platform|platform-administration|platform-development)',
+          activeMatch: '^/guide/(?!platform/|self-hosted-platform|platform-administration)',
         },
         {
           text: 'Platform',
           link: '/guide/self-hosted-platform',
-          activeMatch:
-            '^/guide/(platform/|self-hosted-platform|platform-administration|platform-development)',
+          activeMatch: '^/guide/(platform/|self-hosted-platform|platform-administration)',
         },
         referenceLinks,
         integrationLinks,
@@ -294,7 +283,6 @@ export default extendConfig(
         '/guide/platform/': platformSidebar,
         '/guide/self-hosted-platform': platformSidebar,
         '/guide/platform-administration': platformSidebar,
-        '/guide/platform-development': platformSidebar,
         '/guide/': [
           {
             text: 'Getting Started',

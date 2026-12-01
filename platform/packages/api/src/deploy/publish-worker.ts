@@ -39,6 +39,8 @@ import type { provisionBindings } from '../provisioning/provision.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
+import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
+import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
 import type { PlanLimits } from '../tiers.ts';
 import type {
@@ -52,6 +54,7 @@ import type { WorkerModule } from '../worker-upload.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
+import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
@@ -79,7 +82,7 @@ export async function publishWorkerDeployment(input: {
   readonly snapshotTrackedQueueConsumer: (queueId: string, scriptName: string) => Promise<void>;
   readonly putTrackedRouting: (key: string, value: string) => Promise<void>;
   readonly workerName: string;
-  readonly previousManifest: DeployManifest | null;
+  readonly previousManifest: Pick<PreviousDeployManifest, 'queues'> | null;
   readonly deleteTrackedRouting: (key: string) => Promise<void>;
   logger: DeployLogger;
   readonly project: Project;
@@ -218,9 +221,12 @@ export async function publishWorkerDeployment(input: {
         return { q, queueBinding, status: consumerResult.status };
       }),
     );
-    const consumerErrors = settledConsumerOutcomes
-      .filter((outcome) => outcome.status === 'rejected')
-      .map((outcome): unknown => outcome.reason);
+    const consumerErrors: Array<unknown> = [];
+    for (const outcome of settledConsumerOutcomes) {
+      if (outcome.status === 'rejected') {
+        consumerErrors.push(outcome.reason);
+      }
+    }
     if (consumerErrors.length > 0) {
       throw new AggregateError(consumerErrors, 'one or more queue consumers failed to sync');
     }
@@ -269,7 +275,8 @@ export async function publishWorkerDeployment(input: {
   });
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
-  const hasCrons = manifest.schedules && manifest.schedules.length > 0;
+  const { schedules } = manifest;
+  const hasCrons = schedules && schedules.length > 0;
 
   await clearIsrCache(
     createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
@@ -418,7 +425,7 @@ export async function publishWorkerDeployment(input: {
     if (hasCrons) {
       await syncCronScheduler(context.env, projectId, {
         workerName,
-        schedules: manifest.schedules!,
+        schedules,
         proxyToken,
       });
     } else {
@@ -434,13 +441,14 @@ export async function publishWorkerDeployment(input: {
     to: 'live',
     reason: 'wfp_deploy',
   });
-  await commitCutoverLive(context.get('db'), context.env.ROUTING, {
+  const securityScan = await commitCutoverLive(context.get('db'), context.env.ROUTING, {
     projectId,
     actorId: actor.id,
     deploymentId: deployment.id,
     cutoverOwnerId,
     deployBuild,
     projectType: manifest.type ?? (manifest.framework ? 'framework' : 'void'),
+    env: context.env,
   });
   input.cutoverCommitted = true;
   input.currentStatus = 'live';
@@ -672,5 +680,9 @@ export async function publishWorkerDeployment(input: {
     workers: workerFiles.length,
     ...(migrationsApplied > 0 && { migrations: migrationsApplied }),
   });
+  // After `done`, so the copy of inline modules (≤ 30 s) never delays the deploy
+  // result. Before the pipeline releases a CLI upload, which these modules read.
+  await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan, workerFiles);
+  await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

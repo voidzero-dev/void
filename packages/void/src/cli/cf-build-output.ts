@@ -38,6 +38,7 @@ import { WORKER_CONDITIONS } from './worker-conditions.ts';
 export interface CfBuildOutput {
   directory: string;
   assetsDirectory?: string;
+  forwardAssetRedirects?: boolean;
   activeSecrets?: {
     versionId: string;
     bindings: ReadonlyArray<{ name: string; type: 'secret_text' | 'secret_key' }>;
@@ -47,23 +48,23 @@ export interface CfBuildOutput {
 
 // Match the additional modules emitted by the Cloudflare Vite plugin. A complete
 // manifest keeps cf from treating text, binary, and Wasm imports as JavaScript.
-const moduleTypes: Record<string, ModuleType> = {
-  '.js': 'esm',
-  '.mjs': 'esm',
-  '.cjs': 'cjs',
-  '.wasm': 'wasm',
-  '.bin': 'data',
-  '.woff': 'data',
-  '.woff2': 'data',
-  '.ttf': 'data',
-  '.otf': 'data',
-  '.eot': 'data',
-  '.txt': 'text',
-  '.html': 'text',
-  '.sql': 'text',
-  '.json': 'json',
-  '.map': 'sourcemap',
-};
+const moduleTypes = new Map<string, ModuleType>([
+  ['.js', 'esm'],
+  ['.mjs', 'esm'],
+  ['.cjs', 'cjs'],
+  ['.wasm', 'wasm'],
+  ['.bin', 'data'],
+  ['.woff', 'data'],
+  ['.woff2', 'data'],
+  ['.ttf', 'data'],
+  ['.otf', 'data'],
+  ['.eot', 'data'],
+  ['.txt', 'text'],
+  ['.html', 'text'],
+  ['.sql', 'text'],
+  ['.json', 'json'],
+  ['.map', 'sourcemap'],
+]);
 
 /** Whether `path` resolves strictly inside `directory`. */
 function isInside(directory: string, path: string): boolean {
@@ -84,7 +85,7 @@ function assertAssetSymlinksInside(directory: string): void {
   }
 }
 
-function copyBundle(source: string, destination: string): Record<string, { type: ModuleType }> {
+function copyBundle(source: string, destination: string) {
   const modules: Record<string, { type: ModuleType }> = {};
   for (const entry of readdirSync(source, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() && !entry.isSymbolicLink()) {
@@ -107,7 +108,7 @@ function copyBundle(source: string, destination: string): Record<string, { type:
     ) {
       continue;
     }
-    const type = moduleTypes[extname(entry.name).toLowerCase()];
+    const type = moduleTypes.get(extname(entry.name).toLowerCase());
     if (!type) {
       throw new Error(
         `The built Worker contains an unsupported module ${JSON.stringify(name)}. Emit public assets into the client output or configure the plugin that produced this file to run only in the client environment.`,
@@ -157,6 +158,8 @@ export async function prepareCfBuildOutput(
   accountId?: string,
   mode?: string,
   projectRoot: string = workerDirectory,
+  /** Mark the output as a Preview build, which `cf previews deploy` requires. */
+  options: { isPreview?: boolean } = {},
 ): Promise<CfBuildOutput | null> {
   const source = resolve(workerDirectory);
   const hasNativeOutput = existsSync(getRootConfigPath(source));
@@ -288,7 +291,7 @@ export async function prepareCfBuildOutput(
     await writeRootConfig({
       root: directory,
       settings: typeof configuredAccountId === 'string' ? { accountId: configuredAccountId } : {},
-      buildContext: { isPreview: false, mode: mode ?? 'production' },
+      buildContext: { isPreview: options.isPreview === true, mode: mode ?? 'production' },
     });
     await writeWorkerConfig({
       root: directory,
@@ -296,9 +299,11 @@ export async function prepareCfBuildOutput(
       manifest: { type: 'complete', mainModule: main, modules },
     });
     for (const container of config.containers ?? []) {
-      const builtContainer: Record<string, unknown> = { ...container };
+      let preparedImages:
+        | Record<string, { localReference: string } | { reference: string }>
+        | undefined;
       if ('images' in container && container.images) {
-        const prepared: Record<string, unknown> = {};
+        preparedImages = {};
         for (const [name, image] of Object.entries(container.images)) {
           if ('dockerfile' in image) {
             const built = await buildContainerImage(
@@ -306,16 +311,18 @@ export async function prepareCfBuildOutput(
               image.buildContext ? resolve(source, image.buildContext) : undefined,
             );
             images.push(built);
-            prepared[name] = { localReference: built.localReference };
+            preparedImages[name] = { localReference: built.localReference };
           } else {
-            prepared[name] = image;
+            preparedImages[name] = image;
           }
         }
-        builtContainer.images = prepared;
       }
       await writeContainerConfig({
         root: directory,
-        config: BuildOutputContainerConfigSchema.parse(builtContainer),
+        config: BuildOutputContainerConfigSchema.parse({
+          ...container,
+          ...(preparedImages ? { images: preparedImages } : {}),
+        }),
         directoryName: normalizeDirectoryName(container.name),
       });
     }
@@ -557,11 +564,12 @@ async function prepareBundledBuildOutput(options: {
   assets: Record<string, unknown>;
   accountId: string;
   external?: Array<RegExp>;
+  isPreview?: boolean;
 }): Promise<CfBuildOutput | null> {
   const scratch = mkdtempSync(join(tmpdir(), options.scratchPrefix));
   try {
     const { build } = await import('vite');
-    await build({
+    const result = await build({
       configFile: false,
       root: options.projectRoot,
       publicDir: false,
@@ -582,12 +590,21 @@ async function prepareBundledBuildOutput(options: {
         target: 'es2022',
       },
     });
+    // Library mode returns one bundle per format; we only build ES modules.
+    const entry =
+      Array.isArray(result) &&
+      result[0]?.output.find((file) => file.type === 'chunk' && file.isEntry);
+    if (!entry) {
+      throw new Error('Vite did not emit a Worker entry chunk.');
+    }
     writeFileSync(
       join(scratch, 'wrangler.json'),
-      JSON.stringify({ ...options.config, main: 'index.js', assets: options.assets }),
+      JSON.stringify({ ...options.config, main: entry.fileName, assets: options.assets }),
       { mode: 0o600 },
     );
-    return await prepareCfBuildOutput(scratch, options.accountId, undefined, options.projectRoot);
+    return await prepareCfBuildOutput(scratch, options.accountId, undefined, options.projectRoot, {
+      isPreview: options.isPreview,
+    });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -599,6 +616,8 @@ export async function prepareCfStaticBuildOutput(options: {
   configPath: string;
   assetsDirectory: string;
   accountId: string;
+  /** Prepare the output for `cf previews deploy` instead of a production version. */
+  isPreview?: boolean;
 }): Promise<CfBuildOutput | null> {
   const raw = record(JSON.parse(readFileSync(options.configPath, 'utf8')));
   if (!raw || typeof raw.main !== 'string' || basename(raw.main) !== raw.main) {
@@ -615,6 +634,7 @@ export async function prepareCfStaticBuildOutput(options: {
     config: raw,
     assets: { ...record(raw.assets), directory: resolve(options.assetsDirectory) },
     accountId: options.accountId,
+    isPreview: options.isPreview,
   });
 }
 

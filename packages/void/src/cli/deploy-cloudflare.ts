@@ -1,7 +1,9 @@
 import { readConfig, isNodeTarget } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import { hasOwnKey } from '../shared/has-own-key.ts';
 import { readCloudflareCandidate } from './cloudflare-candidate.ts';
 import { createCloudflareChildReporter } from './cloudflare-child-report.ts';
+import { hasDeployConfigSource } from './cloudflare-deploy/classify.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
 import {
@@ -55,6 +57,8 @@ export async function runCloudflareDeploy(
   deps = { ...deps, exit };
   // One redactor for the whole deploy, so a bearer learned by one child is scrubbed everywhere.
   const reporter = createCloudflareChildReporter(cliLog);
+  const seedConfig =
+    !initialCloudflareLink && !options.reuseExistingWorker && !hasDeployConfigSource(root);
   const voidConfig = readConfig(root);
   const atomic = options.atomic === true || voidConfig.deploy?.cloudflare?.mode === 'atomic';
   if (atomic && (options.reuseExistingWorker || initialCloudflareLink)) {
@@ -63,8 +67,17 @@ export async function runCloudflareDeploy(
     );
     return exit(1);
   }
+  if (options.preview !== undefined && (options.reuseExistingWorker || initialCloudflareLink)) {
+    log.error(
+      'deploy: previews are unavailable during the existing Worker handoff. Complete the handoff with a production deploy first.',
+    );
+    return exit(1);
+  }
   const detectedFramework = detectFramework(root);
-  const frameworkPreset = detectedFramework ? FRAMEWORK_PRESETS[detectedFramework.name] : undefined;
+  const frameworkPreset =
+    detectedFramework && hasOwnKey(FRAMEWORK_PRESETS, detectedFramework.name)
+      ? FRAMEWORK_PRESETS[detectedFramework.name]
+      : undefined;
   cliLog.info('cloudflare_deploy_start', {
     provision: options.provision === true ? true : undefined,
   });
@@ -114,6 +127,22 @@ export async function runCloudflareDeploy(
     );
   }
 
+  if (options.preview !== undefined) {
+    log.error(
+      [
+        'deploy: --preview currently supports static sites and single-page apps only.',
+        'This app needs a Worker (server routes, bindings, migrations or secrets), and a Preview would share or skip them. Deploy it without --preview.',
+        // Without a build there is nothing to recognize a static site by.
+        ...(options.skipBuild
+          ? [
+              'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
+            ]
+          : []),
+      ].join('\n'),
+    );
+    return exit(1);
+  }
+
   // After the static branch: a static framework build is served by the thin
   // edge Worker, which applies the redirect itself.
   if (detectedFramework && voidConfig.routing?.alwaysUseHttps === true) {
@@ -127,7 +156,7 @@ export async function runCloudflareDeploy(
     return exit(1);
   }
 
-  const source = await prepareCloudflareDeploySource(root, options, voidConfig);
+  const source = await prepareCloudflareDeploySource(root, { ...options, seedConfig }, voidConfig);
   if (!source) {
     return exit(1);
   }

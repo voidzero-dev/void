@@ -13,17 +13,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getWorkerBundleDir } from '@cloudflare/build-output-utils';
-import type { PluginOption } from 'vite';
+import type { Plugin, PluginOption } from 'vite';
 import { createBuilder, createServer, normalizePath, resolveConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pagesPlugin as reactPagesPlugin } from '../../../react/src/plugin-pages.ts';
 import { voidPlugin } from '../../src/index.ts';
 import { findVoidDependentPackages } from '../../src/installed-packages.ts';
-import { getHookHandler } from '../helpers/vite-hooks.ts';
+import { getHookHandler, loadVirtualModule } from '../helpers/vite-hooks.ts';
 
 const roots: Array<string> = [];
 
-function createProjectRoot(): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-vite-env-')));
+function createProjectRoot(prefix = 'void-vite-env-'): string {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   roots.push(root);
   writeFileSync(
     join(root, 'package.json'),
@@ -162,6 +163,122 @@ describe('voidPlugin Vite environments', () => {
     expect(config.environments.ssr.resolve.conditions).toContain('workerd');
   });
 
+  it('scans native route and Durable Object dependencies before starting the Worker', async () => {
+    vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
+    const root = createProjectRoot('void-vite env (test)-');
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    rmSync(join(root, 'void.json'));
+    writeFileSync(join(root, 'void.config.ts'), "export default { sourceDir: 'src' };");
+    mkdirSync(join(root, 'src/routes'), { recursive: true });
+    mkdirSync(join(root, 'durable-objects'));
+    for (const dependency of ['route-dependency', 'durable-dependency', 'production-dependency']) {
+      const pkg = join(root, 'node_modules', dependency);
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(
+        join(pkg, 'package.json'),
+        JSON.stringify({ name: dependency, main: 'index.js' }),
+      );
+      writeFileSync(join(pkg, 'index.js'), 'module.exports = 42;');
+    }
+    writeFileSync(
+      join(root, 'src/routes/[id].ts'),
+      "import value from 'route-dependency'; export const GET = () => Response.json(value);",
+    );
+    writeFileSync(
+      join(root, 'src/routes/only.prod.ts'),
+      "import value from 'production-dependency'; export const GET = () => Response.json(value);",
+    );
+    const durableRuntime = join(import.meta.dirname, '../../src/runtime/durable/index.ts');
+    writeFileSync(
+      join(root, 'durable-objects/counter.ts'),
+      `import { defineDurableState } from ${JSON.stringify(normalizePath(durableRuntime))};
+import count from 'durable-dependency';
+export default defineDurableState({ initialState: { count }, methods: { get(c) { return c.state.count; } } });`,
+    );
+
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [voidPlugin()],
+      server: { middlewareMode: true, ws: false, watch: null, preTransformRequests: false },
+    });
+    try {
+      const optimizer = server.environments.void_worker.depsOptimizer;
+      expect(optimizer).toBeDefined();
+      await optimizer?.scanProcessing;
+      const scanned = {
+        ...optimizer?.metadata.optimized,
+        ...optimizer?.metadata.discovered,
+      };
+      expect(Object.keys(scanned)).toEqual(
+        expect.arrayContaining(['route-dependency', 'durable-dependency']),
+      );
+      expect(scanned).not.toHaveProperty('production-dependency');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('adds native routes, auth and dev page loaders to the React Worker optimizer', async () => {
+    const root = createProjectRoot();
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    mkdirSync(join(root, 'routes'));
+    mkdirSync(join(root, 'pages'));
+    writeFileSync(join(root, 'routes/api.ts'), 'export const GET = () => new Response();');
+    writeFileSync(
+      join(root, 'auth.ts'),
+      "import { defineAuth } from 'void/auth'; export default defineAuth({});",
+    );
+    writeFileSync(join(root, 'pages/index.tsx'), 'export default function Page() { return null; }');
+    writeFileSync(join(root, 'pages/index.server.ts'), 'export const loader = () => ({});');
+    writeFileSync(
+      join(root, 'pages/only.prod.tsx'),
+      'export default function Page() { return null; }',
+    );
+    writeFileSync(join(root, 'pages/only.prod.server.ts'), 'export const loader = () => ({});');
+    const config = await resolveConfig(
+      { root, configFile: false, plugins: [reactPagesPlugin(join(root, 'pages')), voidPlugin()] },
+      'serve',
+      'development',
+    );
+
+    expect(config.environments.void_worker.optimizeDeps.entries).toEqual(
+      expect.arrayContaining([
+        'pages/**/*.{js,jsx,ts,tsx}',
+        normalizePath(join(root, '.void/entry.ts')),
+        normalizePath(join(root, 'routes/api.ts')),
+        normalizePath(join(root, 'auth.ts')),
+        normalizePath(join(root, 'pages/index.server.ts')),
+      ]),
+    );
+    expect(config.environments.void_worker.optimizeDeps.entries).not.toContain(
+      normalizePath(join(root, 'pages/only.prod.server.ts')),
+    );
+  });
+
+  it('preserves an explicitly configured scalar Worker optimizer entry', async () => {
+    const root = createProjectRoot();
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    mkdirSync(join(root, 'routes'));
+    writeFileSync(join(root, 'routes/api.ts'), 'export const GET = () => new Response();');
+    const config = await resolveConfig(
+      {
+        root,
+        configFile: false,
+        plugins: [voidPlugin()],
+        environments: { void_worker: { optimizeDeps: { entries: 'custom.ts' } } },
+      },
+      'serve',
+      'development',
+    );
+
+    expect(config.environments.void_worker.optimizeDeps.entries).toContain('custom.ts');
+    expect(config.environments.void_worker.optimizeDeps.entries).not.toContain(
+      normalizePath(join(root, 'routes/api.ts')),
+    );
+  });
+
   it('prebundles void CommonJS dependencies only in the worker environment', async () => {
     const root = createProjectRoot();
     writeFileSync(
@@ -281,9 +398,8 @@ describe('voidPlugin Vite environments', () => {
 
     const config = await resolveConfig({ root, plugins: [voidPlugin()] }, 'serve', 'development');
     const plugin = config.plugins.find((candidate) => candidate.name === 'void:drizzle');
-    const load = getHookHandler(plugin?.load) as (this: object, id: string) => string;
 
-    expect(load.call({}, '\0virtual:void-db')).toContain(
+    expect(loadVirtualModule(plugin?.load, '\0virtual:void-db')).toContain(
       'drizzle(connectionString, { schema, casing: "snake_case" })',
     );
   });
@@ -382,7 +498,12 @@ describe('voidPlugin Vite environments', () => {
   });
 
   /** An installed package with the given manifest and `index.js`. */
-  function installPackage(root: string, name: string, manifest: object, index: string): void {
+  function installPackage(
+    root: string,
+    name: string,
+    manifest: Record<string, unknown>,
+    index: string,
+  ): void {
     const dir = join(root, 'node_modules', name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(
@@ -1203,7 +1324,7 @@ describe('deploy-build preview', () => {
           (plugin) => plugin.name === 'void:remove-implicit-cloudflare-deploy-pointer',
         )!;
         const configure = getHookHandler(guard.config) as (
-          config: object,
+          config: import('vite').UserConfig,
           env: { command: string; mode: string; isPreview: boolean },
         ) => void;
         configure({}, { command: 'serve', mode: 'production', isPreview: true });
@@ -1269,15 +1390,42 @@ describe('Astro preview', () => {
 describe('Astro server entry', () => {
   const entry = '@astrojs/cloudflare/entrypoints/server';
   const scopedEntry = '\0void:astro-server-entry';
+  // An app's own Worker entry calls handle() from this module.
+  const handler = '@astrojs/cloudflare/handler';
+  const scopedHandler = '\0void:astro-handler';
   const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
 
+  type Respond = (request: Request, env: unknown, ctx: unknown) => Promise<Response>;
   type WrapperModule = {
     named: string;
-    default: {
-      marker: string;
-      fetch(request: Request, env: unknown, ctx: unknown): Promise<Response>;
-    };
+    default?: { marker: string; fetch: Respond };
+    handle: Respond;
   };
+
+  // The adapter modules that Void wraps, each with the id of its wrapper and the function of the
+  // wrapper that answers a request.
+  const wrapped = [
+    {
+      name: 'the Cloudflare adapter entry',
+      source: entry,
+      scoped: scopedEntry,
+      respondWith:
+        (wrapper: WrapperModule): Respond =>
+        (request, env, ctx) =>
+          wrapper.default!.fetch(request, env, ctx),
+    },
+    {
+      name: "the Cloudflare adapter's handle()",
+      source: handler,
+      scoped: scopedHandler,
+      respondWith: (wrapper: WrapperModule): Respond => wrapper.handle,
+    },
+  ];
+
+  /** Each wrapped module with each database. */
+  function casesFor<Database>(databases: ReadonlyArray<Database>) {
+    return wrapped.flatMap((module) => databases.map((database) => ({ ...module, database })));
+  }
 
   function createAstroRoot(database: 'pg' | 'mysql' | undefined): string {
     const root = realpathSync.native(createProjectRoot());
@@ -1304,19 +1452,23 @@ describe('Astro server entry', () => {
     });
   }
 
-  /** Import the wrapper with stand-ins for the adapter entry and the generated trigger dispatch. */
+  /**
+   * Import a wrapper with stand-ins for the adapter module it wraps and the generated trigger
+   * dispatch.
+   */
   async function importWrapper(
     root: string,
     code: string,
     adapter: string,
     dispatch: string,
   ): Promise<WrapperModule> {
-    writeFileSync(join(root, 'adapter-entry.mjs'), adapter);
+    writeFileSync(join(root, 'adapter-module.mjs'), adapter);
     writeFileSync(join(root, 'dispatch.mjs'), dispatch);
     writeFileSync(
-      join(root, 'entry.mjs'),
+      join(root, 'wrapper.mjs'),
       code
-        .replaceAll(JSON.stringify(entry), '"./adapter-entry.mjs"')
+        .replaceAll(JSON.stringify(entry), '"./adapter-module.mjs"')
+        .replaceAll(JSON.stringify(handler), '"./adapter-module.mjs"')
         .replace(
           /^import \{ withRuntimeEnv \} from .*;$/m,
           `import { withRuntimeEnv } from ${JSON.stringify(envUrl)};`,
@@ -1326,7 +1478,7 @@ describe('Astro server entry', () => {
           'import { handleDevTrigger } from "./dispatch.mjs";',
         ),
     );
-    return (await import(pathToFileURL(join(root, 'entry.mjs')).href)) as WrapperModule;
+    return (await import(pathToFileURL(join(root, 'wrapper.mjs')).href)) as WrapperModule;
   }
 
   const loadedCode = (loaded: unknown): string =>
@@ -1348,7 +1500,7 @@ describe('Astro server entry', () => {
     ['pg', true],
     [undefined, true],
   ] as const)(
-    'wraps the Cloudflare adapter entry in dev (database: %s, app middleware: %s)',
+    'wraps the Cloudflare adapter entry and its handle() in dev (database: %s, app middleware: %s)',
     async (database, appMiddleware) => {
       const root = createAstroRoot(database);
       if (appMiddleware) {
@@ -1359,13 +1511,19 @@ describe('Astro server entry', () => {
         const middleware = readFileSync(join(root, 'src/middleware.ts'), 'utf8');
         expect(middleware.includes('Auto-generated by Void in dev')).toBe(!appMiddleware);
         const container = server.environments.ssr.pluginContainer;
-        const wrapped = database !== undefined || appMiddleware;
-        expect((await container.resolveId(entry))?.id === scopedEntry).toBe(wrapped);
-        if (wrapped) {
-          // The wrapper imports the adapter's own entry.
-          expect((await container.resolveId(entry, scopedEntry))?.id).not.toBe(scopedEntry);
-          const code = loadedCode(await container.load(scopedEntry));
-          expect(code.includes('handleDevTrigger')).toBe(appMiddleware);
+        const isWrapped = database !== undefined || appMiddleware;
+        for (const { source, scoped } of wrapped) {
+          // The adapter's entry is the Worker entry; the app's own entry imports handle().
+          const importer = source === handler ? join(root, 'src/worker.ts') : undefined;
+          expect((await container.resolveId(source, importer))?.id === scoped, source).toBe(
+            isWrapped,
+          );
+          if (isWrapped) {
+            // The wrapper imports the adapter's own module.
+            expect((await container.resolveId(source, scoped))?.id, source).not.toBe(scoped);
+            const code = loadedCode(await container.load(scoped));
+            expect(code.includes('handleDevTrigger'), source).toBe(appMiddleware);
+          }
         }
       } finally {
         await server.close();
@@ -1373,32 +1531,32 @@ describe('Astro server entry', () => {
     },
   );
 
-  it.each(['pg', 'mysql'] as const)(
-    'runs the Cloudflare adapter entry in a Void request scope (database: %s)',
-    async (database) => {
+  it.each(casesFor(['pg', 'mysql'] as const))(
+    'runs $name in a Void request scope (database: $database)',
+    async ({ scoped, respondWith, database }) => {
       const root = createAstroRoot(database);
       const server = await startDevServer(root);
       try {
         const container = server.environments.ssr.pluginContainer;
         const wrapper = await importWrapper(
           root,
-          loadedCode(await container.load(scopedEntry)),
+          loadedCode(await container.load(scoped)),
           `import { getRuntimeBinding, getRuntimeRequestResource } from ${JSON.stringify(envUrl)};
 export const named = "kept";
-export default {
-  marker: "kept",
-  fetch(request, env, ctx) {
-    // Throws outside a request scope.
-    getRuntimeRequestResource({}, () => ({}));
-    return Response.json({ url: request.url, database: getRuntimeBinding("DATABASE_URL"), ctx });
-  },
-};
+export function handle(request, env, ctx) {
+  // Throws outside a request scope.
+  getRuntimeRequestResource({}, () => ({}));
+  return Response.json({ url: request.url, database: getRuntimeBinding("DATABASE_URL"), ctx });
+}
+export default { marker: "kept", fetch: handle };
 `,
           'export async function handleDevTrigger() {\n  return null;\n}\n',
         );
 
-        expect([wrapper.named, wrapper.default.marker]).toEqual(['kept', 'kept']);
-        const response = await wrapper.default.fetch(
+        // The module's other exports pass through, and so do the entry's other members.
+        expect(wrapper.named).toBe('kept');
+        expect(wrapper.default?.marker).toBe(scoped === scopedEntry ? 'kept' : undefined);
+        const response = await respondWith(wrapper)(
           new Request('http://localhost/api'),
           { DATABASE_URL: 'postgres://request' },
           { id: 'ctx' },
@@ -1416,15 +1574,15 @@ export default {
 
   // Void cannot add its middleware next to the app's own, so the wrapper answers the triggers. A
   // build never imports the dev-only dispatch.
-  it.each(['pg', undefined] as const)(
-    'sends dev triggers to the generated dispatch before the adapter entry, only in dev (database: %s)',
-    async (database) => {
+  it.each(casesFor(['pg', undefined] as const))(
+    'sends dev triggers to the generated dispatch before $name, only in dev (database: $database)',
+    async ({ source, scoped, respondWith, database }) => {
       const root = createAstroRoot(database);
       writeAppMiddleware(root);
       const server = await startDevServer(root);
       let code: string;
       try {
-        code = loadedCode(await server.environments.ssr.pluginContainer.load(scopedEntry));
+        code = loadedCode(await server.environments.ssr.pluginContainer.load(scoped));
       } finally {
         await server.close();
       }
@@ -1432,7 +1590,7 @@ export default {
       const wrapper = await importWrapper(
         root,
         code,
-        'export default {\n  fetch() {\n    return new Response("astro");\n  },\n};\n',
+        'export function handle() {\n  return new Response("astro");\n}\nexport default { fetch: handle };\n',
         `export async function handleDevTrigger(request, env, ctx) {
   const { pathname } = new URL(request.url);
   if (request.method !== "POST" || pathname !== "/__void/scheduled") return null;
@@ -1440,7 +1598,8 @@ export default {
 }
 `,
       );
-      const trigger = await wrapper.default.fetch(
+      const respond = respondWith(wrapper);
+      const trigger = await respond(
         new Request('http://localhost/__void/scheduled', { method: 'POST' }),
         { DB: 'binding' },
         { id: 'ctx' },
@@ -1450,7 +1609,7 @@ export default {
         env: { DB: 'binding' },
         ctx: { id: 'ctx' },
       });
-      const page = await wrapper.default.fetch(new Request('http://localhost/'), {}, {});
+      const page = await respond(new Request('http://localhost/'), {}, {});
       expect(await page.text()).toBe('astro');
 
       const config = await resolveConfig(
@@ -1466,16 +1625,47 @@ export default {
         source: string,
         importer: string | undefined,
       ) => unknown;
-      const resolved = await resolveId.call({ environment: { name: 'ssr' } }, entry, undefined);
-      // A D1 build keeps the adapter's own entry; a PostgreSQL build keeps only the request scope.
-      expect(resolved).toBe(database ? scopedEntry : undefined);
+      const resolved = await resolveId.call({ environment: { name: 'ssr' } }, source, undefined);
+      // A D1 build keeps the adapter's own module; a PostgreSQL build keeps only the request scope.
+      expect(resolved).toBe(database ? scoped : undefined);
       if (database) {
         const load = getHookHandler(plugin.load) as (id: string) => unknown;
-        const buildCode = loadedCode(await load(scopedEntry));
+        const buildCode = loadedCode(await load(scoped));
         expect(buildCode).toContain('withRuntimeEnv');
         expect(buildCode).not.toContain('dev-triggers');
         expect(buildCode).not.toContain('handleDevTrigger');
       }
+    },
+  );
+
+  // The dependency scan stops at the wrapper, so it cannot find the module that the wrapper
+  // imports. The stand-in configures the Worker environment as the adapter does, after Void's
+  // plugins: workerd conditions, and no discovery in the server that `astro build` and
+  // `astro sync` start to generate types.
+  it.each([
+    ['serve', false, true],
+    ['serve', true, false],
+    ['build', false, false],
+  ] as const)(
+    "names handle()'s module for the dependency optimizer of a Worker environment that discovers dependencies (command: %s, discovery off: %s)",
+    async (command, noDiscovery, named) => {
+      const root = createAstroRoot(undefined);
+      const adapter: Plugin = {
+        name: 'adapter-stand-in',
+        config: () => ({
+          environments: { ssr: { resolve: { conditions: ['workerd', 'worker'] } }, node: {} },
+        }),
+        configEnvironment: (name) =>
+          name === 'ssr' ? { optimizeDeps: { noDiscovery, include: [] } } : undefined,
+      };
+      const config = await resolveConfig(
+        { root, configFile: false, logLevel: 'silent', plugins: [voidPlugin(), adapter] },
+        command,
+        command === 'build' ? 'production' : 'development',
+      );
+      expect(config.environments.ssr.optimizeDeps.include?.includes(handler)).toBe(named);
+      // An environment that does not run in workerd is left alone.
+      expect(config.environments.node.optimizeDeps.include ?? []).not.toContain(handler);
     },
   );
 });

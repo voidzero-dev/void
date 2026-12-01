@@ -5,19 +5,17 @@ outline: deep
 
 # Static Assets Caching
 
-Void caches static assets on Cloudflare's edge network. Hashed build files can be reused across deploys, while other files use cache keys tied to the deployment.
+When someone returns to your app after a deploy, their browser can reuse the scripts and styles that haven’t changed. Vite gives a changed file a new name so the browser knows to fetch it.
 
 ## Hashed assets
 
-Files in Vite's `build.assetsDir` (default `assets/`) are produced with content hashes in the filename, such as `assets/app-Ab3xK9.js`. These files are immutable because the filename changes whenever the content changes, so they get aggressive caching:
+For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files in `build.assetsDir` (default `assets/`) get this header so browsers and the edge can keep them for a year.
 
 ```
 Cache-Control: public, max-age=31536000, immutable
 ```
 
-Browsers and the edge can cache these files for one year and reuse them across deploys.
-
-If your Vite config customizes `build.assetsDir`, Void automatically detects this and applies the immutable optimization to the configured directory:
+To change the directory for hashed assets, set `build.assetsDir`:
 
 ```ts
 // vite.config.ts
@@ -28,7 +26,7 @@ export default defineConfig({
 });
 ```
 
-If `build.assetsDir` is set to `""`, meaning hashed files live at the root, the optimization is skipped because there is no directory-based way to distinguish hashed from non-hashed files.
+Setting `build.assetsDir` to `""` disables directory-based immutable caching.
 
 Supported meta-frameworks use their own asset directories automatically.
 
@@ -40,7 +38,7 @@ Use [Custom Headers](./headers) to choose a cache policy for other files. Apply 
 
 ## Non-hashed assets
 
-Other static files, such as `index.html` and `favicon.ico`, are cached until the next deploy. You do not need to purge them manually.
+Other static files, such as `index.html` and `favicon.ico`, are cached at the edge until the next deploy.
 
 ```
 Cache-Control: public, s-maxage=31536000, max-age=0, must-revalidate
@@ -48,18 +46,12 @@ Cache-Control: public, s-maxage=31536000, max-age=0, must-revalidate
 
 Browsers revalidate these files on each request.
 
-**What gets cached:**
+Static asset caching applies to complete `200` responses to `GET` requests:
 
-- All `GET` requests for non-SSR projects such as SPAs and static sites
-- GET requests with file extensions (`.ico`, `.png`, `.css`, etc.) in SSR projects
+- All paths in SPAs and static sites
+- Paths with file extensions such as `.ico`, `.png`, or `.css` in SSR projects
 
-**What does NOT get cached:**
-
-- `/api/*` routes, which always hit the worker
-- SSR-rendered pages (paths without file extensions in SSR projects)
-- Non-GET requests
-- Requests carrying `Cookie`, `Authorization`, or `Cf-Access-Jwt-Assertion` credentials
-- Responses other than a complete `200`
+Requests to `/api/*` and requests with `Cookie`, `Authorization`, or `Cf-Access-Jwt-Assertion` bypass the static asset cache. Use [Revalidation](./revalidation) to cache public SSR pages.
 
 ### Opting out
 
@@ -67,7 +59,7 @@ If your worker serves dynamic content at a URL that looks static (e.g., a dynami
 
 ## ETags and 304 Not Modified
 
-Static assets include an `ETag` header. When a browser revalidates an unchanged file, Void returns `304 Not Modified` without downloading it again. No configuration is needed.
+Browsers can revalidate a file using its `ETag`. An unchanged file returns `304 Not Modified`.
 
 ## Custom headers
 
@@ -94,7 +86,3 @@ SvelteKit, Nuxt, Analog, and Astro handle their own error pages and ignore `rout
 On direct Cloudflare deployments, SvelteKit, Nuxt, Analog, and Astro serve built files and prerendered pages without running the Worker. Other requests reach the framework.
 
 To run server code before serving an asset, set [`run_worker_first`](https://developers.cloudflare.com/workers/static-assets/binding/#run_worker_first) under `cloudflare.assets` in `void.config.ts`. Setting it to `true` runs the Worker on every request and counts toward Worker request usage.
-
-## API routes and SSR pages
-
-API responses and SSR pages are not cached as static assets. Use [Revalidation](./revalidation) to cache public rendered pages.

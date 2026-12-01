@@ -12,6 +12,7 @@ Show deployments for the configured target.
 - Void targets show recent hosted deployments; `[name]` looks up a project by slug and otherwise the linked project is used.
 - Cloudflare targets list Worker Versions, identify the active version, and show the recorded migration count. A project name is not accepted because the Worker name comes from `cloudflare.name` in `void.config.ts`.
 - Owners and admins also see a warning when the platform cannot finish [replacing the project's credentials](../../guide/project-collaboration.md#change-or-remove-access).
+- On a platform with [security audits](../../guide/platform/administration/security-audits.md), a `Security` line shows how many urgent findings are open, for example `Security  2 urgent open · 3 leads`. It is left out when scans are off.
 
 ## `void project link [name]` {#void-project-link-name}
 
@@ -59,6 +60,7 @@ Inspect or override protection for a project on a Void platform:
 void project zero-trust status [--project <slug>]
 void project zero-trust protect [--project <slug>]
 void project zero-trust public [--project <slug>]
+void project zero-trust bypass --reason "<text>" [--yes] [--project <slug>]
 void project zero-trust reconcile [--project <slug>]
 ```
 
@@ -71,6 +73,89 @@ platform default for future projects. Deploys and rollbacks wait until a
 protection change is finished; if one is refused, the owner or a project
 administrator can run `void project zero-trust reconcile` before you retry.
 These commands do not apply to direct Cloudflare deployments.
+
+When the platform scans before a project goes public, `public` does not make the
+project public at once. The project stays protected, and the command prints why
+and what to do next. It exits successfully, because the request was saved.
+`status` shows the open request and the last bypass:
+
+```text
+Public request: Waiting for a security scan of dpl_a3f0 before acme-web goes public. It stays protected by Zero Trust until the scan passes.
+Last bypass: Nov 17, by a project admin ("Launch today; scanner is down.")
+```
+
+A request waits for a scan, is held by urgent findings (resolve them, there is no bypass), has no usable scan result, or needs a new deploy. Running `public` again asks for a new scan. `protect` cancels the request and keeps the project protected. With `--json`, a held request prints the saved state with `"held": true`.
+
+`bypass` skips the scan and makes the project public. The owner or a project administrator can run it (platform administrators use `void platform security bypass`) while the request is waiting, has no result, or needs a deploy. It needs a `--reason` of up to 4,000 characters and asks for confirmation unless you pass `--yes`; `--json` and non-interactive shells require `--yes`. Every bypass is recorded and emailed to the platform administrators. A bypass never skips an open urgent finding: it is refused, and the message lists the findings to resolve first. With `--json`, a refusal prints the platform error code, such as `security public request has urgent findings` with the findings under `blockers`, or `public request closed` when someone protected the project or the request finished first. See [Scan before a project goes public](../../guide/platform/administration/security-audits.md#scan-before-public).
+
+## `void project security` {#void-project-security}
+
+Review security audit findings for a project on a Void platform that has security audits turned on:
+
+```sh
+void project security status
+void project security list [--urgent] [--state open|resolved|all] [--severity <level>] [--leads] [--format sarif]
+void project security show <F-id>
+void project security comment <F-id> "<text>"
+void project security resolve <F-id>... --reason fixed|false-positive|accepted-risk --comment "<text>"
+void project security reopen <F-id> --comment "<text>"
+void project security severity <F-id> <critical|high|medium|low|informational|scan> --comment "<text>"
+void project security scans [--limit <n>]
+void project security scan [--client-assets] [--yes]
+void project security check [<check-id>] [--yes] [--no-wait]
+void project security model [<id> | --default] [--accept-provider-notice]
+void project security budget [--usd <amount> | --off]
+void project security open
+```
+
+Every command takes `--project <slug>` (then `VOID_PROJECT`, then the linked project) and `--json`.
+
+| Command                                                                | Who can run it                                                        |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `status`, `list`, `open`                                               | Any project member. Readers see finding ids, severity and state only. |
+| `show`                                                                 | Any project member. Collaborators and up see title, file and details. |
+| `comment`                                                              | Collaborators, admins and the owner.                                  |
+| `resolve`, `reopen`, `severity`, `scan`, `model` (set), `budget` (set) | Project admins and the owner.                                         |
+| `scans`, `check`, `budget` (show)                                      | Collaborators, admins and the owner.                                  |
+
+### Review a finding
+
+List urgent findings, then open one by its ID:
+
+```sh
+void project security list --urgent
+void project security show F-12
+```
+
+Use `--leads` to include unconfirmed leads. To export findings to a code scanning tool, run `void project security list --format sarif > void-security.sarif`. The [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) file marks resolved findings as suppressed. CLI notes go to stderr.
+
+If the issue is fixed, use `resolve --reason fixed --comment "<what changed>"`. You can resolve several IDs together. For an open, confirmed finding, use `severity` to adjust the rating. Both commands require a comment of up to 4,000 characters. Reopen a resolved finding before changing its severity.
+
+Your severity override persists across scans. Lowering a high or critical finding to medium or below removes it from the urgent count and from the findings holding a public request. If you then resolve it as false positive or accepted risk, a change to the affected file can reopen it. A higher severity from a later scan alone won’t reopen it. Set the severity to `scan` to use the scanner’s rating again.
+
+### Check local changes or scan a deployment
+
+Run `check` from the app directory to review code before deploying. Run `scan` to review the full live deployment.
+
+```sh
+void project security check
+void project security scan
+```
+
+Both commands name the model and its estimated cost, the [scan’s spend limit](/guide/platform/administration/security-audits#scan-spend-limit), before you confirm. Pass `--yes` with `--json` or in a non-interactive shell. Monthly caps apply.
+
+- **Local changes.** `check` lists the Git-tracked files it will send, including uncommitted edits. Untracked files, secret-like files such as `.env*`, keys and `.npmrc`, lockfiles, binaries, and media stay local. The limit is 10,000 files and 32 MB per check. For a larger repository, run it in the app’s subdirectory.
+- **Live deployment.** Add `--client-assets` to review the original sources of browser bundles. Deploy the source map next to the bundle (for example, `app.js.map`) or reference it with `sourceMappingURL`. Without a map, Void reviews the bundle. Sending the additional code can increase the cost.
+
+By default, `check` waits for a result. Use `--no-wait` to return while the check is queued, then read it with `void project security check <check-id>` for up to 30 days. If the model refuses the check or it finishes without a result, the command fails. A local check does not update the project’s findings, send notification emails, or affect a pending request to go public.
+
+### Project settings and browser access
+
+- Use `model` to choose a provider. For a third-party model, read the notice and rerun the command with `--accept-provider-notice`.
+- Use `budget --usd` to set a cap within the platform limit. Use `--off` to clear the project’s own cap.
+- Use `open` to get a browser link valid for 15 minutes. In a terminal it also opens the page. The page uses your project role for comments, resolutions, model and budget changes, and [requests to go public](#void-project-zero-trust).
+
+These commands require security audits on a Void platform. If your installation doesn’t support them, ask its administrator to upgrade.
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 
@@ -158,7 +243,7 @@ Show request traffic for the linked project, including static assets and edge er
 | `--status <filter>`  | Filter by status: a class (`2xx`, `3xx`, `4xx`, `5xx`) or an exact 3-digit code (e.g. `500`). | none    |
 | `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                               | `1h`    |
 
-Output shows one line per request (`HH:MM:SS METHOD STATUS TYPE DURATION`). 5xx are colored red, 4xx yellow. Note: request paths are not recorded, so this view shows status and type rather than URLs — use `void project logs` for per-URL, per-log detail on requests that do reach your worker.
+Each line shows `HH:MM:SS METHOD STATUS TYPE DURATION`. Use `void project logs` for URL-level detail on requests that reach your Worker.
 
 Examples:
 
@@ -183,6 +268,19 @@ On a Void platform, you can select a retained deployment. On Cloudflare, use a c
 Pass `--platform cloudflare` to roll back a one-off Cloudflare deployment.
 
 Database recovery is separate from code rollback. Void asks for confirmation when the earlier code may be incompatible with the current schema. For D1 on Cloudflare, use [`void db restore`](./database.md#void-db-restore) with the restore point printed during deployment.
+
+## `void project preview delete <name>` {#void-project-preview-delete-name}
+
+```
+void project preview delete <name> [--platform cloudflare]
+```
+
+Delete a Cloudflare Preview made with [`void deploy --preview`](./deploy.md#void-deploy-preview), and all its deployments. Production is unchanged. It needs the Worker name and a pinned account (`cloudflare.name` and `cloudflare.account_id`, the matching keys in `wrangler.jsonc`, or `CLOUDFLARE_ACCOUNT_ID`), the same ones the preview deploy used.
+
+- Exit code 0: the preview was deleted, or it did not exist. A cleanup job can run more than once.
+- Exit code 1: the Worker was not found in the account, or Cloudflare returned another error.
+
+Pass `--platform cloudflare` unless the project's saved platform is Cloudflare.
 
 ## `void project cancel [deployId]` {#void-project-cancel-deployid}
 

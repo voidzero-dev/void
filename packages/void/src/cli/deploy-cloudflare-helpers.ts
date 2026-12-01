@@ -94,14 +94,7 @@ export function discoverRootWranglerConfig(root: string): string {
  * checks the same baseline, so project code can never swap the executable under the session.
  * Injected test runners (`activateVersion` / `runWrangler`) bypass the pinned cf uploader.
  */
-function createCloudflareUploaderPins(
-  root: string,
-  deps: CloudflareDeployDeps,
-): {
-  usesCf: boolean;
-  cfUploaderIsPinned: () => boolean;
-  assertUploaderStillPinned: () => boolean;
-} {
+function createCloudflareUploaderPins(root: string, deps: CloudflareDeployDeps) {
   const usesCf = !deps.activateVersion && !deps.runWrangler;
   const hashUploader = deps.hashWranglerUploader ?? hashWranglerUploader;
   const wranglerUploaderHashBefore = hashUploader(root);
@@ -368,6 +361,7 @@ export function cloudflareCandidateActivationOptions(options: {
   const candidateReceipt = pinnedHandoffLink?.candidateReceipt;
   return {
     workerName,
+    accountId,
     configPath,
     preserveTriggers: existingWorker !== null,
     expectedPreviousVersionId: existingWorker?.versionId,
@@ -393,8 +387,14 @@ export function cloudflareCandidateActivationOptions(options: {
         }
       : undefined,
     recordVerifiedCandidate: existingWorker
-      ? (versionId) =>
-          recordCloudflareCandidate(root, pinnedHandoffLink!, existingWorker.versionId, versionId)
+      ? (versionId) => {
+          if (!pinnedHandoffLink) {
+            throw new Error(
+              'Cannot record a Cloudflare handoff candidate without its pinned link.',
+            );
+          }
+          recordCloudflareCandidate(root, pinnedHandoffLink, existingWorker.versionId, versionId);
+        }
       : (versionId, parentVersionId) => {
           if (parentVersionId) {
             recordCloudflareCandidateUpload(
@@ -446,10 +446,7 @@ function createCloudflareEmptyTriggerPublishers(options: {
   configPath: string;
   workerName: string;
   runWrangler: DeployWranglerRun;
-}): {
-  publishEmptyCustomDomains: ReturnType<typeof createCloudflareEmptyDomainPublisher>;
-  publishEmptyCrons: ReturnType<typeof createCloudflareEmptyCronPublisher>;
-} {
+}) {
   return {
     publishEmptyCustomDomains: createCloudflareEmptyDomainPublisher(options),
     publishEmptyCrons: createCloudflareEmptyCronPublisher(options),
@@ -583,10 +580,16 @@ function formatCloudflareActivationFailure(
       return 'deploy: the verified Wrangler uploader changed before version activation.';
     case 'status-failed':
       if (result.versionId) {
+        if (result.rollback === 'not-needed') {
+          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}. Inspect \`void project status\` before retrying.`;
+        }
         return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.`;
       }
       return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.`;
     case 'deployment-changed':
+      if (result.diagnostic) {
+        return result.diagnostic;
+      }
       return result.triggerRepair === 'succeeded'
         ? `deploy: another Cloudflare operation superseded this deployment. Void restored triggers for the active version ${result.activeVersionId ?? '(unknown)'}; retry from fresh deployment status.`
         : `deploy: another Cloudflare operation superseded this deployment, but its trigger state could not be verified. Inspect the active Worker version ${result.activeVersionId ?? '(unknown)'} immediately.`;

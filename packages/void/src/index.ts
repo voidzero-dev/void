@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { Plugin } from 'vite';
-import { analyzeApplicationSync } from './application-analysis.ts';
+import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
 import {
@@ -41,7 +41,6 @@ import { cloudflare } from './plugin-cloudflare.ts';
 import type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare.ts';
 import {
   afterServerReady,
-  warnIfPackageJsonIsNotEsm,
   isViteBuildOrPreview,
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
@@ -60,6 +59,7 @@ import {
   generateClassATriggerWrapper,
   hasVinextMiddleware,
   getOriginalFrameworkEntry,
+  reactRouterEdgeEntryPlugin,
 } from './plugin-framework-entry.ts';
 import { frameworkTriggersPlugin } from './plugin-framework-triggers.ts';
 import { createFrameworkPlugins } from './plugin-framework.ts';
@@ -79,6 +79,7 @@ import {
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
   createDefaultWorkerEnvironmentPlugin,
+  createHonoCompressionPlugin,
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
@@ -107,7 +108,6 @@ export function voidPlugin(options?: {
     // needs it, because build prerendering can open a remote session too.
     selectVoidCloudflareLogin();
   }
-  warnIfPackageJsonIsNotEsm(root);
   // Token only matters in serve — the dispatch module that uses it is
   // DCE'd from production worker bundles. In build/preview we still need
   // *some* string (the wrapper embeds it for completeness), but we skip
@@ -245,6 +245,9 @@ export function voidPlugin(options?: {
     dialect,
     () => readWranglerCompat(root, config),
     framework ? null : getSsrServerEntryPath(root),
+    detected || isNodeTarget(config.target)
+      ? undefined
+      : { root, scan: () => getNativeWorkerSourceFiles(application) },
   );
   // Scan queues/websocket routes early so both framework-mode and default-mode
   // branches can safely close over these bindings.
@@ -618,7 +621,7 @@ export function voidPlugin(options?: {
         try {
           const code = readFileSync(path, 'utf8');
           const fileBindings = applyBindingOverrides(
-            inferBindingsFromSource(code, path.split('/').pop()!),
+            inferBindingsFromSource(code, path.slice(path.lastIndexOf('/') + 1)),
             config.inference?.bindings,
           );
           const newBindings: Array<string> = [];
@@ -826,6 +829,7 @@ export function voidPlugin(options?: {
       frameworkBuildWrapperPlugin,
       frameworkTriggersPlugin(root, { devTriggerToken }),
       devTriggersHintPlugin(root, devTriggerToken),
+      ...(framework === 'react-router' ? [reactRouterEdgeEntryPlugin()] : []),
       ...cloudflare({
         configPath: cloudflareConfigPath,
         ...inspectorPortOption,
@@ -833,12 +837,38 @@ export function voidPlugin(options?: {
         auxiliaryWorkers: options?.auxiliaryWorkers,
         viteEnvironment,
         config: mergeBindings,
+        localQueueProducers: () => ({
+          queues: application.queues,
+          reserved: envSchemaFacts?.serverKeys ?? [],
+        }),
       }),
       implicitDeployGuard,
     ];
   }
 
   // Default mode: full Hono routing + generated entry
+
+  const pagesClientInput: Plugin = {
+    name: 'void:pages-client-input',
+    apply: 'build',
+    applyToEnvironment: (environment) => environment.name !== 'client',
+    options: {
+      order: 'post',
+      handler(options) {
+        const { input } = options;
+        if (
+          input &&
+          typeof input === 'object' &&
+          !Array.isArray(input) &&
+          input['pages-client'] === 'virtual:void-pages-client'
+        ) {
+          const entries = { ...input };
+          delete entries['pages-client'];
+          return { ...options, input: entries };
+        }
+      },
+    },
+  };
 
   // Non-CF targets: skip binding inference, D1, migrations, wrangler
   if (isNodeTarget(config.target)) {
@@ -901,6 +931,7 @@ export function voidPlugin(options?: {
       serverRuntimeOptimizerPlugin,
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+      pagesClientInput,
       routingPlugin(root, {
         getApplicationAnalysis,
         isAuthEnabled: () => false,
@@ -1044,6 +1075,7 @@ export function voidPlugin(options?: {
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
+    createHonoCompressionPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),
@@ -1059,6 +1091,7 @@ export function voidPlugin(options?: {
     bindingRuntimePlugin(bindingNames),
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+    pagesClientInput,
     routes,
     drizzlePlugin(root, true, dialect, {
       d1BindingName: bindingNames?.d1,
@@ -1082,12 +1115,15 @@ export function voidPlugin(options?: {
       finalizeAssets(clientDir, environment) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.
-        const clientRoutes = environment?.config.plugins.find(
+        if (!environment) {
+          return;
+        }
+        const clientRoutes = environment.config.plugins.find(
           (plugin) => plugin.name === routes.name,
         ) as
           | { api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void } }
           | undefined;
-        clientRoutes?.api.finalizeCloudflareAssets(clientDir, environment!.config.build.assetsDir);
+        clientRoutes?.api.finalizeCloudflareAssets(clientDir, environment.config.build.assetsDir);
       },
     }),
     prerenderPlugin(root, config),

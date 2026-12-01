@@ -84,6 +84,88 @@ describe('operator text output labels', () => {
   });
 });
 
+describe('zero-trust operator output', () => {
+  function stubOperator(fetcher: typeof fetch) {
+    connect('https://one.example');
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator');
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const details = vi.spyOn(console, 'log').mockImplementation(() => {});
+    let terminal = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      terminal += String(chunk);
+      return true;
+    });
+    vi.stubGlobal('fetch', fetcher);
+    return {
+      printed: () => details.mock.calls.map(([line]) => String(line)).join('\n'),
+      terminal: () => stripVTControlCharacters(terminal),
+    };
+  }
+
+  async function reconcile(configuration: Record<string, unknown>) {
+    const output = stubOperator(
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ dryRun: true, action: 'zero-trust.reconcile', target: 'platform' }),
+        )
+        .mockResolvedValueOnce(Response.json({ ok: true, configuration })),
+    );
+    await runOperatorCommand(parseOperatorArgs(['zero-trust', 'reconcile', '--yes']));
+    return output;
+  }
+
+  it('says a checkpointed change keeps running and how to follow it', async () => {
+    const output = await reconcile({
+      status: 'configuring',
+      operation: { kind: 'reconcile', phase: 'projects', existingProjects: null },
+      lastError: null,
+    });
+    expect(output.printed()).toContain(
+      'Zero Trust is still applying this change. Void continues it within a few minutes; follow it with `void platform zero-trust status`.',
+    );
+    expect(output.terminal()).not.toContain('✓');
+  });
+
+  it('reports a finished change as completed', async () => {
+    const output = await reconcile({ status: 'ready', operation: null, lastError: null });
+    expect(output.printed()).not.toContain('still applying');
+    expect(output.terminal()).toContain('✓ Platform zero-trust reconcile completed.');
+  });
+
+  it('points to status instead of an unknown outcome when the request times out', async () => {
+    vi.useFakeTimers();
+    try {
+      stubOperator(
+        vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(
+            Response.json({ dryRun: true, action: 'zero-trust.reconcile', target: 'platform' }),
+          )
+          .mockImplementationOnce(async (_input, init) => {
+            const signal = init?.signal as AbortSignal;
+            return new Promise<Response>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+          }),
+      );
+      const command = runOperatorCommand(
+        parseOperatorArgs(['zero-trust', 'reconcile', '--yes', '--timeout', '2']),
+      );
+      const failure = expect(command).rejects.toMatchObject({
+        code: 'request_timeout',
+        message:
+          'Operator request exceeded the 2-second timeout. Void continues a started Zero Trust change within a few minutes; follow it with `void platform zero-trust status` before retrying.',
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await failure;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('operator mutation completion output', () => {
   async function runMutation(result: Record<string, unknown>, flags: Array<string> = []) {
     connect('https://one.example');
@@ -142,13 +224,45 @@ describe('operator mutation completion output', () => {
   });
 });
 
+/** Arguments after `security <action>` that each security command accepts. */
+const SECURITY_SAMPLES: Record<string, Array<string>> = {
+  status: [],
+  probe: [],
+  policy: ['public'],
+  models: ['--default', '@cf/zai-org/glm-5.3'],
+  limits: ['--concurrency', '3'],
+  budget: [],
+  findings: [],
+  show: ['p1', 'F-1'],
+  resolve: ['p1', 'F-1', '--reason', 'fixed', '--comment', 'done'],
+  reopen: ['p1', 'F-1', '--comment', 'again'],
+  comment: ['p1', 'F-1', 'note'],
+  model: ['p1', '--default'],
+  scans: [],
+  rescan: ['p1'],
+  backfill: [],
+  sweeps: ['on'],
+  fallback: ['on'],
+  digest: ['off'],
+  webhook: ['https://hooks.example.com/void'],
+  cancel: ['scan-1'],
+  'public-gate': ['on'],
+  'public-requests': [],
+  bypass: ['p1', '--reason', 'launch'],
+  bypasses: [],
+};
+
 describe('operator argument and help coverage', () => {
   it('has nested help and routable arguments for every operation', () => {
     for (const command of operatorCommands) {
       expect(hasHelpPage(['platform', command.group, command.action])).toBe(true);
-      const parameters = (command.positional ?? []).map((name) =>
-        name === 'type' ? 'email' : `${name}-value`,
-      );
+      // Security commands check their own words and flags; each has a sample.
+      const security = command.group === 'security' ? SECURITY_SAMPLES[command.action] : [];
+      expect(command.group !== 'security' || security !== undefined).toBe(true);
+      const parameters =
+        command.group === 'security'
+          ? security
+          : (command.positional ?? []).map((name) => (name === 'type' ? 'email' : `${name}-value`));
       const configureFlags =
         command.group === 'zero-trust' && command.action === 'configure'
           ? [
@@ -785,16 +899,15 @@ describe('deployment asset migration', () => {
     await runOperatorCommand(
       parseOperatorArgs(['deployment', 'migrate-assets', target, '--yes', '--json']),
     );
-    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([
+    expect(fetcher.mock.calls.map(([, init]): unknown => JSON.parse(String(init!.body)))).toEqual([
       { dryRun: true },
       { expected: 'digest-1' },
       { cursor: 'cursor-1', dryRun: true },
       { cursor: 'cursor-1', expected: 'digest-2' },
     ]);
-    expect(vi.mocked(console.log).mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-      applied('cursor-1'),
-      applied(null),
-    ]);
+    expect(
+      vi.mocked(console.log).mock.calls.map(([line]): unknown => JSON.parse(String(line))),
+    ).toEqual([applied('cursor-1'), applied(null)]);
     expect(process.stderr.write).not.toHaveBeenCalled();
   });
   it('applies the exact resumed cursor and stops at completed migration', async () => {
@@ -1971,4 +2084,119 @@ describe('project AI logging commands', () => {
       expect(output).not.toContain('Ai logging');
     },
   );
+});
+
+describe('platform security commands', () => {
+  type Call = { method: string; path: string; body: Record<string, unknown> | null };
+
+  /** Serves operator replies in order and records each request. */
+  function serve(replies: Array<Record<string, unknown> | Response>) {
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator');
+    const queue = [...replies];
+    const calls: Array<Call> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        calls.push({
+          method: init?.method ?? 'GET',
+          path: new URL(String(input)).pathname.replace('/operator/v1', ''),
+          body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null,
+        });
+        const reply = queue.shift() ?? { error: 'unexpected_request' };
+        return reply instanceof Response ? reply : Response.json(reply);
+      }),
+    );
+    return calls;
+  }
+
+  function quiet() {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    return () =>
+      [...log.mock.calls, ...stderr.mock.calls, ...stdout.mock.calls]
+        .map(([chunk]) => String(chunk))
+        .join('\n');
+  }
+
+  const run = (...args: Array<string>) =>
+    runOperatorCommand(parseOperatorArgs(['security', ...args]));
+
+  it('previews a mode change, then applies it at the previewed revision; refuses a bad mode', async () => {
+    const out = quiet();
+    const calls = serve([
+      { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 7 },
+      { ok: true, policy: { mode: 'public' } },
+    ]);
+    await run('policy', 'public', '--yes');
+    expect(calls.map((call) => [call.path, call.body])).toEqual([
+      ['/security/policy', { mode: 'public', dryRun: true }],
+      ['/security/policy', { mode: 'public', expectedRevision: 7 }],
+    ]);
+    expect(stripVTControlCharacters(out())).toContain('Platform security policy completed.');
+    expect(() => parseOperatorArgs(['security', 'policy', 'everything'])).toThrow(
+      'disabled|public|all',
+    );
+  });
+
+  it('sets the scan input-token and spend limits, with auto for the automatic spend limit', async () => {
+    quiet();
+    const calls = serve([
+      { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 3 },
+      { ok: true },
+      { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 4 },
+      { ok: true },
+    ]);
+    await run('limits', '--scan-input-tokens', '10000000', '--scan-usd', 'auto', '--yes');
+    await run('limits', '--scan-usd', '2.50', '--yes');
+    expect(calls.filter((call) => call.body?.dryRun).map((call) => call.body?.limits)).toEqual([
+      { maxInputTokens: 10_000_000, maxScanUsd: null },
+      { maxScanUsd: 2.5 },
+    ]);
+    expect(() => parseOperatorArgs(['security', 'limits', '--scan-usd', 'lots'])).toThrow(
+      '--scan-usd must be a dollar amount',
+    );
+  });
+
+  it('reads a provider key from stdin once and never prints it', async () => {
+    const out = quiet();
+    vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {
+      yield 'sk-ant-secret-value-123\n';
+      return undefined;
+    });
+    const calls = serve([
+      { dryRun: true, action: 'security.provider-key', target: 'anthropic' },
+      { ok: true, host: 'anthropic', message: 'Saved your own Anthropic key.' },
+    ]);
+    await run('models', '--provider', 'anthropic', '--key-stdin', '--yes');
+    expect(calls[1]).toMatchObject({
+      path: '/security/provider-keys',
+      body: { host: 'anthropic', key: 'sk-ant-secret-value-123' },
+    });
+    expect(out()).toContain('Saved your own Anthropic key.');
+    expect(out()).not.toContain('sk-ant-secret-value-123');
+  });
+
+  it('bypasses a public request with a preview first', async () => {
+    quiet();
+    const calls = serve([
+      { dryRun: true, action: 'security.public-request-bypass', target: 'p1' },
+      { ok: true, project: { state: 'ready' } },
+    ]);
+    await run('bypass', 'p1', '--reason', 'launch today', '--yes');
+    expect(calls[1]).toMatchObject({
+      path: '/projects/p1/security/public-request/bypass',
+      body: { reason: 'launch today' },
+    });
+  });
+
+  it('names the upgrade command when security audits are not installed', async () => {
+    quiet();
+    const body = { error: 'platform capability unavailable', capability: 'securityAudits' };
+    serve([Response.json(body, { status: 501 })]);
+    await expect(run('probe')).rejects.toThrow(
+      'Security audits are not installed. Run: void platform upgrade --security-audits',
+    );
+  });
 });

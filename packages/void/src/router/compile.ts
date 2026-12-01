@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { relative } from 'pathslash';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
-import type { NotFoundHandling } from '../config.ts';
+import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
 import type { MigrationPlanBundle } from '../migrations/plan.ts';
 import { createBoundaryManifest } from '../pages/boundary-plans.ts';
 import { resolveLayoutIds } from '../pages/layout-resolution.ts';
@@ -30,6 +30,7 @@ export type AuthCompileOptions = {
   authConfigPath: string | null;
   authDatabasePath: string;
   authSchemaPath: string;
+  authDateType?: MySqlAuthDateType;
   dialect: 'sqlite' | 'postgresql' | 'mysql';
   providers: Array<VoidAuthProvider> | null;
 };

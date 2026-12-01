@@ -28,7 +28,7 @@ import { syncAuthTypesInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { generateQueueTypes } from './codegen/queue-types.ts';
 import { generateRouteTypes } from './codegen/route-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
-import { readConfig, getDatabaseDialect } from './config.ts';
+import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
@@ -196,7 +196,7 @@ export function routingPlugin(
   const normalizedPagesDir = normalizePath(pagesDir);
   const ssrEntryAbsPaths = new Set(
     [...SSR_SERVER_ENTRY_RELATIVE_PATHS, ...SSR_CLIENT_ENTRY_RELATIVE_PATHS].map((path) =>
-      normalizePath(join(ssrDir, path.split('/').pop()!)),
+      normalizePath(join(ssrDir, path.slice(path.lastIndexOf('/') + 1))),
     ),
   );
 
@@ -324,6 +324,7 @@ export function routingPlugin(
       authDatabasePath: join(outDir, 'better-auth-db.ts'),
       authSchemaPath: join(outDir, 'better-auth-schema.ts'),
       dialect,
+      authDateType: getDatabaseAuthDateType(config),
       providers: config.auth?.providers ?? null,
     };
   }
@@ -392,11 +393,12 @@ export function routingPlugin(
       await import('./auth/drizzle.ts');
     const authRuntime: VoidAuthRuntimeOptions = {
       dialect: compileOptions.auth.dialect,
+      authDateType: compileOptions.auth.authDateType,
       providers: compileOptions.auth.providers,
       userConfig: await loadAuthConfig(compileOptions.auth.authConfigPath),
     };
     const local = resolvedConfig?.command === 'serve' ? loadLocalEnv(root) : {};
-    const env = { ...local, ...process.env } as Record<string, unknown>;
+    const env = { ...local, ...process.env };
     const { authSchemaPath, authDatabasePath } = compileOptions.auth;
 
     writeFileIfChanged(authSchemaPath, generateVoidAuthDrizzleSchema(authRuntime, env));
@@ -476,8 +478,15 @@ export function routingPlugin(
     };
   }
 
+  function completedScan(): ScanResult {
+    if (!scan) {
+      throw new Error('Expected route analysis to complete before generating routes.');
+    }
+    return scan;
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
-    const { pages, routes, websockets = [], middleware } = scan!;
+    const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
       isSsr: Boolean(ssr),
       hasPages:
@@ -633,6 +642,7 @@ export function routingPlugin(
 
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
+    const { queues, websockets = [] } = completedScan();
     const policy = resolveCurrentAssetRoutingPolicy();
     writeFileIfChanged(
       join(outDir, 'entry.ts'),
@@ -643,11 +653,11 @@ export function routingPlugin(
           options.routing?.alwaysUseHttps === true &&
           resolvedConfig?.command === 'build' &&
           !compileOptions.managedDispatch,
-        hasQueues: scan!.queues.length > 0,
+        hasQueues: queues.length > 0,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
         webSocketClasses: [
-          ...(scan!.websockets ?? []).map((route) => route.className),
+          ...websockets.map((route) => route.className),
           ...(options.websocketTombstones ?? []),
         ],
         runtimeEnvPath: compileOptions.runtimeEnvPath,
@@ -859,7 +869,8 @@ export function routingPlugin(
         } else {
           // Only a non-managed production build bakes ISR in; managed deploys leave it to the platform.
           const buildConfig = readConfig(root);
-          const merged = collectRevalidate(buildConfig, scan!.pages);
+          const { pages } = completedScan();
+          const merged = collectRevalidate(buildConfig, pages);
           const configuredRevalidate = buildConfig.routing?.revalidate;
           const emitIsr =
             resolvedConfig?.command === 'build' &&
@@ -868,7 +879,7 @@ export function routingPlugin(
           // Route table + worker entry must agree within one build. All constants
           // derive from `emitIsr` so they are present or absent together.
           isrRevalidate = emitIsr ? merged : undefined;
-          isrPages = emitIsr ? collectPages(scan!.pages, configuredRevalidate) : undefined;
+          isrPages = emitIsr ? collectPages(pages, configuredRevalidate) : undefined;
           isrPathRevalidate =
             emitIsr && configuredRevalidate && typeof configuredRevalidate === 'object'
               ? configuredRevalidate
@@ -947,7 +958,7 @@ export function routingPlugin(
           await regenerateInOrder(() => rescan());
         }
         return compileRouteTable(
-          scan!,
+          completedScan(),
           routesDir,
           middlewareDir,
           jobsDir,

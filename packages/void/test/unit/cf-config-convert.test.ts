@@ -1,17 +1,44 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { migrateBundler, migrateWranglerConfig } from '@cloudflare/autoconfig';
+import { resolveAndParseConfig } from '@cloudflare/config';
 import { describe, expect, it } from 'vite-plus/test';
+import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { translateWranglerConfig } from '../../src/cli/cf-config-migrate.ts';
 import cases from '../fixtures/cf-config-cases.json' with { type: 'json' };
-import { translateWithCodemod } from './cf-config-codemod.ts';
-import type { CodemodTranslation } from './cf-config-codemod.ts';
 
-// The codemod reports what a project must install. Void's translation has no project.
-const projectFollowUp = /^(?:cf-install|vite-plugin-(?:install|upgrade)|wrangler-upgrade)/;
-
-function own(raw: Record<string, unknown>, mode: string) {
+// Compare Void's evaluation of the converter's helper calls with the config Cloudflare writes.
+async function reference(raw: Record<string, unknown>, mode = 'production') {
+  const dir = mkdtempSync(packageFixturePath(import.meta.dirname, 'cf-config-'));
   try {
-    return translateWranglerConfig(raw, mode);
-  } catch {
-    return { config: null, followUps: undefined };
+    const configPath = join(dir, 'wrangler.json');
+    writeFileSync(configPath, JSON.stringify(raw));
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ dependencies: { cf: '1.0.0', '@cloudflare/vite-plugin': '^2.0.0-rc.0' } }),
+    );
+    const settings = await migrateWranglerConfig(configPath, { force: true });
+    const build = await migrateBundler(configPath, {
+      bundler: 'vite',
+      dryRun: true,
+      installDependencies: false,
+    });
+    // Follow-ups are compared separately. Evaluate the config even if it requires intervention.
+    const generated = readFileSync(join(dir, 'cloudflare.config.ts'), 'utf8');
+    const executablePath = join(dir, 'cloudflare.config.mjs');
+    writeFileSync(
+      executablePath,
+      generated.replace(/^throw new Error\("Migration incomplete\.[^\n]*\);\s*$/m, ''),
+    );
+    const { default: input } = await import(pathToFileURL(executablePath).href);
+    const parsed = await resolveAndParseConfig(input, { isPreview: false, mode });
+    return {
+      config: parsed.success ? parsed.data : null,
+      followUps: [...settings.followUps, ...build.followUps],
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -28,46 +55,26 @@ const incomplete = [
   { ...worker, kv_namespaces: [{ binding: 'KV' }] },
 ];
 
-// One codemod process translates every input of this file. It starts with the first test that
-// asks for a reference, so a filtered run that needs none does not pay for it.
-const inputs = [
-  ...(cases as Array<{ raw: Record<string, unknown>; mode: string }>),
-  ...[...rejected, ...incomplete].map((raw) => ({
-    raw: raw as Record<string, unknown>,
-    mode: 'production',
-  })),
-];
-let references: Promise<Array<CodemodTranslation | Error>> | undefined;
-async function reference(raw: Record<string, unknown>): Promise<CodemodTranslation> {
-  references ??= translateWithCodemod(inputs);
-  const result = (await references)[inputs.findIndex((input) => input.raw === raw)];
-  if (!result || result instanceof Error) {
-    throw result ?? new Error('The codemod was not given this input.');
-  }
-  return result;
-}
-
 // Each case is Wrangler-format settings and the environment to select. Together they contain
 // every setting found in Void's own test suite and in the configs of Cloudflare's workers-sdk.
-describe.concurrent('Void translates settings as the installed cf codemod does', () => {
+describe.concurrent("Void matches Cloudflare's generated config", () => {
   it.for(
     (cases as Array<{ raw: Record<string, unknown>; mode: string }>).map(
       (item, index) => [index, Object.keys(item.raw).join(', ').slice(0, 80), item] as const,
     ),
   )('case %i: %s', async ([, , { raw, mode }]) => {
     const input = structuredClone(raw);
-    const expected = await reference(raw);
-    const translated = own(raw, mode);
-
-    expect(translated.config).toEqual(expected.config);
-    expect(raw).toEqual(input);
-    if (expected.config !== null) {
-      // Compare as JSON: the reference crossed a process boundary.
-      // oxlint-disable-next-line unicorn/prefer-structured-clone -- Compare the follow-ups using the JSON emitted by the converter.
-      expect(JSON.parse(JSON.stringify(translated.followUps))).toEqual(
-        expected.followUps.filter(({ code }) => !projectFollowUp.test(code)),
+    const expected = await reference(raw, mode);
+    if (expected.config === null) {
+      expect(() => translateWranglerConfig(raw, mode)).toThrow(
+        'cf could not translate the built Cloudflare configuration.',
       );
+    } else {
+      const translated = translateWranglerConfig(raw, mode);
+      expect(translated.config).toEqual(expected.config);
+      expect(new Set(translated.followUps)).toEqual(new Set(expected.followUps));
     }
+    expect(raw).toEqual(input);
   });
 });
 

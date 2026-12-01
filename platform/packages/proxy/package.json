@@ -13,7 +13,7 @@
     "@void/platform": "workspace:*",
     "@voidcloud/api": "workspace:*",
     "email-validator": "^2.0.4",
-    "hono": "catalog:platform"
+    "hono": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:platform",

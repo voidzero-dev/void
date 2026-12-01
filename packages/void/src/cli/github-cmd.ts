@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { cancel, confirm, isCancel, log, select, text } from '@voidzero-dev/vite-plus-prompts';
 import {
   awaitBrowserCallback,
   createCodeChallenge,
@@ -11,6 +10,7 @@ import { PlatformApiError, PlatformClient, parsePlatformErrorBody } from './clie
 import type { GithubConnection, GithubInstallation } from './client.ts';
 import { collectGitDeployMetadata } from './git-metadata.ts';
 import type { GithubArgs } from './github-args.ts';
+import { cancel, confirm, isCancel, log, select, text } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, pc } from './output.ts';
 import { platformErrorMessage } from './platform-errors.ts';
 import { readProjectConfig } from './project.ts';
@@ -546,7 +546,7 @@ export async function runConnect(
     }
     installation = found;
   } else if (installations.length === 1) {
-    installation = installations[0]!;
+    installation = installations[0];
   } else if (!isTTY) {
     log.error('connect: Multiple installations found. Pass --installation <id>.');
     process.exit(1);
@@ -562,7 +562,12 @@ export async function runConnect(
       cancel('Cancelled.');
       process.exit(0);
     }
-    installation = installations.find((i) => i.installation_id === picked)!;
+    const selected = installations.find((i) => i.installation_id === picked);
+    if (!selected) {
+      log.error('connect: Selected installation is unavailable.');
+      process.exit(1);
+    }
+    installation = selected;
   }
 
   let repoFullName: string;
@@ -843,11 +848,7 @@ export async function runGithubUpdate(
     executor = args.executor ?? current.build_executor;
   }
 
-  const patch: {
-    branch?: string;
-    buildExecutor?: 'container' | 'github_actions';
-    workflowPath?: string;
-  } = {};
+  const patch: Parameters<typeof client.updateGithubConnection>[1] = {};
   if (branch !== current.branch) {
     patch.branch = branch;
   }

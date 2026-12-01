@@ -57,8 +57,8 @@ import {
 // globals, and Vitest clears every mock's call history whenever another test starts.
 const it = serialIt.concurrent;
 
-it.each([false, true])(
-  'uploads the same package versions as real cf when preserving secrets (atomic=%s)',
+serialIt.each([false, true])(
+  'matches cf package versions and honors the opt-out when preserving secrets (atomic=%s)',
   async (atomic) => {
     const activeVersionId = '11111111-1111-4111-8111-111111111111';
     const root = mkdtempSync(join(tmpdir(), 'void-cf-package-context-'));
@@ -164,7 +164,9 @@ it.each([false, true])(
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ success: true, errors: [], messages: [], result }));
     });
+    const instrumentationEnv = 'CLOUDFLARE_DEPENDENCIES_INSTRUMENTATION';
     try {
+      vi.stubEnv(instrumentationEnv, undefined);
       const apiBaseUrl = await listen(server);
       // The fake response need only acknowledge the upload, not cf's subsequent presentation.
       const result = await pinnedCf(apiBaseUrl)(['workers', 'versions', 'create', '--prebuilt'], {
@@ -188,7 +190,7 @@ it.each([false, true])(
           requiredNames: [],
         })!(activeVersionId, [{ name: 'AUTH_SECRET', type: 'secret_text' }]),
       ).toBe(true);
-      await uploadPinnedCloudflareVersion({
+      const uploadOptions = {
         output: prepared!,
         accountId: 'account-id',
         apiBaseUrl,
@@ -196,7 +198,8 @@ it.each([false, true])(
         token: 'synthetic-token',
         atomic,
         verifyUploader: () => true,
-      });
+      };
+      await uploadPinnedCloudflareVersion(uploadOptions);
       expect(uploads).toHaveLength(2);
       expect(uploads[1].package_dependencies).toEqual(uploads[0].package_dependencies);
       expect(uploads[1].bindings).toContainEqual({
@@ -205,7 +208,21 @@ it.each([false, true])(
         version_id: activeVersionId,
       });
       expect(uploads[1].modules).toEqual([expect.objectContaining({ name: 'index.js' })]);
+
+      vi.stubEnv(instrumentationEnv, atomic ? 'FaLsE' : 'false');
+      await uploadPinnedCloudflareVersion(uploadOptions);
+      expect(uploads).toHaveLength(3);
+      expect(uploads[2]).not.toHaveProperty('package_dependencies');
+      const optOutBody = { ...uploads[1] };
+      delete optOutBody.package_dependencies;
+      expect(uploads[2]).toEqual(optOutBody);
+
+      vi.stubEnv(instrumentationEnv, 'TrUe');
+      await uploadPinnedCloudflareVersion(uploadOptions);
+      expect(uploads).toHaveLength(4);
+      expect(uploads[3]).toEqual(uploads[1]);
     } finally {
+      vi.unstubAllEnvs();
       await prepared!.dispose();
     }
   },
@@ -779,15 +796,18 @@ it.each(
       ],
       ['user-authored', authoredAssetHeaders],
       ['empty', ''],
-      ['custom ignore negation', authoredAssetHeaders],
+      ['framework redirects', authoredAssetHeaders],
+      ['plain Worker redirects', authoredAssetHeaders],
       ['missing', undefined],
     ] as const
   ).flatMap(([kind, headers]) =>
     [false, true].map((workerFirst) => ({ kind, headers, workerFirst })),
   ),
 )(
-  'uploads generated and user-authored _headers files with pinned secrets ($kind, worker-first=$workerFirst)',
+  'uploads asset routing files with pinned secrets ($kind, worker-first=$workerFirst)',
   async ({ kind, headers, workerFirst }) => {
+    const forwardAssetRedirects = kind === 'framework redirects';
+    const redirects = '/old /new 302\n';
     const runWorkerFirst = workerFirst ? ['/**', '!/assets/*'] : undefined;
     const prepared = await output({
       secrets: { required: ['AUTH_SECRET'] },
@@ -799,18 +819,18 @@ it.each(
       },
     });
     try {
+      if (forwardAssetRedirects) {
+        prepared.forwardAssetRedirects = true;
+      }
       if (headers !== undefined) {
         writeFileSync(join(getWorkerAssetsDir(prepared.directory), '_headers'), headers);
       }
-      if (kind === 'custom ignore negation') {
+      if (forwardAssetRedirects || kind === 'plain Worker redirects') {
         writeFileSync(
           join(getWorkerAssetsDir(prepared.directory), '.assetsignore'),
           'private.txt\n!/_headers\n!/_redirects\n!/.assetsignore\n',
         );
-        writeFileSync(
-          join(getWorkerAssetsDir(prepared.directory), '_redirects'),
-          '/old /new 302\n',
-        );
+        writeFileSync(join(getWorkerAssetsDir(prepared.directory), '_redirects'), redirects);
       }
       await pinActiveWorkerSecrets({
         output: prepared,
@@ -863,20 +883,23 @@ it.each(
           ...(runWorkerFirst === undefined ? {} : { run_worker_first: runWorkerFirst }),
         },
       });
-      const modules = (body.modules as Array<{ name: string }>).filter(({ name }) =>
-        ['_headers', '_redirects', '.assetsignore'].includes(name),
-      );
-      expect(modules).toEqual(
-        headers !== undefined
-          ? [
-              {
-                name: '_headers',
-                content_type: 'text/plain',
-                content_base64: Buffer.from(headers).toString('base64'),
-              },
-            ]
-          : [],
-      );
+      const modules = (
+        body.modules as Array<{ name: string; content_type: string; content_base64: string }>
+      )
+        .filter(({ name }) => ['_headers', '_redirects', '.assetsignore'].includes(name))
+        .map(({ name, content_type, content_base64 }) => ({
+          name,
+          content_type,
+          content: Buffer.from(content_base64, 'base64').toString('utf8'),
+        }));
+      expect(modules).toEqual([
+        ...(headers === undefined
+          ? []
+          : [{ name: '_headers', content_type: 'text/plain', content: headers }]),
+        ...(forwardAssetRedirects
+          ? [{ name: '_redirects', content_type: 'text/plain', content: redirects }]
+          : []),
+      ]);
     } finally {
       await prepared.dispose();
     }
@@ -2210,6 +2233,39 @@ it('uses the configured HTTP proxy for direct cf activation reads', async () => 
   ]);
 }, 30_000);
 
+it('marks a version list whose pages overlap as a changed history', async () => {
+  const prepared = await output();
+  try {
+    const page = (first: number) =>
+      Array.from({ length: 10 }, (_, index) => ({
+        id: `v${first + index}`,
+        number: first + index,
+      }));
+    const runner = createCfVersionRunner({
+      output: prepared,
+      workerName: 'void-test',
+      verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+      runCf: (args) => ({
+        status: 0,
+        // A write between the reads moved page 2 up to overlap page 1.
+        stdout: JSON.stringify(args.at(-1) === '1' ? page(5) : page(10)),
+        stderr: '',
+      }),
+    });
+    const result = await runner(
+      { type: 'versions.list', configPath: 'generated.json', workerName: 'void-test' },
+      { capture: true },
+    );
+    expect(result).toMatchObject({
+      status: 1,
+      stderr: 'The Cloudflare Worker version history changed during inspection.',
+      failure: 'version-history-changed',
+    });
+  } finally {
+    await prepared.dispose();
+  }
+});
+
 it('preserves activation metadata and sorts cf version history for the existing protocol', async () => {
   const prepared = await output();
   try {
@@ -3346,4 +3402,65 @@ describe('settings credential before activation', () => {
       await prepared.dispose();
     }
   });
+});
+
+it('deploys a named Preview from the prebuilt output without touching versions or traffic', async () => {
+  const prepared = await output();
+  try {
+    const calls: Array<{ args: Array<string>; cwd: string | undefined }> = [];
+    const verified: Array<string> = [];
+    const preview = {
+      type: 'preview',
+      preview_id: 'prv_1',
+      preview_name: 'pr-64',
+      preview_urls: ['https://pr-64-void-test.team.workers.dev'],
+      deployment_id: 'dep_1',
+      deployment_urls: ['https://dep1-void-test.team.workers.dev'],
+    };
+    const runner = createCfVersionRunner({
+      output: prepared,
+      workerName: 'void-test',
+      verifyResources: async (directory) => {
+        verified.push(directory);
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      runCf: (args, run) => {
+        calls.push({ args, cwd: run.cwd });
+        return {
+          status: 0,
+          // cf prints the record as JSON on stdout and its progress on stderr.
+          stdout: `${JSON.stringify(preview, null, 2)}\n`,
+          stderr: 'Uploading assets\n',
+        };
+      },
+    });
+    const result = await runner(
+      { type: 'previews.deploy', workerName: 'void-test', previewName: 'pr-64' },
+      { capture: true },
+    );
+    expect(result.status).toBe(0);
+    expect(result.data).toEqual({
+      previewId: 'prv_1',
+      previewName: 'pr-64',
+      deploymentId: 'dep_1',
+      previewUrl: 'https://pr-64-void-test.team.workers.dev',
+      deploymentUrl: 'https://dep1-void-test.team.workers.dev',
+    });
+    expect(verified).toEqual([prepared.directory]);
+    expect(calls).toEqual([
+      {
+        args: ['previews', 'deploy', '--prebuilt', '--preview-name=pr-64'],
+        cwd: prepared.directory,
+      },
+    ]);
+
+    const moved = await runner(
+      { type: 'previews.deploy', workerName: 'other-worker', previewName: 'pr-64' },
+      { capture: true },
+    );
+    expect(moved.status).not.toBe(0);
+    expect(calls).toHaveLength(1);
+  } finally {
+    await prepared.dispose();
+  }
 });

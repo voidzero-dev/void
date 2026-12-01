@@ -12,6 +12,10 @@ import {
   unpackIsrValue,
 } from '../../src/isr.ts';
 import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
+import {
+  createMockExecutionContext as createCtx,
+  waitForBackgroundTasks,
+} from '../execution-context.ts';
 
 // Mock caches.default (CF edge cache) with a Map-backed store.
 // Uses full URL as key — callers (isrEdgeCacheKey, hashed asset code) already normalize.
@@ -65,10 +69,6 @@ type RoutingEntry = {
     audiences: Array<{ hostname: string; audience: string }>;
   };
 };
-
-function createCtx(): ExecutionContext {
-  return { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
-}
 
 // `Headers.getSetCookie()` exists on the Workers runtime but is missing from
 // `@cloudflare/workers-types` — reach it through a narrow cast (mirrors the
@@ -518,9 +518,7 @@ describe('ISR (stale-while-revalidate)', () => {
       documentCtx,
     );
     expect(await document.text()).toBe('<html>document</html>');
-    await Promise.all(
-      (documentCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
-    );
+    await waitForBackgroundTasks(documentCtx);
 
     const data = await app.fetch(
       new Request('https://my-app.void.app/dashboard', { headers: { Accept: 'application/json' } }),
@@ -549,7 +547,7 @@ describe('ISR (stale-while-revalidate)', () => {
       ctx,
     );
     expect(await response.json()).toEqual({ data: true });
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(false);
   });
 
@@ -580,7 +578,7 @@ describe('ISR (stale-while-revalidate)', () => {
       ctx,
     );
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(kvStore.has(key)).toBe(false);
   });
 
@@ -605,7 +603,7 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(await response.text()).toBe('<html>rendered</html>');
 
     // Wait for background write
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(true);
   });
 
@@ -628,7 +626,7 @@ describe('ISR (stale-while-revalidate)', () => {
     });
     const ctx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/docs/setup/install'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     // no ISR entry written for the shadowed specific page
     expect([...kvStore.keys()].some((k) => k.includes('/docs/setup/install'))).toBe(false);
   });
@@ -680,7 +678,7 @@ describe('ISR (stale-while-revalidate)', () => {
     });
     const ctx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/docs/a/b'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect([...kvStore.keys()].some((k) => k.includes('/docs/a/b'))).toBe(true);
   });
 
@@ -698,7 +696,7 @@ describe('ISR (stale-while-revalidate)', () => {
     });
     const ctx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/api/thing'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect([...kvStore.keys()].some((k) => k.includes('/api/thing'))).toBe(false);
   });
 
@@ -716,7 +714,7 @@ describe('ISR (stale-while-revalidate)', () => {
     });
     const ctx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/robots.txt'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect([...kvStore.keys()].some((k) => k.includes('robots.txt'))).toBe(false);
   });
 
@@ -735,7 +733,7 @@ describe('ISR (stale-while-revalidate)', () => {
     });
     const ctx = createCtx();
     const response = await app.fetch(new Request('https://my-app.void.app/feed.xml'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Genuine ISR miss render — NOT the static 1-year edge cache path.
     expect(response.headers.get('x-isr-cache')).toBe('MISS');
@@ -774,7 +772,7 @@ describe('ISR (stale-while-revalidate)', () => {
       env,
       ctx1,
     );
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
     expect(first.headers.get('x-isr-cache')).toBe('MISS');
     expect([...kvStore.keys()].some((k) => k.includes('/blog/release.v2'))).toBe(true);
     // Never diverted to the `?_v=<version>` 1-year static edge key.
@@ -817,14 +815,14 @@ describe('ISR (stale-while-revalidate)', () => {
     // `/blog/other` → per-path 3600 → ISR MISS render + KV write.
     const ctx1 = createCtx();
     const other = await app.fetch(new Request('https://my-app.void.app/blog/other'), env, ctx1);
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
     expect(other.headers.get('x-isr-cache')).toBe('MISS');
     expect([...kvStore.keys()].some((k) => k.includes('/blog/other'))).toBe(true);
 
     // `/blog/private` → per-path 0 opt-out → rendered live, NOT ISR-cached.
     const ctx2 = createCtx();
     const priv = await app.fetch(new Request('https://my-app.void.app/blog/private'), env, ctx2);
-    await Promise.all((ctx2.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx2);
     expect(priv.headers.get('x-isr-cache')).toBeNull();
     expect([...kvStore.keys()].some((k) => k.includes('/blog/private'))).toBe(false);
   });
@@ -846,7 +844,7 @@ describe('ISR (stale-while-revalidate)', () => {
     // Request 1: MISS → render + cache in KV.
     const ctx1 = createCtx();
     const first = await app.fetch(new Request('https://my-app.void.app/feed.xml'), env, ctx1);
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
     expect(first.headers.get('x-isr-cache')).toBe('MISS');
     expect(workerFetch).toHaveBeenCalledOnce();
     expect([...kvStore.keys()].some((k) => k.includes('feed.xml'))).toBe(true);
@@ -995,7 +993,7 @@ describe('ISR (stale-while-revalidate)', () => {
 
       // No ISR write ran, and the seeded full-body entry is untouched — the 206
       // never poisoned the shared slot.
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       const seeded = kvStore.get('proj_1/isr/v3/legacy/my-app.void.app/dashboard');
       expect(seeded).toBeDefined();
       const unpacked = unpackIsrValue(seeded!.value);
@@ -1026,7 +1024,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(await response.text()).toBe('<html>partial</html>');
 
       // A 206 partial body must never enter the shared full-response cache.
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(false);
     });
 
@@ -1052,7 +1050,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.headers.get('x-isr-cache')).toBe('MISS');
       expect(await response.text()).toBe('<html>full-200</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       const cached = kvStore.get('proj_1/isr/v3/legacy/my-app.void.app/dashboard');
       expect(cached).toBeDefined();
       expect(cached!.metadata.s).toBe(200);
@@ -1079,7 +1077,7 @@ describe('ISR (stale-while-revalidate)', () => {
 
     expect(workerFetch).toHaveBeenCalledOnce();
     expect(await response.text()).toBe('<html>no-cache</html>');
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(false);
   });
 
@@ -1131,7 +1129,7 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(response.headers.get('x-isr-cache')).toBe('MISS');
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     const edgeCached = edgeCacheStore.get('https://my-app.void.app/dashboard?__void_isr=legacy');
     expect(edgeCached?.headers.get('Cache-Control')).toBe(
       'public, s-maxage=60, max-age=0, must-revalidate',
@@ -1167,7 +1165,7 @@ describe('ISR (stale-while-revalidate)', () => {
       'sid=user-1; Path=/; HttpOnly',
       'csrf=tok-1; Path=/',
     ]);
-    await Promise.all((firstCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(firstCtx);
 
     const secondCtx = createCtx();
     const second = await app.fetch(
@@ -1180,9 +1178,7 @@ describe('ISR (stale-while-revalidate)', () => {
       'sid=user-2; Path=/; HttpOnly',
       'csrf=tok-2; Path=/',
     ]);
-    await Promise.all(
-      (secondCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
-    );
+    await waitForBackgroundTasks(secondCtx);
 
     expect(workerFetch).toHaveBeenCalledTimes(2);
     expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(false);
@@ -1219,7 +1215,7 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
 
     // Wait for background revalidation
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
     // KV entry should be deleted after x-revalidate: 0
     expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(false);
@@ -1255,10 +1251,10 @@ describe('ISR (stale-while-revalidate)', () => {
 
     // Revalidation and any allowed stale re-warm share one ordered task, so a
     // privacy eviction cannot race a separate stale cache put.
-    expect((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+    expect(ctx.waitUntil.mock.calls.length).toBe(1);
 
     // Wait for background write
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
   });
 
@@ -1343,7 +1339,7 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(response.headers.get('x-isr-cache')).toBe('MISS');
     expect(await response.text()).toBe('<html>fresh</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(kvStore.has('proj_1/isr/v3/dpl_new/my-app.void.app/dashboard')).toBe(true);
     expect(edgeCacheStore.has('https://my-app.void.app/dashboard?__void_isr=dpl_new')).toBe(true);
   });
@@ -1375,7 +1371,7 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(await response.text()).toBe('<html>r2-cached</html>');
 
     // Wait for edge cache population
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     const edgeCached = edgeCacheStore.get('https://my-app.void.app/dashboard?__void_isr=legacy');
     expect(edgeCached).toBeDefined();
     expect(edgeCached!.headers.get('Cache-Control')).toContain('s-maxage=');
@@ -1449,7 +1445,7 @@ describe('ISR (stale-while-revalidate)', () => {
     for (const query of ['', '?cb=0', '?cb=1', '?cb=2']) {
       const ctx = createCtx();
       await app.fetch(new Request(`https://my-app.void.app/docs${query}`), env, ctx);
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
     }
 
     // The clean request renders + writes; later requests hit the same KV
@@ -1477,7 +1473,7 @@ describe('ISR (stale-while-revalidate)', () => {
     const send = async (url: string) => {
       const ctx = createCtx();
       await app.fetch(new Request(url), env, ctx);
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
     };
 
     await send('https://my-app.void.app/search?q=void');
@@ -1492,9 +1488,6 @@ describe('ISR (stale-while-revalidate)', () => {
   });
 
   describe('query params outside the allowlist', () => {
-    const settle = async (ctx: ExecutionContext) => {
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
-    };
     // The page reflects `msg`, which no allowlist names.
     const renderMsg = async (request: Request) =>
       new Response(`<html>${new URL(request.url).searchParams.get('msg') ?? 'clean'}</html>`, {
@@ -1524,7 +1517,7 @@ describe('ISR (stale-while-revalidate)', () => {
         env,
         poisonedCtx,
       );
-      await settle(poisonedCtx);
+      await waitForBackgroundTasks(poisonedCtx);
       // Rendered live from the full URL for this visitor, but never shared.
       expect(await poisoned.text()).toBe('<html>evil</html>');
       expect(kvStore.size).toBe(0);
@@ -1532,7 +1525,7 @@ describe('ISR (stale-while-revalidate)', () => {
 
       const cleanCtx = createCtx();
       const clean = await app.fetch(new Request(`https://my-app.void.app${source}`), env, cleanCtx);
-      await settle(cleanCtx);
+      await waitForBackgroundTasks(cleanCtx);
       expect(clean.headers.get('x-isr-cache')).toBe('MISS');
       expect(await clean.text()).toBe('<html>clean</html>');
       expect([...kvStore.keys()]).toEqual([
@@ -1597,7 +1590,7 @@ describe('ISR (stale-while-revalidate)', () => {
       );
       expect(response.headers.get('x-isr-cache')).toBe('STALE');
       expect(await response.text()).toBe('<html>stale</html>');
-      await settle(ctx);
+      await waitForBackgroundTasks(ctx);
 
       expect(workerFetch).toHaveBeenCalledOnce();
       const refresh = workerFetch.mock.calls[0][0];
@@ -1615,7 +1608,7 @@ describe('ISR (stale-while-revalidate)', () => {
     const send = async (env: Env, path: string) => {
       const ctx = createCtx();
       const response = await app.fetch(new Request(`https://my-app.void.app${path}`), env, ctx);
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       return response;
     };
     // The page reflects `q`.
@@ -1715,15 +1708,11 @@ describe('ISR (stale-while-revalidate)', () => {
 
     const directCtx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/en/docs'), env, directCtx);
-    await Promise.all(
-      (directCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
-    );
+    await waitForBackgroundTasks(directCtx);
 
     const rewriteCtx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/docs'), env, rewriteCtx);
-    await Promise.all(
-      (rewriteCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
-    );
+    await waitForBackgroundTasks(rewriteCtx);
 
     // Worker invoked once per request — neither saw a cached entry written by
     // the other, because the KV keys carry a rewrite-variant suffix.
@@ -1777,7 +1766,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(await response.text()).toBe('{"secret":"api-only"}');
       expect(response.headers.get('x-isr-cache')).toBeNull();
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
 
       // ...but is never written into the ISR cache under the page URL.
       expect(kvStore.has('proj_1/isr/v3/legacy/my-app.void.app/dashboard')).toBe(false);
@@ -1825,7 +1814,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('<html>spa shell</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       // ...but is never written into the ISR cache under the page URL (any variant).
       const written = [...kvStore.keys()].filter((k) =>
         k.startsWith('proj_1/isr/v3/legacy/my-app.void.app/dashboard'),
@@ -1873,7 +1862,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('{"user":"per-caller-session"}');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // ...but is NEVER written into the ISR cache under any /dashboard key.
@@ -1915,7 +1904,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('<html>account of caller-A</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // ...but is NEVER written into the ISR cache under any /dashboard key.
@@ -1975,7 +1964,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.headers.get('x-isr-cache')).toBe('STALE');
       expect(await response.text()).toBe('<html>stale-page</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // The /account.html body must NOT overwrite the page entry, and the entry must
@@ -2022,7 +2011,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('<html>fallback page</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       // ...but is never written into the ISR cache under the page URL (any variant).
       const written = [...kvStore.keys()].filter((k) =>
         k.startsWith('proj_1/isr/v3/legacy/my-app.void.app/dashboard'),
@@ -2086,7 +2075,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.headers.get('x-isr-cache')).toBe('STALE');
       expect(await response.text()).toBe('<html>stale-page</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // The API fallback body must NOT overwrite the page's ISR entry — the stale
@@ -2132,7 +2121,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('{"data":"per-user"}');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // ...but is NEVER written into the ISR cache under any /dashboard key.
@@ -2192,7 +2181,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.headers.get('x-isr-cache')).toBe('STALE');
       expect(await response.text()).toBe('<html>stale-page</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // The /graphql body must NOT overwrite the page entry, and the entry must NOT
@@ -2236,7 +2225,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('<html>catch page</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       // The declared-page fallback IS cached under the ORIGINAL /dashboard page URL
       // (a fallback rule matches, so the key carries a `#rw=` variant suffix).
       const pageKey = [...kvStore.keys()].find((k) =>
@@ -2281,7 +2270,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('{"data":"per-user"}');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       const written = [...kvStore.keys()].filter((k) =>
@@ -2322,7 +2311,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('<html>per-user graphql</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       const written = [...kvStore.keys()].filter((k) =>
@@ -2368,7 +2357,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('<html>per-user graphql</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       const written = [...kvStore.keys()].filter((k) =>
@@ -2422,7 +2411,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(response.headers.get('x-isr-cache')).toBe('STALE');
       expect(await response.text()).toBe('<html>stale-page</html>');
 
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(workerFetch).toHaveBeenCalled();
 
       // The /graphql body must NOT overwrite the page entry, and the entry must NOT
@@ -2477,7 +2466,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('<html>rendered</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalled();
 
     // ...but a `no-store` response must never be written into the ISR cache
@@ -2526,7 +2515,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('<html>rendered</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     // ...but NEVER written into the ISR cache under any `/dashboard` key — the
     // fallback target is not a positively identified declared literal page.
     const written = [...kvStore.keys()].filter((k) =>
@@ -2570,7 +2559,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('<html>dynamic-per-request</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalled();
 
     // ...but is NEVER written into the ISR cache under any `/graphql` key.
@@ -2611,7 +2600,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('<html>rendered</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     const pageKey = [...kvStore.keys()].find((k) =>
       k.startsWith('proj_1/isr/v3/legacy/my-app.void.app/catch'),
     );
@@ -2652,7 +2641,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('{"data":"per-request"}');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalled();
 
     // ...but a `private` response must never enter the ISR cache under the page
@@ -2684,7 +2673,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     const response = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
     expect(response.status).toBe(200);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     const written = [...kvStore.keys()].filter((k) =>
       k.startsWith('proj_1/isr/v3/legacy/my-app.void.app/dashboard'),
     );
@@ -2740,7 +2729,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale-public</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Every cached representation of the now-private page is gone: R2/KV, the
@@ -2789,8 +2778,8 @@ describe('ISR respects response Cache-Control opt-out', () => {
     const ctx = createCtx();
     const response = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
-    expect((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    expect(ctx.waitUntil.mock.calls).toHaveLength(1);
+    await waitForBackgroundTasks(ctx);
 
     expect(kvStore.has(kvKey)).toBe(false);
     expect(edgeCacheStore.has(htmlEdgeKey)).toBe(false);
@@ -2824,7 +2813,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     const response = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Entry is REFRESHED in place — still present, now with the fresh body.
@@ -2878,7 +2867,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // All three cached representations REMAIN: R2/KV, HTML edge (populated by the
@@ -2954,7 +2943,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     // Worker called twice: original page (404) + fallback `/api/data` (200).
     expect(workerFetch).toHaveBeenCalledTimes(2);
 
@@ -3005,7 +2994,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     const response = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Every cached representation is gone: R2/KV, HTML edge, JSON edge.
@@ -3061,7 +3050,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Only ~60s STALE — well within the grace measured from stale-onset. All three
@@ -3137,7 +3126,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale-removed</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalled();
 
     // Past the grace with no way to refresh → all three representations evicted.
@@ -3195,7 +3184,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Past the grace, but the origin returned 500 (not 404/410) → the stale entry is
@@ -3232,7 +3221,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Past the grace but a transient 429 (not 404/410) → entry preserved.
@@ -3293,7 +3282,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
     expect(await response.text()).toBe('<html>stale-transient</html>');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalled();
 
     // Within the grace → nothing evicted; all three representations remain.
@@ -3332,7 +3321,7 @@ describe('ISR respects response Cache-Control opt-out', () => {
     const response = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // Entry is REFRESHED in place — still present, now with the fresh body (the write
@@ -3416,6 +3405,170 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     expect(await response.json()).toEqual(JSON.parse(pageData));
   });
 
+  it('pages request ignores a JSON edge entry rendered by another build', async () => {
+    edgeCacheStore.set(
+      'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
+      currentSharedCacheResponse(
+        new Response(pageData, {
+          headers: {
+            'content-type': 'application/json',
+            'x-isr-cache': 'HIT',
+            'X-VoidPages-Build': 'build-1',
+          },
+        }),
+      ),
+    );
+
+    const { env, workerFetch } = createEnv({
+      routing: isrRouting,
+      workerResponse: new Response(pageData, {
+        headers: { 'content-type': 'application/json', 'X-VoidPages-Build': 'build-2' },
+      }),
+    });
+
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-VoidPages-Build': 'build-2',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+
+    // The entry holds props this client cannot render, so the app answers.
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    // Clients of the build that rendered it can still use it.
+    expect(
+      edgeCacheStore.has('https://my-app.void.app/dashboard?__void=json&__void_isr=legacy'),
+    ).toBe(true);
+  });
+
+  it('stores the build of an HTML render with its JSON entry, so that build hits it', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: isrRouting,
+      workerResponse: new Response(pageHtml(), {
+        headers: { 'Content-Type': 'text/html', 'X-VoidPages-Build': 'build-2' },
+      }),
+    });
+    const documentCtx = createCtx();
+    await app.fetch(new Request('https://my-app.void.app/dashboard'), env, documentCtx);
+    await waitForBackgroundTasks(documentCtx);
+
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-VoidPages-Build': 'build-2',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(await response.json()).toEqual(JSON.parse(pageData));
+  });
+
+  it('evicts cached HTML when a Pages answer opts out of sharing', async () => {
+    const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
+    edgeCacheStore.set(
+      htmlKey,
+      currentSharedCacheResponse(
+        new Response(pageHtml(), { headers: { 'Content-Type': 'text/html' } }),
+      ),
+    );
+    const { env } = createEnv({
+      routing: isrRouting,
+      workerResponse: new Response(pageData, {
+        headers: {
+          'content-type': 'application/json',
+          'X-VoidPages': 'true',
+          'Cache-Control': 'no-store',
+        },
+      }),
+    });
+    const ctx = createCtx();
+
+    await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      }),
+      env,
+      ctx,
+    );
+    await waitForBackgroundTasks(ctx);
+
+    expect(edgeCacheStore.has(htmlKey)).toBe(false);
+  });
+
+  it.each([
+    [
+      'keeps',
+      'the reload response for a client from another build',
+      'build-2',
+      'text/plain; charset=utf-8',
+      true,
+    ],
+    [
+      'evicts',
+      'an ordinary answer that opts out of sharing',
+      null,
+      'text/plain; charset=utf-8',
+      false,
+    ],
+    [
+      'evicts',
+      'a rendered page from another build that opts out of sharing',
+      'build-2',
+      'text/html',
+      false,
+    ],
+  ])('%s cached HTML on %s', async (_, __, answeredBuild, contentType, kept) => {
+    const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
+    edgeCacheStore.set(
+      htmlKey,
+      currentSharedCacheResponse(
+        new Response(pageHtml(), { headers: { 'Content-Type': 'text/html' } }),
+      ),
+    );
+
+    const { env, workerFetch } = createEnv({
+      routing: isrRouting,
+      workerResponse: new Response(null, {
+        headers: {
+          'Cache-Control': 'no-store',
+          'Content-Type': contentType,
+          ...(answeredBuild === null ? {} : { 'X-VoidPages-Build': answeredBuild }),
+        },
+      }),
+    });
+    const ctx = createCtx();
+
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-VoidPages-Build': 'build-1',
+        },
+      }),
+      env,
+      ctx,
+    );
+    await waitForBackgroundTasks(ctx);
+
+    // A reload answer belongs to one stale tab; other tabs still hold this HTML.
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(edgeCacheStore.has(htmlKey)).toBe(kept);
+  });
+
   it('pages request falls through to worker on JSON cache miss', async () => {
     const { env, workerFetch } = createEnv({
       routing: isrRouting,
@@ -3458,7 +3611,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     expect(await response.text()).toBe(pageHtml());
 
     // Wait for background writes
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const htmlCached = edgeCacheStore.get('https://my-app.void.app/dashboard?__void_isr=legacy');
     expect(htmlCached).toBeDefined();
@@ -3495,7 +3648,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const ctx = createCtx();
     const first = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
     expect(first.headers.get('x-isr-cache')).toBe('MISS');
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // No edge cache reset: both follow-up requests are served from the edge copy.
     const html = await app.fetch(
@@ -3541,7 +3694,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     expect(response.headers.get('x-isr-cache')).toBe('STALE');
 
     // Wait for background revalidation
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // JSON edge cache populated from revalidation
@@ -3576,7 +3729,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
 
     // Wait for background revalidation
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Verify the revalidation request does NOT have X-VoidPages
     const revalRequest = workerFetch.mock.calls[0][0];
@@ -3611,7 +3764,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
 
     // Wait for background revalidation
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
     expect(workerFetch).toHaveBeenCalledOnce();
 
     // JSON edge cache should be deleted
@@ -3657,7 +3810,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const ctx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // HTML cache is populated, but no JSON cache
     expect(edgeCacheStore.has('https://my-app.void.app/dashboard?__void_isr=legacy')).toBe(true);
@@ -3679,7 +3832,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const ctx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     expect(
       edgeCacheStore.has('https://my-app.void.app/dashboard?__void=json&__void_isr=legacy'),
@@ -3817,7 +3970,7 @@ describe('hashed asset caching', () => {
     expect(res1.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
 
     // Wait for background cache.put
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Second request — cache hit, worker NOT invoked
     const ctx2 = createCtx();
@@ -3836,9 +3989,7 @@ describe('hashed asset caching', () => {
     expect(await (await app.fetch(new Request(url), previous.env, previousCtx)).text()).toBe(
       'evil',
     );
-    await Promise.all(
-      (previousCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
-    );
+    await waitForBackgroundTasks(previousCtx);
     expect(edgeCacheStore.size).toBe(1);
 
     const next = createEnv({
@@ -3871,7 +4022,7 @@ describe('hashed asset caching', () => {
     expect(await res.text()).toBe('fresh');
     expect(workerFetch).toHaveBeenCalledTimes(1);
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const replacement = edgeCacheStore.get('https://test.void.app/assets/stale.js?_p=proj-1');
     expect(replacement?.headers.get(SHARED_CACHE_POLICY_HEADER)).toBe(
@@ -3992,7 +4143,7 @@ describe('hashed asset caching', () => {
     expect(res.status).toBe(200);
     expect(workerFetch).toHaveBeenCalledTimes(1);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     expect(edgeCacheStore.has('https://test.void.app/assets/logo-abc123.png?_p=proj-1')).toBe(true);
     expect(edgeCacheStore.has('https://test.void.app/logo?_p=proj-1')).toBe(false);
@@ -4016,7 +4167,7 @@ describe('hashed asset caching', () => {
     expect(res1.status).toBe(200);
     expect(workerFetch).toHaveBeenCalledTimes(1);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Second request with different query string — should still be a cache hit
     const ctx2 = createCtx();
@@ -4050,7 +4201,7 @@ describe('hashed asset caching', () => {
     const first = await app.fetch(new Request(url), env, firstCtx);
     expect(await first.text()).toBe('user-1');
     expect(first.headers.get('Set-Cookie')).toContain('sid=user-1');
-    await Promise.all((firstCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(firstCtx);
 
     const second = await app.fetch(new Request(url), env, createCtx());
     expect(await second.text()).toBe('user-2');
@@ -4078,7 +4229,7 @@ describe('hashed asset caching', () => {
       firstCtx,
     );
     expect(await first.text()).toBe('user-1');
-    await Promise.all((firstCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(firstCtx);
 
     const secondCtx = createCtx();
     const second = await app.fetch(
@@ -4188,7 +4339,7 @@ describe('header rules', () => {
     // the immutable Cache-Control survives alongside the custom header.
     expect(res1.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Second request — cache hit, header rules still apply on the way out
     const ctx2 = createCtx();
@@ -4233,7 +4384,7 @@ describe('header rules', () => {
     expect(miss.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
     expect(miss.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const ctx2 = createCtx();
     const hit = await app.fetch(new Request(url), env, ctx2);
@@ -4272,7 +4423,7 @@ describe('header rules', () => {
     expect(miss.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
     expect(miss.headers.get('X-Custom')).toBe('from-rules'); // additive header survives
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Cache hit — same protection on the way out of the edge cache.
     const ctx2 = createCtx();
@@ -4345,7 +4496,7 @@ describe('header rules', () => {
     // ...while the additive isolation header still applies.
     expect(miss.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Cache hit — same protection on the way out of the edge cache.
     const ctx2 = createCtx();
@@ -4384,7 +4535,7 @@ describe('header rules', () => {
     expect(miss.headers.get('Clear-Site-Data')).toBeNull();
     expect(miss.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const ctx2 = createCtx();
     const hit = await app.fetch(new Request(url), env, ctx2);
@@ -4687,6 +4838,18 @@ describe('queue relay', () => {
 
     expect(batch.ackAll).toHaveBeenCalledOnce();
     expect(batch.retryAll).not.toHaveBeenCalled();
+  });
+  it('retries a batch when its stored queue route is malformed', async () => {
+    const batch = createMockBatch('test-queue', [{ id: 'm1', body: 'hello' }]);
+    const { env, dispatchGet } = createQueueEnv({
+      routingRaw: JSON.stringify({ workerName: 'user-app', queueName: 42 }),
+    });
+
+    await app.queue(batch, env);
+
+    expect(batch.retryAll).toHaveBeenCalledOnce();
+    expect(batch.ackAll).not.toHaveBeenCalled();
+    expect(dispatchGet).not.toHaveBeenCalled();
   });
 
   it('retries all on legacy protocol (ok: false)', async () => {
@@ -5533,9 +5696,7 @@ describe('static asset caching', () => {
       env,
       firstCtx,
     );
-    await Promise.all(
-      (firstCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0]),
-    );
+    await waitForBackgroundTasks(firstCtx);
 
     const secondCtx = createCtx();
     const second = await app.fetch(
@@ -5545,9 +5706,7 @@ describe('static asset caching', () => {
       env,
       secondCtx,
     );
-    await Promise.all(
-      (secondCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0]),
-    );
+    await waitForBackgroundTasks(secondCtx);
 
     expect(await first.text()).toBe('<html>session=alice</html>');
     expect(await second.text()).toBe('<html>session=bob</html>');
@@ -5620,9 +5779,7 @@ describe('static asset caching', () => {
         )
       ).text(),
     ).toBe('<html>alice</html>');
-    await Promise.all(
-      (firstCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0]),
-    );
+    await waitForBackgroundTasks(firstCtx);
 
     expect(
       await (
@@ -5649,16 +5806,22 @@ describe('static asset caching', () => {
     // First request — cache miss, hits worker
     const res1 = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
     expect(res1.status).toBe(200);
+    expect(res1.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(await res1.text()).toBe('favicon');
     expect(workerFetch).toHaveBeenCalledTimes(1);
 
     // Wait for background cache.put
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
+    const cached = edgeCacheStore.get('https://test.void.app/favicon.ico?_v=deploy-1');
+    expect(cached?.headers.get('Cache-Control')).toBe(
+      'public, s-maxage=31536000, max-age=0, must-revalidate',
+    );
 
     // Second request — cache hit, worker NOT invoked
     const ctx2 = createCtx();
     const res2 = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx2);
     expect(res2.status).toBe(200);
+    expect(res2.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(workerFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -5704,9 +5867,7 @@ describe('static asset caching', () => {
               env,
               ctx,
             );
-            await Promise.all(
-              (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map(([promise]) => promise),
-            );
+            await waitForBackgroundTasks(ctx);
             expect(response.status).toBe(allowed ? 200 : 404);
             expect(await response.text()).toBe(allowed ? 'private report' : 'Hidden');
           }
@@ -5764,9 +5925,7 @@ describe('static asset caching', () => {
             const ctx = createCtx();
             const response = await app.fetch(new Request(url), env, ctx);
             expect(await response.text()).toBe('public asset');
-            await Promise.all(
-              (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map(([promise]) => promise),
-            );
+            await waitForBackgroundTasks(ctx);
           }
           expect(workerFetch).toHaveBeenCalledOnce();
           expect(edgeCacheStore.has(cacheKey)).toBe(true);
@@ -5813,7 +5972,7 @@ describe('static asset caching', () => {
     const first = await app.fetch(new Request('https://test.void.app/profile.json'), env, firstCtx);
     expect(await first.text()).toBe('user-1');
     expect(first.headers.get('Set-Cookie')).toContain('sid=user-1');
-    await Promise.all((firstCtx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(firstCtx);
 
     const second = await app.fetch(
       new Request('https://test.void.app/profile.json'),
@@ -5845,7 +6004,7 @@ describe('static asset caching', () => {
     const response = await app.fetch(new Request('https://test.void.app/profile.json'), env, ctx);
     expect(await response.text()).toBe('user-bob');
     expect(workerFetch).toHaveBeenCalledOnce();
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const replacement = edgeCacheStore.get(cacheKey);
     expect(replacement).toBeDefined();
@@ -5862,53 +6021,6 @@ describe('static asset caching', () => {
     expect(await cachedResponse.text()).toBe('user-bob');
     expect(cachedResponse.headers.get(SHARED_CACHE_POLICY_HEADER)).toBeNull();
     expect(workerFetch).toHaveBeenCalledOnce();
-  });
-
-  it('client response omits s-maxage on static cache miss', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-    };
-    const { env } = createEnv({ routing, workerResponse: new Response('favicon') });
-
-    const res = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, createCtx());
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
-  });
-
-  it('client response omits s-maxage on static cache hit', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-    };
-    const { env } = createEnv({ routing, workerResponse: new Response('favicon') });
-    const ctx = createCtx();
-
-    await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
-
-    const res = await app.fetch(new Request('https://test.void.app/favicon.ico'), env, createCtx());
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
-  });
-
-  it('static edge cache entry retains s-maxage for TTL', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-    };
-    const { env } = createEnv({ routing, workerResponse: new Response('favicon') });
-    const ctx = createCtx();
-
-    await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
-
-    const cacheEntry = edgeCacheStore.get('https://test.void.app/favicon.ico?_v=deploy-1');
-    expect(cacheEntry).toBeDefined();
-    expect(cacheEntry!.headers.get('Cache-Control')).toBe(
-      'public, s-maxage=31536000, max-age=0, must-revalidate',
-    );
   });
 
   it('does not write a 206 (Range) worker response to the static edge cache', async () => {
@@ -5937,7 +6049,7 @@ describe('static asset caching', () => {
       env,
       ctx,
     );
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // The 206 flows through to the client untouched — live render, not cached.
     expect(workerFetch).toHaveBeenCalledOnce();
@@ -5967,7 +6079,7 @@ describe('static asset caching', () => {
     const ctx = createCtx();
 
     await app.fetch(new Request('https://test.void.app/feed.xml'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const cacheEntry = edgeCacheStore.get('https://test.void.app/feed.xml?_v=deploy-1');
     expect(cacheEntry).toBeDefined();
@@ -5990,7 +6102,7 @@ describe('static asset caching', () => {
 
     await app.fetch(new Request('https://test.void.app/favicon.ico'), env1, ctx1);
     expect(wf1).toHaveBeenCalledTimes(1);
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
 
     // New deploy with different version
     const routing2: RoutingEntry = {
@@ -6054,7 +6166,7 @@ describe('static asset caching', () => {
     await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx);
     expect(workerFetch).toHaveBeenCalledTimes(1);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const ctx2 = createCtx();
     await app.fetch(new Request('https://test.void.app/favicon.ico'), env, ctx2);
@@ -6115,9 +6227,7 @@ describe('static asset caching', () => {
           ctx,
         );
         expect(await response.text()).toBe(language);
-        await Promise.all(
-          (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0]),
-        );
+        await waitForBackgroundTasks(ctx);
         expect([...kvStore.keys()].filter((key) => key.includes('/isr/'))).toEqual([]);
         expect(edgeCacheStore.size).toBe(0);
       }
@@ -6173,7 +6283,7 @@ describe('static asset caching', () => {
     await app.fetch(new Request('https://test.void.app/logo.png?width=100'), env, ctx);
     expect(workerFetch).toHaveBeenCalledTimes(1);
 
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     // Different query string — should still be cache hit (query normalized to ?_v=deploy-1)
     const ctx2 = createCtx();
@@ -6201,13 +6311,13 @@ describe('static asset caching', () => {
     const ctx1 = createCtx();
     await app.fetch(new Request('https://test.void.app/badge.png?theme=light'), env, ctx1);
     expect(workerFetch).toHaveBeenCalledTimes(1);
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
 
     // Different allowlisted value → distinct key → the worker renders again.
     const ctx2 = createCtx();
     await app.fetch(new Request('https://test.void.app/badge.png?theme=dark'), env, ctx2);
     expect(workerFetch).toHaveBeenCalledTimes(2);
-    await Promise.all((ctx2.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx2);
 
     // The first variant is still cached (not clobbered) — re-request light → HIT.
     const ctx3 = createCtx();
@@ -6232,7 +6342,7 @@ describe('static asset caching', () => {
     const ctx1 = createCtx();
     await app.fetch(new Request('https://test.void.app/badge.png?theme=light&utm=a'), env, ctx1);
     expect(workerFetch).toHaveBeenCalledTimes(1);
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
 
     // Same allowlisted value, different NON-allowlisted param → same key → HIT.
     const ctx2 = createCtx();
@@ -6255,7 +6365,7 @@ describe('static asset caching', () => {
     const ctx1 = createCtx();
     await app.fetch(new Request('https://test.void.app/logo.png?theme=light'), env, ctx1);
     expect(workerFetch).toHaveBeenCalledTimes(1);
-    await Promise.all((ctx1.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx1);
 
     // Different value under the `*` allowlist → still one collapsed slot → HIT.
     const ctx2 = createCtx();
@@ -6373,7 +6483,7 @@ describe('static deployment caching (KV/R2)', () => {
 
     const ctx = createCtx();
     await app.fetch(new Request('https://test.void.app/'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     const cacheEntry = edgeCacheStore.get('https://test.void.app/?_v=deploy-abc');
     expect(cacheEntry).toBeDefined();
@@ -6432,7 +6542,7 @@ describe('static deployment caching (KV/R2)', () => {
       expect(await response.text()).toBe('<html>hedged</html>');
       expect(r2Get).toHaveBeenCalledTimes(2);
       expect(r2Get).toHaveBeenNthCalledWith(2, 'assets/proj-1/hash1');
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
 
       resolveSlow(loser);
       await vi.advanceTimersByTimeAsync(0);
@@ -6474,7 +6584,7 @@ describe('static deployment caching (KV/R2)', () => {
       expect(response.headers.get('X-Void-Timeout')).toBe('static-asset');
       expect(response.headers.get('Retry-After')).toBe('5');
       expect(r2Get).toHaveBeenCalledTimes(2);
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(usageSend).toHaveBeenCalledWith(
         expect.objectContaining({
           event: expect.objectContaining({
@@ -6514,7 +6624,7 @@ describe('static deployment caching (KV/R2)', () => {
       expect(response.status).toBe(503);
       expect(response.headers.get('X-Void-Storage-Error')).toBe('static-asset-read');
       expect(r2Get).toHaveBeenCalledTimes(2);
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(usageSend).toHaveBeenCalledWith(
         expect.objectContaining({
           event: expect.objectContaining({
@@ -6552,7 +6662,7 @@ describe('static deployment caching (KV/R2)', () => {
       expect(response.headers.get('X-Void-Storage-Error')).toBe('static-asset-missing');
       expect(r2Get).toHaveBeenNthCalledWith(1, 'assets/proj-1/hash1');
       expect(r2Get).toHaveBeenNthCalledWith(2, 'assets/hash1');
-      await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+      await waitForBackgroundTasks(ctx);
       expect(usageSend).toHaveBeenCalledWith(
         expect.objectContaining({
           event: expect.objectContaining({
@@ -6599,9 +6709,7 @@ describe('static deployment caching (KV/R2)', () => {
           expect(response.status).toBe(200);
           expect(response.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
           expect(await response.text()).toBe(body);
-          await Promise.all(
-            (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
-          );
+          await waitForBackgroundTasks(ctx);
         }
       }
     },
@@ -7265,7 +7373,7 @@ describe('request type metering for SSR routes with a file extension', () => {
     const ctx = createCtx();
 
     const response = await app.fetch(new Request('https://my-app.void.app/sponsors.svg'), env, ctx);
-    await Promise.all((ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]));
+    await waitForBackgroundTasks(ctx);
 
     expect(response.status).toBe(200);
     expect(meteredRequestType(analyticsWrites)).toBe('ssr');

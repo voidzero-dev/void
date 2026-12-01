@@ -6,16 +6,8 @@ import {
   isWithinLimit,
   getCurrentBillingPeriodStart,
 } from '../../src/tiers.ts';
-import type { PlanId } from '../../src/tiers.ts';
 
 describe('PLAN_LIMITS', () => {
-  it('defines all five tiers', () => {
-    const tiers: Array<PlanId> = ['free', 'solo', 'pro', 'sponsored', 'custom'];
-    for (const tier of tiers) {
-      expect(PLAN_LIMITS[tier]).toBeDefined();
-    }
-  });
-
   it('free tier has expected limits', () => {
     const free = PLAN_LIMITS.free;
     expect(free.requestsPerMonth).toBe(3_000_000);

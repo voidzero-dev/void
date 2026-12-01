@@ -19,6 +19,8 @@ export type DatabaseDialect = 'sqlite' | 'postgresql' | 'mysql';
 /** Drizzle's `casing`: how a column declared without a name is named in the database. */
 export type DatabaseCasing = 'snake_case' | 'camelCase';
 
+export type MySqlAuthDateType = 'timestamp' | 'datetime';
+
 /** Object form of `database`, for options next to the dialect. */
 export type DatabaseConfig = {
   /** Database backend. Defaults to `"sqlite"` (D1). */
@@ -27,6 +29,8 @@ export type DatabaseConfig = {
   casing?: DatabaseCasing;
   /** Enable or disable D1 read replication during deployment. Omit to preserve existing settings. */
   readReplication?: boolean;
+  /** MySQL column type for generated auth dates. Defaults to "timestamp" for existing projects. */
+  authDateType?: MySqlAuthDateType;
 };
 
 /** Curated Worker fields accepted by the `worker` config field. */
@@ -404,7 +408,7 @@ function validateRewriteMap(value: unknown, kind: 'Rewrite' | 'Fallback'): void 
 }
 
 /** Old flat keys that have moved into namespaces. */
-const MIGRATION_ERRORS: Record<string, string> = {
+const MIGRATION_ERRORS = {
   bindings: '"bindings" has moved to "inference.bindings"',
   build: '"build" has moved to "inference.build"',
   scanDirs: '"scanDirs" has moved to "inference.scanDirs"',
@@ -417,7 +421,7 @@ const MIGRATION_ERRORS: Record<string, string> = {
   wrangler: '"wrangler" has been renamed to "worker"',
   mode: '"mode" has been renamed to "inference.appType"',
   revalidate: '"revalidate" has moved to "routing.revalidate"',
-};
+} satisfies Record<string, string>;
 
 /** Read and validate the project's typed config, with legacy JSON compatibility. */
 export function readConfig(root: string): VoidConfig {
@@ -965,9 +969,14 @@ function validateConfigObject(obj: unknown): VoidConfig {
     if (isRecord(obj.database)) {
       const databaseCfg = obj.database;
       for (const key of Object.keys(databaseCfg)) {
-        if (key !== 'dialect' && key !== 'casing' && key !== 'readReplication') {
+        if (
+          key !== 'dialect' &&
+          key !== 'casing' &&
+          key !== 'readReplication' &&
+          key !== 'authDateType'
+        ) {
           throw new Error(
-            `config: Unknown key 'database.${key}' in ${CONFIG_FILE}. Valid: dialect, casing, readReplication.`,
+            `config: Unknown key 'database.${key}' in ${CONFIG_FILE}. Valid: dialect, casing, readReplication, authDateType.`,
           );
         }
       }
@@ -1000,9 +1009,21 @@ function validateConfigObject(obj: unknown): VoidConfig {
           );
         }
       }
+      if (databaseCfg.authDateType !== undefined) {
+        if (databaseCfg.authDateType !== 'timestamp' && databaseCfg.authDateType !== 'datetime') {
+          throw new Error(
+            `config: "database.authDateType" in ${CONFIG_FILE} must be "timestamp" or "datetime".`,
+          );
+        }
+        if (databaseCfg.dialect !== 'mysql') {
+          throw new Error(
+            `config: "database.authDateType" in ${CONFIG_FILE} is only supported for MySQL.`,
+          );
+        }
+      }
     } else if (typeof obj.database !== 'string' || !VALID_DATABASE_VALUES.has(obj.database)) {
       throw new Error(
-        `config: "database" in ${CONFIG_FILE} must be "pg", "mysql" or an object with "dialect", "casing" and "readReplication".`,
+        `config: "database" in ${CONFIG_FILE} must be "pg", "mysql" or an object with "dialect", "casing", "readReplication" or "authDateType".`,
       );
     }
   }
@@ -1080,17 +1101,19 @@ export function isNodeTarget(target: VoidConfig['target']): boolean {
   return target === 'node' || target === 'bun' || target === 'deno';
 }
 
+type BindingNames = { d1?: string; kv?: string; r2?: string; ai?: string };
+
 /**
  * Extract custom binding names from config. Returns only entries where
  * a string name was explicitly provided (not `true`).
  */
 export function resolveBindingNames(
   bindings: InferenceConfig['bindings'],
-): { d1?: string; kv?: string; r2?: string; ai?: string } | undefined {
+): BindingNames | undefined {
   if (!bindings) {
     return undefined;
   }
-  const names: { d1?: string; kv?: string; r2?: string; ai?: string } = {};
+  const names: BindingNames = {};
   let hasCustom = false;
   if (typeof bindings.db === 'string') {
     names.d1 = bindings.db;
@@ -1133,6 +1156,11 @@ export function getDatabaseDialect(config: VoidConfig): DatabaseDialect {
 export function getDatabaseCasing(config: VoidConfig): DatabaseCasing | undefined {
   const database = config.database;
   return typeof database === 'object' && database !== null ? database.casing : undefined;
+}
+
+export function getDatabaseAuthDateType(config: VoidConfig): MySqlAuthDateType | undefined {
+  const database = config.database;
+  return typeof database === 'object' && database !== null ? database.authDateType : undefined;
 }
 
 /**

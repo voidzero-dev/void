@@ -9,7 +9,7 @@ Imported from `"void/env"`.
 
 ## `defineEnv(schema)` {#defineenv-schema}
 
-Register an env schema and return the typed [`env`](#env) proxy. Void auto-discovers `env.ts`, imports it during dev/build/deploy, generates `.void/env.d.ts`, validates production secrets before deploy, and validates values at worker boot.
+Call `defineEnv()` in `env.ts` to register your schema and return the typed [`env`](#env) object. Void validates production secrets before deployment and checks values when the Worker starts.
 
 ```ts
 import { defineEnv, string, number, oneOf, url } from 'void/env';
@@ -36,7 +36,7 @@ const port = env.PORT;
 
 `void/env` includes Standard Schema-compatible helpers: `string()`, `number()`, `boolean()`, `url()`, `email()`, `oneOf([...])`, and `json<T>()`. Each helper supports `.optional()` and `.default(value)`.
 
-Non-client keys are server values and use remote secret storage in production. `VITE_*` keys are public build-time client values. Invalid input is redacted uniformly; storage is not selected with schema modifiers.
+Non-client keys are server values and use remote secret storage in production. `VITE_*` keys are public build-time client values. Validation errors redact invalid values.
 
 ## Types {#types-1}
 

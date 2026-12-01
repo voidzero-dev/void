@@ -1,13 +1,14 @@
 // The Void CLI. cli.ts checks the runtime and then loads this module.
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
+import { hasOwnKey } from '../shared/has-own-key.ts';
 import { accountSubcommands, parseAccountArgs } from './account-args.ts';
 import { getOwnVersion } from './agents.ts';
 import { parseDeployArgs } from './args.ts';
 import { authSubcommands, parseAuthArgs } from './auth-args.ts';
 import { buildSubcommands, parseBuildArgs } from './build-args.ts';
 import { cloudflareSubcommands, parseCloudflareArgs } from './cloudflare-args.ts';
-import { formatCloudflareUserMessage } from './cloudflare-user-output.ts';
+import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { parseConnectArgs } from './connect-args.ts';
 import { dbSubcommands, parseDbArgs } from './db-args.ts';
 import { domainSubcommands, parseDomainArgs } from './domain-args.ts';
@@ -17,6 +18,7 @@ import { genSubcommands, parseGenArgs } from './gen-args.ts';
 import { githubSubcommands, parseGithubArgs } from './github-args.ts';
 import { getHelpPath, printGlobalHelp, printHelpPage, printVoidHeader } from './help.ts';
 import { parseInfoArgs } from './info-args.ts';
+import { PromptInputClosedError } from './interactive-prompts.ts';
 import { operatorGroups } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
 import { formatUrl, pc } from './output.ts';
@@ -62,7 +64,12 @@ async function runSubcommandGroup<T>(
     .slice(1)
     .some((arg) => subcommands.some(({ name }) => name === arg));
   try {
-    if ((!sub || (sub.startsWith('-') && !hasNamedSubcommand)) && process.stdin.isTTY) {
+    // The menu draws on stdout, which --json keeps for its result.
+    if (
+      (!sub || (sub.startsWith('-') && !hasNamedSubcommand)) &&
+      process.stdin.isTTY &&
+      !args.includes('--json')
+    ) {
       const { promptSubcommand } = await import('./subcommand-prompt.ts');
       if (command === 'platform' && !sub) {
         log.info(
@@ -82,7 +89,10 @@ async function runSubcommandGroup<T>(
       await run(root, parsed);
     }
   } catch (err) {
-    if (command === 'platform' && args.includes('--json')) {
+    if (
+      (command === 'platform' || err instanceof PromptInputClosedError) &&
+      args.includes('--json')
+    ) {
       console.error(
         JSON.stringify(
           err instanceof OperatorClientError
@@ -96,6 +106,27 @@ async function runSubcommandGroup<T>(
       process.exit(1);
     }
     const message = formatCloudflareUserMessage(err instanceof Error ? err.message : String(err));
+    if (
+      command === 'project' &&
+      (args[1] === 'zero-trust' || args[1] === 'security') &&
+      args.includes('--json')
+    ) {
+      const status = (err as { status?: unknown }).status;
+      const code = (err as { code?: unknown }).code;
+      // A refusal's details (urgent blockers, a closed request's state) stay in the JSON.
+      const details = (err as { details?: unknown }).details;
+      console.error(
+        JSON.stringify({
+          ...(details !== null && typeof details === 'object' && !Array.isArray(details)
+            ? details
+            : {}),
+          error: typeof code === 'string' ? code : 'invalid_command',
+          message,
+          ...(typeof status === 'number' ? { status } : {}),
+        }),
+      );
+      process.exit(1);
+    }
     if (command === 'platform') {
       const platformMessage = message.replace(/^platform:/, pc.bold(pc.red('platform:')));
       console.error(
@@ -103,8 +134,11 @@ async function runSubcommandGroup<T>(
           ? `${platformMessage}\n${isPartialResult(err) ? 'Partial result' : 'Details'}:\n${JSON.stringify(err.details, null, 2)}`
           : platformMessage,
       );
+    } else if (err instanceof PromptInputClosedError) {
+      console.error(message);
     } else {
-      log.error(message);
+      // A command printing JSON keeps stdout for its result.
+      log.error(message, args.includes('--json') ? { output: process.stderr } : undefined);
     }
     process.exit(1);
   }
@@ -125,7 +159,7 @@ const args = process.argv.slice(2);
 const command = args[0];
 const helpPath = getHelpPath(args);
 
-const subcommandGroups: Record<string, () => Promise<void>> = {
+const subcommandGroups = {
   auth: () =>
     runSubcommandGroup('auth', authSubcommands, parseAuthArgs, (root, parsed) =>
       import('./auth-router.ts').then(({ runAuthRouter }) => runAuthRouter(root, parsed)),
@@ -163,9 +197,15 @@ const subcommandGroups: Record<string, () => Promise<void>> = {
       import('./email.ts').then(({ runEmailCommand }) => runEmailCommand(root, parsed)),
     ),
   db: () =>
-    runSubcommandGroup('db', dbSubcommands, parseDbArgs, (root, parsed) =>
-      import('./db.ts').then(({ runDbCommand }) => runDbCommand(root, parsed)),
-    ),
+    runSubcommandGroup('db', dbSubcommands, parseDbArgs, async (root, parsed) => {
+      if (parsed.action === 'execute' && parsed.json) {
+        const { runJsonCommandProcess } = await import('./json-command-process.ts');
+        await runJsonCommandProcess(root, args);
+      } else {
+        const { runDbCommand } = await import('./db.ts');
+        await runDbCommand(root, parsed);
+      }
+    }),
   env: () =>
     runSubcommandGroup('env', envSubcommands, parseEnvArgs, (root, parsed) =>
       import('./env.ts').then(({ runEnvCommand }) => runEnvCommand(root, parsed)),
@@ -182,7 +222,7 @@ const subcommandGroups: Record<string, () => Promise<void>> = {
     runSubcommandGroup('build', buildSubcommands, parseBuildArgs, (root, parsed) =>
       import('./build-cmd.ts').then(({ runBuildCommand }) => runBuildCommand(root, parsed)),
     ),
-};
+} satisfies Record<string, () => Promise<void>>;
 
 if (helpPath) {
   if (helpPath.length === 0) {
@@ -201,15 +241,23 @@ if (helpPath) {
   try {
     deployArgs = parseDeployArgs(args.slice(1));
   } catch (err) {
-    log.error(formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)));
+    log.error(
+      formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)),
+      args.includes('--json') ? { output: process.stderr } : undefined,
+    );
     process.exit(1);
   }
 
-  const { runDeploy } = await import('./deploy.ts');
-  await runDeploy(root, deployArgs).catch((err: unknown) => {
-    log.error(formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)));
-    process.exit(1);
-  });
+  if (deployArgs.json) {
+    const { runJsonCommandProcess } = await import('./json-command-process.ts');
+    await runJsonCommandProcess(root, args);
+  } else {
+    const { runDeploy } = await import('./deploy.ts');
+    await runDeploy(root, deployArgs).catch((err: unknown) => {
+      logCloudflareUserError(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+  }
 } else if (command === 'connect') {
   await (async () => {
     const parsed = parseConnectArgs(args.slice(1));
@@ -219,7 +267,7 @@ if (helpPath) {
     log.error(formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)));
     process.exit(1);
   });
-} else if (command && Object.hasOwn(subcommandGroups, command)) {
+} else if (command && hasOwnKey(subcommandGroups, command)) {
   void subcommandGroups[command]();
 } else if (command === 'info') {
   await import('./info.ts').then(async ({ runInfoCommand }) => {
@@ -318,7 +366,7 @@ if (helpPath) {
     },
     {
       name: 'project',
-      hint: 'status | link | list | team | token | zero-trust | logs | requests | rollback | cancel | delete | purge-cache',
+      hint: 'status | link | list | team | token | zero-trust | security | logs | requests | rollback | preview | cancel | delete | purge-cache',
       description: 'Manage projects, teams, deployments, and scoped CI credentials',
     },
     { name: 'secret', hint: 'list | put | delete | sync', description: 'Manage project secrets' },
@@ -376,7 +424,7 @@ if (helpPath) {
     const cmd = result.subcommand;
     const root = process.cwd();
 
-    if (Object.hasOwn(subcommandGroups, cmd)) {
+    if (hasOwnKey(subcommandGroups, cmd)) {
       return subcommandGroups[cmd]();
     }
 

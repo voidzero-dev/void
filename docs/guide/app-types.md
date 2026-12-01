@@ -5,13 +5,9 @@ outline: deep
 
 # Supported App Types
 
-Void supports three types of apps:
+If you’re starting with file-based routes and pages, build a [Void app](#void-apps). If you already use a Vite-based framework, keep its routing and add a [framework integration](#meta-frameworks). For a site that builds to a directory of HTML, CSS, and JavaScript, you can [deploy those files](#pre-built-static-sites) directly.
 
-1. **Void apps:** Vite apps powered by Void's framework layer, including [API routes](./server-routing.md), [pages mode](./pages-routing/overview.md), [auth](./auth.md), [crons](./jobs.md), and [queues](./queues.md)
-2. **Meta frameworks:** [TanStack Start](https://tanstack.com/start/latest), [React Router](https://reactrouter.com/), [SvelteKit](https://svelte.dev/docs/kit), [Nuxt](https://nuxt.com/), and [Astro](https://astro.build/)
-3. **Static sites:** SPAs, sites built with tools like [VitePress](https://vitepress.dev/), or any directory of static files
-
-The type is auto-detected from your project structure, or you can set it explicitly in [`void.config.ts`](../reference/config.md).
+Void detects the app type from your project. You can also set it in [`void.config.ts`](../reference/config.md).
 
 ## Void Apps
 
@@ -21,7 +17,7 @@ A Void app can be **API-only** (just `routes/`), a **SPA + API** (frontend in `s
 
 <VoidAppFileTree annotations />
 
-Void serves API routes, page rendering, and optional [custom SSR](./ssr.md) alongside static assets. Resources such as D1, KV, and R2 are [inferred from your code](../reference/resource-inference.md) and provisioned when you deploy.
+Resources such as D1, KV, and R2 are [inferred from your code](../reference/resource-inference.md) and provisioned when you deploy.
 
 Void apps can also use [`output: 'static'`](./ssg.md) to pre-render all pages at build time. That gives you a fully static site that can be deployed anywhere, with no Cloudflare Worker required.
 
@@ -29,22 +25,11 @@ Void apps can also use [`output: 'static'`](./ssg.md) to pre-render all pages at
 
 ## Meta Frameworks
 
-Void supports deploying Vite-based meta-framework apps with `void deploy`. The framework owns routing and SSR. Void handles [binding inference](../reference/resource-inference.md), [typed DB queries](./database.md), migrations, and deployment.
-
-| Framework                                           | Detected from package   | Setup guide                                           |
-| --------------------------------------------------- | ----------------------- | ----------------------------------------------------- |
-| [TanStack Start](https://tanstack.com/start/latest) | `@tanstack/react-start` | [Guide](../integrations/frameworks/tanstack-start.md) |
-| [React Router v7](https://reactrouter.com/)         | `@react-router/dev`     | [Guide](../integrations/frameworks/react-router.md)   |
-| [SvelteKit](https://svelte.dev/docs/kit)            | `@sveltejs/kit`         | [Guide](../integrations/frameworks/sveltekit.md)      |
-| [Nuxt](https://nuxt.com/)                           | `nuxt`                  | [Guide](../integrations/frameworks/nuxt.md)           |
-| [Analog](https://analogjs.org/)                     | `@analogjs/platform`    | [Guide](../integrations/frameworks/analog.md)         |
-| [Astro](https://astro.build/)                       | `astro`                 | [Guide](../integrations/frameworks/astro.md)          |
-
-Add `voidPlugin()` to the framework's Vite config to get binding inference, typed DB generation, migration management, cron jobs, queues, and caching. Void-managed auth is not supported in framework mode; use Better Auth's official integration for your framework. See the [Meta Frameworks Integration](../integrations/frameworks/overview.md) for supported features and setup guides.
+Keep your framework’s routing and rendering. Add `voidPlugin()` for resource bindings, typed database queries, migrations, and deployment. Follow the setup guide for [TanStack Start](../integrations/frameworks/tanstack-start.md), [React Router](../integrations/frameworks/react-router.md), [SvelteKit](../integrations/frameworks/sveltekit.md), [Nuxt](../integrations/frameworks/nuxt.md), [Analog](../integrations/frameworks/analog.md), or [Astro](../integrations/frameworks/astro.md). See [feature support](../integrations/frameworks/overview.md#feature-support) for background jobs, caching, and authentication.
 
 ## Pre-built Static Sites
 
-Any project that produces static files, whether that is an SPA, a static site, or a plain directory. Void serves the assets without requiring application code.
+Deploy a directory of static files with `void deploy --dir <path>`.
 
 **SPAs** (client-side single-page apps) serve `index.html` with a 200 status for paths that match no file, so client-side routing works out of the box. On a Void platform, missing files under the hashed assets folder (`/assets/`) return 404 instead. Detected when `vite` is a dependency and no backend files exist.
 
@@ -56,8 +41,6 @@ At the edge, the resolution order is:
 2. Nested index (`/about` → `about/index.html`)
 3. `404.html` with **status 404** (if the file exists)
 4. Plain 404 response
-
-**Deploy:** `void deploy` or `void deploy --dir <path>` uploads static files directly. Assets are served from the edge with automatic caching.
 
 ## Adding a backend to a static site
 
@@ -88,7 +71,7 @@ export default defineConfig({
 });
 ```
 
-`vitepress build` emits the site, then `vite build` copies `publicDir` into `dist/client` and emits the worker into `dist/ssr`. Keep `voidPlugin()` in the **root** `vite.config.ts` only — not in the generator's own config (e.g. `.vitepress/config.ts`).
+Add `voidPlugin()` only to the root `vite.config.ts`.
 
 The Worker handles unmatched requests. Set [`routing.notFound`](../reference/config.md#routing-notfound) to serve the generator's `404.html` for those requests:
 

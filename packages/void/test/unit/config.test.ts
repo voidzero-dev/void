@@ -1604,6 +1604,8 @@ describe('database config', () => {
   it.each([
     [{ dialect: 'pg', casing: 'snake_case' }, 'postgresql', 'snake_case'],
     [{ dialect: 'mysql', casing: 'camelCase' }, 'mysql', 'camelCase'],
+    [{ dialect: 'mysql', authDateType: 'datetime' }, 'mysql', undefined],
+    [{ dialect: 'mysql', authDateType: 'timestamp' }, 'mysql', undefined],
     [{ dialect: 'sqlite', casing: 'snake_case' }, 'sqlite', 'snake_case'],
     [{ casing: 'snake_case' }, 'sqlite', 'snake_case'],
     [{ dialect: 'pg' }, 'postgresql', undefined],
@@ -1635,9 +1637,12 @@ describe('database config', () => {
     [{ readReplication: null }, '"database.readReplication" in void.json must be a boolean'],
     [{ dialect: 'pg', readReplication: true }, 'only supported for D1 (sqlite)'],
     [{ dialect: 'mysql', readReplication: false }, 'only supported for D1 (sqlite)'],
+    [{ dialect: 'mysql', authDateType: 'date' }, 'must be "timestamp" or "datetime"'],
+    [{ dialect: 'pg', authDateType: 'datetime' }, 'only supported for MySQL'],
+    [{ authDateType: 'datetime' }, 'only supported for MySQL'],
     [
       { dialect: 'pg', url: 'x' },
-      "Unknown key 'database.url' in void.json. Valid: dialect, casing, readReplication.",
+      "Unknown key 'database.url' in void.json. Valid: dialect, casing, readReplication, authDateType.",
     ],
   ])('rejects %j', (database, message) => {
     setup(JSON.stringify({ database }));
@@ -1660,11 +1665,23 @@ describe('database config', () => {
     const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
     const [shorthand, object] = schema.properties.database.oneOf;
     expect(shorthand.enum).toEqual(['pg', 'mysql']);
-    expect(Object.keys(object.properties)).toEqual(['dialect', 'casing', 'readReplication']);
+    expect(Object.keys(object.properties)).toEqual([
+      'dialect',
+      'casing',
+      'readReplication',
+      'authDateType',
+    ]);
     expect(object.properties.readReplication).toMatchObject({ type: 'boolean' });
     expect(object.properties.readReplication).not.toHaveProperty('default');
     expect(object.if).toEqual({ required: ['readReplication'] });
     expect(object.then).toEqual({ properties: { dialect: { const: 'sqlite' } } });
+    expect(object.properties.authDateType.enum).toEqual(['timestamp', 'datetime']);
+    expect(object.allOf).toEqual([
+      {
+        if: { required: ['authDateType'] },
+        then: { required: ['dialect'], properties: { dialect: { const: 'mysql' } } },
+      },
+    ]);
     expect(object.properties.dialect.enum).toEqual(['sqlite', 'pg', 'mysql']);
     expect(object.properties.casing.enum).toEqual(['snake_case', 'camelCase']);
     expect(object.additionalProperties).toBe(false);

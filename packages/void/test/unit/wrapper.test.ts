@@ -39,10 +39,18 @@ const base: WrapperFeatures = {
 
 // Wrappers in these tests use plain objects for bindings and execution context.
 type FixtureWorker = {
-  fetch(request: Request, env: object, context: object): Promise<Response>;
+  fetch(
+    request: Request,
+    env: Record<string, unknown>,
+    context: Record<string, unknown>,
+  ): Promise<Response>;
   scheduled(): unknown;
   email(): unknown;
-  queue(batch: object, env: object, context: object): Promise<void>;
+  queue(
+    batch: Record<string, unknown>,
+    env: Record<string, unknown>,
+    context: Record<string, unknown>,
+  ): Promise<void>;
 };
 
 async function loadWrappedWorker(root: string): Promise<FixtureWorker> {
@@ -810,9 +818,15 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   async function migrateMySqlInWorkerd(workerDir: string): Promise<unknown> {
     // The applied-migrations SELECT returns a row, so mysql2 also parses a result set.
     // No CLI run holds the named lock, so the deploy's lease is enough.
-    const mysql = await startFakeMySqlServer((sql) =>
-      sql.includes('IS_USED_LOCK') ? [{ holder: null }] : [{ name: '000_applied_elsewhere.sql' }],
-    );
+    const mysql = await startFakeMySqlServer((sql) => {
+      if (sql.includes('DATABASE()')) {
+        return [{ db: 'app' }];
+      }
+      if (sql.includes('IS_USED_LOCK')) {
+        return [{ holder: null }];
+      }
+      return [{ name: '000_applied_elsewhere.sql' }];
+    });
     try {
       return await fetchWrappedWorker(
         workerDir,

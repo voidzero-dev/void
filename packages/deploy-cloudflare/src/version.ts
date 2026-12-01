@@ -6,8 +6,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { parseRootWranglerConfig } from './config.ts';
-import { cloudflareCommandDiagnostic } from './diagnostics.ts';
-import { isCleanCommandExit, isCompletedCommand, isWorkerNotFound } from './execute.ts';
+import { commandDiagnosticFields } from './diagnostics.ts';
+import {
+  isCleanCommandExit,
+  isCompletedCommand,
+  isVersionHistoryChanged,
+  isWorkerNotFound,
+} from './execute.ts';
 import type { CloudflareCommandResult, CloudflareCommandRunner } from './execute.ts';
 import type { CloudflareUploadResult } from './operations.ts';
 import {
@@ -17,6 +22,7 @@ import {
   VOID_SECRET_DRAFT_MESSAGE,
   VOID_SECRET_DRAFT_SOURCE,
 } from './secret-draft.ts';
+import { cloudflareStagingPairGuidance } from './staging-guidance.ts';
 
 const DURABLE_MIGRATION_VERSION_ERROR = 10_211;
 const CLOUDFLARE_SECRET_CHANGED_ERROR = 10_220;
@@ -112,7 +118,6 @@ export type CloudflareVersionActivation =
         | 'triggers-failed';
       status?: number;
       cloudflareErrorCode?: number;
-      /** Bounded uploader error text with terminal escapes removed and common credential formats redacted. */
       diagnostic?: string;
       /** Wrangler reached Cloudflare's Containers entitlement endpoint and received a 403. */
       containersUnavailable?: boolean;
@@ -155,10 +160,6 @@ export type CloudflareVersionActivation =
       workersDev?: boolean;
     };
 
-type ProductionDeployment = Readonly<{
-  versions?: ReadonlyArray<Readonly<{ version_id?: unknown; percentage?: unknown }>>;
-}>;
-
 type ProductionVersionPercentage = Readonly<{ versionId: string; percentage: number }>;
 
 type CurrentProductionVersion =
@@ -196,13 +197,9 @@ export function parseCloudflareVersionMessage(
     return null;
   }
   try {
-    const value = JSON.parse(message.slice(5)) as {
-      schema?: unknown;
-      migrations?: unknown;
-      triggerConfig?: unknown;
-      contentHash?: unknown;
-    };
+    const value: unknown = JSON.parse(message.slice(5));
     if (
+      !isRecord(value) ||
       (value.schema !== 1 && value.schema !== 2) ||
       (value.migrations !== null &&
         (!Array.isArray(value.migrations) ||
@@ -693,6 +690,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
   if (!isRecord(value)) {
     return null;
   }
+  const addresses = readEmailAddresses(value.addresses);
   if (
     ['preserve', 'preserveRoutes', 'preserveWorkersDev', 'preservePreviewUrls', 'logpush'].some(
       (key) => value[key] !== undefined && typeof value[key] !== 'boolean',
@@ -705,7 +703,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     !Array.isArray(value.crons) ||
     !Array.isArray(value.queueConsumers) ||
     !Array.isArray(value.workflows) ||
-    (value.addresses !== undefined && readEmailAddresses(value.addresses) === undefined)
+    (value.addresses !== undefined && addresses === undefined)
   ) {
     return null;
   }
@@ -723,7 +721,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     crons: value.crons,
     queueConsumers: value.queueConsumers,
     workflows: value.workflows,
-    ...(value.addresses === undefined ? {} : { addresses: value.addresses as Array<string> }),
+    ...(addresses === undefined ? {} : { addresses }),
   };
 }
 
@@ -824,6 +822,7 @@ function isCandidatePreviewUrl(
 }
 
 export type CloudflareVersionActivationOptions = {
+  accountId?: string;
   /** Human-readable deployment phases; the caller owns terminal rendering. */
   onProgress?: (message: string) => void;
   /** Reuse an inspected Worker without republishing its domains or other triggers. */
@@ -878,6 +877,11 @@ export type CloudflareVersionActivationOptions = {
   allowFirstDeploymentBootstrap?: boolean;
   fetch?: typeof globalThis.fetch;
   sleep?: (milliseconds: number) => Promise<void>;
+  /**
+   * Waits between reads of Cloudflare's Worker version list while it lags behind a write.
+   * Defaults to {@link STALE_VERSION_HISTORY_DELAYS_MS}.
+   */
+  versionHistoryRetryDelaysMs?: ReadonlyArray<number>;
   readinessAttempts?: number;
   /** Require readiness to report the uploaded Worker's actual version UUID. */
   requireVersionMetadata?: boolean;
@@ -977,11 +981,72 @@ async function activateCloudflareVersionWithSecretsFile(
       : options.trustedInheritanceVersionIds;
   let inheritanceBaseline: Array<RecentCloudflareVersion> | undefined;
   let trustedCandidateChain = false;
-  let activeSecretsPinned = false;
   let pinnedActiveSecrets: Array<{ name: string; type: 'secret_key' | 'secret_text' }> | undefined;
   if (options.expectedPreviousVersionId !== undefined || options.verifyInheritedSecrets === true) {
-    const recent = await readRecentCloudflareVersionIds(options);
-    if (recent === null) {
+    let read = await readRecentCloudflareVersionHistory(options);
+    // The deployment status above names the active Worker Version. A version list that does not
+    // contain it is behind that write, so wait for it instead of failing the lineage check below.
+    // Pages that disagree mean a write landed between the two page reads, so that read is retried
+    // on the same schedule. A list that never settles still fails below, as before.
+    const delays = options.versionHistoryRetryDelaysMs ?? STALE_VERSION_HISTORY_DELAYS_MS;
+    // A rollback can make a version older than the listed ones active. The list will never show
+    // that version, so only an active version that is not older than the list is waited for.
+    let activeNumber: number | null = null;
+    const listIsBehind = async (versions: ReadonlyArray<RecentCloudflareVersion>) => {
+      if (
+        previous.versionId === null ||
+        versions.some((version) => version.id === previous.versionId)
+      ) {
+        return false;
+      }
+      if (versions.length === 0) {
+        return true;
+      }
+      // Retry an unavailable number along with the list. A brief detail read failure
+      // should not keep a rollback to an older version waiting for the full schedule.
+      activeNumber ??= await readCloudflareVersionNumber(options, previous.versionId);
+      return (
+        activeNumber === null ||
+        activeNumber >= Math.min(...versions.map((version) => version.number))
+      );
+    };
+    let listBehind = read.versions !== null && (await listIsBehind(read.versions));
+    let waited = false;
+    for (let attempt = 0; (read.changing || listBehind) && attempt < delays.length; attempt++) {
+      if (attempt === 0) {
+        options.onProgress?.("Waiting for Cloudflare's Worker version list to catch up...");
+      }
+      await (options.sleep ?? delay)(delays[attempt]);
+      waited = true;
+      if (!options.verifyUploader()) {
+        return { ok: false, reason: 'uploader-changed' };
+      }
+      read = await readRecentCloudflareVersionHistory(options);
+      listBehind = read.versions !== null && (await listIsBehind(read.versions));
+    }
+    if (waited) {
+      // A rollback or another deploy during the wait must not be built on, or recorded as the
+      // parent of a candidate that would then break the next deploy.
+      const owner = await readCurrentProductionVersion(options);
+      if (owner.kind === 'failed') {
+        return { ok: false, reason: 'status-failed', status: owner.status };
+      }
+      if (
+        owner.kind !== 'ok' ||
+        owner.versionId !== previous.versionId ||
+        !productionVersionPercentagesEqual(owner.versions, previous.versions)
+      ) {
+        return {
+          ok: false,
+          reason: 'deployment-changed',
+          activeVersionId: owner.kind === 'ok' ? owner.versionId : null,
+          rollback: 'not-needed',
+          ...cloudflareStagingPairGuidance(owner.deployment, options),
+        };
+      }
+    }
+    const recent = read.versions;
+    if (recent === null || listBehind) {
       return { ok: false, reason: 'inheritance-source-unavailable' };
     }
     const latestVersionId = recent.at(-1)?.id ?? null;
@@ -1027,13 +1092,14 @@ async function activateCloudflareVersionWithSecretsFile(
         return { ok: false, reason: 'inheritance-source-unavailable' };
       }
       if (!replacesAllRemoteSecrets) {
-        const activeSecrets = previous.versionId
-          ? await readCloudflareVersionSecretBindings(options, previous.versionId)
+        const activeSecrets = previousVersionId
+          ? await readCloudflareVersionSecretBindings(options, previousVersionId)
           : null;
         if (
+          !previousVersionId ||
           !activeSecrets ||
           !options.pinActiveSecrets ||
-          !(await options.pinActiveSecrets(previous.versionId!, activeSecrets))
+          !(await options.pinActiveSecrets(previousVersionId, activeSecrets))
         ) {
           return {
             ok: false,
@@ -1042,7 +1108,6 @@ async function activateCloudflareVersionWithSecretsFile(
             rollback: 'not-needed',
           };
         }
-        activeSecretsPinned = true;
         pinnedActiveSecrets = activeSecrets;
       }
     }
@@ -1158,10 +1223,10 @@ async function activateCloudflareVersionWithSecretsFile(
     // The exact private cf placeholder has no serving preview. Publish its first
     // application once through the bootstrap path, pinning its active secrets
     // just as for an explicitly atomic release.
-    if (bootstrapVoidDraft && !activeSecretsPinned && !options.pinActiveSecrets) {
+    if (bootstrapVoidDraft && !pinnedActiveSecrets && !options.pinActiveSecrets) {
       return { ok: false, reason: 'inheritance-source-unavailable' };
     }
-    if (bootstrapVoidDraft || (!activeSecretsPinned && options.pinActiveSecrets)) {
+    if (bootstrapVoidDraft || (!pinnedActiveSecrets && options.pinActiveSecrets)) {
       let activeSecrets: Awaited<ReturnType<typeof readCloudflareVersionSecretBindings>>;
       try {
         activeSecrets = await readCloudflareVersionSecretBindings(options, previous.versionId);
@@ -1171,26 +1236,31 @@ async function activateCloudflareVersionWithSecretsFile(
       if (activeSecrets === null) {
         return { ok: false, reason: 'inheritance-source-unavailable' };
       }
+      const draftSecretNames = previousVersion?.voidDraftSecretNames;
       if (
         bootstrapVoidDraft &&
-        (activeSecrets.length === 0 ||
+        (!draftSecretNames ||
+          activeSecrets.length === 0 ||
           activeSecrets.some((secret) => secret.type !== 'secret_text') ||
           !arraysEqual(
             activeSecrets.map((secret) => secret.name).sort(),
-            [...previousVersion!.voidDraftSecretNames!].sort(),
+            [...draftSecretNames].sort(),
           ) ||
-          (activeSecretsPinned &&
+          (pinnedActiveSecrets &&
             !isDeepStrictEqual(
               [...activeSecrets].sort((a, b) => a.name.localeCompare(b.name)),
-              [...pinnedActiveSecrets!].sort((a, b) => a.name.localeCompare(b.name)),
+              [...pinnedActiveSecrets].sort((a, b) => a.name.localeCompare(b.name)),
             )))
       ) {
         return { ok: false, reason: 'inheritance-source-changed' };
       }
-      if (!activeSecretsPinned && activeSecrets.length) {
+      if (!pinnedActiveSecrets && activeSecrets.length) {
+        if (!options.pinActiveSecrets) {
+          return { ok: false, reason: 'inheritance-source-unavailable' };
+        }
         let pinned: boolean;
         try {
-          pinned = await options.pinActiveSecrets!(previous.versionId, activeSecrets);
+          pinned = await options.pinActiveSecrets(previous.versionId, activeSecrets);
         } catch {
           return { ok: false, reason: 'inheritance-source-unavailable' };
         }
@@ -1213,7 +1283,7 @@ async function activateCloudflareVersionWithSecretsFile(
   // explicitly supplied replacement retains its existing upload semantics.
   if (
     previous.versionId !== null &&
-    !activeSecretsPinned &&
+    !pinnedActiveSecrets &&
     options.pinActiveSecrets &&
     options.candidateSecretsFilePath === undefined
   ) {
@@ -1242,10 +1312,10 @@ async function activateCloudflareVersionWithSecretsFile(
       if (!pinned) {
         return { ok: false, reason: 'inheritance-source-changed' };
       }
-      activeSecretsPinned = true;
+      pinnedActiveSecrets = activeSecrets;
     }
   }
-  if (activeSecretsPinned) {
+  if (pinnedActiveSecrets) {
     if (!options.verifyUploader()) {
       return { ok: false, reason: 'uploader-changed' };
     }
@@ -1255,9 +1325,10 @@ async function activateCloudflareVersionWithSecretsFile(
     }
     if (
       owner.kind !== 'ok' ||
+      previousVersionId === null ||
       owner.versionId !== previous.versionId ||
       !productionVersionPercentagesEqual(owner.versions, [
-        { versionId: previous.versionId!, percentage: 100 },
+        { versionId: previousVersionId, percentage: 100 },
       ])
     ) {
       return {
@@ -1265,6 +1336,7 @@ async function activateCloudflareVersionWithSecretsFile(
         reason: 'deployment-changed',
         activeVersionId: owner.kind === 'ok' ? owner.versionId : null,
         rollback: 'not-needed',
+        ...cloudflareStagingPairGuidance(owner.deployment, options),
       };
     }
   }
@@ -1321,22 +1393,59 @@ async function activateCloudflareVersionWithSecretsFile(
   }
   options.onProgress?.('Verifying the uploaded Worker...');
   const baseline = inheritanceBaseline;
+  let waitedAfterUpload = false;
   if (baseline) {
-    // The list can still show the exact pre-upload history after a successful upload.
-    // Wait for a fresh read, but pass any other history straight to the lineage check.
+    // The list can still show the exact pre-upload history after a successful upload, or an
+    // older snapshot of it, since reads can alternate between snapshots. Wait for a fresh read,
+    // but pass any other history straight to the lineage check.
+    let stale = false;
+    const baselineIdsByNumber = new Map(baseline.map((version) => [version.number, version.id]));
+    const baselineLatestNumber = baseline.at(-1)?.number ?? 0;
     const readUpdatedHistory = async () => {
-      const recent = await readRecentCloudflareVersionIds(options);
+      const { versions: read, changing } = await readRecentCloudflareVersionHistory(options);
       const unchanged =
-        recent?.length === baseline.length &&
-        recent.every(
+        read?.length === baseline.length &&
+        read.every(
           (version, index) =>
             version.id === baseline[index].id && version.number === baseline[index].number,
         );
-      return unchanged ? null : recent;
+      // Versions are never removed and new ones get higher numbers, so a list that ends below
+      // the baseline and agrees with it on every shared number is behind, not a concurrent write.
+      // It must share a number, which an empty list from a deleted Worker does not, and cannot
+      // hold the upload, which a recreated Worker's list can.
+      const older =
+        read !== null &&
+        (read.at(-1)?.number ?? 0) < baselineLatestNumber &&
+        read.some((version) => baselineIdsByNumber.has(version.number)) &&
+        read.every(
+          (version) =>
+            version.id !== versionId &&
+            (baselineIdsByNumber.get(version.number) ?? version.id) === version.id,
+        );
+      // Pages that disagree are a read that raced a write, so they wait like a stale list does.
+      stale = unchanged || older || changing;
+      return unchanged || older ? null : read;
     };
+    const historyDelays = options.versionHistoryRetryDelaysMs ?? STALE_VERSION_HISTORY_DELAYS_MS;
     let recent = await readUpdatedHistory();
-    for (let attempt = 0; recent === null && attempt < 2; attempt++) {
-      await (options.sleep ?? delay)(250 * 2 ** attempt);
+    let reportedWait = false;
+    for (
+      let attempt = 0;
+      recent === null &&
+      attempt < historyDelays.length &&
+      (stale || attempt < UNAVAILABLE_VERSION_HISTORY_RETRIES);
+      attempt++
+    ) {
+      if (stale && !reportedWait) {
+        reportedWait = true;
+        options.onProgress?.("Waiting for Cloudflare's Worker version list to catch up...");
+      }
+      // Only a wait for a lagging list reads production again below. The quick retries of a
+      // failed read keep their earlier behavior.
+      if (stale) {
+        waitedAfterUpload = true;
+      }
+      await (options.sleep ?? delay)(historyDelays[attempt]);
       if (!options.verifyUploader()) {
         return {
           ok: false,
@@ -1380,13 +1489,51 @@ async function activateCloudflareVersionWithSecretsFile(
     }
   }
   await options.validateUploadedVersion?.(versionId);
-  if (options.recordVerifiedCandidate) {
+  const ownerAfterWait = waitedAfterUpload
+    ? await readCurrentProductionVersion(options)
+    : undefined;
+  if (ownerAfterWait && ownerAfterWait.kind !== 'failed') {
+    // The receipt names the live version as the candidate's parent. A rollback during the wait
+    // above would make that parent wrong and break the next deploy, so stop before saving it.
+    if (
+      ownerAfterWait.kind !== 'ok' ||
+      ownerAfterWait.versionId !== previous.versionId ||
+      !productionVersionPercentagesEqual(ownerAfterWait.versions, previous.versions)
+    ) {
+      return {
+        ok: false,
+        reason: 'deployment-changed',
+        versionId,
+        previousVersionId: previous.versionId,
+        activeVersionId: ownerAfterWait.kind === 'ok' ? ownerAfterWait.versionId : null,
+        rollback: 'not-needed',
+        triggerRepair: 'succeeded',
+        ...cloudflareStagingPairGuidance(ownerAfterWait.deployment, options),
+      };
+    }
+  }
+  // A handoff can reuse verified uploads after a status failure because it inspects
+  // production again and accepts the receipt only if the original parent still owns traffic.
+  if (
+    options.recordVerifiedCandidate &&
+    (ownerAfterWait?.kind !== 'failed' || options.expectedPreviousVersionId !== undefined)
+  ) {
     if (!options.validateUploadedVersion && !inheritanceBaseline) {
       throw new Error(
         'A Worker candidate cannot be recorded without validating its upload and version sequence.',
       );
     }
     await options.recordVerifiedCandidate(versionId, previous.versionId);
+  }
+  if (ownerAfterWait?.kind === 'failed') {
+    return {
+      ok: false,
+      reason: 'status-failed',
+      status: ownerAfterWait.status,
+      versionId,
+      previousVersionId: previous.versionId,
+      rollback: 'not-needed',
+    };
   }
   const reportedPreviewUrl =
     desiredTriggerConfig.preview_urls ||
@@ -1600,6 +1747,7 @@ async function activateCloudflareVersionWithSecretsFile(
       activeVersionId: ownerBeforeActivation.versionId,
       rollback: 'not-needed',
       triggerRepair: 'succeeded',
+      ...cloudflareStagingPairGuidance(ownerBeforeActivation.deployment, options),
     };
   }
 
@@ -1908,7 +2056,7 @@ async function readCloudflareVersionInspection(
   try {
     // Version metadata is immutable. Reuse the pre-upload inheritance snapshot,
     // but keep ownership and the post-upload inheritance checks as fresh reads.
-    let versions = knownVersions;
+    let versions: unknown = knownVersions;
     if (versions === undefined) {
       const result = await options.runWrangler(
         { type: 'versions.list', configPath: options.configPath, workerName: options.workerName },
@@ -1917,7 +2065,7 @@ async function readCloudflareVersionInspection(
       if (!isCleanCommandExit(result)) {
         return null;
       }
-      versions = result.data as Array<unknown>;
+      versions = result.data;
     }
     if (!Array.isArray(versions)) {
       return null;
@@ -1957,14 +2105,15 @@ async function readCloudflareVersionInspection(
           }
         }
       }
-      const isVoidDraft = isVoidSecretOnlyDraft(draft);
+      const inspectedDraft = draft;
+      const isVoidDraft = isVoidSecretOnlyDraft(inspectedDraft);
       return {
         metadata: typeof message === 'string' ? parseCloudflareVersionMessage(message) : null,
         message: typeof message === 'string' ? message : null,
         isSecretOnlyDraft: isWranglerSecretOnlyDraft(draft) || isVoidDraft,
         isVoidSecretOnlyDraft: isVoidDraft,
         voidDraftSecretNames: isVoidDraft
-          ? (draft.bindings as Array<{ name: string }>).map((binding) => binding.name)
+          ? inspectedDraft.bindings.map((binding) => binding.name)
           : null,
         draftUnknown,
       };
@@ -2019,8 +2168,7 @@ async function isVoidSecretDraftPlaceholderVersion(
     return (
       isRecord(module) &&
       module.name === entry.main_module &&
-      module.content_base64 ===
-        (Buffer as BufferConstructor).from(VOID_SECRET_DRAFT_SOURCE).toString('base64') &&
+      module.content_base64 === btoa(VOID_SECRET_DRAFT_SOURCE) &&
       entry.bindings.every((binding) => isRecord(binding) && binding.type === 'secret_text')
     );
   } catch {
@@ -2028,23 +2176,77 @@ async function isVoidSecretDraftPlaceholderVersion(
   }
 }
 
-async function readRecentCloudflareVersionIds(
+/**
+ * Cloudflare's Worker version list can trail a write by minutes (1.5 to 4 minutes were measured
+ * for a small Worker). The waits double up to 30 seconds and add up to about five and a half minutes.
+ */
+export const STALE_VERSION_HISTORY_DELAYS_MS: ReadonlyArray<number> = [
+  250, 500, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000,
+  30_000, 30_000, 30_000,
+];
+
+/** The Worker Version's sequential number, or null when it cannot be read. */
+async function readCloudflareVersionNumber(
   options: Pick<
     Parameters<typeof activateCloudflareVersion>[0],
     'configPath' | 'runWrangler' | 'workerName'
   >,
-): Promise<Array<RecentCloudflareVersion> | null> {
+  versionId: string,
+): Promise<number | null> {
+  try {
+    const result = await options.runWrangler(
+      {
+        type: 'versions.view',
+        versionId,
+        configPath: options.configPath,
+        workerName: options.workerName,
+      },
+      { capture: true },
+    );
+    if (!isCleanCommandExit(result)) {
+      return null;
+    }
+    const version = result.data;
+    return isRecord(version) &&
+      version.id === versionId &&
+      typeof version.number === 'number' &&
+      Number.isSafeInteger(version.number)
+      ? version.number
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A failed read, as opposed to a stale one, is retried only this many times. */
+const UNAVAILABLE_VERSION_HISTORY_RETRIES = 2;
+
+/** `changing` marks a read that failed only because the list's pages moved during the read. */
+type RecentCloudflareVersionHistory = {
+  versions: Array<RecentCloudflareVersion> | null;
+  changing: boolean;
+};
+
+async function readRecentCloudflareVersionHistory(
+  options: Pick<
+    Parameters<typeof activateCloudflareVersion>[0],
+    'configPath' | 'runWrangler' | 'workerName'
+  >,
+): Promise<RecentCloudflareVersionHistory> {
   const result = await options.runWrangler(
     { type: 'versions.list', configPath: options.configPath, workerName: options.workerName },
     { capture: true },
   );
   if (!isCleanCommandExit(result)) {
     if (isWorkerNotFound(result)) {
-      return [];
+      return { versions: [], changing: false };
     }
-    return null;
+    return { versions: null, changing: isVersionHistoryChanged(result) };
   }
-  const data: unknown = result.data;
+  return { versions: parseRecentCloudflareVersions(result.data), changing: false };
+}
+
+function parseRecentCloudflareVersions(data: unknown): Array<RecentCloudflareVersion> | null {
   if (!Array.isArray(data)) {
     return null;
   }
@@ -2079,9 +2281,9 @@ async function candidateReplacesAllRemoteSecrets(
   activeVersionId: string | null,
   latestVersionId: string | null,
 ): Promise<boolean | null> {
-  const versionIds = [
-    ...new Set([activeVersionId, latestVersionId].filter(Boolean)),
-  ] as Array<string>;
+  const versionIds = new Set(
+    [activeVersionId, latestVersionId].filter((id): id is string => Boolean(id)),
+  );
   const secretBindings: Array<Array<{ name: string; type: 'secret_key' | 'secret_text' }>> = [];
   for (const versionId of versionIds) {
     const bindings = await readCloudflareVersionSecretBindings(options, versionId);
@@ -2173,6 +2375,7 @@ async function bootstrapFirstDeployment(
         reason: 'deployment-changed',
         activeVersionId: current.kind === 'ok' ? current.versionId : null,
         rollback: 'not-needed',
+        ...cloudflareStagingPairGuidance(current.deployment, options),
       };
     }
   }
@@ -2551,7 +2754,11 @@ function readUploadResult(result: CloudflareCommandResult): CloudflareUploadResu
   ) {
     return null;
   }
-  return data as CloudflareUploadResult;
+  return {
+    versionId: data.versionId,
+    previewUrl: data.previewUrl,
+    workersDevUrl: data.workersDevUrl,
+  };
 }
 
 function versionPercentages(
@@ -2561,11 +2768,6 @@ function versionPercentages(
     const [versionId, percentage] = value.split('@');
     return { versionId, percentage: Number(percentage) };
   });
-}
-
-function commandDiagnosticFields(result: CloudflareCommandResult): { diagnostic?: string } {
-  const diagnostic = cloudflareCommandDiagnostic(result);
-  return diagnostic ? { diagnostic } : {};
 }
 
 function isContainersUnavailable(result: CloudflareCommandResult): boolean {
@@ -2587,7 +2789,7 @@ async function readCurrentProductionVersion(
     Parameters<typeof activateCloudflareVersion>[0],
     'configPath' | 'runWrangler' | 'workerName'
   >,
-): Promise<CurrentProductionVersion> {
+): Promise<CurrentProductionVersion & { deployment?: Record<string, unknown> }> {
   const result = await options.runWrangler(
     { type: 'deployments.status', configPath: options.configPath, workerName: options.workerName },
     { capture: true },
@@ -2599,11 +2801,21 @@ async function readCurrentProductionVersion(
     return { kind: 'failed', status: result.status };
   }
   try {
-    const deployment = result.data as ProductionDeployment;
-    const versions = (deployment.versions ?? []).map((version) => ({
-      versionId: typeof version.version_id === 'string' ? version.version_id : '',
-      percentage: Number(version.percentage),
-    }));
+    const deployment = result.data;
+    if (!isRecord(deployment)) {
+      return { kind: 'failed', status: result.status };
+    }
+    const entries = deployment.versions ?? [];
+    if (!Array.isArray(entries)) {
+      return { kind: 'failed', status: result.status };
+    }
+    const versions: Array<ProductionVersionPercentage> = [];
+    for (const entry of entries) {
+      if (!isRecord(entry) || typeof entry.version_id !== 'string') {
+        return { kind: 'failed', status: result.status };
+      }
+      versions.push({ versionId: entry.version_id, percentage: Number(entry.percentage) });
+    }
     if (
       versions.some(
         (version) =>
@@ -2627,6 +2839,7 @@ async function readCurrentProductionVersion(
       kind: 'ok',
       versionId: active?.versionId ?? null,
       versions,
+      deployment,
     };
   } catch {
     return { kind: 'failed', status: result.status };
@@ -2704,7 +2917,7 @@ async function stageCandidateForReadiness(
 async function verifyReadinessStagingOwner(
   options: Pick<
     Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
+    'accountId' | 'configPath' | 'runWrangler' | 'workerName'
   >,
   previousVersionId: string | null,
   versionId: string,
@@ -2741,6 +2954,7 @@ async function verifyReadinessStagingOwner(
       previousVersionId,
       activeVersionId: owner.versionId,
       rollback: 'not-needed',
+      ...cloudflareStagingPairGuidance(owner.deployment, options),
     };
   }
   return null;
