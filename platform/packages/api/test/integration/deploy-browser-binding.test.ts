@@ -15,6 +15,7 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  createTestProjectSecret,
   mockCfApi,
   type TestEnv,
 } from './helpers.ts';
@@ -67,16 +68,29 @@ function buildDeployRequest(projectId: string, jwt: string, manifest: object): R
   });
 }
 
-type UploadedBinding = { type: string; name: string };
+type UploadedBinding = {
+  type: string;
+  name: string;
+  service?: string;
+  entrypoint?: string;
+  props?: Record<string, string>;
+};
 
 /** Deploys the manifest and returns the bindings of each application Worker upload. */
-async function deploy(manifest: object): Promise<{
+async function deploy(
+  manifest: object,
+  options: { secret?: string } = {},
+): Promise<{
   status: number;
   body: string;
+  projectId: string;
   uploads: Array<Array<UploadedBinding>>;
 }> {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'browser-app');
+  if (options.secret) {
+    await createTestProjectSecret(env.db, env, project.id, options.secret, 'secret-value');
+  }
   const fetchMock = mockCfApi();
   const res = await app.fetch(buildDeployRequest(project.id, user.jwt, manifest), env);
   const body = await res.text();
@@ -94,21 +108,38 @@ async function deploy(manifest: object): Promise<{
     };
     uploads.push(metadata.bindings ?? []);
   }
-  return { status: res.status, body, uploads };
+  return { status: res.status, body, projectId: project.id, uploads };
 }
 
 // Browser Run requires manifest v6, so platforms that support only v3–v5 refuse the app.
 describe('Browser Run binding in managed deployments', () => {
-  it('uploads the configured binding to the application Worker', async () => {
+  it('binds the app to the metered proxy entrypoint, never the account binding', async () => {
     const result = await deploy({ version: 6, bindings: { browser: 'BROWSER' } });
 
     expect(result.status, result.body).toBe(200);
     expect(result.uploads).not.toHaveLength(0);
     for (const bindings of result.uploads) {
-      expect(bindings.filter(({ type }) => type === 'browser')).toEqual([
-        { type: 'browser', name: 'BROWSER' },
+      expect(bindings.filter(({ type }) => type === 'browser')).toEqual([]);
+      expect(bindings.filter(({ name }) => name === 'BROWSER')).toEqual([
+        {
+          type: 'service',
+          name: 'BROWSER',
+          service: expect.any(String),
+          entrypoint: 'BrowserRun',
+          props: { projectId: result.projectId },
+        },
       ]);
     }
+  });
+
+  it('refuses a project secret that would shadow the Browser Run binding', async () => {
+    const result = await deploy(
+      { version: 6, bindings: { browser: 'BROWSER' } },
+      { secret: 'BROWSER' },
+    );
+
+    expect(result.body).toContain('project secrets use binding names: BROWSER');
+    expect(result.uploads).toEqual([]);
   });
 
   it('uploads no browser binding for an app that does not configure one', async () => {
@@ -118,6 +149,7 @@ describe('Browser Run binding in managed deployments', () => {
     expect(result.uploads).not.toHaveLength(0);
     for (const bindings of result.uploads) {
       expect(bindings.filter(({ type }) => type === 'browser')).toEqual([]);
+      expect(bindings.filter(({ entrypoint }) => entrypoint === 'BrowserRun')).toEqual([]);
     }
   });
 

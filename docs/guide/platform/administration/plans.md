@@ -78,6 +78,8 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `retainedDeployments`           | Retained Worker deployments                       |
 | `sandboxRuntimeSecondsPerMonth` | Sandbox runtime seconds per account billing month |
 | `sandboxMaxConcurrentInstances` | Simultaneous Sandbox instances                    |
+| `browserRuntimeSecondsPerMonth` | Browser Run seconds per account billing month     |
+| `browserRequestsPer10Seconds`   | Browser Run requests per app in 10 seconds        |
 | `concurrentBuilds`              | Simultaneous builds                               |
 | `buildTimeoutMinutes`           | Build timeout in minutes                          |
 
@@ -88,6 +90,10 @@ Advanced files can also set `"allowShortSlugs": true` to permit project slugs of
 Storage figures shown for D1, R2, and KV are informational and cannot be edited as enforced quotas. Static deployments keep their existing retention policy.
 
 The preview shows the affected account count and checks a sample for accounts already above a proposed quota. Lowering a quota can restrict existing apps, including accounts outside that sample. Usage history and billing periods are preserved, so a plan change does not reset usage. Manual administrator suspensions remain in effect.
+
+Browser Run time is what Cloudflare reports for each `void/image` render or other Quick Action. `browserRequestsPer10Seconds` accepts `1` (one request every 10 seconds, Cloudflare's Workers Free rate), `300` (30 per second, its Workers Paid rate), or `0` for no limit. It applies to each app separately and is approximate. All apps share the Browser Run rate limit of the platform's Cloudflare account, so with `0` one busy app can use all of it. A project can have [its own rate](./projects.md#browser-run-rate).
+
+Plans saved before the platform supported Browser Run gain both limits on upgrade. The built-in plans get their defaults: 3 hours a month and 1 request per 10 seconds for `free`, 10 hours for `solo`, 20 hours for `pro`, and unlimited time for `sponsored` and `custom`. `solo`, `pro` and `sponsored` get 300 requests per 10 seconds, and `custom` has no request limit. Other plans get 3 hours a month and 300 requests per 10 seconds. Review copied plans after upgrading.
 
 ## AI Gateway Logging {#ai-gateway-logging}
 

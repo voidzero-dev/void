@@ -1,15 +1,8 @@
 {
   "version": 1,
-  "source": {
-    "browser": {
-      "binding": "BROWSER"
-    }
-  },
+  "source": {},
   "resolved": {
-    "browser": {
-      "binding": "BROWSER"
-    },
     "compatibility_date": "2026-02-24"
   },
-  "text": "{\n  \"browser\": {\n    \"binding\": \"BROWSER\"\n  },\n  \"compatibility_date\": \"2026-02-24\"\n}\n"
+  "text": "{\n  \"compatibility_date\": \"2026-02-24\"\n}\n"
 }

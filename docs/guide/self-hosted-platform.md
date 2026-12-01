@@ -19,6 +19,7 @@ Both targets use the same application APIs. A core platform adds shared access a
 | Routing rules, WebSockets, queues, cron, and ISR | Supported                        | Supported                                                                                         |
 | D1, KV, R2, and external SQL through Hyperdrive  | Supported                        | Supported                                                                                         |
 | Workers AI and provider requests                 | Your account and gateway         | Installation gateway and proxy                                                                    |
+| Browser Run for `void/image`                     | Your account's binding           | Platform account through the proxy; Quick Actions only, metered by plan                           |
 | Runtime logs                                     | Live Cloudflare tail             | Retained platform logs                                                                            |
 | Application rollback                             | Worker versions                  | Retained platform deployments                                                                     |
 | Typed Durable State and native Durable Objects   | Supported                        | Supported                                                                                         |

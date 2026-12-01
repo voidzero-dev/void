@@ -300,7 +300,7 @@ describe('operator tenant reads', () => {
       vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
         queries.push(String(init?.body));
         return Response.json({
-          data: [{ blob1: project.id, requests: 12, bandwidth_bytes: 34 }],
+          data: [{ blob1: project.id, requests: 12, bandwidth_bytes: 34, browser_ms: 4600 }],
         });
       }),
     );
@@ -311,7 +311,8 @@ describe('operator tenant reads', () => {
       projects: [],
       usage: {
         totalRequests: 12,
-        projects: [{ projectId: project.id, slug: project.slug }],
+        totalBrowserRuntimeSeconds: 5,
+        projects: [{ projectId: project.id, slug: project.slug, browserRuntimeSeconds: 5 }],
       },
     });
     const currentResponse = await req(`/users/${currentOwner.id}`);

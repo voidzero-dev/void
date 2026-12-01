@@ -193,6 +193,9 @@ export async function computeDesiredCloudflareResources(
   needsAI: boolean;
   /** Workers AI binding emitted by the build (default `AI`). */
   aiBindingName: string;
+  /** Browser Run binding the build adds for a `void/image` import, when the root config
+   * declares none. Undefined when the build adds no `browser` binding. */
+  inferredBrowserBinding: string | undefined;
   /** `void.config.ts` enables Sandbox or the source imports `void/sandbox`. */
   needsSandbox: boolean;
   /** Whether the source imports void/live and the build may emit its Durable Object. */
@@ -328,6 +331,10 @@ export async function computeDesiredCloudflareResources(
     migrations,
     needsAI: bindings.needsAI,
     aiBindingName: bindingNames?.ai ?? DEFAULT_VOID_AI_BINDING,
+    inferredBrowserBinding:
+      bindings.needsBrowser && config.browser === undefined
+        ? (bindingNames?.browser ?? 'BROWSER')
+        : undefined,
     expectedCrons,
     needsEmail: bindings.needsEmail === true || hasEmailHandlers(emailHandlers),
     emailHandlers,

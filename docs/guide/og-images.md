@@ -12,7 +12,7 @@ For other generated images, use `ImageResponse` from the same module.
 
 ## Setup
 
-Configure the [`BROWSER` binding](./image-generation.md#setup) in `void.config.ts`.
+Importing `void/image` adds the [`BROWSER` binding](./image-generation.md#setup) that renders the image.
 
 For `.tsx` routes, follow the [Hono JSX setup](./image-generation.md#jsx-types).
 

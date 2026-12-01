@@ -1542,6 +1542,11 @@ describe('POST /projects/:id/deploy', () => {
     expect(await response.json()).toMatchObject({ skipMigrations: true });
   });
 
+  it('advertises Browser Run support', async () => {
+    const response = await app.fetch(new Request('https://api.test/capabilities'), env);
+    expect(await response.json()).toMatchObject({ browserRun: true });
+  });
+
   it('advertises D1 read replication support', async () => {
     const response = await app.fetch(new Request('https://api.test/capabilities'), env);
     expect(await response.json()).toMatchObject({ d1ReadReplication: true });

@@ -1,66 +1,35 @@
-import {
-  chmodSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { getHookHandler } from '../helpers/vite-hooks.ts';
-
-// The Cloudflare plugin defu-merges the returned patch over `resolved`, so a key
-// can only be removed by mutating `resolved`.
-type MockCloudflarePluginConfig = {
-  config: (resolved: Record<string, unknown>) => Record<string, unknown>;
-};
-
-type MockCloudflarePlugin = Omit<Plugin, 'api'> & {
-  api: {
-    pluginConfig: MockCloudflarePluginConfig;
-  };
-};
+import {
+  BUILD,
+  SERVE,
+  createVoidProject,
+  removeVoidProjects,
+  resolveCloudflareConfig,
+} from '../helpers/plugin-cloudflare-config.ts';
 
 vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vite-plugin.ts'));
-
-const tempDirs: Array<string> = [];
 
 function createProjectRoot(
   voidConfig: Record<string, unknown> = {},
   { usesVoidEmail = true }: { usesVoidEmail?: boolean } = {},
 ): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-email-config-'));
-  tempDirs.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
-    join(root, 'void.json'),
-    JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, ...voidConfig }),
-  );
-  mkdirSync(join(root, 'routes/api'), { recursive: true });
-  if (usesVoidEmail) {
-    // An app that actually sends mail, so `needsEmail` is inferred the way it
-    // would be for a real project rather than forced through config.
-    writeFileSync(
-      join(root, 'routes/api/notify.ts'),
-      `
+  return createVoidProject(voidConfig, {
+    'routes/api/notify.ts': usesVoidEmail
+      ? // An app that actually sends mail, so `needsEmail` is inferred the way it
+        // would be for a real project rather than forced through config.
+        `
 import { sendEmail } from "void/email";
 
 export async function POST() {
   await sendEmail({ to: "a@example.com", subject: "hi", text: "hi" });
   return Response.json({});
 }
-`,
-    );
-  } else {
-    // An app that never imports `void/email` and drives Cloudflare's email
-    // API through its own binding, so `needsEmail` is inferred false.
-    writeFileSync(
-      join(root, 'routes/api/notify.ts'),
-      `
+`
+      : // An app that never imports `void/email` and drives Cloudflare's email
+        // API through its own binding, so `needsEmail` is inferred false.
+        `
 import { env } from "cloudflare:workers";
 
 export async function POST() {
@@ -68,39 +37,8 @@ export async function POST() {
   return Response.json({});
 }
 `,
-    );
-  }
-  return root;
+  });
 }
-
-async function resolveCloudflareConfig(
-  root: string,
-  resolved: Record<string, unknown>,
-  configEnv: import('vite').ConfigEnv,
-): Promise<Record<string, unknown>> {
-  vi.spyOn(process, 'cwd').mockReturnValue(root);
-
-  const { voidPlugin } = await import('../../src/index.ts');
-  const plugins = voidPlugin();
-
-  const envPlugin = plugins.find((plugin) => plugin.name === 'void:env');
-  const config = getHookHandler<
-    (config: import('vite').UserConfig, env: import('vite').ConfigEnv) => void
-  >(envPlugin?.config);
-  config({}, configEnv);
-
-  const cloudflarePlugin = plugins.find(
-    (plugin): plugin is MockCloudflarePlugin => plugin.name === 'mock:cloudflare',
-  );
-  if (!cloudflarePlugin) {
-    throw new Error('Expected mocked Cloudflare plugin.');
-  }
-
-  return cloudflarePlugin.api.pluginConfig.config(resolved);
-}
-
-const SERVE: import('vite').ConfigEnv = { command: 'serve', mode: 'development' };
-const BUILD: import('vite').ConfigEnv = { command: 'build', mode: 'production' };
 
 /** A root wrangler.jsonc as `void deploy --platform cloudflare` leaves it. */
 function provisionedRootConfig(): Record<string, unknown> {
@@ -112,9 +50,7 @@ function provisionedRootConfig(): Record<string, unknown> {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
+  removeVoidProjects();
   vi.restoreAllMocks();
   vi.resetModules();
 });

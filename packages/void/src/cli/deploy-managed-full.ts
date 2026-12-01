@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
+import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
@@ -57,7 +58,7 @@ import { createSpinner, formatCount, note } from './output.ts';
 import {
   collectAndHashAssets,
   collectWorkerFiles,
-  configuredBrowserBinding,
+  resolveBrowserBinding,
   detectNonSpaFallbackWarning,
 } from './package.ts';
 import { formatProjectCommand } from './preset.ts';
@@ -88,6 +89,16 @@ export async function runFullDeploy(
     mode: 'full',
     framework: detected?.name,
   });
+
+  // Before the build: an older platform refuses this app's manifest only after the upload starts.
+  if (
+    resolveBrowserBinding(
+      voidConfig,
+      analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings,
+    ) !== undefined
+  ) {
+    await client.requireBrowserRunSupport();
+  }
 
   // Build in a child process to avoid Vite API side effects on bundle output.
   if (!skipBuild) {
@@ -193,6 +204,8 @@ export async function runFullDeploy(
     log.error('deploy: void/live is currently supported in Void apps only.');
     process.exit(1);
   }
+
+  const browserBinding = resolveBrowserBinding(voidConfig, bindings);
 
   const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
   if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
@@ -427,7 +440,7 @@ export async function runFullDeploy(
       bindings: liveConfig ? { ...bindings, needsLive: true } : bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
-      browser: configuredBrowserBinding(voidConfig),
+      browser: browserBinding,
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),

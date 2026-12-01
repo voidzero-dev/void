@@ -263,6 +263,24 @@ export function createPlatformWorkerConfigs(input: {
     no_bundle: true,
     compatibility_flags: ['nodejs_compat'],
     ai: { binding: 'AI' },
+    // Tenant Workers reach Browser Run only through the proxy's metered
+    // BrowserRun entrypoint; the account binding stays here.
+    browser: { binding: 'BROWSER' },
+    // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30
+    // requests per second on Workers Paid, 1 every 10 seconds on Workers Free. The proxy
+    // applies the second to Free-plan projects. The period must match
+    // BROWSER_RATE_LIMIT_PERIOD_SECONDS in the proxy.
+    ratelimits: [
+      { name: 'BROWSER_RATE_LIMIT', namespace_id: '7201', simple: { limit: 300, period: 10 } },
+      {
+        name: 'BROWSER_RATE_LIMIT_FREE',
+        namespace_id: '7211',
+        simple: { limit: 1, period: 10 },
+      },
+    ],
+    queues: { producers: [{ binding: 'USAGE_QUEUE', queue: names.usageQueue }] },
+    // Browser Run time for usage reporting, beside dispatch's request data points.
+    analytics_engine_datasets: [{ binding: 'ANALYTICS', dataset: names.requestsDataset }],
     kv_namespaces: [{ binding: 'ROUTING', id: resources.routingKv }],
     services: [{ binding: 'API', service: names.apiWorker }],
     dispatch_namespaces: dispatchNamespace,

@@ -12,6 +12,9 @@ const dbCalls = {
   suspend: [] as Array<{ id: string; reason: string }>,
   unsuspendIfReason: [] as Array<{ id: string; reason: string }>,
 };
+vi.mock('../../src/browser-rate.ts', () => ({
+  readProjectBrowserRateOverride: vi.fn(async () => null),
+}));
 vi.mock('../../src/db.ts', () => ({
   createDb: () => ({
     __mock: 'db',
@@ -45,6 +48,7 @@ vi.mock('../../src/zero-trust/routing.ts', async (importOriginal) => ({
   resolveProjectZeroTrustRoutingForPublication: vi.fn(async () => null),
 }));
 
+import { readProjectBrowserRateOverride } from '../../src/browser-rate.ts';
 import {
   getProject,
   getProjectOwnershipPeriodsByProjectIds,
@@ -65,6 +69,7 @@ import {
   evaluateRequestLimit,
   evaluateAiLimit,
   evaluateSandboxRuntimeLimit,
+  evaluateBrowserRuntimeLimit,
   UsageCounter,
 } from '../../src/usage-counter.ts';
 import type { CounterState, UsageEvent } from '../../src/usage-counter.ts';
@@ -79,11 +84,13 @@ function makeState(overrides: Partial<CounterState> = {}): CounterState {
     totalRequests: 0,
     totalNeurons: 0,
     totalSandboxSeconds: 0,
+    totalBrowserMs: 0,
     plan: 'free',
     billingPeriodStart: '2026-01-01T00:00:00Z',
     requestsSuspended: false,
     aiSuspended: false,
     sandboxRuntimeSuspended: false,
+    browserSuspended: false,
     projectSlugs: {},
     projectOwnershipStarts: {},
     projectNeurons: {},
@@ -1363,9 +1370,11 @@ describe('UsageCounter ownership changes', () => {
       totalRequests: 0,
       totalNeurons: 0,
       totalSandboxSeconds: 0,
+      totalBrowserMs: 0,
       requestsSuspended: false,
       aiSuspended: false,
       sandboxRuntimeSuspended: false,
+      browserSuspended: false,
       projectSlugs: { retained: 'retained-app', next: 'next-app' },
       projectOwnershipStarts: {
         retained: '2026-01-01T00:00:00.000Z',
@@ -1975,6 +1984,7 @@ describe('UsageCounter ownership changes', () => {
         requestsSuspended: false,
         aiSuspended: false,
         sandboxRuntimeSuspended: false,
+        browserSuspended: false,
       });
       expect(JSON.parse(kv.store.get('retained-app')!)).not.toHaveProperty('suspended');
       expect(kv.store.has('ai-block:retained')).toBe(false);
@@ -2479,6 +2489,7 @@ describe('UsageCounter dynamic plan reconciliation', () => {
     expect(await response.json()).toMatchObject({
       requestsSuspended: false,
       sandboxRuntimeSuspended: false,
+      browserSuspended: false,
       aiSuspended: false,
     });
     expect(JSON.parse(kv.store.get('s1')!).suspended).toBe('admin_suspended');
@@ -2546,5 +2557,216 @@ describe('UsageCounter dynamic plan reconciliation', () => {
     expect(await response.json()).toMatchObject({ totalRequests: 3, suspended: true });
     expect(storage.data.get('state')).toMatchObject({ plan: 'studio', totalRequests: 3 });
     expect(resolvePlanLimits).toHaveBeenLastCalledWith(expect.anything(), 'studio');
+  });
+});
+
+describe('UsageCounter Browser Run metering', () => {
+  beforeEach(() => {
+    dbCalls.suspend.length = 0;
+    dbCalls.unsuspendIfReason.length = 0;
+  });
+
+  function browserCall(callId: string, browserMs: number, projectId = 'p1'): UsageEvent {
+    return {
+      projectId,
+      userId: 'u1',
+      slug: projectId,
+      requests: 0,
+      responseBytes: 0,
+      browserCallId: callId,
+      browserMs,
+    };
+  }
+
+  it('treats 0 as unlimited and blocks once usage reaches the allowance', () => {
+    const limit = getPlanLimits('free').browserRuntimeSecondsPerMonth * 1000;
+    expect(evaluateBrowserRuntimeLimit(makeState({ totalBrowserMs: limit - 1 }))).toBe(false);
+    expect(evaluateBrowserRuntimeLimit(makeState({ totalBrowserMs: limit }))).toBe(true);
+    expect(
+      evaluateBrowserRuntimeLimit(makeState({ plan: 'sponsored', totalBrowserMs: 1e12 })),
+    ).toBe(false);
+  });
+
+  it('totals browser time per account and bills a redelivered call once', async () => {
+    const { counter, storage } = makeCounter({ projectSlugs: { p1: 'p1', p2: 'p2' } });
+
+    await counter.fetch(
+      recordRequest([browserCall('a', 1200), browserCall('b', 800, 'p2')], 'u1', 'pro'),
+    );
+    const res = await counter.fetch(
+      recordRequest([browserCall('a', 1200), browserCall('c', 500)], 'u1', 'pro'),
+    );
+
+    expect(await res.json()).toMatchObject({ totalBrowserMs: 2500, browserSuspended: false });
+    const persisted = storage.data.get('state') as CounterState;
+    // Requests and sandbox totals are untouched by Quick Action events.
+    expect(persisted.totalRequests).toBe(0);
+    expect(persisted.totalSandboxSeconds).toBe(0);
+  });
+
+  it('blocks every owned project when the plan allowance is reached', async () => {
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'free' } as never);
+    const { counter, kv, storage } = makeCounter({ projectSlugs: { p1: 'p1', p2: 'p2' } });
+    const allowanceMs = getPlanLimits('free').browserRuntimeSecondsPerMonth * 1000;
+
+    await counter.fetch(recordRequest([browserCall('a', allowanceMs - 1)], 'u1', 'free'));
+    expect(kv.store.has('browser-block:p1')).toBe(false);
+
+    await counter.fetch(recordRequest([browserCall('b', 1)], 'u1', 'free'));
+    expect(kv.store.get('browser-block:p1')).toBe('1');
+    expect(kv.store.get('browser-block:p2')).toBe('1');
+    expect((storage.data.get('state') as CounterState).browserSuspended).toBe(true);
+    // Browser Run limits never suspend the account or its routes.
+    expect(dbCalls.suspend).toEqual([]);
+    expect(kv.store.has('sandbox-block:u1')).toBe(false);
+  });
+
+  it('lifts the block when a plan change raises the allowance', async () => {
+    const { counter, kv, storage } = makeCounter({
+      plan: 'free',
+      browserSuspended: true,
+      totalBrowserMs: 4 * 3600 * 1000,
+      projectSlugs: { p1: 'p1' },
+    });
+    kv.store.set('browser-block:p1', '1');
+
+    const res = await counter.fetch(
+      new Request('https://do/reevaluate-limits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: 'u1' }),
+      }),
+    );
+
+    expect(await res.json()).toMatchObject({ browserSuspended: false });
+    expect(kv.store.has('browser-block:p1')).toBe(false);
+    expect((storage.data.get('state') as CounterState).totalBrowserMs).toBe(4 * 3600 * 1000);
+  });
+
+  it('clears the latch and blocks when an operator changes the plan', async () => {
+    const { counter, kv, storage } = makeCounter({
+      ownerUserId: 'u1',
+      plan: 'free',
+      browserSuspended: true,
+      projectSlugs: { p1: 'p1' },
+    });
+    kv.store.set('browser-block:p1', '1');
+
+    await counter.fetch(
+      new Request('https://do/reevaluate-sandbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'pro' }),
+      }),
+    );
+
+    expect(kv.store.has('browser-block:p1')).toBe(false);
+    expect((storage.data.get('state') as CounterState).browserSuspended).toBe(false);
+  });
+
+  it('resets browser time and lifts blocks at billing rollover', async () => {
+    const { counter, kv, storage } = makeCounter({
+      plan: 'free',
+      browserSuspended: true,
+      totalBrowserMs: 99,
+      projectSlugs: { p1: 'p1' },
+      billingPeriodStart: '2026-01-01T00:00:00Z',
+    });
+    kv.store.set('browser-block:p1', '1');
+
+    await counter.fetch(rolloverRequest('2026-02-01T00:00:00Z', 'free', 'u1'));
+
+    const persisted = storage.data.get('state') as CounterState;
+    expect(persisted.totalBrowserMs).toBe(0);
+    expect(persisted.browserSuspended).toBe(false);
+    expect(kv.store.has('browser-block:p1')).toBe(false);
+  });
+
+  it("publishes the plan's Browser Run rate to each project and follows a plan change", async () => {
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'free' } as never);
+    const { counter, kv } = makeCounter({ ownerUserId: 'u1', projectSlugs: { p1: 'p1' } });
+    const reevaluate = () =>
+      counter.fetch(
+        new Request('https://do/reevaluate-limits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: 'u1' }),
+        }),
+      );
+
+    await reevaluate();
+    expect(kv.store.get('browser-rate:p1')).toBe('1');
+
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'pro' } as never);
+    await reevaluate();
+    expect(kv.store.get('browser-rate:p1')).toBe('300');
+  });
+
+  it("publishes a project's own Browser Run rate instead of its plan's", async () => {
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'free' } as never);
+    vi.mocked(readProjectBrowserRateOverride).mockImplementation(async (_db, projectId) =>
+      projectId === 'p2' ? 0 : null,
+    );
+    const { counter, kv } = makeCounter({
+      ownerUserId: 'u1',
+      projectSlugs: { p1: 'p1', p2: 'p2' },
+    });
+
+    await counter.fetch(
+      new Request('https://do/reevaluate-limits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: 'u1' }),
+      }),
+    );
+    vi.mocked(readProjectBrowserRateOverride).mockResolvedValue(null);
+
+    expect(kv.store.get('browser-rate:p1')).toBe('1');
+    expect(kv.store.get('browser-rate:p2')).toBe('0');
+  });
+
+  it("publishes the plan's Browser Run rate for an attached project", async () => {
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'free' } as never);
+    const { counter, kv } = makeCounter({ ownerUserId: 'u1', projectSlugs: {} });
+
+    const res = await counter.fetch(
+      new Request('https://do/attach-project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'p3',
+          slug: 'p3',
+          ownershipStartedAt: '2026-01-01T00:00:00Z',
+          userId: 'u1',
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(kv.store.get('browser-rate:p3')).toBe('1');
+  });
+
+  it('blocks a project attached while the account is over its allowance', async () => {
+    const { counter, kv } = makeCounter({
+      ownerUserId: 'u1',
+      browserSuspended: true,
+      projectSlugs: {},
+    });
+
+    const res = await counter.fetch(
+      new Request('https://do/attach-project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'p3',
+          slug: 'p3',
+          ownershipStartedAt: '2026-01-01T00:00:00Z',
+          userId: 'u1',
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(kv.store.get('browser-block:p3')).toBe('1');
   });
 });

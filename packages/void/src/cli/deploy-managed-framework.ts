@@ -33,7 +33,7 @@ import {
   collectAndHashAssets,
   buildFrameworkManifest,
   collectWorkerFiles,
-  configuredBrowserBinding,
+  resolveBrowserBinding,
 } from './package.ts';
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
@@ -58,6 +58,16 @@ export async function runFrameworkDeploy(
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
+
+  // Before the build: an older platform refuses this app's manifest only after the upload starts.
+  if (
+    resolveBrowserBinding(
+      voidConfig,
+      analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings,
+    ) !== undefined
+  ) {
+    await client.requireBrowserRunSupport();
+  }
 
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);
   if (!skipBuild) {
@@ -112,6 +122,8 @@ export async function runFrameworkDeploy(
     log.error('deploy: void/live is currently supported in Void apps only.');
     process.exit(1);
   }
+
+  const browserBinding = resolveBrowserBinding(voidConfig, bindings);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -211,7 +223,7 @@ export async function runFrameworkDeploy(
     frameworkName: detected.name,
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
-    browser: configuredBrowserBinding(voidConfig),
+    browser: browserBinding,
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,

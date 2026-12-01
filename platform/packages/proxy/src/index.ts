@@ -58,6 +58,7 @@ app.get('/health', (context) =>
       jwt: !!context.env.JWT_SECRET,
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,
+      browser: !!context.env.BROWSER,
       emailDomain: !!context.env.EMAIL_SENDER_DOMAIN,
     },
   }),
@@ -324,6 +325,7 @@ app.route('/revalidate', revalidate);
 app.route('/email', email);
 
 export default { fetch: app.fetch };
+export { BrowserRun } from './browser.ts';
 
 // --- JWT verification ---
 

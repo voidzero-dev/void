@@ -43,6 +43,10 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
     keys: ['deploysPerDay', 'retainedDeployments', 'concurrentBuilds', 'buildTimeoutMinutes'],
   },
   { title: 'Sandbox', keys: ['sandboxRuntimeSecondsPerMonth', 'sandboxMaxConcurrentInstances'] },
+  {
+    title: 'Browser Run',
+    keys: ['browserRuntimeSecondsPerMonth', 'browserRequestsPer10Seconds'],
+  },
 ];
 const labels: Record<EditablePlanLimit, string> = {
   requestsPerMonth: 'Requests per billing month',
@@ -56,6 +60,8 @@ const labels: Record<EditablePlanLimit, string> = {
   buildTimeoutMinutes: 'Build timeout (minutes)',
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
+  browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
+  browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
 };
 function limit(value: number, key?: EditablePlanLimit) {
   return value === 0

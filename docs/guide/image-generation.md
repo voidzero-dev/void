@@ -12,7 +12,9 @@ For social previews, use [`OgImageResponse`](./og-images.md).
 
 ## Setup
 
-In `void.config.ts`, add a Browser Run binding named `BROWSER`:
+Importing `void/image` adds a Browser Run binding named `BROWSER` to your app. `void dev`, `vp preview` and build-time [prerendering](./edge/prerendering.md) render with local Chromium.
+
+To use Browser Run in your Cloudflare account during `void dev`, declare the binding in `void.config.ts` and set `remote: true`:
 
 ```ts
 import { defineConfig } from 'void/config';
@@ -21,16 +23,18 @@ export default defineConfig({
   cloudflare: {
     browser: {
       binding: 'BROWSER',
-      // To connect to Cloudflare Browser Run instead of local Chromium, set remote to true:
-      // remote: true
+      remote: true,
     },
   },
 });
 ```
 
-For local development, `remote: true` (defaults to `false`) lets `void dev` use Browser Run in your Cloudflare account; if you haven't connected the project yet, run `void connect --platform cloudflare`. `vp preview` and build-time [prerendering](./edge/prerendering.md) render with local Chromium.
+If you haven't connected the project yet, run `void connect --platform cloudflare`.
 
-The binding works with direct Cloudflare deploys and Void platform deploys. Rendering uses the [Browser Run limits](https://developers.cloudflare.com/browser-run/limits/) of the Cloudflare account that hosts your app: your own account with `void deploy --platform cloudflare`, or the platform's account on a Void platform. Deploying an app with Browser Run to a Void platform requires a platform release that supports it; older platforms reject the deployment.
+The binding works with direct Cloudflare deploys and Void platform deploys:
+
+- With `void deploy --platform cloudflare`, rendering uses your own account's [Browser Run limits](https://developers.cloudflare.com/browser-run/limits/) and pricing. When Cloudflare rate limits the account, rendering rejects with `UsageLimit` from `void/limits`.
+- On a Void platform, rendering counts toward your account's monthly Browser Run allowance, which the platform's plan sets. Over the allowance, rendering rejects with `UsageLimit` from `void/limits` until the next billing period. The platform's plan also limits how often each app can render; over that limit, `UsageLimit` carries a `retryAt` time. The binding supports Browser Run [Quick Actions](https://developers.cloudflare.com/browser-run/quick-actions/) on the default browser, except `json`. Browser Sessions (Puppeteer, Playwright, and CDP) need a direct Cloudflare deploy. Deploying an app with Browser Run requires a platform release that supports it. On an older platform, `void deploy` stops before building and asks you to upgrade the platform.
 
 ### JSX Types
 
@@ -145,7 +149,7 @@ export const GET = defineHandler(async (c) => {
 });
 ```
 
-`renderImage` returns a `Promise<Uint8Array>` and sets no HTTP headers. For social previews with default dimensions, use [`renderOgImage`](./og-images.md#await-rendering).
+`renderImage` returns a `Promise<Uint8Array>` and sets no HTTP headers. In Void route handlers and Pages actions, an uncaught `UsageLimit` returns a structured HTTP 429. For social previews with default dimensions, use [`renderOgImage`](./og-images.md#await-rendering).
 
 `ImageResponse` and `OgImageResponse` start rendering when their body is read. Rendering failures reject body consumption. Cancelling an unread body prevents rendering; cancelling after rendering starts discards the result without interrupting the render.
 
@@ -219,3 +223,13 @@ Add this setting to your existing `void.config.ts`. Void doesn't cache paths und
 ## Third-party renderer
 
 See [void-image-takumi](https://github.com/kossnocorp/void-image-takumi) for browser-free rendering.
+
+If every image in your app uses a third-party renderer, turn off the Browser Run binding:
+
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  inference: { bindings: { browser: false } },
+});
+```

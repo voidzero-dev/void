@@ -28,11 +28,15 @@ vi.mock('../../src/cli/deploy-managed-events.ts', async (original) => ({
 }));
 
 const browserConfig: VoidConfig = { cloudflare: { browser: { binding: 'BROWSER' } } };
+const imageRoute =
+  'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
+const requireBrowserRunSupport = vi.fn(async () => {});
 let root: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
   upload.mockClear();
+  requireBrowserRunSupport.mockReset();
 });
 
 afterEach(() => {
@@ -58,6 +62,7 @@ async function deployedManifest(
   }
   const client = {
     preflight: async () => ({ needed: [], skipped: 0 }),
+    requireBrowserRunSupport,
   } as unknown as PlatformClient;
   const project = { projectId: 'proj_test', slug: 'managed-browser' };
   if (kind === 'void') {
@@ -95,6 +100,46 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
     const manifest = await deployedManifest(kind, {});
     expect(manifest.version).toBe(3);
     expect(manifest.bindings).not.toHaveProperty('browser');
+  });
+
+  it('infers the Browser Run binding from a void/image import', async () => {
+    const manifest = await deployedManifest(kind, {}, imageRoute);
+    expect(manifest.version).toBe(6);
+    expect(manifest.bindings).toMatchObject({ browser: 'BROWSER' });
+  });
+
+  it('uses the inference.bindings.browser name for an inferred binding', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { inference: { bindings: { browser: 'RENDERER' } } },
+      imageRoute,
+    );
+    expect(manifest.bindings).toMatchObject({ browser: 'RENDERER' });
+  });
+
+  it('sends no binding when inference.bindings.browser is false', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { inference: { bindings: { browser: false } } },
+      imageRoute,
+    );
+    expect(manifest.version).toBe(3);
+    expect(manifest.bindings).not.toHaveProperty('browser');
+  });
+
+  it('stops before uploading when the platform does not support Browser Run', async () => {
+    requireBrowserRunSupport.mockRejectedValue(new Error('does not support Browser Run'));
+    await expect(deployedManifest(kind, {}, imageRoute)).rejects.toThrow(
+      'does not support Browser Run',
+    );
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('does not ask the platform about Browser Run for an app that does not use it', async () => {
+    await deployedManifest(kind, {});
+    upload.mockClear();
+    await deployedManifest(kind, { inference: { bindings: { browser: false } } }, imageRoute);
+    expect(requireBrowserRunSupport).not.toHaveBeenCalled();
   });
 
   it('keeps an R2 location hint alongside Browser Run', async () => {

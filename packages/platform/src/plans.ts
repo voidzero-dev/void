@@ -29,6 +29,13 @@ export type PlanLimits = Readonly<{
   sandboxRuntimeSecondsPerMonth: number;
   /** Max simultaneous live sandbox containers (0 = unlimited) */
   sandboxMaxConcurrentInstances: number;
+  /** Max Browser Run Quick Action seconds per billing month (0 = unlimited) */
+  browserRuntimeSecondsPerMonth: number;
+  /**
+   * Max Browser Run Quick Actions per project in 10 seconds (0 = unlimited). The proxy
+   * enforces it with fixed rate-limit bindings, so only `BROWSER_REQUEST_RATES` are valid.
+   */
+  browserRequestsPer10Seconds: number;
   /** Max simultaneous in-flight deploy builds (0 = unlimited) */
   concurrentBuilds: number;
   /** Max wall-clock minutes per build before timeout (0 = unlimited) */
@@ -52,6 +59,8 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     // 0 = unlimited in PlanLimits convention, so 1 effectively disables sandbox for free users.
     sandboxRuntimeSecondsPerMonth: 1,
     sandboxMaxConcurrentInstances: 1,
+    browserRuntimeSecondsPerMonth: 3 * 3600,
+    browserRequestsPer10Seconds: 1,
     concurrentBuilds: 1,
     buildTimeoutMinutes: 10,
   },
@@ -68,6 +77,8 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 5,
     sandboxRuntimeSecondsPerMonth: 30 * 3600,
     sandboxMaxConcurrentInstances: 2,
+    browserRuntimeSecondsPerMonth: 10 * 3600,
+    browserRequestsPer10Seconds: 300,
     concurrentBuilds: 2,
     buildTimeoutMinutes: 15,
   },
@@ -84,6 +95,8 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 25,
     sandboxRuntimeSecondsPerMonth: 200 * 3600,
     sandboxMaxConcurrentInstances: 10,
+    browserRuntimeSecondsPerMonth: 20 * 3600,
+    browserRequestsPer10Seconds: 300,
     concurrentBuilds: 3,
     buildTimeoutMinutes: 15,
   },
@@ -100,6 +113,8 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 0,
     sandboxRuntimeSecondsPerMonth: 0,
     sandboxMaxConcurrentInstances: 0,
+    browserRuntimeSecondsPerMonth: 0,
+    browserRequestsPer10Seconds: 300,
     concurrentBuilds: 6,
     buildTimeoutMinutes: 20,
   },
@@ -116,6 +131,8 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 0,
     sandboxRuntimeSecondsPerMonth: 0,
     sandboxMaxConcurrentInstances: 0,
+    browserRuntimeSecondsPerMonth: 0,
+    browserRequestsPer10Seconds: 0,
     concurrentBuilds: 0,
     buildTimeoutMinutes: 0,
   },
@@ -139,11 +156,26 @@ export const PLAN_EDITABLE_LIMIT_KEYS = [
   'retainedDeployments',
   'sandboxRuntimeSecondsPerMonth',
   'sandboxMaxConcurrentInstances',
+  'browserRuntimeSecondsPerMonth',
+  'browserRequestsPer10Seconds',
   'concurrentBuilds',
   'buildTimeoutMinutes',
 ] as const;
 export type EditablePlanLimit = (typeof PLAN_EDITABLE_LIMIT_KEYS)[number];
 export type PlanLimitsPatch = Partial<Pick<PlanLimits, EditablePlanLimit>>;
+
+/**
+ * Browser Run Quick Action rates a plan or project can use: unlimited, Cloudflare's
+ * Workers Free account rate (1 every 10 seconds) and its Workers Paid rate (30 per second).
+ */
+export const BROWSER_REQUEST_RATES = [0, 1, 300] as const;
+export type BrowserRequestRate = (typeof BROWSER_REQUEST_RATES)[number];
+
+export function isBrowserRequestRate(value: unknown): value is BrowserRequestRate {
+  return (BROWSER_REQUEST_RATES as ReadonlyArray<unknown>).includes(value);
+}
+
+const BROWSER_REQUEST_RATE_ERROR = 'browserRequestsPer10Seconds must be 0 (unlimited), 1, or 300.';
 
 export type PlatformPlanDefinition = Readonly<{
   id: PlanId;
@@ -211,6 +243,12 @@ export function parsePlanLimitsPatch(value: unknown): PlanLimitsPatch {
       throw new Error(key + ' must be a nonnegative safe integer; 0 means unlimited.');
     }
   }
+  if (
+    input.browserRequestsPer10Seconds !== undefined &&
+    !isBrowserRequestRate(input.browserRequestsPer10Seconds)
+  ) {
+    throw new Error(BROWSER_REQUEST_RATE_ERROR);
+  }
   if (typeof input.buildTimeoutMinutes === 'number' && input.buildTimeoutMinutes > 60) {
     throw new Error(
       'buildTimeoutMinutes must be between 0 and 60; builds have a 60-minute platform maximum.',
@@ -228,6 +266,9 @@ function validatePlanLimitValues(limits: Record<string, unknown>): void {
 }
 
 function validatePlanLimitBounds(limits: PlanLimits): void {
+  if (!isBrowserRequestRate(limits.browserRequestsPer10Seconds)) {
+    throw new Error(BROWSER_REQUEST_RATE_ERROR);
+  }
   if (limits.buildTimeoutMinutes > 60) {
     throw new Error(
       'buildTimeoutMinutes must be between 0 and 60; builds have a 60-minute platform maximum.',
@@ -246,6 +287,33 @@ function validatePlanLimitBounds(limits: PlanLimits): void {
 export function validatePlanLimits(limits: PlanLimits): void {
   validatePlanLimitValues(limits);
   validatePlanLimitBounds(limits);
+}
+
+/**
+ * Limits introduced after an installation saved its catalog.
+ */
+const ADDED_PLAN_LIMITS = [
+  'browserRuntimeSecondsPerMonth',
+  'browserRequestsPer10Seconds',
+] as const satisfies ReadonlyArray<keyof PlanLimits>;
+
+/**
+ * Completes plan limits by adding any missing limits that were introduced after
+ * an installation saved its catalog. A saved plan gets the built-in default of
+ * the same ID; any other plan gets the Free default, so an upgrade never lifts
+ * a quota by treating a missing limit as unlimited. The Browser Run request rate
+ * is the exception: Free's one render every 10 seconds would throttle every app
+ * of a copied plan, so such a plan gets the standard rate.
+ */
+function completePlanLimits(id: PlanId, limits: Record<string, unknown>): Record<string, unknown> {
+  const defaults = Object.entries(PLAN_LIMITS).find(([planId]) => planId === id)?.[1] ?? {
+    ...PLAN_LIMITS.free,
+    browserRequestsPer10Seconds: PLAN_LIMITS.pro.browserRequestsPer10Seconds,
+  };
+  const missing = ADDED_PLAN_LIMITS.filter((key) => !Object.hasOwn(limits, key));
+  return missing.length
+    ? { ...limits, ...Object.fromEntries(missing.map((key) => [key, defaults[key]])) }
+    : limits;
 }
 
 function assertCompletePlanLimits(limits: Record<string, unknown>): asserts limits is PlanLimits {
@@ -288,7 +356,7 @@ export function parsePlatformPlanCatalog(value: unknown): PlatformPlanCatalog {
     if (typeof plan.allowShortSlugs !== 'boolean') {
       throw new Error('allowShortSlugs must be a boolean.');
     }
-    const limits = record(plan.limits, 'Plan limits');
+    const limits = completePlanLimits(id, record(plan.limits, 'Plan limits'));
     assertCompletePlanLimits(limits);
     validatePlanLimitBounds(limits);
     return {

@@ -10,8 +10,9 @@ import {
   OgImageResponse,
   renderImage,
   renderOgImage,
-  type ImageRenderer,
 } from '../../src/runtime/image/index.ts';
+import type { ImageRenderer } from '../../src/runtime/image/index.ts';
+import { UsageLimit } from '../../src/runtime/limits/index.ts';
 
 const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, ...new Uint8Array(16));
 
@@ -339,6 +340,57 @@ describe('void/image', () => {
   it('reports the missing Browser Run binding', async () => {
     await expect(
       envContext.run({}, () => renderImage(html`<div>Hello</div>`, { width: 320, height: 200 })),
-    ).rejects.toThrow('binding named BROWSER');
+    ).rejects.toThrow('Browser Run binding (cloudflare.browser, env.BROWSER)');
+  });
+
+  it('uses a custom Browser Run binding name', async () => {
+    const quickAction = vi.fn(async () => new Response(png));
+    const bytes = await envContext.run(
+      { __VOID_BROWSER_BINDING: 'RENDERER', RENDERER: { quickAction } },
+      () => renderImage(html`<div>Hello</div>`, { width: 320, height: 200 }),
+    );
+    expect(bytes).toEqual(png);
+    await expect(
+      envContext.run({ __VOID_BROWSER_BINDING: 'RENDERER', BROWSER: { quickAction } }, () =>
+        renderImage(html`<div>Hello</div>`, { width: 320, height: 200 }),
+      ),
+    ).rejects.toThrow('env.RENDERER');
+  });
+
+  it('rejects a platform Browser Run usage limit with UsageLimit', async () => {
+    const quickAction = vi.fn(async () =>
+      Response.json(
+        {
+          code: 'usage_limit',
+          resource: 'browser',
+          reason: 'monthly_quota',
+          message: 'Browser Run usage limit exceeded',
+        },
+        { status: 429 },
+      ),
+    );
+    const error = await envContext
+      .run({ BROWSER: { quickAction } }, () =>
+        renderImage(html`<div>Hello</div>`, { width: 320, height: 200 }),
+      )
+      .catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(UsageLimit);
+    expect(error).toMatchObject({ resource: 'browser', reason: 'monthly_quota' });
+  });
+
+  it('includes the Browser Run error message in render failures', async () => {
+    const quickAction = vi.fn(async () =>
+      Response.json(
+        { success: false, errors: [{ message: 'Navigation timeout of 30000 ms exceeded' }] },
+        { status: 422 },
+      ),
+    );
+    await expect(
+      envContext.run({ BROWSER: { quickAction } }, () =>
+        renderImage(html`<div>Hello</div>`, { width: 320, height: 200 }),
+      ),
+    ).rejects.toThrow(
+      'Browser Run screenshot failed (HTTP 422): Navigation timeout of 30000 ms exceeded.',
+    );
   });
 });

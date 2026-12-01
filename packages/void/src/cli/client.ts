@@ -823,6 +823,22 @@ export class PlatformClient {
     }
   }
 
+  /** Older platforms reject the manifest of an app with a Browser Run binding after the upload starts. */
+  async requireBrowserRunSupport(): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check Browser Run support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ browserRun?: unknown }>() : null;
+    if (capabilities?.browserRun !== true) {
+      throw new Error(
+        'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
+      );
+    }
+  }
+
   /** Reads the platform version from public discovery, without credentials. */
   private async probePlatformVersion(): Promise<PlatformVersionProbe> {
     let response: Response;

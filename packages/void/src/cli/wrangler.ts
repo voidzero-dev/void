@@ -548,7 +548,7 @@ export function syncWranglerBindings(
   root: string,
   bindings: InferredBindings,
   options?: {
-    bindingNames?: { d1?: string; kv?: string; r2?: string; ai?: string };
+    bindingNames?: { d1?: string; kv?: string; r2?: string; ai?: string; browser?: string };
     directCloudflareAi?: { gateway?: string };
     websockets?: Array<WebSocketRouteDefinition>;
     live?: boolean | LiveBindingConfig;
@@ -611,6 +611,21 @@ export function syncWranglerBindings(
         parsed.vars = nextVars;
         modified = true;
       }
+    }
+  }
+
+  // void/image reads a custom Browser Run binding name from a private runtime var.
+  // A `void/image` import adds the binding when none is declared; local Chromium serves it.
+  if (bindings.needsBrowser && parsed.browser === undefined) {
+    parsed.browser = { binding: options?.bindingNames?.browser ?? 'BROWSER' };
+    modified = true;
+  }
+  const browser = parsed.browser as Record<string, unknown> | undefined;
+  if (typeof browser?.binding === 'string' && browser.binding !== 'BROWSER') {
+    const vars = (parsed.vars as Record<string, unknown> | undefined) ?? {};
+    if (vars.__VOID_BROWSER_BINDING !== browser.binding) {
+      parsed.vars = { ...vars, __VOID_BROWSER_BINDING: browser.binding };
+      modified = true;
     }
   }
 

@@ -21,15 +21,7 @@ import {
 } from './cloudflare-api.ts';
 
 export type WorkerBinding = Readonly<{
-  type:
-    | 'd1'
-    | 'kv_namespace'
-    | 'r2_bucket'
-    | 'queue'
-    | 'service'
-    | 'plain_text'
-    | 'hyperdrive'
-    | 'browser';
+  type: 'd1' | 'kv_namespace' | 'r2_bucket' | 'queue' | 'service' | 'plain_text' | 'hyperdrive';
   name: string;
   id?: string;
   namespace_id?: string;
@@ -37,6 +29,10 @@ export type WorkerBinding = Readonly<{
   queue_name?: string;
   queue_id?: string;
   service?: string;
+  /** Named `WorkerEntrypoint` export of `service`. */
+  entrypoint?: string;
+  /** Identity Cloudflare fixes on a service binding; the callee reads it as `ctx.props`. */
+  props?: Readonly<Record<string, string>>;
   text?: string;
 }>;
 
@@ -202,9 +198,24 @@ export async function provisionBindings(
     });
   }
 
-  // Browser Run binding
+  // The app's Browser Run binding is the proxy's metered BrowserRun entrypoint.
+  // The platform account's native binding, whose session APIs and concurrency
+  // span every tenant, never reaches tenant code.
   if (manifest.bindings.browser) {
-    bindings.push({ type: 'browser', name: manifest.bindings.browser });
+    bindings.push({
+      type: 'service',
+      name: manifest.bindings.browser,
+      service: aiProxyService,
+      entrypoint: 'BrowserRun',
+      props: { projectId },
+    });
+    if (manifest.bindings.browser !== 'BROWSER') {
+      bindings.push({
+        type: 'plain_text',
+        name: '__VOID_BROWSER_BINDING',
+        text: manifest.bindings.browser,
+      });
+    }
   }
 
   return bindings;

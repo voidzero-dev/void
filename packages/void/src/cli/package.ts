@@ -408,10 +408,23 @@ function applyResourceBindings(
   }
 }
 
-/** The Browser Run binding name configured in `cloudflare.browser`, if any. */
-export function configuredBrowserBinding(config: VoidConfig): string | undefined {
+/**
+ * The Browser Run binding name: `cloudflare.browser` when configured, otherwise the
+ * `inference.bindings.browser` name or `BROWSER` for an app that imports `void/image`.
+ */
+export function resolveBrowserBinding(
+  config: VoidConfig,
+  bindings: Pick<InferredBindings, 'needsBrowser'>,
+): string | undefined {
   const browser = config.cloudflare?.browser;
-  return isRecord(browser) && typeof browser.binding === 'string' ? browser.binding : undefined;
+  if (isRecord(browser) && typeof browser.binding === 'string') {
+    return browser.binding;
+  }
+  if (!bindings.needsBrowser) {
+    return undefined;
+  }
+  const name = config.inference?.bindings?.browser;
+  return typeof name === 'string' ? name : 'BROWSER';
 }
 
 /**

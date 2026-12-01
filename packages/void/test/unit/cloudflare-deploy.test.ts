@@ -2969,6 +2969,53 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
     expect(resources.aiBindingName).toBe('MY_AI');
   });
 
+  describe('Browser Run inference', () => {
+    const imageRoute = `import { OgImageResponse } from 'void/image';\nexport const GET = () => new OgImageResponse('');`;
+    const resourcesFor = async (files: Record<string, string>) => {
+      const root = makeProject({ 'package.json': JSON.stringify({ name: 'myapp' }), ...files });
+      return computeDesiredCloudflareResources(
+        root,
+        readConfig(root),
+        join(root, 'wrangler.jsonc'),
+      );
+    };
+
+    it('expects a BROWSER binding for a void/image import', async () => {
+      const resources = await resourcesFor({ 'void.json': '{}', 'routes/og.ts': imageRoute });
+      expect(resources.inferredBrowserBinding).toBe('BROWSER');
+    });
+
+    it('expects no browser binding for an app without void/image', async () => {
+      const resources = await resourcesFor({
+        'void.json': '{}',
+        'routes/index.ts': `export const GET = () => new Response('ok');`,
+      });
+      expect(resources.inferredBrowserBinding).toBeUndefined();
+    });
+
+    it('adds nothing when the root config already declares a browser binding', async () => {
+      const resources = await resourcesFor({
+        'void.json': '{}',
+        'wrangler.jsonc': JSON.stringify({ name: 'myapp', browser: { binding: 'BROWSER' } }),
+        'routes/og.ts': imageRoute,
+      });
+      expect(resources.inferredBrowserBinding).toBeUndefined();
+    });
+
+    it('honors inference.bindings.browser', async () => {
+      const renamed = await resourcesFor({
+        'void.json': JSON.stringify({ inference: { bindings: { browser: 'RENDERER' } } }),
+        'routes/og.ts': imageRoute,
+      });
+      expect(renamed.inferredBrowserBinding).toBe('RENDERER');
+      const disabled = await resourcesFor({
+        'void.json': JSON.stringify({ inference: { bindings: { browser: false } } }),
+        'routes/og.ts': imageRoute,
+      });
+      expect(disabled.inferredBrowserBinding).toBeUndefined();
+    });
+  });
+
   it('desires D1 for a migration-only SQLite app (no env.DB use, no auth)', async () => {
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
@@ -6966,6 +7013,64 @@ describe('verifyGeneratedDeployConfig', () => {
       passthroughRawFields: snapshotPassthroughRawFields(rootConfig),
     });
     expect(result).toEqual({ ok: true });
+  });
+
+  // --- Browser Run binding (Void's own for a void/image import, the root's, or absent) ---
+
+  it('passes the browser binding Void adds for a void/image import', () => {
+    const root = deployConfigProject({
+      account_id: 'acc123',
+      name: 'myapp',
+      browser: { binding: 'BROWSER' },
+    });
+    const result = verifyGeneratedDeployConfig(root, {
+      accountId: 'acc123',
+      workerName: 'myapp',
+      desired: { kvNamespaces: [], queues: [] },
+      passthroughIdentitySnapshot: snapshotPassthroughIdentities({}),
+      passthroughRawFields: snapshotPassthroughRawFields({}),
+      inferredBrowserBinding: 'BROWSER',
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('fails closed when the build injects a browser binding without a void/image import', () => {
+    const root = deployConfigProject({
+      account_id: 'acc123',
+      name: 'myapp',
+      browser: { binding: 'BROWSER' },
+    });
+    const result = verifyGeneratedDeployConfig(root, {
+      accountId: 'acc123',
+      workerName: 'myapp',
+      desired: { kvNamespaces: [], queues: [] },
+      passthroughIdentitySnapshot: snapshotPassthroughIdentities({}),
+      passthroughRawFields: snapshotPassthroughRawFields({}),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toMatch(/browser binding/);
+  });
+
+  it('passes a root browser binding emitted unchanged and rejects a rewritten one', () => {
+    const rootConfig = { browser: { binding: 'BROWSER', remote: true } };
+    const unchanged = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
+    const expected = {
+      accountId: 'acc123',
+      workerName: 'myapp',
+      desired: { kvNamespaces: [], queues: [] },
+      passthroughIdentitySnapshot: snapshotPassthroughIdentities(rootConfig),
+      passthroughRawFields: snapshotPassthroughRawFields(rootConfig),
+    };
+    expect(verifyGeneratedDeployConfig(unchanged, expected)).toEqual({ ok: true });
+
+    const rewritten = deployConfigProject({
+      account_id: 'acc123',
+      name: 'myapp',
+      browser: { binding: 'BROWSER' },
+    });
+    const result = verifyGeneratedDeployConfig(rewritten, expected);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toMatch(/browser binding/);
   });
 
   // --- AI binding (must be Void's own {binding:'AI'}, the root's, or absent) ---

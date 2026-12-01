@@ -27,6 +27,15 @@ export type AiBinding = Readonly<{
 export type ProxyBody = Record<string, unknown>;
 
 /**
+ * The Quick Action surface of Cloudflare's `BrowserRun` binding. The proxy
+ * forwards validated, already-parsed tenant input, so it calls the binding
+ * through this untyped signature instead of the per-action overloads.
+ */
+export type BrowserRunQuickActions = Readonly<{
+  quickAction(action: string, options: unknown): Promise<Response>;
+}>;
+
+/**
  * Account-level Cloudflare `send_email` binding.
  *
  * CF returns a result object on success (currently `{ messageId?: string }`);
@@ -38,6 +47,18 @@ export type SendEmailBinding = Readonly<{
 }>;
 export type Env = Readonly<{
   AI: AiBinding;
+  /** Account-level Browser Run binding, reached by tenants only through `BrowserRun`. */
+  BROWSER?: BrowserRunQuickActions;
+  /**
+   * Per-project Quick Action rate limits, set in the Worker config to Cloudflare's
+   * Workers Paid and Workers Free account rates. A project's published rate picks one.
+   */
+  BROWSER_RATE_LIMIT?: RateLimit;
+  BROWSER_RATE_LIMIT_FREE?: RateLimit;
+  /** Signed usage events for Browser Run Quick Actions. */
+  USAGE_QUEUE?: Queue<unknown>;
+  /** The requests dataset, where Browser Run time is reported for usage pages. */
+  ANALYTICS?: AnalyticsEngineDataset;
   AI_GATEWAY_ID?: string;
   JWT_SECRET: string;
   EMAIL_SIGNING_SECRET: string;

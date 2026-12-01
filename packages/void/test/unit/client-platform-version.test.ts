@@ -92,6 +92,28 @@ describe('minimum platform version', () => {
     },
   );
 
+  it.each([true, false, undefined, 404] as const)(
+    'requires explicit platform support before deploying a Browser Run binding (advertised: %s)',
+    async (browserRun) => {
+      fetchMock.mockImplementation(async (input: string) => {
+        if (isPlatformDiscoveryRequest(input)) {
+          return platformDiscoveryResponse(input, 'hosted');
+        }
+        return browserRun === 404
+          ? Response.json({ error: 'not found' }, { status: 404 })
+          : Response.json({ d1ReadReplication: true, browserRun });
+      });
+      const result = client().requireBrowserRunSupport();
+      if (browserRun === true) {
+        await expect(result).resolves.toBeUndefined();
+      } else {
+        await expect(result).rejects.toThrow(
+          'does not support Browser Run, which void/image renders with',
+        );
+      }
+    },
+  );
+
   it('treats a platform without a capabilities route as lacking D1 read replication', async () => {
     fetchMock.mockImplementation(async (input: string) => {
       if (isPlatformDiscoveryRequest(input)) {

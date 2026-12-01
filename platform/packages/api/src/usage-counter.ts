@@ -14,6 +14,8 @@ import { queryProjectAiUsage } from './routes/usage.ts';
 import {
   sandboxBlockKey,
   setProjectAiBlock,
+  setProjectBrowserRate,
+  setProjectUsageBlock,
   setProjectsRoutingSuspension,
   verifyActiveProjectOwner,
 } from './routing.ts';
@@ -30,12 +32,17 @@ export type CounterState = {
   totalRequests: number;
   totalNeurons: number;
   totalSandboxSeconds: number;
+  /** Browser Run Quick Action time this billing period, across every project.
+   * Enforcement only: usage pages read the requests dataset. */
+  totalBrowserMs: number;
   plan: string;
   billingPeriodStart: string; // ISO date
   billingPeriodInitialized?: boolean;
   requestsSuspended: boolean;
   aiSuspended: boolean;
   sandboxRuntimeSuspended: boolean;
+  /** Latch for the per-project `browser-block` keys the proxy checks. */
+  browserSuspended: boolean;
   projectSlugs: Record<string, string>; // projectId → slug
   /** Start of the current ownership period for each actively owned project. */
   projectOwnershipStarts: Record<string, string>;
@@ -63,9 +70,22 @@ const SANDBOX_PRUNE_CURSOR_KEY = 'sandbox-usage:prune-cursor';
 const SANDBOX_PRUNE_BATCH_SIZE = 64;
 
 async function sandboxWatermarkKey(leaseId: string, from: number): Promise<string> {
+  return usageReceiptKey([leaseId, from]);
+}
+
+/**
+ * Browser Run receipts share the sandbox watermark prefix, so the same bounded
+ * pruning removes them after the usage retention window. The value is the
+ * receipt time; a redelivered call within retention is never billed twice.
+ */
+async function browserReceiptKey(callId: string): Promise<string> {
+  return usageReceiptKey(['browser', callId]);
+}
+
+async function usageReceiptKey(parts: ReadonlyArray<unknown>): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(JSON.stringify([leaseId, from])),
+    new TextEncoder().encode(JSON.stringify(parts)),
   );
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, '0'),
@@ -89,6 +109,10 @@ export type UsageEvent = Readonly<{
   /** Cumulative server-owned lease generation; from stays fixed across heartbeats. */
   sandboxMeteredFrom?: number;
   sandboxMeteredThrough?: number;
+  /** Unique per Browser Run Quick Action, for redelivery deduplication. */
+  browserCallId?: string;
+  /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
+  browserMs?: number;
   /** Set by the API consumer after resolving the event's ownership period. */
   currentOwner?: boolean;
   /** Current ownership-period boundary, when `currentOwner` is true. */
@@ -126,6 +150,14 @@ export function evaluateSandboxRuntimeLimit(
   );
 }
 
+/** Returns true if totalBrowserMs reaches the plan's browserRuntimeSecondsPerMonth limit. */
+export function evaluateBrowserRuntimeLimit(
+  state: CounterState,
+  limits: PlanLimits = getPlanLimits(state.plan),
+): boolean {
+  return !isWithinLimit(limits.browserRuntimeSecondsPerMonth * 1000, state.totalBrowserMs);
+}
+
 // --- Default state ---
 
 function defaultState(): CounterState {
@@ -134,12 +166,14 @@ function defaultState(): CounterState {
     totalRequests: 0,
     totalNeurons: 0,
     totalSandboxSeconds: 0,
+    totalBrowserMs: 0,
     plan: 'free',
     billingPeriodStart: new Date().toISOString(),
     billingPeriodInitialized: false,
     requestsSuspended: false,
     aiSuspended: false,
     sandboxRuntimeSuspended: false,
+    browserSuspended: false,
     projectSlugs: {},
     projectOwnershipStarts: {},
     projectNeurons: {},
@@ -355,6 +389,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     state.totalSandboxSeconds += incomingSandboxSeconds;
 
+    // Each Quick Action is billed once. Its receipt commits with the totals.
+    const receivedAt = Date.now();
+    for (const event of body.events) {
+      const callId = event.browserCallId;
+      const ms = event.browserMs;
+      if (!callId || typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms <= 0) {
+        continue;
+      }
+      const key = await browserReceiptKey(callId);
+      if (watermarks.has(key) || (await this.ctx.storage.get<number>(key)) !== undefined) {
+        continue;
+      }
+      watermarks.set(key, receivedAt);
+      state.totalBrowserMs += ms;
+    }
+
     // Only the current owner may keep a project in the active enforcement set.
     // Recheck the queue consumer's snapshot here so a transfer that completed
     // before this serialized operation cannot be undone by a delayed record.
@@ -424,6 +474,16 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       state.sandboxRuntimeSuspended = true;
     }
 
+    if (evaluateBrowserRuntimeLimit(state, limits) && !state.browserSuspended) {
+      const ownedProjects = await this.ownedProjects(getDb(), state.projectSlugs, body.userId);
+      await settleWrites(
+        ownedProjects.map((project) =>
+          setProjectUsageBlock(this.env.ROUTING, getDb(), 'browser', project.id, body.userId, true),
+        ),
+      );
+      state.browserSuspended = true;
+    }
+
     await this.ensureAiAlarm();
 
     await this.saveState(state, { watermarks });
@@ -433,6 +493,8 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       suspended: state.requestsSuspended,
       totalSandboxSeconds: state.totalSandboxSeconds,
       sandboxRuntimeSuspended: state.sandboxRuntimeSuspended,
+      totalBrowserMs: state.totalBrowserMs,
+      browserSuspended: state.browserSuspended,
     });
   }
 
@@ -531,6 +593,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       );
     }
     if (state.ownerUserId) {
+      const browserRate = (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds;
       for (const projectId of Object.keys(state.projectSlugs)) {
         await setProjectAiBlock(
           this.env.ROUTING,
@@ -538,6 +601,21 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
           projectId,
           state.ownerUserId,
           state.aiSuspended,
+        );
+        await setProjectUsageBlock(
+          this.env.ROUTING,
+          db,
+          'browser',
+          projectId,
+          state.ownerUserId,
+          state.browserSuspended,
+        );
+        await setProjectBrowserRate(
+          this.env.ROUTING,
+          db,
+          projectId,
+          state.ownerUserId,
+          browserRate,
         );
       }
     }
@@ -596,7 +674,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         body.projectId,
         state.ownerUserId,
         state.aiSuspended,
-      ))
+      )) ||
+      !(await setProjectUsageBlock(
+        this.env.ROUTING,
+        db,
+        'browser',
+        body.projectId,
+        state.ownerUserId,
+        state.browserSuspended,
+      )) ||
+      (await setProjectBrowserRate(
+        this.env.ROUTING,
+        db,
+        body.projectId,
+        state.ownerUserId,
+        (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds,
+      )) === null
     ) {
       return Response.json({ error: 'project owner changed' }, { status: 409 });
     }
@@ -684,6 +777,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     const requestsSuspended = evaluateRequestLimit(state, 0, limits);
     const sandboxRuntimeSuspended = evaluateSandboxRuntimeLimit(state, 0, limits);
     const aiSuspended = evaluateAiLimit(state, limits);
+    const browserSuspended = evaluateBrowserRuntimeLimit(state, limits);
     const ownedProjects = await this.ownedProjects(db, state.projectSlugs, userId);
 
     await settleWrites([
@@ -713,19 +807,38 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       ...ownedProjects.map((project) =>
         setProjectAiBlock(this.env.ROUTING, db, project.id, userId, aiSuspended),
       ),
+      ...ownedProjects.map((project) =>
+        setProjectUsageBlock(this.env.ROUTING, db, 'browser', project.id, userId, browserSuspended),
+      ),
+      ...ownedProjects.map((project) =>
+        setProjectBrowserRate(
+          this.env.ROUTING,
+          db,
+          project.id,
+          userId,
+          limits.browserRequestsPer10Seconds,
+        ),
+      ),
     ]);
     state.requestsSuspended = requestsSuspended;
     state.sandboxRuntimeSuspended = sandboxRuntimeSuspended;
     state.aiSuspended = aiSuspended;
+    state.browserSuspended = browserSuspended;
     await this.saveState(state);
     await this.ensureAiAlarm();
-    return Response.json({ ok: true, requestsSuspended, sandboxRuntimeSuspended, aiSuspended });
+    return Response.json({
+      ok: true,
+      requestsSuspended,
+      sandboxRuntimeSuspended,
+      aiSuspended,
+      browserSuspended,
+    });
   }
 
   /**
    * Admin plan changes: optimistically clear ALL in-memory usage latches so the
    * next handleRecord (and the AI alarm) re-evaluates against the new plan.
-   * Drops request + sandbox + AI — a plan change can lift any cap, and leaving
+   * Drops request + sandbox + AI + Browser Run — a plan change can lift any cap, and leaving
    * `requestsSuspended` set would make the next `/init` re-stamp the routes the
    * plan-change route just cleared. AI normally self-heals via the alarm, but
    * the alarm returns early for unlimited-AI plans, so a capped→unlimited-AI
@@ -747,6 +860,23 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         }
       }
       state.aiSuspended = false;
+    }
+    if (state.browserSuspended) {
+      // Browser Run has no alarm; the next record re-evaluates against the new plan.
+      const db = createDb(this.env.HYPERDRIVE.connectionString);
+      if (state.ownerUserId) {
+        for (const projectId of Object.keys(state.projectSlugs)) {
+          await setProjectUsageBlock(
+            this.env.ROUTING,
+            db,
+            'browser',
+            projectId,
+            state.ownerUserId,
+            false,
+          );
+        }
+      }
+      state.browserSuspended = false;
     }
     await this.saveState(state);
     return Response.json({ ok: true });
@@ -1074,6 +1204,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     const requests = state.requestsSuspended;
     const ai = state.aiSuspended;
     const sandbox = state.sandboxRuntimeSuspended;
+    const browser = state.browserSuspended;
     const db = createDb(this.env.HYPERDRIVE.connectionString);
 
     // Finish idempotent external cleanup before committing the new period.
@@ -1083,6 +1214,21 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       if (ownerUserId) {
         for (const projectId of Object.keys(state.projectSlugs)) {
           await setProjectAiBlock(this.env.ROUTING, db, projectId, ownerUserId, false);
+        }
+      }
+    }
+    if (browser) {
+      const ownerUserId = next.userId || state.ownerUserId;
+      if (ownerUserId) {
+        for (const projectId of Object.keys(state.projectSlugs)) {
+          await setProjectUsageBlock(
+            this.env.ROUTING,
+            db,
+            'browser',
+            projectId,
+            ownerUserId,
+            false,
+          );
         }
       }
     }
@@ -1110,6 +1256,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.totalRequests = 0;
     state.totalNeurons = 0;
     state.totalSandboxSeconds = 0;
+    state.totalBrowserMs = 0;
     state.historicalNeurons = 0;
     state.historicalAiWindows = {};
     state.projectNeurons = {};
@@ -1119,6 +1266,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.requestsSuspended = false;
     state.aiSuspended = false;
     state.sandboxRuntimeSuspended = false;
+    state.browserSuspended = false;
 
     return { requests, ai };
   }

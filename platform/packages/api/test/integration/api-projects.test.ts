@@ -218,6 +218,8 @@ describe('GET /projects', () => {
       analyticsQuery: (_url, init) => {
         expect(init?.body).toContain('FROM void_requests');
         expect(init?.body).toContain('WHERE blob1 IN');
+        // A Browser Run row must not count as traffic or move "last seen".
+        expect(init?.body).toContain("AND blob2 != 'browser'");
         return Response.json({
           data: [
             {
@@ -3806,6 +3808,8 @@ describe('GET /projects/:id/requests', () => {
     // Keyed on blob1 to match the established requests-dataset convention used
     // by the billing/top-traffic queries in routes/usage.ts (meta/lessons.md).
     expect(capturedBody).toContain(`WHERE blob1 = '${project.id}'`);
+    // The proxy's Browser Run rows share the dataset and are not requests.
+    expect(capturedBody).toContain("AND blob2 != 'browser'");
     const json = await res.json<{ data: Array<Record<string, unknown>> }>();
     expect(json.data).toHaveLength(1);
     expect(json.data[0]).toMatchObject({
