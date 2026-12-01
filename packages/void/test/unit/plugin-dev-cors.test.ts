@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ConfigEnv, UserConfig } from 'vite';
+import { resolveConfig } from 'vite';
+import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vite-plugin.ts'));
 
@@ -17,56 +17,67 @@ afterEach(() => {
 });
 
 function createProject(
-  config: Record<string, unknown> = {},
+  config: Record<string, unknown> = { worker: { compatibility_date: '2026-02-24' } },
   dependencies: Record<string, string> = {},
 ): string {
   const root = mkdtempSync(join(tmpdir(), 'void-dev-cors-'));
   roots.push(root);
   writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
-  writeFileSync(
-    join(root, 'void.json'),
-    JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, ...config }),
-  );
+  writeFileSync(join(root, 'void.json'), JSON.stringify(config));
   mkdirSync(join(root, 'routes', 'api'), { recursive: true });
   writeFileSync(join(root, 'routes', 'api', 'hello.ts'), 'export const GET = () => ({});');
   return root;
 }
 
-async function envConfig(root: string, userConfig: UserConfig, env: ConfigEnv) {
+/** The CORS settings Vite resolves for `vp dev`, or for `vp preview` with `isPreview`. */
+async function resolveCors(root: string, config: InlineConfig = {}, isPreview = false) {
   vi.spyOn(process, 'cwd').mockReturnValue(root);
   const { voidPlugin } = await import('../../src/index.ts');
-  const envPlugin = voidPlugin().find((plugin) => plugin.name === 'void:env');
-  const config = getHookHandler<(config: UserConfig, env: ConfigEnv) => unknown>(envPlugin?.config);
-  return config(userConfig, env);
+  const mode = isPreview ? 'production' : 'development';
+  const resolved = await resolveConfig(
+    { ...config, root, configFile: false, logLevel: 'silent', plugins: [voidPlugin()] },
+    'serve',
+    mode,
+    mode,
+    isPreview,
+  );
+  return { server: resolved.server.cors, preview: resolved.preview.cors };
 }
 
-const dev: ConfigEnv = { command: 'serve', mode: 'development' };
-const preview: ConfigEnv = { command: 'serve', mode: 'production', isPreview: true };
-
-describe("Vite's CORS middleware in dev and preview", () => {
+describe("Vite's CORS middleware", () => {
   it.each([
-    ['a Cloudflare app in dev', {}, dev],
-    ['a Cloudflare app in preview', {}, preview],
-    ['a Node app in dev', { target: 'node' }, dev],
-    ['a Node app in preview', { target: 'node' }, preview],
-  ] as const)('is turned off for %s', async (_, config, env) => {
-    const result = await envConfig(createProject(config), {}, env);
-    expect(result).toMatchObject({ server: { cors: false } });
-    // Preview falls back to `server.cors`, so a `preview.cors` from the config still applies.
-    expect(result).not.toHaveProperty('preview');
+    ['dev of a Cloudflare app', undefined, false],
+    ['preview of a Cloudflare app', undefined, true],
+    ['dev of a Node app', { target: 'node' }, false],
+    ['preview of a Node app', { target: 'node' }, true],
+  ] as const)('is off in %s', async (_, config, isPreview) => {
+    await expect(resolveCors(createProject(config), {}, isPreview)).resolves.toEqual({
+      server: false,
+      preview: false,
+    });
   });
 
   it.each([true, { origin: 'https://example.com' }])(
-    'is left to the config when it sets server.cors to %j',
+    'follows server.cors %j from the config in dev and preview',
     async (cors) => {
-      const result = await envConfig(createProject(), { server: { cors } }, dev);
-      expect(result).not.toHaveProperty('server.cors');
+      await expect(resolveCors(createProject(), { server: { cors } })).resolves.toEqual({
+        server: cors,
+        preview: cors,
+      });
     },
   );
 
-  it('keeps its default in a framework app', async () => {
-    const root = createProject({}, { vinext: '^0.0.5', react: '^19.0.0' });
-    const result = await envConfig(root, {}, dev);
-    expect(result).not.toHaveProperty('server.cors');
+  it('follows preview.cors from the config in preview', async () => {
+    await expect(resolveCors(createProject(), { preview: { cors: true } }, true)).resolves.toEqual({
+      server: false,
+      preview: true,
+    });
+  });
+
+  it("keeps Vite's default in a framework app", async () => {
+    const root = createProject(undefined, { vinext: '^0.0.5', react: '^19.0.0' });
+    const { server, preview } = await resolveCors(root);
+    expect(server).toEqual({ origin: expect.any(RegExp) });
+    expect(preview).toEqual(server);
   });
 });

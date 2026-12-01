@@ -1,13 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createBuilder, createServer, preview } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
 
-const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+const packageRoot = join(import.meta.dirname, '../..');
 const roots: Array<string> = [];
 
 afterEach(() => {
@@ -19,27 +18,15 @@ afterEach(() => {
 
 /** An app with the CORS middleware example from the Hono integration guide. */
 function createApp(target: 'cloudflare' | 'node'): string {
-  // `.native` expands Windows 8.3 names such as `RUNNER~1` in the CI temp dir.
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-dev-cors-')));
+  // Inside this package, the app resolves `hono` from the package's own dependencies.
+  const root = createPackageFixtureDir(packageRoot, 'void-dev-cors-');
   roots.push(root);
-  // The package export is `dist/index.js`.
-  const hono = realpathSync(dirname(dirname(fileURLToPath(import.meta.resolve('hono')))));
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(
-    hono,
-    join(root, 'node_modules', 'hono'),
-    process.platform === 'win32' ? 'junction' : 'dir',
-  );
-  writeFileSync(
-    join(root, 'package.json'),
-    JSON.stringify({ type: 'module', dependencies: { hono: '*', void: '*' } }),
-  );
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   writeFileSync(
     join(root, 'void.json'),
-    JSON.stringify({
-      ...(target === 'node' && { target }),
-      worker: { compatibility_date: '2026-02-24' },
-    }),
+    JSON.stringify(
+      target === 'node' ? { target } : { worker: { compatibility_date: '2026-02-24' } },
+    ),
   );
   mkdirSync(join(root, 'middleware'));
   writeFileSync(
@@ -95,7 +82,7 @@ function config(root: string): InlineConfig {
 async function expectDevCorsAnswers(root: string): Promise<void> {
   const server = await createServer({
     ...config(root),
-    server: { host: '127.0.0.1', port: 0, fs: { allow: [root, repoRoot] } },
+    server: { host: '127.0.0.1', port: 0 },
   });
   try {
     await server.listen();
