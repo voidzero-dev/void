@@ -1820,6 +1820,10 @@ async function activateCloudflareVersionWithSecretsFile(
   let readinessUrl = reportedPreviewUrl;
   let readinessUsesCustomRoute = false;
   let stagedVersionOverride: Extract<ReadinessStagingResult, { ok: true }> | undefined;
+  const stagedOwnership = (staging: { deploymentId: string }): OwnedDeployment => ({
+    traffic: stagedVersionPercentages(previous.versionId, versionId),
+    deploymentId: staging.deploymentId,
+  });
   if (!readinessUrl) {
     if (
       !options.preserveTriggers &&
@@ -1941,13 +1945,9 @@ async function activateCloudflareVersionWithSecretsFile(
           ? customRouteReadinessOriginField(readinessUrl)
           : {}),
         ...(stagedVersionOverride
-          ? await restorePreviousVersion(
-              options,
-              previous.versionId,
-              'readiness failed',
-              [stagedVersionPercentages(previous.versionId, versionId)],
-              stagedVersionOverride.deploymentId,
-            )
+          ? await restorePreviousVersion(options, previous.versionId, 'readiness failed', [
+              stagedOwnership(stagedVersionOverride),
+            ])
           : { rollback: 'not-needed' as const }),
       };
     }
@@ -1964,8 +1964,7 @@ async function activateCloudflareVersionWithSecretsFile(
             options,
             previous.versionId,
             'uploader verification failed',
-            [stagedVersionPercentages(previous.versionId, versionId)],
-            stagedVersionOverride.deploymentId,
+            [stagedOwnership(stagedVersionOverride)],
           )
         : { rollback: 'not-needed' as const }),
     };
@@ -1973,6 +1972,9 @@ async function activateCloudflareVersionWithSecretsFile(
 
   // Readiness can take long enough for another deploy or rollback to finish. Never flatten that
   // newer operation using the stale `previous` snapshot captured before this upload began.
+  // Cloudflare's create-deployment API has no conditional write, so a deployment made after this
+  // read, or not listed yet, can still be overwritten. Requiring the exact staging deployment ID
+  // narrows that window; nothing on Void's side can close it.
   const previousTraffic = previous.versionId
     ? [{ versionId: previous.versionId, percentage: 100 }]
     : [];
@@ -1981,12 +1983,19 @@ async function activateCloudflareVersionWithSecretsFile(
     : undefined;
   let ownerBeforeActivation = await readCurrentProductionVersion(options);
   let laggingStagingStatus = false;
-  if (stagedVersionOverride?.previousDeploymentId) {
+  let previousTrafficUnderNewerId = false;
+  if (stagedVersionOverride && stagedTraffic?.length) {
     const { previousDeploymentId } = stagedVersionOverride;
+    // Cloudflare's status can lag behind the staging write and still show the pre-staging
+    // deployment, or a read can fail. Wait for either to clear. The previous version under any
+    // other deployment ID is not lag: it can be someone's rollback, which Void must not wait out
+    // or overwrite.
     const isLaggingStagingStatus = (owner: CurrentProductionVersion) =>
-      owner.kind === 'ok' &&
-      owner.deploymentId === previousDeploymentId &&
-      productionVersionPercentagesEqual(owner.versions, previousTraffic);
+      owner.kind === 'failed' ||
+      (owner.kind === 'ok' &&
+        previousDeploymentId !== undefined &&
+        owner.deploymentId === previousDeploymentId &&
+        productionVersionPercentagesEqual(owner.versions, previousTraffic));
     const statusDelays = options.versionHistoryRetryDelaysMs ?? STALE_VERSION_HISTORY_DELAYS_MS;
     for (
       let attempt = 0;
@@ -2012,6 +2021,12 @@ async function activateCloudflareVersionWithSecretsFile(
       ownerBeforeActivation = await readCurrentProductionVersion(options);
     }
     laggingStagingStatus = isLaggingStagingStatus(ownerBeforeActivation);
+    // An earlier stale read can also hide the real previous deployment, so this may still be lag.
+    // Void can't tell which, so it doesn't claim that nothing was left behind.
+    previousTrafficUnderNewerId =
+      ownerBeforeActivation.kind === 'ok' &&
+      ownerBeforeActivation.deploymentId !== previousDeploymentId &&
+      productionVersionPercentagesEqual(ownerBeforeActivation.versions, previousTraffic);
   }
   if (ownerBeforeActivation.kind === 'split') {
     return {
@@ -2035,24 +2050,35 @@ async function activateCloudflareVersionWithSecretsFile(
       ownerBeforeActivation.kind === 'failed'
         ? { reason: 'status-failed' as const, status: ownerBeforeActivation.status }
         : { reason: 'deployment-changed' as const };
-    const restore =
-      stagedVersionOverride &&
-      stagedTraffic?.length &&
-      (ownerBeforeActivation.kind === 'failed' || laggingStagingStatus)
+    // Status that never caught up may hide Void's staging deployment, so remove it if a fresh
+    // read shows it. Any other deployment is newer than Void's and is left alone.
+    const restore: Omit<PreviousVersionRestore, 'rollback'> & {
+      rollback?: PreviousVersionRestore['rollback'] | 'not-needed';
+    } =
+      stagedVersionOverride && laggingStagingStatus
         ? await restorePreviousVersion(
             options,
             previous.versionId,
             'pre-activation status check failed',
-            [stagedTraffic],
-            stagedVersionOverride.deploymentId,
+            [stagedOwnership(stagedVersionOverride)],
           )
         : ownerBeforeActivation.kind === 'ok'
           ? {
               activeVersionId: ownerBeforeActivation.versionId,
-              rollback: 'not-needed' as const,
-              ...(stagedTraffic === undefined ? { triggerRepair: 'succeeded' as const } : {}),
+              rollback: previousTrafficUnderNewerId ? 'unsafe' : 'not-needed',
             }
           : {};
+    // Describe Void's pair only when the last read can still hide it: the read failed, showed
+    // the previous version alone, or the cleanup write failed after ownership was confirmed.
+    const stagingLeft =
+      (restore.rollback === 'unsafe' &&
+        !previousTrafficUnderNewerId &&
+        (restore.activeVersionId === undefined ||
+          restore.activeVersionId === null ||
+          restore.activeVersionId === previous.versionId)) ||
+      restore.rollback === 'failed'
+        ? stagedVersionOverride
+        : undefined;
     return {
       ok: false,
       ...failure,
@@ -2060,7 +2086,14 @@ async function activateCloudflareVersionWithSecretsFile(
       versionId,
       previousVersionId: previous.versionId,
       ...restore,
-      ...cloudflareStagingPairGuidance(ownerBeforeActivation.deployment, options),
+      ...cloudflareStagingPairGuidance(
+        stagingLeft
+          ? stagedPairDeployment(stagingLeft.deploymentId, previous.versionId, versionId)
+          : ownerBeforeActivation.kind === 'ok'
+            ? ownerBeforeActivation.deployment
+            : undefined,
+        options,
+      ),
     };
   }
 
@@ -2075,8 +2108,15 @@ async function activateCloudflareVersionWithSecretsFile(
       previousVersionId: previous.versionId,
       ...(stagedVersionOverride
         ? await restorePreviousVersion(options, previous.versionId, 'version activation failed', [
-            stagedVersionPercentages(previous.versionId, versionId),
-            [{ versionId, percentage: 100 }],
+            stagedOwnership(stagedVersionOverride),
+            // A failed write may still have applied. Only this deploy has the new version, so
+            // new@100 is Void's; match its ID too when Cloudflare returned one.
+            {
+              traffic: [{ versionId, percentage: 100 }],
+              ...(isRecord(activate.data) && typeof activate.data.id === 'string'
+                ? { deploymentId: activate.data.id }
+                : {}),
+            },
           ])
         : { rollback: 'not-needed' as const }),
     };
@@ -2289,7 +2329,7 @@ async function restorePreviousVersionAndTriggers(
   targetTriggerConfig: CloudflareTriggerConfig,
 ): Promise<PreviousVersionRestore> {
   const traffic = await restorePreviousVersion(options, previousVersionId, cause, [
-    [{ versionId: failedVersionId, percentage: 100 }],
+    { traffic: [{ versionId: failedVersionId, percentage: 100 }] },
   ]);
   if (traffic.rollback !== 'succeeded') {
     // Without a status read, the failed version still owns traffic: the caller saw it at 100%
@@ -3176,6 +3216,21 @@ function stagedVersionPercentages(
     : [];
 }
 
+/** The 0% staging deployment Void wrote, in the shape `deployments.status` returns. */
+function stagedPairDeployment(
+  deploymentId: string,
+  previousVersionId: string | null,
+  versionId: string,
+) {
+  return {
+    id: deploymentId,
+    versions: stagedVersionPercentages(previousVersionId, versionId).map((entry) => ({
+      version_id: entry.versionId,
+      percentage: entry.percentage,
+    })),
+  };
+}
+
 type ReadinessStagingResult =
   | { ok: true; previousDeploymentId: string | undefined; deploymentId: string }
   | Extract<CloudflareVersionActivation, { ok: false }>;
@@ -3220,14 +3275,24 @@ async function stageCandidateForReadiness(
   }
   const deploymentId = isRecord(staged.data) ? staged.data.id : undefined;
   if (typeof deploymentId !== 'string' || !deploymentId.trim()) {
+    // Without the ID, Void can't tell its own deployment from a later one with the same split,
+    // so it leaves the pair in place rather than risk overwriting someone else's deployment.
+    const guidance = cloudflareStagingPairGuidance(
+      stagedPairDeployment('(unknown)', previousVersionId, versionId),
+      options,
+    );
     return {
       ok: false,
       reason: 'status-failed',
       beforeActivation: true,
-      diagnostic: 'Cloudflare did not return the 0% staging deployment ID.',
+      diagnostic: [
+        "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.",
+        guidance?.diagnostic,
+      ]
+        .filter(Boolean)
+        .join('\n'),
       versionId,
       previousVersionId,
-      rollback: 'unsafe',
     };
   }
   return { ...owner, deploymentId };
@@ -3536,6 +3601,16 @@ type PreviousVersionRestore = Readonly<{
   triggersRestored?: 'yes' | 'no' | 'unknown';
 }>;
 
+/**
+ * A deployment Void wrote. With `deploymentId`, only that exact deployment counts: another
+ * deployment can have the same split. Leave it out only for traffic no one else can write,
+ * such as a version this deploy just uploaded at 100%.
+ */
+type OwnedDeployment = {
+  traffic: ReadonlyArray<ProductionVersionPercentage>;
+  deploymentId?: string;
+};
+
 async function restorePreviousVersion(
   options: Pick<
     Parameters<typeof activateCloudflareVersion>[0],
@@ -3543,8 +3618,7 @@ async function restorePreviousVersion(
   >,
   previousVersionId: string | null,
   cause: string,
-  expectedOwnedTraffic: ReadonlyArray<ReadonlyArray<ProductionVersionPercentage>>,
-  expectedDeploymentId?: string,
+  expectedOwned: ReadonlyArray<OwnedDeployment>,
 ): Promise<PreviousVersionRestore> {
   if (!previousVersionId) {
     return { rollback: 'unavailable' };
@@ -3557,9 +3631,10 @@ async function restorePreviousVersion(
     return {
       owns:
         owner.kind === 'ok' &&
-        (expectedDeploymentId === undefined || owner.deploymentId === expectedDeploymentId) &&
-        expectedOwnedTraffic.some((expected) =>
-          productionVersionPercentagesEqual(owner.versions, expected),
+        expectedOwned.some(
+          (expected) =>
+            (expected.deploymentId === undefined || owner.deploymentId === expected.deploymentId) &&
+            productionVersionPercentagesEqual(owner.versions, expected.traffic),
         ),
       activeVersionId: owner.kind === 'ok' ? owner.versionId : null,
     };

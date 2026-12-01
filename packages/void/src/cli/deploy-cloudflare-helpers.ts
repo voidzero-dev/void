@@ -600,11 +600,11 @@ export function formatCloudflareActivationError(
 function formatStagingCleanup(result: Exclude<CloudflareActivationResult, { ok: true }>): string {
   switch (result.rollback) {
     case 'succeeded':
-      return ' Void redeployed the previous version at 100% of traffic.';
+      return ' Void removed its 0% staging deployment, and the previous version still serves all traffic.';
     case 'failed':
-      return ' Void tried to redeploy the previous version at 100% of traffic, but Cloudflare did not confirm it.';
+      return ' Void tried to remove its 0% staging deployment, but Cloudflare did not confirm it.';
     case 'unsafe':
-      return " Void left the current deployment unchanged because it could not confirm it is Void's 0% staging deployment.";
+      return ' Void could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged.';
     default:
       return '';
   }
@@ -633,7 +633,7 @@ function formatCloudflareActivationFailure(
       }
       if (result.rollback === 'unsafe') {
         return result.beforeActivation
-          ? 'deploy: the verified Wrangler uploader changed before version activation. Void did not invoke the changed binary to remove its 0% staging deployment; reinstall Wrangler from a trusted lockfile and inspect `void project status` immediately.'
+          ? "deploy: Void's verified Cloudflare uploader changed before version activation, so Void did not run it to remove its 0% staging deployment. Reinstall dependencies from your lockfile and inspect `void project status` immediately."
           : 'deploy: the verified Wrangler uploader changed after version activation. Void did not invoke the changed binary to restore traffic; reinstall Wrangler from a trusted lockfile and inspect `void project status` immediately.';
       }
       return 'deploy: the verified Wrangler uploader changed before version activation.';
@@ -646,11 +646,18 @@ function formatCloudflareActivationFailure(
       }
       return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.`;
     case 'deployment-changed':
+      if (result.beforeActivation) {
+        const active =
+          result.activeVersionId && result.activeVersionId !== result.previousVersionId
+            ? ` Worker version ${result.activeVersionId} now serves traffic.`
+            : '';
+        const stopped = result.versionId
+          ? `, so Void did not activate Worker version ${result.versionId}`
+          : '';
+        return `deploy: Cloudflare deployment status did not show the expected deployment${stopped}.${active}${stagingCleanup} Inspect \`void project status\` before retrying.${diagnostic}`;
+      }
       if (result.diagnostic) {
         return result.diagnostic;
-      }
-      if (result.beforeActivation) {
-        return `deploy: Cloudflare deployment status did not show the expected deployment before activation.${stagingCleanup} Inspect \`void project status\` before retrying.`;
       }
       return result.triggerRepair === 'succeeded'
         ? `deploy: another Cloudflare operation superseded this deployment. Void restored triggers for the active version ${result.activeVersionId ?? '(unknown)'}; retry from fresh deployment status.`
@@ -909,7 +916,7 @@ function formatCloudflareReadinessRestoration(
     case 'unsafe':
       // Uploader verification stops cleanup before a status read, so activeVersionId is absent.
       return result.activeVersionId === undefined
-        ? 'Void skipped staging cleanup because the verified Wrangler uploader changed. Inspect `void project status` and reinstall Wrangler from a trusted lockfile before retrying.'
+        ? 'Void skipped staging cleanup because its verified Cloudflare uploader changed. Reinstall dependencies from your lockfile and inspect `void project status` before retrying.'
         : `${formatStagingCleanup(result).trim()} Inspect \`void project status\` before retrying.`;
     case 'unavailable':
       return 'No previous version was available to restore; inspect `void project status` immediately.';

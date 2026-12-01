@@ -254,6 +254,7 @@ it('does not change traffic when another Cloudflare deployment has the staged sp
     message: 'Staged deployment',
     verifyUploader: () => true,
     fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
   });
 
   expect(writes).toEqual([stagedTraffic]);
@@ -311,7 +312,7 @@ it('reports successful staging cleanup when deployment status catches up after t
     throw new Error('Expected staging cleanup to stop activation');
   }
   expect(formatCloudflareActivationError(result)).toBe(
-    'deploy: Cloudflare deployment status did not show the expected deployment before activation. Void redeployed the previous version at 100% of traffic. Inspect `void project status` before retrying.',
+    `deploy: Cloudflare deployment status did not show the expected deployment, so Void did not activate Worker version ${candidate}. Void removed its 0% staging deployment, and the previous version still serves all traffic. Inspect \`void project status\` before retrying.`,
   );
 });
 
@@ -642,10 +643,13 @@ describe('Cloudflare activation diagnostics', () => {
   );
 
   it.each([
-    ['succeeded', ' Void redeployed the previous version at 100% of traffic.'],
+    [
+      'succeeded',
+      ' Void removed its 0% staging deployment, and the previous version still serves all traffic.',
+    ],
     [
       'failed',
-      ' Void tried to redeploy the previous version at 100% of traffic, but Cloudflare did not confirm it.',
+      ' Void tried to remove its 0% staging deployment, but Cloudflare did not confirm it.',
     ],
     ['not-needed', ''],
   ] as const)('reports staging cleanup outcome %s', (rollback, details) => {
@@ -656,7 +660,7 @@ describe('Cloudflare activation diagnostics', () => {
       rollback,
     });
     expect(message).toBe(
-      `deploy: Cloudflare deployment status did not show the expected deployment before activation.${details} Inspect \`void project status\` before retrying.`,
+      `deploy: Cloudflare deployment status did not show the expected deployment.${details} Inspect \`void project status\` before retrying.`,
     );
   });
 
@@ -668,7 +672,7 @@ describe('Cloudflare activation diagnostics', () => {
       rollback: 'unsafe',
     });
     expect(message).toBe(
-      'deploy: the verified Wrangler uploader changed before version activation. Void did not invoke the changed binary to remove its 0% staging deployment; reinstall Wrangler from a trusted lockfile and inspect `void project status` immediately.',
+      "deploy: Void's verified Cloudflare uploader changed before version activation, so Void did not run it to remove its 0% staging deployment. Reinstall dependencies from your lockfile and inspect `void project status` immediately.",
     );
   });
 
@@ -681,8 +685,24 @@ describe('Cloudflare activation diagnostics', () => {
       rollback: 'unsafe',
     });
     expect(message).toBe(
-      "deploy: Cloudflare deployment status did not show the expected deployment before activation. Void left the current deployment unchanged because it could not confirm it is Void's 0% staging deployment. Inspect `void project status` before retrying.",
+      'deploy: Cloudflare deployment status did not show the expected deployment. Worker version another-version now serves traffic. Void could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
     );
+  });
+
+  it('says Void left its staging deployment when Cloudflare returned no ID for it', () => {
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const diagnostic =
+      "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.";
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      beforeActivation: true,
+      versionId,
+      diagnostic,
+    });
+    expect(message).toContain(`Worker version ${versionId} was uploaded`);
+    expect(message.endsWith(`\n\n${diagnostic}`)).toBe(true);
+    expect(message).not.toContain('could not confirm');
   });
 
   it('reports the uploaded version when the final deployment status read fails', () => {
@@ -695,7 +715,7 @@ describe('Cloudflare activation diagnostics', () => {
       rollback: 'succeeded',
     });
     expect(message).toBe(
-      `deploy: Worker version ${versionId} was uploaded, but Cloudflare deployment status could not be verified before activation. Void redeployed the previous version at 100% of traffic. Inspect \`void project status\` before retrying.`,
+      `deploy: Worker version ${versionId} was uploaded, but Cloudflare deployment status could not be verified before activation.${' Void removed its 0% staging deployment, and the previous version still serves all traffic.'} Inspect \`void project status\` before retrying.`,
     );
   });
 
@@ -911,18 +931,19 @@ describe('Cloudflare activation diagnostics', () => {
         activeVersionId: null,
       }),
     ).toContain(
-      "could not confirm it is Void's 0% staging deployment. Inspect `void project status` before retrying.",
+      'could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
     );
   });
 
-  it('recommends reinstalling Wrangler when uploader verification blocks readiness cleanup', () => {
+  it('recommends reinstalling dependencies when uploader verification blocks readiness cleanup', () => {
     const message = formatCloudflareActivationError({
       ok: false,
       reason: 'readiness-failed',
       rollback: 'unsafe',
     });
-    expect(message).toContain('the verified Wrangler uploader changed');
-    expect(message).toContain('reinstall Wrangler from a trusted lockfile');
+    expect(message).toContain('its verified Cloudflare uploader changed');
+    expect(message).toContain('Reinstall dependencies from your lockfile');
+    expect(message).not.toContain('Wrangler');
   });
 
   it.each(['readiness-failed', 'uploader-changed'] as const)(

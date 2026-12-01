@@ -4236,8 +4236,10 @@ describe('Cloudflare version activation', () => {
       };
     }
 
-    it('skips staging cleanup when a failed status read is followed by a different deployment ID', async () => {
+    it('skips staging cleanup when failed status reads are followed by a different deployment ID', async () => {
       const { options, runWrangler } = stagedActivation(
+        { ...ok(), status: 1 },
+        { ...ok(), status: 1 },
         { ...ok(), status: 1 },
         status(
           'other-staging',
@@ -4273,9 +4275,28 @@ describe('Cloudflare version activation', () => {
         ok: false,
         reason: 'status-failed',
         beforeActivation: true,
-        diagnostic: 'Cloudflare did not return the 0% staging deployment ID.',
-        rollback: 'unsafe',
+        diagnostic:
+          "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.",
       });
+      expect(result).not.toHaveProperty('rollback');
+    });
+
+    it('explains how to clear the pair when the staging write does not report its ID', async () => {
+      const { options, runWrangler } = stagedActivation();
+
+      const result = await activateCloudflareVersion({
+        ...options,
+        accountId: 'account-1',
+        runWrangler: (operation, command) => {
+          const result = runWrangler(operation, command);
+          return operation.type === 'versions.deploy' ? ok() : result;
+        },
+      });
+
+      expect(result).toMatchObject({ ok: false, reason: 'status-failed' });
+      expect(result.ok ? '' : result.diagnostic).toContain(
+        `has ${CURRENT} at 100% and ${NEXT} at 0%`,
+      );
     });
 
     it('waits for Cloudflare to show its 0% staging deployment before activating', async () => {
@@ -4323,10 +4344,52 @@ describe('Cloudflare version activation', () => {
     it.each([
       ['a different deployment ID', 'concurrent'],
       ['no deployment ID', undefined],
-    ] as const)('stops at the same active version with %s during the wait', async (_kind, id) => {
+    ] as const)(
+      'stops at once when the previous version shows under %s during the wait',
+      async (_kind, id) => {
+        // Another deployment of the previous version can be someone's rollback, so it is not lag.
+        const { options, runWrangler, sleep } = stagedActivation(
+          previous,
+          status(id, { version_id: CURRENT, percentage: 100 }),
+        );
+
+        const result = await activateCloudflareVersion({ ...options, accountId: 'account-1' });
+
+        expect(result).toMatchObject({
+          ok: false,
+          reason: 'deployment-changed',
+          activeVersionId: CURRENT,
+          // An earlier stale read could also hide the real previous deployment, so Void doesn't
+          // claim that nothing was left behind.
+          rollback: 'unsafe',
+        });
+        expect(result).not.toHaveProperty('diagnostic');
+        expect(sleep.mock.calls).toEqual([[17]]);
+        expect(deployRequests(runWrangler)).toEqual([staging]);
+      },
+    );
+
+    it('does not activate over a rollback that shows before its staging deployment', async () => {
       const { options, runWrangler, sleep } = stagedActivation(
+        status('rollback', { version_id: CURRENT, percentage: 100 }),
+        status(
+          'deployment-1',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        ),
+      );
+
+      await expect(activateCloudflareVersion(options)).resolves.toMatchObject({
+        ok: false,
+        reason: 'deployment-changed',
+      });
+      expect(sleep).not.toHaveBeenCalled();
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+    });
+
+    it('stops without a write when another staging deployment shows during the wait', async () => {
+      const { options, runWrangler } = stagedActivation(
         previous,
-        status(id, { version_id: CURRENT, percentage: 100 }),
         status(
           'staged',
           { version_id: CURRENT, percentage: 100 },
@@ -4340,7 +4403,6 @@ describe('Cloudflare version activation', () => {
         activeVersionId: CURRENT,
         rollback: 'not-needed',
       });
-      expect(sleep).not.toHaveBeenCalledWith(29);
       expect(deployRequests(runWrangler)).toEqual([staging]);
     });
 
@@ -4387,8 +4449,23 @@ describe('Cloudflare version activation', () => {
       },
     );
 
-    it('clears its staging deployment after a failed read if the ownership check confirms it', async () => {
+    it('keeps waiting after a failed read and activates once the staging deployment shows', async () => {
       const { options, runWrangler, sleep } = stagedActivation(previous, { ...ok(), status: 1 });
+
+      await expect(activateCloudflareVersion(options)).resolves.toMatchObject({
+        ok: true,
+        versionId: NEXT,
+      });
+      expect(sleep.mock.calls).toEqual([[17], [29]]);
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+    });
+
+    it('clears its staging deployment after failed reads if the ownership check confirms it', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(
+        previous,
+        { ...ok(), status: 1 },
+        { ...ok(), status: 1 },
+      );
 
       await expect(activateCloudflareVersion(options)).resolves.toEqual({
         ok: false,
@@ -4400,8 +4477,96 @@ describe('Cloudflare version activation', () => {
         activeVersionId: CURRENT,
         rollback: 'succeeded',
       });
-      expect(sleep.mock.calls).toEqual([[17]]);
+      expect(sleep.mock.calls).toEqual([[17], [29]]);
       expect(deployRequests(runWrangler)).toEqual([staging, [`${CURRENT}@100`]]);
+    });
+
+    it('explains how to clear the pair when it cannot confirm its staging deployment', async () => {
+      const { options } = stagedActivation(previous, previous, previous, previous);
+
+      const result = await activateCloudflareVersion({ ...options, accountId: 'account-1' });
+
+      expect(result).toMatchObject({ ok: false, rollback: 'unsafe' });
+      expect(result.ok ? '' : result.diagnostic).toContain(
+        `has ${CURRENT} at 100% and ${NEXT} at 0%`,
+      );
+    });
+
+    it.each([
+      [
+        'a different deployment with the staged split',
+        status(
+          'other-staging',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        ),
+        [],
+      ],
+      ['its own staging deployment', undefined, [[`${CURRENT}@100`]]],
+      [
+        'the new version at 100% after a write that returned no ID',
+        status('unknown-activation', { version_id: NEXT, percentage: 100 }),
+        [[`${CURRENT}@100`]],
+      ],
+    ] as const)(
+      'after a failed activation, cleans up only when it sees %s',
+      async (_kind, cleanupRead, cleanupWrites) => {
+        const staged = status(
+          'deployment-1',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        );
+        // The cleanup read sees the staging deployment unless the case gives another one.
+        const { options, runWrangler } = stagedActivation(staged, cleanupRead ?? staged);
+
+        const result = await activateCloudflareVersion({
+          ...options,
+          runWrangler: (operation, command) => {
+            const result = runWrangler(operation, command);
+            return operation.type === 'versions.deploy' &&
+              operation.versions.some(
+                (version) => version.versionId === NEXT && version.percentage === 100,
+              )
+              ? { ...ok(), status: 1 }
+              : result;
+          },
+        });
+
+        expect(result).toMatchObject({
+          ok: false,
+          reason: 'activation-failed',
+          rollback: cleanupWrites.length ? 'succeeded' : 'unsafe',
+        });
+        expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`], ...cleanupWrites]);
+      },
+    );
+
+    it('after a failed activation that returned an ID, cleans up only that deployment', async () => {
+      const staged = status(
+        'deployment-1',
+        { version_id: CURRENT, percentage: 100 },
+        { version_id: NEXT, percentage: 0 },
+      );
+      const { options, runWrangler } = stagedActivation(
+        staged,
+        status('other', { version_id: NEXT, percentage: 100 }),
+      );
+
+      const result = await activateCloudflareVersion({
+        ...options,
+        runWrangler: (operation, command) => {
+          const result = runWrangler(operation, command);
+          return operation.type === 'versions.deploy' &&
+            operation.versions.some(
+              (version) => version.versionId === NEXT && version.percentage === 100,
+            )
+            ? { ...ok(), status: 1, data: { id: 'activation-1' } }
+            : result;
+        },
+      });
+
+      expect(result).toMatchObject({ ok: false, reason: 'activation-failed', rollback: 'unsafe' });
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
     });
 
     it('stops at a split during the wait without writing traffic', async () => {
@@ -4460,7 +4625,6 @@ describe('Cloudflare version activation', () => {
         reason: 'deployment-changed',
         activeVersionId: CONCURRENT,
         rollback: 'not-needed',
-        triggerRepair: 'succeeded',
         beforeActivation: true,
       },
     ],
