@@ -38,7 +38,7 @@ export {
   observeLinkVisible,
   prefetchLink,
   resolveLink,
-  resolvedLinkStatus,
+  getResolvedLinkStatus,
   type BaseLinkProps,
   type LinkActiveAttributes,
   type LinkActiveMatch,

@@ -130,10 +130,20 @@ export function linkPrefetchStrategies(
 
 type ActiveMatch = 'current' | 'ancestor' | undefined;
 
+/**
+ * Matches a GET link against the current page. Pathnames compare the way the server
+ * matches pages: case-sensitive, trailing slash significant, decoded like Hono's
+ * getPath. A link with a query also needs each of its params, with the same value,
+ * in the current URL, which may have more params in any order. GET data counts as
+ * query, and the hash is ignored. `prefix` also matches nested pages by whole
+ * segment, except for `/`, comparing only the path, but only an exact match is
+ * current (`aria-current`).
+ */
 function matchActive(current: URL, target: URL, match: LinkActiveMatch): ActiveMatch {
   const currentPath = decodePagePath(current.pathname);
   const linkPath = decodePagePath(target.pathname);
   if (linkPath === currentPath) {
+    // A link that only changes the query, such as pagination, leads to another page.
     return hasQueryParams(current.searchParams, target.searchParams) ? 'current' : undefined;
   }
 
@@ -145,6 +155,12 @@ function matchActive(current: URL, target: URL, match: LinkActiveMatch): ActiveM
   }
 }
 
+/**
+ * Matches a visit that is loading the link's destination: the visit uses the link's
+ * method and goes to its path, query and hash. Unlike active links, the whole query and
+ * the hash count, so `?tab=open` isn't pending during a visit to `?tab=open&page=2`.
+ * Every link to the destination is pending, not only the one that was clicked.
+ */
 function matchPending(
   navigation: NavigationState | null | undefined,
   method: NavigationMethod,
@@ -170,10 +186,16 @@ export function getLinkStatus(
   href: Href,
   { method, data, activeMatch }: LinkStatusOptions = {},
 ): LinkStatus {
-  return resolvedLinkStatus(router, navigation, resolveLink({ href, method, data }), activeMatch);
+  return getResolvedLinkStatus(
+    router,
+    navigation,
+    resolveLink({ href, method, data }),
+    activeMatch,
+  );
 }
 
-export function resolvedLinkStatus(
+/** Like getLinkStatus(), for a link an adapter has already resolved. */
+export function getResolvedLinkStatus(
   router: VoidRouter | null | undefined,
   navigation: NavigationState | null | undefined,
   link: ResolvedLink,
@@ -181,11 +203,14 @@ export function resolvedLinkStatus(
 ): LinkStatus {
   const current = router?.url;
   const target = current && resolveSameOrigin(link.href, current);
-  const active = current && target && link.isGet ? matchActive(current, target, match) : undefined;
+  if (!current || !target) {
+    return { current: false, active: false, pending: false };
+  }
+  const active = link.isGet ? matchActive(current, target, match) : undefined;
   return {
     current: active === 'current',
     active: active !== undefined,
-    pending: !!target && matchPending(navigation, link.method, target),
+    pending: matchPending(navigation, link.method, target),
   };
 }
 
@@ -203,23 +228,17 @@ export function isLinkActive(
   return getLinkStatus(router, null, href, options).active;
 }
 
-/** Returns true during a visit with the link's method, path, full query and hash. */
+/**
+ * Returns true during a visit with the link's method, path, full query and hash.
+ * Takes the same options as isLinkActive(); `activeMatch` doesn't change pending.
+ */
 export function isLinkPending(
   router: VoidRouter | null | undefined,
   navigation: NavigationState | null | undefined,
   href: Href,
-  { method, data }: LinkStatusOptions = {},
+  options?: LinkStatusOptions,
 ): boolean {
-  return pendingForLink(router, navigation, resolveLink({ href, method, data }));
-}
-
-function pendingForLink(
-  router: VoidRouter | null | undefined,
-  navigation: NavigationState | null | undefined,
-  link: ResolvedLink,
-): boolean {
-  const target = router && navigation?.location && resolveSameOrigin(link.href, router.url);
-  return !!target && matchPending(navigation, link.method, target);
+  return getLinkStatus(router, navigation, href, options).pending;
 }
 
 /** Spread before authored attributes so the user's values win. */
@@ -244,7 +263,7 @@ export function linkActiveAttributes(
   link: ResolvedLink,
   match?: LinkActiveMatch,
 ): LinkActiveAttributes {
-  return linkStatusAttributes(resolvedLinkStatus(router, null, link, match));
+  return linkStatusAttributes(getResolvedLinkStatus(router, null, link, match));
 }
 
 export function linkPendingAttributes(
@@ -252,7 +271,7 @@ export function linkPendingAttributes(
   navigation: NavigationState | null | undefined,
   link: ResolvedLink,
 ): LinkPendingAttributes {
-  return pendingForLink(router, navigation, link) ? { 'data-void-pending': '' } : {};
+  return getResolvedLinkStatus(router, navigation, link).pending ? { 'data-void-pending': '' } : {};
 }
 
 /** Each of `params` has the same value in `current`. Extra params in `current` are allowed. */

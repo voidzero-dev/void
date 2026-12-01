@@ -15,7 +15,7 @@ import {
   handleLinkClick,
   getLinkStatus,
   linkStatusAttributes,
-  resolvedLinkStatus,
+  getResolvedLinkStatus,
   linkPrefetchStrategies,
   observeLinkVisible,
   prefetchLink,
@@ -98,7 +98,7 @@ export function Link({
   );
   const status = useStableLinkStatus(
     useMemo(
-      () => resolvedLinkStatus(router, navigation, link, activeMatch),
+      () => getResolvedLinkStatus(router, navigation, link, activeMatch),
       [activeMatch, link, navigation, router],
     ),
   );

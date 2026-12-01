@@ -1,3 +1,4 @@
+import type { LinkStatus } from 'void/pages-client';
 import { h } from 'vue';
 import { Link } from '../../src/runtime/link.ts';
 
@@ -22,4 +23,17 @@ export function checkLinkPassThroughAttributes(): void {
   // @ts-expect-error activeMatch is exact or prefix
   const badActiveMatch: LinkProps = { href: '/users', activeMatch: 'nested' };
   void [missingHref, badPrefetch, badActiveMatch];
+}
+
+export function checkLinkStatusSlot(): void {
+  type LinkSlots = InstanceType<typeof Link>['$slots'];
+  const slots = {} as LinkSlots;
+  void slots.default?.({ current: true, active: true, pending: false });
+  // @ts-expect-error the default slot receives the link status
+  void slots.default?.();
+  void h(
+    Link,
+    { href: '/users' },
+    { default: ({ pending }: LinkStatus) => (pending ? 'Loading' : 'Users') },
+  );
 }

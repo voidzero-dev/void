@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext, onDestroy, onMount } from "svelte";
-  import { handleLinkClick, linkStatusAttributes, resolvedLinkStatus, linkPrefetchStrategies, observeLinkVisible, prefetchLink, resolveLink } from 'void/pages-client';
+  import { handleLinkClick, linkStatusAttributes, getResolvedLinkStatus, linkPrefetchStrategies, observeLinkVisible, prefetchLink, resolveLink } from 'void/pages-client';
   import type { NavigationState, VoidRouter } from 'void/pages-client';
   import type { LinkProps } from "./link-props.ts";
 
@@ -118,7 +118,7 @@
       router?._prefetchDefaultStrategy,
     ),
   );
-  const resolvedStatus = $derived(resolvedLinkStatus(router, navigation?.value, link, activeMatch));
+  const resolvedStatus = $derived(getResolvedLinkStatus(router, navigation?.value, link, activeMatch));
   // Rebuild the status object only when a field changes, so snippet children and
   // status attributes skip unrelated navigation updates.
   const current = $derived(resolvedStatus.current);

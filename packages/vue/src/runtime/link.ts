@@ -2,7 +2,7 @@ import {
   handleLinkClick,
   linkStatusAttributes,
   linkStatusEquals,
-  resolvedLinkStatus,
+  getResolvedLinkStatus,
   linkPrefetchStrategies,
   observeLinkVisible,
   prefetchLink,
@@ -100,7 +100,7 @@ const LinkComponent = defineComponent({
     );
     // Keep the previous object for an equal status so the render skips unchanged updates.
     const status = computed<LinkStatus>((previous) => {
-      const next = resolvedLinkStatus(router, navigation, link.value, props.activeMatch);
+      const next = getResolvedLinkStatus(router, navigation, link.value, props.activeMatch);
       return previous && linkStatusEquals(previous, next) ? previous : next;
     });
 

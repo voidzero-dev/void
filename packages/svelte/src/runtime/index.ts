@@ -12,6 +12,8 @@ export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,
   isCallSiteActionError,
+  isLinkActive,
+  isLinkPending,
   isVoidActionError,
   type ActionResult,
   type VoidActionError,

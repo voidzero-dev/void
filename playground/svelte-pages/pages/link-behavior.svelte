@@ -10,7 +10,7 @@
 
   let { title, absoluteUrl, protocolRelativeUrl }: Props = $props();
   const router = useRouter();
-  const postStatus = useLinkStatus('/link-behavior', { method: 'post' });
+  const postStatus = useLinkStatus("/link-behavior", { method: "post" });
 
   function setClicked() {
     (window as LinkBehaviorWindow).__linkOnClick = true;
