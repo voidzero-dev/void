@@ -18,6 +18,7 @@ export type CloudflareOperation =
       type: 'd1.list' | 'kv.namespace.list' | 'containers.list' | 'workers.subdomain.get';
     } & ConfigTarget)
   | ({ type: 'd1.info'; name: string } & ConfigTarget)
+  | ({ type: 'workflows.schedules.entitlement'; fedramp: boolean } & ConfigTarget)
   | { type: 'd1.create'; name: string; binding: string; configPath: string }
   | ({ type: 'd1.execute'; database: string; configPath: string } & (
       | { sql: string; file?: never }

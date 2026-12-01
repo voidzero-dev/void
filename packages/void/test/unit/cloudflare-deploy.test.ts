@@ -4487,6 +4487,58 @@ describe('runCloudflareDeploy — preflight', () => {
     expect(trace.indexOf('wrangler:containers')).toBeLessThan(trace.indexOf('build'));
   });
 
+  it.each([
+    { schedules: '0 * * * *', paid: false, shouldProbe: true },
+    { schedules: ['0 * * * *'], paid: true, shouldProbe: true },
+    { schedules: [], paid: false, shouldProbe: false },
+    { schedules: undefined, paid: false, shouldProbe: false },
+  ])(
+    'checks Workers Paid only for scheduled Workflows ($schedules, paid=$paid)',
+    async ({ schedules, paid, shouldProbe }) => {
+      const root = d1Project(
+        {
+          ...PROVISIONED_D1,
+          workflows: [
+            { binding: 'WORKFLOW_NOTIFY', name: 'notify', class_name: 'NotifyWorkflow', schedules },
+          ],
+        },
+        {
+          'workflows/notify.ts':
+            "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run(){}});",
+        },
+      );
+      const { deps, trace } = harness();
+      const run = deps.runWrangler!;
+      deps.runWrangler = (operation, options) => {
+        if (operation.type === 'workflows.schedules.entitlement') {
+          trace.push('check-schedules');
+          return { ...cleanExit, data: paid };
+        }
+        return run(operation, options);
+      };
+      const deploy = runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', provision: true },
+        silentCliLog,
+        deps,
+      );
+      if (shouldProbe && !paid) {
+        await expect(deploy).rejects.toBeInstanceOf(ExitError);
+        expect(trace).toContain('check-schedules');
+        expect(trace).not.toContain('provision');
+        expect(trace).not.toContain('build');
+      } else {
+        await deploy;
+        expect(trace.includes('check-schedules')).toBe(shouldProbe);
+        expect(trace).toContain('provision');
+        if (shouldProbe) {
+          expect(trace.indexOf('check-schedules')).toBeLessThan(trace.indexOf('provision'));
+        }
+        expect(trace).toContain('build');
+      }
+    },
+  );
+
   it('fails before provisioning or building when Sandbox Containers are unavailable', async () => {
     const root = sandboxProject();
     const errors: Array<string> = [];

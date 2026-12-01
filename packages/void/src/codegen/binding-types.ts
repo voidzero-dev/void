@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { join } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
+import type { WorkflowModule } from '../workflows/scan.ts';
 import { writeFileIfChanged } from './write-if-changed.ts';
 
 // Standard runtime types, as emitted by Cloudflare's type generator. RPC classes
@@ -50,8 +51,11 @@ const bindingTypes: Array<[path: string, name: string, type: string]> = [
 ];
 const managedBindings = new Set(['DB', 'KV', 'STORAGE', 'AI', 'SANDBOX', 'ASSETS']);
 
-/** Generate types for explicitly configured bindings without changing managed types. */
-export function generateBindingTypes(config: VoidConfig): string | null {
+/** Generate types for configured bindings and local Workflow entrypoints. */
+export function generateBindingTypes(
+  config: VoidConfig,
+  workflows: ReadonlyArray<WorkflowModule> = [],
+): string | null {
   if (config.target && config.target !== 'cloudflare') {
     return null;
   }
@@ -72,6 +76,10 @@ export function generateBindingTypes(config: VoidConfig): string | null {
       }
     }
   }
+  for (const { bindingName } of workflows) {
+    // A definition may use its own binding. Keep c.env independent of the definition's type.
+    bindings.set(bindingName, 'Workflow');
+  }
   if (bindings.size === 0) {
     return null;
   }
@@ -89,9 +97,13 @@ export function generateBindingTypes(config: VoidConfig): string | null {
   ].join('\n');
 }
 
-export function syncBindingTypes(root: string, config: VoidConfig): void {
+export function syncBindingTypes(
+  root: string,
+  config: VoidConfig,
+  workflows: ReadonlyArray<WorkflowModule> = [],
+): void {
   const path = join(root, '.void', 'bindings.d.ts');
-  const dts = generateBindingTypes(config);
+  const dts = generateBindingTypes(config, workflows);
   if (dts) {
     writeFileIfChanged(path, dts);
   } else {

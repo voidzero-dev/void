@@ -71,7 +71,7 @@ Regardless of mode, these are always checked:
 - **SSR entry** such as `src/main.ssr.ts`, for SSR apps that access bindings during rendering
 - **Application source** in `src/` or your configured `sourceDir`, including resource and auth imports
 - **`durable-objects/`**, which is scanned for typed Durable Object state modules in native Void apps
-- **`workflows/`**, which is scanned for Workflow modules and the resources they use in native Void apps
+- **`workflows/`**, where native Void apps discover Workflow definitions
 
 ## Custom Scan Directories
 
@@ -86,6 +86,8 @@ If your project organizes code in non-standard directories, you can override whi
 ```
 
 Paths are relative to the project root. When `inference.scanDirs` is set, it replaces the default directories entirely. The SSR entry and application source scan still apply.
+
+Include `"workflows"` in a custom `scanDirs` list to infer bindings used by Workflow definitions and their step helpers.
 
 ## Explicit Binding Overrides
 

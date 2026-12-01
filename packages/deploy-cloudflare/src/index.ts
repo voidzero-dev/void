@@ -41,6 +41,7 @@ export {
   deployCloudflareVersionTraffic,
   encodeCloudflareVersionMessage,
   extractWorkersDevSubdomain,
+  hasWorkflowSchedules,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
   parseCloudflareVersionMessage,

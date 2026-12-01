@@ -33,6 +33,8 @@ Registers a class that extends Cloudflare's `WorkflowEntrypoint`. The params typ
 
 `name` optionally fixes the resource identity instead of deriving it from the filename. Run `void info` and pin the displayed name before moving a deployed definition.
 
+Run `void prepare` to type the generated binding on a route's `c.env`. For example, `Onboarding.create(c.env.WORKFLOW_ONBOARDING, { params: { userId } })` checks the params against the definition.
+
 ## `WorkflowParamsError` {#workflowparamserror}
 
 Thrown by `create()` and `createBatch()` when params fail the definition's schema. `issues` is an array of `{ message, path? }`.

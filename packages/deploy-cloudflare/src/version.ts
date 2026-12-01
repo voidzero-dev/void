@@ -586,6 +586,10 @@ function triggerConfigWithQueueConsumerCleanup(
   };
 }
 
+export function hasWorkflowSchedules(schedules: unknown): boolean {
+  return (typeof schedules === 'string' || Array.isArray(schedules)) && schedules.length > 0;
+}
+
 function workflowsToClear(
   workerName: string,
   desired: CloudflareTriggerConfig,
@@ -608,8 +612,7 @@ function workflowsToClear(
       !isRecord(workflow) ||
       typeof workflow.name !== 'string' ||
       typeof workflow.class_name !== 'string' ||
-      !Array.isArray(workflow.schedules) ||
-      workflow.schedules.length === 0 ||
+      !hasWorkflowSchedules(workflow.schedules) ||
       desiredNames.has(workflow.name) ||
       (typeof workflow.script_name === 'string' && workflow.script_name !== workerName)
     ) {

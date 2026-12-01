@@ -35,6 +35,8 @@ Default-export the object returned by `defineWorkflow()`. Named-export it too so
 
 Keep `workflows/` at the project root, including when `sourceDir` is set. Write Workflow definitions as TypeScript or JavaScript ES modules with an import from `void/workflows` and a default export. In CommonJS projects, use `.mjs` or `.mts` for definitions. Subdirectories are supported. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
 
+Use ES modules for local step helpers too. For example, export a helper from `workflows/_read.mjs` and import it from the Workflow. The development Worker loads these files as ES modules.
+
 `run` receives:
 
 - `event`, with the `payload` passed to `create()`, the `instanceId`, and a `timestamp`
@@ -162,6 +164,8 @@ If the generated Cloudflare Workflow name exceeds 64 characters, use this entry 
 ## Deployment support
 
 Workflows are available on the Workers Free plan, within [Cloudflare's Workflows limits](https://developers.cloudflare.com/workflows/reference/limits/). Deploy to your own Cloudflare account with `void deploy --platform cloudflare`.
+
+To start instances on a cron schedule through `cloudflare.workflows[].schedules`, [enable Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). For scheduled Workflows, give your deployment API token **Account Settings: Read** to check the account's entitlements and **Workers Scripts: Edit** to publish. Omit `schedules` to start instances from application code on Workers Free.
 
 If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 

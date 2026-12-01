@@ -3,7 +3,12 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname, join, relative, resolve } from 'pathslash';
-import { createRunnableDevEnvironment, isRunnableDevEnvironment, normalizePath } from 'vite';
+import {
+  createRunnableDevEnvironment,
+  isRunnableDevEnvironment,
+  normalizePath,
+  parseSync,
+} from 'vite';
 import type { Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
@@ -908,6 +913,24 @@ export function routingPlugin(
       invalidateSourceAnalysis(id);
     },
 
+    transform: {
+      filter: { id: /\.c[jt]s$/, code: /\b(?:exports|require)\b/ },
+      handler(code, id) {
+        if (
+          options.workflows?.length &&
+          this.environment.mode === 'dev' &&
+          this.environment.config.resolve.conditions.includes('workerd') &&
+          isInDirectory(id, normalizedWorkflowsDir) &&
+          !relative(normalizedWorkflowsDir, id).split('/').includes('node_modules') &&
+          !parseSync(id, code).module.hasModuleSyntax
+        ) {
+          this.error(
+            `workflows: ${relative(root, id)} is a CommonJS helper. Use an ES module (.mjs or .mts) with import and export for local Workflow development.`,
+          );
+        }
+      },
+    },
+
     resolveId: {
       filter: { id: RESOLVE_ID_FILTER },
       handler(id) {
@@ -1005,7 +1028,6 @@ export function routingPlugin(
         const workflowChanged =
           options.workflows && isInDirectory(normalizedPath, normalizedWorkflowsDir);
         const sourceConventionChanged =
-          workflowChanged ||
           isInDirectory(normalizedPath, normalizedRoutesDir) ||
           isInDirectory(normalizedPath, normalizedMiddlewareDir) ||
           isInDirectory(normalizedPath, normalizedJobsDir) ||
@@ -1015,16 +1037,19 @@ export function routingPlugin(
           authConfigChanged ||
           authImportCreated ||
           isPotentialEnvFilePath(normalizedPath);
-        if (!sourceConventionChanged && !ssrEntryAbsPaths.has(normalizedPath)) {
+        const rescanRoutes = sourceConventionChanged || ssrEntryAbsPaths.has(normalizedPath);
+        if (!workflowChanged && !rescanRoutes) {
           return;
         }
 
         const shouldRestart = await regenerateInOrder(async () => {
           invalidateSourceAnalysis(normalizedPath);
-          if (workflowChanged) {
-            // Cloudflare loads bindings and exported classes at startup. Ordinary step edits
-            // keep the same configuration and can use Vite's module updates.
-            return !isDeepStrictEqual(options.workflows, scanWorkflowModules(root));
+          if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
+            return true;
+          }
+          // A custom sourceDir can put routes inside workflows/. Step-only edits use Vite HMR.
+          if (!rescanRoutes) {
+            return;
           }
           // Re-scan and invalidate the virtual module in ALL environments.
           // The route table virtual module lives in the workerd environment,

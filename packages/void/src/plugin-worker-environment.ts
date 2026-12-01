@@ -112,6 +112,14 @@ export function createHonoCompressionPlugin(
 export function createDefaultWorkerEnvironmentPlugin(): Plugin {
   return {
     name: 'void:default-worker-environment',
+    configureServer: {
+      order: 'pre',
+      async handler(server) {
+        // Cloudflare can resolve Worker imports while Vite is still restoring optimized
+        // dependency filenames. Finish loading the cache before the Worker starts or restarts.
+        await server.environments[DEFAULT_WORKER_ENVIRONMENT_NAME]?.depsOptimizer?.init();
+      },
+    },
     config(config) {
       const currentEnvironment = config.environments?.[DEFAULT_WORKER_ENVIRONMENT_NAME];
       return {

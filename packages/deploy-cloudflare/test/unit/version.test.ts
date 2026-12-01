@@ -2767,7 +2767,7 @@ describe('Cloudflare version activation', () => {
       name: 'nightly',
       binding: 'JOB',
       class_name: 'Job',
-      schedules: ['0 0 * * *'],
+      schedules: '0 0 * * *',
       concurrency: { limit: 2 },
     };
     const desired = encodeCloudflareVersionMessage(

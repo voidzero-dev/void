@@ -1867,6 +1867,73 @@ syncBuiltinESMExports();`,
   30_000,
 );
 
+it.each([
+  {
+    name: 'Workers Paid',
+    entitlements: [{ id: 'workers.enabled', allocation: { type: 'bool', value: true } }],
+    eligible: true,
+  },
+  {
+    name: 'paid Workflow allocation',
+    entitlements: [
+      {
+        id: 'workflows.max_concurrent_instances',
+        allocation: { type: 'max_count', value: 10_000 },
+      },
+    ],
+    eligible: true,
+  },
+  {
+    name: 'Free Workflow allocation',
+    entitlements: [
+      { id: 'workflows.max_concurrent_instances', allocation: { type: 'max_count', value: 100 } },
+    ],
+    eligible: false,
+  },
+  { name: 'absent entitlements', entitlements: [], eligible: false },
+  { name: 'FedRAMP default allocation', entitlements: [], fedramp: true, eligible: true },
+  {
+    name: 'lower step allocation on FedRAMP',
+    fedramp: true,
+    entitlements: [
+      { id: 'workflows.max_step_count', allocation: { type: 'max_count', value: 1024 } },
+    ],
+    eligible: false,
+  },
+  {
+    name: 'expired Workers entitlement',
+    entitlements: [
+      {
+        id: 'workers.enabled',
+        deleted_date: '2025-01-01',
+        allocation: { type: 'bool', value: true },
+      },
+    ],
+    eligible: false,
+  },
+  { name: 'missing token permission', entitlements: [], status: 403 },
+])(
+  'reads scheduled Workflow eligibility using the pinned account: $name',
+  async ({ entitlements, eligible, status, fedramp = false }) => {
+    const requests: Array<string> = [];
+    const api = await listen(
+      createServer((request, response) => {
+        requests.push(`${request.method} ${request.url}`);
+        response.writeHead(status ?? 200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ success: !status, result: entitlements }));
+      }),
+    );
+    const output = await runOperation(
+      temporaryDirectory('void-workflow-plan-'),
+      { type: 'workflows.schedules.entitlement', fedramp },
+      tokenEnv(api),
+    );
+    expect(requests).toEqual(['GET /client/v4/accounts/test-account/entitlements']);
+    expect(output.status).toBe(status ? 1 : 0);
+    expect(decodeCloudflareOperationResult(output).data).toBe(eligible);
+  },
+);
+
 it.each(['canonical', 'alias', 'bearer'] as const)(
   'reads the account workers.dev subdomain with %s credentials',
   async (credentials) => {

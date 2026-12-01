@@ -5,6 +5,7 @@ import {
   readStoredResourceName,
   readWranglerTopLevelString,
   assertExistingCloudflareConfig,
+  hasWorkflowSchedules,
 } from '@void/deploy-cloudflare';
 import type {
   ExistingCloudflareWorker,
@@ -55,6 +56,7 @@ import {
   deriveWorkerName,
   formatCloudflareSandboxUnavailable,
   CLOUDFLARE_RESOURCE_LABELS,
+  CLOUDFLARE_WORKERS_PAID_URL,
 } from './deploy-resources.ts';
 import { printDeployContext } from './deploy-summary.ts';
 import { buildSchemaProbeEnv } from './deploy-transport.ts';
@@ -298,6 +300,36 @@ export async function preflightCloudflareWorker(input: {
     source.analysis,
   );
   printDeployContext(workerName, 'Cloudflare');
+
+  if (
+    expectedWorkflows.some(
+      (workflow) =>
+        (workflow.script_name === undefined || workflow.script_name === workerName) &&
+        hasWorkflowSchedules(workflow.schedules),
+    )
+  ) {
+    if (!assertUploaderStillPinned()) {
+      return exit(1);
+    }
+    const checked = await runWrangler(
+      {
+        type: 'workflows.schedules.entitlement',
+        configPath,
+        fedramp: complianceRegion === 'fedramp_high',
+      },
+      { capture: true },
+    );
+    if (!isCleanCloudflareExit(checked) || checked.data !== true) {
+      log.error(
+        [
+          `deploy: could not confirm scheduled Workflow access for Cloudflare account ${accountId}.`,
+          `Workflow schedules require Workers Paid. Enable the plan at ${CLOUDFLARE_WORKERS_PAID_URL} or remove schedules to use Workers Free.`,
+          'The deploy token needs Account Settings: Read to check entitlements and Workers Scripts: Edit to publish.',
+        ].join('\n'),
+      );
+      return exit(1);
+    }
+  }
 
   // Email setup makes credentialed calls, so it runs before the env-schema probe runs any
   // project code. Its config writes become part of the baseline the probe check compares.
