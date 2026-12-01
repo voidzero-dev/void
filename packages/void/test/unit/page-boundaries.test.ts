@@ -9,6 +9,7 @@ import { createActionErrorFromResponse } from '../../src/pages/action-result.ts'
 import { clientPageError } from '../../src/pages/boundary-client.ts';
 import { createBoundaryManifest } from '../../src/pages/boundary-plans.ts';
 import { renderHeadToString } from '../../src/pages/head.ts';
+import type { HeadConfig } from '../../src/pages/head.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import { scanPages } from '../../src/pages/scan.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
@@ -124,6 +125,36 @@ describe('Pages boundary inventory', () => {
     }
     writeFileSync(join(root, 'pages/_error.tsx'), 'export default () => null');
     await expect(scanPages(root)).rejects.toThrow('Ambiguous boundary');
+  });
+});
+
+describe('boundary head companions', () => {
+  it('records an optional .server companion without sending its path to the client manifest', async () => {
+    const root = fixture({
+      'index.tsx': 'export default()=>null',
+      '_not-found.tsx': 'export default()=>null',
+      '_not-found.server.ts': 'export const head = () => ({ title: "Page not found" })',
+      '_error.tsx': 'export default()=>null',
+    });
+    const scan = await scanPages(root);
+    expect(scan.boundaries?.map(({ kind, serverPath }) => ({ kind, serverPath }))).toEqual([
+      { kind: 'error', serverPath: undefined },
+      { kind: 'not-found', serverPath: '_not-found.server.ts' },
+    ]);
+    expect(JSON.stringify(createBoundaryManifest(scan))).not.toContain('.server');
+    expect(scan.pages.map((page) => page.serverPath)).toEqual([null]);
+  });
+  it('rejects a companion that exports a loader or actions', async () => {
+    for (const exported of ['loader', 'action']) {
+      await expect(
+        scanPages(
+          fixture({
+            '_error.tsx': 'export default()=>null',
+            '_error.server.ts': `export const ${exported} = () => ({})`,
+          }),
+        ),
+      ).rejects.toThrow(`'_error.server.ts' can only export head()`);
+    }
   });
 });
 
@@ -654,6 +685,121 @@ describe.each([false, true])('boundary titles (Pages: %s)', (pages) => {
         expect(body).toContain(`<title>${expected}</title>`);
         expect(body).toContain('Site description');
       }
+    },
+  );
+});
+
+describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => {
+  type Head = (
+    c: unknown,
+    props: { error: { status: number; message: string } },
+  ) => HeadConfig | undefined;
+  async function request(
+    head: Head | undefined,
+    status: number,
+    options: { middleware?: boolean; load?: () => Promise<{ head?: Head }> } = {},
+  ) {
+    const app = new Hono<CloudEnv>();
+    app.use(async (c, next) => {
+      if (options.middleware) {
+        c.set('headDefaults', { title: 'Ignored', titleTemplate: '%s | Admin' });
+      }
+      await next();
+    });
+    app.get(
+      '/',
+      createPageGetHandler({
+        componentId: 'index',
+        load: async () => ({
+          loader: () => {
+            if (status === 404) {
+              return new Response(null, { status: 404 });
+            }
+            throw new Error('SECRET_FAILURE');
+          },
+        }),
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+        headConfig: { titleTemplate: '%s | Site' },
+        boundaryHeads: {
+          'missing-plan': options.load ?? (async () => ({ head })),
+          'error-plan': options.load ?? (async () => ({ head })),
+        },
+        renderOptions: { boundaries: { notFound: 'missing-plan', errors: ['error-plan'] } },
+        render: async (page) => renderHeadToString(page.head!),
+      }),
+    );
+    const response = await app.request('https://app.test/', {
+      headers: pages
+        ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+        : {},
+    });
+    const body = await response.text();
+    return {
+      status: response.status,
+      body,
+      head: pages ? deserializePageData(body).head : undefined,
+    };
+  }
+  const titleOf = (result: Awaited<ReturnType<typeof request>>) =>
+    pages ? result.head?.title : /<title>(.*?)<\/title>/.exec(result.body)?.[1];
+
+  it.each([
+    { status: 404, expected: 'Page not found | Site' },
+    { status: 500, expected: 'Something went wrong | Site' },
+  ])('uses the head() title for status $status', async ({ status, expected }) => {
+    const result = await request(
+      (_c, { error }) => ({
+        title: error.status === 404 ? 'Page not found' : 'Something went wrong',
+      }),
+      status,
+    );
+    expect(result.status).toBe(status);
+    expect(titleOf(result)).toBe(expected);
+    expect(result.body).not.toContain('SECRET_');
+  });
+  it('gives head() the context and the error the component renders', async () => {
+    const seen: Array<unknown> = [];
+    await request((c, props) => {
+      seen.push(typeof (c as { req?: unknown }).req, props.error);
+      return undefined;
+    }, 500);
+    expect(seen).toEqual(['object', { status: 500, message: 'Internal Server Error' }]);
+  });
+  it('applies the middleware title template and keeps the other head fields', async () => {
+    const result = await request(
+      () => ({ title: 'Page not found', meta: [{ name: 'robots', content: 'noindex' }] }),
+      404,
+      { middleware: true },
+    );
+    expect(titleOf(result)).toBe('Page not found | Admin');
+    expect(JSON.stringify(result.head ?? result.body)).toContain('noindex');
+  });
+  it('keeps the default title when head() sets none', async () => {
+    const result = await request(() => ({ meta: [{ name: 'robots', content: 'noindex' }] }), 404);
+    expect(titleOf(result)).toBe('Not Found | Site');
+  });
+  it('keeps the default title when the boundary exports no head()', async () => {
+    expect(titleOf(await request(undefined, 404))).toBe('Not Found | Site');
+  });
+  it.each(['head() throws', 'the module fails to load'])(
+    'still renders the error page when %s',
+    async (failure) => {
+      const result = await request(
+        () => {
+          throw new Error('SECRET_HEAD_FAILURE');
+        },
+        404,
+        failure === 'head() throws'
+          ? undefined
+          : {
+              load: async () => {
+                throw new Error('SECRET_IMPORT_FAILURE');
+              },
+            },
+      );
+      expect(result.status).toBe(404);
+      expect(titleOf(result)).toBe('Not Found | Site');
+      expect(result.body).not.toContain('SECRET_');
     },
   );
 });

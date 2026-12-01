@@ -363,9 +363,11 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
         continue;
       }
       const base = file.slice(0, -extname(file).length);
+      const serverPath = ROUTE_EXTENSIONS.map((ext) => `${base}.server.${ext}`).find((candidate) =>
+        existsSync(join(pagesDir, candidate)),
+      );
       if (
         boundary[3] ||
-        ROUTE_EXTENSIONS.some((ext) => existsSync(join(pagesDir, `${base}.server.${ext}`))) ||
         deriveFromSource(join(pagesDir, file), 'page-boundary-layout', (source) =>
           scriptBlocks(source, file).some((script) =>
             readStaticExports(script.filename, script.source, new Set(['layout'])).initializers.has(
@@ -374,9 +376,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
           ),
         )
       ) {
-        throw new Error(
-          `pages: Boundary '${file}' cannot be an island, select a layout, or have a .server companion.`,
-        );
+        throw new Error(`pages: Boundary '${file}' cannot be an island or select a layout.`);
       }
       const directory = segments.slice(0, -1).join('/');
       for (const prior of boundaries) {
@@ -389,11 +389,22 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
           throw new Error(`pages: Ambiguous boundary files '${prior.filePath}' and '${file}'.`);
         }
       }
+      if (serverPath) {
+        const { methods } = deriveFromSource(join(pagesDir, serverPath), 'page-server', (source) =>
+          detectPageServerMetadata(source, serverPath),
+        );
+        if (methods.length > 0) {
+          throw new Error(
+            `pages: '${serverPath}' can only export head(). Boundaries have no loader or actions, so remove ${methods.join(', ')}.`,
+          );
+        }
+      }
       boundaries.push({
         kind: boundary[1] as PageBoundaryDefinition['kind'],
         directory,
         componentId: base,
         filePath: file,
+        ...(serverPath && { serverPath }),
       });
       continue;
     }

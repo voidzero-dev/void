@@ -23,8 +23,9 @@ Pages environment selection; reject ambiguous definitions in one environment.
 
 Files inside `_layouts` or any other ignored underscore directory remain ignored.
 The two exact basenames are the only exception to the scanner's ignored-file
-rule. Boundary files cannot be islands, export a `layout` selection, or have
-`.server` companions/loaders/actions. Report unsupported combinations with the
+rule. Boundary files cannot be islands or export a `layout` selection. A boundary
+may have a `.server` companion, but only for `head()`; a companion that exports a
+loader or actions is an error. Report unsupported combinations with the
 source filename. Multiple supported component extensions for the same boundary
 are an error, just as competing ordinary routes are; do not guess an adapter.
 

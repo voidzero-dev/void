@@ -69,6 +69,10 @@ type PageHandler = ((c: CloudContext) => unknown | Promise<unknown>) | undefined
 type PageHeadHandler =
   | ((c: CloudContext, props: Record<string, unknown>) => HeadConfig | undefined)
   | undefined;
+type BoundaryHeadHandler = (
+  c: CloudContext,
+  props: { error: { status: number; message: string } },
+) => HeadConfig | undefined;
 type PageRequestContext = Context | CloudContext;
 type PageRenderOptions = {
   renderMode?: PageRenderMode;
@@ -466,6 +470,26 @@ export async function recoverPageHttpException(
   return renderPageFailure(context, error, undefined, renderFn, getAssetTags, configHead, options);
 }
 
+/**
+ * The head() a boundary's `.server` companion exports. An error page must still render when
+ * that file fails, so a failure is logged and the built-in title applies.
+ */
+async function declaredHead(
+  load: (() => Promise<{ head?: BoundaryHeadHandler }>) | undefined,
+  c: CloudContext,
+  props: Parameters<BoundaryHeadHandler>[1],
+): Promise<HeadConfig | undefined> {
+  if (!load) {
+    return undefined;
+  }
+  try {
+    return (await load()).head?.(c, props);
+  } catch (failure) {
+    console.error(failure);
+    return undefined;
+  }
+}
+
 /** Recover one completed GET operation without replaying its middleware or loader. */
 async function renderPageFailure(
   c: CloudContext,
@@ -529,18 +553,24 @@ async function renderPageFailure(
       continue;
     }
     attempted.add(component);
+    const props = { error: { status, message } };
+    const boundaryHead = await declaredHead(options?.boundaries?.loadHeads?.[component], c, props);
+    const resolved = boundaryHead
+      ? resolveRequestHead(c, configHead, middlewareHead, boundaryHead)
+      : head;
     const page: PageObject = {
       component,
-      props: { error: { status, message } },
+      props,
       shared,
       params: requestParams(c),
       url: requestPathWithSearch(c),
       errors: null,
       head: {
-        ...head,
+        ...resolved,
         title:
-          head?.title ??
+          resolved?.title ??
           resolveHead(configHead, middlewareHead, {
+            ...boundaryHead,
             title:
               status === 404
                 ? 'Not Found'
