@@ -19,7 +19,11 @@ export default function Post(props) {
 }`;
 
 const LAYOUT = `import { Link, useLinkStatus, useParams, useRouter } from "@void/solid";
-import { createEffect, createSignal } from "solid-js";
+import { Show, createEffect, createSignal } from "solid-js";
+function Mounted() {
+  window.linkChildMounts = (window.linkChildMounts ?? 0) + 1;
+  return <span>Post a</span>;
+}
 export default function Layout(props) {
   const params = useParams();
   const router = useRouter();
@@ -38,6 +42,7 @@ export default function Layout(props) {
   return <div>
     <output id="link-current">{String(status().current)}</output>
     <Link href="/posts" activeMatch="prefix">{({ active }) => active ? "Posts section" : "Other section"}</Link>
+    <Link href="/posts/a"><Show when={true}><Mounted /></Show></Link>
     <p id="layout-slug">{params.slug}</p>
     <output id="observed-slugs">{JSON.stringify(observed())}</output>
     <output id="status-runs">{JSON.stringify(statusRuns())}</output>
@@ -163,6 +168,10 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
     const statusRuns: Array<string> = JSON.parse((await page.textContent('#status-runs')) ?? '[]');
     expect(statusRuns.length).toBeGreaterThan(1);
     expect(statusRuns.filter((run, index) => run === statusRuns[index - 1])).toEqual([]);
+    // A child that is not a render function, such as <Show>, survives status changes.
+    expect(
+      await page.evaluate(() => (window as unknown as { linkChildMounts: number }).linkChildMounts),
+    ).toBe(1);
   } finally {
     await server.close();
     await browser.close();

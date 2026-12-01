@@ -5,7 +5,7 @@ import {
   getLinkStatus,
   linkStatusAttributes,
   linkStatusEquals,
-  resolvedLinkStatus,
+  getResolvedLinkStatus,
   linkPrefetchStrategies,
   observeLinkVisible,
   prefetchLink,
@@ -94,14 +94,20 @@ export function Link(props: LinkProps): JSX.Element {
   );
   const resolvedStyle = createMemo(() => mergeStyle(local.style));
   const status = createMemo(
-    () => resolvedLinkStatus(router, navigation?.(), link(), local.activeMatch),
+    () => getResolvedLinkStatus(router, navigation?.(), link(), local.activeMatch),
     undefined,
     { equals: linkStatusEquals },
   );
   const attributes = createMemo(() => linkStatusAttributes(status()));
-  function content() {
+  function content(): JSX.Element {
     const children = local.children;
-    return typeof children === 'function' ? children(status()) : children;
+    // Solid passes <Show>, <For>, and lazy components as zero-argument accessors,
+    // which JSX.Element already allows. Like <Show>, only call a function that
+    // takes an argument, so those children are not rebuilt on status changes.
+    if (typeof children === 'function' && children.length > 0) {
+      return children(status());
+    }
+    return children as JSX.Element;
   }
 
   function doPrefetch() {
