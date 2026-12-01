@@ -196,6 +196,17 @@ describe('BrowserRun Quick Actions', () => {
     expect(freeLimit).not.toHaveBeenCalled();
   });
 
+  it('applies the standard rate to a Free-rate project when the Free binding is absent', async () => {
+    const { env, limit } = createEnv({
+      kv: { [browserRateKey(PROJECT_ID)]: '1' },
+      rateLimited: true,
+    });
+    delete (env as { BROWSER_RATE_LIMIT_FREE?: unknown }).BROWSER_RATE_LIMIT_FREE;
+
+    expect((await run(env)).status).toBe(429);
+    expect(limit).toHaveBeenCalledWith({ key: PROJECT_ID });
+  });
+
   it('logs a call refused by a limit', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { env } = createEnv({ rateLimited: true });

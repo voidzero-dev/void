@@ -22,10 +22,7 @@ import {
 } from '../ai-logging-plans.ts';
 import type { UserAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { readProjectAiLoggingStatus } from '../ai-logging.ts';
-import {
-  readProjectBrowserRateOverride,
-  writeProjectBrowserRateOverride,
-} from '../browser-rate.ts';
+import { readProjectBrowserRateOverride } from '../browser-rate.ts';
 import {
   ACTIVE_BUILD_STATUSES,
   countUserDeploymentsToday,
@@ -298,13 +295,13 @@ export async function setOperatorProjectBrowserRate(
   if (dryRun) {
     return preview('project.browser-rate', target, { before, after });
   }
-  await writeProjectBrowserRateOverride(db, id, rate);
   const published = await setProjectBrowserRate(
     context.env.ROUTING,
     db,
     id,
     project.user_id,
     before.plan,
+    rate,
   );
   if (published === null) {
     throw new OperatorError(409, 'The project changed owner or is being deleted. Retry.');

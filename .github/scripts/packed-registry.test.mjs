@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path/posix';
+import { join } from 'node:path/posix';
 import { test } from 'node:test';
 import { inspectPackage } from './packed-registry.mjs';
 
-function createPackage(t, overrides = {}, includeLicense = true, extraFiles = {}) {
+function createPackage(t, overrides = {}, includeLicense = true) {
   const root = mkdtempSync(join(tmpdir(), 'void-packed-metadata-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const directory = join(root, 'package');
@@ -25,11 +25,6 @@ function createPackage(t, overrides = {}, includeLicense = true, extraFiles = {}
   writeFileSync(join(directory, 'index.mjs'), 'export {};\n');
   if (includeLicense) {
     writeFileSync(join(directory, 'LICENSE'), 'MIT License\n');
-  }
-  for (const [path, content] of Object.entries(extraFiles)) {
-    const file = join(directory, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content);
   }
   const tarball = join(root, 'package.tgz');
   execFileSync('tar', ['-czf', tarball, '-C', root, 'package']);

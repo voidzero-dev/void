@@ -343,6 +343,17 @@ describe('void/image', () => {
     ).rejects.toThrow('Browser Run binding (cloudflare.browser, env.BROWSER)');
   });
 
+  it('renders in the request scope when the body is read after the handler returns', async () => {
+    const quickAction = vi.fn(async () => new Response(png));
+    const response = envContext.run(
+      { BROWSER: { quickAction } },
+      () => new ImageResponse(html`<div>Hello</div>`, { width: 320, height: 200 }),
+    );
+    await setImmediate();
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(png);
+    expect(quickAction).toHaveBeenCalledOnce();
+  });
+
   it('uses a custom Browser Run binding name', async () => {
     const quickAction = vi.fn(async () => new Response(png));
     const bytes = await envContext.run(

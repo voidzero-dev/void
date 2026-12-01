@@ -180,7 +180,6 @@ export function nodeTargetPlugin(
       const voidDir = join(root, '.void');
       const ssrBuildOptions = {
         outDir: 'dist/ssr',
-        emitAssets: true,
         rollupOptions: {
           input: {
             app: join(voidDir, 'app.ts'),

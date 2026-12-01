@@ -1,6 +1,7 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
+import type { BrowserRequestRate } from '@void/platform/plans';
 import { sql as drizzleSql } from 'drizzle-orm';
-import { readProjectBrowserRateOverride } from './browser-rate.ts';
+import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import { resolvePlanLimits } from './plans.ts';
@@ -86,8 +87,9 @@ export function browserRateKey(projectId: string): string {
 
 /**
  * Publishes a project's Quick Action rate: its own override, or else its plan's
- * `browserRequestsPer10Seconds`. Returns the published rate, or `null` when the
- * project no longer belongs to the expected owner.
+ * `browserRequestsPer10Seconds`. `override` first replaces the project's own rate
+ * (`null` removes it). Returns the published rate, or `null` when the project no
+ * longer belongs to the expected owner; nothing is saved then.
  */
 export async function setProjectBrowserRate(
   routing: KVNamespace,
@@ -95,10 +97,15 @@ export async function setProjectBrowserRate(
   projectId: string,
   expectedOwnerUserId: string,
   planRate: number,
+  override?: BrowserRequestRate | null,
 ): Promise<number | null> {
   let rate: number | null = null;
-  // Read on the locked transaction, so the publish uses one connection.
+  // Read and write on the locked transaction, so the publish uses one connection
+  // and a failed publish rolls the override back.
   await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
+    if (override !== undefined) {
+      await writeProjectBrowserRateOverride(tx, projectId, override);
+    }
     rate = (await readProjectBrowserRateOverride(tx, projectId)) ?? planRate;
     await routing.put(browserRateKey(projectId), String(rate));
   });

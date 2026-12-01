@@ -10,7 +10,6 @@
     "typecheck:watch": "tsc --noEmit --watch"
   },
   "dependencies": {
-    "hono": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "void": "workspace:*"

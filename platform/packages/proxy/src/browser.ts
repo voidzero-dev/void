@@ -204,7 +204,12 @@ export async function runBrowserQuickAction(
   // API publishes one. The bindings count per location and are approximate.
   const rate = await env.ROUTING.get(browserRateKey(projectId), { cacheTtl: 60 });
   const rateLimit =
-    rate === '0' ? undefined : rate === '1' ? env.BROWSER_RATE_LIMIT_FREE : env.BROWSER_RATE_LIMIT;
+    rate === '0'
+      ? undefined
+      : rate === '1'
+        ? // An installation without the Free binding still limits the project.
+          (env.BROWSER_RATE_LIMIT_FREE ?? env.BROWSER_RATE_LIMIT)
+        : env.BROWSER_RATE_LIMIT;
   if (rateLimit && !(await rateLimit.limit({ key: projectId })).success) {
     logLimited(projectId, action, 'rate_limit');
     return usageLimitResponse({

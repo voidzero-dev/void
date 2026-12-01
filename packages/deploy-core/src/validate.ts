@@ -684,12 +684,11 @@ function otherBindingNames(
     ...(typeof bindings.browser === 'string' ? [bindings.browser] : []),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
     ...(Array.isArray(manifest.queues)
-      ? manifest.queues.map((queue: { bindingName?: unknown }) => queue.bindingName)
+      ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))
       : []),
     ...(isRecord(websocket) && Array.isArray(websocket.routes)
-      ? websocket.routes.map(
-          (route: { bindingName?: unknown; className?: unknown }) =>
-            route.bindingName ?? route.className,
+      ? websocket.routes.map((route) =>
+          isRecord(route) ? (route.bindingName ?? route.className) : undefined,
         )
       : []),
     ...(isRecord(manifest.live) ? [manifest.live.bindingName] : []),

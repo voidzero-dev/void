@@ -248,6 +248,14 @@ describe('Browser Run binding', () => {
   ])('rejects a binding name also used by %s', (_owner, fields) => {
     expect(validateManifestShape({ version: 6, ...fields })).toContain('unique');
   });
+  it.each([
+    ['queue', { queues: [null] }, 'queues'],
+    ['WebSocket route', { websocket: { routes: [null] } }, 'websocket'],
+  ])('reports a malformed %s instead of throwing', (_entry, fields, message) => {
+    expect(
+      validateManifestShape({ version: 6, bindings: { browser: 'BROWSER' }, ...fields }),
+    ).toContain(message);
+  });
 });
 
 function manifestWithMigration(migration: unknown): DeployManifest {

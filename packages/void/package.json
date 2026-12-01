@@ -381,7 +381,6 @@
   },
   "scripts": {
     "build": "node scripts/sync-docs.mjs && vp pack",
-    "build:watch": "vp pack --watch",
     "dev": "vp pack --watch",
     "typecheck": "tsrs --noEmit --rootDir ../.."
   },
@@ -435,7 +434,6 @@
     "@types/node": "catalog:",
     "@types/pg": "^8.23.1",
     "@types/proper-lockfile": "^4.1.4",
-    "@types/react": "^19.3.0",
     "@voidzero-dev/vite-plus-prompts": "catalog:",
     "arktype": "catalog:",
     "ci-info": "catalog:",

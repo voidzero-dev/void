@@ -155,8 +155,7 @@ writeFileSync(
 environment.npm_config_registry = registry.origin;
 environment.NPM_CONFIG_REGISTRY = registry.origin;
 environment.PNPM_CONFIG_REGISTRY = registry.origin;
-const voidManifest = packages.find((pkg) => pkg.manifest.name === 'void').manifest;
-const version = voidManifest.version;
+const version = packages.find((pkg) => pkg.manifest.name === 'void').manifest.version;
 const managers = process.env.VOID_PACKED_PM ? [process.env.VOID_PACKED_PM] : ['npm', 'pnpm'];
 assert(managers.every((manager) => ['npm', 'pnpm'].includes(manager)));
 const frameworks = process.env.VOID_PACKED_FRAMEWORK
@@ -610,7 +609,6 @@ if (runtime.manifest.platformVersion !== ${JSON.stringify(version)}) throw new E
           );
           // KV and email are Cloudflare bindings.
           rmSync(join(fixture, 'routes'), { recursive: true });
-          mkdirSync(join(fixture, 'routes/api'), { recursive: true });
           writeFileSync(
             join(fixture, 'pages/form.tsx'),
             'export default function Form() {\n  return <h1>Form</h1>;\n}\n',

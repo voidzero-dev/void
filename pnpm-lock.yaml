@@ -964,9 +964,6 @@ importers:
       '@types/proper-lockfile':
         specifier: ^4.1.4
         version: 4.1.4
-      '@types/react':
-        specifier: ^19.3.0
-        version: 19.3.0
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
         version: 1.8.0
@@ -1519,9 +1516,6 @@ importers:
 
   playground/image-gen:
     dependencies:
-      hono:
-        specifier: 'catalog:'
-        version: 4.13.23
       react:
         specifier: 'catalog:'
         version: 19.3.1
