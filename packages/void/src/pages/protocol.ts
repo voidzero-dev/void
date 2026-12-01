@@ -479,8 +479,8 @@ export async function recoverPageHttpException(
 /**
  * The head for one boundary render: its `.server` companion's head() merged with the config
  * and middleware head, with the built-in title when none is set. An error page must still
- * render when that file fails, so any failure (import, head(), reading what it returned) is
- * logged and the default head applies.
+ * render when that file fails, so any failure (import, head(), reading what it returned, or
+ * a value the page payload or HTML head can't hold) is logged and the default head applies.
  */
 async function boundaryPageHead(
   c: CloudContext,
@@ -502,7 +502,11 @@ async function boundaryPageHead(
       const declared = (await load()).head?.(c, props);
       if (declared) {
         const head = build(declared, resolveRequestHead(c, configHead, middlewareHead, declared));
+        // Render here, inside the guard, so bad values fall back instead of failing the page.
         serializePageData({ head });
+        renderHeadToString(head);
+        renderHtmlAttrs(head);
+        renderBodyAttrs(head);
         return head;
       }
     } catch (failure) {

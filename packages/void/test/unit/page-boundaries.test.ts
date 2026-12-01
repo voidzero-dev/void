@@ -697,7 +697,11 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
   async function request(
     head: Head | undefined,
     status: number,
-    options: { middleware?: boolean; load?: () => Promise<{ head?: Head }> } = {},
+    options: {
+      middleware?: boolean;
+      load?: () => Promise<{ head?: Head }>;
+      headConfig?: HeadConfig;
+    } = {},
   ) {
     const app = new Hono<CloudEnv>();
     app.use(async (c, next) => {
@@ -719,7 +723,7 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
           },
         }),
         assets: async () => ({ css: '', body: '', preloads: '' }),
-        headConfig: { titleTemplate: '%s | Site' },
+        headConfig: options.headConfig ?? { titleTemplate: '%s | Site' },
         boundaryHeads: {
           'missing-plan': options.load ?? (async () => ({ head })),
           'error-plan': options.load ?? (async () => ({ head })),
@@ -780,6 +784,15 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
   });
   it('keeps the default title when the boundary exports no head()', async () => {
     expect(titleOf(await request(undefined, 404))).toBe('Not Found | Site');
+  });
+  it.each([
+    { name: 'a number title', head: { title: 404 } },
+    { name: 'a number meta content', head: { meta: [{ name: 'x-status', content: 404 }] } },
+    { name: 'a null link', head: { link: [null] } },
+  ])('keeps the 404 and default title when head() returns $name', async ({ head }) => {
+    const result = await request(() => head as unknown as HeadConfig, 404, { headConfig: {} });
+    expect(result.status).toBe(404);
+    expect(titleOf(result)).toBe('Not Found');
   });
   it.each(['head() throws', 'the module fails to load', 'reading its title throws'])(
     'still renders the error page when %s',
