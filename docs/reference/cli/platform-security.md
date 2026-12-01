@@ -43,7 +43,7 @@ The `never` rule skips deploy scans, rescans, sweeps, backfill, and local checks
 ```sh
 void platform security models [--default <id>] [--block <id,...>] [--unblock <id,...>] [--accept-provider-notice] [--plan] [--yes]
 void platform security models --provider <openai|anthropic> (--key-stdin | --remove-key) [--plan] [--yes]
-void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-usd <usd|auto>] [--plan] [--yes]
+void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>] [--plan] [--yes]
 void platform security budget [--platform-usd <n> | --platform-off] [--project-default-usd <n> | --project-caps <on|off>] [--plan] [--yes]
 void platform security budget --project <project-id> (--usd <n> | --clear) [--plan] [--yes]
 void platform security model <project-id> <model-id|--default> [--accept-provider-notice] [--plan] [--yes]
@@ -51,7 +51,7 @@ void platform security model <project-id> <model-id|--default> [--accept-provide
 
 **Models.** Accept the provider notice with `--accept-provider-notice` when choosing a third-party model. To bill your own OpenAI or Anthropic account, pipe the key from your password manager to `models --provider <name> --key-stdin --yes`. Void saves it after a successful test call. Use `--remove-key` to switch back. See [Use your own provider key](/guide/platform/administration/security-audits#own-provider-key).
 
-**Scan limits.** Set `--concurrency` to the number of scans the platform can run at once. Each Cloudflare model runs one scan at a time, so additional slots can serve different models. Set `--scan-timeout` in minutes. `--scan-input-tokens` caps the input tokens one scan may send, cached ones included. `--scan-usd` sets the [spend limit](/guide/platform/administration/security-audits#scan-spend-limit) of every scan; `auto` prices it from the token limits.
+**Scan limits.** Set `--concurrency` to the number of scans the platform can run at once. Each Cloudflare model runs one scan at a time, so additional slots can serve different models. Set `--scan-timeout` in minutes (5 to 60, default 60). `--scan-input-tokens` caps the input tokens one scan may send, cached ones included. `--scan-calls` caps the model calls of one scan (10 to 500, default 500). `--scan-usd` sets the [spend limit](/guide/platform/administration/security-audits#scan-spend-limit) of every scan; `auto` prices it from the token limits.
 
 **Budget.** Run `void platform security budget` to see this month’s spend and caps. Use `--platform-usd` to enable a platform cap or `--project-default-usd` to enable default project caps. Turn off the default with `--project-caps off`.
 

@@ -504,7 +504,7 @@ describe('refusals and caps before a call is sent', () => {
 
   it('stops the scan at the call, token and session caps', async () => {
     const cases: Array<[SecurityModelScan, string]> = [
-      [scanRow({ modelCalls: 80 }), 'scan_calls'],
+      [scanRow({ modelCalls: 500 }), 'scan_calls'],
       [scanRow({ tokensIn: 10_000_000 }), 'tokens'],
       [scanRow({ tokensOut: 120_000 }), 'tokens'],
     ];

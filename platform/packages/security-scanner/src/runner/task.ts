@@ -23,10 +23,16 @@ export const TASK_ENGINES = [
   'codex_sdk',
 ] as const satisfies ReadonlyArray<EngineId>;
 
-/** Spec §6.3: 40 turns per session, at most 10 verify sessions. */
+/**
+ * Spec §6.3: 40 turns per session, at most 10 verify sessions of at most 30 turns each.
+ * The planned worst case (40 + 10 x 30 = 340 calls; 360 for `standard`) stays under the
+ * default per-scan call limit (`modelCallsPerScan`, 500). Engine C does not read the turn
+ * limit; the proxy's 40-call session limit bounds it instead.
+ */
 export const TASK_LIMITS = {
   maxTurns: 40,
   maxVerify: 10,
+  maxVerifyTurns: 30,
   maxTaskBytes: 1024 * 1024,
   maxChangedFiles: 5000,
 } as const;

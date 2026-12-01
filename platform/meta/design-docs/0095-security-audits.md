@@ -566,6 +566,15 @@ T2 input, 5 seeded and 3 clean apps, 8 scans per model, runner at the final code
 | Cost per scan at list price        | median $0.74, max $1.34 | median $0.18, max $0.29            |
 | Wall time (bar p95 < 20 min)       | p95 19.2 min            | p95 15.7 min                       |
 
+- Live on staging (2026-11-30), a T3 first scan of the security smoke fixture (several real
+  unauthenticated routes, runtime copy on) ended `call_cap` at 80 calls twice, after
+  confirming the planted bug. The runner plans 1 hunt + 10 verify sessions, and nothing told
+  it about the proxy cap. The cap is now 500 (range 10 to 500) and each verify session has
+  at most 30 turns, so the planned worst case (40 + 10 x 30 = 340; 360 for `standard`) fits.
+  Engine C does not read the turn limit, so the proxy's 40-call session limit bounds it.
+  Staging ran about 9.3 s per call, so the default timeout is now 60 minutes: at 20 minutes
+  a scan would stop near 130 calls as `timed_out`, which keeps no findings. Saved policies
+  keep 80 calls and 20 minutes until `limits --scan-calls 500 --scan-timeout 60` raises them.
 - One unreadable verify session keeps that candidate as a lead and ends the scan
   `incomplete`; Engine B repairs harmless output slips (`coerce.ts`) and gets one retry for
   a bad report.
