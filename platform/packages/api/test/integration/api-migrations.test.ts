@@ -4389,11 +4389,13 @@ describe('POST /projects/:id/migrations/rename', () => {
     });
     mockCfApi({ queryD1: makeQueryD1(state) });
 
-    // Rollback re-checks access inside its locked transaction, right after
-    // `SELECT … FOR UPDATE` on the project row. That first check made with a
-    // transaction says rollback holds the lock, so /apply starts after it
-    // whatever the host speed is, and must wait for rollback to commit.
+    // Rollback locks the project row twice: once to create its lease, then
+    // again for the cutover. Each locked transaction re-checks access right
+    // after `SELECT … FOR UPDATE`. /apply must start during the second one:
+    // if it starts during the first, PostgreSQL can hand it the lock between
+    // the two, and it appends to the old active deployment.
     const requireCapability = projectAccess.requireProjectCapability;
+    let lockedChecks = 0;
     let locked = false;
     let lockTaken: () => void = () => {};
     const rollbackLocked = new Promise<void>((r) => {
@@ -4401,8 +4403,11 @@ describe('POST /projects/:id/migrations/rename', () => {
     });
     vi.spyOn(projectAccess, 'requireProjectCapability').mockImplementation(async (...args) => {
       if (args[0] instanceof PgTransaction) {
-        locked = true;
-        lockTaken();
+        lockedChecks += 1;
+        if (lockedChecks === 2) {
+          locked = true;
+          lockTaken();
+        }
       }
       return requireCapability(...args);
     });
