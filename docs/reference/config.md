@@ -372,7 +372,7 @@ If you need to remove a value that Void previously generated, remove it from the
 
 ### `deploy.cloudflare.mode`
 
-Direct Cloudflare deploys use `staged` by default: Void checks the new Worker before sending it production traffic. If Cloudflare cannot stage an existing Durable Object Worker, choose `atomic` after reviewing the pending Worker and database changes:
+Direct Cloudflare deploys use `staged` by default: Void checks the new Worker before sending it production traffic. If Cloudflare cannot stage a Worker with Durable Objects or Workflows, choose `atomic` after reviewing the pending Worker and database changes:
 
 ```ts
 // Inside defineConfig({ ... })

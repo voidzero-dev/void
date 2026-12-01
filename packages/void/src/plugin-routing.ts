@@ -58,6 +58,7 @@ import {
   SSR_SERVER_ENTRY_RELATIVE_PATHS,
   SSR_CLIENT_ENTRY_RELATIVE_PATHS,
 } from './ssr/entry.ts';
+import { scanWorkflowModules } from './workflows/scan.ts';
 
 const VIRTUAL_ROUTES_ID = 'virtual:void-routes';
 const VIRTUAL_CLIENT_WORKER_ID = 'virtual:void-client-worker';
@@ -192,6 +193,7 @@ export function routingPlugin(
   const normalizedMiddlewareDir = normalizePath(middlewareDir);
   const normalizedJobsDir = normalizePath(jobsDir);
   const normalizedQueuesDir = normalizePath(queuesDir);
+  const normalizedWorkflowsDir = normalizePath(join(root, 'workflows'));
   const normalizedEmailDir = normalizePath(emailDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   const ssrEntryAbsPaths = new Set(
@@ -1000,7 +1002,10 @@ export function routingPlugin(
         const authImportCreated =
           event === 'add' && authConfigStale && compileOptions.auth !== null;
 
+        const workflowChanged =
+          options.workflows && isInDirectory(normalizedPath, normalizedWorkflowsDir);
         const sourceConventionChanged =
+          workflowChanged ||
           isInDirectory(normalizedPath, normalizedRoutesDir) ||
           isInDirectory(normalizedPath, normalizedMiddlewareDir) ||
           isInDirectory(normalizedPath, normalizedJobsDir) ||
@@ -1016,6 +1021,11 @@ export function routingPlugin(
 
         const shouldRestart = await regenerateInOrder(async () => {
           invalidateSourceAnalysis(normalizedPath);
+          if (workflowChanged) {
+            // Cloudflare loads bindings and exported classes at startup. Ordinary step edits
+            // keep the same configuration and can use Vite's module updates.
+            return !isDeepStrictEqual(options.workflows, scanWorkflowModules(root));
+          }
           // Re-scan and invalidate the virtual module in ALL environments.
           // The route table virtual module lives in the workerd environment,
           // not the client — so we must iterate all environments.

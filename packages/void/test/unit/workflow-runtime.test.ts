@@ -128,11 +128,23 @@ describe('defineWorkflow', () => {
   it('rejects a runtime identity that differs from static analysis and invalid names', () => {
     const Welcome = defineWorkflow({ name: 'welcome', async run() {} });
     expect(() => Welcome.__bind('WORKFLOW_WELCOME', 'other')).toThrow('statically discoverable');
-    expect(() => defineWorkflow({ name: '123', async run() {} })).toThrow('name must contain');
+    expect(() => defineWorkflow({ name: '---', async run() {} })).toThrow('name must contain');
+    const Numeric = defineWorkflow({ name: '123', async run() {} });
+    expect(() => Numeric.__bind('WORKFLOW_123', '123')).not.toThrow();
   });
 });
 
 describe('defineWorkflowEntrypoint', () => {
+  it('rejects a plain class at definition time', () => {
+    class Plain {
+      async run() {}
+    }
+    // @ts-expect-error JavaScript callers can supply an ordinary class.
+    expect(() => defineWorkflowEntrypoint({ class: Plain })).toThrow(
+      'extending WorkflowEntrypoint',
+    );
+  });
+
   it('keeps the native class and infers params from its run annotation', async () => {
     class Importer extends WorkflowEntrypoint<Record<string, unknown>, { file: string }> {
       override async run(_event: Readonly<WorkflowEvent<{ file: string }>>, _step: WorkflowStep) {
@@ -146,7 +158,7 @@ describe('defineWorkflowEntrypoint', () => {
     await withRuntimeEnv({ WORKFLOW_IMPORT: workflow }, () =>
       Import.create({ params: { file: 'a.csv' } }),
     );
-    expectTypeOf(Import).toEqualTypeOf<WorkflowApi<typeof Importer, { file: string }>>();
+    expectTypeOf(Import).toEqualTypeOf<WorkflowApi<typeof Importer, Readonly<{ file: string }>>>();
     expect(workflow.create).toHaveBeenCalledWith({ params: { file: 'a.csv' } });
   });
 });

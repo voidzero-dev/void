@@ -1226,7 +1226,13 @@ type ResourceModuleEntry = {
  */
 function compileResourceModules(
   entries: ReadonlyArray<ResourceModuleEntry>,
-  options: { variable: string; directory: string; prefix: string; helpers: string },
+  options: {
+    variable: string;
+    directory: string;
+    prefix: string;
+    helpers: string;
+    validateWorkflowEnv?: boolean;
+  },
 ): ResourceModuleCode {
   const imports = entries
     .map(
@@ -1243,7 +1249,14 @@ function compileResourceModules(
         `const ${local} = ${options.variable}Module${index}.default;`,
         `if (typeof ${local}?.__bind !== "function") { throw new Error(${JSON.stringify(message)}); }`,
         `${local}.__bind(${JSON.stringify(bindingName)}${name !== undefined ? `, ${JSON.stringify(name)}` : ''});`,
-        `export const ${className} = ${local}.class;`,
+        options.validateWorkflowEnv
+          ? `export class ${className} extends ${local}.class {
+  async run(event, step) {
+    await _validateEnvOnce(this.env);
+    return withRuntimeEnv(this.env, () => super.run(event, step));
+  }
+}`
+          : `export const ${className} = ${local}.class;`,
       ].join('\n');
     })
     .join('\n');
@@ -1337,6 +1350,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     directory: 'workflows',
     prefix: 'workflows',
     helpers: 'defineWorkflow() or defineWorkflowEntrypoint()',
+    validateWorkflowEnv: Boolean(envSchemaModule),
   });
   const resourceModuleImports = [durableObjectModules.imports, workflowModules.imports]
     .filter(Boolean)

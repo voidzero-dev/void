@@ -50,7 +50,7 @@ export type RunDeployOptions = {
    * (CI / non-TTY, a blocker, a declined prompt). `--platform cloudflare` only.
    */
   requireEmail?: boolean;
-  /** Publish an existing Durable Object Worker atomically after explicit operator choice. */
+  /** Publish an existing Worker with Durable Objects or Workflows atomically after explicit operator choice. */
   atomic?: boolean;
   /**
    * Create or update this named Cloudflare Preview instead of deploying production.

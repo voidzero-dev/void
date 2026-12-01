@@ -35,7 +35,10 @@ export function planWorkflowAdditions(
   for (const module of modules) {
     const configured = existing.find((entry) => entry.binding === module.bindingName);
     if (configured) {
-      if (configured.class_name !== module.className || configured.script_name !== undefined) {
+      if (
+        configured.class_name !== module.className ||
+        (configured.script_name !== undefined && configured.script_name !== workerName)
+      ) {
         throw new Error(
           `workflows: binding '${module.bindingName}' is already configured for another Workflow, but workflows/ requires class '${module.className}'.`,
         );

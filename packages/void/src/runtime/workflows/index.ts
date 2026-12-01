@@ -1,22 +1,19 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
-import { isResourceName } from '../../shared/resource-name.ts';
+import { isWorkflowName } from '../../shared/resource-name.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import { requireRuntimeBinding, withRuntimeEnv } from '../env/runtime.ts';
 
 export type { WorkflowEvent, WorkflowStep };
 
-type NativeWorkflowClass = new (...args: Array<never>) => {
-  run(event: never, step: never): Promise<unknown>;
-};
+type NativeWorkflowClass = new (...args: Array<never>) => WorkflowEntrypoint<unknown, never>;
 
 /** Params type of a native class, read from its `run(event)` annotation. */
-export type NativeWorkflowParams<TClass extends NativeWorkflowClass> =
-  InstanceType<TClass> extends {
-    run(event: Readonly<WorkflowEvent<infer TParams>>, ...rest: Array<never>): unknown;
-  }
-    ? TParams
-    : unknown;
+export type NativeWorkflowParams<TClass extends NativeWorkflowClass> = Parameters<
+  InstanceType<TClass>['run']
+>[0] extends { payload: infer TParams }
+  ? TParams
+  : unknown;
 
 /** Context passed to a `defineWorkflow()` run function next to the event and step. */
 export type WorkflowContext<TEnv> = {
@@ -32,24 +29,32 @@ type WorkflowCreateArguments<TParams> = undefined extends TParams
   ? [options?: WorkflowCreateOptions<TParams>]
   : [options: WorkflowCreateOptions<TParams>];
 
-export type WorkflowApi<TClass, TParams> = {
+// Cloudflare delivers an empty object when create() omits params or a schema returns undefined.
+type WorkflowPayload<TParams> =
+  | Exclude<TParams, void>
+  | (undefined extends TParams ? Record<string, undefined> : never);
+
+export type WorkflowApi<TClass, TParams, TBindingParams = TParams> = {
   class: TClass;
   /** @internal Called by Void's generated Worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   /** Start a new instance. Params are validated when the definition has a `params` schema. */
   create(...args: WorkflowCreateArguments<TParams>): Promise<WorkflowInstance>;
-  create(binding: Workflow, ...args: WorkflowCreateArguments<TParams>): Promise<WorkflowInstance>;
+  create(
+    binding: Workflow<TBindingParams>,
+    ...args: WorkflowCreateArguments<TParams>
+  ): Promise<WorkflowInstance>;
   /** Start up to 100 instances. Each instance's params are validated first. */
   createBatch(
     instances: ReadonlyArray<WorkflowCreateOptions<TParams>>,
   ): Promise<WorkflowBatchCreateResult>;
   createBatch(
-    binding: Workflow,
+    binding: Workflow<TBindingParams>,
     instances: ReadonlyArray<WorkflowCreateOptions<TParams>>,
   ): Promise<WorkflowBatchCreateResult>;
   /** Get a handle to an existing instance. */
   get(id: string): Promise<WorkflowInstance>;
-  get(binding: Workflow, id: string): Promise<WorkflowInstance>;
+  get(binding: Workflow<TBindingParams>, id: string): Promise<WorkflowInstance>;
 };
 
 export type WorkflowRun<TParams, TEnv> = (
@@ -58,10 +63,10 @@ export type WorkflowRun<TParams, TEnv> = (
   context: WorkflowContext<TEnv>,
 ) => Promise<unknown>;
 
-export type WorkflowClass<TParams> = new (
+export type WorkflowClass<TParams, TEnv = Record<string, unknown>> = new (
   ctx: ExecutionContext,
-  env: Record<string, unknown>,
-) => WorkflowEntrypoint<Record<string, unknown>, TParams>;
+  env: TEnv,
+) => WorkflowEntrypoint<TEnv, TParams>;
 
 /** Error thrown by `create()` and `createBatch()` when params fail the definition's schema. */
 export class WorkflowParamsError extends Error {
@@ -97,13 +102,13 @@ function isWorkflowBinding<TOther>(value: Workflow | TOther): value is Workflow 
   );
 }
 
-function createWorkflowApi<TClass, TParams>(
+function createWorkflowApi<TClass, TParams, TBindingParams = TParams>(
   definitionName: string | undefined,
   workflowClass: TClass,
   schema: StandardSchemaV1 | undefined,
-): WorkflowApi<TClass, TParams> {
-  if (definitionName !== undefined && !isResourceName(definitionName)) {
-    throw new Error('workflows: name must contain a word starting with a letter.');
+): WorkflowApi<TClass, TParams, TBindingParams> {
+  if (definitionName !== undefined && !isWorkflowName(definitionName)) {
+    throw new Error('workflows: name must contain a letter or digit.');
   }
   let bindingName: string | undefined;
 
@@ -186,28 +191,23 @@ type WorkflowDefinitionBase = {
  * Define a Workflow from a run function. Void generates the Cloudflare
  * `WorkflowEntrypoint` class. Default-export the result from a file in `workflows/`.
  */
-export function defineWorkflow<
-  TSchema extends StandardSchemaV1,
-  TEnv extends Record<string, unknown> = Record<string, unknown>,
->(
+export function defineWorkflow<TSchema extends StandardSchemaV1, TEnv = Record<string, unknown>>(
   definition: WorkflowDefinitionBase & {
     /** Standard Schema that validates params in `create()` and `createBatch()`. */
     params: TSchema;
-    run: WorkflowRun<StandardSchemaV1.InferOutput<TSchema>, TEnv>;
+    run: WorkflowRun<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>;
   },
 ): WorkflowApi<
-  WorkflowClass<StandardSchemaV1.InferOutput<TSchema>>,
-  StandardSchemaV1.InferInput<TSchema>
+  WorkflowClass<WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>, TEnv>,
+  StandardSchemaV1.InferInput<TSchema>,
+  WorkflowPayload<StandardSchemaV1.InferOutput<TSchema>>
 >;
-export function defineWorkflow<
-  TParams = unknown,
-  TEnv extends Record<string, unknown> = Record<string, unknown>,
->(
+export function defineWorkflow<TParams = unknown, TEnv = Record<string, unknown>>(
   definition: WorkflowDefinitionBase & {
     params?: undefined;
-    run: WorkflowRun<TParams, TEnv>;
+    run: WorkflowRun<WorkflowPayload<TParams>, TEnv>;
   },
-): WorkflowApi<WorkflowClass<TParams>, TParams>;
+): WorkflowApi<WorkflowClass<WorkflowPayload<TParams>, TEnv>, TParams, WorkflowPayload<TParams>>;
 export function defineWorkflow(
   definition: WorkflowDefinitionBase & {
     params?: StandardSchemaV1;
@@ -230,20 +230,25 @@ export function defineWorkflow(
   return createWorkflowApi(definition.name, VoidWorkflow, definition.params);
 }
 
+// A native class receives Cloudflare's event as declared in its own run method.
+type NativeWorkflowInput<TParams> =
+  Record<string, never> extends TParams ? TParams | undefined : Exclude<TParams, void>;
+
 /**
  * Register a native Cloudflare `WorkflowEntrypoint` class without changing it.
  * Default-export the result from a file in `workflows/`.
  */
-export function defineWorkflowEntrypoint<
-  TClass extends NativeWorkflowClass,
-  TParams = NativeWorkflowParams<TClass>,
->(
-  definition: WorkflowDefinitionBase & {
-    class: TClass;
-  },
-): WorkflowApi<TClass, TParams> {
-  if (typeof definition.class !== 'function') {
-    throw new Error('workflows: defineWorkflowEntrypoint() requires a class.');
+export function defineWorkflowEntrypoint<TClass extends NativeWorkflowClass>(
+  definition: WorkflowDefinitionBase & { class: TClass },
+): WorkflowApi<
+  TClass,
+  NativeWorkflowInput<NativeWorkflowParams<TClass>>,
+  NativeWorkflowParams<TClass>
+> {
+  if (!(definition.class?.prototype instanceof WorkflowEntrypoint)) {
+    throw new Error(
+      'workflows: defineWorkflowEntrypoint() requires a class extending WorkflowEntrypoint.',
+    );
   }
   return createWorkflowApi(definition.name, definition.class, undefined);
 }

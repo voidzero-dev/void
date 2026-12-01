@@ -56,7 +56,7 @@ export const POST = defineHandler(async () => {
 });
 ```
 
-`create()` accepts the same options as Cloudflare's [`Workflow.create()`](https://developers.cloudflare.com/workflows/build/workers-api/#create), such as `id` and `retention`. Use `createBatch()` to start up to 100 instances at once. Both methods require `params` when your definition requires a payload.
+`create()` accepts the same options as Cloudflare's [`Workflow.create()`](https://developers.cloudflare.com/workflows/build/workers-api/#create), such as `id` and `retention`. Use `createBatch()` to start up to 100 instances at once. Both methods require `params` when your definition requires a payload. If you omit optional params, Cloudflare delivers an empty object as `event.payload`. A schema can supply a different default.
 
 Check on an instance with `get()`:
 
@@ -99,7 +99,7 @@ Invalid params throw a `WorkflowParamsError`. Its `issues` list each message and
 
 ## Native Workflow classes
 
-Use `defineWorkflowEntrypoint()` to keep a class that extends Cloudflare's `WorkflowEntrypoint`. Void binds and exports the class without changing it, and reads the params type from its `run` method:
+Use `defineWorkflowEntrypoint()` to keep a class that extends Cloudflare's `WorkflowEntrypoint`. Void reads the params type from the class’s `run` method:
 
 ```ts
 // workflows/report.ts
@@ -127,9 +127,9 @@ Void derives the names from the file's path in `workflows/`, joining directories
 - the exported `SendWelcomeWorkflow` class
 - a Cloudflare Workflow named `<worker-name>-send-welcome`, since Workflow names must be unique within your Cloudflare account
 
-`workflows/order/notifications.ts` creates `WORKFLOW_ORDER_NOTIFICATIONS`, `OrderNotificationsWorkflow`, and `<worker-name>-order-notifications`. Each Workflow must have a unique name.
+`workflows/order/notifications.ts` creates `WORKFLOW_ORDER_NOTIFICATIONS`, `OrderNotificationsWorkflow`, and `<worker-name>-order-notifications`. A path that starts with a digit, such as `2026-report.ts`, exports the class `Workflow2026Report` and uses the binding `WORKFLOW_2026_REPORT`. Each Workflow must have a unique name.
 
-Instances belong to the Workflow name. Renaming the file or the Worker starts a new, empty Workflow, and instances of the old one stop running. To move a file without changing its name, run `void info` first and add the name it suggests:
+Instances belong to the Workflow name. Changing the generated Workflow name directs new instances to a different Workflow. To move a file without changing its name, run `void info` first and add the name it suggests:
 
 ```ts
 export const Onboarding = defineWorkflow({
@@ -140,7 +140,7 @@ export const Onboarding = defineWorkflow({
 });
 ```
 
-`name` must be a static string containing words that start with a letter. To choose the Cloudflare Workflow name yourself, add an entry for the generated binding and class in `void.config.ts`:
+`name` must be a static string containing at least one ASCII letter or digit. To choose the Cloudflare Workflow name yourself, add an entry for the generated binding and class in `void.config.ts`:
 
 ```ts
 // void.config.ts
@@ -160,5 +160,7 @@ If the generated Cloudflare Workflow name exceeds 64 characters, use this entry 
 ## Deployment support
 
 Workflows are available on the Workers Free plan, within [Cloudflare's Workflows limits](https://developers.cloudflare.com/workflows/reference/limits/). Deploy to your own Cloudflare account with `void deploy --platform cloudflare`.
+
+If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 
 Void platforms do not support Workflows yet: `void deploy` to a Void platform stops with an error while `workflows/` contains modules. Workflows are also unavailable in meta-framework apps and on Node.js, Bun, and Deno.

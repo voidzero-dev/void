@@ -10,11 +10,16 @@ import {
   inferWebSocketResourceName,
 } from '../router/websocket.ts';
 import { inferWorkflowResourceName } from '../workflows/scan.ts';
+import type { WorkflowModule } from '../workflows/scan.ts';
 import type { InfoArgs } from './info-args.ts';
 
 export type PersistentResourceInfo = {
   file: string;
-  definition: 'defineDurableState' | 'defineRoom' | 'defineWebSocket' | 'defineWorkflow';
+  definition:
+    | 'defineDurableState'
+    | 'defineRoom'
+    | 'defineWebSocket'
+    | WorkflowModule['definition'];
   name: string;
   nameSource: 'inferred' | 'explicit';
   className: string;
@@ -138,7 +143,7 @@ export function getProjectInfo(root: string): ProjectInfo {
     })),
     ...analysis.workflows.map((module) => ({
       file: relative(root, module.filePath),
-      definition: 'defineWorkflow' as const,
+      definition: module.definition,
       name: module.name ?? inferWorkflowResourceName(module.relativePath),
       nameSource: module.name === undefined ? ('inferred' as const) : ('explicit' as const),
       className: module.className,

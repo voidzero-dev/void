@@ -56,6 +56,7 @@ describe('scanWorkflowModules', () => {
       {
         filePath: toSlash(join(root, 'workflows', 'send-welcome.ts')),
         relativePath: 'send-welcome.ts',
+        definition: 'defineWorkflow',
         bindingName: 'WORKFLOW_SEND_WELCOME',
         className: 'SendWelcomeWorkflow',
         resourceName: 'send-welcome',
@@ -69,11 +70,25 @@ describe('scanWorkflowModules', () => {
       {
         filePath: toSlash(join(root, 'workflows', 'order', 'notifications.ts')),
         relativePath: 'order/notifications.ts',
+        definition: 'defineWorkflow',
         bindingName: 'WORKFLOW_ORDER_NOTIFICATIONS',
         className: 'OrderNotificationsWorkflow',
         resourceName: 'order-notifications',
       },
     ]);
+  });
+
+  it('discovers local value exports aliased to default', () => {
+    const source = `import { defineWorkflow } from 'void/workflows';
+const Job = defineWorkflow({ name: 'daily', async run() {} });`;
+    const root = createRoot({
+      'digest.ts': `${source}\nexport { Job, Job as default };`,
+      'types.ts': `${source}\nexport { type Job as default };`,
+      'other.ts': `${source}\nexport { Job as default } from './digest';`,
+    });
+    expect(scanWorkflowModules(root).map(({ relativePath, name }) => [relativePath, name])).toEqual(
+      [['digest.ts', 'daily']],
+    );
   });
 
   it('ignores files and directories starting with an underscore', () => {
@@ -161,6 +176,9 @@ describe('Cloudflare Workflow names', () => {
       class_name: 'WelcomeWorkflow',
     };
     expect(planWorkflowAdditions([authored], modules, 'app')).toEqual([
+      { name: 'app-import', binding: 'WORKFLOW_IMPORT', class_name: 'ImportWorkflow' },
+    ]);
+    expect(planWorkflowAdditions([{ ...authored, script_name: 'app' }], modules, 'app')).toEqual([
       { name: 'app-import', binding: 'WORKFLOW_IMPORT', class_name: 'ImportWorkflow' },
     ]);
     expect(planWorkflowAdditions([], [], 'app')).toEqual([]);

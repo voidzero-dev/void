@@ -894,7 +894,7 @@ export type CloudflareVersionActivationOptions = {
     activeVersionId: string,
     bindings: ReadonlyArray<{ name: string; type: 'secret_text' | 'secret_key' }>,
   ) => Promise<boolean> | boolean;
-  /** Explicitly publish an existing Durable Object Worker in one atomic operation. */
+  /** Explicitly publish an existing Worker in one atomic operation. */
   atomic?: boolean;
   /**
    * Plaintext secrets to attach only to the uploaded candidate version. Supplying every remote

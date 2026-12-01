@@ -406,7 +406,7 @@
             "mode": {
               "type": "string",
               "enum": ["staged", "atomic"],
-              "description": "Staged is the default and verifies readiness before traffic. Atomic publishes a Durable Object Worker directly and verifies readiness afterward."
+              "description": "Staged is the default and verifies readiness before traffic. Atomic publishes a Worker with Durable Objects or Workflows directly and verifies readiness afterward."
             }
           },
           "additionalProperties": false

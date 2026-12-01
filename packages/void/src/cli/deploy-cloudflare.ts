@@ -110,13 +110,13 @@ export async function runCloudflareDeploy(
     resolveCloudflareStaticPreset(root, voidConfig, options) ??
     (await resolveCloudflareVoidStaticPreset(root, voidConfig));
   if (staticPreset) {
-    if (atomic) {
-      log.error('deploy: atomic deployment is only for Workers with Durable Objects.');
+    if (atomic && options.preview !== undefined) {
+      log.error('deploy: --atomic is unavailable for static previews.');
       return exit(1);
     }
     return runCloudflareStaticDeploy(
       root,
-      options,
+      { ...options, atomic },
       voidConfig,
       staticPreset,
       cliLog,

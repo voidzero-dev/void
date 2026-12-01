@@ -9,6 +9,7 @@ export type WorkflowModule = {
   filePath: string;
   /** Path relative to `workflows/`, with `/` separators. */
   relativePath: string;
+  definition: 'defineWorkflow' | 'defineWorkflowEntrypoint';
   bindingName: string;
   className: string;
   /** Kebab-case resource name. Cloudflare Workflow names are derived from it. */
@@ -51,7 +52,7 @@ export function deriveWorkflowResourceIdentity(
   const classBase = parts.map((part) => part[0].toUpperCase() + part.slice(1)).join('');
   return {
     bindingName: `WORKFLOW_${parts.join('_').toUpperCase()}`,
-    className: `${classBase}Workflow`,
+    className: /^\d/.test(classBase) ? `Workflow${classBase}` : `${classBase}Workflow`,
     resourceName: parts.join('-').toLowerCase(),
   };
 }
@@ -78,10 +79,10 @@ export function scanWorkflowModules(root: string): Array<WorkflowModule> {
     return [];
   }
 
-  const modules = listWorkflowFiles(directory).flatMap((relativePath) => {
+  const modules = listWorkflowFiles(directory).flatMap<WorkflowModule>((relativePath) => {
     const filePath = join(directory, relativePath);
     const definition = deriveFromSource(filePath, 'workflow-definition', (source) =>
-      readResourceDefinition(filePath, source, WORKFLOW_HELPERS, { requireImportedHelper: true }),
+      readResourceDefinition(filePath, source, WORKFLOW_HELPERS, 'workflows'),
     );
     if (!definition) {
       return [];
@@ -95,6 +96,10 @@ export function scanWorkflowModules(root: string): Array<WorkflowModule> {
       {
         filePath,
         relativePath,
+        definition:
+          definition.helper === 'defineWorkflowEntrypoint'
+            ? 'defineWorkflowEntrypoint'
+            : 'defineWorkflow',
         ...deriveWorkflowResourceIdentity(resourceName),
         ...(name === undefined ? {} : { name }),
       },

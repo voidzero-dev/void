@@ -24,6 +24,7 @@ import {
   resolveGeneratedDeployConfigPathDefault,
 } from './deploy-artifact-validation.ts';
 import { DEPLOY_BINDING_IDENTITY_FIELDS, bindingIdentityKey } from './deploy-binding-snapshot.ts';
+import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
 import { log, getExitCode, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
@@ -60,6 +61,7 @@ export async function buildCloudflareWorker(input: {
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
   generatedConfigPath: string;
+  previousWorkflowVersionId?: string;
   prepareBuildOutput: () => ReturnType<typeof prepareCfBuildOutput>;
 }> {
   const { root, voidConfig, deps, exit, atomic, frameworkPreset, detectedFramework } = input;
@@ -175,13 +177,20 @@ export async function buildCloudflareWorker(input: {
     deps.resolveGeneratedConfigPath ??
     ((projectRoot) => readGeneratedDeployConfig(projectRoot).path)
   )(root);
-  if (atomic && !Array.isArray(parseRootWranglerConfig(lifecycleConfigPath).migrations)) {
-    log.error(
-      'deploy: atomic deployment is only for Workers with Durable Object migration history.',
-    );
-    return exit(1);
-  }
+  let previousWorkflowVersionId: string | undefined;
   try {
+    if (
+      atomic &&
+      !Array.isArray(parseRootWranglerConfig(lifecycleConfigPath).migrations) &&
+      !input.preflight.expectedWorkflows.some(
+        (workflow) => workflow.script_name === undefined || workflow.script_name === workerName,
+      )
+    ) {
+      previousWorkflowVersionId = await activeWorkflowVersionForRemoval(
+        { runWrangler, configPath, workerName, accountId },
+        deps.readExistingWorker,
+      );
+    }
     deduplicateGeneratedCompatibilityFlags(lifecycleConfigPath, configPath);
     await (deps.assertDurableObjectLifecycle ?? assertCloudflareDurableObjectLifecycleSupported)({
       runWrangler,
@@ -370,5 +379,11 @@ export async function buildCloudflareWorker(input: {
     }
     await preflight.dispose();
   }
-  return { migrations, d1MigrateToken, generatedConfigPath, prepareBuildOutput };
+  return {
+    migrations,
+    d1MigrateToken,
+    generatedConfigPath,
+    previousWorkflowVersionId,
+    prepareBuildOutput,
+  };
 }

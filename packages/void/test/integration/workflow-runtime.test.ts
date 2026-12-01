@@ -13,6 +13,8 @@ const temporary = mkdtempSync(join(tmpdir(), 'void-workflow-runtime-'));
 type Runtime = { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 let runtime: Runtime;
 
+afterAll(() => rmSync(temporary, { recursive: true, force: true }));
+
 const ROUTE_STUBS = `
 export const scheduled = async () => {};
 export const __voidCollectPrerenderPaths = async () => [];
@@ -130,7 +132,6 @@ export default { async fetch(request) {
 
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
   });
 
   it('starts an instance from a route and runs its steps with the Worker env', async () => {
@@ -159,6 +160,68 @@ export default { async fetch(request) {
       error: 'workflows: invalid params: name: name is required',
     });
   });
+});
+
+describe('Workflow environment validation on a cold Worker', () => {
+  it.each(['defineWorkflow', 'defineWorkflowEntrypoint'])(
+    'prepares async env validators for %s before its first step',
+    async (helper) => {
+      const envPath = join(root, 'packages/void/src/runtime/env/public.ts');
+      const schema = file(
+        'env-' + helper + '.ts',
+        `
+import { defineEnv } from ${JSON.stringify(envPath)};
+export default defineEnv({ VALUE: { '~standard': {
+  version: 1, vendor: 'test', async validate(value) { return { value: Number(value) }; }
+} } });
+`,
+      );
+      const definition = file(
+        'cold-' + helper + '.ts',
+        `
+import { WorkflowEntrypoint } from 'cloudflare:workers';
+import { env } from ${JSON.stringify(envPath)};
+import { defineWorkflow, defineWorkflowEntrypoint } from ${JSON.stringify(runtimePath)};
+async function run(event, step) {
+  const value = env.VALUE;
+  return step.do('read', async () => value + 1);
+}
+${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'class Cold extends WorkflowEntrypoint { run(event, step) { return run(event, step); } } export default defineWorkflowEntrypoint({ class: Cold });'}
+`,
+      );
+      const output = await buildWorker(
+        'cold-' + helper,
+        'export default { fetch: () => new Response() };',
+        {
+          envSchemaModule: { importPath: schema, helperPath: envPath },
+          workflows: [{ bindingName: 'COLD', className: 'ColdWorkflow', filePath: definition }],
+        },
+      );
+      const worker = new Miniflare(
+        convertV4MiniflareOptions({
+          compatibilityDate: '2026-07-01',
+          compatibilityFlags: ['nodejs_compat'],
+          modules: true,
+          modulesRoot: output,
+          scriptPath: join(output, 'worker.mjs'),
+          bindings: { VALUE: '41' },
+          workflows: { COLD: { name: 'cold', className: 'ColdWorkflow' } },
+        }),
+      );
+      try {
+        const { COLD } = await worker.getBindings<{ COLD: Workflow }>();
+        const instance = await COLD.create();
+        await expect
+          .poll(async () => (await instance.status()).status, {
+            timeout: 5000,
+          })
+          .toMatch(/^(complete|errored)$/);
+        expect(await instance.status()).toMatchObject({ status: 'complete', output: 42 });
+      } finally {
+        await worker.dispose();
+      }
+    },
+  );
 });
 
 describe('convention modules without a definition default export', () => {

@@ -5,8 +5,10 @@ import {
   isIdentifier,
   isMemberExpression,
   isObjectExpression,
+  moduleExportName,
 } from './ast.ts';
 import type {
+  AstExportNamedDeclaration,
   AstImportDeclaration,
   AstImportNamespaceSpecifier,
   AstImportSpecifier,
@@ -14,7 +16,7 @@ import type {
   AstProgram,
   AstVariableDeclaration,
 } from './ast.ts';
-import { isResourceName } from './resource-name.ts';
+import { isResourceName, isWorkflowName } from './resource-name.ts';
 import { staticLiteral, unwrapStaticExpression } from './static-exports.ts';
 
 /** Inspect default helper definitions without running application code. */
@@ -22,7 +24,7 @@ export function readResourceDefinition(
   filename: string,
   source: string,
   helpers: ReadonlySet<string>,
-  options?: { requireImportedHelper?: boolean },
+  convention?: 'workflows',
 ): { helper: string; options?: AstNode; name?: string } | null {
   let program: AstProgram;
   try {
@@ -36,6 +38,7 @@ export function readResourceDefinition(
   const importedHelpers = new Map<string, string>();
   const namespaces = new Map<string, ReadonlySet<string>>();
   const bindings = new Set<string>();
+  let defaultExport: AstNode | undefined;
   function recordBindings(node: AstNode | undefined): void {
     if (isIdentifier(node)) {
       bindings.add(node.name);
@@ -56,6 +59,22 @@ export function readResourceDefinition(
     }
   }
   for (const statement of program.body ?? []) {
+    if (statement.type === 'ExportDefaultDeclaration') {
+      defaultExport = statement.declaration as AstNode;
+    } else if (
+      convention === 'workflows' &&
+      statement.type === 'ExportNamedDeclaration' &&
+      !statement.source &&
+      statement.exportKind !== 'type'
+    ) {
+      const named = statement as AstExportNamedDeclaration;
+      const specifier = named.specifiers?.find(
+        (item) => item.exportKind !== 'type' && moduleExportName(item.exported) === 'default',
+      );
+      if (specifier) {
+        defaultExport = specifier.local;
+      }
+    }
     if (statement.type === 'ImportDeclaration') {
       const declaration = statement as AstImportDeclaration;
       const source = declaration.source.value;
@@ -156,9 +175,12 @@ export function readResourceDefinition(
         continue;
       }
       const value = staticLiteral(resolve(valueNode));
-      if (!isResourceName(value)) {
+      const validName = convention === 'workflows' ? isWorkflowName : isResourceName;
+      if (!validName(value)) {
+        const requirement =
+          convention === 'workflows' ? 'a letter or digit' : 'a word starting with a letter';
         throw new Error(
-          `${filename}: resource name must be a static string containing a word starting with a letter.`,
+          `${filename}: resource name must be a static string containing ${requirement}.`,
         );
       }
       name = { present: true, value };
@@ -167,8 +189,7 @@ export function readResourceDefinition(
     return name;
   }
 
-  const statement = program.body?.find((node) => node.type === 'ExportDefaultDeclaration');
-  const declaration = unwrapStaticExpression(statement?.declaration as AstNode | undefined);
+  const declaration = unwrapStaticExpression(defaultExport);
   const call = resolve(isIdentifier(declaration) ? definitions.get(declaration.name) : declaration);
   if (!isCallExpression(call)) {
     return null;
@@ -178,7 +199,7 @@ export function readResourceDefinition(
   if (isIdentifier(callee)) {
     helper =
       importedHelpers.get(callee.name) ??
-      (!options?.requireImportedHelper && helpers.has(callee.name) ? callee.name : undefined);
+      (convention !== 'workflows' && helpers.has(callee.name) ? callee.name : undefined);
   } else if (isMemberExpression(callee) && isIdentifier(callee.object)) {
     const property =
       !callee.computed && isIdentifier(callee.property)

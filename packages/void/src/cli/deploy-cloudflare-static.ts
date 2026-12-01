@@ -27,6 +27,8 @@ import { hasEmailHandlers } from '../router/email.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
+import { createActiveSecretPinner } from './cf-version-runner.ts';
+import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
@@ -38,6 +40,7 @@ import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-aut
 import {
   discoverRootWranglerConfig,
   activateCloudflareVersionWithProgress,
+  activeWorkflowVersionForRemoval,
   assertCloudflareDeployTargetUnchanged,
   cloudflareCandidateActivationOptions,
   confirmCloudflareDeployAuthentication,
@@ -394,6 +397,18 @@ export async function runCloudflareStaticDeploy(
   }
   const rootConfig = parseRootWranglerConfig(configPath);
   const workerName = readWranglerTopLevelString(rootConfig, 'name') ?? deriveWorkerName(root);
+  let previousWorkflowVersionId: string | undefined;
+  if (options.atomic) {
+    try {
+      previousWorkflowVersionId = await activeWorkflowVersionForRemoval(
+        { runWrangler, configPath, workerName, accountId },
+        deps.readExistingWorker,
+      );
+    } catch (error) {
+      log.error(getErrorMessage(error));
+      return exit(1);
+    }
+  }
   printDeployContext(
     workerName,
     options.preview === undefined ? 'Cloudflare' : `Cloudflare Preview ${options.preview}`,
@@ -583,6 +598,7 @@ export async function runCloudflareStaticDeploy(
         assertUploaderStillPinned,
         approvedKv: [],
         staticAssetsBinding: 'ASSETS',
+        previousWorkflowVersionId,
         queueConsumerCleanup,
       }),
       runWrangler: activationRunner,
@@ -594,9 +610,25 @@ export async function runCloudflareStaticDeploy(
         ...(existingWorker ? { preserve: true } : {}),
       }),
       assetsDirectoryOverride: stagedAssetsDirectory,
+      ...(options.atomic
+        ? {
+            atomic: true,
+            pinActiveSecrets: createActiveSecretPinner({
+              output: cfOutput,
+              handoffPending: false,
+              requiredNames: [],
+            }),
+          }
+        : {}),
     },
   ).finally(() => cfOutput?.dispose());
   if (!execution.ok) {
+    if (
+      execution.reason === 'atomic-readiness-failed' ||
+      execution.reason === 'atomic-readiness-access-denied'
+    ) {
+      clearCloudflareCandidate(root);
+    }
     await reportCloudflareActivationFailure(
       reporter,
       formatCloudflareActivationError(execution),

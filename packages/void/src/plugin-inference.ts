@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join, toSlash } from 'pathslash';
+import { join, relative, toSlash } from 'pathslash';
 import { globSync } from 'tinyglobby';
 import { applyBindingOverrides } from './application-features.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
@@ -164,11 +164,21 @@ export function inferProjectBindings(
   const routesPrefix = `${toSlash(paths.routesDir).replace(/\/$/, '')}/`;
   const pagesDir = toSlash(paths.pagesDir);
   const pagesPrefix = pagesDir.endsWith('/') ? pagesDir : `${pagesDir}/`;
-  const scanSourceFiles = (dirPath: string): Array<string> =>
-    globSync(conventionFileGlobs(dirPath, SOURCE_GLOB, paths.routesDir), {
-      cwd: dirPath,
-      absolute: true,
-    });
+  const workflowsDir = join(root, 'workflows');
+  const scanSourceFiles = (dirPath: string): Array<string> => {
+    const patterns = conventionFileGlobs(dirPath, SOURCE_GLOB, paths.routesDir);
+    if (hasWorkflows) {
+      // Workflow modules also accept .cts and .cjs. Match step helpers with those
+      // extensions even when a custom scan directory starts above or inside workflows/.
+      const prefix = relative(dirPath, workflowsDir);
+      if (dirPath.startsWith(`${workflowsDir}/`)) {
+        patterns.push('**/*.{cts,cjs}');
+      } else if (prefix !== '..' && !prefix.startsWith('../')) {
+        patterns.push(join(prefix, '**/*.{cts,cjs}'));
+      }
+    }
+    return globSync(patterns, { cwd: dirPath, absolute: true });
+  };
   const addFile = (file: string): void => {
     const normalizedFile = toSlash(file);
     if (scannedFiles.has(normalizedFile)) {

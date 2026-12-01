@@ -412,6 +412,33 @@ describe('inferProjectBindings', () => {
     expect(inferProjectBindings(root).needsD1).toBe(false);
   });
 
+  it('infers bindings in .cts Workflow definitions and .cjs step helpers', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'workflows'));
+    writeFileSync(
+      join(root, 'workflows', 'summary.cts'),
+      `import { defineWorkflow } from 'void/workflows';
+import { kv } from 'void/kv';
+import { read } from './_storage.cjs';
+export default defineWorkflow({ async run(event, step, { env }) {
+  return step.do('read', async () => [await kv.get('key'), await read(env)]);
+} });`,
+    );
+    writeFileSync(
+      join(root, 'workflows', '_storage.cjs'),
+      "exports.read = (env) => env.STORAGE.get('key');",
+    );
+    expect(inferProjectBindings(root)).toMatchObject({ needsKV: true, needsR2: true });
+    expect(inferProjectBindings(root, undefined, ['.'])).toMatchObject({
+      needsKV: true,
+      needsR2: true,
+    });
+    expect(inferProjectBindings(root, undefined, ['src'])).toMatchObject({
+      needsKV: false,
+      needsR2: false,
+    });
+  });
+
   it('detects live from a stream module outside the default directories only when scanned', () => {
     const root = createTempRoot();
     mkdirSync(join(root, 'routes'), { recursive: true });

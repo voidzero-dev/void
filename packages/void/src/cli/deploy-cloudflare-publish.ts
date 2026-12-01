@@ -124,6 +124,7 @@ export async function publishCloudflareWorker(input: {
         initialCloudflareCandidate,
         assertUploaderStillPinned,
         approvedKv: approvedHandoffKv,
+        previousWorkflowVersionId: input.build.previousWorkflowVersionId,
         queueConsumerCleanup,
       }),
       runWrangler: activationRunner,

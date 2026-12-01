@@ -756,7 +756,7 @@ describe('Cloudflare activation diagnostics', () => {
     expect(message).toContain('CF_ACCESS_READINESS_ORIGIN=https://dashboard.example.com');
     expect(message).toContain('only if you control this hostname and it serves this Worker');
     expect(message).toContain(
-      'For a Worker with Durable Object migration history, `void deploy --platform cloudflare --atomic`',
+      'For a Worker with Durable Object migration history or a local Workflow, `void deploy --platform cloudflare --atomic`',
     );
     expect(message).toContain('still exits with an error');
     expect(message).toContain('traffic was restored to the previous version');
@@ -1732,12 +1732,18 @@ describe('existing Cloudflare site handoff', () => {
     expect(lookups).toEqual([{ ok: true, subdomain: 'team.fed' }]);
   });
 
-  it('refuses an atomic deploy when the Worker has no Durable Object migration history', async () => {
+  it('refuses an atomic deploy for a Worker that only binds an external Workflow', async () => {
     const root = site();
     const activateVersion = vi.fn();
     const assertDurableObjectLifecycle = vi.fn();
     const { deps } = harness({
       runBuild: () => build(root),
+      readExistingWorker: async () => ({
+        ...existing,
+        bindings: [
+          { type: 'workflow', name: 'EXTERNAL', workflow_name: 'shared', script_name: 'other' },
+        ],
+      }),
       activateVersion,
       assertDurableObjectLifecycle,
     });
@@ -1747,9 +1753,7 @@ describe('existing Cloudflare site handoff', () => {
         runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
       expect(output).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'atomic deployment is only for Workers with Durable Object migration history',
-        ),
+        expect.stringContaining('Durable Object migration history or a local Workflow'),
       );
       expect(activateVersion).not.toHaveBeenCalled();
       expect(assertDurableObjectLifecycle).not.toHaveBeenCalled();
@@ -1757,6 +1761,84 @@ describe('existing Cloudflare site handoff', () => {
       output.mockRestore();
     }
   });
+
+  it.each(['add', 'remove', 'remove to static'] as const)(
+    'supports the %s operation for a local Workflow in an atomic deployment',
+    async (operation) => {
+      const root = site();
+      const configPath = join(root, 'wrangler.jsonc');
+      const config = parseRootWranglerConfig(configPath);
+      config.preview_urls = false;
+      if (operation === 'add') {
+        mkdirSync(join(root, 'workflows'));
+        writeFileSync(
+          join(root, 'workflows/notify.ts'),
+          "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        );
+      }
+      writeFileSync(configPath, JSON.stringify(config));
+      if (operation === 'remove to static') {
+        mkdirSync(join(root, 'dist'));
+        writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+      }
+      const readExistingWorker = vi.fn().mockResolvedValue({
+        ...existing,
+        bindings: [
+          {
+            type: 'workflow',
+            name: 'WORKFLOW_NOTIFY',
+            workflow_name: 'site-notify',
+            class_name: 'NotifyWorkflow',
+          },
+        ],
+      });
+      const activateVersion = vi
+        .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
+        .mockResolvedValue({
+          ok: true,
+          versionId: 'new',
+          previousVersionId: existing.versionId,
+          previewUrl: 'https://site.example.com',
+        });
+      const { deps } = harness({
+        runBuild: () => {
+          build(root);
+          if (operation === 'add') {
+            const path = join(root, 'dist/ssr/wrangler.json');
+            writeFileSync(
+              path,
+              JSON.stringify({
+                ...parseRootWranglerConfig(path),
+                workflows: [
+                  { name: 'site-notify', binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow' },
+                ],
+              }),
+            );
+          }
+        },
+        readExistingWorker,
+        verifyDeployConfig: verifyGeneratedDeployConfig,
+        activateVersion,
+      });
+      await runCloudflareDeploy(
+        root,
+        {
+          platform: 'cloudflare',
+          atomic: true,
+          ...(operation === 'remove to static' ? { dir: 'dist' } : {}),
+        },
+        silentCliLog,
+        deps,
+      );
+      expect(readExistingWorker).toHaveBeenCalledTimes(operation === 'add' ? 0 : 1);
+      expect(activateVersion).toHaveBeenCalledWith(
+        expect.objectContaining({
+          atomic: true,
+          expectedPreviousVersionId: operation === 'add' ? undefined : existing.versionId,
+        }),
+      );
+    },
+  );
 
   it('allows an explicit atomic deploy after the Durable Object migration preflight', async () => {
     const root = site();

@@ -320,6 +320,26 @@ export function createCfActivationRunner(options: {
   });
 }
 
+/** Pin the active version when its local Workflow qualifies a removal for atomic publication. */
+export async function activeWorkflowVersionForRemoval(
+  options: Parameters<typeof readExistingCloudflareWorker>[0],
+  readWorker: typeof readExistingCloudflareWorker = readExistingCloudflareWorker,
+): Promise<string> {
+  const active = await readWorker(options);
+  const ownsWorkflow = active.bindings.some(
+    (binding) =>
+      binding.type === 'workflow' &&
+      typeof binding.class_name === 'string' &&
+      (binding.script_name === undefined || binding.script_name === options.workerName),
+  );
+  if (!ownsWorkflow) {
+    throw new Error(
+      'deploy: atomic deployment requires Durable Object migration history or a local Workflow in the new or active Worker.',
+    );
+  }
+  return active.versionId;
+}
+
 /**
  * Activation options shared by the Worker and static deploys: candidate tracking, the uploaded
  * binding check, readiness probing and trigger cleanup.
@@ -346,6 +366,7 @@ export function cloudflareCandidateActivationOptions(options: {
   assertUploaderStillPinned: () => boolean;
   approvedKv: ReadonlyArray<ApprovedCloudflareKvBinding>;
   staticAssetsBinding?: string;
+  previousWorkflowVersionId?: string;
   queueConsumerCleanup: ReturnType<typeof readWranglerManagedQueueCleanupCandidates>;
 }): Omit<
   CloudflareActivationOptions,
@@ -364,7 +385,7 @@ export function cloudflareCandidateActivationOptions(options: {
     accountId,
     configPath,
     preserveTriggers: existingWorker !== null,
-    expectedPreviousVersionId: existingWorker?.versionId,
+    expectedPreviousVersionId: existingWorker?.versionId ?? options.previousWorkflowVersionId,
     trustedInheritanceVersionIds: existingWorker
       ? candidateReceipt?.parentVersionId === existingWorker.versionId
         ? candidateReceipt.versionIds
@@ -832,7 +853,7 @@ function customRouteAccessHint(origin: string): Array<string> {
 }
 
 const ATOMIC_ACCESS_ALTERNATIVE =
-  'For a Worker with Durable Object migration history, `void deploy --platform cloudflare --atomic` publishes without the zero-traffic check. The new version receives traffic first, and the command still exits with an error because Void cannot verify readiness through Access.';
+  'For a Worker with Durable Object migration history or a local Workflow, `void deploy --platform cloudflare --atomic` publishes without the zero-traffic check. The new version receives traffic first, and the command still exits with an error because Void cannot verify readiness through Access.';
 
 function formatCloudflareReadinessRestoration(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
