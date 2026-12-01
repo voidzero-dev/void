@@ -18,6 +18,7 @@ import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
 import {
   PlatformCloudflareApiError,
   PlatformCloudflareClient,
+  PlatformCloudflarePrerequisiteError,
   verifyPlatformRuntimeTokenEmailPermissions,
 } from '../../src/cli/platform-cloudflare.ts';
 import { formatPlatformCredentialDenials } from '../../src/cli/platform-credential-label.ts';
@@ -179,6 +180,7 @@ beforeEach(() => {
     { id: 'account', name: 'Account' },
   ]);
   vi.spyOn(PlatformCloudflareClient.prototype, 'listHyperdriveConfigs').mockResolvedValue([]);
+  vi.spyOn(PlatformCloudflareClient.prototype, 'listDispatchNamespaces').mockResolvedValue([]);
   mocks.confirm.mockResolvedValue(true);
   mocks.spinner.mockReturnValue(mocks.progress);
   mocks.select.mockImplementation(async ({ message, options }) =>
@@ -392,6 +394,37 @@ function accessManagementPlan() {
   }
   return [...args, '--login-methods', 'cloudflare-access', '--access-protection'];
 }
+
+describe('early Workers for Platforms check', () => {
+  it('stops right after the account is chosen when Workers for Platforms is off', async () => {
+    vi.mocked(PlatformCloudflareClient.prototype.listDispatchNamespaces).mockRejectedValue(
+      new PlatformCloudflarePrerequisiteError(
+        'Cloudflare Workers for Platforms requires a paid subscription for this account (code 10121).',
+        new PlatformCloudflareApiError(
+          'denied',
+          403,
+          '/accounts/account/workers/dispatch/namespaces',
+        ),
+      ),
+    );
+
+    await expect(
+      runPlatformLifecycleCommand(
+        parsePlatformArgs(['install', '--name', 'test-setup', '--account', 'account']),
+      ),
+    ).rejects.toThrow('Workers for Platforms requires a paid subscription');
+
+    expect(PlatformCloudflareClient.prototype.listDispatchNamespaces).toHaveBeenCalledWith(
+      'account',
+    );
+    expect(mocks.select).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Where should your apps live?' }),
+    );
+    expect(mocks.plan).not.toHaveBeenCalled();
+    expect(listSavedPlatformInstallPlans()).toEqual([]);
+    expect(listInstallationManifests()).toEqual([]);
+  });
+});
 
 describe('platform credential onboarding', () => {
   it('shows discovery progress around remote reads without covering authentication', async () => {
