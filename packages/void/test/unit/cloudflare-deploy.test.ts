@@ -35,6 +35,7 @@ import {
   operationFixtureRequest,
 } from '../../../deploy-cloudflare/test/operation-fixture.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
+import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
 import { readCloudflareLink } from '../../src/cli/cloudflare-link.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import {
@@ -201,6 +202,119 @@ const cleanExit: DeployWranglerRunResult = {
   signal: null,
   error: null,
 };
+
+it('does not change traffic when another Cloudflare deployment has the staged split', async () => {
+  const root = makeProject({
+    'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
+  });
+  const live = '11111111-1111-4111-8111-111111111111';
+  const candidate = '22222222-2222-4222-8222-222222222222';
+  const stagedTraffic = [
+    { version_id: live, percentage: 100 },
+    { version_id: candidate, percentage: 0 },
+  ];
+  const writes: Array<Array<{ version_id: string; percentage: number }>> = [];
+  const runWrangler = createCfVersionRunner({
+    output: { directory: root, dispose: async () => {} },
+    workerName: 'site',
+    verifyResources: async () => cleanExit,
+    runCf: (args) => {
+      const command = args.slice(1, 3).join(' ');
+      if (command === 'deployments list') {
+        return {
+          ...cleanExit,
+          stdout: JSON.stringify({
+            deployments: [
+              {
+                id: writes.length ? 'other-deployment' : 'live-deployment',
+                versions: writes.at(-1) ?? [{ version_id: live, percentage: 100 }],
+              },
+            ],
+          }),
+        };
+      }
+      if (command === 'versions create') {
+        return { ...cleanExit, stdout: JSON.stringify({ versionId: candidate }) };
+      }
+      if (command === 'deployments create') {
+        const versions = JSON.parse(args[args.indexOf('--versions') + 1]) as typeof stagedTraffic;
+        writes.push(versions);
+        return { ...cleanExit, stdout: JSON.stringify({ id: 'void-staging', versions }) };
+      }
+      throw new Error(`Unexpected cf command: ${command}`);
+    },
+  });
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    workersDevSubdomain: 'example',
+    preserveTriggers: true,
+    message: 'Staged deployment',
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(writes).toEqual([stagedTraffic]);
+  expect(result).toMatchObject({ ok: false, reason: 'deployment-changed', beforeActivation: true });
+});
+
+it('reports successful staging cleanup when deployment status catches up after the activation check', async () => {
+  const root = makeProject({
+    'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
+  });
+  const live = '11111111-1111-4111-8111-111111111111';
+  const candidate = '22222222-2222-4222-8222-222222222222';
+  const previous = {
+    id: 'live-deployment',
+    versions: [{ version_id: live, percentage: 100 }],
+  };
+  const staging = {
+    id: 'void-staging',
+    versions: [...previous.versions, { version_id: candidate, percentage: 0 }],
+  };
+  // The status read only sees the staging write when Void checks ownership for cleanup.
+  const statusReads = [previous, previous, previous, staging];
+  const writes: Array<Array<string>> = [];
+  const runWrangler: DeployWranglerRun = (operation) => {
+    switch (operation.type) {
+      case 'deployments.status':
+        return { ...cleanExit, data: statusReads.shift() };
+      case 'versions.upload':
+        return { ...cleanExit, data: { versionId: candidate } };
+      case 'versions.deploy':
+        writes.push(
+          operation.versions.map(({ versionId, percentage }) => `${versionId}@${percentage}`),
+        );
+        return { ...cleanExit, data: { id: writes.length === 1 ? staging.id : 'restored' } };
+      default:
+        throw new Error(`Unexpected Cloudflare operation: ${operation.type}`);
+    }
+  };
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    accountId: 'test-account',
+    workersDevSubdomain: 'example',
+    preserveTriggers: true,
+    message: 'Staged deployment',
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(writes).toEqual([[`${live}@100`, `${candidate}@0`], [`${live}@100`]]);
+  if (result.ok) {
+    throw new Error('Expected staging cleanup to stop activation');
+  }
+  expect(formatCloudflareActivationError(result)).toBe(
+    `deploy: Cloudflare deployment status did not show the expected deployment, so Void did not activate Worker version ${candidate}. Void removed its 0% staging deployment, and the previous version still serves all traffic. Inspect \`void project status\` before retrying.`,
+  );
+});
 
 // Most native deploy failures leave through exit(1), which skips the deploy_end that runDeploy
 // writes on a throw. These tests read the JSONL file back from a temp home folder.
@@ -528,6 +642,107 @@ describe('Cloudflare activation diagnostics', () => {
     },
   );
 
+  it.each([
+    [
+      'succeeded',
+      ' Void removed its 0% staging deployment, and the previous version still serves all traffic.',
+    ],
+    [
+      'failed',
+      ' Void tried to remove its 0% staging deployment, but Cloudflare did not confirm it.',
+    ],
+    ['not-needed', ''],
+  ] as const)('reports staging cleanup outcome %s', (rollback, details) => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'deployment-changed',
+      beforeActivation: true,
+      rollback,
+    });
+    expect(message).toBe(
+      `deploy: Cloudflare deployment status did not show the expected deployment.${details} Inspect \`void project status\` before retrying.`,
+    );
+  });
+
+  it('reports an uploader change before activation when staging cleanup is unsafe', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'uploader-changed',
+      beforeActivation: true,
+      rollback: 'unsafe',
+    });
+    expect(message).toBe(
+      "deploy: Void's verified Cloudflare uploader changed before version activation, so Void did not run it to remove its 0% staging deployment. Reinstall dependencies from your lockfile and inspect `void project status` immediately.",
+    );
+  });
+
+  it('reports that the current deployment is unchanged when staging ownership is unconfirmed', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'deployment-changed',
+      beforeActivation: true,
+      activeVersionId: 'another-version',
+      rollback: 'unsafe',
+    });
+    expect(message).toBe(
+      'deploy: Cloudflare deployment status did not show the expected deployment. Worker version another-version now serves traffic. Void could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
+    );
+  });
+
+  it('says Void left its staging deployment when Cloudflare returned no ID for it', () => {
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const diagnostic =
+      "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.";
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      beforeActivation: true,
+      versionId,
+      diagnostic,
+    });
+    expect(message).toContain(`Worker version ${versionId} was uploaded`);
+    expect(message.endsWith(`\n\n${diagnostic}`)).toBe(true);
+    expect(message).not.toContain('could not confirm');
+  });
+
+  it('reports the uploaded version when the final deployment status read fails', () => {
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      beforeActivation: true,
+      versionId,
+      rollback: 'succeeded',
+    });
+    expect(message).toBe(
+      `deploy: Worker version ${versionId} was uploaded, but Cloudflare deployment status could not be verified before activation.${' Void removed its 0% staging deployment, and the previous version still serves all traffic.'} Inspect \`void project status\` before retrying.`,
+    );
+  });
+
+  it.each([
+    [
+      '22222222-2222-4222-8222-222222222222',
+      'in Cloudflare, then retry. Void uploaded Worker version 22222222-2222-4222-8222-222222222222 and stopped before activating it.',
+    ],
+    [undefined, 'in Cloudflare, then retry; no version was uploaded.'],
+  ] as const)(
+    'describes the upload state when the deployment status shows a traffic split (%s)',
+    (versionId, lastLine) => {
+      const message = formatCloudflareActivationError({
+        ok: false,
+        reason: 'traffic-split-unsupported',
+        versionId,
+      });
+      expect(message).toBe(
+        [
+          'deploy: the current Cloudflare deployment splits traffic across multiple Worker Versions.',
+          'Void will not flatten an existing gradual rollout to 100%. Finish or cancel that rollout',
+          lastLine,
+        ].join('\n'),
+      );
+    },
+  );
+
   it('does not suggest an account subdomain when workers.dev is off', () => {
     const versionId = '22222222-2222-4222-8222-222222222222';
     for (const reason of [
@@ -713,8 +928,22 @@ describe('Cloudflare activation diagnostics', () => {
         ok: false,
         reason: 'readiness-failed',
         rollback: 'unsafe',
+        activeVersionId: null,
       }),
-    ).toContain('did not invoke the changed Wrangler binary');
+    ).toContain(
+      'could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
+    );
+  });
+
+  it('recommends reinstalling dependencies when uploader verification blocks readiness cleanup', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'readiness-failed',
+      rollback: 'unsafe',
+    });
+    expect(message).toContain('its verified Cloudflare uploader changed');
+    expect(message).toContain('Reinstall dependencies from your lockfile');
+    expect(message).not.toContain('Wrangler');
   });
 
   it.each(['readiness-failed', 'uploader-changed'] as const)(
@@ -1930,7 +2159,7 @@ describe('existing Cloudflare site handoff', () => {
             percentage,
           }));
           deploymentId = `publish-${publishes.length}`;
-          return cleanExit;
+          return { ...cleanExit, data: { id: deploymentId } };
         case 'triggers.deploy':
         case 'triggers.clear-crons':
           return cleanExit;
