@@ -397,7 +397,9 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
   // repeats this read and reports permission denials together, so only the
   // missing-product error stops here.
   try {
-    await client.listDispatchNamespaces(accountId);
+    await withPlatformProgress('Checking Workers for Platforms', () =>
+      client.listDispatchNamespaces(accountId),
+    );
   } catch (error) {
     if (error instanceof PlatformCloudflarePrerequisiteError) {
       throw error;

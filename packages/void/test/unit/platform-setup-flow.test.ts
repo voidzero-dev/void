@@ -397,7 +397,8 @@ function accessManagementPlan() {
 
 describe('early Workers for Platforms check', () => {
   it('stops right after the account is chosen when Workers for Platforms is off', async () => {
-    vi.mocked(PlatformCloudflareClient.prototype.listDispatchNamespaces).mockRejectedValue(
+    const listNamespaces = vi.mocked(PlatformCloudflareClient.prototype.listDispatchNamespaces);
+    listNamespaces.mockRejectedValue(
       new PlatformCloudflarePrerequisiteError(
         'Cloudflare Workers for Platforms requires a paid subscription for this account (code 10121).',
         new PlatformCloudflareApiError(
@@ -414,9 +415,11 @@ describe('early Workers for Platforms check', () => {
       ),
     ).rejects.toThrow('Workers for Platforms requires a paid subscription');
 
-    expect(PlatformCloudflareClient.prototype.listDispatchNamespaces).toHaveBeenCalledWith(
-      'account',
-    );
+    expect(listNamespaces).toHaveBeenCalledWith('account');
+    expect(mocks.progress.start).toHaveBeenLastCalledWith('Checking Workers for Platforms');
+    const [namespaceRead] = listNamespaces.mock.invocationCallOrder;
+    expect(mocks.progress.start.mock.invocationCallOrder.at(-1)).toBeLessThan(namespaceRead);
+    expect(mocks.progress.clear.mock.invocationCallOrder.at(-1)).toBeGreaterThan(namespaceRead);
     expect(mocks.select).not.toHaveBeenCalledWith(
       expect.objectContaining({ message: 'Where should your apps live?' }),
     );
