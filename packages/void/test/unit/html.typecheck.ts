@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, it } from 'vite-plus/test';
-import { html, raw, type HtmlEscapedString } from 'void/html';
+import { html, raw } from 'void/html';
+import type { HtmlEscapedString } from 'void/html';
 import { defineHandler } from '../../src/runtime/handler/index.ts';
 
 describe('void/html types', () => {

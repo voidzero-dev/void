@@ -1,6 +1,7 @@
 /** @jsxImportSource void/jsx */
 import { defineHandler } from 'void';
-import { ImageResponse, type BrowserRunDefaultFontFamily } from 'void/image';
+import { ImageResponse } from 'void/image';
+import type { BrowserRunDefaultFontFamily } from 'void/image';
 import { Card } from '../../src/card.tsx';
 
 const font: Array<BrowserRunDefaultFontFamily> = [

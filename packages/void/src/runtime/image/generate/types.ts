@@ -48,7 +48,7 @@ type SharedSettingKey = keyof ImageRenderSettings<string, string, unknown>;
  * settings such as `width`, which would replace them.
  */
 export type ImageRendererOption<Renderer extends AnyImageRenderer> =
-  | ({} extends RendererOptions<Renderer> ? Renderer : never)
+  | (Record<never, never> extends RendererOptions<Renderer> ? Renderer : never)
   | [Renderer, NoInfer<RendererOptions<Renderer>> & { [Key in SharedSettingKey]?: never }];
 
 /** The renderer's own options, read from its signature without the shared settings. */
@@ -124,5 +124,5 @@ export type ImageRenderer<
 > = <FontFamily extends string>(
   element: ImageInput,
   options: ImageRenderSettings<RendererDefaultFontFamily, FontFamily, RendererFontData> &
-    (RendererOptions extends {} ? RendererOptions : {}),
+    (RendererOptions extends Record<never, never> ? RendererOptions : Record<never, never>),
 ) => Promise<Uint8Array<ArrayBuffer>>;

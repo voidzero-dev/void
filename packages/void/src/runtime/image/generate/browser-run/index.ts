@@ -1,11 +1,8 @@
 import { getRawRuntimeEnv } from '../../../env/raw.ts';
 import { limitFromResponse } from '../../../limits/index.ts';
 import type { ImageRenderer } from '../types.ts';
-import {
-  browserFontCss,
-  type BrowserRunDefaultFontFamily,
-  type BrowserRunFontData,
-} from './fonts.ts';
+import { browserFontCss } from './fonts.ts';
+import type { BrowserRunDefaultFontFamily, BrowserRunFontData } from './fonts.ts';
 import { imageDocument } from './html.ts';
 
 /** The default renderer uses the Worker binding directly, without a browser SDK. */

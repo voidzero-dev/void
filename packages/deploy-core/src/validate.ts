@@ -673,7 +673,9 @@ function isApplicationBindingName(name: string): boolean {
 
 /** Every application binding and var name other than custom Durable Objects. */
 function otherBindingNames(
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
   manifest: Record<string, unknown>,
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
   bindings: Record<string, unknown>,
 ): Set<unknown> {
   const websocket = manifest.websocket;

@@ -5,9 +5,8 @@ import {
   OgImageResponse,
   renderImage,
   renderOgImage,
-  type ImageRenderer,
-  type RenderImageOptions,
 } from '../../src/runtime/image/index.ts';
+import type { ImageRenderer, RenderImageOptions } from '../../src/runtime/image/index.ts';
 
 declare const paletteRenderer: ImageRenderer<'Brand', Uint8Array, { palette: Array<string> }>;
 declare const optionalRenderer: ImageRenderer<'Brand', Uint8Array, { palette?: Array<string> }>;

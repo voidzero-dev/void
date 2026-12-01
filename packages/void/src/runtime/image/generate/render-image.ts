@@ -32,6 +32,7 @@ export async function renderImage<
     typeof selection === 'function' ? ([selection, undefined] as const) : selection;
   // The callable signature sees the renderer-specific options flattened alongside
   // the shared options, whether they were supplied in a tuple or omitted.
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- A renderer is generic over its font family; this call passes concrete settings.
   const invoke = renderer as unknown as (
     input: ImageInput,
     settings: typeof renderOptions,
@@ -72,5 +73,5 @@ export function resolveOgImageOptions<Renderer extends AnyImageRenderer, FontFam
     ...options,
     width: options.width ?? 1200,
     height: options.height ?? 630,
-  } as RenderImageOptions<Renderer, FontFamily>;
+  };
 }

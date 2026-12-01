@@ -5,8 +5,8 @@ import {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isRecord,
-  type StorageConfig,
 } from '@void/deploy-core';
+import type { StorageConfig } from '@void/deploy-core';
 import { hash as blake3hash } from 'blake3-jit';
 import ignore from 'ignore';
 import { extname, join, relative } from 'pathslash';

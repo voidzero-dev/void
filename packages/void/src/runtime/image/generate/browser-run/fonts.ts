@@ -5,7 +5,7 @@ export type BrowserRunFontData = ImageFontBytes | ImageFontUrl;
 
 /** CSS escapes also prevent a font name or URL from terminating the HTML style tag. */
 function cssString(value: string): string {
-  return `"${value.replace(/["\\<\r\n\f]/g, (character) => `\\${character.charCodeAt(0).toString(16)} `)}"`;
+  return `"${value.replaceAll(/["\\<\r\n\f]/g, (character) => `\\${character.charCodeAt(0).toString(16)} `)}"`;
 }
 
 const genericFamilies = ['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy'] as const;

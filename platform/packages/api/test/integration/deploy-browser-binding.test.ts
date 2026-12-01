@@ -17,8 +17,8 @@ import {
   createTestProject,
   createTestProjectSecret,
   mockCfApi,
-  type TestEnv,
 } from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
 
@@ -46,7 +46,10 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function buildDeployRequest(projectId: string, jwt: string, manifest: object): Request {
+/** A deploy manifest, deliberately unvalidated so tests can send invalid ones. */
+type TestManifest = Readonly<{ version: number; [field: string]: unknown }>;
+
+function buildDeployRequest(projectId: string, jwt: string, manifest: TestManifest): Request {
   const workerSrc = "export default { fetch() { return new Response('ok'); } }";
   return new Request(`http://localhost/projects/${projectId}/deploy`, {
     method: 'POST',
@@ -78,7 +81,7 @@ type UploadedBinding = {
 
 /** Deploys the manifest and returns the bindings of each application Worker upload. */
 async function deploy(
-  manifest: object,
+  manifest: TestManifest,
   options: { secret?: string } = {},
 ): Promise<{
   status: number;

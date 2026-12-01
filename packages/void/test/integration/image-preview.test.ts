@@ -9,8 +9,8 @@ import {
   killChild,
   spawnFixtureServer,
   startServer,
-  type IsolatedPlayground,
 } from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
@@ -59,22 +59,28 @@ function decodePng(bytes: Uint8Array) {
     }
     offset += 12 + length;
   }
-  const raw = inflateSync(Buffer.concat(data));
+  const compressed = new Uint8Array(data.reduce((size, chunk) => size + chunk.length, 0));
+  let written = 0;
+  for (const chunk of data) {
+    compressed.set(chunk, written);
+    written += chunk.length;
+  }
+  const raw = inflateSync(compressed);
   const stride = width * channels;
   const pixels = new Uint8Array(height * stride);
   for (let y = 0; y < height; y++) {
     const filter = raw[y * (stride + 1)];
     for (let x = 0; x < stride; x++) {
-      const value = raw[y * (stride + 1) + 1 + x]!;
-      const left = x >= channels ? pixels[y * stride + x - channels]! : 0;
-      const up = y > 0 ? pixels[(y - 1) * stride + x]! : 0;
-      const upLeft = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels]! : 0;
+      const value = raw[y * (stride + 1) + 1 + x];
+      const left = x >= channels ? pixels[y * stride + x - channels] : 0;
+      const up = y > 0 ? pixels[(y - 1) * stride + x] : 0;
+      const upLeft = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels] : 0;
       const paeth = () => {
         const p = left + up - upLeft;
         const [a, b, c] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - upLeft)];
         return a <= b && a <= c ? left : b <= c ? up : upLeft;
       };
-      const predictor = [0, left, up, (left + up) >> 1, paeth()][filter!]!;
+      const predictor = [0, left, up, (left + up) >> 1, paeth()][filter];
       pixels[y * stride + x] = (value + predictor) & 0xff;
     }
   }
@@ -142,7 +148,7 @@ export const loader = defineHandler(async () => {
       readFileSync(join(clientDir, page!), 'utf8'),
     )?.[1];
     expect(src, 'image data URL in the prerendered page').toBeDefined();
-    const image = decodePng(Buffer.from(src!, 'base64'));
+    const image = decodePng(Uint8Array.from(atob(src!), (char) => char.charCodeAt(0)));
     expect([image.width, image.height]).toEqual([4, 4]);
     expect(image.pixel(2, 2)).toEqual([255, 0, 0]);
   }, 150_000);

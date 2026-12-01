@@ -30,8 +30,8 @@ function Preview({ imageUrl, title }: { imageUrl: string; title: string }) {
         if (
           !response.ok ||
           bytes.byteLength < 24 ||
-          png.getUint32(0) !== 0x89504e47 ||
-          png.getUint32(4) !== 0x0d0a1a0a
+          png.getUint32(0) !== 0x89_50_4e_47 ||
+          png.getUint32(4) !== 0x0d_0a_1a_0a
         ) {
           info += `\n\n${new TextDecoder().decode(bytes.slice(0, 2000))}`;
           throw new Error(
@@ -95,7 +95,10 @@ function Preview({ imageUrl, title }: { imageUrl: string; title: string }) {
 }
 
 export default function ExamplePage({ variant, values, imageUrl }: Props) {
-  const example = getExample(variant)!;
+  const example = getExample(variant);
+  if (!example) {
+    throw new Error(`Unknown example: ${variant}`);
+  }
   return (
     <>
       <h1>{example.title}</h1>

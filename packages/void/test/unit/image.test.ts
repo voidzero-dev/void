@@ -271,7 +271,7 @@ describe('void/image', () => {
         ],
       }),
     );
-    const [, options] = quickAction.mock.calls[0]!;
+    const [, options] = quickAction.mock.calls[0];
     expect(options).toHaveProperty('html');
     if (!('html' in options)) {
       throw new Error('Expected Browser Run to receive an HTML document.');
@@ -310,7 +310,9 @@ describe('void/image', () => {
       async (_action: string, _options: BrowserRunScreenshotOptions) => new Response(png),
     );
     let load!: () => void;
-    const loaded = new Promise<void>((resolve) => (load = resolve));
+    const loaded = new Promise<void>((resolve) => {
+      load = resolve;
+    });
     const component = vi.fn(async () => {
       await loaded;
       return jsx('div', { style: { background: 'red' } }, '<loaded>');
@@ -328,7 +330,7 @@ describe('void/image', () => {
     await rendering;
 
     expect(component).toHaveBeenCalledTimes(1);
-    const [, options] = quickAction.mock.calls[0]!;
+    const [, options] = quickAction.mock.calls[0];
     if (!('html' in options)) {
       throw new Error('Expected Browser Run to receive an HTML document.');
     }

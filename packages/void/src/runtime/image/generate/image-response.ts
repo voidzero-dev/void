@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { observeImageInput } from './input.ts';
-import { renderImage, type RenderOgImageOptions, resolveOgImageOptions } from './render-image.ts';
+import { renderImage, resolveOgImageOptions } from './render-image.ts';
+import type { RenderOgImageOptions } from './render-image.ts';
 import type {
   AnyImageRenderer,
   DefaultImageRenderer,

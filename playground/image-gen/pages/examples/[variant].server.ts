@@ -30,7 +30,10 @@ export const loader = defineHandler((c) => {
 });
 
 export const head = defineHead<Props>((c, props) => {
-  const example = getExample(props.variant)!;
+  const example = getExample(props.variant);
+  if (!example) {
+    throw new Error(`Unknown example: ${props.variant}`);
+  }
   return {
     title: `${example.title} | ImageResponse Playground`,
     meta: [
