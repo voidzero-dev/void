@@ -857,7 +857,9 @@ describe('compileWorkerEntry', () => {
       ],
     });
 
-    expect(code).toContain('import __voidDurableObject0 from "/app/durable-objects/counter.ts";');
+    expect(code).toContain(
+      'import * as __voidDurableObject0Module from "/app/durable-objects/counter.ts";',
+    );
     expect(code).toContain('__voidDurableObject0.__bind("COUNTER");');
     expect(code).toContain('export const CounterDurableObject = __voidDurableObject0.class;');
   });

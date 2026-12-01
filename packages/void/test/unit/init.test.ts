@@ -2478,6 +2478,7 @@ describe('isScaffoldableEmptyProject', () => {
       const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.compilerOptions.jsx).toBe('react-jsx');
       expect(tsconfig.include).toContain('pages');
+      expect(tsconfig.include).toContain('workflows');
       expect(tsconfig.include).toContain('db');
 
       expect(mockLogInfo).toHaveBeenCalledWith('Empty project detected. Creating a Pages starter.');

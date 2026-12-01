@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
  * Execute typed Cloudflare operations using the pinned provider CLI and API.
  * Secret values arrive on stdin; captured results use one structured envelope.
  */
+import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
 } from '@void/deploy-cloudflare';
 import { parse } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
+import { workflowSettingsFit } from '../workflows/limits.ts';
 import {
   CF_VERSION_SOURCE_MAX_OUTPUT_BYTES,
   isD1Bookmark,
@@ -23,6 +25,7 @@ import {
 import { importD1SqlFile } from './cf-d1-import.ts';
 import { persistCfKeyringPreference, readCfSessionCredential } from './cf-session.ts';
 import { getCfCliVersion, getVoidUserAgent } from './cf-user-agent.ts';
+import { withCloudflareVersionMessage } from './cf-version-message.ts';
 import { publishCloudflareWorkerSettings } from './cf-worker-settings.ts';
 import {
   cloudflareDeviceCode,
@@ -40,7 +43,12 @@ type Json = Record<string, unknown>;
 const cf = join(dirname(fileURLToPath(import.meta.resolve('cf/package.json'))), 'bin', 'cf');
 const operation = (() => {
   try {
-    const parsed: unknown = JSON.parse(process.argv[2] ?? 'null');
+    const argument = process.argv[2];
+    const fileFlag = '--operation-file=';
+    const encoded = argument?.startsWith(fileFlag)
+      ? readFileSync(argument.slice(fileFlag.length), 'utf8')
+      : argument;
+    const parsed: unknown = JSON.parse(encoded ?? 'null');
     return parsed;
   } catch {
     return null;
@@ -213,7 +221,8 @@ function runInteractiveCf(command: Array<string>): Promise<Result> {
 async function withBuildOutput(
   raw: Json,
   sourceMain: string | null,
-  action: (directory: string) => Result,
+  action: (directory: string, annotation: string | undefined) => Result,
+  options: { message?: string; deferWorkflowSchedules?: ReadonlyArray<string> } = {},
 ): Promise<Result> {
   const scratch = mkdtempSync(join(tmpdir(), 'void-cf-command-'));
   try {
@@ -239,8 +248,14 @@ async function withBuildOutput(
       throw new Error('Could not prepare the Cloudflare Worker build output.');
     }
     try {
-      await assertExistingProvisionableResources(output.directory, accountId);
-      return action(output.directory);
+      return await withCloudflareVersionMessage(
+        output.directory,
+        options,
+        async (directory, annotation) => {
+          await assertExistingProvisionableResources(directory, accountId);
+          return action(directory, annotation);
+        },
+      );
     } finally {
       await output.dispose();
     }
@@ -344,17 +359,29 @@ function accountId(): string {
   return accountId;
 }
 
+/** Account API reads and trigger replacements use the same pinned credentials and request bounds. */
+function fetchCloudflareResource(
+  url: string,
+  headers: Record<string, string>,
+  replacement?: unknown,
+): Promise<Response> {
+  return fetch(url, {
+    method: replacement === undefined ? 'GET' : 'PUT',
+    headers:
+      replacement === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(replacement),
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
 async function cloudflareApiGet(
   path: string,
   failure: string,
   extraHeaders: Record<string, string> = {},
 ): Promise<Json> {
   const url = `${apiBaseUrl()}${path}`;
-  const response = await fetch(url, {
-    headers: { ...(await apiHeaders()), ...extraHeaders },
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
+  const response = await fetchCloudflareResource(url, { ...(await apiHeaders()), ...extraHeaders });
   const body = object(await response.json());
   if (!response.ok || body.success !== true) {
     throw new Error(`${failure} (HTTP ${response.status})`);
@@ -364,13 +391,7 @@ async function cloudflareApiGet(
 
 async function clearWorkerCronSchedules(worker: string): Promise<Result> {
   const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workers/scripts/${encodeURIComponent(worker)}/schedules`;
-  const response = await fetch(endpoint, {
-    method: 'PUT',
-    headers: { ...(await apiHeaders()), 'Content-Type': 'application/json' },
-    body: '[]',
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
+  const response = await fetchCloudflareResource(endpoint, await apiHeaders(), []);
   const body = object(await response.json());
   const schedules = object(body.result).schedules;
   if (
@@ -384,19 +405,72 @@ async function clearWorkerCronSchedules(worker: string): Promise<Result> {
   return result(0);
 }
 
+async function clearWorkflowSchedules(
+  request: Extract<CloudflareOperation, { type: 'triggers.clear-workflow-schedules' }>,
+): Promise<Result> {
+  const { workerName: worker, workflowName: workflow, className } = request;
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(workflow)) {
+    throw new Error('Invalid Cloudflare Workflow name.');
+  }
+  const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workflows/${encodeURIComponent(workflow)}`;
+  const headers = await apiHeaders();
+  const current = await fetchCloudflareResource(endpoint, headers);
+  const body = object(await current.json());
+  if (
+    current.status === 404 &&
+    Array.isArray(body.errors) &&
+    body.errors.some((error) => object(error).code === 10_200)
+  ) {
+    return result(0, '', '', false);
+  }
+  if (!current.ok || body.success !== true) {
+    throw new Error(`Could not inspect Cloudflare Workflow ${workflow} (HTTP ${current.status}).`);
+  }
+  const active = object(body.result);
+  if (
+    active.name !== workflow ||
+    typeof active.script_name !== 'string' ||
+    typeof active.class_name !== 'string'
+  ) {
+    throw new Error(`Cloudflare returned an invalid owner for Workflow ${workflow}.`);
+  }
+  // The old name can have moved to another Worker or class since this version ran.
+  if (
+    active.script_name !== worker ||
+    active.class_name !== className ||
+    active.schedules === undefined
+  ) {
+    return result(0, '', '', false);
+  }
+  if (!Array.isArray(active.schedules)) {
+    throw new Error(`Cloudflare returned invalid schedules for Workflow ${workflow}.`);
+  }
+  if (request.inspectOnly || !active.schedules.length) {
+    return result(0, '', '', active.schedules.length > 0);
+  }
+  const cleared = await fetchCloudflareResource(endpoint, headers, {
+    script_name: worker,
+    class_name: className,
+    schedules: [],
+    limits: request.limits,
+    concurrency: request.concurrency,
+    default_retention: request.default_retention,
+  });
+  if (!cleared.ok || object(await cleared.json()).success !== true) {
+    throw new Error(
+      `Could not clear schedules for Cloudflare Workflow ${workflow} (HTTP ${cleared.status}).`,
+    );
+  }
+  return result(0);
+}
+
 async function clearWorkerCustomDomains(worker: string): Promise<Result> {
   const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workers/scripts/${encodeURIComponent(worker)}/domains/records`;
-  const response = await fetch(endpoint, {
-    method: 'PUT',
-    headers: { ...(await apiHeaders()), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      override_scope: true,
-      override_existing_origin: false,
-      override_existing_dns_record: false,
-      origins: [],
-    }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+  const response = await fetchCloudflareResource(endpoint, await apiHeaders(), {
+    override_scope: true,
+    override_existing_origin: false,
+    override_existing_dns_record: false,
+    origins: [],
   });
   if (!response.ok) {
     throw new Error(`Cloudflare rejected the empty custom-domain set (HTTP ${response.status}).`);
@@ -720,8 +794,58 @@ async function readAllQueues(): Promise<Array<Json>> {
   throw new Error('Cloudflare Queue list exceeded the supported page limit.');
 }
 
+async function checkWorkflowEntitlement(
+  request: Extract<CloudflareOperation, { type: 'workflows.entitlement' }>,
+): Promise<Result> {
+  const body = await cloudflareApiGet(
+    `/accounts/${encodeURIComponent(accountId())}/entitlements`,
+    'Could not read account entitlements for Workflows.',
+  );
+  if (!Array.isArray(body.result)) {
+    throw new Error('Cloudflare returned an invalid account entitlement list.');
+  }
+  const active = body.result.map(object).filter((entry) => !entry.deleted_date);
+  function allocation(id: string) {
+    const entry = active.find((item) => item.id === id);
+    return entry && object(entry.allocation);
+  }
+  function count(id: string): number | undefined {
+    const limit = allocation(id);
+    if (!limit) {
+      return undefined;
+    }
+    if (
+      limit.type !== 'max_count' ||
+      typeof limit.value !== 'number' ||
+      !Number.isSafeInteger(limit.value) ||
+      limit.value < 0
+    ) {
+      throw new Error(`Cloudflare returned an invalid allocation for ${id}.`);
+    }
+    return limit.value;
+  }
+  const concurrency = count('workflows.max_concurrent_instances');
+  const plan = allocation('workers.enabled');
+  const paid =
+    concurrency !== undefined
+      ? concurrency >= 10_000
+      : request.fedramp || (plan?.type === 'bool' && plan.value === true);
+  return result(
+    0,
+    '',
+    '',
+    workflowSettingsFit(request, {
+      paid,
+      concurrency,
+      steps: count('workflows.max_step_count'),
+    }),
+  );
+}
+
 async function resources(): Promise<Result> {
   switch (operation.type) {
+    case 'workflows.entitlement':
+      return checkWorkflowEntitlement(operation);
     case 'd1.import': {
       const database = d1Database(operation.database);
       await importD1SqlFile({
@@ -1174,14 +1298,15 @@ async function workerHistory(): Promise<Result> {
         return called;
       }
       const version = object(parsedJson(called.stdout));
-      if (version.id !== versionId || !Array.isArray(version.bindings)) {
+      const bindings = version.bindings === undefined ? [] : version.bindings;
+      if (version.id !== versionId || !Array.isArray(bindings)) {
         throw new Error('Worker version bindings were malformed.');
       }
       if (operation.includeSource) {
-        return result(0, '', called.stderr, version);
+        return result(0, '', called.stderr, { ...version, bindings });
       }
       const resources = await readVersionResources(worker, versionId);
-      return result(0, '', called.stderr, { ...version, resources });
+      return result(0, '', called.stderr, { ...version, bindings, resources });
     }
     case 'versions.deploy': {
       const versions = operation.versions.map((value) => ({
@@ -1211,7 +1336,14 @@ async function workerHistory(): Promise<Result> {
         JSON.stringify({
           strategy: 'percentage',
           versions,
-          ...(operation.message ? { annotations: { 'workers/message': operation.message } } : {}),
+          ...(operation.message
+            ? {
+                annotations: {
+                  'workers/message':
+                    cloudflareVersionMessageReference(operation.message) ?? operation.message,
+                },
+              }
+            : {}),
         }),
         ...(operation.bypassDeploymentChecks ? ['--bypass-deployment-checks'] : []),
       ]);
@@ -1281,9 +1413,16 @@ async function workerChanges(): Promise<Result> {
   if (raw.name !== name) {
     throw new Error('Cloudflare Worker target changed.');
   }
-  if (operation.type === 'triggers.clear-crons' || operation.type === 'triggers.clear-domains') {
+  if (
+    operation.type === 'triggers.clear-crons' ||
+    operation.type === 'triggers.clear-domains' ||
+    operation.type === 'triggers.clear-workflow-schedules'
+  ) {
     if (raw.account_id !== undefined && raw.account_id !== accountId()) {
       throw new Error('Cloudflare trigger target changed.');
+    }
+    if (operation.type === 'triggers.clear-workflow-schedules') {
+      return clearWorkflowSchedules(operation);
     }
     return operation.type === 'triggers.clear-crons'
       ? clearWorkerCronSchedules(name)
@@ -1315,19 +1454,23 @@ async function workerChanges(): Promise<Result> {
     }
     const source = resolve(dirname(path), raw.main);
     const request = operation;
-    const called = await withBuildOutput(raw, source, (directory) =>
-      runCf(
-        [
-          ...(request.type === 'worker.deploy' ? ['deploy'] : ['workers', 'versions', 'create']),
-          '--prebuilt',
-          // One argv item, so a message that starts with "-" is not read as a flag.
-          ...(request.message ? [`--message=${request.message}`] : []),
-          ...(request.secretsFilePath ? ['--secrets-file', request.secretsFilePath] : []),
-        ],
-        directory,
-        undefined,
-        request.interactive === true,
-      ),
+    const called = await withBuildOutput(
+      raw,
+      source,
+      (directory, annotation) =>
+        runCf(
+          [
+            ...(request.type === 'worker.deploy' ? ['deploy'] : ['workers', 'versions', 'create']),
+            '--prebuilt',
+            // One argv item, so a message that starts with "-" is not read as a flag.
+            ...(annotation ? [`--message=${annotation}`] : []),
+            ...(request.secretsFilePath ? ['--secrets-file', request.secretsFilePath] : []),
+          ],
+          directory,
+          undefined,
+          request.interactive === true,
+        ),
+      request,
     );
     // cf wrote an interactive upload to the terminal, so only its exit status is known.
     if (called.status !== 0 || request.interactive === true) {

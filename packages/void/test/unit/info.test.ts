@@ -92,6 +92,26 @@ describe('void info', () => {
     expect(existsSync(join(root, '.void'))).toBe(false);
   });
 
+  it('preserves an inferred numeric-leading Workflow name when pinned and moved', () => {
+    const root = project();
+    const source = (options: string) => `import { defineWorkflowEntrypoint } from 'void/workflows';
+export default defineWorkflowEntrypoint({ ${options} class: Report });`;
+    write(root, 'workflows/2026-report.ts', source(''));
+    const info = getProjectInfo(root);
+    const [initial] = info.resources;
+    expect(initial).toMatchObject({
+      name: '2026-report',
+      className: 'Workflow2026Report',
+      bindingName: 'WORKFLOW_2026_REPORT',
+    });
+    expect(formatProjectInfo(info)).toContain("add this to 'defineWorkflowEntrypoint':");
+    rmSync(join(root, 'workflows/2026-report.ts'));
+    write(root, 'workflows/archive/report.ts', source(`name: ${JSON.stringify(initial.name)},`));
+    expect(getProjectInfo(root).resources).toEqual([
+      { ...initial, file: 'workflows/archive/report.ts', nameSource: 'explicit' },
+    ]);
+  });
+
   it('keeps explicit names visible after moving code and respects configured source paths', () => {
     const root = project();
     write(root, 'void.config.ts', "export default { sourceDir: 'src' };");

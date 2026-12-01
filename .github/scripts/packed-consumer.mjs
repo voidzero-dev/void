@@ -326,6 +326,41 @@ try {
           JSON.parse(readFileSync(join(fixture, 'node_modules/void/package.json'), 'utf8')).version,
           version,
         );
+        if (framework === 'react') {
+          // A standalone Workflow can be the only Void import in a worker project.
+          writeFileSync(
+            join(fixture, 'workflow.mts'),
+            `import { defineWorkflow } from 'void/workflows';
+const job = defineWorkflow<{ id: string }>({
+  async run(event, step, { env }) { return step.do('lookup', () => env.KV.get(event.payload.id)); },
+});
+void job.createBatch({ count: 2, params: { id: '1' } });
+declare const receiver: Workflow<{ id: string; recipient: string }>;
+// @ts-expect-error The receiver also requires a recipient.
+void job.create(receiver, { params: { id: '1' } });
+export default job;`,
+          );
+          await run(
+            process.execPath,
+            [
+              join(fixture, 'node_modules/typescript/bin/tsc'),
+              '--ignoreConfig',
+              '--noEmit',
+              '--strict',
+              '--module',
+              'NodeNext',
+              '--target',
+              'ES2022',
+              '--lib',
+              'ES2022',
+              '--typeRoots',
+              './no-ambient-types',
+              'workflow.mts',
+            ],
+            fixture,
+          );
+          rmSync(join(fixture, 'workflow.mts'));
+        }
         await run(process.execPath, [cli, 'prepare'], fixture);
         await run(manager, manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'], fixture);
         const vite = join(

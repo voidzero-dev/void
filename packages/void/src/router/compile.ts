@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { relative } from 'pathslash';
+import { basename, relative } from 'pathslash';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
 import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
@@ -1199,13 +1199,23 @@ export interface WorkerEntryOptions {
    * imported from `filePath`, bound to `bindingName`, and re-exported as
    * `className` so wrangler's `durable_objects.bindings` can find it.
    */
-  durableObjects?: Array<{
-    bindingName: string;
-    className: string;
-    filePath: string;
-    name?: string;
-  }>;
+  durableObjects?: Array<ResourceModuleEntry>;
+  /**
+   * Workflow definitions (`workflows/` directory). Each entry is imported from
+   * `filePath`, bound to `bindingName`, and re-exported as `className` so
+   * the Cloudflare `workflows` config can find it.
+   */
+  workflows?: Array<ResourceModuleEntry>;
 }
+
+type ResourceModuleEntry = {
+  bindingName: string;
+  className: string;
+  filePath: string;
+  /** Path relative to the convention directory, for error messages. Defaults to the file name. */
+  relativePath?: string;
+  name?: string;
+};
 
 /**
  * Generate the Worker entry module code.
@@ -1240,6 +1250,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     isr,
     notFound = 'none',
     durableObjects = [],
+    workflows = [],
   } = options;
   const remotePath = remote?.remotePath;
   const remoteBindingNames = JSON.stringify(remote?.bindingNames);
@@ -1282,18 +1293,40 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
       ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
       : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
     : '';
-  const durableObjectImports = durableObjects
-    .map(
-      ({ filePath }, index) =>
-        `import __voidDurableObject${index} from ${JSON.stringify(filePath)};`,
-    )
-    .join('\n');
-  const durableObjectExports = durableObjects
-    .map(
-      ({ bindingName, className, name }, index) =>
-        `__voidDurableObject${index}.__bind(${JSON.stringify(bindingName)}${name !== undefined ? `, ${JSON.stringify(name)}` : ''});\nexport const ${className} = __voidDurableObject${index}.class;`,
-    )
-    .join('\n');
+  const workflowOptions = [
+    isr && 'isrDeploymentId: __VOID_ISR_DEPLOYMENT_ID',
+    envSchemaModule && 'validateEnv: _validateEnvOnce',
+    remotePath && `remoteEnv: (env) => ${createRemoteEnvCall}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const workflowEntryImport = workflows.length
+    ? `import { createWorkflowEntrypoint as __createWorkflowEntrypoint } from ${JSON.stringify(fileURLToPath(import.meta.resolve('#self/runtime/workflow-entry')))};\n`
+    : '';
+  function resourceExports(
+    entries: Array<ResourceModuleEntry>,
+    directory: 'workflows' | 'durable-objects',
+  ) {
+    const workflow = directory === 'workflows';
+    const prefix = workflow ? 'workflows' : 'durable';
+    const helpers = workflow
+      ? 'defineWorkflow() or defineWorkflowEntrypoint()'
+      : 'defineDurableState() or defineDurableObject()';
+    return entries
+      .map(({ bindingName, className, filePath, relativePath, name }, index) => {
+        const local = (workflow ? '__voidWorkflow' : '__voidDurableObject') + index;
+        const file = relativePath ?? basename(filePath.replaceAll('\\', '/'));
+        const message = `${prefix}: ${directory}/${file} must default-export ${helpers}.`;
+        const resourceClass = `${local}.class`;
+        // Namespace imports let the startup guard diagnose a missing default export.
+        return `import * as ${local}Module from ${JSON.stringify(filePath)};
+const ${local} = ${local}Module.default;
+if (typeof ${local}?.__bind !== "function") throw new Error(${JSON.stringify(message)});
+${local}.__bind(${JSON.stringify(bindingName)}${name === undefined ? '' : ', ' + JSON.stringify(name)});
+export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceClass}, { ${workflowOptions} })` : resourceClass};`;
+      })
+      .join('\n');
+  }
   const runtimeEnvImport = `import { withRuntimeEnv } from ${JSON.stringify(runtimeEnvPath)};\n`;
   const remoteImport = remote
     ? `import { createRemoteEnv } from ${JSON.stringify(remote.remotePath)};\n`
@@ -1432,7 +1465,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 `
     : '';
   return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
-${durableObjectImports}\n${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
+${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
 ${emailHandler}
@@ -1440,7 +1473,8 @@ ${emailReceiptHandler}
 ${queueFunction}${webSocketClasses.map((name) => `export { ${name} };`).join('\n')}
 ${liveExport}
 ${sandboxExport}
-${durableObjectExports}
+${resourceExports(durableObjects, 'durable-objects')}
+${resourceExports(workflows, 'workflows')}
 ${entryClass}`;
 }
 

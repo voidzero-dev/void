@@ -140,6 +140,7 @@ export function unwrapStaticExpression(node: AstNode | undefined): AstNode | und
     [
       'ParenthesizedExpression',
       'TSAsExpression',
+      'TSInstantiationExpression',
       'TSSatisfiesExpression',
       'TSTypeAssertion',
     ].includes(node.type)

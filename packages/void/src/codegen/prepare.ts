@@ -49,7 +49,7 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   const written: Array<string> = [];
   const removed: Array<string> = [];
 
-  const bindingTypes = generateBindingTypes(config);
+  const bindingTypes = generateBindingTypes(config, analysis.workflows);
   if (bindingTypes) {
     writeGeneratedFile(outDir, 'bindings.d.ts', bindingTypes, written);
   } else {

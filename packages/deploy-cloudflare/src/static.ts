@@ -1,9 +1,11 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
 import type { Node, ParseError } from 'jsonc-parser';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { setJsoncValue } from './config.ts';
+import { workflowExports } from './workflows.ts';
 
 export type CloudflareStaticDeployConfig = Readonly<{
   configPath: string;
@@ -96,7 +98,7 @@ export function writeCloudflareStaticDeployConfig(options: CloudflareStaticDeplo
     : '{}\n';
   const hasBom = initial.startsWith('\uFEFF');
   const source = hasBom ? initial.slice(1) : initial;
-  assertValidStaticConfig(source, options.configPath);
+  const original = readValidStaticConfig(source, options.configPath);
   const originalComments = extractCommentTokens(source);
   let content = source;
   const upsert = (path: Array<string>, value: unknown): void => {
@@ -122,8 +124,11 @@ export function writeCloudflareStaticDeployConfig(options: CloudflareStaticDeplo
   upsert(['triggers', 'crons'], []);
   upsert(['containers'], []);
   upsert(['workflows'], []);
+  for (const name of Object.keys(workflowExports(original.exports))) {
+    upsert(['exports', name], undefined);
+  }
 
-  assertValidStaticConfig(content, options.configPath);
+  readValidStaticConfig(content, options.configPath);
   const droppedComment = findDroppedComment(originalComments, extractCommentTokens(content));
   if (droppedComment !== undefined) {
     throw new Error(
@@ -141,17 +146,11 @@ export function writeCloudflareStaticDeployConfig(options: CloudflareStaticDeplo
   return false;
 }
 
-function assertValidStaticConfig(text: string, configPath: string): void {
+function readValidStaticConfig(text: string, configPath: string): Record<string, unknown> {
   const errors: Array<ParseError> = [];
   const parsed: unknown = parse(text, errors, { allowTrailingComma: true });
   const root = parseTree(text, undefined, { allowTrailingComma: true });
-  if (
-    errors.length > 0 ||
-    !root ||
-    typeof parsed !== 'object' ||
-    parsed === null ||
-    Array.isArray(parsed)
-  ) {
+  if (errors.length > 0 || !root || !isRecord(parsed)) {
     throw new Error(
       `deploy: cannot update "${configPath}" — it is not valid JSON/JSONC. Fix the file and retry.`,
     );
@@ -176,6 +175,7 @@ function assertValidStaticConfig(text: string, configPath: string): void {
     node.children?.forEach(walk);
   };
   walk(root);
+  return parsed;
 }
 
 function extractCommentTokens(text: string): Array<string> {

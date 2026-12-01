@@ -1,6 +1,7 @@
 import { walk } from 'estree-walker';
 import { parseSync } from 'vite';
-import { isIdentifier, isMemberExpression } from '../shared/ast.ts';
+import { bindingResolver } from '../shared/ast-bindings.ts';
+import { asAstProgram, isCallExpression, isIdentifier, isMemberExpression } from '../shared/ast.ts';
 import type { AstNode } from '../shared/ast.ts';
 import { staticModuleReferences } from '../shared/module-references.ts';
 import { staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
@@ -47,7 +48,7 @@ function isEnv(node: AstNode | undefined): boolean {
 /**
  * Infer which Cloudflare bindings a source file uses.
  *
- * Read Vite's module metadata, then walk the AST only for potential env bindings.
+ * Read Vite's module metadata, then walk the AST for CommonJS imports or env bindings.
  */
 export function inferBindingsFromSource(code: string, filename: string): InferredBindings {
   const result: InferredBindings = {
@@ -73,9 +74,13 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
   }
 
   let hasClientModule = false;
-  function recordModuleReference(source: string): void {
+  const requiredClientNamespaces = new Set<AstNode>();
+  function recordModuleReference(source: string, required?: AstNode): void {
     if (CLIENT_MODULES.has(source)) {
       hasClientModule = true;
+      if (required) {
+        requiredClientNamespaces.add(required);
+      }
     }
     switch (source) {
       case 'void/db':
@@ -125,14 +130,6 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     }
   }
 
-  if (hasClientModule) {
-    result.needsAuth ||= inferClientAuth(parsed, code);
-  }
-
-  if (!ENV_BINDING_RE.test(code) || !RESOURCE_BINDING_RE.test(code)) {
-    return result;
-  }
-
   function recordBinding(name: string | undefined): void {
     switch (name) {
       case 'DB':
@@ -178,28 +175,55 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     }
   }
 
-  walk(parsed.program as Parameters<typeof walk>[0], {
-    enter(node) {
-      const current = node as AstNode;
-      if (isMemberExpression(current) && isEnv(current.object)) {
-        recordBinding(propertyName(current));
-      } else if (current.type === 'VariableDeclarator' || current.type === 'AssignmentExpression') {
-        inspectPattern(
-          (current.id ?? current.left) as AstNode,
-          isEnv((current.init ?? current.right) as AstNode),
-        );
-      } else if (
-        ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(
-          current.type,
-        )
-      ) {
-        for (const parameter of (current.params as Array<AstNode> | undefined) ?? []) {
-          inspectPattern(parameter);
+  let resolve: ReturnType<typeof bindingResolver> | undefined;
+  if (
+    (ENV_BINDING_RE.test(code) && RESOURCE_BINDING_RE.test(code)) ||
+    /\brequire\b|\\u/.test(code)
+  ) {
+    walk(parsed.program as Parameters<typeof walk>[0], {
+      enter(node) {
+        const current = node as AstNode;
+        if (
+          isCallExpression(current) &&
+          isIdentifier(current.callee) &&
+          current.callee.name === 'require'
+        ) {
+          const source = staticLiteral(current.arguments?.[0]);
+          if (typeof source === 'string' && source.startsWith('void/')) {
+            // A local require function is not a CommonJS import.
+            resolve ??= bindingResolver(asAstProgram(parsed.program), {
+              names: new Set(['require']),
+              visit: isCallExpression,
+            });
+            if (!resolve(current, 'require')) {
+              recordModuleReference(source, current);
+            }
+          }
+        } else if (isMemberExpression(current) && isEnv(current.object)) {
+          recordBinding(propertyName(current));
+        } else if (
+          current.type === 'VariableDeclarator' ||
+          current.type === 'AssignmentExpression'
+        ) {
+          inspectPattern(
+            (current.id ?? current.left) as AstNode,
+            isEnv((current.init ?? current.right) as AstNode),
+          );
+        } else if (
+          ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(
+            current.type,
+          )
+        ) {
+          for (const parameter of (current.params as Array<AstNode> | undefined) ?? []) {
+            inspectPattern(parameter);
+          }
         }
-      }
-    },
-  });
-
+      },
+    });
+  }
+  if (hasClientModule) {
+    result.needsAuth ||= inferClientAuth(parsed, code, requiredClientNamespaces);
+  }
   return result;
 }
 

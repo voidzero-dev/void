@@ -3,7 +3,12 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname, join, relative, resolve } from 'pathslash';
-import { createRunnableDevEnvironment, isRunnableDevEnvironment, normalizePath } from 'vite';
+import {
+  createRunnableDevEnvironment,
+  isRunnableDevEnvironment,
+  normalizePath,
+  parseSync,
+} from 'vite';
 import type { Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
@@ -58,6 +63,7 @@ import {
   SSR_SERVER_ENTRY_RELATIVE_PATHS,
   SSR_CLIENT_ENTRY_RELATIVE_PATHS,
 } from './ssr/entry.ts';
+import { scanWorkflowModules } from './workflows/scan.ts';
 
 const VIRTUAL_ROUTES_ID = 'virtual:void-routes';
 const VIRTUAL_CLIENT_WORKER_ID = 'virtual:void-client-worker';
@@ -101,6 +107,7 @@ type RoutingPluginOptions = {
     filePath: string;
     name?: string;
   }>;
+  workflows?: ApplicationAnalysis['workflows'];
   /** Data-preserving exports for removed WebSocket Durable Object routes. */
   websocketTombstones?: Array<string>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
@@ -185,6 +192,7 @@ export function routingPlugin(
   const normalizedMiddlewareDir = normalizePath(middlewareDir);
   const normalizedJobsDir = normalizePath(jobsDir);
   const normalizedQueuesDir = normalizePath(queuesDir);
+  const normalizedWorkflowsDir = normalizePath(join(root, 'workflows'));
   const normalizedEmailDir = normalizePath(emailDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   const ssrEntryAbsPaths = new Set(
@@ -664,6 +672,7 @@ export function routingPlugin(
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
         durableObjects: options.durableObjects,
+        workflows: options.workflows,
       }),
     );
   }
@@ -691,6 +700,7 @@ export function routingPlugin(
         sandbox: sandboxEntry,
         live: options.live,
         durableObjects: options.durableObjects,
+        workflows: options.workflows,
       }),
     );
   }
@@ -897,6 +907,24 @@ export function routingPlugin(
       invalidateSourceAnalysis(id);
     },
 
+    transform: {
+      filter: { id: /\.c[jt]s$/, code: /\b(?:exports|require)\b/ },
+      handler(code, id) {
+        if (
+          options.workflows?.length &&
+          this.environment.mode === 'dev' &&
+          this.environment.config.resolve.conditions.includes('workerd') &&
+          isInDirectory(id, normalizedWorkflowsDir) &&
+          !relative(normalizedWorkflowsDir, id).split('/').includes('node_modules') &&
+          !parseSync(id, code).module.hasModuleSyntax
+        ) {
+          this.error(
+            `workflows: ${relative(root, id)} is a CommonJS helper. Use an ES module (.mjs or .mts) with import and export for local Workflow development.`,
+          );
+        }
+      },
+    },
+
     resolveId: {
       filter: { id: RESOLVE_ID_FILTER },
       handler(id) {
@@ -991,6 +1019,8 @@ export function routingPlugin(
         const authImportCreated =
           event === 'add' && authConfigStale && compileOptions.auth !== null;
 
+        const workflowChanged =
+          options.workflows && isInDirectory(normalizedPath, normalizedWorkflowsDir);
         const sourceConventionChanged =
           isInDirectory(normalizedPath, normalizedRoutesDir) ||
           isInDirectory(normalizedPath, normalizedMiddlewareDir) ||
@@ -1001,12 +1031,20 @@ export function routingPlugin(
           authConfigChanged ||
           authImportCreated ||
           isPotentialEnvFilePath(normalizedPath);
-        if (!sourceConventionChanged && !ssrEntryAbsPaths.has(normalizedPath)) {
+        const rescanRoutes = sourceConventionChanged || ssrEntryAbsPaths.has(normalizedPath);
+        if (!workflowChanged && !rescanRoutes) {
           return;
         }
 
         const shouldRestart = await regenerateInOrder(async () => {
           invalidateSourceAnalysis(normalizedPath);
+          if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
+            return true;
+          }
+          // A custom sourceDir can put routes inside workflows/. Step-only edits use Vite HMR.
+          if (!rescanRoutes) {
+            return;
+          }
           // Re-scan and invalidate the virtual module in ALL environments.
           // The route table virtual module lives in the workerd environment,
           // not the client — so we must iterate all environments.

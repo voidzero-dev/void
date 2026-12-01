@@ -20,6 +20,7 @@ Void configures Cloudflare bindings from the imports and environment bindings yo
 | `QUEUE_*`        | `Queue`                    | `import { queues } from "void/queues"`                                                                                                                           | `env.QUEUE_*`                                                                  |
 | `VOID_LIVE`      | `DurableObjectNamespace`   | `import { defineLiveStream } from "void/live"`                                                                                                                   | n/a                                                                            |
 | filename-derived | `DurableObjectNamespace`   | A default-exported `defineDurableState()` module in `durable-objects/`                                                                                           | n/a                                                                            |
+| `WORKFLOW_*`     | `Workflow`                 | Default-export `defineWorkflow()` or `defineWorkflowEntrypoint()` from a file in `workflows/`                                                                    | n/a                                                                            |
 
 Auth detection also triggers when importing the `auth` specifier from `void/client` or a framework-specific client subpath such as `void/client/react` (but not when importing only `fetch`).
 
@@ -28,6 +29,8 @@ Static bracket access such as `c.env['KV']` and destructured properties such as
 use [explicit binding overrides](#explicit-binding-overrides).
 
 Durable state is inferred from files in `durable-objects/`. For example, `durable-objects/shopping-cart.ts` creates the `SHOPPING_CART` binding, exports `ShoppingCartDurableObject`, and records its migration. See [Durable State](../guide/durable-state.md).
+
+For example, `workflows/publish-post.ts` gives you the `WORKFLOW_PUBLISH_POST` binding and exports the `PublishPostWorkflow` class. Void also looks in subdirectories. Use a leading underscore on a file or directory to keep a step helper out of Workflow discovery. See [Workflows](../guide/workflows.md).
 
 ## Scanned Directories
 
@@ -68,6 +71,7 @@ Regardless of mode, these are always checked:
 - **SSR entry** such as `src/main.ssr.ts`, for SSR apps that access bindings during rendering
 - **Application source** in `src/` or your configured `sourceDir`, including resource and auth imports
 - **`durable-objects/`**, which is scanned for typed Durable Object state modules in native Void apps
+- **`workflows/`** for Workflow definitions in a native Void app
 
 ## Custom Scan Directories
 
@@ -82,6 +86,8 @@ If your project organizes code in non-standard directories, you can override whi
 ```
 
 Paths are relative to the project root. When `inference.scanDirs` is set, it replaces the default directories entirely. The SSR entry and application source scan still apply.
+
+If you set `scanDirs`, add `"workflows"` so Void can find resource usage inside a Workflow or its step helpers.
 
 ## Explicit Binding Overrides
 

@@ -23,7 +23,13 @@ import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, getErrorMessage, pc } from './output.ts';
-import { detectPreset, formatProjectCommand, resolveProjectCommand } from './preset.ts';
+import {
+  isStaticAppType,
+  defaultViteClientDir,
+  detectPreset,
+  formatProjectCommand,
+  resolveProjectCommand,
+} from './preset.ts';
 import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
@@ -377,23 +383,16 @@ export function resolveStaticDeployPreset(
   }
 
   const appType = voidConfig.inference?.appType;
-  if (appType === 'static' || appType === 'spa') {
+  if (isStaticAppType(appType)) {
     const outputDir = voidConfig.inference?.outputDir;
-    const preset: StaticPreset = {
-      buildCommand: null,
-      outputDir: outputDir ? resolve(root, outputDir) : join(root, 'dist'),
+    const detected = detectPreset(root, { spa: options?.spa, explicitStatic: { outputDir } });
+    return {
       appType,
+      buildCommand: detected?.buildCommand ?? null,
+      outputDir: outputDir
+        ? resolve(root, outputDir)
+        : (detected?.outputDir ?? defaultViteClientDir(root)),
     };
-
-    // Re-detect build command (config stores app type, not command).
-    const detectedPreset = detectPreset(root, { spa: options?.spa });
-    if (detectedPreset) {
-      preset.buildCommand = detectedPreset.buildCommand;
-      if (!outputDir) {
-        preset.outputDir = detectedPreset.outputDir;
-      }
-    }
-    return preset;
   }
 
   return null;

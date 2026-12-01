@@ -178,6 +178,24 @@ it.each([true, false, undefined])(
   },
 );
 
+it('allows an explicit asset-only deploy from a project with Workflows', async () => {
+  mkdirSync(join(root, 'workflows'));
+  const file = join(root, 'workflows/job.ts');
+  const definition =
+    "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });";
+  writeFileSync(file, definition);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow('not supported on Void platforms');
+  // Packaging explicit static output must not even parse the Worker sources.
+  writeFileSync(file, definition + '\nconst broken = );');
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    "export default { inference: { appType: 'static', outputDir: 'dist/client' } };",
+  );
+  const result = await prepareDeployArtifact(root);
+  expect(Object.keys(result.assets)).toEqual(['/index.html']);
+  expect(result.artifact.workerFiles).toBeUndefined();
+});
+
 it('keeps SPA plus API apps on the Worker deployment path', async () => {
   writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
   mkdirSync(join(root, 'routes'));

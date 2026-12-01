@@ -46,6 +46,7 @@
     "#self/runtime/migration-handler-pg": "./dist/runtime/db/migrations/postgres-handler.mjs",
     "#self/runtime/migration-handler-mysql": "./dist/runtime/db/migrations/mysql-handler.mjs",
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
+    "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
     "#self/runtime/routing": "./dist/runtime/routing/index.mjs"
   },
   "exports": {
@@ -169,6 +170,11 @@
       "types": "./dist/runtime/durable/index.d.mts",
       "import": "./dist/runtime/durable/index.mjs",
       "require": "./dist/runtime/durable/index.mjs"
+    },
+    "./workflows": {
+      "types": "./dist/runtime/workflows/index.d.mts",
+      "import": "./dist/runtime/workflows/index.mjs",
+      "require": "./dist/runtime/workflows/index.mjs"
     },
     "./seed": {
       "types": "./dist/runtime/db/seed.d.mts",

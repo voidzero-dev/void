@@ -1,12 +1,18 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   activateCloudflareVersion,
   assertCloudflareDurableObjectLifecycleSupported,
   deployCloudflareVersionTriggers,
   encodeCloudflareVersionMessage,
+  summarizeCloudflareMigrations,
+  cloudflareVersionMessageReference,
+  cloudflareVersionMessageModule,
+  resolveCloudflareVersionMessage,
   extractWorkersDevSubdomain,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
@@ -18,7 +24,10 @@ import type {
   CloudflareOperation,
   CloudflareTriggerConfig,
 } from '../../src/index.ts';
-import { STALE_VERSION_HISTORY_DELAYS_MS } from '../../src/version.ts';
+import {
+  stabilizeCloudflareVersionTriggers,
+  STALE_VERSION_HISTORY_DELAYS_MS,
+} from '../../src/version.ts';
 import { operationFixture } from '../operation-fixture.ts';
 import { apiSecretDraftVersion, voidSecretDraftVersion } from '../secret-draft-fixture.ts';
 
@@ -384,6 +393,8 @@ function recoveryActivation(setup: {
             return { ...ok(), data: setup.previousSource };
           }
           return { stdout: '', stderr: 'Version view is unavailable.', status: 1 };
+        case 'triggers.clear-workflow-schedules':
+          return { ...ok(), data: true };
         case 'versions.upload':
           uploaded = true;
           return {
@@ -2759,23 +2770,270 @@ describe('Cloudflare version activation', () => {
     ]);
   });
 
-  it('clears schedules without deleting removed workflow state', async () => {
-    let applied: Record<string, unknown> | undefined;
-    await deployCloudflareVersionTriggers({
-      runWrangler: operationFixture(async (args) => {
-        applied = readConfigArg(args);
-        return ok();
-      }),
-      workerName: 'app',
-      triggerConfig: triggersWith(),
-      previousTriggerConfig: triggersWith({
-        workflows: [{ name: 'nightly', class_name: 'NightlyWorkflow', schedules: ['0 0 * * *'] }],
-      }),
-    });
+  it('replays bound and export-only Workflow settings from version metadata', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'void-workflow-exports-'));
+    const configPath = join(directory, 'wrangler.json');
+    const bound = { binding: 'JOB', class_name: 'Job', name: 'app_job' };
+    const settings = { schedules: ['0 0 * * *'], default_retention: { error_retention: '7 days' } };
+    const daily = { type: 'workflow', name: 'daily', limits: { steps: 2000 } };
+    try {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          name: 'app',
+          workflows: [bound],
+          exports: {
+            Job: { type: 'workflow', name: bound.name, ...settings },
+            Daily: daily,
+          },
+        }),
+      );
+      const metadata = parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], readCloudflareTriggerConfig(configPath)),
+      );
+      if (metadata?.schema !== 2) {
+        throw new Error('Missing trigger snapshot');
+      }
+      const runWrangler = vi.fn(
+        operationFixture((args) => {
+          expect(readConfigArg(args)).toMatchObject({
+            workflows: [{ ...bound, ...settings }],
+            exports: { Daily: daily },
+          });
+          return ok();
+        }),
+      );
+      await deployCloudflareVersionTriggers({
+        runWrangler,
+        workerName: 'app',
+        configPath,
+        triggerConfig: metadata.triggerConfig,
+      });
+      expect(runWrangler).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
-    expect(applied?.workflows).toEqual([
-      { name: 'nightly', class_name: 'NightlyWorkflow', schedules: [] },
-    ]);
+  it('authenticates a large recovery module from the exact Worker version', async () => {
+    const routes = Array.from(
+      { length: 64 },
+      (_, i) =>
+        createHash('sha256').update(String(i)).digest('hex').slice(0, 32) + '.example.com/*',
+    );
+    const triggers = triggersWith({ routes });
+    const message = encodeCloudflareVersionMessage(['001.sql'], triggers);
+    const reference = cloudflareVersionMessageReference(message)!;
+    const module = {
+      name: cloudflareVersionMessageModule(reference),
+      content_type: 'text/plain',
+      content_base64: btoa(message),
+    };
+    const source = { id: CURRENT, modules: [module] };
+    const read = vi.fn(async () => source);
+    expect(reference).toMatch(/^void:ref:[a-f0-9]{64}:1:[a-f0-9]{64}$/);
+    expect(parseCloudflareVersionMessage(reference)?.migrationSummary).toEqual(
+      summarizeCloudflareMigrations(['001.sql']),
+    );
+    expect(await resolveCloudflareVersionMessage(message, CURRENT, read)).toBe(message);
+    expect(read).not.toHaveBeenCalled();
+    expect(
+      parseCloudflareVersionMessage(
+        await resolveCloudflareVersionMessage(reference, CURRENT, read),
+      ),
+    ).toMatchObject({ triggerConfig: triggers });
+    const legacyReference = reference.split(':').slice(0, 3).join(':');
+    expect(await resolveCloudflareVersionMessage(legacyReference, CURRENT, read)).toBe(message);
+    await expect(
+      resolveCloudflareVersionMessage(reference.replace(':1:', ':2:'), CURRENT, read),
+    ).rejects.toThrow('verify the recovery metadata');
+    for (const bad of [
+      { ...source, id: NEXT },
+      { ...source, modules: [] },
+      { ...source, modules: [module, module] },
+      { ...source, modules: [{ ...module, content_base64: btoa(message + ' ') }] },
+    ]) {
+      await expect(
+        resolveCloudflareVersionMessage(reference, CURRENT, async () => bad),
+      ).rejects.toThrow('verify the recovery metadata');
+    }
+    const recovery = recoveryActivation({
+      previous: { id: CURRENT, number: 1, annotations: { 'workers/message': reference } },
+      previousSource: source,
+      triggers: [TRIGGER_FAILURE],
+    });
+    const outcome = await activateCloudflareVersion({
+      ...recovery.options,
+      message: encodeCloudflareVersionMessage(['002.sql'], triggersWith({ preserveRoutes: true })),
+    });
+    const upload = recovery.options.runWrangler.mock.calls.find(
+      ([op]) => op.type === 'versions.upload',
+    )?.[0];
+    expect(
+      upload?.type === 'versions.upload' && parseCloudflareVersionMessage(upload.message),
+    ).toMatchObject({
+      migrations: ['002.sql'],
+      triggerConfig: { routes },
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      rollback: 'succeeded',
+      triggersRestored: 'yes',
+    });
+    // Read earlier compressed records, including migration histories reduced to a digest.
+    const previous = {
+      schema: 2,
+      migrations: null,
+      migrationSummary: {
+        count: 1,
+        digest: createHash('sha256').update('["001.sql"]').digest('hex'),
+      },
+      triggerConfig: triggersWith(),
+    };
+    const compressed = 'void:z:' + deflateRawSync(JSON.stringify(previous)).toString('base64url');
+    expect(parseCloudflareVersionMessage(compressed)).toEqual(previous);
+  });
+
+  it.each([false, true])(
+    'rechecks the uploader after preparing migrations (atomic=%s)',
+    async (atomic) => {
+      const fixture = recoveryActivation({ previous: VOID_SCHEMA_2_PREVIOUS, atomic });
+      let pinned = true;
+      const beforeUpload = vi.fn(async () => {
+        await Promise.resolve();
+        pinned = false;
+      });
+      const result = await activateCloudflareVersion({
+        ...fixture.options,
+        verifyUploader: () => pinned,
+        beforeUpload,
+      });
+      expect(beforeUpload).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ ok: false, reason: 'uploader-changed' });
+      expect(
+        fixture.options.runWrangler.mock.calls.map(([operation]) => operation.type),
+      ).not.toContain(atomic ? 'worker.deploy' : 'versions.upload');
+    },
+  );
+
+  it.each([false, true])(
+    'refuses to upload when traffic changes during migrations (atomic=%s)',
+    async (atomic) => {
+      const { options } = recoveryActivation({ previous: VOID_SCHEMA_2_PREVIOUS, atomic });
+      const activation = await activateCloudflareVersion({
+        ...options,
+        beforeUpload: async () => {
+          await options.runWrangler({
+            type: 'versions.deploy',
+            workerName: 'app',
+            versions: [{ versionId: NEXT, percentage: 100 }],
+          });
+        },
+      });
+      expect(activation).toMatchObject({
+        ok: false,
+        reason: 'deployment-changed',
+        activeVersionId: NEXT,
+      });
+      expect(options.runWrangler.mock.calls.map(([operation]) => operation.type)).not.toContain(
+        atomic ? 'worker.deploy' : 'versions.upload',
+      );
+    },
+  );
+
+  it('renames a scheduled Workflow at quota, retries a failed clear, and retires its recovery record', async () => {
+    const old = {
+      name: 'nightly',
+      binding: 'JOB',
+      class_name: 'Job',
+      schedules: '0 0 * * *',
+      concurrency: { limit: 2 },
+    };
+    const steady = { ...old, name: 'steady', binding: 'STEADY', class_name: 'Steady' };
+    const previous = [
+      old,
+      old,
+      steady,
+      { ...old, name: 'external', script_name: 'other' },
+      { ...old, name: 'off', schedules: [] },
+    ];
+    const replacement = { ...old, name: 'pinned' };
+    const desired = encodeCloudflareVersionMessage(
+      [],
+      triggersWith({ workflows: [replacement, steady] }),
+    );
+    let activeMessage = encodeCloudflareVersionMessage([], triggersWith({ workflows: previous }));
+    const installed = new Set(['nightly', 'steady']); // 98 other schedules fill the account's remaining slots.
+    const operations: Array<string> = [];
+    for (const attempt of [1, 2, 3]) {
+      const fixture = recoveryActivation({
+        atomic: true,
+        previous: { id: CURRENT, number: 1, annotations: { 'workers/message': activeMessage } },
+      });
+      const result = await activateCloudflareVersion({
+        ...fixture.options,
+        message: desired,
+        runWrangler: async (operation) => {
+          if (operation.type === 'worker.deploy') {
+            expect(operation.deferWorkflowSchedules).toEqual(attempt < 3 ? ['pinned'] : undefined);
+            activeMessage = operation.message ?? '';
+          }
+          if (operation.type === 'triggers.clear-workflow-schedules') {
+            expect(operation).toMatchObject({
+              workflowName: 'nightly',
+              className: 'Job',
+              concurrency: old.concurrency,
+            });
+            operations.push(operation.inspectOnly ? 'inspect' : 'clear');
+            if (operation.inspectOnly) {
+              return { ...ok(), data: installed.has('nightly') };
+            }
+            if (attempt === 1) {
+              return { ...ok(), status: 1, stderr: '503' };
+            }
+            installed.delete('nightly');
+            return ok();
+          }
+          if (operation.type === 'triggers.deploy') {
+            expect(JSON.parse(readFileSync(operation.configPath!, 'utf8')).workflows).toEqual([
+              replacement,
+              steady,
+            ]);
+            if (!installed.has('pinned') && installed.size >= 2) {
+              return { ...ok(), status: 1, stderr: 'Schedule quota exceeded' };
+            }
+            installed.add('pinned');
+          }
+          return fixture.options.runWrangler(operation);
+        },
+      });
+      expect(result.ok, JSON.stringify(result)).toBe(attempt !== 1);
+      expect(activeMessage.includes('workflowScheduleCleanup')).toBe(attempt < 3);
+    }
+    expect([...installed]).toEqual(['steady', 'pinned']);
+    expect(operations).toEqual(['clear', 'inspect', 'clear', 'inspect', 'clear']);
+  });
+
+  it('finishes pending schedule cleanup when rolling back to a version from before the Workflow', async () => {
+    const cleanup = { workflowName: 'nightly', className: 'Job' };
+    const cleared: Array<string> = [];
+    const result = await stabilizeCloudflareVersionTriggers({
+      workerName: 'app',
+      targetVersionId: CURRENT,
+      targetTriggerConfig: triggersWith(),
+      previousTriggerConfig: triggersWith({ workflowScheduleCleanup: [cleanup] }),
+      runWrangler: async (operation) => {
+        if (operation.type === 'deployments.status') {
+          return { ...ok(), data: { versions: [{ version_id: CURRENT, percentage: 100 }] } };
+        }
+        if (operation.type === 'triggers.clear-workflow-schedules') {
+          cleared.push(operation.workflowName);
+        }
+        return ok();
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(cleared).toEqual(['nightly']);
   });
 
   it('publishes an explicit empty set when removing the final custom domain', async () => {

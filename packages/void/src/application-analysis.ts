@@ -18,6 +18,7 @@ import type { RouteEnvironment } from './router/parse-filename.ts';
 import { scanMiddlewareSync, scanRoutePatternsSync } from './router/scan.ts';
 import { scanWebSocketRoutesSync } from './router/websocket.ts';
 import { isSandboxEnabled } from './sandbox/config.ts';
+import { scanWorkflowModules } from './workflows/scan.ts';
 
 export type ApplicationReasons = {
   database: Array<string>;
@@ -43,6 +44,7 @@ export type ApplicationAnalysis = {
   websockets: ReturnType<typeof scanWebSocketRoutesSync>;
   allWebsockets: ReturnType<typeof scanWebSocketRoutesSync>;
   durableObjects: ReturnType<typeof scanDurableObjectModules>;
+  workflows: ReturnType<typeof scanWorkflowModules>;
   email: ReturnType<typeof scanEmailHandlersSync>;
   routes: ReturnType<typeof scanRoutePatternsSync>;
   middleware: ReturnType<typeof scanMiddlewareSync>;
@@ -78,6 +80,7 @@ export async function getNativeWorkerSourceFiles(
     ...analysis.queues.map(({ filePath }) => join(paths.queuesDir, filePath)),
     ...emailFiles.map((filePath) => join(paths.emailDir, filePath)),
     ...analysis.durableObjects.map(({ filePath }) => filePath),
+    ...analysis.workflows.map(({ filePath }) => filePath),
     ...(envFile !== null ? [envFile] : []),
   ];
 }
@@ -94,10 +97,17 @@ export function analyzeApplicationSync(
   const { config, environment } = options;
   const paths = resolveProjectPaths(root, config);
   const framework = detectFramework(root);
+  const workflows = scanWorkflowModules(root);
   const scanDirs = config.inference?.scanDirs ?? (framework ? FRAMEWORK_SCAN_DIRS : undefined);
   const inferred = inferProjectBindings(
     root,
-    { paths, environment, filterPages: !framework, bindings: config.inference?.bindings },
+    {
+      paths,
+      environment,
+      filterPages: !framework,
+      bindings: config.inference?.bindings,
+      hasWorkflows: workflows.length > 0,
+    },
     scanDirs,
   );
   const authConfigPath = findVoidAuthConfig(root, paths);
@@ -163,6 +173,7 @@ export function analyzeApplicationSync(
     websockets,
     allWebsockets,
     durableObjects,
+    workflows,
     email,
     routes: scanRoutePatternsSync(root, paths, environment),
     middleware: scanMiddlewareSync(root, paths),

@@ -2,9 +2,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
+  cloudflareVersionAnnotation,
   encodeCloudflareVersionMessage,
   deployCloudflareVersionTraffic,
   parseCloudflareVersionMessage,
+  resolveCloudflareVersionMessage,
   parseRootWranglerConfig,
   readCloudflareTriggerConfig,
   stabilizeCloudflareVersionTriggers,
@@ -420,12 +422,7 @@ export function parseCloudflareVersions(value: unknown): Array<CloudflareWorkerV
       'metadata' in entry && typeof entry.metadata === 'object' && entry.metadata !== null
         ? (entry.metadata as Record<string, unknown>)
         : undefined;
-    const annotations =
-      'annotations' in entry && typeof entry.annotations === 'object' && entry.annotations !== null
-        ? (entry.annotations as Record<string, unknown>)
-        : undefined;
-    const message =
-      typeof annotations?.['workers/message'] === 'string' ? annotations['workers/message'] : null;
+    const message = cloudflareVersionAnnotation(entry);
     return {
       id: entry.id,
       createdAt: typeof metadata?.created_on === 'string' ? metadata.created_on : null,
@@ -433,6 +430,17 @@ export function parseCloudflareVersions(value: unknown): Array<CloudflareWorkerV
       metadata: parseCloudflareVersionMessage(message),
     };
   });
+}
+
+/** Read a large rollback snapshot only for the selected versions. */
+export async function resolveCloudflareWorkerVersion(
+  context: CloudflareOperationContext,
+  version: CloudflareWorkerVersion,
+): Promise<CloudflareWorkerVersion> {
+  const message = await resolveCloudflareVersionMessage(version.message, version.id, context);
+  return message === version.message
+    ? version
+    : { ...version, message, metadata: parseCloudflareVersionMessage(message) };
 }
 
 export function parseActiveVersionId(value: unknown): string | null {
@@ -506,7 +514,10 @@ export async function activateCloudflareExistingVersion(
   const currentTriggerConfig = publishedTraffic
     ? { ...current.metadata.triggerConfig, ...publishedTraffic }
     : current.metadata.triggerConfig;
-  const message = encodeCloudflareVersionMessage(target.metadata.migrations, targetTriggerConfig);
+  const message = encodeCloudflareVersionMessage(
+    target.metadata.migrations ?? target.metadata.migrationSummary ?? null,
+    targetTriggerConfig,
+  );
   const ownerBeforeActivation = await readActiveCloudflareVersionId(context);
   if (ownerBeforeActivation !== current.id) {
     throw new Error(

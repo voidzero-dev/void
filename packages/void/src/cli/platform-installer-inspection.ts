@@ -1,6 +1,8 @@
 import {
+  cloudflareVersionAnnotation,
   parseCloudflareVersionMessage,
   readCloudflareVersionMigrationTag,
+  resolveCloudflareVersionMessage,
 } from '@void/deploy-cloudflare';
 import type { CloudflareTriggerConfig } from '@void/deploy-cloudflare';
 import {
@@ -10,7 +12,7 @@ import {
 import type { PlatformInstallationManifest } from '@void/platform';
 import type { ReadCloudflare } from './platform-cloudflare.ts';
 import { assertCleanPlatformWrangler } from './platform-installer-errors.ts';
-import { runPlatformWrangler } from './platform-installer-process.ts';
+import { platformWorkerCommandRunner, runPlatformWrangler } from './platform-installer-process.ts';
 import type {
   PlatformWorkerDeployment,
   WorkerInspectionClient,
@@ -113,15 +115,15 @@ export async function platformWorkerVersionHasTriggerRecord(
   const version = await readCloudflare(
     `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/versions/${encodeURIComponent(versionId)}`,
   );
-  const annotations =
-    version && typeof version === 'object'
-      ? (version as { annotations?: unknown }).annotations
-      : null;
-  const message =
-    annotations && typeof annotations === 'object'
-      ? (annotations as Record<string, unknown>)['workers/message']
-      : null;
-  return parseCloudflareVersionMessage(typeof message === 'string' ? message : null)?.schema === 2;
+  const resolved = await resolveCloudflareVersionMessage(
+    cloudflareVersionAnnotation(version),
+    versionId,
+    () =>
+      readCloudflare(
+        `/accounts/${encodeURIComponent(accountId)}/workers/workers/${encodeURIComponent(workerName)}/versions/${encodeURIComponent(versionId)}?include=modules`,
+      ),
+  );
+  return parseCloudflareVersionMessage(resolved)?.schema === 2;
 }
 
 export async function readPlatformWorkerDeployments(
@@ -373,14 +375,16 @@ export async function readPlatformWorkerVersionSnapshot(
     );
   }
   await validateCurrentVersion?.();
-  const annotations = (value as { annotations?: unknown }).annotations;
-  const message =
-    annotations &&
-    typeof annotations === 'object' &&
-    typeof (annotations as Record<string, unknown>)['workers/message'] === 'string'
-      ? ((annotations as Record<string, string>)['workers/message'] ?? null)
-      : null;
-  const metadata = parseCloudflareVersionMessage(message);
+  const resolved = await resolveCloudflareVersionMessage(
+    cloudflareVersionAnnotation(value),
+    versionId,
+    {
+      configPath,
+      workerName,
+      runWrangler: platformWorkerCommandRunner(accountId, process.cwd(), runner),
+    },
+  );
+  const metadata = parseCloudflareVersionMessage(resolved);
   // A version made outside Void has no Void record of its triggers. Only a run
   // that replaces those changes, with the operator's consent, gives Void's own.
   if (metadata?.schema !== 2 && unrecordedTriggerConfig) {

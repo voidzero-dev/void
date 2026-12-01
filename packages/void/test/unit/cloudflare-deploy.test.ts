@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   cloudflareCommandDiagnostic,
+  encodeCloudflareVersionMessage,
   CloudflareWorkerInspectionError,
   parseCloudflareVersionMessage,
   parseRootWranglerConfig,
@@ -756,7 +757,7 @@ describe('Cloudflare activation diagnostics', () => {
     expect(message).toContain('CF_ACCESS_READINESS_ORIGIN=https://dashboard.example.com');
     expect(message).toContain('only if you control this hostname and it serves this Worker');
     expect(message).toContain(
-      'For a Worker with Durable Object migration history, `void deploy --platform cloudflare --atomic`',
+      'For a Worker with Durable Object migration history or a local Workflow, `void deploy --platform cloudflare --atomic`',
     );
     expect(message).toContain('still exits with an error');
     expect(message).toContain('traffic was restored to the previous version');
@@ -1118,6 +1119,7 @@ function harness(overrides: Partial<CloudflareDeployDeps> = {}): {
     // One `deploy` call through the runner the deploy passed in, so a test that swaps the runner
     // still sees whether the upload happened. packages/deploy-cloudflare tests the real activation.
     activateVersion: async (options) => {
+      await options.beforeUpload?.();
       if (!options.verifyUploader()) {
         return { ok: false, reason: 'uploader-changed' };
       }
@@ -1732,29 +1734,118 @@ describe('existing Cloudflare site handoff', () => {
     expect(lookups).toEqual([{ ok: true, subdomain: 'team.fed' }]);
   });
 
-  it('refuses an atomic deploy when the Worker has no Durable Object migration history', async () => {
+  it.each(['convention', 'export only'] as const)(
+    'authorizes atomic publication for a new local Workflow (%s)',
+    async (kind) => {
+      const root = site();
+      const configPath = join(root, 'wrangler.jsonc');
+      const workflow = {
+        name: 'site_notify',
+        class_name: 'NotifyWorkflow',
+        binding: 'WORKFLOW_NOTIFY',
+      };
+      if (kind === 'convention') {
+        mkdirSync(join(root, 'workflows'));
+        writeFileSync(
+          join(root, 'workflows/notify.ts'),
+          "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        );
+      } else {
+        writeFileSync(
+          configPath,
+          JSON.stringify({
+            ...parseRootWranglerConfig(configPath),
+            exports: { NotifyWorkflow: { type: 'workflow', name: workflow.name } },
+          }),
+        );
+      }
+      const readExistingWorker = vi.fn();
+      const { deps } = harness({
+        readExistingWorker,
+        verifyDeployConfig: verifyGeneratedDeployConfig,
+        runBuild: () => {
+          build(root);
+          if (kind === 'convention') {
+            const path = join(root, 'dist/ssr/wrangler.json');
+            writeFileSync(
+              path,
+              JSON.stringify({ ...parseRootWranglerConfig(path), workflows: [workflow] }),
+            );
+          }
+        },
+      });
+      const activate = vi.spyOn(deps, 'activateVersion');
+      await runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps);
+      expect(readExistingWorker).not.toHaveBeenCalled();
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ atomic: true, expectedPreviousVersionId: undefined }),
+      );
+    },
+  );
+
+  it.each([
+    'binding',
+    'export only',
+    'to static',
+    'retry cleanup',
+    'completed cleanup',
+    'external',
+  ] as const)('pins the active Worker when removing its last Workflow (%s)', async (kind) => {
     const root = site();
-    const activateVersion = vi.fn();
-    const assertDurableObjectLifecycle = vi.fn();
+    const binding = { type: 'workflow', name: 'JOB', class_name: 'Job', workflow_name: 'old' };
+    const hasCleanup = kind.endsWith('cleanup');
+    const active = {
+      ...existing,
+      bindings:
+        kind === 'external'
+          ? [{ ...binding, script_name: 'other' }]
+          : kind === 'binding' || kind === 'to static'
+            ? [binding]
+            : [],
+      runtime: {
+        ...existing.runtime,
+        ...(kind === 'export only' && { exports: { Job: { type: 'workflow', name: 'old' } } }),
+      },
+      ...(hasCleanup && {
+        versionMessage: encodeCloudflareVersionMessage([], {
+          workers_dev: true,
+          preview_urls: false,
+          routes: [],
+          crons: [],
+          queueConsumers: [],
+          workflows: [],
+          workflowScheduleCleanup: [{ workflowName: 'old', className: 'Job' }],
+        }),
+      }),
+    };
     const { deps } = harness({
       runBuild: () => build(root),
-      activateVersion,
-      assertDurableObjectLifecycle,
+      readExistingWorker: async () => active,
     });
-    const output = vi.spyOn(log, 'error').mockImplementation(() => {});
-    try {
-      await expect(
-        runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
-      ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'atomic deployment is only for Workers with Durable Object migration history',
-        ),
+    const run = deps.runWrangler!;
+    deps.runWrangler = (op, options) =>
+      op.type === 'triggers.clear-workflow-schedules' && op.inspectOnly
+        ? { ...cleanExit, data: kind === 'retry cleanup' }
+        : run(op, options);
+    if (kind === 'to static') {
+      mkdirSync(join(root, 'dist'));
+      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+    }
+    const activate = vi.spyOn(deps, 'activateVersion');
+    const deploy = runCloudflareDeploy(
+      root,
+      { platform: 'cloudflare', atomic: true, ...(kind === 'to static' && { dir: 'dist' }) },
+      silentCliLog,
+      deps,
+    );
+    if (kind === 'external' || kind === 'completed cleanup') {
+      await expect(deploy).rejects.toBeInstanceOf(ExitError);
+      expect(activate).not.toHaveBeenCalled();
+    } else {
+      await deploy;
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ atomic: true, expectedPreviousVersionId: existing.versionId }),
       );
-      expect(activateVersion).not.toHaveBeenCalled();
-      expect(assertDurableObjectLifecycle).not.toHaveBeenCalled();
-    } finally {
-      output.mockRestore();
     }
   });
 
@@ -3435,7 +3526,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     "producers": [{ "binding": "BILLING", "queue": "billing" }],
     "consumers": [{ "queue": "billing" }]
   },
-  "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }]
+  "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }],
+  "exports": { "BillingFlow": { "type": "workflow", "name": "billing-flow", "schedules": ["0 0 * * *"] } }
 }\n`;
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'switchable-app' }),
@@ -3455,6 +3547,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(generated.durable_objects).toEqual({ bindings: [] });
     expect(generated.queues).toEqual({ producers: [], consumers: [] });
     expect(generated.workflows).toEqual([]);
+    expect(generated.exports).not.toHaveProperty('BillingFlow');
     expect(output).toMatch(/[╭+].*https:\/\/preview\.example\.workers\.dev.*[╮+]/);
     expect(output).toContain('switchable-app → Cloudflare');
     expect(output.indexOf('switchable-app → Cloudflare')).toBeLessThan(
@@ -4370,6 +4463,94 @@ describe('runCloudflareDeploy — preflight', () => {
     expect(trace.indexOf('wrangler:whoami')).toBeLessThan(trace.indexOf('wrangler:containers'));
     expect(trace.indexOf('wrangler:containers')).toBeLessThan(trace.indexOf('build'));
   });
+
+  it.each([
+    { settings: {}, allowed: undefined },
+    {
+      settings: {
+        schedules: [],
+        limits: { steps: 1024 },
+        concurrency: { limit: 100 },
+        default_retention: { error_retention: '72 hours' },
+      },
+      allowed: undefined,
+    },
+    { settings: { schedules: '0 * * * *' }, allowed: false, expected: { schedules: true } },
+    { settings: { limits: { steps: 1025 } }, allowed: false, expected: { steps: 1025 } },
+    { settings: { concurrency: { limit: 101 } }, allowed: false, expected: { concurrency: 101 } },
+    {
+      settings: { default_retention: { success_retention: 259_200_001 } },
+      allowed: false,
+      expected: { retentionMs: 259_200_001 },
+    },
+    {
+      settings: {
+        schedules: ['0 * * * *'],
+        limits: { steps: 2500 },
+        default_retention: { error_retention: '7 days' },
+      },
+      allowed: true,
+      expected: { schedules: true, steps: 2500, retentionMs: 604_800_000 },
+    },
+  ])(
+    'checks Workflow settings before provisioning: $settings',
+    async ({ settings, allowed, expected }) => {
+      vi.stubEnv('CLOUDFLARE_API_TOKEN', undefined);
+      vi.stubEnv('CF_API_TOKEN', undefined);
+      const name = 'myapp_notify';
+      const root = d1Project(
+        {
+          ...PROVISIONED_D1,
+          ...(allowed === true
+            ? { exports: { NotifyWorkflow: { type: 'workflow', name, ...settings } } }
+            : {
+                workflows: [
+                  { binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow', name, ...settings },
+                ],
+              }),
+        },
+        {
+          'workflows/notify.ts':
+            "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        },
+      );
+      const { deps, trace } = harness();
+      const run = deps.runWrangler!;
+      deps.runWrangler = (operation, options) => {
+        if (operation.type !== 'workflows.entitlement') {
+          return run(operation, options);
+        }
+        expect(operation).toMatchObject({
+          schedules: false,
+          steps: 0,
+          concurrency: 0,
+          retentionMs: 0,
+          ...expected,
+        });
+        trace.push('check-workflows');
+        return { ...cleanExit, data: allowed };
+      };
+      const deploy = runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', provision: true },
+        silentCliLog,
+        deps,
+      );
+      if (allowed === false) {
+        await expect(deploy).rejects.toBeInstanceOf(ExitError);
+      } else {
+        await deploy;
+      }
+      const important = [...new Set(trace)].filter((event) =>
+        ['wrangler:whoami', 'check-workflows', 'provision', 'build'].includes(event),
+      );
+      expect(important).toEqual([
+        'wrangler:whoami',
+        ...(allowed === undefined ? [] : ['check-workflows']),
+        ...(allowed === false ? [] : ['provision', 'build']),
+      ]);
+    },
+  );
 
   it('fails before provisioning or building when Sandbox Containers are unavailable', async () => {
     const root = sandboxProject();
@@ -9868,7 +10049,10 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       });
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
-        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
+          return { ok: false, reason: 'upload-failed', status: 1 };
+        },
         // process.exit never returns, so the restore point must be named before it.
         exit: (code) => {
           order.push('exit');
@@ -9895,9 +10079,18 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     it('names the restore point again when the built config fails its check', async () => {
       const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
+      const run = migratingWrangler(true);
+      let applied = false;
       const { deps } = harness({
-        runWrangler: migratingWrangler(true),
-        verifyDeployConfig: () => ({ ok: false, reason: 'different account' }),
+        runWrangler: async (operation, options) => {
+          const result = await run(operation, options);
+          if (operation.type === 'd1.migrations.apply') {
+            applied = true;
+          }
+          return result;
+        },
+        verifyDeployConfig: () =>
+          applied ? { ok: false, reason: 'different account' } : { ok: true },
       });
       try {
         await expect(
@@ -9914,7 +10107,8 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
-        activateVersion: async () => {
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
           throw new Error('connection reset');
         },
       });
@@ -9933,7 +10127,10 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(false),
-        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
+          return { ok: false, reason: 'upload-failed', status: 1 };
+        },
       });
       try {
         await expect(

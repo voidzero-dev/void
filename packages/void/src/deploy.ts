@@ -23,6 +23,7 @@ import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
+import { assertNoWorkflowsForPlatform } from './workflows/platform.ts';
 
 /**
  * A disposable Cloudflare Build Output directory. Experimental: it follows Cloudflare's draft
@@ -86,6 +87,7 @@ export async function prepareDeployArtifact(
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
   if (!preset) {
+    assertNoWorkflowsForPlatform(root);
     analysis = await analyzeApplication(root, { config, environment: 'prod' });
     if (
       !config.inference?.appType &&

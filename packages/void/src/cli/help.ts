@@ -192,7 +192,7 @@ const HELP_TREE = {
       {
         command: '--atomic',
         description:
-          'Publish a Durable Object Worker without pre-traffic staging (Cloudflare only)',
+          'Publish a Worker with Durable Objects or Workflows before checking readiness (Cloudflare only)',
       },
       {
         command: '--preview <name>',

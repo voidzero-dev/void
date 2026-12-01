@@ -1005,7 +1005,7 @@ export function createDefaultRunWrangler(
   const isWindows = process.platform === 'win32';
   const teardownDeadlineMs =
     options?.signalTeardownDeadlineMs ?? confirmGraceMs + SIGNAL_TEARDOWN_DEADLINE_MARGIN_MS;
-  return (args, opts) =>
+  const execute = (args: CloudflareOperation, opts: WranglerCallContext, argv: Array<string>) =>
     new Promise<RunWranglerResult>((resolvePromise, rejectPromise) => {
       const parallelWorkerUpload =
         options?.parallelWorkerUpload === true && args.type === 'versions.upload';
@@ -1036,7 +1036,7 @@ export function createDefaultRunWrangler(
         );
         return;
       }
-      const child = spawn(command, [...prefix, ...encodeCloudflareOperation(args)], {
+      const child = spawn(command, [...prefix, ...argv], {
         cwd: opts.cwd ?? root,
         shell: false,
         env: {
@@ -1363,6 +1363,10 @@ export function createDefaultRunWrangler(
         child.stdin?.end(opts.input);
       }
     });
+  return async (args, opts) => {
+    using files = new DisposableStack();
+    return await execute(args, opts, encodeCloudflareOperation(args, files));
+  };
 }
 
 /**

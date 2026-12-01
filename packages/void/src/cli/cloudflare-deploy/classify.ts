@@ -11,11 +11,12 @@ import { renderDeploySeedConfig } from '../../config-write.ts';
 import type { VoidConfig } from '../../config.ts';
 import { assertNoRootSourceConventionConflicts } from '../../project-paths.ts';
 import { validateSsrEntry } from '../../ssr/entry.ts';
+import { FRAMEWORK_WORKFLOWS_ERROR } from '../../workflows/platform.ts';
 import { CANDIDATE_FILE } from '../cloudflare-candidate.ts';
 import { log } from '../deploy-helpers.ts';
 import { deriveWorkerName } from '../deploy-resources.ts';
 import { getErrorMessage } from '../output.ts';
-import { detectPreset, hasBackendFiles } from '../preset.ts';
+import { detectPreset, hasBackendFiles, isStaticAppType } from '../preset.ts';
 import {
   LATEST_KNOWN_COMPAT_DATE,
   syncWranglerDurableObjects,
@@ -61,8 +62,7 @@ export function classifyCloudflareDeployApp(
     framework || configuredAppType
       ? null
       : detectPreset(root, { dir: options.dir, spa: options.spa });
-  const configuredStatic = configuredAppType === 'static' || configuredAppType === 'spa';
-  if (staticPreset || configuredStatic || options.dir || options.spa) {
+  if (staticPreset || isStaticAppType(configuredAppType) || options.dir || options.spa) {
     const appType = staticPreset?.appType ?? (options.spa ? 'spa' : 'static');
     return unsupported(
       [
@@ -73,12 +73,16 @@ export function classifyCloudflareDeployApp(
     );
   }
 
+  if (framework && application.workflows.length > 0) {
+    return unsupported(FRAMEWORK_WORKFLOWS_ERROR);
+  }
+
   if (!framework && !hasBackendFiles(root)) {
     return unsupported(
       [
         'deploy: --platform cloudflare found no Void backend to deploy.',
         'A full Void app has at least one of: routes/, pages/, middleware, crons/, queues/,',
-        'email/, or an SSR entry. Add your server code, or use `void deploy` for a static site.',
+        'email/, workflows/, or an SSR entry. Add your server code, or use `void deploy` for a static site.',
       ].join('\n'),
     );
   }

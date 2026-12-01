@@ -2,13 +2,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'pathslash';
 import type { Framework } from '../plugin-inference.ts';
 import { readProjectPaths } from '../project-paths.ts';
-import type { ProjectPaths } from '../project-paths.ts';
 import {
   getPackageDependencies,
   hasPackageDependency,
   readPackageJson,
 } from '../shared/package-json.ts';
-import { getSsrServerEntryPath, hasSsrEntry } from '../ssr/entry.ts';
+import { getSsrServerEntryPath } from '../ssr/entry.ts';
+import { scanWorkflowModules } from '../workflows/scan.ts';
 import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
 import { findWorkspaceMemberRoot, parsePackageManagerField } from './workspace.ts';
 import type { PackageManager } from './workspace.ts';
@@ -229,6 +229,10 @@ export function formatProjectCommand(root: string, command: string): string {
   return args.length > 0 ? `${formattedBin} ${args.join(' ')}` : formattedBin;
 }
 
+export function isStaticAppType(appType: string | undefined): appType is StaticPreset['appType'] {
+  return appType === 'static' || appType === 'spa';
+}
+
 /**
  * Detect a static deploy preset based on the project root.
  * Returns null when the project requires a full worker deploy.
@@ -244,7 +248,12 @@ export function formatProjectCommand(root: string, command: string): string {
  */
 export function detectPreset(
   root: string,
-  options?: { dir?: string; spa?: boolean; strictBackend?: boolean },
+  options?: {
+    dir?: string;
+    spa?: boolean;
+    strictBackend?: boolean;
+    explicitStatic?: { outputDir?: string };
+  },
 ): StaticPreset | null {
   // 1. Explicit --dir flag: skip build, use provided directory
   if (options?.dir) {
@@ -280,7 +289,7 @@ export function detectPreset(
   }
 
   // 3. Has backend files → full deploy
-  if (hasBackendFiles(root)) {
+  if (!options?.explicitStatic && hasBackendFiles(root)) {
     return null;
   }
 
@@ -291,13 +300,11 @@ export function detectPreset(
     const hasLocalVite = vitePlusRoot === root || hasViteDependency(pkg);
     if (hasLocalVite || vitePlusRoot !== undefined) {
       const buildCommand = resolveProjectScriptCommand(root, 'build');
-      const viteConfig = VITE_CONFIG_FILES.map((name) => join(root, name)).find((path) =>
-        existsSync(path),
-      );
+      const viteConfig = findViteConfig(root);
       if (hasLocalVite || buildCommand || viteConfig || existsSync(join(root, 'index.html'))) {
         return {
           buildCommand: buildCommand ?? resolveProjectCommand(root, 'vite build'),
-          outputDir: resolve(root, viteSpaOutputDir(viteConfig)),
+          outputDir: defaultViteClientDir(root, viteConfig),
           appType: 'spa',
         };
       }
@@ -305,6 +312,18 @@ export function detectPreset(
   }
 
   // 5. No build tool — look for pre-built output
+  if (
+    options?.explicitStatic &&
+    (options.explicitStatic.outputDir || !canServeStaticProjectRoot(root))
+  ) {
+    // A mixed project can have an index.html beside server source. Use its configured
+    // output directory (or dist) and never select the project root as public assets.
+    return {
+      appType: 'static',
+      buildCommand: resolveProjectScriptCommand(root, 'build'),
+      outputDir: defaultViteClientDir(root),
+    };
+  }
   if (existsSync(join(root, 'dist/index.html'))) {
     return {
       buildCommand: null,
@@ -322,6 +341,15 @@ export function detectPreset(
   }
 
   return null;
+}
+
+function canServeStaticProjectRoot(root: string): boolean {
+  try {
+    return !hasBackendFiles(root);
+  } catch {
+    // Explicit static deployments can use built assets while the Worker sources are incomplete.
+    return false;
+  }
 }
 
 /**
@@ -412,17 +440,23 @@ const VITE_CONFIG_FILES = [
 ];
 
 /**
- * Where a Vite SPA build puts its browser files. A Vite config that uses
+ * Where a Vite build puts its browser files. A Vite config that uses
  * `voidPlugin()` (`void init` adds it) splits the output into `dist/client`
  * (browser files) and `dist/ssr` (the server bundle, its source map and
  * `wrangler.json`). Only `dist/client` may be uploaded: uploading `dist`
  * publishes the server files and leaves `/` without an `index.html`. A
  * project that installs `void` only for its CLI keeps Vite's plain `dist`.
  */
-function viteSpaOutputDir(config: string | undefined): string {
-  return config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'))
-    ? 'dist/client'
-    : 'dist';
+export function defaultViteClientDir(
+  root: string,
+  config: string | undefined = findViteConfig(root),
+): string {
+  const usesVoid = config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'));
+  return resolve(root, usesVoid ? 'dist/client' : 'dist');
+}
+
+function findViteConfig(root: string): string | undefined {
+  return VITE_CONFIG_FILES.map((name) => join(root, name)).find((path) => existsSync(path));
 }
 
 function hasViteDependency(pkg: Record<string, unknown>): boolean {
@@ -460,35 +494,33 @@ function findVitePlusRoot(root: string, pkg = readPackageJson(root)): string | u
  * static deploy can tell the user exactly what would have been dropped.
  */
 export function findBackendSources(root: string): Array<string> {
-  const paths = readProjectPaths(root);
-  const found: Array<string> = [];
-  for (const dir of backendDirs(paths)) {
-    if (existsSync(dir)) {
-      found.push(`${relative(root, dir)}/`);
-    }
-  }
-  const ssrEntry = getSsrServerEntryPath(root, paths);
-  if (ssrEntry) {
-    found.push(relative(root, ssrEntry));
-  }
-  return found;
+  return [...backendSources(root)];
 }
 
-/**
- * Check whether the project has backend files that require a full worker deploy.
- */
+/** Stop at the first backend, before reading Workflow sources if an earlier convention matched. */
 export function hasBackendFiles(root: string): boolean {
-  const paths = readProjectPaths(root);
-  return backendDirs(paths).some((dir) => existsSync(dir)) || hasSsrEntry(root, paths);
+  return !backendSources(root).next().done;
 }
 
-function backendDirs(paths: ProjectPaths): Array<string> {
-  return [
+function* backendSources(root: string): Generator<string> {
+  const paths = readProjectPaths(root);
+  for (const dir of [
     paths.routesDir,
     paths.pagesDir,
     paths.middlewareDir,
     paths.cronsDir,
     paths.queuesDir,
     paths.emailDir,
-  ];
+  ]) {
+    if (existsSync(dir)) {
+      yield relative(root, dir) + '/';
+    }
+  }
+  const ssrEntry = getSsrServerEntryPath(root, paths);
+  if (ssrEntry) {
+    yield relative(root, ssrEntry);
+  }
+  if (scanWorkflowModules(root).length) {
+    yield 'workflows/';
+  }
 }

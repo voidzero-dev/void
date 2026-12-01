@@ -1,11 +1,25 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
+import { join } from 'pathslash';
 import { CF_VERSION_SOURCE_MAX_OUTPUT_BYTES } from './cf-command-values.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
 
 /** Operations contain public targets only. Secret values travel through stdin. */
-export function encodeCloudflareOperation(operation: CloudflareOperation): Array<string> {
-  return [JSON.stringify(operation)];
+export function encodeCloudflareOperation(
+  operation: CloudflareOperation,
+  files?: DisposableStack,
+): Array<string> {
+  const json = JSON.stringify(operation);
+  // Leave room for cf's executable and the remaining argv on Windows. Stdin belongs to the operation.
+  if (!files || json.length < 8 * 1024) {
+    return [json];
+  }
+  const directory = files.use(mkdtempDisposableSync(join(tmpdir(), 'void-cf-operation-')));
+  const path = join(directory.path, 'operation.json');
+  writeFileSync(path, json, { mode: 0o600 });
+  return ['--operation-file=' + path];
 }
 
 type ProcessResult = {
@@ -138,7 +152,8 @@ export function createCloudflareProcessRunner(options: {
     const streaming =
       !run.capture && (operation.type === 'auth.login' || operation.type === 'tail');
     const env = typeof options.env === 'function' ? options.env() : (options.env ?? process.env);
-    const result = spawnSync(command, [...prefix, ...encodeCloudflareOperation(operation)], {
+    using files = new DisposableStack();
+    const result = spawnSync(command, [...prefix, ...encodeCloudflareOperation(operation, files)], {
       cwd: run.cwd ?? options.root,
       env: {
         ...env,

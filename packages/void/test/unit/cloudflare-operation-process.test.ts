@@ -3,8 +3,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { getWorkerBundleDir } from '@cloudflare/build-output-utils';
+import {
+  cloudflareVersionMessageModule,
+  cloudflareVersionMessageReference,
+} from '@void/deploy-cloudflare';
+import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { expect, it as serialIt } from 'vite-plus/test';
 import { isVoidSecretOnlyDraft } from '../../../deploy-cloudflare/src/secret-draft.ts';
 import { voidSecretDraftVersion } from '../../../deploy-cloudflare/test/secret-draft-fixture.ts';
@@ -13,7 +19,10 @@ import {
   importCloudflareD1Sql,
   resolveCloudflareD1Context,
 } from '../../src/cli/cloudflare-operations.ts';
-import { decodeCloudflareOperationResult } from '../../src/cli/cloudflare-process.ts';
+import {
+  decodeCloudflareOperationResult,
+  encodeCloudflareOperation,
+} from '../../src/cli/cloudflare-process.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   cleanups,
@@ -183,7 +192,14 @@ it.each([false, true])(
         userAgents.push(request.headers['user-agent']);
         request.resume();
         response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ success: true, errors: [], messages: [], result: draft }));
+        response.end(
+          JSON.stringify({
+            success: true,
+            errors: [],
+            messages: [],
+            result: large ? { ...draft, bindings: undefined } : draft,
+          }),
+        );
       }),
     );
     const configPath = join(directory, 'wrangler.json');
@@ -206,7 +222,7 @@ it.each([false, true])(
       stderr: '',
     });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.data).toEqual(draft);
+    expect(result.data).toEqual(large ? { ...draft, bindings: [] } : draft);
     expect(isVoidSecretOnlyDraft(result.data as Record<string, unknown>)).toBe(!large);
     expect(requests).toEqual([
       `/client/v4/accounts/test-account/workers/workers/test-worker/versions/${draft.id}?include=modules`,
@@ -317,6 +333,85 @@ registerHooks({
     expect(output.stderr).not.toContain('synthetic-token');
   },
   30_000,
+);
+
+it.each(['scheduled', 'already cleared', 'inspect', 'moved', 'missing', 'denied'] as const)(
+  'clears schedules of a removed Workflow by its provider name: %s',
+  async (state) => {
+    const directory = temporaryDirectory('void-workflow-schedules-');
+    const requests: Array<{ method: string | undefined; url: string | undefined; body: unknown }> =
+      [];
+    const api = await listen(
+      createServer(async (request, response) => {
+        let data = '';
+        for await (const chunk of request) {
+          data += chunk;
+        }
+        requests.push({
+          method: request.method,
+          url: request.url,
+          body: data ? JSON.parse(data) : undefined,
+        });
+        const missing = state === 'missing';
+        const denied = state === 'denied' && request.method === 'PUT';
+        response.writeHead(missing ? 404 : denied ? 403 : 200, {
+          'Content-Type': 'application/json',
+        });
+        response.end(
+          JSON.stringify({
+            success: !missing && !denied,
+            errors: missing ? [{ code: 10_200 }] : [],
+            result: {
+              name: 'previous-name',
+              script_name: state === 'moved' ? 'another-worker' : 'test-worker',
+              class_name: 'Job',
+              schedules:
+                state === 'already cleared' || request.method === 'PUT'
+                  ? []
+                  : [{ cron: '0 0 * * *' }],
+            },
+          }),
+        );
+      }),
+    );
+    const configPath = join(directory, 'wrangler.json');
+    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    const settings = {
+      concurrency: { limit: 2 },
+      limits: { steps: 10 },
+      default_retention: { success_retention: '7 days' },
+    };
+    const output = await runOperation(
+      directory,
+      {
+        type: 'triggers.clear-workflow-schedules',
+        workerName: 'test-worker',
+        workflowName: 'previous-name',
+        className: 'Job',
+        configPath,
+        inspectOnly: state === 'inspect',
+        ...settings,
+      },
+      tokenEnv(api),
+    );
+    expect(output.status, output.stderr).toBe(state === 'denied' ? 1 : 0);
+    if (state === 'inspect') {
+      expect(decodeCloudflareOperationResult(output).data).toBe(true);
+    }
+    const url = '/client/v4/accounts/test-account/workflows/previous-name';
+    expect(requests).toEqual([
+      { method: 'GET', url, body: undefined },
+      ...(state === 'scheduled' || state === 'denied'
+        ? [
+            {
+              method: 'PUT',
+              url,
+              body: { script_name: 'test-worker', class_name: 'Job', schedules: [], ...settings },
+            },
+          ]
+        : []),
+    ]);
+  },
 );
 
 it.each(['clear-crons', 'clear-domains'])(
@@ -1182,15 +1277,23 @@ it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
             }),
       }),
     );
+    const message = 'void:' + JSON.stringify({ schema: 1, migrations: ['例'.repeat(50_000)] });
+    const reference = cloudflareVersionMessageReference(message)!;
+    const name = cloudflareVersionMessageModule(reference);
     const preload = join(directory, 'mock-version-upload.mjs');
     writeFileSync(
       preload,
       `import child from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 const actualSpawnSync=child.spawnSync;
 child.spawnSync = (binary, args, options) => {
   if(args.slice(1,4).join(' ') !== 'workers versions create' && args[1] !== 'deploy') return actualSpawnSync(binary,args,options);
+  if (args.includes('--message=' + ${JSON.stringify(reference)})) {
+    const bundle = join(options.cwd, ${JSON.stringify(relative(directory, getWorkerBundleDir(directory)))});
+    writeFileSync(${JSON.stringify(join(directory, 'recovery.txt'))}, readFileSync(join(bundle, ${JSON.stringify(name)})));
+  }
   writeFileSync(${JSON.stringify(join(directory, 'upload-environment.json'))}, JSON.stringify({version:options.env.CLI_VERSION,telemetry:options.env.CF_SEND_TELEMETRY}));
   return ${
     uploadType === 'worker.deploy'
@@ -1201,13 +1304,20 @@ child.spawnSync = (binary, args, options) => {
 };
 syncBuiltinESMExports();`,
     );
-    const output = await runOperation(
-      directory,
-      { type: uploadType === 'ordinary' ? 'versions.upload' : uploadType, configPath },
-      unproxiedEnv(api),
-      preload,
+    using files = new DisposableStack();
+    const args = encodeCloudflareOperation(
+      {
+        type: uploadType === 'ordinary' ? 'versions.upload' : uploadType,
+        configPath,
+        ...(uploadType !== 'ordinary' && { message }),
+      },
+      files,
     );
+    const output = await runOperation(directory, args, unproxiedEnv(api), preload);
     expect(output.status, output.stderr).toBe(0);
+    if (uploadType !== 'ordinary') {
+      expect(readFileSync(join(directory, 'recovery.txt'), 'utf8')).toBe(message);
+    }
     expect(JSON.parse(output.stdout).data).toEqual({
       versionId: '11111111-1111-4111-8111-111111111111',
     });
@@ -1786,6 +1896,72 @@ syncBuiltinESMExports();`,
     expect(requests).toEqual([]);
   },
   30_000,
+);
+
+const paidWorkers = { id: 'workers.enabled', allocation: { type: 'bool', value: true } };
+const workflowGrant = (key: string, value: number) => ({
+  id: 'workflows.' + key,
+  allocation: { type: 'max_count', value },
+});
+const stepsGrant = workflowGrant('max_step_count', 2000);
+const freeRetention = 3 * 86_400_000;
+const paidRetention = 30 * 86_400_000;
+
+type WorkflowsRequest = Extract<CloudflareOperation, { type: 'workflows.entitlement' }>;
+const workflowPlans: Array<
+  [string, Array<unknown>, Partial<WorkflowsRequest>, boolean | undefined]
+> = [
+  ['Paid', [paidWorkers], { schedules: true, retentionMs: paidRetention }, true],
+  [
+    'paid allocation',
+    [workflowGrant('max_concurrent_instances', 10_000)],
+    { schedules: true },
+    true,
+  ],
+  [
+    'Free allocation overrides Paid',
+    [paidWorkers, workflowGrant('max_concurrent_instances', 100)],
+    { schedules: true },
+    false,
+  ],
+  ['custom step limit', [stepsGrant], { steps: 2000 }, true],
+  ['over custom step limit', [stepsGrant], { steps: 2001 }, false],
+  ['Free limits', [], { steps: 1024, concurrency: 100, retentionMs: freeRetention }, true],
+  ['over Free concurrency', [], { concurrency: 101 }, false],
+  ['over Free retention', [], { retentionMs: freeRetention + 1 }, false],
+  ['over Paid retention', [paidWorkers], { retentionMs: paidRetention + 1 }, false],
+  ['expired plan', [{ ...paidWorkers, deleted_date: '2025-01-01' }], { schedules: true }, false],
+  ['FedRAMP', [], { fedramp: true, schedules: true }, true],
+  ['restricted FedRAMP', [stepsGrant], { fedramp: true, schedules: true }, false],
+  ['missing permission', [], {}, undefined],
+];
+it.each(workflowPlans)(
+  'checks Workflow account limits for %s',
+  async (_name, grants, request, eligible) => {
+    const api = await listen(
+      createServer((req, res) => {
+        expect(req.method).toBe('GET');
+        expect(req.url).toBe('/client/v4/accounts/test-account/entitlements');
+        res.writeHead(eligible === undefined ? 403 : 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: eligible !== undefined, result: grants }));
+      }),
+    );
+    const output = await runOperation(
+      temporaryDirectory('void-workflow-plan-'),
+      {
+        type: 'workflows.entitlement',
+        fedramp: false,
+        schedules: false,
+        steps: 0,
+        concurrency: 0,
+        retentionMs: 0,
+        ...request,
+      },
+      tokenEnv(api),
+    );
+    expect(output.status).toBe(eligible === undefined ? 1 : 0);
+    expect(decodeCloudflareOperationResult(output).data).toBe(eligible);
+  },
 );
 
 it.each(['canonical', 'alias', 'bearer'] as const)(

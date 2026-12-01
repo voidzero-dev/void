@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import spawn from 'cross-spawn';
 import { describe, expect, it } from 'vite-plus/test';
@@ -18,7 +19,10 @@ import { syncWranglerBindings } from '../../src/cli/wrangler.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
-import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
+import {
+  CLOUDFLARE_DEPLOY_BUILD_ENV,
+  CLOUDFLARE_WORKER_NAME_BUILD_ENV,
+} from '../../src/shared/env.ts';
 
 const repository = join(import.meta.dirname, '..', '..', '..', '..');
 const accountId = '0123456789abcdef0123456789abcdef';
@@ -53,6 +57,20 @@ describe('real Cloudflare Durable Object configuration merge', () => {
         writeFileSync(join(root, path), source);
       };
       try {
+        const nightly = {
+          name: 'legacy-nightly',
+          binding: 'WORKFLOW_NIGHTLY',
+          class_name: 'NightlyWorkflow',
+        };
+        const daily = { type: 'workflow', name: 'authored-daily', limits: { steps: 2000 } };
+        if (options.name === 'native') {
+          for (const file of ['nightly', 'daily', 'welcome']) {
+            write(
+              'workflows/' + file + '.ts',
+              "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+            );
+          }
+        }
         if (options.websocket) {
           write(
             'routes/chat.ws.ts',
@@ -92,6 +110,10 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             cloudflare: {
               name: `durable-merge-${options.name}`,
               account_id: accountId,
+              ...(options.name === 'native' && {
+                workflows: [nightly],
+                exports: { DailyWorkflow: daily },
+              }),
               ...(options.name === 'native'
                 ? {
                     compatibility_date: '2026-02-24',
@@ -133,12 +155,24 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           needsLive: options.live,
           analysis,
         });
+        const workflows =
+          options.name === 'native'
+            ? [
+                nightly,
+                { name: daily.name, binding: 'WORKFLOW_DAILY', class_name: 'DailyWorkflow' },
+                {
+                  name: 'deploy-target_welcome',
+                  binding: 'WORKFLOW_WELCOME',
+                  class_name: 'WelcomeWorkflow',
+                },
+              ]
+            : [];
         const expected = {
           accountId,
           workerName: `durable-merge-${options.name}`,
           desired: signals.desired,
           bindingIdentitySnapshot: snapshotBindingIdentities(rootConfig),
-          passthroughIdentitySnapshot: snapshotPassthroughIdentities(rootConfig),
+          passthroughIdentitySnapshot: snapshotPassthroughIdentities({ ...rootConfig, workflows }),
           passthroughRawFields: snapshotPassthroughRawFields(rootConfig),
           needsAI: false,
           expectedContainers: reconstructExpectedContainers(
@@ -160,6 +194,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             env: {
               ...process.env,
               [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1',
+              [CLOUDFLARE_WORKER_NAME_BUILD_ENV]: 'deploy-target',
               CLOUDFLARE_API_TOKEN: '',
               CLOUDFLARE_API_KEY: '',
             },
@@ -172,9 +207,29 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
             containers?: Array<unknown>;
             hyperdrive?: Array<unknown>;
             ai?: unknown;
+            workflows?: Array<unknown>;
           };
         };
         const emitted = build();
+        if (options.name === 'native') {
+          expect(
+            (await readBuildOutput(root)).workers.default.config.exports?.DailyWorkflow,
+          ).toMatchObject(daily);
+          expect(
+            verifyGeneratedDeployConfig(root, {
+              ...expected,
+              passthroughIdentitySnapshot: snapshotPassthroughIdentities(rootConfig),
+            }).ok,
+          ).toBe(false);
+          expect(
+            verifyGeneratedDeployConfig(root, {
+              ...expected,
+              passthroughRawFields: snapshotPassthroughRawFields({ ...rootConfig, exports: {} }),
+            }).ok,
+          ).toBe(false);
+        } else {
+          expect(emitted.workflows).toBeUndefined();
+        }
         // Exercise worker/cloudflare overlap through the actual provider plugin,
         // alongside the existing native build rather than booting another one.
         if (options.name === 'native') {

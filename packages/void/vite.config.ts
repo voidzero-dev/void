@@ -34,6 +34,7 @@ function injectWorkersTypesReferencePlugin() {
           'runtime/live/server.d.mts',
           'runtime/email/index.d.mts',
           'runtime/email/testing.d.mts',
+          'runtime/workflows/index.d.mts',
         ]);
         if (!targets.has(output.fileName)) {
           continue;
@@ -104,6 +105,8 @@ export default defineConfig({
       'src/runtime/db/postgres.ts',
       'src/runtime/db/mysql.ts',
       'src/runtime/durable/index.ts',
+      'src/runtime/workflows/index.ts',
+      'src/runtime/workflows/entry.ts',
       'src/runtime/db/seed.ts',
       'src/runtime/db/validators/drizzle-zod.ts',
       'src/runtime/db/validators/drizzle-valibot.ts',

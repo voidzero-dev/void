@@ -62,7 +62,7 @@ When set, those conventions move under the configured directory:
 { "sourceDir": "src" }
 ```
 
-With that config, Void reads `src/pages`, `src/routes`, `src/db/schema.ts`, `src/db/migrations`, `src/auth.ts`, and `src/env.ts`. Project files such as `void.config.ts`, `vite.config.ts`, `package.json`, `tsconfig.json`, `public/`, and the local-only `.env` stay at the project root. Keep source files in the configured directory. Duplicate conventions at the root and under `sourceDir` cause a build error.
+With `sourceDir: "src"`, Void reads pages from `src/pages`, routes from `src/routes`, and database files from `src/db/schema.ts` and `src/db/migrations`. Put `auth.ts` and `env.ts` in `src/` too. A second copy of a source convention at the root causes a build error. Keep `workflows/`, `public/`, `void.config.ts`, `vite.config.ts`, `package.json`, `tsconfig.json`, and the local-only `.env` at the project root.
 
 ### `ai`
 
@@ -372,7 +372,7 @@ If you need to remove a value that Void previously generated, remove it from the
 
 ### `deploy.cloudflare.mode`
 
-Direct Cloudflare deploys use `staged` by default: Void checks the new Worker before sending it production traffic. If Cloudflare cannot stage an existing Durable Object Worker, choose `atomic` after reviewing the pending Worker and database changes:
+Void uses `staged` for direct Cloudflare deploys and checks the new version before it serves traffic. If Cloudflare cannot stage a Worker with Durable Objects or Workflows, review the pending code and database changes. Set the mode to `atomic` to send traffic to the new version before the check.
 
 ```ts
 // Inside defineConfig({ ... })
