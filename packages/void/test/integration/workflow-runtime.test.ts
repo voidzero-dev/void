@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isrKey } from '@void/isr/runtime';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -181,6 +182,7 @@ export default defineEnv({ VALUE: { '~standard': {
         `
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { env } from ${JSON.stringify(envPath)};
+import { revalidate } from ${JSON.stringify(join(root, 'packages/void/src/runtime/isr/index.ts'))};
 import { db, setSession } from ${JSON.stringify(join(root, 'packages/void/src/runtime/db/index.ts'))};
 import { defineWorkflow, defineWorkflowEntrypoint } from ${JSON.stringify(runtimePath)};
 async function run(event, step) {
@@ -188,6 +190,7 @@ async function run(event, step) {
   setSession('first-primary');
   return step.do('read', { retries: { limit: 0, delay: 0 } }, async () => {
     setSession('first-primary');
+    await revalidate({ all: true });
     return { value: value + 1, sameSession: db.$client === db.$client };
   });
 }
@@ -196,8 +199,11 @@ ${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'cla
       );
       const output = await buildWorker(
         'cold-' + helper,
-        'export default { fetch: () => new Response() };',
+        `export const __VOID_ISR_DEPLOYMENT_ID = 'cold-build';
+export const __VOID_ISR_REVALIDATE = 60, __VOID_ISR_PAGES = [], __VOID_ISR_PATH_REVALIDATE = undefined;
+export default { fetch: () => new Response() };`,
         {
+          isr: { runtimePath: join(root, 'packages/isr/src/runtime.ts') },
           envSchemaModule: { importPath: schema, helperPath: envPath },
           workflows: [{ bindingName: 'COLD', className: 'ColdWorkflow', filePath: definition }],
         },
@@ -211,11 +217,17 @@ ${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'cla
           scriptPath: join(output, 'worker.mjs'),
           bindings: { VALUE: '41' },
           d1Databases: { DB: 'test' },
+          kvNamespaces: ['ISR_CACHE'],
           workflows: { COLD: { name: 'cold', className: 'ColdWorkflow' } },
         }),
       );
       try {
-        const { COLD } = await worker.getBindings<{ COLD: Workflow }>();
+        const { COLD, ISR_CACHE } = await worker.getBindings<{
+          COLD: Workflow;
+          ISR_CACHE: KVNamespace;
+        }>();
+        const cachedPage = isrKey('cold-build', 'example.test', '/news');
+        await ISR_CACHE.put(cachedPage, 'cached');
         const instance = await COLD.create();
         await expect
           .poll(async () => (await instance.status()).status, {
@@ -226,6 +238,7 @@ ${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'cla
           status: 'complete',
           output: { value: 42, sameSession: true },
         });
+        expect(await ISR_CACHE.get(cachedPage)).toBeNull();
       } finally {
         await worker.dispose();
       }

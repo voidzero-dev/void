@@ -77,6 +77,7 @@ type Entrypoint = new (
 export function createWorkflowEntrypoint(
   Workflow: Entrypoint,
   options: {
+    isrDeploymentId?: string;
     validateEnv?: (env: RuntimeEnv) => Promise<void>;
     remoteEnv?: (env: RuntimeEnv) => RuntimeEnv;
   },
@@ -88,6 +89,9 @@ export function createWorkflowEntrypoint(
 
     override async run(event: Readonly<WorkflowEvent<unknown>>, step: WorkflowStep) {
       const env = this.env;
+      if (options.isrDeploymentId !== undefined) {
+        env.__VOID_ISR_DEPLOYMENT_ID ??= options.isrDeploymentId;
+      }
       if (options.validateEnv) {
         await options.validateEnv(env);
       }

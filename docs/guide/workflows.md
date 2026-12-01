@@ -33,7 +33,7 @@ export default Onboarding;
 
 Default-export the object returned by `defineWorkflow()`. Named-export it too so routes can import it.
 
-TypeScript and JavaScript files are supported, including subdirectories. Void discovers default exports created using a helper imported from `void/workflows`. Files and directories starting with `_` are excluded from Workflow discovery.
+TypeScript and JavaScript files are supported, including subdirectories. Void discovers default exports created using a helper imported from `void/workflows`. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
 
 `run` receives:
 
@@ -165,4 +165,6 @@ Workflows are available on the Workers Free plan, within [Cloudflare's Workflows
 
 If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 
-Deploy the Workflow itself to Cloudflare. You can publish the same project's static assets to a Void platform with `void deploy --dir dist` or an explicit `inference.appType` of `static` or `spa`. Meta-framework apps and Node.js, Bun, and Deno targets do not support Workflows.
+To publish the same project's static assets to a connected Void platform, build the app and run `void deploy --platform void --dir dist/client`. You can also set `inference.appType` to `static` or `spa` and run `void deploy --platform void`. If you customize the build output, set `inference.outputDir` to the directory containing your public assets.
+
+Workflows require a native Void app targeting Cloudflare Workers.

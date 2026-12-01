@@ -172,6 +172,15 @@ async function runManagedDeploy(
   options: RunDeployOptions,
   cliLog: CliLogger,
 ): Promise<void> {
+  // An explicit static deployment can share a project with a Cloudflare Workflow.
+  // Reject Worker deploys before looking up or creating a managed project.
+  if (
+    !options.dir &&
+    existsSync(join(root, 'workflows')) &&
+    !resolveStaticDeployPreset(root, readConfig(root), options)
+  ) {
+    assertNoWorkflowsForPlatform(root);
+  }
   // Resolve the connected recipient before credentials, OIDC, builds, or platform requests.
   const apiUrl = getApiUrl(root);
   const requestedProjectSlug = getRequestedProjectSlug(options);
@@ -314,10 +323,6 @@ async function runManagedDeploy(
         dir: options?.dir,
         spa: options?.spa,
       });
-      if (!preset) {
-        assertNoWorkflowsForPlatform(root);
-      }
-
       // Check for known framework after static overrides.
       const detected = detectFramework(root);
       // Detect git commit before build (only when not skipping build). Same scrub as

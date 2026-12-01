@@ -199,6 +199,23 @@ it('allows an explicit asset-only deploy from a project with Workflows', async (
   expect(result.artifact.workerFiles).toBeUndefined();
 });
 
+it.each(['static', 'spa'])(
+  'packages only browser assets for an explicit %s Void app with routes',
+  async (appType) => {
+    mkdirSync(join(root, 'routes'));
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+    );
+    writeFileSync(
+      join(root, 'void.config.ts'),
+      `export default { inference: { appType: '${appType}' } };`,
+    );
+    const result = await prepareDeployArtifact(root);
+    expect(Object.keys(result.assets)).toEqual(['/index.html']);
+  },
+);
+
 it('keeps SPA plus API apps on the Worker deployment path', async () => {
   writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
   mkdirSync(join(root, 'routes'));

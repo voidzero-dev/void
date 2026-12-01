@@ -104,11 +104,20 @@ describe('defineWorkflow', () => {
     const Welcome = defineWorkflow({
       async run(event: WorkflowEvent<{ userId: string }>, step, context) {
         seen.push(event.payload.userId, context.env.GREETING, getRuntimeEnv().GREETING);
+        expect(Object.keys(context.env)).toEqual(['GREETING']);
+        expect(context.env.__VOID_MARKER).toBeUndefined();
+        expect('ISR_CACHE' in context.env).toBe(false);
         return step.do('greet', async () => 'done');
       },
     });
     const step = { do: vi.fn(async (_name: string, fn: () => Promise<unknown>) => fn()) };
-    const instance = new Welcome.class({} as ExecutionContext, { GREETING: 'hello' });
+    const instance = new Welcome.class({} as ExecutionContext, {
+      GREETING: 'hello',
+      __VOID_MARKER: true,
+      __PROJECT_ID: 'project',
+      __VOID_ISR_DEPLOYMENT_ID: 'build',
+      ISR_CACHE: {},
+    });
     expect(instance).toBeInstanceOf(WorkflowEntrypoint);
     const result = await instance.run(
       { payload: { userId: 'u1' } } as WorkflowEvent<{ userId: string }>,

@@ -2,7 +2,7 @@ import { WorkflowEntrypoint } from 'cloudflare:workers';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import { isWorkflowName } from '../../shared/resource-name.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
-import { requireRuntimeBinding, withRuntimeEnv } from '../env/runtime.ts';
+import { getRuntimeEnv, requireRuntimeBinding, withRuntimeEnv } from '../env/runtime.ts';
 
 export type { WorkflowEvent, WorkflowStep };
 
@@ -223,7 +223,7 @@ export function defineWorkflow(
     override run(event: Readonly<WorkflowEvent<unknown>>, step: WorkflowStep): Promise<unknown> {
       const env = this.env;
       const ctx = this.ctx;
-      return withRuntimeEnv(env, () => run(event, step, { env, ctx }));
+      return withRuntimeEnv(env, () => run(event, step, { env: getRuntimeEnv(), ctx }));
     }
   }
 

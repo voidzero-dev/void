@@ -46,6 +46,15 @@ describe('classifyCloudflareDeployApp', () => {
     expect(resolveCloudflareStaticPreset(root, {}, {})).toBeNull();
     expect(classify(root, {})).toEqual({ supported: true });
     expect(classify(root, { inference: { appType: 'void' } })).toEqual({ supported: true });
+
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@sveltejs/kit': '*' } }),
+    );
+    expect(classify(root, {})).toEqual({
+      supported: false,
+      reason: expect.stringContaining('framework adapter mode'),
+    });
   });
 
   it('keeps the full Worker when Pages are prerendered and a Workflow is declared', async () => {

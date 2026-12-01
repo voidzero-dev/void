@@ -204,34 +204,53 @@ export function readResourceDefinition(
     return name;
   }
 
-  const declaration = unwrapStaticExpression(defaultExport);
-  const call = resolve(isIdentifier(declaration) ? definitions.get(declaration.name) : declaration);
-  if (!isCallExpression(call)) {
-    return null;
-  }
-  const callee = resolve(call.callee);
-  let helper: string | undefined;
-  if (isIdentifier(callee)) {
-    helper =
-      importedHelpers.get(callee.name) ??
-      (convention !== 'workflows' && helpers.has(callee.name) ? callee.name : undefined);
-  } else if (isMemberExpression(callee) && isIdentifier(callee.object)) {
-    const property =
-      !callee.computed && isIdentifier(callee.property)
-        ? callee.property.name
-        : staticLiteral(callee.property);
-    if (
-      typeof property === 'string' &&
-      helpers.has(property) &&
-      namespaces.get(callee.object.name)?.has(property)
-    ) {
-      helper = property;
+  function resourceCall(node: AstNode | undefined) {
+    const call = resolve(node);
+    if (!isCallExpression(call)) {
+      return null;
     }
+    const callee = resolve(call.callee);
+    let helper: string | undefined;
+    if (isIdentifier(callee)) {
+      helper =
+        importedHelpers.get(callee.name) ??
+        (convention !== 'workflows' && helpers.has(callee.name) ? callee.name : undefined);
+    } else if (isMemberExpression(callee) && isIdentifier(callee.object)) {
+      const property =
+        !callee.computed && isIdentifier(callee.property)
+          ? callee.property.name
+          : staticLiteral(callee.property);
+      if (
+        typeof property === 'string' &&
+        helpers.has(property) &&
+        namespaces.get(callee.object.name)?.has(property)
+      ) {
+        helper = property;
+      }
+    }
+    if (!helper) {
+      return null;
+    }
+    return { helper, options: resolve(call.arguments?.[0]) };
   }
-  if (!helper) {
+
+  const declaration = unwrapStaticExpression(defaultExport);
+  const definition = resourceCall(
+    isIdentifier(declaration) ? definitions.get(declaration.name) : declaration,
+  );
+  if (!definition) {
+    if (convention === 'workflows') {
+      const hasWorkflow =
+        [...definitions.values()].some(resourceCall) ||
+        program.body?.some(
+          (node) => node.type === 'ExpressionStatement' && resourceCall(node.expression as AstNode),
+        );
+      if (hasWorkflow) {
+        throw new Error(`workflows: ${filename} must default-export its Workflow definition.`);
+      }
+    }
     return null;
   }
-  const definitionOptions = resolve(call.arguments?.[0]);
-  const name = readName(definitionOptions).value;
-  return { helper, options: definitionOptions, ...(name === undefined ? {} : { name }) };
+  const name = readName(definition.options).value;
+  return { ...definition, ...(name === undefined ? {} : { name }) };
 }

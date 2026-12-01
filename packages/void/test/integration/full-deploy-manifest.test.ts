@@ -227,7 +227,11 @@ describe('managed deployment manifests (built Worker)', () => {
         "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
       );
       const captured = installPlatformMocks();
-      await runDeploy(fixture, { dir: 'dist/client' });
+      await expect(runDeploy(fixture, { platform: 'void' })).rejects.toThrow(
+        'not supported on Void platforms',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      await runDeploy(fixture, { platform: 'void', dir: 'dist/client' });
       expect(captured.finalizeBody?.manifest).toMatchObject({ type: 'static', bindings: {} });
     } finally {
       rmSync(workflows, { recursive: true, force: true });

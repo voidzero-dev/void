@@ -297,13 +297,11 @@ export function detectPreset(
     const hasLocalVite = vitePlusRoot === root || hasViteDependency(pkg);
     if (hasLocalVite || vitePlusRoot !== undefined) {
       const buildCommand = resolveProjectScriptCommand(root, 'build');
-      const viteConfig = VITE_CONFIG_FILES.map((name) => join(root, name)).find((path) =>
-        existsSync(path),
-      );
+      const viteConfig = findViteConfig(root);
       if (hasLocalVite || buildCommand || viteConfig || existsSync(join(root, 'index.html'))) {
         return {
           buildCommand: buildCommand ?? resolveProjectCommand(root, 'vite build'),
-          outputDir: resolve(root, viteSpaOutputDir(viteConfig)),
+          outputDir: defaultViteClientDir(root, viteConfig),
           appType: 'spa',
         };
       }
@@ -418,17 +416,23 @@ const VITE_CONFIG_FILES = [
 ];
 
 /**
- * Where a Vite SPA build puts its browser files. A Vite config that uses
+ * Where a Vite build puts its browser files. A Vite config that uses
  * `voidPlugin()` (`void init` adds it) splits the output into `dist/client`
  * (browser files) and `dist/ssr` (the server bundle, its source map and
  * `wrangler.json`). Only `dist/client` may be uploaded: uploading `dist`
  * publishes the server files and leaves `/` without an `index.html`. A
  * project that installs `void` only for its CLI keeps Vite's plain `dist`.
  */
-function viteSpaOutputDir(config: string | undefined): string {
-  return config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'))
-    ? 'dist/client'
-    : 'dist';
+export function defaultViteClientDir(
+  root: string,
+  config: string | undefined = findViteConfig(root),
+): string {
+  const usesVoid = config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'));
+  return resolve(root, usesVoid ? 'dist/client' : 'dist');
+}
+
+function findViteConfig(root: string): string | undefined {
+  return VITE_CONFIG_FILES.map((name) => join(root, name)).find((path) => existsSync(path));
 }
 
 function hasViteDependency(pkg: Record<string, unknown>): boolean {

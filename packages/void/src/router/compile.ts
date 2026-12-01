@@ -1346,6 +1346,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     helpers: 'defineWorkflow() or defineWorkflowEntrypoint()',
     wrapClass: (workflowClass) =>
       `__createWorkflowEntrypoint(${workflowClass}, { ${[
+        isr && 'isrDeploymentId: __VOID_ISR_DEPLOYMENT_ID',
         envSchemaModule && 'validateEnv: _validateEnvOnce',
         remotePath && `remoteEnv: (env) => ${createRemoteEnvCall}`,
       ]

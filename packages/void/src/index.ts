@@ -90,6 +90,7 @@ import type { RouteEnvironment } from './router/parse-filename.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
+import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
 const scheduledPointerCleanups = new Set<string>();
 
@@ -268,9 +269,7 @@ export function voidPlugin(options?: {
   }
   const workflows = application.workflows;
   if (detected && workflows.length > 0) {
-    throw new Error(
-      'workflows: workflows/ is currently supported in Void apps only, not framework adapter mode.',
-    );
+    throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
   }
   for (const module of workflows) {
     const owner =

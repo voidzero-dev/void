@@ -92,12 +92,20 @@ describe('scanWorkflowModules', () => {
 const Job = defineWorkflow({ name: 'daily', async run() {} });`;
     const root = createRoot({
       'digest.ts': `${source}\nexport { Job, Job as default };`,
-      'types.ts': `${source}\nexport { type Job as default };`,
-      'other.ts': `${source}\nexport { Job as default } from './digest';`,
+      'types.ts': "export { type Job as default } from './digest';",
+      'other.ts': "export { Job as default } from './digest';",
     });
     expect(scanWorkflowModules(root).map(({ relativePath, name }) => [relativePath, name])).toEqual(
       [['digest.ts', 'daily']],
     );
+  });
+
+  it.each([
+    "import { defineWorkflow as job } from 'void/workflows'; export const Nightly = job({ async run() {} });",
+    "import * as wf from 'void/workflows'; const Nightly = wf.defineWorkflowEntrypoint({ class: Job }); export default {};",
+  ])('reports a Workflow definition missing its default export', (source) => {
+    const root = createRoot({ 'nested/nightly.ts': source });
+    expect(() => scanWorkflowModules(root)).toThrow(/nightly\.ts.*default.export/i);
   });
 
   it('ignores files and directories starting with an underscore', () => {

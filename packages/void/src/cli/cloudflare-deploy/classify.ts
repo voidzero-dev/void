@@ -11,6 +11,7 @@ import { renderDeploySeedConfig } from '../../config-write.ts';
 import type { VoidConfig } from '../../config.ts';
 import { assertNoRootSourceConventionConflicts } from '../../project-paths.ts';
 import { validateSsrEntry } from '../../ssr/entry.ts';
+import { FRAMEWORK_WORKFLOWS_ERROR } from '../../workflows/platform.ts';
 import { CANDIDATE_FILE } from '../cloudflare-candidate.ts';
 import { log } from '../deploy-helpers.ts';
 import { deriveWorkerName } from '../deploy-resources.ts';
@@ -71,6 +72,10 @@ export function classifyCloudflareDeployApp(
         'or add a supported build tool so Void can locate the generated static assets.',
       ].join('\n'),
     );
+  }
+
+  if (framework && application.workflows.length > 0) {
+    return unsupported(FRAMEWORK_WORKFLOWS_ERROR);
   }
 
   if (!framework && !hasBackendFiles(root)) {
