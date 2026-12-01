@@ -12,17 +12,21 @@ import {
 } from 'vite-plus/test';
 import {
   operatorEvents,
+  projects,
   projectZeroTrust,
   securityFindingEvents,
   securityFindings,
+  securityPlatformSpend,
   securityPublicRequests,
   securityScanBypasses,
 } from '../../src/schema.ts';
+import { securitySpendMonth } from '../../src/security/policy.ts';
 import { cancelSecurityScanRows } from '../../src/security/queue.ts';
 import { operatorFetch } from './ai-logging-helpers.ts';
 import {
   clearTables,
   createOperatorToken,
+  createTestProject,
   createTestUser,
   setupEnv,
   teardownEnv,
@@ -187,6 +191,40 @@ describe('operator security routes', () => {
     expect(written.body).toMatchObject({ ok: true, revision: 5 });
     expect((await storedSecurityPolicy(env))?.limits).toEqual(limits);
     expect((await call('/security/budget', { body, bindings: securityOff(env) })).status).toBe(501);
+  });
+
+  it('takes the month spend from the ledger, so a deleted project still counts', async () => {
+    await saveSecurityPolicy(env);
+    const owner = await createTestUser(env.db, 'owner-spend');
+    const project = await createTestProject(env.db, owner.id, 'spend-gone');
+    await insertSecurityScan(env, project.id, null, {
+      trigger: 'local',
+      metered_nano_usd: 120_000_000,
+    });
+    await env.db.insert(securityPlatformSpend).values({
+      month: securitySpendMonth(Date.now()),
+      spent_nano_usd: 290_000_000,
+    });
+    expect((await call('/security/scans')).body.month).toMatchObject({
+      scans: 1,
+      meteredUsd: 0.29,
+    });
+    // Its scan rows go with the project; what was spent stays.
+    await env.db.delete(projects).where(eq(projects.id, project.id));
+    expect((await call('/security/scans')).body.month).toMatchObject({
+      scans: 0,
+      meteredUsd: 0.29,
+    });
+  });
+
+  it('names the Off mode in one sentence when it refuses a rescan', async () => {
+    await saveSecurityPolicy(env, { mode: 'disabled' });
+    const { project } = await liveProject(env);
+    const res = await call(`/projects/${project.id}/security/scans`, { body: { dryRun: true } });
+    expect(res.status).toBe(409);
+    expect(res.body.message).toBe(
+      'acme-web is not scanned: security audits are off on this platform.',
+    );
   });
 
   it('resolves and reopens a finding as the installation admin, with a preview first', async () => {

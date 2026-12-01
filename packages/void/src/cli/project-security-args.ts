@@ -136,12 +136,14 @@ function parseUsd(value: string): number {
   return usd;
 }
 
-function requireComment(value: string | undefined): string {
+/** `example` is how the command takes its text: `comment` reads it as an argument. */
+function requireComment(
+  value: string | undefined,
+  example = '--comment "Added requireAdmin() in a1b2c3"',
+): string {
   const text = value?.trim() ?? '';
   if (text === '') {
-    throw new Error(
-      'project: A comment is required. Say why, for example: --comment "Added requireAdmin() in a1b2c3"',
-    );
+    throw new Error(`project: A comment is required. Say why, for example: ${example}`);
   }
   if (Array.from(text).length > SECURITY_COMMENT_MAX_CHARS) {
     throw new Error(`project: A comment can be at most ${SECURITY_COMMENT_MAX_CHARS} characters.`);
@@ -249,7 +251,16 @@ export function parseSecurityArgs(rest: Array<string>): ProjectSecurityArgs {
       throw new Error('project: Usage: void project security comment <F-id> "<text>".');
     }
     const id = firstFindingId(positionals[0]);
-    return { ...base, json, action, id, text: requireComment(positionals[1]) };
+    return {
+      ...base,
+      json,
+      action,
+      id,
+      text: requireComment(
+        positionals[1],
+        `void project security comment ${id} "Checked with the team"`,
+      ),
+    };
   }
   if (action === 'resolve') {
     const ids = parseFindingIds(positionals);
@@ -259,11 +270,15 @@ export function parseSecurityArgs(rest: Array<string>): ProjectSecurityArgs {
       );
     }
     const reasonText = values.get('--reason');
-    const reason =
-      reasonText !== undefined && hasOwnKey(REASONS, reasonText) ? REASONS[reasonText] : undefined;
-    if (!reason) {
+    if (reasonText === undefined) {
       throw new Error('project: --reason is required: fixed, false-positive or accepted-risk.');
     }
+    if (!hasOwnKey(REASONS, reasonText)) {
+      throw new Error(
+        `project: Invalid --reason '${reasonText}'. Use one of fixed|false-positive|accepted-risk.`,
+      );
+    }
+    const reason = REASONS[reasonText];
     return { ...base, json, action, ids, reason, comment: requireComment(values.get('--comment')) };
   }
   if (action === 'severity') {

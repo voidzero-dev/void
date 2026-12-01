@@ -1,5 +1,5 @@
 import { expect, it } from 'vite-plus/test';
-import { chooseSecurityTier } from '../../src/security/input/tier.ts';
+import { chooseSecurityTier, securityCoverageLabel } from '../../src/security/input/tier.ts';
 
 it('picks full with no base, the built diff against a base, and the source diff only when checked', () => {
   const based = { baseDeploymentId: 'dpl_1', baseSnapshot: true };
@@ -40,4 +40,42 @@ it('picks full with no base, the built diff against a base, and the source diff 
   for (const [input, expected] of cases) {
     expect(chooseSecurityTier(input), JSON.stringify(input)).toMatchObject(expected as object);
   }
+});
+
+it('says why a scan is partial', () => {
+  const label = (coverageNotes: Array<string>, backlogFiles = 0) =>
+    securityCoverageLabel({
+      tier: 'full',
+      coverage: 'partial',
+      coverageNotes: ['rescan', ...coverageNotes],
+      filesScanned: 32,
+      backlogFiles,
+    });
+  expect(label(['third-party-dropped 40 files', 'partial-third-party-only'])).toBe(
+    'full scan (rescan) · partial (dependencies not reviewed)',
+  );
+  expect(label(['dropped-oversize 2 files', 'third-party-dropped 40 files'])).toBe(
+    'full scan (rescan) · partial (2 files too large to read)',
+  );
+  expect(label(['dropped-binary 1 files', 'third-party-unverified-dropped 3 files'])).toBe(
+    'full scan (rescan) · partial (1 file not text, 3 unverified package files left out)',
+  );
+  // More than 5% of the bytes were registry code next to a reason of its own.
+  expect(label(['third-party-dropped 40 files'])).toBe(
+    'full scan (rescan) · partial (dependencies not reviewed)',
+  );
+  // The backlog says it all; a row from before the notes keeps the bare word.
+  expect(label(['dropped-oversize 2 files'], 4600)).toBe(
+    'full scan (rescan) · partial (backlog 4,600 files)',
+  );
+  expect(label([])).toBe('full scan (rescan) · partial');
+  expect(
+    securityCoverageLabel({
+      tier: 'full',
+      coverage: 'complete',
+      coverageNotes: ['rescan', 'third-party-dropped 40 files'],
+      filesScanned: 32,
+      backlogFiles: 0,
+    }),
+  ).toBe('full scan (rescan)');
 });

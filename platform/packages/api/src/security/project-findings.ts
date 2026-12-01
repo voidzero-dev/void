@@ -400,10 +400,15 @@ export async function commentOnSecurityFinding(
   return { ok: true as const, id: securityFindingLabel(row.number) };
 }
 
-/** What the finding is now, for the `finding changed` reply. */
+/**
+ * What the finding is now, for the `finding changed` reply. With the revision the caller
+ * read, the finding was not changed: it was already in that state (a second resolve, or a
+ * reopen of an open finding), so the message says so.
+ */
 async function changedError(
   tx: DbOrTx,
   row: Pick<FindingRow, 'id' | 'number' | 'state' | 'resolution' | 'revision' | 'updatedAt'>,
+  expectedRevision?: number,
 ): Promise<SecurityApiError> {
   const [last] = await tx
     .select({ role: securityFindingEvents.actor_role, kind: securityFindingEvents.actor_kind })
@@ -419,11 +424,13 @@ async function changedError(
   const label = securityFindingLabel(row.number);
   const what =
     row.state === 'resolved'
-      ? `resolved (${(row.resolution ?? 'resolved').replace('_', ' ')})`
+      ? `resolved (${(row.resolution ?? 'resolved').split('_').join(' ')})`
       : 'open';
   return SecurityApiError.of(
     'findingChanged',
-    `${label} changed while you were working on it: ${what}. Run void project security show ${label} to see it.`,
+    row.revision === expectedRevision
+      ? `${label} is already ${what}.`
+      : `${label} changed while you were working on it: ${what}. Run void project security show ${label} to see it.`,
     {
       id: label,
       state: row.state,
@@ -515,7 +522,7 @@ export async function resolveSecurityFinding(
   return db.transaction(async (tx) => {
     const { access, row } = await lockFindingForChange(tx, input);
     if (row.revision !== revision || row.state !== 'open') {
-      throw await changedError(tx, row);
+      throw await changedError(tx, row, revision);
     }
     const [updated] = await tx
       .update(securityFindings)
@@ -553,7 +560,7 @@ export async function reopenSecurityFinding(db: Db, input: ChangeInput) {
   return db.transaction(async (tx) => {
     const { access, row } = await lockFindingForChange(tx, input);
     if (row.revision !== revision || row.state !== 'resolved') {
-      throw await changedError(tx, row);
+      throw await changedError(tx, row, revision);
     }
     const [updated] = await tx
       .update(securityFindings)

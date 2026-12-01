@@ -107,12 +107,28 @@ describe('project security routes', () => {
       body: { ...resolve, reason: 'false_positive' },
     });
     expect(stale.status).toBe(409);
+    expect((await json(stale)).message).toContain('F-1 changed while you were working on it');
+    // With the current revision nobody else changed it: it was already resolved.
+    const again = await call(`${base}/resolve`, people.owner.jwt, {
+      method: 'POST',
+      body: { ...resolve, expectedRevision: 2 },
+    });
+    expect(again.status).toBe(409);
+    expect(await json(again)).toMatchObject({
+      error: 'finding changed',
+      message: 'F-1 is already resolved (fixed).',
+    });
 
     const reopened = await call(`${base}/reopen`, people.admin.jwt, {
       method: 'POST',
       body: { comment: 'still broken', expectedRevision: 2 },
     });
     expect(await json(reopened)).toMatchObject({ state: 'open', revision: 3 });
+    const reopenOpen = await call(`${base}/reopen`, people.admin.jwt, {
+      method: 'POST',
+      body: { comment: 'again', expectedRevision: 3 },
+    });
+    expect(await json(reopenOpen)).toMatchObject({ message: 'F-1 is already open.' });
     const actions = await env.db.select().from(securityFindingEvents);
     expect(actions.map((event) => event.action).sort()).toEqual(['reopened', 'resolved']);
   });

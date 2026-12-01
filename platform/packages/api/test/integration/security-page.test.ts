@@ -108,7 +108,7 @@ describe('read-only security page', () => {
     await insertSecurityFinding(env, project.id, { number: 1, severity: 'critical' });
     const cookie = await signIn(people.admin.id, project.id);
     const path = '/security/projects/acme-web/findings/F-1/resolve';
-    const form = { reason: 'fixed', comment: 'patched in #12', expectedRevision: '1' };
+    const form = { reason: 'false_positive', comment: 'patched in #12', expectedRevision: '1' };
 
     expect((await post(path, form, cookie, 'https://evil.example')).status).toBe(403);
     const [open] = await env.db.select().from(securityFindings);
@@ -121,6 +121,9 @@ describe('read-only security page', () => {
       .select()
       .from(securityFindings)
       .where(eq(securityFindings.project_id, project.id));
-    expect(row).toMatchObject({ state: 'resolved', resolution: 'fixed', revision: 2 });
+    expect(row).toMatchObject({ state: 'resolved', resolution: 'false_positive', revision: 2 });
+    const page = await view(cookie);
+    expect(page).toContain('Resolved as false positive');
+    expect(page).toContain('resolved (false positive)');
   });
 });

@@ -57,6 +57,14 @@ A scan starts when a deploy goes live. Rollbacks, failed deploys, and `preview-*
 
 Open a scan to see which files it reviewed. For example, `Changes since dpl_7c20 · source diff · 14 files · complete` means it reviewed 14 changed files since that deployment. For large changes you can also see which files are still waiting.
 
+A scan labeled `partial` did not review everything, and the label says why:
+
+- `backlog N files`: the files did not fit in one scan. The next scans review them first.
+- `dependencies not reviewed`: packages installed from a registry made up much of the code. Scans never review them.
+- `N files too large to read`, `not text`, or `with a path the scan cannot send`: those files stay unreviewed until you change them.
+
+Findings a partial scan confirmed are kept.
+
 Void reviews changed source when it’s available. Otherwise it reviews the built output mapped back to source. It skips lockfiles, binaries, and files such as private keys, and redacts stored secret values before sending code to the model. Keep your `pnpm-lock.yaml` or `package-lock.json` in the project so Void can identify and skip registry packages. Without a lockfile, the scan includes package code and reports `third-party-unverified`.
 
 ### Check code before you deploy

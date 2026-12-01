@@ -1,5 +1,5 @@
 import { securityPickProblemNote } from '@void/platform/security-models';
-import { securityTraceLines } from '@void/platform/security-policy';
+import { SECURITY_ERRORS, securityTraceLines } from '@void/platform/security-policy';
 import { isCI } from 'ci-info';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { getToken, openBrowser } from './auth.ts';
@@ -426,13 +426,15 @@ export function formatStatus(
     );
   }
   const reason = cleanLine(policy.reason);
+  // A project rule (`always`, `never`) decides on its own, so the mode is not its reason.
+  const byRule = policy.override === 'always' || policy.override === 'never';
   if (policy.mode === 'disabled') {
     lines.push(row('Policy', reason));
   } else if (policy.applies) {
     lines.push(
       row(
         'Policy',
-        `applies: ${reason}${policy.mode === 'public' ? ' (Public projects only)' : ''}`,
+        `applies: ${reason}${policy.mode === 'public' && !byRule ? ' (Public projects only)' : ''}`,
       ),
     );
   } else {
@@ -512,36 +514,55 @@ export function formatStatus(
   return lines;
 }
 
+/** `false_positive` → `false positive`, as the resolve message and the security page say it. */
+function words(value: string): string {
+  return cleanLine(value).split('_').join(' ');
+}
+
 function findingState(finding: SecurityFinding): string {
   if (finding.state === 'resolved') {
-    return finding.resolution
-      ? `resolved (${cleanLine(finding.resolution).split('_').join('-')})`
-      : 'resolved';
+    return finding.resolution ? `resolved (${words(finding.resolution)})` : 'resolved';
   }
   return finding.verdict === 'needs_validation' ? 'lead' : 'open';
 }
 
+/** Pads every cell but the last of each row to its column's widest value. */
+function columns(rows: ReadonlyArray<ReadonlyArray<string>>): Array<string> {
+  const widths: Array<number> = [];
+  for (const cells of rows) {
+    cells.forEach((cell, index) => {
+      widths[index] = Math.max(widths[index] ?? 0, cell.length);
+    });
+  }
+  return rows.map((cells) =>
+    cells
+      .map((cell, index) => (index === cells.length - 1 ? cell : cell.padEnd(widths[index] ?? 0)))
+      .join('  ')
+      .trimEnd(),
+  );
+}
+
 export function formatFindingList(findings: Array<SecurityFinding>): Array<string> {
-  return findings.map((finding) => {
-    const place = finding.file
-      ? `${cleanLine(finding.file)}${finding.line ? `:${finding.line}` : ''}`
-      : '';
-    return [
-      cleanLine(finding.id).padEnd(7),
-      cleanLine(finding.severity ?? '-').padEnd(14),
-      findingState(finding).padEnd(26),
-      finding.title === undefined ? '' : cleanLine(finding.title),
-      place ? `(${place})` : '',
-    ]
-      .join(' ')
-      .trimEnd();
-  });
+  return columns(
+    findings.map((finding) => {
+      const place = finding.file
+        ? `${cleanLine(finding.file)}${finding.line ? `:${finding.line}` : ''}`
+        : '';
+      const title = finding.title === undefined ? '' : cleanLine(finding.title);
+      return [
+        cleanLine(finding.id),
+        cleanLine(finding.severity ?? '-'),
+        findingState(finding),
+        [title, place ? `(${place})` : ''].filter(Boolean).join(' '),
+      ];
+    }),
+  );
 }
 
 function indent(text: string): Array<string> {
   return cleanBlock(text)
     .split('\n')
-    .map((line) => `    ${line}`);
+    .map((line) => (line.trim() === '' ? '' : `    ${line}`));
 }
 
 export function formatFinding(
@@ -614,10 +635,10 @@ export function formatFinding(
           ? cleanLine(event.actorRole)
           : null;
       lines.push(
-        `    ${stamp(event.createdAt)} · ${cleanLine(event.action)}${event.resolution ? ` (${cleanLine(event.resolution).split('_').join('-')})` : ''}${event.severityFrom && event.severityTo ? ` (${cleanLine(event.severityFrom)} → ${cleanLine(event.severityTo)})` : ''} · ${cleanLine(who)}${role ? ` (${role})` : ''}`,
+        `    ${stamp(event.createdAt)} · ${words(event.action)}${event.resolution ? ` (${words(event.resolution)})` : ''}${event.severityFrom && event.severityTo ? ` (${cleanLine(event.severityFrom)} → ${cleanLine(event.severityTo)})` : ''} · ${cleanLine(who)}${role ? ` (${role})` : ''}`,
       );
       if (event.comment) {
-        lines.push(...indent(event.comment).map((line) => `  ${line}`));
+        lines.push(...indent(event.comment).map((line) => (line === '' ? '' : `  ${line}`)));
       }
     }
   }
@@ -630,18 +651,16 @@ function formatScanState(scan: SecurityScanSummary): string {
 }
 
 export function formatScans(scans: Array<SecurityScanSummary>): Array<string> {
-  return scans.map((scan) =>
-    [
-      day(scan.createdAt).padEnd(7),
-      formatScanState(scan).padEnd(24),
-      cleanLine(scan.deploymentId ?? '-').padEnd(12),
-      cleanLine(scan.trigger).padEnd(9),
+  return columns(
+    scans.map((scan) => [
+      day(scan.createdAt),
+      formatScanState(scan),
+      cleanLine(scan.deploymentId ?? '-'),
+      cleanLine(scan.trigger),
       duration(scan) ?? '-',
       scan.meteredUsd === null ? '' : usd(scan.meteredUsd),
       scan.model ? cleanLine(scan.model) : '',
-    ]
-      .join(' ')
-      .trimEnd(),
+    ]),
   );
 }
 
@@ -693,6 +712,18 @@ function noticeOf(error: unknown): { version: number; notice: Array<string> } | 
     return { version: body.version, notice };
   } catch {
     return null;
+  }
+}
+
+function isModelNotAllowed(error: unknown): error is PlatformApiError {
+  if (!(error instanceof PlatformApiError)) {
+    return false;
+  }
+  try {
+    const body = JSON.parse(error.body) as { error?: unknown };
+    return body.error === SECURITY_ERRORS.modelNotAllowed.code;
+  } catch {
+    return false;
   }
 }
 
@@ -862,7 +893,7 @@ export async function runProjectSecurityCommand(
     const results: Array<Record<string, unknown>> = [];
     const lines: Array<string> = [];
     let lastRequest: SecurityPublicRequest | undefined;
-    let failed = 0;
+    const failed: Array<string> = [];
     for (const id of args.ids) {
       try {
         const result = await client.resolveProjectSecurityFinding(projectId, id, {
@@ -876,13 +907,15 @@ export async function runProjectSecurityCommand(
           `✓ ${cleanLine(result.id)} resolved (${reasonLabel(result.resolution)}).${args.reason === 'fixed' ? ' The next scan will check that the fix holds.' : ''}`,
         );
       } catch (error) {
-        failed++;
-        const message = error instanceof Error ? error.message : String(error);
-        results.push({ ok: false, id, error: message });
-        lines.push(`✖ ${id}: ${cleanLine(message)}`);
+        failed.push(id);
+        const raw = error instanceof Error ? error.message : String(error);
+        results.push({ ok: false, id, error: raw });
+        const message = cleanLine(raw);
+        // Most platform messages already start with the finding id.
+        lines.push(`✖ ${message.startsWith(`${id} `) ? message : `${id}: ${message}`}`);
       }
     }
-    if (failed < args.ids.length) {
+    if (failed.length < args.ids.length) {
       const status = await statusAfterChange(client, projectId);
       const open = status?.urgent.findings ?? [];
       const describe = (id: string) => {
@@ -906,8 +939,8 @@ export async function runProjectSecurityCommand(
       }
     }
     print(args, { results }, lines);
-    if (failed > 0) {
-      throw new Error(`project: ${failed} of ${args.ids.length} findings were not resolved.`);
+    if (failed.length > 0) {
+      throw new Error(`project: Not resolved: ${failed.join(', ')}.`);
     }
     return;
   }
@@ -956,11 +989,13 @@ export async function runProjectSecurityCommand(
 
   if (args.action === 'model') {
     if (args.change === 'show') {
-      const { model } = await client.getProjectSecurity(projectId);
+      const { model, modelChoices } = await client.getProjectSecurity(projectId);
+      const choices = modelChoices?.choices.map((choice) => cleanLine(choice.id)) ?? [];
       const lines = [
         `${slug} · security model`,
         row('Model', `${cleanLine(model.id ?? 'none')} (${modelSource(model)})`),
-        row('Asked for', cleanLine(model.requested)),
+        // Only worth a line when the model in use is not the one asked for.
+        model.requested === model.id ? null : row('Asked for', cleanLine(model.requested)),
         // The provider notice is only about third-party models.
         model.thirdParty || model.pendingDefault || model.pickProblem === 'notice'
           ? row(
@@ -968,7 +1003,11 @@ export async function runProjectSecurityCommand(
               model.noticeAccepted ? 'provider notice accepted' : 'provider notice not accepted',
             )
           : null,
-        'Change: void project security model <id>   or   void project security model --default',
+        ...choices.map((id, index) => (index === 0 ? row('Choices', id) : cont(id))),
+        row(
+          'Change',
+          'void project security model <id>   or   void project security model --default',
+        ),
       ].filter((line) => line !== null);
       print(args, { model }, lines);
       return;
@@ -987,6 +1026,15 @@ export async function runProjectSecurityCommand(
     } catch (error) {
       const notice = noticeOf(error);
       if (!notice) {
+        if (!args.json && isModelNotAllowed(error)) {
+          const { modelChoices } = await client.getProjectSecurity(projectId);
+          const ids = modelChoices?.choices.map((choice) => cleanLine(choice.id)) ?? [];
+          if (ids.length > 0) {
+            throw new Error(`${error.message} Models you can pick: ${ids.join(', ')}.`, {
+              cause: error,
+            });
+          }
+        }
         throw error;
       }
       const text = notice.notice.map(cleanLine);

@@ -87,6 +87,14 @@ const MAX_URGENT_ROWS = 5;
 const notLocal = ne(securityScans.trigger, 'local');
 
 /**
+ * The policy reason inside a sentence (`<slug> is not scanned: <clause>.`). The reasons are
+ * clauses, except the Off one, which pages show on its own as a sentence.
+ */
+export function securityPolicyReasonClause(reason: string): string {
+  return reason.endsWith('.') ? `${reason.charAt(0).toLowerCase()}${reason.slice(1, -1)}` : reason;
+}
+
+/**
  * Whether scans apply to this project now, and why (spec §11.4). A project counts as
  * protected only when every part says so. The project rule (M34) comes after the mode:
  * `never` takes the project out (a public request still scans it), `always` keeps a
