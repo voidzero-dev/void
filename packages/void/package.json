@@ -46,6 +46,7 @@
     "#self/runtime/migration-handler-pg": "./dist/runtime/db/migrations/postgres-handler.mjs",
     "#self/runtime/migration-handler-mysql": "./dist/runtime/db/migrations/mysql-handler.mjs",
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
+    "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
     "#self/runtime/routing": "./dist/runtime/routing/index.mjs"
   },
   "exports": {

@@ -938,7 +938,9 @@ describe('detectFramework', () => {
       expect(entry).toContain('import * as __voidWorkflowModule0 from');
       expect(entry).toContain('/workflows/send-welcome.ts');
       expect(entry).toContain('__voidWorkflow0.__bind("WORKFLOW_SEND_WELCOME")');
-      expect(entry).toContain('export const SendWelcomeWorkflow = __voidWorkflow0.class');
+      expect(entry).toContain(
+        'export const SendWelcomeWorkflow = __createWorkflowEntrypoint(__voidWorkflow0.class',
+      );
       expect(entry).toContain(
         'workflows: workflows/send-welcome.ts must default-export defineWorkflow() or defineWorkflowEntrypoint().',
       );

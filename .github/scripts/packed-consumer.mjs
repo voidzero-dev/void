@@ -326,6 +326,37 @@ try {
           JSON.parse(readFileSync(join(fixture, 'node_modules/void/package.json'), 'utf8')).version,
           version,
         );
+        if (framework === 'react') {
+          // A standalone Workflow can be the only Void import in a worker project.
+          writeFileSync(
+            join(fixture, 'workflow.mts'),
+            `import { defineWorkflow } from 'void/workflows';
+export default defineWorkflow<{ id: string }>({
+  async run(event, step) { return step.do('id', async () => event.payload.id); },
+});`,
+          );
+          writeFileSync(
+            join(fixture, 'tsconfig.workflow.json'),
+            JSON.stringify({
+              compilerOptions: {
+                module: 'NodeNext',
+                target: 'ES2022',
+                lib: ['ES2022'],
+                types: [],
+                strict: true,
+                noEmit: true,
+              },
+              files: ['workflow.mts'],
+            }),
+          );
+          await run(
+            process.execPath,
+            [join(fixture, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.workflow.json'],
+            fixture,
+          );
+          rmSync(join(fixture, 'workflow.mts'));
+          rmSync(join(fixture, 'tsconfig.workflow.json'));
+        }
         await run(process.execPath, [cli, 'prepare'], fixture);
         await run(manager, manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'], fixture);
         const vite = join(

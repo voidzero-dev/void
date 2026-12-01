@@ -386,7 +386,7 @@ export function resolveStaticDeployPreset(
     };
 
     // Re-detect build command (config stores app type, not command).
-    const detectedPreset = detectPreset(root, { spa: options?.spa });
+    const detectedPreset = detectPreset(root, { spa: options?.spa, skipWorkflowDiscovery: true });
     if (detectedPreset) {
       preset.buildCommand = detectedPreset.buildCommand;
       if (!outputDir) {

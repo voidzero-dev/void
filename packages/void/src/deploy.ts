@@ -84,10 +84,10 @@ export async function prepareDeployArtifact(
   if (isNodeTarget(config.target) || config.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
-  assertNoWorkflowsForPlatform(root);
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
   if (!preset) {
+    assertNoWorkflowsForPlatform(root);
     analysis = await analyzeApplication(root, { config, environment: 'prod' });
     if (
       !config.inference?.appType &&

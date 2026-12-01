@@ -218,6 +218,22 @@ describe('managed deployment manifests (built Worker)', () => {
     playground?.cleanup();
   });
 
+  it('deploys an explicit static directory alongside Workflow sources', async () => {
+    const workflows = join(fixture, 'workflows');
+    mkdirSync(workflows);
+    try {
+      writeFileSync(
+        join(workflows, 'job.ts'),
+        "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+      );
+      const captured = installPlatformMocks();
+      await runDeploy(fixture, { dir: 'dist/client' });
+      expect(captured.finalizeBody?.manifest).toMatchObject({ type: 'static', bindings: {} });
+    } finally {
+      rmSync(workflows, { recursive: true, force: true });
+    }
+  });
+
   beforeEach(() => {
     mockDetectFramework.mockReset().mockReturnValue(undefined);
 

@@ -33,9 +33,18 @@ afterEach(() => {
 });
 
 describe('scanWorkflowModules', () => {
+  it.each([
+    definition.replace('run() {}', 'run() { return ); }'),
+    `const broken = );\n${definition}`,
+  ])('reports a syntax error instead of dropping a Workflow', (source) => {
+    const root = createRoot({ 'notify.ts': source });
+    expect(() => scanWorkflowModules(root)).toThrow(/notify\.ts[\s\S]*Unexpected token/i);
+  });
+
   it('ignores ordinary modules in the workflows directory', () => {
     const root = createRoot({
       'maintenance.ts': 'export default { run() {} }',
+      'unfinished.ts': 'export default { run() { return ); } }',
       'unrelated.ts': 'const defineWorkflow = (value) => value; export default defineWorkflow({});',
     });
 

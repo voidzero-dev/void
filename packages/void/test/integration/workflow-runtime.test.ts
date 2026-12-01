@@ -181,10 +181,15 @@ export default defineEnv({ VALUE: { '~standard': {
         `
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { env } from ${JSON.stringify(envPath)};
+import { db, setSession } from ${JSON.stringify(join(root, 'packages/void/src/runtime/db/index.ts'))};
 import { defineWorkflow, defineWorkflowEntrypoint } from ${JSON.stringify(runtimePath)};
 async function run(event, step) {
   const value = env.VALUE;
-  return step.do('read', async () => value + 1);
+  setSession('first-primary');
+  return step.do('read', { retries: { limit: 0, delay: 0 } }, async () => {
+    setSession('first-primary');
+    return { value: value + 1, sameSession: db.$client === db.$client };
+  });
 }
 ${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'class Cold extends WorkflowEntrypoint { run(event, step) { return run(event, step); } } export default defineWorkflowEntrypoint({ class: Cold });'}
 `,
@@ -205,6 +210,7 @@ ${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'cla
           modulesRoot: output,
           scriptPath: join(output, 'worker.mjs'),
           bindings: { VALUE: '41' },
+          d1Databases: { DB: 'test' },
           workflows: { COLD: { name: 'cold', className: 'ColdWorkflow' } },
         }),
       );
@@ -216,13 +222,83 @@ ${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run });' : 'cla
             timeout: 5000,
           })
           .toMatch(/^(complete|errored)$/);
-        expect(await instance.status()).toMatchObject({ status: 'complete', output: 42 });
+        expect(await instance.status()).toMatchObject({
+          status: 'complete',
+          output: { value: 42, sameSession: true },
+        });
       } finally {
         await worker.dispose();
       }
     },
   );
 });
+
+it.each(['defineWorkflow', 'defineWorkflowEntrypoint'])(
+  'uses the same remote KV in a route and %s without an env schema',
+  async (helper) => {
+    const definition = file(
+      'remote-' + helper + '.ts',
+      `
+import { WorkflowEntrypoint } from 'cloudflare:workers';
+import { getRuntimeBinding } from ${JSON.stringify(join(root, 'packages/void/src/runtime/env/runtime.ts'))};
+import { defineWorkflow, defineWorkflowEntrypoint } from ${JSON.stringify(runtimePath)};
+async function read(step, env) {
+  return step.do('read', async () => [
+    await env.MY_KV.get('key'), await getRuntimeBinding('MY_KV').get('key'),
+  ]);
+}
+${helper === 'defineWorkflow' ? 'export default defineWorkflow({ run(event, step, {env}) { return read(step, env); } });' : 'class Job extends WorkflowEntrypoint { run(event, step) { return read(step, this.env); } } export default defineWorkflowEntrypoint({class: Job});'}
+`,
+    );
+    const output = await buildWorker(
+      'remote-' + helper,
+      'export default { async fetch(req, env) { return new Response(await env.MY_KV.get("key")); } };',
+      {
+        remote: {
+          remotePath: join(root, 'packages/void/src/runtime/remote/index.ts'),
+          bindingNames: { kv: 'MY_KV' },
+        },
+        workflows: [{ bindingName: 'JOB', className: 'JobWorkflow', filePath: definition }],
+      },
+    );
+    const worker = new Miniflare(
+      convertV4MiniflareOptions({
+        compatibilityDate: '2026-07-01',
+        compatibilityFlags: ['nodejs_compat'],
+        modules: true,
+        modulesRoot: output,
+        scriptPath: join(output, 'worker.mjs'),
+        bindings: {
+          __VOID_REMOTE: '1',
+          __VOID_PROXY_URL: 'https://proxy.test',
+          __VOID_PROJECT_ID: 'test',
+          __VOID_TOKEN: 'test',
+        },
+        kvNamespaces: ['MY_KV'],
+        workflows: { JOB: { name: 'job', className: 'JobWorkflow' } },
+        outboundService: (request) =>
+          request.url === 'https://proxy.test/kv/get'
+            ? Response.json('remote')
+            : new Response(null, { status: 404 }),
+      }),
+    );
+    try {
+      const { JOB, MY_KV } = await worker.getBindings<{ JOB: Workflow; MY_KV: KVNamespace }>();
+      await MY_KV.put('key', 'local');
+      expect(await (await worker.dispatchFetch('http://localhost/')).text()).toBe('remote');
+      const instance = await JOB.create();
+      await expect
+        .poll(async () => (await instance.status()).status)
+        .toMatch(/^(complete|errored)$/);
+      expect(await instance.status()).toMatchObject({
+        status: 'complete',
+        output: ['remote', 'remote'],
+      });
+    } finally {
+      await worker.dispose();
+    }
+  },
+);
 
 describe('convention modules without a definition default export', () => {
   it.each([

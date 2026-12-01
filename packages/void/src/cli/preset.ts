@@ -245,7 +245,12 @@ export function formatProjectCommand(root: string, command: string): string {
  */
 export function detectPreset(
   root: string,
-  options?: { dir?: string; spa?: boolean; strictBackend?: boolean },
+  options?: {
+    dir?: string;
+    spa?: boolean;
+    strictBackend?: boolean;
+    skipWorkflowDiscovery?: boolean;
+  },
 ): StaticPreset | null {
   // 1. Explicit --dir flag: skip build, use provided directory
   if (options?.dir) {
@@ -281,7 +286,7 @@ export function detectPreset(
   }
 
   // 3. Has backend files → full deploy
-  if (hasBackendFiles(root)) {
+  if (hasBackendFiles(root, options)) {
     return null;
   }
 
@@ -481,12 +486,15 @@ export function findBackendSources(root: string): Array<string> {
 /**
  * Check whether the project has backend files that require a full worker deploy.
  */
-export function hasBackendFiles(root: string): boolean {
+export function hasBackendFiles(
+  root: string,
+  options?: { skipWorkflowDiscovery?: boolean },
+): boolean {
   const paths = readProjectPaths(root);
   return (
     backendDirs(paths).some((dir) => existsSync(dir)) ||
     hasSsrEntry(root, paths) ||
-    scanWorkflowModules(root).length > 0
+    (!options?.skipWorkflowDiscovery && scanWorkflowModules(root).length > 0)
   );
 }
 

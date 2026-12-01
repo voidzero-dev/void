@@ -304,7 +304,6 @@ async function runManagedDeploy(
 
       // Resolve the app type: void.config.ts > CLI flags > auto-detection.
       const voidConfig = readConfig(root);
-      assertNoWorkflowsForPlatform(root);
       cliLog.info('config_resolved', {
         target: voidConfig.target,
         appType: voidConfig.inference?.appType,
@@ -315,6 +314,9 @@ async function runManagedDeploy(
         dir: options?.dir,
         spa: options?.spa,
       });
+      if (!preset) {
+        assertNoWorkflowsForPlatform(root);
+      }
 
       // Check for known framework after static overrides.
       const detected = detectFramework(root);

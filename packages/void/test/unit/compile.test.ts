@@ -880,7 +880,9 @@ describe('compileWorkerEntry', () => {
       'import * as __voidWorkflowModule0 from "/app/workflows/onboarding.ts";',
     );
     expect(code).toContain('__voidWorkflow0.__bind("WORKFLOW_ONBOARDING", "onboarding");');
-    expect(code).toContain('export const OnboardingWorkflow = __voidWorkflow0.class;');
+    expect(code).toContain(
+      'export const OnboardingWorkflow = __createWorkflowEntrypoint(__voidWorkflow0.class',
+    );
   });
 
   it('guards convention modules that do not default-export a definition', () => {

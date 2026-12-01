@@ -2,6 +2,7 @@ import { WorkflowEntrypoint } from 'cloudflare:workers';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import { describe, expect, expectTypeOf, it, vi } from 'vite-plus/test';
 import { getRuntimeEnv, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { createWorkflowEntrypoint } from '../../src/runtime/workflows/entry.ts';
 import {
   defineWorkflow,
   defineWorkflowEntrypoint,
@@ -52,6 +53,52 @@ const userSchema: StandardSchemaV1<{ userId: string }, { userId: string }> = {
 };
 
 describe('defineWorkflow', () => {
+  it('restores the Worker env for deferred step, retry and rollback callbacks', async () => {
+    const seen: Array<unknown> = [];
+    const delay = () => {
+      seen.push(getRuntimeEnv().VALUE);
+      return 1;
+    };
+    const rollback = async () => {
+      seen.push(getRuntimeEnv().VALUE);
+    };
+    const Job = defineWorkflow({
+      async run(_event, step) {
+        await step.do('work', { retries: { limit: 1, delay } }, rollback, {
+          rollback,
+          rollbackConfig: { retries: { limit: 1, delay } },
+        });
+      },
+    });
+    const entry = createWorkflowEntrypoint(Job.class, {});
+    const callbacks: Array<() => unknown> = [];
+    // Invoke the registered callbacks after run() has left its own request scope.
+    type RetryConfig = { retries: { delay: () => number } };
+    const step = {
+      do(
+        _name: string,
+        config: RetryConfig,
+        run: () => Promise<void>,
+        options: { rollback: () => Promise<void>; rollbackConfig: RetryConfig },
+      ) {
+        callbacks.push(
+          run,
+          config.retries.delay,
+          options.rollback,
+          options.rollbackConfig.retries.delay,
+        );
+      },
+    };
+    await new entry({} as ExecutionContext, { VALUE: 'workflow' }).run(
+      {} as WorkflowEvent<unknown>,
+      step as unknown as WorkflowStep,
+    );
+    for (const callback of callbacks) {
+      await callback();
+    }
+    expect(seen).toEqual(['workflow', 'workflow', 'workflow', 'workflow']);
+  });
+
   it('generates an entrypoint that runs inside the Worker env', async () => {
     const seen: Array<unknown> = [];
     const Welcome = defineWorkflow({

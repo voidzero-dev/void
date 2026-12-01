@@ -1231,7 +1231,7 @@ function compileResourceModules(
     directory: string;
     prefix: string;
     helpers: string;
-    validateWorkflowEnv?: boolean;
+    wrapClass?: (classExpression: string) => string;
   },
 ): ResourceModuleCode {
   const imports = entries
@@ -1245,18 +1245,12 @@ function compileResourceModules(
       const local = `${options.variable}${index}`;
       const file = `${options.directory}/${relativePath ?? filePath.replaceAll('\\', '/').split('/').pop()}`;
       const message = `${options.prefix}: ${file} must default-export ${options.helpers}.`;
+      const resourceClass = `${local}.class`;
       return [
         `const ${local} = ${options.variable}Module${index}.default;`,
         `if (typeof ${local}?.__bind !== "function") { throw new Error(${JSON.stringify(message)}); }`,
         `${local}.__bind(${JSON.stringify(bindingName)}${name !== undefined ? `, ${JSON.stringify(name)}` : ''});`,
-        options.validateWorkflowEnv
-          ? `export class ${className} extends ${local}.class {
-  async run(event, step) {
-    await _validateEnvOnce(this.env);
-    return withRuntimeEnv(this.env, () => super.run(event, step));
-  }
-}`
-          : `export const ${className} = ${local}.class;`,
+        `export const ${className} = ${options.wrapClass?.(resourceClass) ?? resourceClass};`,
       ].join('\n');
     })
     .join('\n');
@@ -1350,9 +1344,20 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     directory: 'workflows',
     prefix: 'workflows',
     helpers: 'defineWorkflow() or defineWorkflowEntrypoint()',
-    validateWorkflowEnv: Boolean(envSchemaModule),
+    wrapClass: (workflowClass) =>
+      `__createWorkflowEntrypoint(${workflowClass}, { ${[
+        envSchemaModule && 'validateEnv: _validateEnvOnce',
+        remotePath && `remoteEnv: (env) => ${createRemoteEnvCall}`,
+      ]
+        .filter(Boolean)
+        .join(', ')} })`,
   });
-  const resourceModuleImports = [durableObjectModules.imports, workflowModules.imports]
+  const resourceModuleImports = [
+    durableObjectModules.imports,
+    workflows.length > 0 &&
+      `import { createWorkflowEntrypoint as __createWorkflowEntrypoint } from ${JSON.stringify(fileURLToPath(import.meta.resolve('#self/runtime/workflow-entry')))};`,
+    workflowModules.imports,
+  ]
     .filter(Boolean)
     .join('\n');
   const resourceModuleExports = [durableObjectModules.exports, workflowModules.exports]

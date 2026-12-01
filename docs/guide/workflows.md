@@ -43,6 +43,8 @@ TypeScript and JavaScript files are supported, including subdirectories. Void di
 
 Imports such as `void/env`, `void/db`, and `void/kv` work inside steps. Keep side effects inside `step.do()` so a retry or a resumed instance doesn't repeat them.
 
+Each step attempt has its own D1 session. To start from a bookmark, call `setSession({ bookmark })` inside the step before its first query.
+
 ## Start an instance from a route
 
 ```ts
@@ -163,4 +165,4 @@ Workflows are available on the Workers Free plan, within [Cloudflare's Workflows
 
 If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 
-Void platforms do not support Workflows yet: `void deploy` to a Void platform stops with an error while `workflows/` contains modules. Workflows are also unavailable in meta-framework apps and on Node.js, Bun, and Deno.
+Deploy the Workflow itself to Cloudflare. You can publish the same project's static assets to a Void platform with `void deploy --dir dist` or an explicit `inference.appType` of `static` or `spa`. Meta-framework apps and Node.js, Bun, and Deno targets do not support Workflows.

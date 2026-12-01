@@ -13,7 +13,6 @@ import type {
   AstImportNamespaceSpecifier,
   AstImportSpecifier,
   AstNode,
-  AstProgram,
   AstVariableDeclaration,
 } from './ast.ts';
 import { isResourceName, isWorkflowName } from './resource-name.ts';
@@ -26,12 +25,28 @@ export function readResourceDefinition(
   helpers: ReadonlySet<string>,
   convention?: 'workflows',
 ): { helper: string; options?: AstNode; name?: string } | null {
-  let program: AstProgram;
+  let parsed: ReturnType<typeof parseSync>;
   try {
-    program = asAstProgram(parseSync(filename, source).program);
-  } catch {
+    parsed = parseSync(filename, source);
+  } catch (error) {
+    if (convention === 'workflows' && source.includes('void/workflows')) {
+      throw new Error(`workflows: could not parse ${filename}`, { cause: error });
+    }
     return null;
   }
+  // A fatal parse error can leave the AST empty and even stop before the import.
+  // Keep unrelated scripts in workflows/ outside the convention.
+  if (
+    convention === 'workflows' &&
+    parsed.errors.length > 0 &&
+    (parsed.module.staticImports.some(
+      ({ moduleRequest }) => moduleRequest.value === 'void/workflows',
+    ) ||
+      /\bfrom\s*['"]void\/workflows['"]/.test(source))
+  ) {
+    throw new SyntaxError(`workflows: could not parse ${filename}\n${parsed.errors[0].codeframe}`);
+  }
+  const program = asAstProgram(parsed.program);
 
   const constants = new Map<string, AstNode>();
   const definitions = new Map<string, AstNode>();
