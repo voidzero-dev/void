@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import {
   assertCloudflareBindingsPreserved,
+  parseCloudflareVersionMessage,
   parseRootWranglerConfig,
   readExistingCloudflareWorker,
   readWranglerTopLevelString,
@@ -42,6 +43,7 @@ import {
   createCloudflareEmptyCronPublisher,
   createCloudflareEmptyDomainPublisher,
 } from './cloudflare-operations.ts';
+import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import {
   readCloudflareWorkersDevSubdomain,
   rememberCloudflareWorkersDevSubdomain,
@@ -305,6 +307,7 @@ export function createCfActivationRunner(options: {
     output: cfOutput,
     workerName: options.workerName,
     runCf,
+    clearWorkflowSchedules: runWrangler,
     pinnedUpload: {
       accountId,
       apiBaseUrl,
@@ -332,12 +335,35 @@ export async function activeWorkflowVersionForRemoval(
       typeof binding.class_name === 'string' &&
       (binding.script_name === undefined || binding.script_name === options.workerName),
   );
-  if (!ownsWorkflow) {
-    throw new Error(
-      'deploy: atomic deployment requires Durable Object migration history or a local Workflow in the new or active Worker.',
-    );
+  if (ownsWorkflow) {
+    return active.versionId;
   }
-  return active.versionId;
+  const metadata = parseCloudflareVersionMessage(active.versionMessage);
+  if (metadata?.schema === 2) {
+    for (const cleanup of metadata.triggerConfig.workflowScheduleCleanup ?? []) {
+      const checked = await options.runWrangler(
+        {
+          ...cleanup,
+          type: 'triggers.clear-workflow-schedules',
+          workerName: options.workerName,
+          configPath: options.configPath,
+          inspectOnly: true,
+        },
+        { capture: true },
+      );
+      if (!isCleanCloudflareExit(checked) || typeof checked.data !== 'boolean') {
+        throw new Error(
+          'deploy: could not verify outstanding Workflow schedule cleanup before atomic publication.',
+        );
+      }
+      if (checked.data) {
+        return active.versionId;
+      }
+    }
+  }
+  throw new Error(
+    'deploy: atomic deployment requires Durable Object migration history or a local Workflow in the new or active Worker.',
+  );
 }
 
 /**

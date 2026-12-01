@@ -43,6 +43,16 @@ const envWorkflow = defineWorkflow<{ id: number }, WorkflowEnv>({
 declare const workerEnv: WorkflowEnv, ctx: ExecutionContext;
 new envWorkflow.class(ctx, workerEnv);
 declare const wrongBinding: Workflow<{ name: string }>;
+declare const narrowerBinding: Workflow<{ id: number; recipient: string }>;
+// @ts-expect-error The definition cannot supply the recipient required by this binding.
+void envWorkflow.create(narrowerBinding, { params: { id: 1 } });
+// @ts-expect-error The batch also sends only the definition's payload.
+void envWorkflow.createBatch(narrowerBinding, [{ params: { id: 1 } }]);
+declare const broaderBinding: Workflow<{ id: number | string }>;
+void envWorkflow.create(broaderBinding, { params: { id: 1 } });
+declare const oneOfTwoBindings: typeof broaderBinding | typeof narrowerBinding;
+// @ts-expect-error The receiver could be the binding requiring a recipient.
+void envWorkflow.create(oneOfTwoBindings, { params: { id: 1 } });
 // @ts-expect-error This binding can't receive the declared payload.
 void envWorkflow.create(wrongBinding, { params: { id: 1 } });
 // @ts-expect-error Batch options must agree with the supplied binding.
@@ -56,6 +66,8 @@ const converted = defineWorkflow({
 });
 declare const convertedBinding: Workflow<{ id: number }>;
 void converted.create(convertedBinding, { params: '1' });
+// @ts-expect-error The schema's output is missing recipient.
+void converted.create(narrowerBinding, { params: '1' });
 declare const stringBinding: Workflow<string>;
 // @ts-expect-error The binding receives the parsed object.
 void converted.create(stringBinding, { params: '1' });

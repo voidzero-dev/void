@@ -129,7 +129,7 @@ Generate schema with `void gen model` or write it by hand. Generate migrations w
 
 ## `workflows/`
 
-[Workflow](/guide/workflows) modules. Each file default-exports a `defineWorkflow()` or `defineWorkflowEntrypoint()` definition.
+[Workflow](/guide/workflows) modules. This directory stays at the project root when `sourceDir` is configured. Each Workflow module default-exports a `defineWorkflow()` or `defineWorkflowEntrypoint()` definition.
 
 ## `src/`
 

@@ -4,6 +4,14 @@ import type { R2LocationHint } from '@void/deploy-core';
 type ConfigTarget = { configPath?: string };
 type WorkerTarget = ConfigTarget & { workerName?: string };
 
+export type WorkflowScheduleCleanup = {
+  workflowName: string;
+  className: string;
+  limits?: unknown;
+  concurrency?: unknown;
+  default_retention?: unknown;
+};
+
 export type CloudflareOperation =
   | ({ type: 'auth.whoami' | 'auth.login' | 'auth.logout' | 'auth.token' } & ConfigTarget)
   | ({
@@ -79,6 +87,12 @@ export type CloudflareOperation =
   | ({ type: 'previews.delete'; previewName: string } & WorkerTarget)
   | ({ type: 'triggers.deploy'; assets?: boolean } & WorkerTarget)
   | ({ type: 'triggers.clear-crons' | 'triggers.clear-domains' } & WorkerTarget)
+  | ({
+      type: 'triggers.clear-workflow-schedules';
+      workerName: string;
+      inspectOnly?: boolean;
+    } & WorkflowScheduleCleanup &
+      ConfigTarget)
   | ({ type: 'tail'; search?: string; versionId?: string; status?: 'error' } & WorkerTarget);
 
 export type CloudflareUploadResult = {

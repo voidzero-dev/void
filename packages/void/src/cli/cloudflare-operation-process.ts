@@ -384,6 +384,76 @@ async function clearWorkerCronSchedules(worker: string): Promise<Result> {
   return result(0);
 }
 
+async function clearWorkflowSchedules(
+  request: Extract<CloudflareOperation, { type: 'triggers.clear-workflow-schedules' }>,
+): Promise<Result> {
+  const { workerName: worker, workflowName: workflow, className } = request;
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(workflow)) {
+    throw new Error('Invalid Cloudflare Workflow name.');
+  }
+  const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workflows/${encodeURIComponent(workflow)}`;
+  const headers = await apiHeaders();
+  const current = await fetch(endpoint, {
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  });
+  const body = object(await current.json());
+  if (
+    current.status === 404 &&
+    Array.isArray(body.errors) &&
+    body.errors.some((error) => object(error).code === 10_200)
+  ) {
+    return result(0, '', '', false);
+  }
+  if (!current.ok || body.success !== true) {
+    throw new Error(`Could not inspect Cloudflare Workflow ${workflow} (HTTP ${current.status}).`);
+  }
+  const active = object(body.result);
+  if (
+    active.name !== workflow ||
+    typeof active.script_name !== 'string' ||
+    typeof active.class_name !== 'string'
+  ) {
+    throw new Error(`Cloudflare returned an invalid owner for Workflow ${workflow}.`);
+  }
+  // The old name can have moved to another Worker or class since this version ran.
+  if (
+    active.script_name !== worker ||
+    active.class_name !== className ||
+    active.schedules === undefined ||
+    (Array.isArray(active.schedules) && active.schedules.length === 0)
+  ) {
+    return result(0, '', '', false);
+  }
+  if (!Array.isArray(active.schedules)) {
+    throw new Error(`Cloudflare returned invalid schedules for Workflow ${workflow}.`);
+  }
+  if (request.inspectOnly) {
+    return result(0, '', '', true);
+  }
+  const cleared = await fetch(endpoint, {
+    method: 'PUT',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      script_name: worker,
+      class_name: className,
+      schedules: [],
+      limits: request.limits,
+      concurrency: request.concurrency,
+      default_retention: request.default_retention,
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!cleared.ok || object(await cleared.json()).success !== true) {
+    throw new Error(
+      `Could not clear schedules for Cloudflare Workflow ${workflow} (HTTP ${cleared.status}).`,
+    );
+  }
+  return result(0);
+}
+
 async function clearWorkerCustomDomains(worker: string): Promise<Result> {
   const endpoint = `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workers/scripts/${encodeURIComponent(worker)}/domains/records`;
   const response = await fetch(endpoint, {
@@ -1281,9 +1351,16 @@ async function workerChanges(): Promise<Result> {
   if (raw.name !== name) {
     throw new Error('Cloudflare Worker target changed.');
   }
-  if (operation.type === 'triggers.clear-crons' || operation.type === 'triggers.clear-domains') {
+  if (
+    operation.type === 'triggers.clear-crons' ||
+    operation.type === 'triggers.clear-domains' ||
+    operation.type === 'triggers.clear-workflow-schedules'
+  ) {
     if (raw.account_id !== undefined && raw.account_id !== accountId()) {
       throw new Error('Cloudflare trigger target changed.');
+    }
+    if (operation.type === 'triggers.clear-workflow-schedules') {
+      return clearWorkflowSchedules(operation);
     }
     return operation.type === 'triggers.clear-crons'
       ? clearWorkerCronSchedules(name)

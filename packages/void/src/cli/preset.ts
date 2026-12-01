@@ -249,7 +249,7 @@ export function detectPreset(
     dir?: string;
     spa?: boolean;
     strictBackend?: boolean;
-    skipWorkflowDiscovery?: boolean;
+    explicitStatic?: { outputDir?: string };
   },
 ): StaticPreset | null {
   // 1. Explicit --dir flag: skip build, use provided directory
@@ -286,7 +286,10 @@ export function detectPreset(
   }
 
   // 3. Has backend files → full deploy
-  if (hasBackendFiles(root, options)) {
+  const hasBackend = hasBackendFiles(root, {
+    skipWorkflowDiscovery: Boolean(options?.explicitStatic),
+  });
+  if (hasBackend && !options?.explicitStatic) {
     return null;
   }
 
@@ -309,6 +312,18 @@ export function detectPreset(
   }
 
   // 5. No build tool — look for pre-built output
+  if (
+    options?.explicitStatic &&
+    (hasBackend || options.explicitStatic.outputDir || !canServeStaticProjectRoot(root))
+  ) {
+    // A mixed project can have an index.html beside server source. Use its configured
+    // output directory (or dist) and never select the project root as public assets.
+    return {
+      appType: 'static',
+      buildCommand: resolveProjectScriptCommand(root, 'build'),
+      outputDir: defaultViteClientDir(root),
+    };
+  }
   if (existsSync(join(root, 'dist/index.html'))) {
     return {
       buildCommand: null,
@@ -326,6 +341,15 @@ export function detectPreset(
   }
 
   return null;
+}
+
+function canServeStaticProjectRoot(root: string): boolean {
+  try {
+    return scanWorkflowModules(root).length === 0;
+  } catch {
+    // Explicit static deployments can use built assets while the Worker sources are incomplete.
+    return false;
+  }
 }
 
 /**

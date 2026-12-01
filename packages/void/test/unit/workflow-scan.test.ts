@@ -59,6 +59,25 @@ describe('scanWorkflowModules', () => {
     expect(() => assertNoWorkflowsForPlatform(root)).not.toThrow();
   });
 
+  it('reports CommonJS Workflow definitions and leaves ordinary CommonJS helpers alone', () => {
+    const root = createRoot({
+      'tools.cjs':
+        "const { defineWorkflow } = require('void/workflows'); module.exports = { defineWorkflow };",
+    });
+    expect(scanWorkflowModules(root)).toEqual([]);
+    writeFileSync(
+      join(root, 'workflows', 'job.cjs'),
+      `const { defineWorkflow } = require('void/workflows');
+module.exports = defineWorkflow({ async run() {} });`,
+    );
+    expect(() => scanWorkflowModules(root)).toThrow(/job\.cjs.*\.mjs/);
+    writeFileSync(
+      join(root, 'workflows', 'job.cjs'),
+      "module.exports = require('void/workflows')['defineWorkflow']({ async run() {} });",
+    );
+    expect(() => scanWorkflowModules(root)).toThrow(/job\.cjs.*\.mjs/);
+  });
+
   it('derives binding, class, and resource names from filenames', () => {
     const root = createRoot({ 'send-welcome.ts': definition, 'types.d.ts': '' });
     expect(scanWorkflowModules(root)).toEqual([
@@ -155,7 +174,10 @@ const Job = defineWorkflow({ name: 'daily', async run() {} });`;
 
 describe('Cloudflare Workflow names', () => {
   it('prefixes the account-scoped name with the Worker name', () => {
-    expect(cloudflareWorkflowName('welcome', 'My_App')).toBe('my-app-welcome');
+    expect(cloudflareWorkflowName('welcome', 'My_App')).toBe('My_App_welcome');
+    expect(cloudflareWorkflowName('eu-charge', 'billing')).not.toBe(
+      cloudflareWorkflowName('charge', 'billing-eu'),
+    );
     expect(cloudflareWorkflowName('welcome')).toBe('welcome');
     expect(cloudflareWorkflowName('w'.repeat(60), 'app')).toHaveLength(64);
   });
@@ -193,10 +215,10 @@ describe('Cloudflare Workflow names', () => {
       class_name: 'WelcomeWorkflow',
     };
     expect(planWorkflowAdditions([authored], modules, 'app')).toEqual([
-      { name: 'app-import', binding: 'WORKFLOW_IMPORT', class_name: 'ImportWorkflow' },
+      { name: 'app_import', binding: 'WORKFLOW_IMPORT', class_name: 'ImportWorkflow' },
     ]);
     expect(planWorkflowAdditions([{ ...authored, script_name: 'app' }], modules, 'app')).toEqual([
-      { name: 'app-import', binding: 'WORKFLOW_IMPORT', class_name: 'ImportWorkflow' },
+      { name: 'app_import', binding: 'WORKFLOW_IMPORT', class_name: 'ImportWorkflow' },
     ]);
     expect(planWorkflowAdditions([], [], 'app')).toEqual([]);
   });
@@ -226,10 +248,10 @@ describe('Cloudflare Workflow names', () => {
     ).toThrow("binding 'WORKFLOW_WELCOME' is already configured");
     expect(() =>
       planWorkflowAdditions(
-        [{ name: 'app-welcome', binding: 'MINE', class_name: 'Mine' }],
+        [{ name: 'app_welcome', binding: 'MINE', class_name: 'Mine' }],
         modules,
         'app',
       ),
-    ).toThrow("Workflow name 'app-welcome' is already configured for binding 'MINE'");
+    ).toThrow("Workflow name 'app_welcome' is already configured for binding 'MINE'");
   });
 });

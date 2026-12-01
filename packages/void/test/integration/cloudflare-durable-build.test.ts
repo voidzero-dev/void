@@ -273,7 +273,7 @@ export default defineWorkflowEntrypoint({ class: Importer });\n`,
       expect(expectedWorkflows).toEqual([
         pinned,
         {
-          name: 'deployed-app-welcome',
+          name: 'deployed-app_welcome',
           binding: 'WORKFLOW_WELCOME',
           class_name: 'WelcomeWorkflow',
         },

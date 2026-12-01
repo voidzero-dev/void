@@ -319,6 +319,85 @@ registerHooks({
   30_000,
 );
 
+it.each(['scheduled', 'already cleared', 'inspect', 'moved', 'missing', 'denied'] as const)(
+  'clears schedules of a removed Workflow by its provider name: %s',
+  async (state) => {
+    const directory = temporaryDirectory('void-workflow-schedules-');
+    const requests: Array<{ method: string | undefined; url: string | undefined; body: unknown }> =
+      [];
+    const api = await listen(
+      createServer(async (request, response) => {
+        let data = '';
+        for await (const chunk of request) {
+          data += chunk;
+        }
+        requests.push({
+          method: request.method,
+          url: request.url,
+          body: data ? JSON.parse(data) : undefined,
+        });
+        const missing = state === 'missing';
+        const denied = state === 'denied' && request.method === 'PUT';
+        response.writeHead(missing ? 404 : denied ? 403 : 200, {
+          'Content-Type': 'application/json',
+        });
+        response.end(
+          JSON.stringify({
+            success: !missing && !denied,
+            errors: missing ? [{ code: 10_200 }] : [],
+            result: {
+              name: 'previous-name',
+              script_name: state === 'moved' ? 'another-worker' : 'test-worker',
+              class_name: 'Job',
+              schedules:
+                state === 'already cleared' || request.method === 'PUT'
+                  ? []
+                  : [{ cron: '0 0 * * *' }],
+            },
+          }),
+        );
+      }),
+    );
+    const configPath = join(directory, 'wrangler.json');
+    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    const settings = {
+      concurrency: { limit: 2 },
+      limits: { steps: 10 },
+      default_retention: { success_retention: '7 days' },
+    };
+    const output = await runOperation(
+      directory,
+      {
+        type: 'triggers.clear-workflow-schedules',
+        workerName: 'test-worker',
+        workflowName: 'previous-name',
+        className: 'Job',
+        configPath,
+        inspectOnly: state === 'inspect',
+        ...settings,
+      },
+      tokenEnv(api),
+    );
+    expect(output.status, output.stderr).toBe(state === 'denied' ? 1 : 0);
+    if (state === 'inspect') {
+      expect(decodeCloudflareOperationResult(output).data).toBe(true);
+    }
+    const url = '/client/v4/accounts/test-account/workflows/previous-name';
+    expect(requests).toEqual([
+      { method: 'GET', url, body: undefined },
+      ...(state === 'scheduled' || state === 'denied'
+        ? [
+            {
+              method: 'PUT',
+              url,
+              body: { script_name: 'test-worker', class_name: 'Job', schedules: [], ...settings },
+            },
+          ]
+        : []),
+    ]);
+  },
+);
+
 it.each(['clear-crons', 'clear-domains'])(
   'clears %s through the pinned account API',
   async (operation) => {

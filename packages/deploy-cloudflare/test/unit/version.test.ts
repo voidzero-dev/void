@@ -18,7 +18,10 @@ import type {
   CloudflareOperation,
   CloudflareTriggerConfig,
 } from '../../src/index.ts';
-import { STALE_VERSION_HISTORY_DELAYS_MS } from '../../src/version.ts';
+import {
+  stabilizeCloudflareVersionTriggers,
+  STALE_VERSION_HISTORY_DELAYS_MS,
+} from '../../src/version.ts';
 import { operationFixture } from '../operation-fixture.ts';
 import { apiSecretDraftVersion, voidSecretDraftVersion } from '../secret-draft-fixture.ts';
 
@@ -2759,24 +2762,120 @@ describe('Cloudflare version activation', () => {
     ]);
   });
 
-  it('clears schedules without deleting removed workflow state', async () => {
-    let applied: Record<string, unknown> | undefined;
-    await deployCloudflareVersionTriggers({
-      runWrangler: operationFixture(async (args) => {
-        applied = readConfigArg(args);
-        return ok();
-      }),
-      workerName: 'app',
-      triggerConfig: triggersWith(),
-      previousTriggerConfig: triggersWith({
-        workflows: [{ name: 'nightly', class_name: 'NightlyWorkflow', schedules: ['0 0 * * *'] }],
-      }),
-    });
-
-    expect(applied?.workflows).toEqual([
-      { name: 'nightly', class_name: 'NightlyWorkflow', schedules: [] },
-    ]);
+  it('retains failed schedule cleanup across atomic deploy retries and retires it after success', async () => {
+    const old = {
+      name: 'nightly',
+      binding: 'JOB',
+      class_name: 'Job',
+      schedules: ['0 0 * * *'],
+      concurrency: { limit: 2 },
+    };
+    const desired = encodeCloudflareVersionMessage(
+      [],
+      triggersWith({ workflows: [{ ...old, name: 'pinned' }] }),
+    );
+    let activeMessage = encodeCloudflareVersionMessage([], triggersWith({ workflows: [old] }));
+    let scheduled = true;
+    const operations: Array<string> = [];
+    for (const attempt of [1, 2, 3]) {
+      const fixture = recoveryActivation({
+        atomic: true,
+        previous: { id: CURRENT, number: 1, annotations: { 'workers/message': activeMessage } },
+      });
+      const outcome = await activateCloudflareVersion({
+        ...fixture.options,
+        message: desired,
+        runWrangler: async (operation) => {
+          if (operation.type === 'worker.deploy') {
+            activeMessage = operation.message ?? '';
+          }
+          if (operation.type === 'triggers.clear-workflow-schedules') {
+            expect(operation).toMatchObject({
+              workflowName: 'nightly',
+              className: 'Job',
+              concurrency: { limit: 2 },
+            });
+            operations.push(operation.inspectOnly ? 'inspect' : 'clear');
+            if (operation.inspectOnly) {
+              return { ...ok(), data: scheduled };
+            }
+            if (attempt === 1) {
+              return { status: 1, stdout: '', stderr: '503' };
+            }
+            scheduled = false;
+            return ok();
+          }
+          return fixture.options.runWrangler(operation);
+        },
+      });
+      expect(outcome.ok, JSON.stringify(outcome)).toBe(attempt !== 1);
+      expect(activeMessage.includes('workflowScheduleCleanup')).toBe(attempt < 3);
+    }
+    expect(operations).toEqual(['clear', 'inspect', 'clear', 'inspect', 'clear']);
   });
+
+  it('finishes pending schedule cleanup when rolling back to a version from before the Workflow', async () => {
+    const cleanup = { workflowName: 'nightly', className: 'Job' };
+    const cleared: Array<string> = [];
+    const result = await stabilizeCloudflareVersionTriggers({
+      workerName: 'app',
+      targetVersionId: CURRENT,
+      targetTriggerConfig: triggersWith(),
+      previousTriggerConfig: triggersWith({ workflowScheduleCleanup: [cleanup] }),
+      runWrangler: async (operation) => {
+        if (operation.type === 'deployments.status') {
+          return { ...ok(), data: { versions: [{ version_id: CURRENT, percentage: 100 }] } };
+        }
+        if (operation.type === 'triggers.clear-workflow-schedules') {
+          cleared.push(operation.workflowName);
+        }
+        return ok();
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(cleared).toEqual(['nightly']);
+  });
+
+  it.each([0, 1])(
+    'clears a renamed Workflow schedule separately and returns its exit status %s',
+    async (status) => {
+      const old = { name: 'nightly', binding: 'JOB', class_name: 'Job', schedules: ['0 0 * * *'] };
+      const current = { ...old, name: 'pinned' };
+      const cleared: Array<string> = [];
+      const result = await deployCloudflareVersionTriggers({
+        runWrangler: async (operation) => {
+          if (operation.type === 'triggers.deploy' && operation.configPath) {
+            expect(JSON.parse(readFileSync(operation.configPath, 'utf8')).workflows).toEqual([
+              current,
+            ]);
+            return ok();
+          }
+          expect(operation).toMatchObject({
+            type: 'triggers.clear-workflow-schedules',
+            workerName: 'app',
+            className: 'Job',
+          });
+          if (operation.type === 'triggers.clear-workflow-schedules') {
+            cleared.push(operation.workflowName);
+          }
+          return { status, stdout: '', stderr: '' };
+        },
+        workerName: 'app',
+        triggerConfig: triggersWith({ workflows: [current] }),
+        previousTriggerConfig: triggersWith({
+          workflows: [
+            old,
+            old,
+            current,
+            { ...old, name: 'external', script_name: 'elsewhere' },
+            { ...old, name: 'unscheduled', schedules: [] },
+          ],
+        }),
+      });
+      expect(cleared).toEqual(['nightly']);
+      expect(result.status).toBe(status);
+    },
+  );
 
   it('publishes an explicit empty set when removing the final custom domain', async () => {
     const publishEmptyCustomDomains = vi.fn(async () => ok());

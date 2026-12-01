@@ -13,6 +13,7 @@ import { cloudflareStagingPairGuidance } from './staging-guidance.ts';
 
 export type ExistingCloudflareWorker = {
   versionId: string;
+  versionMessage?: string;
   bindings: Array<Record<string, unknown>>;
   runtime: Record<string, unknown>;
   script: Record<string, unknown>;
@@ -145,6 +146,10 @@ async function readCloudflareWorker(
   return {
     snapshot: {
       versionId,
+      ...(isRecord(version.annotations) &&
+      typeof version.annotations['workers/message'] === 'string'
+        ? { versionMessage: version.annotations['workers/message'] }
+        : {}),
       bindings: resources.bindings,
       runtime: resources.script_runtime,
       script: resources.script,

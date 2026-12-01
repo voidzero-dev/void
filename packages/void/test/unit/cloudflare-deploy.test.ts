@@ -1762,7 +1762,7 @@ describe('existing Cloudflare site handoff', () => {
     }
   });
 
-  it.each(['add', 'remove', 'remove to static'] as const)(
+  it.each(['add', 'remove', 'remove to static', 'retry cleanup', 'completed cleanup'] as const)(
     'supports the %s operation for a local Workflow in an atomic deployment',
     async (operation) => {
       const root = site();
@@ -1791,6 +1791,26 @@ describe('existing Cloudflare site handoff', () => {
             class_name: 'NotifyWorkflow',
           },
         ],
+        ...((operation === 'retry cleanup' || operation === 'completed cleanup') && {
+          bindings: [],
+          versionMessage:
+            'void:' +
+            JSON.stringify({
+              schema: 2,
+              migrations: [],
+              triggerConfig: {
+                workers_dev: true,
+                preview_urls: false,
+                crons: [],
+                routes: [],
+                queueConsumers: [],
+                workflows: [],
+                workflowScheduleCleanup: [
+                  { workflowName: 'site-notify', className: 'NotifyWorkflow' },
+                ],
+              },
+            }),
+        }),
       });
       const activateVersion = vi
         .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
@@ -1810,7 +1830,7 @@ describe('existing Cloudflare site handoff', () => {
               JSON.stringify({
                 ...parseRootWranglerConfig(path),
                 workflows: [
-                  { name: 'site-notify', binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow' },
+                  { name: 'site_notify', binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow' },
                 ],
               }),
             );
@@ -1820,6 +1840,20 @@ describe('existing Cloudflare site handoff', () => {
         verifyDeployConfig: verifyGeneratedDeployConfig,
         activateVersion,
       });
+      const defaultRunner = deps.runWrangler;
+      if (defaultRunner) {
+        deps.runWrangler = (request, command) =>
+          request.type === 'triggers.clear-workflow-schedules' && request.inspectOnly
+            ? { ...cleanExit, data: operation === 'retry cleanup' }
+            : defaultRunner(request, command);
+      }
+      if (operation === 'completed cleanup') {
+        await expect(
+          runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
+        ).rejects.toBeInstanceOf(ExitError);
+        expect(activateVersion).not.toHaveBeenCalled();
+        return;
+      }
       await runCloudflareDeploy(
         root,
         {

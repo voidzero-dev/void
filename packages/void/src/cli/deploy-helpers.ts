@@ -384,7 +384,7 @@ export function resolveStaticDeployPreset(
   const appType = voidConfig.inference?.appType;
   if (appType === 'static' || appType === 'spa') {
     const outputDir = voidConfig.inference?.outputDir;
-    const detected = detectPreset(root, { spa: options?.spa, skipWorkflowDiscovery: true });
+    const detected = detectPreset(root, { spa: options?.spa, explicitStatic: { outputDir } });
     return {
       appType,
       buildCommand: detected?.buildCommand ?? null,

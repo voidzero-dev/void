@@ -63,8 +63,9 @@ export function deriveWorkflowResourceIdentity(
  * uses the resource name alone.
  */
 export function cloudflareWorkflowName(resourceName: string, workerName?: string): string {
-  const prefix = workerName?.toLowerCase().replaceAll('_', '-');
-  const name = prefix ? `${prefix}-${resourceName}` : resourceName;
+  // Resource names contain only letters, digits and hyphens. The last underscore
+  // always separates the original Worker name from its resource.
+  const name = workerName ? `${workerName}_${resourceName}` : resourceName;
   if (name.length > 64) {
     throw new Error(
       `workflows: generated Workflow name '${name}' exceeds Cloudflare's limit of 64 characters. Choose a shorter name in cloudflare.workflows.`,

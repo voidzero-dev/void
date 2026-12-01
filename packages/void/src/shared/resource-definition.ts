@@ -44,7 +44,10 @@ export function readResourceDefinition(
     ) ||
       /\bfrom\s*['"]void\/workflows['"]/.test(source))
   ) {
-    throw new SyntaxError(`workflows: could not parse ${filename}\n${parsed.errors[0].codeframe}`);
+    const hint = filename.endsWith('.cjs') ? ' Use .mjs for ES module syntax.' : '';
+    throw new SyntaxError(
+      `workflows: could not parse ${filename}.${hint}\n${parsed.errors[0].codeframe}`,
+    );
   }
   const program = asAstProgram(parsed.program);
 
@@ -54,6 +57,13 @@ export function readResourceDefinition(
   const namespaces = new Map<string, ReadonlySet<string>>();
   const bindings = new Set<string>();
   let defaultExport: AstNode | undefined;
+  let commonJsExport: AstNode | undefined;
+  const isWorkflowRequire = (node: AstNode | undefined) =>
+    convention === 'workflows' &&
+    isCallExpression(node) &&
+    isIdentifier(node.callee) &&
+    node.callee.name === 'require' &&
+    staticLiteral(node.arguments?.[0]) === 'void/workflows';
   function recordBindings(node: AstNode | undefined): void {
     if (isIdentifier(node)) {
       bindings.add(node.name);
@@ -74,6 +84,20 @@ export function readResourceDefinition(
     }
   }
   for (const statement of program.body ?? []) {
+    if (convention === 'workflows' && statement.type === 'ExpressionStatement') {
+      const assignment = statement.expression as AstNode;
+      const left = assignment.left as AstNode | undefined;
+      if (
+        assignment.type === 'AssignmentExpression' &&
+        assignment.operator === '=' &&
+        isMemberExpression(left) &&
+        isIdentifier(left.object) &&
+        ((left.object.name === 'module' && moduleExportName(left.property) === 'exports') ||
+          (left.object.name === 'exports' && moduleExportName(left.property) === 'default'))
+      ) {
+        commonJsExport = assignment.right as AstNode;
+      }
+    }
     if (statement.type === 'ExportDefaultDeclaration') {
       defaultExport = statement.declaration as AstNode;
     } else if (
@@ -128,6 +152,15 @@ export function readResourceDefinition(
     }
     for (const variable of (declaration as AstVariableDeclaration).declarations ?? []) {
       recordBindings(variable.id);
+      if (isWorkflowRequire(variable.init) && variable.id?.type === 'ObjectPattern') {
+        for (const property of variable.id.properties as Array<AstNode>) {
+          const helper = moduleExportName(property.key as AstNode | undefined);
+          const local = property.value as AstNode | undefined;
+          if (helper && helpers.has(helper) && isIdentifier(local)) {
+            importedHelpers.set(local.name, helper);
+          }
+        }
+      }
       if (isIdentifier(variable.id) && variable.init) {
         definitions.set(variable.id.name, variable.init);
         if (declaration.kind === 'const') {
@@ -215,7 +248,7 @@ export function readResourceDefinition(
       helper =
         importedHelpers.get(callee.name) ??
         (convention !== 'workflows' && helpers.has(callee.name) ? callee.name : undefined);
-    } else if (isMemberExpression(callee) && isIdentifier(callee.object)) {
+    } else if (isMemberExpression(callee)) {
       const property =
         !callee.computed && isIdentifier(callee.property)
           ? callee.property.name
@@ -223,7 +256,8 @@ export function readResourceDefinition(
       if (
         typeof property === 'string' &&
         helpers.has(property) &&
-        namespaces.get(callee.object.name)?.has(property)
+        ((isIdentifier(callee.object) && namespaces.get(callee.object.name)?.has(property)) ||
+          isWorkflowRequire(resolve(callee.object)))
       ) {
         helper = property;
       }
@@ -240,6 +274,11 @@ export function readResourceDefinition(
   );
   if (!definition) {
     if (convention === 'workflows') {
+      if (resourceCall(commonJsExport)) {
+        throw new Error(
+          `workflows: ${filename} uses CommonJS. Use an ES module such as .mjs with import and export default for this Workflow definition.`,
+        );
+      }
       const hasWorkflow =
         [...definitions.values()].some(resourceCall) ||
         program.body?.some(

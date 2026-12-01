@@ -2555,7 +2555,7 @@ it('applies the immutable trigger snapshot through a private cf output copy', as
   }
 });
 
-it.each(['restore', 'remove'] as const)(
+it.each(['restore', 'remove', 'rename'] as const)(
   'replays workflow exports and schedules when triggers %s the previous workflow state',
   async (operation) => {
     const workflow = {
@@ -2570,29 +2570,45 @@ it.each(['restore', 'remove'] as const)(
       migrations: [{ tag: 'v1', new_sqlite_classes: ['State'] }],
       workflows: operation === 'restore' ? [workflow] : [],
     });
-    const desiredWorkflow = { ...workflow, schedules: ['30 * * * *'], concurrency: { limit: 2 } };
+    const desiredWorkflow = {
+      ...workflow,
+      name: operation === 'rename' ? 'renamed-job' : workflow.name,
+      schedules: ['30 * * * *'],
+      concurrency: { limit: 2 },
+    };
+    const removedNames: Array<string> = [];
     try {
       const calls: Array<Array<string>> = [];
       const runner = createCfVersionRunner({
         output: prepared,
         workerName: 'void-test',
         verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+        clearWorkflowSchedules: async (request) => {
+          if (request.type === 'triggers.clear-workflow-schedules') {
+            removedNames.push(request.workflowName);
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
         runCf: (args, { cwd }) => {
           calls.push(args);
           const worker = JSON.parse(readFileSync(getWorkerConfigPath(cwd), 'utf8'));
-          expect(worker.exports.Job).toEqual({
-            type: 'workflow',
-            name: 'void-job',
-            ...(operation === 'restore'
-              ? { schedules: ['30 * * * *'], concurrency: { limit: 2 } }
-              : {}),
-          });
-          expect(worker.env.JOB).toMatchObject({
-            type: 'workflow',
-            name: 'void-job',
-            worker: 'void-test',
-            exportName: 'Job',
-          });
+          if (operation === 'remove') {
+            expect(worker.exports.Job).toBeUndefined();
+            expect(worker.env.JOB).toBeUndefined();
+          } else {
+            expect(worker.exports.Job).toEqual({
+              type: 'workflow',
+              name: desiredWorkflow.name,
+              schedules: ['30 * * * *'],
+              concurrency: { limit: 2 },
+            });
+            expect(worker.env.JOB).toMatchObject({
+              type: 'workflow',
+              name: desiredWorkflow.name,
+              worker: 'void-test',
+              exportName: 'Job',
+            });
+          }
           expect(worker.exports.State).toMatchObject({ type: 'durable-object', storage: 'sqlite' });
           expect(worker.env.STATE).toMatchObject({ type: 'durable-object' });
           expect(worker.env.FIXED).toEqual({ type: 'text', value: 'value' });
@@ -2612,12 +2628,13 @@ it.each(['restore', 'remove'] as const)(
         runWrangler: runner,
         triggerConfig: {
           ...base,
-          workflows: operation === 'restore' ? [desiredWorkflow] : [],
+          workflows: operation === 'remove' ? [] : [desiredWorkflow],
         },
         previousTriggerConfig: { ...base, workflows: [workflow] },
       });
       expect(result.status).toBe(0);
       expect(calls).toEqual([['workers', 'triggers', 'deploy', '--prebuilt']]);
+      expect(removedNames).toEqual(operation === 'restore' ? [] : ['void-job']);
       const original = JSON.parse(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8'));
       expect(original.exports.Job?.schedules).toEqual(
         operation === 'restore' ? ['0 * * * *'] : undefined,

@@ -14,7 +14,7 @@ import {
   isWorkerNotFound,
 } from './execute.ts';
 import type { CloudflareCommandResult, CloudflareCommandRunner } from './execute.ts';
-import type { CloudflareUploadResult } from './operations.ts';
+import type { CloudflareUploadResult, WorkflowScheduleCleanup } from './operations.ts';
 import {
   isVoidSecretDraftHeader,
   isVoidSecretOnlyDraft,
@@ -58,6 +58,8 @@ export type CloudflareTriggerConfig = Readonly<{
   crons: ReadonlyArray<unknown>;
   queueConsumers: ReadonlyArray<unknown>;
   workflows: ReadonlyArray<unknown>;
+  /** Replay a previous name's schedule removal until the provider confirms it is clear. */
+  workflowScheduleCleanup?: ReadonlyArray<WorkflowScheduleCleanup>;
   /**
    * Email Routing addresses (`addresses` in Wrangler config). The Cloudflare CLI applies its
    * Email Routing plan inside `triggers deploy` — `undefined` skips the plan entirely, while
@@ -282,15 +284,7 @@ export async function deployCloudflareVersionTriggers(options: {
   // config so an ephemeral assets directory (or another bundle-only field) cannot break the
   // post-activation reconciliation after `versions upload` has already consumed it.
   const base = pickWranglerTriggerContext(source);
-  const config = triggerWranglerConfig(
-    base,
-    triggerConfigWithRemovedWorkflowSchedules(
-      options.workerName,
-      options.triggerConfig,
-      options.previousTriggerConfig,
-    ),
-    options.manageRoutes,
-  );
+  const config = triggerWranglerConfig(base, options.triggerConfig, options.manageRoutes);
   const directory = mkdtempSync(join(tmpdir(), 'void-version-triggers-'));
   const configPath = join(directory, 'wrangler.json');
   try {
@@ -301,6 +295,29 @@ export async function deployCloudflareVersionTriggers(options: {
     );
     if (!isCleanCommandExit(deployed)) {
       return deployed;
+    }
+    for (const workflow of workflowsToClear(
+      options.workerName,
+      options.triggerConfig,
+      options.previousTriggerConfig?.workflows,
+      [
+        ...(options.previousTriggerConfig?.workflowScheduleCleanup ?? []),
+        ...(options.triggerConfig.workflowScheduleCleanup ?? []),
+      ],
+    )) {
+      const cleared = await options.runWrangler(
+        {
+          ...workflow,
+          type: 'triggers.clear-workflow-schedules',
+          workerName: options.workerName,
+          configPath,
+          inspectOnly: false,
+        },
+        { capture: true },
+      );
+      if (!isCleanCommandExit(cleared)) {
+        return cleared;
+      }
     }
     if (options.triggerConfig.crons.length === 0 && options.publishEmptyCrons) {
       const published = await options.publishEmptyCrons();
@@ -511,6 +528,7 @@ function mergeTriggerCleanupBaselines(
     crons: unique(present.flatMap((config) => config.crons)),
     queueConsumers: unique(present.flatMap((config) => config.queueConsumers)),
     workflows: unique(present.flatMap((config) => config.workflows)),
+    workflowScheduleCleanup: present.flatMap((config) => config.workflowScheduleCleanup ?? []),
     ...(withAddresses.length === 0
       ? {}
       : { addresses: [...new Set(withAddresses.flatMap((config) => config.addresses ?? []))] }),
@@ -568,34 +586,79 @@ function triggerConfigWithQueueConsumerCleanup(
   };
 }
 
-function triggerConfigWithRemovedWorkflowSchedules(
+function workflowsToClear(
   workerName: string,
   desired: CloudflareTriggerConfig,
-  previous: CloudflareTriggerConfig | undefined,
-): CloudflareTriggerConfig {
-  if (!previous) {
-    return desired;
-  }
+  previous: ReadonlyArray<unknown> = [],
+  outstanding: ReadonlyArray<WorkflowScheduleCleanup> = [],
+): Array<WorkflowScheduleCleanup> {
   const desiredNames = new Set(
     desired.workflows.flatMap((workflow) =>
       isRecord(workflow) && typeof workflow.name === 'string' ? [workflow.name] : [],
     ),
   );
-  const removed = previous.workflows.flatMap((workflow) => {
+  const pending = new Map<string, WorkflowScheduleCleanup>();
+  for (const cleanup of outstanding) {
+    if (!desiredNames.has(cleanup.workflowName)) {
+      pending.set(cleanup.workflowName, cleanup);
+    }
+  }
+  for (const workflow of previous) {
     if (
       !isRecord(workflow) ||
       typeof workflow.name !== 'string' ||
       typeof workflow.class_name !== 'string' ||
+      !Array.isArray(workflow.schedules) ||
+      workflow.schedules.length === 0 ||
       desiredNames.has(workflow.name) ||
       (typeof workflow.script_name === 'string' && workflow.script_name !== workerName)
     ) {
-      return [];
+      continue;
     }
-    return [{ ...workflow, schedules: [] }];
-  });
-  return removed.length === 0
-    ? desired
-    : { ...desired, workflows: [...desired.workflows, ...removed] };
+    pending.set(workflow.name, {
+      workflowName: workflow.name,
+      className: workflow.class_name,
+      limits: workflow.limits,
+      concurrency: workflow.concurrency,
+      default_retention: workflow.default_retention,
+    });
+  }
+  return [...pending.values()];
+}
+
+// After an atomic publication the version can stay live even if trigger sync fails.
+// Carry unconfirmed removals into its successor; a successful read retires the record.
+async function recordWorkflowScheduleCleanup(
+  options: CloudflareVersionActivationOptions,
+  desired: CloudflareTriggerConfig,
+  previous: CloudflareTriggerConfig,
+): Promise<CloudflareTriggerConfig> {
+  const removed = workflowsToClear(options.workerName, desired, previous.workflows);
+  const candidates = workflowsToClear(
+    options.workerName,
+    desired,
+    [],
+    previous.workflowScheduleCleanup,
+  );
+  for (const candidate of candidates) {
+    if (removed.some(({ workflowName }) => workflowName === candidate.workflowName)) {
+      continue;
+    }
+    const inspected = await options.runWrangler(
+      {
+        ...candidate,
+        type: 'triggers.clear-workflow-schedules',
+        workerName: options.workerName,
+        configPath: options.configPath,
+        inspectOnly: true,
+      },
+      { capture: true },
+    );
+    if (!isCleanCommandExit(inspected) || inspected.data !== false) {
+      removed.push(candidate);
+    }
+  }
+  return removed.length ? { ...desired, workflowScheduleCleanup: removed } : desired;
 }
 
 function hasCustomDomains(routes: ReadonlyArray<unknown> | undefined): boolean {
@@ -691,6 +754,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     return null;
   }
   const addresses = readEmailAddresses(value.addresses);
+  const cleanup = value.workflowScheduleCleanup;
   if (
     ['preserve', 'preserveRoutes', 'preserveWorkersDev', 'preservePreviewUrls', 'logpush'].some(
       (key) => value[key] !== undefined && typeof value[key] !== 'boolean',
@@ -703,6 +767,14 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     !Array.isArray(value.crons) ||
     !Array.isArray(value.queueConsumers) ||
     !Array.isArray(value.workflows) ||
+    (cleanup !== undefined &&
+      (!Array.isArray(cleanup) ||
+        !cleanup.every(
+          (entry): entry is WorkflowScheduleCleanup =>
+            isRecord(entry) &&
+            typeof entry.workflowName === 'string' &&
+            typeof entry.className === 'string',
+        ))) ||
     (value.addresses !== undefined && addresses === undefined)
   ) {
     return null;
@@ -721,6 +793,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     crons: value.crons,
     queueConsumers: value.queueConsumers,
     workflows: value.workflows,
+    ...(cleanup && { workflowScheduleCleanup: cleanup }),
     ...(addresses === undefined ? {} : { addresses }),
   };
 }
@@ -1199,12 +1272,23 @@ async function activateCloudflareVersionWithSecretsFile(
     }
     desiredTriggerConfig = resolved;
   }
+  const versionedPreviousTriggerConfig =
+    previousMetadata?.schema === 2 ? previousMetadata.triggerConfig : undefined;
+  if (
+    versionedPreviousTriggerConfig &&
+    !desiredTriggerConfig.preserve &&
+    !options.preserveTriggers
+  ) {
+    desiredTriggerConfig = await recordWorkflowScheduleCleanup(
+      options,
+      desiredTriggerConfig,
+      versionedPreviousTriggerConfig,
+    );
+  }
   const message =
     desiredMetadata?.schema === 2
       ? encodeCloudflareVersionMessage(desiredMetadata.migrations, desiredTriggerConfig)
       : options.message;
-  const versionedPreviousTriggerConfig =
-    previousMetadata?.schema === 2 ? previousMetadata.triggerConfig : undefined;
   const versionedPreviousTriggerConfigWithTraffic =
     versionedPreviousTriggerConfig && previousTrafficConfig
       ? { ...versionedPreviousTriggerConfig, ...previousTrafficConfig }

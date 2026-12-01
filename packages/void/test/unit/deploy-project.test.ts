@@ -425,6 +425,42 @@ describe('resolveFullDeployBuildCommand', () => {
 });
 
 describe('resolveStaticDeployPreset', () => {
+  it('keeps root static assets when workflows/ only contains illustrations', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'workflows'));
+    writeFileSync(join(root, 'workflows', 'chart.svg'), '<svg/>');
+    writeFileSync(join(root, 'index.html'), '<main/>');
+    expect(resolveStaticDeployPreset(root, { inference: { appType: 'static' } })?.outputDir).toBe(
+      toSlash(root),
+    );
+    writeFileSync(
+      join(root, 'workflows/job.ts'),
+      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run() {}})",
+    );
+    expect(resolveStaticDeployPreset(root, { inference: { appType: 'static' } })?.outputDir).toBe(
+      toSlash(join(root, 'dist')),
+    );
+  });
+  it('builds the client of an explicitly static Vite app with routes and Workflows', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-workflows-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'routes'));
+    mkdirSync(join(root, 'workflows'));
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+    );
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ scripts: { build: 'vite build' }, devDependencies: { vite: 'latest' } }),
+    );
+    expect(resolveStaticDeployPreset(root, { inference: { appType: 'spa' } })).toEqual({
+      appType: 'spa',
+      buildCommand: 'npm run build',
+      outputDir: toSlash(join(root, 'dist/client')),
+    });
+  });
   it('treats --dir as a static deploy override even in framework-shaped projects', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);

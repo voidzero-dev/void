@@ -33,7 +33,7 @@ export default Onboarding;
 
 Default-export the object returned by `defineWorkflow()`. Named-export it too so routes can import it.
 
-TypeScript and JavaScript files are supported, including subdirectories. Void discovers default exports created using a helper imported from `void/workflows`. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
+Keep `workflows/` at the project root, including when `sourceDir` is set. Write Workflow definitions as TypeScript or JavaScript ES modules with an import from `void/workflows` and a default export. In CommonJS projects, use `.mjs` or `.mts` for definitions. Subdirectories are supported. Files and directories starting with `_` are excluded from Workflow discovery. If you maintain an explicit `include` list in `tsconfig.json`, add `workflows` so TypeScript checks definitions started outside your app.
 
 `run` receives:
 
@@ -127,9 +127,9 @@ Void derives the names from the file's path in `workflows/`, joining directories
 
 - the `WORKFLOW_SEND_WELCOME` binding
 - the exported `SendWelcomeWorkflow` class
-- a Cloudflare Workflow named `<worker-name>-send-welcome`, since Workflow names must be unique within your Cloudflare account
+- a Cloudflare Workflow named `<worker-name>_send-welcome`, since Workflow names must be unique within your Cloudflare account
 
-`workflows/order/notifications.ts` creates `WORKFLOW_ORDER_NOTIFICATIONS`, `OrderNotificationsWorkflow`, and `<worker-name>-order-notifications`. A path that starts with a digit, such as `2026-report.ts`, exports the class `Workflow2026Report` and uses the binding `WORKFLOW_2026_REPORT`. Each Workflow must have a unique name.
+`workflows/order/notifications.ts` creates `WORKFLOW_ORDER_NOTIFICATIONS`, `OrderNotificationsWorkflow`, and `<worker-name>_order-notifications`. A path that starts with a digit, such as `2026-report.ts`, exports the class `Workflow2026Report` and uses the binding `WORKFLOW_2026_REPORT`. Each Workflow must have a unique name.
 
 Instances belong to the Workflow name. Changing the generated Workflow name directs new instances to a different Workflow. To move a file without changing its name, run `void info` first and add the name it suggests:
 

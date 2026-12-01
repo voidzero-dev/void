@@ -331,9 +331,13 @@ try {
           writeFileSync(
             join(fixture, 'workflow.mts'),
             `import { defineWorkflow } from 'void/workflows';
-export default defineWorkflow<{ id: string }>({
+const job = defineWorkflow<{ id: string }>({
   async run(event, step) { return step.do('id', async () => event.payload.id); },
-});`,
+});
+declare const receiver: Workflow<{ id: string; recipient: string }>;
+// @ts-expect-error The receiver also requires a recipient.
+void job.create(receiver, { params: { id: '1' } });
+export default job;`,
           );
           writeFileSync(
             join(fixture, 'tsconfig.workflow.json'),

@@ -423,6 +423,7 @@ export function createCfVersionRunner(options: {
   workerName: string;
   runCf: CfCommand;
   verifyResources: (directory: string) => Promise<CloudflareCommandResult>;
+  clearWorkflowSchedules?: CloudflareCommandRunner;
   pinnedUpload?: {
     accountId: string;
     apiBaseUrl: string;
@@ -556,6 +557,12 @@ export function createCfVersionRunner(options: {
   };
 
   return async (operation, command) => {
+    if (operation.type === 'triggers.clear-workflow-schedules') {
+      if (operation.workerName !== workerName || !options.clearWorkflowSchedules) {
+        return failed('The Cloudflare Workflow schedule publisher is unavailable for this Worker.');
+      }
+      return options.clearWorkflowSchedules(operation, command);
+    }
     if (operation.type === 'deployments.status') {
       const result = await run(['workers', 'deployments', 'list', '--worker', workerName], true);
       if (!isCleanCloudflareExit(result)) {

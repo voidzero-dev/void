@@ -34,22 +34,33 @@ type WorkflowPayload<TParams> =
   | Exclude<TParams, void>
   | (undefined extends TParams ? Record<string, undefined> : never);
 
+// Workflow.create is a method, so its parameter is bivariant. Compare the
+// delivered payload directly with what the concrete binding accepts.
+type AcceptsPayload<TBinding extends Workflow, TPayload> = TBinding extends Workflow
+  ? [TPayload] extends [NonNullable<Parameters<TBinding['create']>[0]>['params']]
+    ? true
+    : false
+  : never;
+
+type CompatibleBinding<TBinding extends Workflow, TPayload> = TBinding &
+  (false extends AcceptsPayload<TBinding, TPayload> ? never : unknown);
+
 export type WorkflowApi<TClass, TParams, TBindingParams = TParams> = {
   class: TClass;
   /** @internal Called by Void's generated Worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   /** Start a new instance. Params are validated when the definition has a `params` schema. */
   create(...args: WorkflowCreateArguments<TParams>): Promise<WorkflowInstance>;
-  create(
-    binding: Workflow<TBindingParams>,
+  create<TBinding extends Workflow>(
+    binding: CompatibleBinding<TBinding, TBindingParams>,
     ...args: WorkflowCreateArguments<TParams>
   ): Promise<WorkflowInstance>;
   /** Start up to 100 instances. Each instance's params are validated first. */
   createBatch(
     instances: ReadonlyArray<WorkflowCreateOptions<TParams>>,
   ): Promise<WorkflowBatchCreateResult>;
-  createBatch(
-    binding: Workflow<TBindingParams>,
+  createBatch<TBinding extends Workflow>(
+    binding: CompatibleBinding<TBinding, TBindingParams>,
     instances: ReadonlyArray<WorkflowCreateOptions<TParams>>,
   ): Promise<WorkflowBatchCreateResult>;
   /** Get a handle to an existing instance. */
