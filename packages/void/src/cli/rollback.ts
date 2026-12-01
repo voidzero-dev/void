@@ -154,13 +154,15 @@ async function runCloudflareRollback(
   if (!target) {
     const result = await select({
       message: 'Select a version to roll back to:',
-      options: candidates.map((version) => ({
-        value: version.id,
-        label: `${version.id} ${dim(version.createdAt ? formatRelativeTime(version.createdAt) : '')}`,
-        hint: version.metadata?.migrations
-          ? formatCount(version.metadata.migrations.length, 'migration')
-          : 'migration state unknown',
-      })),
+      options: candidates.map((version) => {
+        const count =
+          version.metadata?.migrations?.length ?? version.metadata?.migrationSummary?.count;
+        return {
+          value: version.id,
+          label: `${version.id} ${dim(version.createdAt ? formatRelativeTime(version.createdAt) : '')}`,
+          hint: count !== undefined ? formatCount(count, 'migration') : 'migration state unknown',
+        };
+      }),
     });
     if (isCancel(result)) {
       cancel('Rollback cancelled.');
@@ -185,17 +187,28 @@ async function runCloudflareRollback(
       'This rollback keeps the current domains, routes, and schedules. The selected version has no complete trigger snapshot.',
     );
   }
-  if (!current?.metadata?.migrations || !target.metadata?.migrations) {
-    log.warn(
-      'Void migration metadata is unavailable for one of these versions. Database migrations are forward-only and will not be reverted.',
-    );
-    await confirmRollbackOrExit();
-  } else {
+  if (current?.metadata?.migrations && target.metadata?.migrations) {
     const targetSet = new Set(target.metadata.migrations);
     const migrationDiff = current.metadata.migrations.filter(
       (migration) => !targetSet.has(migration),
     );
     await confirmUnrevertedMigrations(migrationDiff, 'version', restorePlatformFlag);
+  } else {
+    const { summarizeCloudflareMigrations } = await import('@void/deploy-cloudflare');
+    const currentHistory = current?.metadata?.migrations
+      ? summarizeCloudflareMigrations(current.metadata.migrations)
+      : current?.metadata?.migrationSummary;
+    const targetHistory = target.metadata?.migrations
+      ? summarizeCloudflareMigrations(target.metadata.migrations)
+      : target.metadata?.migrationSummary;
+    if (!currentHistory || !targetHistory || currentHistory.digest !== targetHistory.digest) {
+      log.warn(
+        currentHistory && targetHistory
+          ? `The versions have different migration histories (current: ${currentHistory.count}, selected: ${targetHistory.count}). The older code will run against the current database schema.`
+          : 'Void migration metadata is unavailable for one of these versions. Database migrations are forward-only and will not be reverted.',
+      );
+      await confirmRollbackOrExit();
+    }
   }
 
   const spinner = createSpinner();

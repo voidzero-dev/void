@@ -6,6 +6,7 @@ import {
   readWranglerTopLevelString,
   assertExistingCloudflareConfig,
   hasWorkflowSchedules,
+  readWorkflowDeclarations,
 } from '@void/deploy-cloudflare';
 import type {
   ExistingCloudflareWorker,
@@ -21,6 +22,7 @@ import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
 import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
+import { FREE_WORKFLOW_RETENTION_MS, workflowRetentionMs } from '../workflows/retention.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import { classifyCloudflareDeployApp } from './cloudflare-deploy/classify.ts';
 import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-isr.ts';
@@ -302,9 +304,15 @@ export async function preflightCloudflareWorker(input: {
   );
   printDeployContext(workerName, 'Cloudflare');
 
-  const localWorkflows = expectedWorkflows.filter(
-    (workflow) => workflow.script_name === undefined || workflow.script_name === workerName,
-  );
+  const localWorkflows = readWorkflowDeclarations({
+    ...rootConfig,
+    name: workerName,
+    workflows: expectedWorkflows,
+  })
+    .filter(isRecord)
+    .filter(
+      (workflow) => workflow.script_name === undefined || workflow.script_name === workerName,
+    );
   const schedules = localWorkflows.some((workflow) => hasWorkflowSchedules(workflow.schedules));
   const steps = Math.max(
     0,
@@ -318,8 +326,24 @@ export async function preflightCloudflareWorker(input: {
       isRecord(concurrency) && typeof concurrency.limit === 'number' ? concurrency.limit : 0,
     ),
   );
-  if (schedules || steps > 1024 || concurrency > 100) {
-    if (!assertUploaderStillPinned()) {
+  const retentionMs = Math.max(
+    0,
+    ...localWorkflows.map(({ default_retention }) =>
+      isRecord(default_retention)
+        ? Math.max(
+            workflowRetentionMs(default_retention.success_retention),
+            workflowRetentionMs(default_retention.error_retention),
+          )
+        : 0,
+    ),
+  );
+  const checkWorkflowPlan =
+    schedules || steps > 1024 || concurrency > 100 || retentionMs > FREE_WORKFLOW_RETENTION_MS;
+  if (checkWorkflowPlan) {
+    if (
+      !(await confirmCloudflareDeployAuthentication(connection, configPath)) ||
+      !assertUploaderStillPinned()
+    ) {
       return exit(1);
     }
     const checked = await runWrangler(
@@ -328,6 +352,7 @@ export async function preflightCloudflareWorker(input: {
         schedules,
         steps,
         concurrency,
+        retentionMs,
         configPath,
         fedramp: complianceRegion === 'fedramp_high',
       },
@@ -345,6 +370,11 @@ export async function preflightCloudflareWorker(input: {
             : []),
           ...(concurrency > 100
             ? [`Requested ${concurrency} concurrent instances. Workers Free allows 100.`]
+            : []),
+          ...(retentionMs > FREE_WORKFLOW_RETENTION_MS
+            ? [
+                'Workflow retention is limited to 3 days on Workers Free and 30 days on Workers Paid.',
+              ]
             : []),
           `Enable Workers Paid at ${CLOUDFLARE_WORKERS_PAID_URL} or use settings within your account limits.`,
           'The deploy token needs Account Settings: Read to check entitlements and Workers Scripts: Edit to publish.',
@@ -452,7 +482,11 @@ export async function preflightCloudflareWorker(input: {
   }
 
   // The probe ran project code, so the uploader is re-checked before this credentialed run.
-  if (!(await confirmCloudflareDeployAuthentication(connection, configPath))) {
+  if (
+    checkWorkflowPlan
+      ? !assertUploaderStillPinned()
+      : !(await confirmCloudflareDeployAuthentication(connection, configPath))
+  ) {
     return exit(1);
   }
 

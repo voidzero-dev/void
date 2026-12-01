@@ -161,11 +161,13 @@ export default defineConfig({
 
 If the generated Cloudflare Workflow name exceeds 64 characters, use this entry to give it a shorter name.
 
+If you already declare the Workflow in `cloudflare.exports`, use the generated class name as the export key. Void uses that export's Workflow name and settings for the generated binding.
+
 ## Deployment support
 
 Workflows are available on the Workers Free plan, within [Cloudflare's Workflows limits](https://developers.cloudflare.com/workflows/reference/limits/). Deploy to your own Cloudflare account with `void deploy --platform cloudflare`.
 
-To start instances on a cron schedule through `cloudflare.workflows[].schedules`, set `limits.steps` above 1,024, or set `concurrency.limit` above 100, [enable Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Workers Paid supports up to 25,000 steps per instance. For these settings, give your deployment API token **Account Settings: Read** to check your account's allocation and **Workers Scripts: Edit** to publish.
+Scheduled Workflows, more than 1,024 steps, concurrency above 100, and default retention longer than 3 days require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Paid supports up to 25,000 steps per instance and up to 30 days of retention. Set `default_retention.success_retention` or `default_retention.error_retention` to a duration such as `"7 days"` or a whole number of milliseconds. For paid settings, give your deployment API token **Account Settings: Read** to check your account's allocation and **Workers Scripts: Edit** to publish.
 
 If Cloudflare rejects staging because you added, renamed, or removed a Workflow, run `void deploy --platform cloudflare --atomic` for that deployment. The new version receives traffic before Void checks readiness.
 

@@ -1,9 +1,4 @@
-import {
-  activateCloudflareVersion,
-  encodeCloudflareVersionMessage,
-  parseRootWranglerConfig,
-  readCloudflareTriggerConfig,
-} from '@void/deploy-cloudflare';
+import { activateCloudflareVersion, parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import type { detectFramework } from '../plugin-inference.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { createActiveSecretPinner } from './cf-version-runner.ts';
@@ -65,7 +60,7 @@ export async function publishCloudflareWorker(input: {
     readinessAccessOrigin,
   } = input.preflight;
   const { d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
-  const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, appliedMigrations } =
+  const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, message, applyMigrations } =
     input.migration;
 
   const queueConsumerCleanup = readWranglerManagedQueueCleanupCandidates(configPath);
@@ -80,10 +75,7 @@ export async function publishCloudflareWorker(input: {
   if (usesCf && !cfUploaderIsPinned()) {
     return exit(1);
   }
-  const message = encodeCloudflareVersionMessage(input.migration.migrationHistory, {
-    ...readCloudflareTriggerConfig(generatedConfigPath, configPath),
-    ...(existingWorker ? { preserve: true } : {}),
-  });
+  let appliedMigrations = 0;
   const cfOutput = usesCf ? await prepareBuildOutput() : null;
   if (!cfOutput && usesCf) {
     log.error('deploy: cf could not prepare the built Worker for deployment.');
@@ -136,6 +128,19 @@ export async function publishCloudflareWorker(input: {
       requireVersionMetadata: existingWorker === null || hasVersionMetadata,
       requirePreviewForReadiness: existingWorker !== null && !hasVersionMetadata,
       message,
+      beforeUpload:
+        applyMigrations &&
+        (async () => {
+          appliedMigrations = await applyMigrations();
+          assertCloudflareDeployTargetUnchanged({
+            root,
+            existingWorker,
+            pinnedHandoffLink,
+            initialCloudflareCandidate,
+            accountId,
+            workerName,
+          });
+        }),
       allowFirstDeploymentBootstrap: workerWasMissingBeforeSecretProvisioning,
       ...(pinActiveSecrets ? { pinActiveSecrets } : {}),
       atomic,

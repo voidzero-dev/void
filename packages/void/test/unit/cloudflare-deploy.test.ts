@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -1118,6 +1119,7 @@ function harness(overrides: Partial<CloudflareDeployDeps> = {}): {
     // One `deploy` call through the runner the deploy passed in, so a test that swaps the runner
     // still sees whether the upload happened. packages/deploy-cloudflare tests the real activation.
     activateVersion: async (options) => {
+      await options.beforeUpload?.();
       if (!options.verifyUploader()) {
         return { ok: false, reason: 'uploader-changed' };
       }
@@ -3096,6 +3098,74 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
     expect(output).not.toContain('D1 migrations up to date');
   });
 
+  it('publishes a long migration history while keeping its trigger snapshot', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
+    const files = Array.from({ length: 180 }, (_, i) => {
+      const month = new Date(Date.UTC(2010, i, 1)).toISOString().slice(0, 7);
+      const name = String(i).padStart(4, '0') + '_create_events_partition_' + month + '.sql';
+      return ['db/migrations/' + name, 'CREATE TABLE partition_' + i + ' (id integer);'];
+    });
+    const root = pgProject(Object.fromEntries(files));
+    const { deps, trace } = harness();
+    const activate = vi.fn(deps.activateVersion);
+    deps.activateVersion = activate;
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+    expect(trace).toContain('postgres-migrate');
+    expect(trace).toContain('wrangler:deploy');
+    expect(parseCloudflareVersionMessage(activate.mock.calls[0][0].message)).toMatchObject({
+      schema: 2,
+      migrations: null,
+      migrationSummary: { count: files.length, digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      triggerConfig: { workflows: [], crons: [], queueConsumers: [] },
+    });
+  });
+
+  it.each(['authored', 'preserved'] as const)(
+    'refuses an oversized %s trigger snapshot before applying pending migrations',
+    async (source) => {
+      vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
+      const routes = Array.from({ length: 40 }, (_, i) => {
+        const tenant = createHash('sha256').update(String(i)).digest('hex').slice(0, 32);
+        return tenant + '.example.com/*';
+      });
+      const root = pgProject(INIT_MIGRATION);
+      const path = join(root, 'wrangler.jsonc');
+      if (source === 'authored') {
+        writeFileSync(path, JSON.stringify({ ...parseRootWranglerConfig(path), routes }));
+      } else {
+        writeWranglerPublishedTrafficSnapshot(path, {
+          workers_dev: true,
+          preview_urls: true,
+          routes,
+        });
+      }
+      const apply = vi.fn(async () => ['0000_init.sql']);
+      const { deps } = harness({
+        runBuild: () => {
+          mkdirSync(join(root, 'dist/ssr'), { recursive: true });
+          writeFileSync(join(root, 'dist/ssr/wrangler.json'), readFileSync(path));
+        },
+        applyPostgresMigrations: apply,
+        activateVersion: activateCloudflareVersionPrimitive,
+      });
+      const runner = deps.runWrangler!;
+      const active = '11111111-1111-4111-8111-111111111111';
+      deps.runWrangler = (operation, options) => {
+        if (operation.type === 'deployments.status') {
+          return { ...cleanExit, data: { versions: [{ version_id: active, percentage: 100 }] } };
+        }
+        if (operation.type === 'versions.list') {
+          return { ...cleanExit, data: [{ id: active, number: 1 }] };
+        }
+        return runner(operation, options);
+      };
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toThrow('1000-byte version message limit');
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
   it('still deploys a pg app WITHOUT checked-in migrations (external schema — no false-reject)', async () => {
     const root = pgProject();
     const { deps, wranglerArgs, exitCalls } = harness();
@@ -4494,24 +4564,54 @@ describe('runCloudflareDeploy — preflight', () => {
     { schedules: undefined, concurrency: 100, paid: false, shouldProbe: false },
     { schedules: undefined, steps: 25_000, paid: false, shouldProbe: true },
     { schedules: undefined, steps: 1024, paid: false, shouldProbe: false },
+    { retention: { error_retention: '72 hours' }, paid: false, shouldProbe: false },
+    {
+      retention: { success_retention: 259_200_001, error_retention: '1 day' },
+      retentionMs: 259_200_001,
+      paid: false,
+      shouldProbe: true,
+    },
+    {
+      exportOnly: true,
+      retention: { error_retention: '7 days' },
+      retentionMs: 604_800_000,
+      paid: true,
+      shouldProbe: true,
+    },
+    { exportOnly: true, steps: 2500, schedules: '0 * * * *', paid: false, shouldProbe: true },
     { schedules: [], paid: false, shouldProbe: false },
     { schedules: undefined, paid: false, shouldProbe: false },
   ])(
-    'checks Workflow entitlements when required ($schedules, $steps steps, paid=$paid)',
-    async ({ schedules, steps, concurrency, paid, shouldProbe }) => {
+    'checks Workflow entitlements for %j',
+    async ({
+      schedules,
+      steps,
+      concurrency,
+      retention,
+      retentionMs,
+      exportOnly,
+      paid,
+      shouldProbe,
+    }) => {
+      vi.stubEnv('CLOUDFLARE_API_TOKEN', undefined);
+      vi.stubEnv('CF_API_TOKEN', undefined);
+      const workflowSettings = {
+        name: 'myapp_notify',
+        schedules,
+        ...(steps && { limits: { steps } }),
+        ...(concurrency && { concurrency: { limit: concurrency } }),
+        ...(retention && { default_retention: retention }),
+      };
       const root = d1Project(
         {
           ...PROVISIONED_D1,
-          workflows: [
-            {
-              binding: 'WORKFLOW_NOTIFY',
-              name: 'notify',
-              class_name: 'NotifyWorkflow',
-              schedules,
-              ...(steps && { limits: { steps } }),
-              ...(concurrency && { concurrency: { limit: concurrency } }),
-            },
-          ],
+          ...(exportOnly
+            ? { exports: { NotifyWorkflow: { type: 'workflow', ...workflowSettings } } }
+            : {
+                workflows: [
+                  { binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow', ...workflowSettings },
+                ],
+              }),
         },
         {
           'workflows/notify.ts':
@@ -4525,7 +4625,8 @@ describe('runCloudflareDeploy — preflight', () => {
           expect(operation.steps).toBe(steps ?? 0);
           expect(operation.concurrency).toBe(concurrency ?? 0);
           expect(operation.schedules).toBe(Boolean(schedules?.length));
-          trace.push('check-schedules');
+          expect(operation.retentionMs ?? 0).toBe(retentionMs ?? 0);
+          trace.push('check-workflows');
           return { ...cleanExit, data: paid };
         }
         return run(operation, options);
@@ -4538,17 +4639,21 @@ describe('runCloudflareDeploy — preflight', () => {
       );
       if (shouldProbe && !paid) {
         await expect(deploy).rejects.toBeInstanceOf(ExitError);
-        expect(trace).toContain('check-schedules');
+        expect(trace).toContain('check-workflows');
         expect(trace).not.toContain('provision');
         expect(trace).not.toContain('build');
       } else {
         await deploy;
-        expect(trace.includes('check-schedules')).toBe(shouldProbe);
+        expect(trace.includes('check-workflows')).toBe(shouldProbe);
         expect(trace).toContain('provision');
         if (shouldProbe) {
-          expect(trace.indexOf('check-schedules')).toBeLessThan(trace.indexOf('provision'));
+          expect(trace.indexOf('check-workflows')).toBeLessThan(trace.indexOf('provision'));
         }
         expect(trace).toContain('build');
+      }
+      if (shouldProbe) {
+        expect(trace).toContain('wrangler:whoami');
+        expect(trace.indexOf('wrangler:whoami')).toBeLessThan(trace.indexOf('check-workflows'));
       }
     },
   );
@@ -10050,7 +10155,10 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       });
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
-        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
+          return { ok: false, reason: 'upload-failed', status: 1 };
+        },
         // process.exit never returns, so the restore point must be named before it.
         exit: (code) => {
           order.push('exit');
@@ -10077,9 +10185,18 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     it('names the restore point again when the built config fails its check', async () => {
       const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
+      const run = migratingWrangler(true);
+      let applied = false;
       const { deps } = harness({
-        runWrangler: migratingWrangler(true),
-        verifyDeployConfig: () => ({ ok: false, reason: 'different account' }),
+        runWrangler: async (operation, options) => {
+          const result = await run(operation, options);
+          if (operation.type === 'd1.migrations.apply') {
+            applied = true;
+          }
+          return result;
+        },
+        verifyDeployConfig: () =>
+          applied ? { ok: false, reason: 'different account' } : { ok: true },
       });
       try {
         await expect(
@@ -10096,7 +10213,8 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
-        activateVersion: async () => {
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
           throw new Error('connection reset');
         },
       });
@@ -10115,7 +10233,10 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(false),
-        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
+          return { ok: false, reason: 'upload-failed', status: 1 };
+        },
       });
       try {
         await expect(

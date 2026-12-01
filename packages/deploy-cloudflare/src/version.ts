@@ -25,18 +25,30 @@ import {
   VOID_SECRET_DRAFT_SOURCE,
 } from './secret-draft.ts';
 import { cloudflareStagingPairGuidance } from './staging-guidance.ts';
+import { readWorkflowDeclarations } from './workflows.ts';
 
 const DURABLE_MIGRATION_VERSION_ERROR = 10_211;
 const CLOUDFLARE_SECRET_CHANGED_ERROR = 10_220;
+
+type MigrationSummary = Readonly<{ count: number; digest: string }>;
+
+export function summarizeCloudflareMigrations(names: ReadonlyArray<string>): MigrationSummary {
+  return {
+    count: names.length,
+    digest: createHash('sha256').update(JSON.stringify(names)).digest('hex'),
+  };
+}
 
 export type CloudflareVersionMetadata =
   | Readonly<{
       schema: 1;
       migrations: ReadonlyArray<string> | null;
+      migrationSummary?: MigrationSummary;
     }>
   | Readonly<{
       schema: 2;
       migrations: ReadonlyArray<string> | null;
+      migrationSummary?: MigrationSummary;
       triggerConfig: CloudflareTriggerConfig;
       /** Digest of the complete Worker upload input, when supplied by the caller. */
       contentHash?: string;
@@ -187,13 +199,17 @@ const MAX_VERSION_MESSAGE_BYTES = 1000;
 
 /** Encode migration state into Cloudflare's version annotation for safe rollback diagnostics. */
 export function encodeCloudflareVersionMessage(
-  migrations: ReadonlyArray<string> | null,
+  history: ReadonlyArray<string> | MigrationSummary | null,
   triggerConfig?: CloudflareTriggerConfig,
   contentHash?: string,
 ): string {
+  const migrationState =
+    history && 'digest' in history
+      ? { migrations: null, migrationSummary: history }
+      : { migrations: history };
   const metadata: CloudflareVersionMetadata = triggerConfig
-    ? { schema: 2, migrations, triggerConfig, ...(contentHash ? { contentHash } : {}) }
-    : { schema: 1, migrations };
+    ? { schema: 2, ...migrationState, triggerConfig, ...(contentHash ? { contentHash } : {}) }
+    : { schema: 1, ...migrationState };
   const json = JSON.stringify(metadata);
   const message = 'void:' + json;
   // Cloudflare truncates workers/message at 1000 bytes. Keep the existing format
@@ -203,8 +219,21 @@ export function encodeCloudflareVersionMessage(
   }
   const compressed = 'void:z:' + deflateRawSync(json).toString('base64url');
   if (compressed.length > MAX_VERSION_MESSAGE_BYTES) {
+    // Keep trigger recovery lossless. The digest still lets rollback distinguish
+    // identical migration histories when the individual filenames do not fit.
+    if (migrationState.migrations?.length) {
+      return encodeCloudflareVersionMessage(
+        summarizeCloudflareMigrations(migrationState.migrations),
+        triggerConfig,
+        contentHash,
+      );
+    }
+    if (migrationState.migrationSummary) {
+      // Rollback asks for confirmation when even the digest cannot fit alongside the triggers.
+      return encodeCloudflareVersionMessage(null, triggerConfig, contentHash);
+    }
     throw new Error(
-      "deploy: Worker recovery metadata exceeds Cloudflare's 1000-byte version message limit even after compression. Reduce the deployment's trigger or migration configuration before retrying.",
+      "deploy: Worker recovery metadata exceeds Cloudflare's 1000-byte version message limit even after compression. Reduce the deployment's trigger configuration before retrying.",
     );
   }
   return compressed;
@@ -239,11 +268,28 @@ export function parseCloudflareVersionMessage(
     ) {
       return null;
     }
+    const summary = value.migrationSummary;
+    let migrationSummary: MigrationSummary | undefined;
+    if (
+      value.migrations === null &&
+      isRecord(summary) &&
+      typeof summary.count === 'number' &&
+      Number.isSafeInteger(summary.count) &&
+      summary.count >= 0 &&
+      typeof summary.digest === 'string' &&
+      /^[a-f0-9]{64}$/.test(summary.digest)
+    ) {
+      migrationSummary = { count: summary.count, digest: summary.digest };
+    }
+    const migrationState = {
+      migrations: value.migrations,
+      ...(migrationSummary && { migrationSummary }),
+    };
     if (value.schema === 1) {
       // Schema 1 did not capture preview_urls and represented an omitted
       // workers_dev ambiguously. Keep its migration history, but never expose
       // its incomplete trigger state to rollback.
-      return { schema: 1, migrations: value.migrations };
+      return { schema: 1, ...migrationState };
     }
     const triggerConfig = parseTriggerConfig(value.triggerConfig);
     if (!triggerConfig) {
@@ -251,7 +297,7 @@ export function parseCloudflareVersionMessage(
     }
     return {
       schema: 2,
-      migrations: value.migrations,
+      ...migrationState,
       triggerConfig,
       ...(typeof value.contentHash === 'string' && /^[a-f0-9]{64}$/.test(value.contentHash)
         ? { contentHash: value.contentHash }
@@ -748,7 +794,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
     routes,
     crons: Array.isArray(triggers.crons) ? triggers.crons : [],
     queueConsumers: Array.isArray(queues.consumers) ? queues.consumers : [],
-    workflows: Array.isArray(config.workflows) ? config.workflows : [],
+    workflows: readWorkflowDeclarations(config),
     ...(addresses === undefined ? {} : { addresses }),
   };
 }
@@ -845,6 +891,21 @@ function triggerWranglerConfig(
   const queues = isRecord(base.queues) ? { ...base.queues } : {};
   triggers.crons = [...triggerConfig.crons];
   queues.consumers = [...triggerConfig.queueConsumers];
+  const workflowExports = new Map<string, unknown>();
+  const workflows: Array<unknown> = [];
+  for (const entry of triggerConfig.workflows) {
+    if (
+      isRecord(entry) &&
+      entry.type === 'workflow' &&
+      typeof entry.class_name === 'string' &&
+      entry.binding === undefined
+    ) {
+      const { class_name: className, ...declaration } = entry;
+      workflowExports.set(className, declaration);
+    } else {
+      workflows.push(entry);
+    }
+  }
   const config: WranglerTriggerConfig = {
     ...base,
     ...(triggerConfig.observability === undefined
@@ -853,7 +914,8 @@ function triggerWranglerConfig(
     ...(triggerConfig.logpush === undefined ? {} : { logpush: triggerConfig.logpush }),
     triggers,
     queues,
-    workflows: [...triggerConfig.workflows],
+    workflows,
+    ...(workflowExports.size ? { exports: Object.fromEntries(workflowExports) } : {}),
     workers_dev: triggerConfig.workers_dev,
     preview_urls: triggerConfig.preview_urls,
   };
@@ -966,6 +1028,8 @@ export type CloudflareVersionActivationOptions = {
    */
   readinessHeadersOrigin?: string;
   message: string;
+  /** Run database migrations once the effective recovery annotation fits, before either upload path. */
+  beforeUpload?: () => Promise<void>;
   /** Direct empty-domain publisher for the Wrangler reconciliation gap. */
   publishEmptyCustomDomains?: () => Promise<CloudflareCommandResult>;
   publishEmptyCrons?: () => Promise<CloudflareCommandResult>;
@@ -1318,8 +1382,18 @@ async function activateCloudflareVersionWithSecretsFile(
   }
   const message =
     desiredMetadata?.schema === 2
-      ? encodeCloudflareVersionMessage(desiredMetadata.migrations, desiredTriggerConfig)
+      ? encodeCloudflareVersionMessage(
+          desiredMetadata.migrations ?? desiredMetadata.migrationSummary ?? null,
+          desiredTriggerConfig,
+          desiredMetadata.contentHash,
+        )
       : options.message;
+  if (options.beforeUpload) {
+    await options.beforeUpload();
+    if (!options.verifyUploader()) {
+      return { ok: false, reason: 'uploader-changed' };
+    }
+  }
   const versionedPreviousTriggerConfigWithTraffic =
     versionedPreviousTriggerConfig && previousTrafficConfig
       ? { ...versionedPreviousTriggerConfig, ...previousTrafficConfig }
@@ -1430,7 +1504,7 @@ async function activateCloudflareVersionWithSecretsFile(
       pinnedActiveSecrets = activeSecrets;
     }
   }
-  if (pinnedActiveSecrets) {
+  if (pinnedActiveSecrets || options.beforeUpload) {
     if (!options.verifyUploader()) {
       return { ok: false, reason: 'uploader-changed' };
     }
@@ -1440,11 +1514,13 @@ async function activateCloudflareVersionWithSecretsFile(
     }
     if (
       owner.kind !== 'ok' ||
-      previousVersionId === null ||
       owner.versionId !== previous.versionId ||
-      !productionVersionPercentagesEqual(owner.versions, [
-        { versionId: previousVersionId, percentage: 100 },
-      ])
+      !productionVersionPercentagesEqual(
+        owner.versions,
+        pinnedActiveSecrets && previousVersionId
+          ? [{ versionId: previousVersionId, percentage: 100 }]
+          : previous.versions,
+      )
     ) {
       return {
         ok: false,

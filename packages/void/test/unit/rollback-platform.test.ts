@@ -60,6 +60,40 @@ beforeEach(() => {
 });
 
 describe('void project rollback --platform cloudflare', () => {
+  it.each([true, false])(
+    'compares compact migration history with a named history (equal=%s)',
+    async (equal) => {
+      const { summarizeCloudflareMigrations } = await import('@void/deploy-cloudflare');
+      const current = ['001_init.sql', '002_add_email.sql'];
+      mockReadDeploymentPlatform.mockReturnValue('cloudflare');
+      mockReadCloudflareWorkerStatus.mockResolvedValue({
+        workerName: 'app',
+        activeVersionId: 'new-version',
+        deployedVersionIds: ['old-version', 'new-version'],
+        versions: [
+          {
+            id: 'new-version',
+            metadata: {
+              ...metadata(null),
+              migrationSummary: summarizeCloudflareMigrations(current),
+            },
+          },
+          {
+            id: 'old-version',
+            metadata: metadata(equal ? current : ['001_init.sql', '002_add_name.sql']),
+          },
+        ],
+      });
+      await runRollbackCommand('/app', 'old-version');
+      expect(log.warn).toHaveBeenCalledTimes(equal ? 0 : 1);
+      if (!equal) {
+        expect(log.warn).toHaveBeenCalledWith(
+          expect.stringContaining('different migration histories'),
+        );
+      }
+      expect(mockActivateCloudflareExistingVersion).toHaveBeenCalledOnce();
+    },
+  );
   it('warns about unknown SQL history after a deploy that skipped migrations', async () => {
     mockReadDeploymentPlatform.mockReturnValue('cloudflare');
     mockReadCloudflareWorkerStatus.mockResolvedValue({

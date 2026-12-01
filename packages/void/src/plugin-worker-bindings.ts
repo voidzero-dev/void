@@ -1,4 +1,4 @@
-import { appendSqliteClassMigration } from '@void/deploy-core';
+import { appendSqliteClassMigration, isRecord } from '@void/deploy-core';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { SEND_EMAIL_BINDING } from './cli/email-cloudflare.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
@@ -87,6 +87,7 @@ function mergeWorkflowBindings(
     [...patchEntries, ...workflowConfigEntries((resolved as Record<string, unknown>).workflows)],
     workflows,
     deployWorkerName || ((resolved as { name?: string }).name ?? defaultCloudflareWorkerName(root)),
+    { ...resolved.exports, ...(isRecord(result.exports) ? result.exports : {}) },
   );
   if (additions.length > 0) {
     result.workflows = [...patchEntries, ...additions];

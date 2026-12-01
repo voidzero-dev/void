@@ -5,6 +5,7 @@ import {
   readConfigEntryString as readD1EntryString,
   readStoredResourceName,
   assertExistingCloudflareConfig,
+  workflowExports,
 } from '@void/deploy-cloudflare';
 import type {
   ExistingCloudflareWorker,
@@ -374,6 +375,12 @@ export function verifyGeneratedDeployConfig(
   // `[]` deletes every email routing rule the Worker owns, so it must match exactly.
   if (expected.passthroughRawFields) {
     const raw = expected.passthroughRawFields;
+    if (!deepEqual(workflowExports(generated.exports), workflowExports(raw.get('exports')))) {
+      return {
+        ok: false,
+        reason: 'generated Workflow exports differ from the pre-build configuration.',
+      };
+    }
     for (const field of DEPLOY_WHOLE_OBJECT_PINNED_FIELDS) {
       const emitted = generated[field];
       const rootValue = raw.get(field);

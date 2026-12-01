@@ -40,6 +40,7 @@ export {
   deployCloudflareVersionTriggers,
   deployCloudflareVersionTraffic,
   encodeCloudflareVersionMessage,
+  summarizeCloudflareMigrations,
   extractWorkersDevSubdomain,
   hasWorkflowSchedules,
   normalizeReadinessAccessOrigin,
@@ -74,3 +75,5 @@ export type {
   CloudflareUploadResult,
   CloudflareProviderError,
 } from './operations.ts';
+
+export { readWorkflowDeclarations, workflowExports } from './workflows.ts';

@@ -14,6 +14,7 @@ import type {
 } from '@void/deploy-cloudflare';
 import { parse } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
+import { FREE_WORKFLOW_RETENTION_MS, PAID_WORKFLOW_RETENTION_MS } from '../workflows/retention.ts';
 import {
   CF_VERSION_SOURCE_MAX_OUTPUT_BYTES,
   isD1Bookmark,
@@ -835,6 +836,7 @@ async function checkWorkflowEntitlement(
     '',
     request.steps <= stepLimit &&
       request.concurrency <= concurrencyLimit &&
+      request.retentionMs <= (paid ? PAID_WORKFLOW_RETENTION_MS : FREE_WORKFLOW_RETENTION_MS) &&
       (!request.schedules || schedulesAllowed),
   );
 }

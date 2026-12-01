@@ -55,6 +55,7 @@ export function readResourceDefinition(
   const definitions = new Map<string, AstNode>();
   const importedHelpers = new Map<string, string>();
   const namespaces = new Map<string, ReadonlySet<string>>();
+  const destructured: Array<{ pattern: AstNode; source: AstNode }> = [];
   const bindings = new Set<string>();
   let defaultExport: AstNode | undefined;
   let commonJsExport: AstNode | undefined;
@@ -152,14 +153,8 @@ export function readResourceDefinition(
     }
     for (const variable of (declaration as AstVariableDeclaration).declarations ?? []) {
       recordBindings(variable.id);
-      if (isWorkflowRequire(variable.init) && variable.id?.type === 'ObjectPattern') {
-        for (const property of variable.id.properties as Array<AstNode>) {
-          const helper = moduleExportName(property.key as AstNode | undefined);
-          const local = property.value as AstNode | undefined;
-          if (helper && helpers.has(helper) && isIdentifier(local)) {
-            importedHelpers.set(local.name, helper);
-          }
-        }
+      if (convention === 'workflows' && variable.init && variable.id?.type === 'ObjectPattern') {
+        destructured.push({ pattern: variable.id, source: variable.init });
       }
       if (isIdentifier(variable.id) && variable.init) {
         definitions.set(variable.id.name, variable.init);
@@ -177,6 +172,28 @@ export function readResourceDefinition(
     }
     seen.add(node.name);
     return resolve(constants.get(node.name), seen);
+  }
+
+  // Imports are hoisted. Resolve namespace aliases once all top-level declarations are known.
+  for (const { pattern, source } of destructured) {
+    const namespace = resolve(source);
+    const supported = isIdentifier(namespace) ? namespaces.get(namespace.name) : undefined;
+    if (!supported && !isWorkflowRequire(namespace)) {
+      continue;
+    }
+    for (const property of pattern.properties as Array<AstNode>) {
+      const key = property.key as AstNode | undefined;
+      const name = property.computed ? staticLiteral(resolve(key)) : moduleExportName(key);
+      const local = property.value as AstNode | undefined;
+      if (
+        typeof name === 'string' &&
+        helpers.has(name) &&
+        (!supported || supported.has(name)) &&
+        isIdentifier(local)
+      ) {
+        importedHelpers.set(local.name, name);
+      }
+    }
   }
 
   type StaticName = { present: boolean; value?: string };
@@ -249,6 +266,7 @@ export function readResourceDefinition(
         importedHelpers.get(callee.name) ??
         (convention !== 'workflows' && helpers.has(callee.name) ? callee.name : undefined);
     } else if (isMemberExpression(callee)) {
+      const namespace = resolve(callee.object);
       const property =
         !callee.computed && isIdentifier(callee.property)
           ? callee.property.name
@@ -256,8 +274,8 @@ export function readResourceDefinition(
       if (
         typeof property === 'string' &&
         helpers.has(property) &&
-        ((isIdentifier(callee.object) && namespaces.get(callee.object.name)?.has(property)) ||
-          isWorkflowRequire(resolve(callee.object)))
+        ((isIdentifier(namespace) && namespaces.get(namespace.name)?.has(property)) ||
+          isWorkflowRequire(namespace))
       ) {
         helper = property;
       }

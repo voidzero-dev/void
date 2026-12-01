@@ -171,6 +171,7 @@ export const DEPLOY_WHOLE_OBJECT_PINNED_FIELDS: ReadonlyArray<string> = [
  */
 const DEPLOY_RAW_SNAPSHOT_FIELDS: ReadonlyArray<string> = [
   ...DEPLOY_WHOLE_OBJECT_PINNED_FIELDS,
+  'exports',
   'durable_objects',
   'ai',
   'migrations',
@@ -304,7 +305,10 @@ export function reconstructExpectedWorkflows(
 ): Array<Record<string, unknown>> {
   const configured = workflowConfigEntries(rootConfig.workflows);
   const modules = (analysis ?? analyzeApplicationSync(root, { config })).workflows;
-  return [...configured, ...planWorkflowAdditions(configured, modules, workerName)];
+  return [
+    ...configured,
+    ...planWorkflowAdditions(configured, modules, workerName, rootConfig.exports),
+  ];
 }
 
 /** Reconstruct the Durable Object state emitted after the pre-build root config is synced. */

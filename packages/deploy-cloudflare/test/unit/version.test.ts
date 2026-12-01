@@ -2782,14 +2782,138 @@ describe('Cloudflare version activation', () => {
     expect(parseCloudflareVersionMessage(message)).toMatchObject({ triggerConfig: triggers });
   });
 
+  it('replays bound and export-only Workflow settings from version metadata', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'void-workflow-exports-'));
+    const configPath = join(directory, 'wrangler.json');
+    const bound = { binding: 'JOB', class_name: 'Job', name: 'app_job' };
+    const settings = { schedules: ['0 0 * * *'], default_retention: { error_retention: '7 days' } };
+    const daily = { type: 'workflow', name: 'daily', limits: { steps: 2000 } };
+    try {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          name: 'app',
+          workflows: [bound],
+          exports: {
+            Job: { type: 'workflow', name: bound.name, ...settings },
+            Daily: daily,
+          },
+        }),
+      );
+      const metadata = parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], readCloudflareTriggerConfig(configPath)),
+      );
+      if (metadata?.schema !== 2) {
+        throw new Error('Missing trigger snapshot');
+      }
+      const runWrangler = vi.fn(
+        operationFixture((args) => {
+          expect(readConfigArg(args)).toMatchObject({
+            workflows: [{ ...bound, ...settings }],
+            exports: { Daily: daily },
+          });
+          return ok();
+        }),
+      );
+      await deployCloudflareVersionTriggers({
+        runWrangler,
+        workerName: 'app',
+        configPath,
+        triggerConfig: metadata.triggerConfig,
+      });
+      expect(runWrangler).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('refuses recovery metadata that cannot fit even when compressed', () => {
-    const history = Array.from({ length: 64 }, (_, i) =>
-      createHash('sha256').update(String(i)).digest('hex'),
+    const routes = Array.from(
+      { length: 64 },
+      (_, i) =>
+        createHash('sha256').update(String(i)).digest('hex').slice(0, 32) + '.example.com/*',
     );
-    expect(() => encodeCloudflareVersionMessage(history)).toThrow(
+    const triggers = triggersWith({ routes });
+    expect(() => encodeCloudflareVersionMessage([], triggers)).toThrow(
       '1000-byte version message limit',
     );
     expect(parseCloudflareVersionMessage('void:z:invalid')).toBeNull();
+  });
+
+  it('keeps the full trigger snapshot when even a migration digest would exceed the limit', () => {
+    const routes = Array.from(
+      { length: 28 },
+      (_, i) =>
+        createHash('sha256').update(String(i)).digest('hex').slice(0, 32) + '.example.com/*',
+    );
+    const triggers = triggersWith({ routes });
+    const history = Array.from({ length: 180 }, (_, i) => i + '_migration.sql');
+    expect(
+      parseCloudflareVersionMessage(encodeCloudflareVersionMessage(history, triggers)),
+    ).toEqual({
+      schema: 2,
+      migrations: null,
+      triggerConfig: triggers,
+    });
+  });
+
+  it.each([false, true])(
+    'rechecks the uploader after preparing migrations (atomic=%s)',
+    async (atomic) => {
+      const fixture = recoveryActivation({ previous: VOID_SCHEMA_2_PREVIOUS, atomic });
+      let pinned = true;
+      const beforeUpload = vi.fn(async () => {
+        await Promise.resolve();
+        pinned = false;
+      });
+      const result = await activateCloudflareVersion({
+        ...fixture.options,
+        verifyUploader: () => pinned,
+        beforeUpload,
+      });
+      expect(beforeUpload).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ ok: false, reason: 'uploader-changed' });
+      expect(
+        fixture.options.runWrangler.mock.calls.map(([operation]) => operation.type),
+      ).not.toContain(atomic ? 'worker.deploy' : 'versions.upload');
+    },
+  );
+
+  it('checks the combined size of new routes and removed Workflow schedules before migrations', async () => {
+    const tenants = Array.from({ length: 16 }, (_, i) =>
+      createHash('sha256').update(String(i)).digest('hex'),
+    );
+    const previous = triggersWith({
+      workflows: tenants.map((tenant, i) => ({
+        name: 'job_' + tenant.slice(0, 32),
+        binding: 'JOB_' + i,
+        class_name: 'Job' + i,
+        schedules: ['0 * * * *'],
+      })),
+    });
+    const desired = triggersWith({
+      routes: tenants.map((tenant) => tenant.slice(-32) + '.example.com/*'),
+    });
+    const fixture = recoveryActivation({
+      previous: {
+        id: CURRENT,
+        number: 1,
+        annotations: { 'workers/message': encodeCloudflareVersionMessage([], previous) },
+      },
+      atomic: true,
+    });
+    const beforeUpload = vi.fn(async () => {});
+    await expect(
+      activateCloudflareVersion({
+        ...fixture.options,
+        message: encodeCloudflareVersionMessage([], desired),
+        beforeUpload,
+      }),
+    ).rejects.toThrow('1000-byte version message limit');
+    expect(beforeUpload).not.toHaveBeenCalled();
+    expect(
+      fixture.options.runWrangler.mock.calls.map(([operation]) => operation.type),
+    ).not.toContain('worker.deploy');
   });
 
   it('retains failed schedule cleanup across atomic deploy retries and retires it after success', async () => {

@@ -267,7 +267,7 @@ On a Void platform, you can select a retained deployment. On Cloudflare, use a c
 
 Pass `--platform cloudflare` to roll back a one-off Cloudflare deployment.
 
-Database recovery is separate from code rollback. Void asks for confirmation when the earlier code may be incompatible with the current schema. For D1 on Cloudflare, use [`void db restore`](./database.md#void-db-restore) with the restore point printed during deployment.
+Database recovery is separate from code rollback. Void asks for confirmation when the earlier code may be incompatible with the current schema. For long Cloudflare migration histories, the rollback prompt can report a change and the migration counts without listing individual filenames. For D1 on Cloudflare, use [`void db restore`](./database.md#void-db-restore) with the restore point printed during deployment.
 
 ## `void project preview delete <name>` {#void-project-preview-delete-name}
 

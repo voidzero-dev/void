@@ -24,6 +24,7 @@ export type CloudflareOperation =
       schedules: boolean;
       steps: number;
       concurrency: number;
+      retentionMs: number;
     } & ConfigTarget)
   | { type: 'd1.create'; name: string; binding: string; configPath: string }
   | ({ type: 'd1.execute'; database: string; configPath: string } & (

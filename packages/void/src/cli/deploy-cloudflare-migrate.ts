@@ -1,3 +1,7 @@
+import {
+  encodeCloudflareVersionMessage,
+  readCloudflareTriggerConfig,
+} from '@void/deploy-cloudflare';
 import { runMySqlMigrations } from '../migrations/runner-mysql.ts';
 import { runPgMigrations } from '../migrations/runner-pg.ts';
 import {
@@ -8,20 +12,17 @@ import { ensureCloudflareAuthSecret } from './deploy-cloudflare-auth.ts';
 import type { CloudflareBuild } from './deploy-cloudflare-build.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { log } from './deploy-helpers.ts';
-import {
-  applyAndVerifyRemoteD1Migrations,
-  logD1RestoreAfterDeployFailure,
-} from './deploy-migrations.ts';
+import { applyAndVerifyRemoteD1Migrations } from './deploy-migrations.ts';
 import { CloudflareAuthSecretError } from './deploy-resources.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { readDeploymentPlatform } from './project.ts';
 
-export type CloudflareMigration = Awaited<ReturnType<typeof migrateCloudflareWorker>>;
+export type CloudflareMigration = Awaited<ReturnType<typeof prepareCloudflareWorkerMigrations>>;
 
-/** Provision the auth secret and apply database migrations, then verify the artifact. */
-export async function migrateCloudflareWorker(input: {
+/** Verify the build and prepare migrations for the deploy's pre-upload check. */
+export async function prepareCloudflareWorkerMigrations(input: {
   readonly root: string;
   readonly deps: CloudflareDeployDeps;
   readonly exit: (code: number) => never;
@@ -30,14 +31,14 @@ export async function migrateCloudflareWorker(input: {
   readonly preflight: CloudflarePreflight;
   readonly build: CloudflareBuild;
   readonly skipMigrations?: boolean;
+  readonly onD1Restore: (command: string) => void;
 }): Promise<{
   workerWasMissingBeforeSecretProvisioning: boolean;
   initialAuthSecret: string | undefined;
-  appliedMigrations: number;
+  applyMigrations: (() => Promise<number>) | undefined;
+  message: string;
   /** Null when SQL execution was skipped and applied history was not verified. */
   migrationHistory: ReadonlyArray<string> | null;
-  /** Restores the D1 state from before this deploy's migrations, when it applied any. */
-  d1RestoreCommand: string | undefined;
 }> {
   const { root, deps, exit, cliLog } = input;
   const {
@@ -84,6 +85,14 @@ export async function migrateCloudflareWorker(input: {
     expectedCrons,
   };
 
+  const migrationHistory = input.skipMigrations
+    ? null
+    : migrations.map((migration) => migration.name);
+  const message = encodeCloudflareVersionMessage(migrationHistory, {
+    ...readCloudflareTriggerConfig(input.build.generatedConfigPath, configPath),
+    ...(input.preflight.existingWorker ? { preserve: true } : {}),
+  });
+
   // Persistent Better Auth secret: adopted when present, otherwise generated once and verified,
   // before the first remote migration or upload.
   if (authEnabled) {
@@ -127,72 +136,81 @@ export async function migrateCloudflareWorker(input: {
     }
   }
 
-  let appliedMigrations = 0;
+  const verifyArtifact = () =>
+    verifyCloudflareDeployArtifact(root, deps, {
+      ...verifyOptions,
+      requiredSecretNames: schemaFacts.requiredKeys,
+    });
+  if (!verifyArtifact()) {
+    return exit(1);
+  }
+
   if (input.skipMigrations) {
     log.info('Skipping database migrations.');
     cliLog.info('cloudflare_migrations_skipped');
   }
 
-  // Cloudflare never returns the Hyperdrive password, so the deploy environment provides the
-  // production URL. A rerun skips migrations already recorded as finished. A failed PostgreSQL
-  // file rolls back. A failed MySQL file rolls back its data changes, but MySQL commits DDL on
-  // its own, so earlier statements of that file can stay applied.
-  if (!input.skipMigrations && dialect !== 'sqlite' && migrations.length > 0) {
-    const mysql = dialect === 'mysql';
-    const label = mysql ? 'MySQL' : 'PostgreSQL';
-    const databaseUrl = process.env.DATABASE_URL;
-    if (!databaseUrl) {
-      log.error(`deploy: DATABASE_URL disappeared before ${label} migrations could run.`);
-      return exit(1);
-    }
-    try {
-      const applyMigrations = mysql
-        ? (deps.applyMySqlMigrations ?? runMySqlMigrations)
-        : (deps.applyPostgresMigrations ?? runPgMigrations);
-      const applied = await applyMigrations(migrationsDir, databaseUrl);
-      appliedMigrations = applied.length;
-      cliLog.info(mysql ? 'cloudflare_mysql_migrations' : 'cloudflare_postgres_migrations', {
-        applied: applied.length,
-      });
-      if (applied.length > 0) {
-        log.step(`Applied ${applied.length} ${label} migration${applied.length === 1 ? '' : 's'}.`);
+  async function applyMigrations(): Promise<number> {
+    let appliedMigrations = 0;
+
+    // Cloudflare never returns the Hyperdrive password, so the deploy environment provides the
+    // production URL. A rerun skips migrations already recorded as finished. A failed PostgreSQL
+    // file rolls back. A failed MySQL file rolls back its data changes, but MySQL commits DDL on
+    // its own, so earlier statements of that file can stay applied.
+    if (dialect !== 'sqlite' && migrations.length > 0) {
+      const mysql = dialect === 'mysql';
+      const label = mysql ? 'MySQL' : 'PostgreSQL';
+      const databaseUrl = process.env.DATABASE_URL;
+      if (!databaseUrl) {
+        log.error(`deploy: DATABASE_URL disappeared before ${label} migrations could run.`);
+        return exit(1);
       }
-    } catch (err) {
-      log.error(`deploy: ${label} migrations failed — ${getErrorMessage(err)}`);
+      try {
+        const migrate = mysql
+          ? (deps.applyMySqlMigrations ?? runMySqlMigrations)
+          : (deps.applyPostgresMigrations ?? runPgMigrations);
+        const applied = await migrate(migrationsDir, databaseUrl);
+        appliedMigrations = applied.length;
+        cliLog.info(mysql ? 'cloudflare_mysql_migrations' : 'cloudflare_postgres_migrations', {
+          applied: applied.length,
+        });
+        if (applied.length > 0) {
+          log.step(
+            `Applied ${applied.length} ${label} migration${applied.length === 1 ? '' : 's'}.`,
+          );
+        }
+      } catch (err) {
+        log.error(`deploy: ${label} migrations failed — ${getErrorMessage(err)}`);
+        return exit(1);
+      }
+    }
+
+    const d1 = await applyAndVerifyRemoteD1Migrations(
+      d1MigrateToken,
+      configPath,
+      runWrangler,
+      assertUploaderStillPinned,
+      readDeploymentPlatform(root) !== 'cloudflare',
+    );
+    if (!d1) {
       return exit(1);
     }
-  }
-
-  const d1 = input.skipMigrations
-    ? { restoreCommand: undefined }
-    : await applyAndVerifyRemoteD1Migrations(
-        d1MigrateToken,
-        configPath,
-        runWrangler,
-        assertUploaderStillPinned,
-        readDeploymentPlatform(root) !== 'cloudflare',
-      );
-  if (!d1) {
-    return exit(1);
-  }
-  const d1RestoreCommand = d1.restoreCommand;
-
-  if (
-    !verifyCloudflareDeployArtifact(root, deps, {
-      ...verifyOptions,
-      requiredSecretNames: schemaFacts.requiredKeys,
-    })
-  ) {
-    if (d1RestoreCommand) {
-      logD1RestoreAfterDeployFailure(d1RestoreCommand);
+    if (d1.restoreCommand) {
+      input.onD1Restore(d1.restoreCommand);
     }
-    return exit(1);
+    if (!verifyArtifact()) {
+      return exit(1);
+    }
+    return appliedMigrations;
   }
   return {
-    migrationHistory: input.skipMigrations ? null : migrations.map((migration) => migration.name),
+    migrationHistory,
     workerWasMissingBeforeSecretProvisioning,
     initialAuthSecret,
-    appliedMigrations,
-    d1RestoreCommand,
+    applyMigrations:
+      !input.skipMigrations && (d1MigrateToken || (dialect !== 'sqlite' && migrations.length > 0))
+        ? applyMigrations
+        : undefined,
+    message,
   };
 }

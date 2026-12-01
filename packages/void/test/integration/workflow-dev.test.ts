@@ -39,7 +39,7 @@ export default defineWorkflow({ name: ${JSON.stringify(name)}, async run(event, 
   writeFileSync(file, workflow('welcome'));
   await waitForBindings('WORKFLOW_WELCOME');
   const declaration = join(fixture.root, '.void', 'bindings.d.ts');
-  expect(readFileSync(declaration, 'utf8')).toContain('"WORKFLOW_WELCOME": Workflow');
+  expect(readFileSync(declaration, 'utf8')).toContain('"WORKFLOW_WELCOME"');
   writeFileSync(file, workflow('onboarding'));
   await waitForBindings('WORKFLOW_ONBOARDING');
   expect(readFileSync(declaration, 'utf8')).not.toContain('WORKFLOW_WELCOME');
@@ -101,23 +101,71 @@ class Bill extends WorkflowEntrypoint<CloudBindings, { invoice: number }> {
 }
 export default defineWorkflowEntrypoint({ class: Bill });`,
   );
+  for (const [filename, payload] of [
+    ['digest', '{ day?: string }'],
+    ['report', '{ month: string } | undefined'],
+  ]) {
+    writeFileSync(
+      join(directory, filename + '.ts'),
+      `import { WorkflowEntrypoint, type WorkflowEvent } from 'cloudflare:workers';
+import { defineWorkflowEntrypoint } from 'void/workflows';
+type Payload = ${payload};
+class Job extends WorkflowEntrypoint<unknown, Payload> {
+  async run(event: WorkflowEvent<Payload>) { return event.payload; }
+}
+export default defineWorkflowEntrypoint({ class: Job });`,
+    );
+  }
   const { prepareProject } = await import('../../src/codegen/prepare.ts');
   await prepareProject(fixture.root);
   const declaration = join(fixture.root, '.void', 'bindings.d.ts');
-  expect(readFileSync(declaration, 'utf8')).toContain('"WORKFLOW_NOTIFY": Workflow');
+  expect(readFileSync(declaration, 'utf8')).toContain('"WORKFLOW_NOTIFY"');
   writeFileSync(
     join(fixture.root, 'binding.ts'),
     `import { defineHandler } from 'void';
 import Notify from './workflows/notify';
 export const GET = defineHandler(async c => {
-  await Notify.create(c.env.WORKFLOW_NOTIFY, { params: { id: 'hello' } });
+  const notify = c.env.WORKFLOW_NOTIFY;
+  const options = { params: { id: 'hello' } };
+  await Notify.create(notify, options);
+  await Notify.createBatch(notify, [options]);
+  await Notify.get(notify, 'hello');
+  const instance: WorkflowInstance = await notify.create(options);
+  const legacy: WorkflowInstance[] = await notify.createBatch([options]);
+  const list: WorkflowBatchCreateResult = await notify.createBatch({ instances: [options] });
+  const shared: WorkflowBatchCreateResult = await notify.createBatch({ count: 2, ...options });
+  await notify.deleteBatch([instance.id]);
+  // @ts-expect-error An omitted payload would deliver an empty object with no id.
+  await notify.create();
+  // @ts-expect-error Supplying an instance id doesn't supply the payload.
+  await notify.create({ id: 'instance-id' });
+  // @ts-expect-error Each legacy batch entry needs params.
+  await notify.createBatch([options, {}]);
+  // @ts-expect-error Each object-form batch entry needs params.
+  await notify.createBatch({ instances: [{}] });
+  // @ts-expect-error Count-form batches need the shared payload.
+  await notify.createBatch({ count: 2 });
+  // @ts-expect-error The shared payload must also match the handler.
+  await notify.createBatch({ count: 2, params: { id: 42 } });
+
+  await c.env.WORKFLOW_DIGEST.create();
+  await c.env.WORKFLOW_DIGEST.create({ params: undefined });
+  await c.env.WORKFLOW_DIGEST.createBatch({ count: 2 });
+  await c.env.WORKFLOW_DIGEST.createBatch({ instances: [{}] });
+  await c.env.WORKFLOW_REPORT.create({ params: { month: 'June' } });
+  // @ts-expect-error The native handler's union excludes the empty object.
+  await c.env.WORKFLOW_REPORT.create();
+  // @ts-expect-error Explicit undefined also delivers an empty object.
+  await c.env.WORKFLOW_REPORT.create({ params: undefined });
+  // @ts-expect-error A native handler with a required invoice also needs params.
+  await c.env.WORKFLOW_BILL.create();
   // @ts-expect-error Bill requires an invoice, so it cannot receive Notify's payload.
   await Notify.create(c.env.WORKFLOW_BILL, { params: { id: 'hello' } });
   // @ts-expect-error Raw creation on a local binding checks its payload too.
   await c.env.WORKFLOW_NOTIFY.create({ params: { invoice: 123 } });
   // @ts-expect-error The Workflow requires a string id.
   await Notify.create(c.env.WORKFLOW_NOTIFY, { params: { id: 42 } });
-  return 'ok';
+  return [legacy.length, list.created.length, shared.created.length];
 });`,
   );
   writeFileSync(

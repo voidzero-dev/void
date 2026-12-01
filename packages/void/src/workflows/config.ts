@@ -1,3 +1,4 @@
+import { isRecord } from '@void/deploy-core';
 import { cloudflareWorkflowName } from './scan.ts';
 import type { WorkflowModule } from './scan.ts';
 
@@ -30,6 +31,7 @@ export function planWorkflowAdditions(
   existing: ReadonlyArray<WorkflowConfigEntry>,
   modules: ReadonlyArray<Pick<WorkflowModule, 'bindingName' | 'className' | 'resourceName'>>,
   workerName: string,
+  workerExports?: unknown,
 ): Array<{ name: string; binding: string; class_name: string }> {
   const additions: Array<{ name: string; binding: string; class_name: string }> = [];
   for (const module of modules) {
@@ -45,7 +47,11 @@ export function planWorkflowAdditions(
       }
       continue;
     }
-    const name = cloudflareWorkflowName(module.resourceName, workerName);
+    const declared = isRecord(workerExports) ? workerExports[module.className] : undefined;
+    const name =
+      isRecord(declared) && declared.type === 'workflow' && typeof declared.name === 'string'
+        ? declared.name
+        : cloudflareWorkflowName(module.resourceName, workerName);
     const owner = [...existing, ...additions].find((entry) => entry.name === name);
     if (owner) {
       throw new Error(

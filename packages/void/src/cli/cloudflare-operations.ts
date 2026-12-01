@@ -506,7 +506,10 @@ export async function activateCloudflareExistingVersion(
   const currentTriggerConfig = publishedTraffic
     ? { ...current.metadata.triggerConfig, ...publishedTraffic }
     : current.metadata.triggerConfig;
-  const message = encodeCloudflareVersionMessage(target.metadata.migrations, targetTriggerConfig);
+  const message = encodeCloudflareVersionMessage(
+    target.metadata.migrations ?? target.metadata.migrationSummary ?? null,
+    targetTriggerConfig,
+  );
   const ownerBeforeActivation = await readActiveCloudflareVersionId(context);
   if (ownerBeforeActivation !== current.id) {
     throw new Error(

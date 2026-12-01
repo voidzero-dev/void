@@ -67,6 +67,29 @@ export default defineDigest({ name: 'daily', async run() {} });`,
     expect(scanWorkflowModules(root)).toMatchObject([{ bindingName: 'WORKFLOW_DAILY' }]);
   });
 
+  it('discovers helpers through local aliases of an imported Workflow namespace', () => {
+    const root = createRoot({
+      'digest.ts': `import * as Workflows from 'void/workflows';
+const api = Workflows;
+const { defineWorkflow: job } = api;
+export default job({ name: 'daily', async run() {} });`,
+      'report.ts': `import * as Workflows from 'void/workflows';
+const api = Workflows;
+export default api.defineWorkflowEntrypoint({ name: 'monthly', class: Report });`,
+      'ordinary.ts': `import * as Workflows from './_helpers';
+const { defineWorkflow: job } = Workflows;
+export default job({});`,
+    });
+    expect(scanWorkflowModules(root)).toMatchObject([
+      { relativePath: 'digest.ts', definition: 'defineWorkflow', bindingName: 'WORKFLOW_DAILY' },
+      {
+        relativePath: 'report.ts',
+        definition: 'defineWorkflowEntrypoint',
+        bindingName: 'WORKFLOW_MONTHLY',
+      },
+    ]);
+  });
+
   it('returns nothing without a workflows directory', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-workflow-scan-'));
     roots.push(root);

@@ -33,6 +33,25 @@ type WorkflowCreateArguments<TParams> = undefined extends TParams
   ? [options?: WorkflowCreateOptions<TParams>]
   : [options: WorkflowCreateOptions<TParams>];
 
+/** Native binding for a local Workflow. Omitted params are delivered as an empty object. */
+export type WorkflowBinding<TParams> =
+  Record<string, never> extends TParams
+    ? Workflow<NativeWorkflowInput<TParams>>
+    : Omit<Workflow<TParams>, 'create' | 'createBatch'> & {
+        create(options: WorkflowCreateOptions<Exclude<TParams, void>>): Promise<WorkflowInstance>;
+        createBatch(
+          options: WorkflowBatchCreateOptions<TParams> &
+            (
+              | { count: number; params: Exclude<TParams, void> }
+              | { instances: Array<WorkflowCreateOptions<Exclude<TParams, void>>> }
+            ),
+        ): Promise<WorkflowBatchCreateResult>;
+        /** @deprecated Use the object form to receive per-instance errors. */
+        createBatch(
+          instances: Array<WorkflowCreateOptions<Exclude<TParams, void>>>,
+        ): Promise<Array<WorkflowInstance>>;
+      };
+
 // Cloudflare delivers an empty object when create() omits params or a schema returns undefined.
 type WorkflowPayload<TParams> =
   | Exclude<TParams, void>

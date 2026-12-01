@@ -11,7 +11,7 @@ import {
   removeDeployPointer,
 } from './deploy-artifact-validation.ts';
 import { buildCloudflareWorker } from './deploy-cloudflare-build.ts';
-import { migrateCloudflareWorker } from './deploy-cloudflare-migrate.ts';
+import { prepareCloudflareWorkerMigrations } from './deploy-cloudflare-migrate.ts';
 import {
   prepareCloudflareDeploySource,
   preflightCloudflareWorker,
@@ -187,22 +187,13 @@ export async function runCloudflareDeploy(
     source,
     preflight,
   });
-  const migration = await migrateCloudflareWorker({
-    root,
-    deps,
-    exit,
-    cliLog,
-    source,
-    preflight,
-    build,
-    skipMigrations: options.skipMigrations,
-  });
+  let d1RestoreCommand: string | undefined;
   // When migrations were applied, every later failure names the restore point again.
   let restoreReported = false;
   const reportRestore = () => {
-    if (migration.d1RestoreCommand && !restoreReported) {
+    if (d1RestoreCommand && !restoreReported) {
       restoreReported = true;
-      logD1RestoreAfterDeployFailure(migration.d1RestoreCommand);
+      logD1RestoreAfterDeployFailure(d1RestoreCommand);
     }
   };
   const exitAfterMigrations = (code: number): never => {
@@ -211,6 +202,19 @@ export async function runCloudflareDeploy(
     }
     return exit(code);
   };
+  const migration = await prepareCloudflareWorkerMigrations({
+    root,
+    deps,
+    exit: exitAfterMigrations,
+    onD1Restore: (command) => {
+      d1RestoreCommand = command;
+    },
+    cliLog,
+    source,
+    preflight,
+    build,
+    skipMigrations: options.skipMigrations,
+  });
   try {
     await publishCloudflareWorker({
       root,

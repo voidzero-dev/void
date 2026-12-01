@@ -154,6 +154,7 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
       'concurrency',
       'schedules',
       'default_retention',
+      'jurisdiction',
     ]);
     for (const key of Object.keys(workflow)) {
       if (!allowed.has(key)) {
@@ -170,19 +171,26 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
       exportName: workflow.class_name,
     };
     if (workflow.script_name !== undefined && workflow.script_name !== worker.name) {
+      if (
+        Object.values(exports).some(
+          (value) => isRecord(value) && value.type === 'workflow' && value.name === workflow.name,
+        )
+      ) {
+        throw new Error(
+          `External Workflow ${workflow.name} conflicts with a local Workflow export.`,
+        );
+      }
       continue;
     }
     const retention = record(workflow.default_retention);
-    if (Object.hasOwn(exports, workflow.class_name)) {
-      throw new Error(`Duplicate Worker export ${workflow.class_name}.`);
-    }
     const schedules =
       Array.isArray(workflow.schedules) && workflow.schedules.length === 0
         ? undefined
         : workflow.schedules;
-    exports[workflow.class_name] = {
+    const declaration = {
       type: 'workflow',
       name: workflow.name,
+      ...(workflow.jurisdiction !== undefined ? { jurisdiction: workflow.jurisdiction } : {}),
       ...(workflow.limits !== undefined ? { limits: workflow.limits } : {}),
       ...(workflow.concurrency !== undefined ? { concurrency: workflow.concurrency } : {}),
       ...(schedules !== undefined ? { schedules } : {}),
@@ -199,6 +207,18 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
           }
         : {}),
     };
+    const existing = record(exports[workflow.class_name]);
+    if (
+      existing &&
+      Object.entries(declaration).some(
+        ([key, value]) => Object.hasOwn(existing, key) && !isDeepStrictEqual(existing[key], value),
+      )
+    ) {
+      throw new Error(
+        `Conflicting Worker export ${workflow.class_name} for Workflow ${workflow.name}.`,
+      );
+    }
+    exports[workflow.class_name] = { ...existing, ...declaration };
   }
   worker.env = env;
   worker.exports = exports;

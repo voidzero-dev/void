@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import spawn from 'cross-spawn';
 import { describe, expect, it } from 'vite-plus/test';
@@ -230,7 +231,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
     },
   );
 
-  it('emits Workflow entries named after the deployed Worker and keeps authored ones', () => {
+  it('emits Workflow entries named after the deployed Worker and keeps authored ones', async () => {
     const fixture = createIsolatedPlayground(repository, 'playground/ssr');
     const root = fixture.root;
     try {
@@ -247,16 +248,34 @@ import { defineWorkflowEntrypoint } from 'void/workflows';
 class Importer extends WorkflowEntrypoint { async run() { return 'imported'; } }
 export default defineWorkflowEntrypoint({ class: Importer });\n`,
       );
+      writeFileSync(
+        join(root, 'workflows/daily.ts'),
+        `import { defineWorkflow } from 'void/workflows';
+export default defineWorkflow({ async run() { return 'done'; } });\n`,
+      );
       const pinned = {
         name: 'legacy-import',
         binding: 'WORKFLOW_NIGHTLY_IMPORT',
         class_name: 'NightlyImportWorkflow',
       };
+      const workflowExport = {
+        type: 'workflow',
+        name: pinned.name,
+        schedules: ['0 2 * * *'],
+        limits: { steps: 3000 },
+        default_retention: { success_retention: '7 days' },
+      };
+      const exportOnly = { type: 'workflow', name: 'existing-daily', concurrency: { limit: 9 } };
       writeFileSync(
         join(root, 'void.config.ts'),
         renderVoidConfig({
           ...readConfig(root),
-          cloudflare: { name: 'workflow-merge', account_id: accountId, workflows: [pinned] },
+          cloudflare: {
+            name: 'workflow-merge',
+            account_id: accountId,
+            workflows: [pinned],
+            exports: { NightlyImportWorkflow: workflowExport, DailyWorkflow: exportOnly },
+          },
         }),
       );
       const config = readConfig(root);
@@ -272,6 +291,11 @@ export default defineWorkflowEntrypoint({ class: Importer });\n`,
       );
       expect(expectedWorkflows).toEqual([
         pinned,
+        {
+          name: exportOnly.name,
+          binding: 'WORKFLOW_DAILY',
+          class_name: 'DailyWorkflow',
+        },
         {
           name: 'deployed-app_welcome',
           binding: 'WORKFLOW_WELCOME',
@@ -297,6 +321,22 @@ export default defineWorkflowEntrypoint({ class: Importer });\n`,
       };
       expect(emitted.workflows).toEqual(expect.arrayContaining(expectedWorkflows));
       expect(emitted.workflows).toHaveLength(expectedWorkflows.length);
+      const built = await readBuildOutput(root);
+      expect(built.workers.default.config.exports?.DailyWorkflow).toMatchObject(exportOnly);
+      expect(
+        verifyGeneratedDeployConfig(root, {
+          accountId,
+          workerName: 'workflow-merge',
+          passthroughRawFields: snapshotPassthroughRawFields({ ...rootConfig, exports: {} }),
+        }),
+      ).toMatchObject({ ok: false, reason: expect.stringContaining('Workflow exports') });
+      expect(built.workers.default.config.exports?.NightlyImportWorkflow).toMatchObject({
+        type: 'workflow',
+        name: pinned.name,
+        schedules: workflowExport.schedules,
+        limits: workflowExport.limits,
+        defaultRetention: { successRetention: '7 days' },
+      });
       const worker = readFileSync(join(root, 'dist/ssr/index.js'), 'utf8');
       expect(worker).toMatch(/WelcomeWorkflow/);
       expect(worker).toMatch(/NightlyImportWorkflow/);

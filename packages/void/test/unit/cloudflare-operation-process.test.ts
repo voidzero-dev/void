@@ -1876,6 +1876,7 @@ const workflowEntitlementCases: Array<{
   schedules?: boolean;
   steps?: number;
   concurrency?: number;
+  retentionMs?: number;
 }> = [
   {
     name: 'Workers Paid',
@@ -1915,6 +1916,20 @@ const workflowEntitlementCases: Array<{
     schedules: false,
     eligible: concurrency <= 100,
   })),
+  ...[259_200_000, 259_200_001].map((retentionMs) => ({
+    name: `requested retention of ${retentionMs} ms on Free`,
+    entitlements: [],
+    schedules: false,
+    retentionMs,
+    eligible: retentionMs === 259_200_000,
+  })),
+  ...[2_592_000_000, 2_592_000_001].map((retentionMs) => ({
+    name: `requested retention of ${retentionMs} ms on Paid`,
+    entitlements: [{ id: 'workers.enabled', allocation: { type: 'bool', value: true } }],
+    schedules: false,
+    retentionMs,
+    eligible: retentionMs === 2_592_000_000,
+  })),
   { name: 'absent entitlements', entitlements: [], eligible: false },
   { name: 'FedRAMP default allocation', entitlements: [], fedramp: true, eligible: true },
   {
@@ -1949,6 +1964,7 @@ it.each(workflowEntitlementCases)(
     schedules = true,
     steps = 0,
     concurrency = 0,
+    retentionMs = 0,
   }) => {
     const requests: Array<string> = [];
     const api = await listen(
@@ -1960,7 +1976,7 @@ it.each(workflowEntitlementCases)(
     );
     const output = await runOperation(
       temporaryDirectory('void-workflow-plan-'),
-      { type: 'workflows.entitlement', fedramp, schedules, steps, concurrency },
+      { type: 'workflows.entitlement', fedramp, schedules, steps, concurrency, retentionMs },
       tokenEnv(api),
     );
     expect(requests).toEqual(['GET /client/v4/accounts/test-account/entitlements']);
