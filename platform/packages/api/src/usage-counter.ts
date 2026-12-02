@@ -113,7 +113,7 @@ export type UsageEvent = Readonly<{
   browserCallId?: string;
   /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
   browserMs?: number;
-  browserEnqueuedAt?: number;
+  enqueuedAt?: number;
   /** Set by the API consumer after resolving the event's ownership period. */
   currentOwner?: boolean;
   /** Current ownership-period boundary, when `currentOwner` is true. */
@@ -347,14 +347,19 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       await this.syncBillingPeriod(state, body.billingPeriodStart, body.plan ?? state.plan);
     }
 
-    const incomingRequests = body.events.reduce((sum, e) => sum + e.requests, 0);
+    const periodStart = state.billingPeriodInitialized ? Date.parse(state.billingPeriodStart) : 0;
+    const receivedAt = Date.now();
+    const inCurrentPeriod = (event: UsageEvent) => (event.enqueuedAt ?? receivedAt) >= periodStart;
+    const incomingRequests = body.events.reduce(
+      (sum, event) => sum + (inCurrentPeriod(event) ? event.requests : 0),
+      0,
+    );
     state.totalRequests += incomingRequests;
 
     // The API-owned producer sends cumulative intervals with a stable start
     // per lease generation. A high watermark handles retries and out-of-order
     // delivery, while a new generation excludes idle time between leases.
-    const periodStart = state.billingPeriodInitialized ? Date.parse(state.billingPeriodStart) : 0;
-    const watermarkCutoff = Date.now() - SANDBOX_USAGE_RETENTION_MS;
+    const watermarkCutoff = receivedAt - SANDBOX_USAGE_RETENTION_MS;
     const watermarks = new Map<string, number>();
     let incomingSandboxSeconds = 0;
     for (const event of body.events) {
@@ -390,7 +395,6 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.totalSandboxSeconds += incomingSandboxSeconds;
 
     // Each Quick Action is billed once. Its receipt commits with the totals.
-    const receivedAt = Date.now();
     for (const event of body.events) {
       const callId = event.browserCallId;
       const ms = event.browserMs;
@@ -399,7 +403,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         typeof ms !== 'number' ||
         !Number.isSafeInteger(ms) ||
         ms <= 0 ||
-        (event.browserEnqueuedAt ?? receivedAt) < periodStart
+        !inCurrentPeriod(event)
       ) {
         continue;
       }

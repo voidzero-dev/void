@@ -2664,6 +2664,35 @@ describe('UsageCounter Browser Run metering', () => {
     expect((storage.data.get('state') as CounterState).browserSuspended).toBe(false);
   });
 
+  it('counts only requests enqueued in the current period when a batch crosses rollover', async () => {
+    const { counter } = makeCounter({
+      billingPeriodStart: '2026-11-01T00:00:00Z',
+      billingPeriodInitialized: true,
+      projectSlugs: { p1: 'p1' },
+      totalRequests: 14,
+    });
+    const period = '2026-12-01T00:00:00Z';
+    const at = Date.parse(period);
+    const event = { projectId: 'p1', userId: 'u1', slug: 'p1', requests: 1, responseBytes: 100 };
+    const record = async (...timestamps: Array<number>) => {
+      const response = await counter.fetch(
+        new Request('https://do/record', {
+          method: 'POST',
+          body: JSON.stringify({
+            events: timestamps.map((enqueuedAt) => ({ ...event, enqueuedAt })),
+            userId: 'u1',
+            plan: 'pro',
+            billingPeriodStart: period,
+          }),
+        }),
+      );
+      return response.json();
+    };
+    expect(await record(at - 1, at, at + 1)).toMatchObject({ totalRequests: 2 });
+    await counter.fetch(rolloverRequest(period, 'pro', 'u1'));
+    expect(await record(at - 1)).toMatchObject({ totalRequests: 2 });
+  });
+
   it('charges renders to their enqueue period across rollover and redelivery', async () => {
     const { counter } = makeCounter({
       billingPeriodStart: '2026-11-01T00:00:00Z',
@@ -2673,8 +2702,8 @@ describe('UsageCounter Browser Run metering', () => {
     });
     const period = '2026-12-01T00:00:00Z';
     const boundary = Date.parse(period);
-    const current = { ...browserCall('after', 7500), browserEnqueuedAt: boundary };
-    const late = { ...browserCall('before', 3500), browserEnqueuedAt: boundary - 1 };
+    const current = { ...browserCall('after', 7500), enqueuedAt: boundary };
+    const late = { ...browserCall('before', 3500), enqueuedAt: boundary - 1 };
     const record = (events: Array<typeof current>) =>
       counter.fetch(
         new Request('https://do/record', {
