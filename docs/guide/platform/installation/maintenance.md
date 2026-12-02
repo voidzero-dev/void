@@ -34,6 +34,9 @@ and admits only that token to the reserved `/health` path. Installer and System
 Health probes supply both the service credential and Void’s private probe token.
 A healthy dispatch responds with `200`; an anonymous browser or curl request
 does not. Keep employee protection and account-wide Default-Deny enabled.
+If that token is deleted or expires, run `void platform repair <id>` with Access
+management credentials. Void creates a replacement and moves the health
+applications it created to it.
 
 If Cloudflare removed an older Void health Bypass policy, run `void platform
 upgrade <id>` with Access management credentials. Leave the health application
@@ -45,7 +48,8 @@ Service Token** with a token dedicated to the reserved dispatch `/health` path.
 Supply its resource ID, client ID and secret through `VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID`,
 `VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID` and `VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET`.
 Renew the token in Cloudflare Access before it expires.
-After rotating its secret, supply the same three variables and run `void platform repair <id>`.
+After rotating its secret, or to switch to a new token, supply the three variables and run `void platform repair <id>`.
+A new token gets the Service Auth policy on each health application Void created; update any application you manage yourself to admit it.
 Other machines that maintain the installation need the same three variables once, on their next upgrade or repair.
 Use the same procedure to prepare dispatch authentication on a platform originally installed without Access.
 For automatic provisioning, the setup credential needs **Access: Service Tokens Edit**

@@ -13,6 +13,8 @@ import {
   verifyPlatformAccessHealthChecks,
   platformAccessHealthTargets,
 } from '../../src/cli/platform-access-health.ts';
+import type { PlatformAccessCheckpoint } from '../../src/cli/platform-access-provision.ts';
+import { checkpointPlatformAccessResources } from '../../src/cli/platform-access-setup.ts';
 import {
   PlatformCloudflareApiError,
   PlatformCloudflareClient,
@@ -318,6 +320,105 @@ describe('protected platform health checks', () => {
       expect(() =>
         assertCurrentDispatchAccessCredential(withCredentials('old', 'new'), encoded('old')),
       ).not.toThrow();
+    });
+  });
+
+  describe('dispatch health token replacement', () => {
+    const tokenPolicy = (id: string) => [
+      { decision: 'non_identity', include: [{ service_token: { token_id: id } }] },
+    ];
+    const savedToken = (checkpoint: Record<string, string>) =>
+      (JSON.parse(checkpoint.accessHealthProvisioningJson) as PlatformAccessCheckpoint).resources[
+        'health-service-token'
+      ];
+
+    it('replaces a deleted token that Void created and moves the health application to it', async () => {
+      const { env, input } = fixture();
+      await ensurePlatformAccessHealthChecks(input);
+      const app = [...env.apps.values()][0];
+      const original = savedToken(input.checkpoint);
+      env.tokens.delete(original.id!);
+      await expect(verifyPlatformAccessHealthChecks(input)).rejects.toThrow(
+        'Run void platform repair to replace it',
+      );
+
+      await ensurePlatformAccessHealthChecks(input);
+
+      const replacement = savedToken(input.checkpoint);
+      expect(replacement).toMatchObject({ pending: false, clientSecret: 'service-secret' });
+      expect(replacement.id).not.toBe(original.id);
+      expect(replacement.adopted).toBeUndefined();
+      expect(replacement.name).not.toBe(original.name);
+      expect(app.policies).toMatchObject(tokenPolicy(replacement.id!));
+      env.calls.length = 0;
+      await ensurePlatformAccessHealthChecks(input);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    });
+
+    it('finishes moving the health application after an interrupted replacement', async () => {
+      const { env, input } = fixture();
+      await ensurePlatformAccessHealthChecks(input);
+      const app = [...env.apps.values()][0];
+      const original = savedToken(input.checkpoint);
+      const manifest = checkpointPlatformAccessResources(
+        input.manifest,
+        input.checkpoint.accessHealthProvisioningJson,
+        new Date().toISOString(),
+      );
+      env.tokens.delete(original.id!);
+      const request = env.transport.request;
+      vi.spyOn(env.transport, 'request').mockImplementation(async (path, init) => {
+        if (init?.method === 'PUT') {
+          throw new Error('interrupted');
+        }
+        return request(path, init);
+      });
+      await expect(ensurePlatformAccessHealthChecks({ ...input, manifest })).rejects.toThrow(
+        'interrupted',
+      );
+      vi.mocked(env.transport.request).mockRestore();
+
+      await ensurePlatformAccessHealthChecks({ ...input, manifest });
+
+      expect(app.policies).toMatchObject(tokenPolicy(savedToken(input.checkpoint).id!));
+      expect(env.tokens.size).toBe(1);
+    });
+
+    it('asks for a replacement when a token Void did not create is missing', async () => {
+      const { env, input } = fixture();
+      await ensurePlatformAccessHealthChecks(input);
+      const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+      state.resources['health-service-token'].adopted = true;
+      input.save(JSON.stringify(state));
+      env.tokens.clear();
+      await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
+        'missing. Supply a replacement with VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID',
+      );
+      expect(env.tokens.size).toBe(0);
+    });
+
+    it('moves the health application to an explicitly supplied token with a new ID', async () => {
+      const { env, input } = fixture();
+      await ensurePlatformAccessHealthChecks(input);
+      const app = [...env.apps.values()][0];
+      env.tokens.set('manual-token', {
+        id: 'manual-token',
+        name: 'Dispatch health',
+        client_id: 'manual.access',
+      });
+      vi.stubEnv('VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID', 'manual-token');
+      vi.stubEnv('VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID', 'manual.access');
+      vi.stubEnv('VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET', 'manual-secret');
+
+      await ensurePlatformAccessHealthChecks(input);
+
+      expect(savedToken(input.checkpoint)).toMatchObject({
+        id: 'manual-token',
+        name: 'Dispatch health',
+        clientSecret: 'manual-secret',
+        adopted: true,
+      });
+      expect(app.policies).toMatchObject(tokenPolicy('manual-token'));
     });
   });
 

@@ -139,28 +139,35 @@ async function prepareHealthToken(
   external: boolean,
   save?: () => void,
 ) {
-  const name = `void-${state.installationId}-health-${state.nonce.slice(0, 16)}`;
   const saved = state.resources[healthTokenKey];
   const inventory = await access.list('service_tokens');
   const id = process.env.VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID;
-  if (saved?.id && id && id !== saved.id) {
-    throw new Error('platform: Supply the recorded dispatch health service token ID.');
-  }
+  const replacement =
+    'VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID, VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID and VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET';
   if (saved?.id && saved.clientSecret && !id) {
-    if (
-      !inventory.some(
-        (token) =>
-          token.id === saved.id &&
-          token.client_id === saved.clientId &&
-          token.name === saved.name &&
-          (!token.expires_at || Date.parse(String(token.expires_at)) > Date.now()),
-      )
-    ) {
+    const recorded = inventory.find((token) => token.id === saved.id);
+    if (recorded && (recorded.client_id !== saved.clientId || recorded.name !== saved.name)) {
       throw new Error(
-        'platform: The dedicated dispatch health service token is missing, changed or expired.',
+        `platform: The dedicated dispatch health service token changed. Inspect it in Cloudflare Access, or supply a replacement with ${replacement}.`,
       );
     }
-    return saved.id;
+    if (
+      recorded &&
+      (!recorded.expires_at || Date.parse(String(recorded.expires_at)) > Date.now())
+    ) {
+      return saved.id;
+    }
+    // Void replaces a token it created. Repair then switches the health
+    // applications to the new token and uploads it.
+    if (external || saved.adopted || !save) {
+      throw new Error(
+        `platform: The dedicated dispatch health service token is ${recorded ? 'expired' : 'missing'}. ${
+          external || saved.adopted
+            ? `${recorded ? 'Refresh it in Cloudflare Access, or supply' : 'Supply'} a replacement with ${replacement}.`
+            : 'Run void platform repair to replace it.'
+        }`,
+      );
+    }
   }
   if (external || id) {
     const token = inventory.find((item) => item.id === id);
@@ -173,25 +180,28 @@ async function prepareHealthToken(
       token.client_id !== clientId ||
       !clientSecret ||
       (token.expires_at && !(Date.parse(String(token.expires_at)) > Date.now())) ||
-      (saved?.id && saved.name !== token.name) ||
+      (saved?.id === id && saved.name !== token.name) ||
       typeof token.name !== 'string'
     ) {
-      throw new Error(
-        'platform: Supply a dedicated service token with VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID, VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID and VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET.',
-      );
+      throw new Error(`platform: Supply a dedicated service token with ${replacement}.`);
     }
     state.resources[healthTokenKey] = {
       id,
       clientId,
       clientSecret,
       name: token.name,
-      adopted: saved?.id ? saved.adopted : true,
+      adopted: saved?.id === id ? saved.adopted : true,
       pending: false,
       fingerprint: id,
     };
     save?.();
     return id;
   }
+  // A replacement gets its own name, so a retry after an uncertain create
+  // finds it rather than the token it replaces.
+  const name = `void-${state.installationId}-health-${state.nonce.slice(0, 16)}${
+    saved?.id ? `-${createHash('sha256').update(saved.id).digest('hex').slice(0, 8)}` : ''
+  }`;
   if (saved?.pending || inventory.some((token) => token.name === name)) {
     throw new Error(
       'platform: Dispatch health service token creation has an uncertain outcome. Inspect Access and supply a dedicated service token before retrying.',
@@ -338,12 +348,23 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
+  // Every token this installation recorded. A health application Void created
+  // for one of them moves to a replacement token, also after an interrupted run.
+  const previousTokenIds = new Set(
+    [
+      state.resources[healthTokenKey]?.id,
+      ...(input.manifest.authenticationResources ?? [])
+        .filter((resource) => resource.key === healthTokenKey)
+        .map((resource) => resource.id),
+    ].filter((id): id is string => !!id),
+  );
   const tokenId = await prepareHealthToken(
     new PlatformAccessClient(tokenClient, accountId),
     state,
     spec.mode !== 'create',
     writeCheckpoint && save,
   );
+  previousTokenIds.delete(tokenId);
   for (const { key, destination } of reconciledHealthTargets(input.plan, state)) {
     const legacy = {
       type: 'self_hosted',
@@ -359,14 +380,27 @@ async function reconcilePlatformAccessHealthChecks(
       ],
     };
     const legacyFingerprint = createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
-    const expected = { ...legacy, policies: tokenId ? [platformHealthAccessPolicy(tokenId)] : [] };
-    const fingerprint = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
+    const expectedFor = (id: string) => ({
+      ...legacy,
+      policies: id ? [platformHealthAccessPolicy(id)] : [],
+    });
+    const fingerprintFor = (id: string) =>
+      createHash('sha256')
+        .update(JSON.stringify(expectedFor(id)))
+        .digest('hex');
+    const expected = expectedFor(tokenId);
+    const fingerprint = fingerprintFor(tokenId);
     let recorded = state.resources[key];
+    const previousTokenId = [...previousTokenIds].find(
+      (id) => recorded?.fingerprint === fingerprintFor(id),
+    );
     const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
     if (
       recorded &&
       (recorded.name !== name ||
-        (recorded.fingerprint !== fingerprint && recorded.fingerprint !== legacyFingerprint) ||
+        (recorded.fingerprint !== fingerprint &&
+          recorded.fingerprint !== legacyFingerprint &&
+          !previousTokenId) ||
         recorded.adopted)
     ) {
       throw new Error('platform: The recorded Access health exception changed identity or scope.');
@@ -452,7 +486,14 @@ async function reconcilePlatformAccessHealthChecks(
         [prior.require, prior.exclude].every(
           (rules) => rules === undefined || (Array.isArray(rules) && !rules.length),
         );
-      if (recorded.fingerprint !== legacyFingerprint || (policies.length && !legacyPolicy)) {
+      const replaceable =
+        !policies.length ||
+        (recorded.fingerprint === legacyFingerprint
+          ? legacyPolicy
+          : !!previousTokenId &&
+            policies.length === 1 &&
+            matchesHealthAccessPolicy(prior, previousTokenId));
+      if ((recorded.fingerprint !== legacyFingerprint && !previousTokenId) || !replaceable) {
         throw new Error(`platform: Unexpected Access health policy on ${destination}.`);
       }
       if (!writeCheckpoint) {
