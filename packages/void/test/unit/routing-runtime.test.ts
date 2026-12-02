@@ -1300,12 +1300,14 @@ describe('typed Pages and SSR execution', () => {
           headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
-      expect(decodePageData(await response.json())).toMatchObject({
+      const page = decodePageData(await response.json());
+      expect(page).toMatchObject({
         url,
         head: {
           meta: [{ property: 'og:image', content: 'https://app.test/app/preview.png' }],
         },
       });
+      expect(page).not.toHaveProperty('query');
     },
   );
   it('executes the real page loader and protocol', async () => {
@@ -1324,6 +1326,44 @@ describe('typed Pages and SSR execution', () => {
     );
     expect(decodePageData<{ props: unknown }>(await response.json()).props).toEqual({
       title: 'loaded',
+    });
+  });
+  it('publishes a validated query only when the page exports its loader schema', async () => {
+    const app = new Hono();
+    const query = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: () => ({ value: { page: 2 } }),
+      },
+    } satisfies StandardSchemaV1;
+    const loader = defineHandler.withValidator({ query })(() => ({}));
+    app.get(
+      '/raw',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({ exposeQuery: true, loader }),
+      }),
+    );
+    app.get(
+      '/parsed',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({ exposeQuery: true, query, loader }),
+      }),
+    );
+    const read = async (path: string) => {
+      const response = await app.request(path + '?page=2', {
+        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+      return decodePageData(await response.json());
+    };
+    const raw = await read('/raw');
+    expect(raw).toMatchObject({ url: '/raw?page=2' });
+    expect(raw).not.toHaveProperty('query');
+    expect(await read('/parsed')).toMatchObject({
+      url: '/parsed?page=2',
+      query: { page: 2 },
     });
   });
   it('wraps the page title with a titleTemplate from middleware headDefaults', async () => {

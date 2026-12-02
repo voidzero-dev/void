@@ -18,7 +18,7 @@ export default function Post(props) {
   </main>;
 }`;
 
-const LAYOUT = `import { Link, useLinkStatus, useParams, useRouter } from "@void/solid";
+const LAYOUT = `import { Link, useLinkStatus, usePageQuery, useParams, useRouter } from "@void/solid";
 import { Show, createEffect, createSignal } from "solid-js";
 function Mounted() {
   window.linkChildMounts = (window.linkChildMounts ?? 0) + 1;
@@ -26,6 +26,7 @@ function Mounted() {
 }
 export default function Layout(props) {
   const params = useParams();
+  const query = usePageQuery();
   const router = useRouter();
   const status = useLinkStatus(() => params.slug ? "/posts/b" : "/about");
   const [observed, setObserved] = createSignal([]);
@@ -44,6 +45,7 @@ export default function Layout(props) {
     <Link href="/posts" activeMatch="prefix">{({ active }) => active ? "Posts section" : "Other section"}</Link>
     <Link href="/posts/a"><Show when={true}><Mounted /></Show></Link>
     <p id="layout-slug">{params.slug}</p>
+    <output id="query-key-type">{typeof query.hasOwnProperty}</output>
     <output id="observed-slugs">{JSON.stringify(observed())}</output>
     <output id="status-runs">{JSON.stringify(statusRuns())}</output>
     <button onClick={async () => {
@@ -61,6 +63,7 @@ function pageData(slug: string | null) {
     props: { title: slug === null ? 'About' : `Post ${slug}` },
     params: slug === null ? {} : { slug },
     shared: {},
+    query: slug === 'b' ? { hasOwnProperty: 'next' } : {},
     url: slug === null ? '/about' : `/posts/${slug}`,
   };
 }
@@ -130,6 +133,7 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
     await page.waitForSelector('#app[data-hydrated="true"]');
     expect(await page.textContent('#slug')).toBe('a');
     expect(await page.textContent('#layout-slug')).toBe('a');
+    expect(await page.textContent('#query-key-type')).toBe('function');
     expect(await page.textContent('#link-current')).toBe('false');
     expect(await page.textContent('a[href="/posts"]')).toBe('Posts section');
 
@@ -141,6 +145,7 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
     await page.waitForFunction(() => document.getElementById('title')?.textContent === 'Post b');
     expect(await page.textContent('#slug')).toBe('b');
     expect(await page.textContent('#layout-slug')).toBe('b');
+    expect(await page.textContent('#query-key-type')).toBe('string');
     expect(await page.textContent('#link-current')).toBe('true');
     expect(await page.textContent('#observed-slugs')).toBe('["a","b"]');
 

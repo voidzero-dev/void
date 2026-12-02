@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
@@ -34,6 +35,18 @@ let browser: Browser;
 
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
+  writeFileSync(
+    join(fixture.root, 'pages/query-keys.svelte'),
+    `<script>
+import { usePageQuery, useRouter } from '@void/svelte';
+
+const query = usePageQuery();
+const router = useRouter();
+</script>
+
+<p id="query-keys">{Object.keys(query).join(',')}:{typeof query.hasOwnProperty}:{query.tag}</p>
+<button onclick={() => router.visit('/query-keys?hasOwnProperty=next&tag=new', { preserveState: true })}>Update query</button>`,
+  );
   browser = await launchPagesBrowser();
 });
 
@@ -117,6 +130,22 @@ describe('svelte-pages client (dev)', () => {
   afterAll(async () => {
     if (child) {
       await killChild(child);
+    }
+  });
+
+  it('preserves new query keys inherited from Object.prototype after navigation', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(`${DEV_BASE}/query-keys`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      expect(await page.textContent('#query-keys')).toBe(':function:');
+      await page.getByRole('button', { name: 'Update query' }).click();
+      await page.waitForFunction(() =>
+        document.querySelector('#query-keys')?.textContent?.endsWith(':new'),
+      );
+      expect(await page.textContent('#query-keys')).toBe('hasOwnProperty,tag:string:new');
+    } finally {
+      await page.context().close();
     }
   });
 

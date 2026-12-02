@@ -2,12 +2,15 @@ import { buildHeaders, isStaleBuild, PAGES_BUILD_HEADER, PAGES_PROTOCOL_VERSION 
 import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
+import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
+import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
+import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
   resolveHead,
@@ -39,6 +42,8 @@ export type PageObject = {
   component: string;
   props: Record<string, unknown>;
   params: Record<string, string>;
+  /** The loader's validated query when the page opts into sharing it. */
+  query?: Record<string, unknown>;
   shared: Record<string, unknown>;
   url: string;
   errors: Record<string, string> | null;
@@ -78,6 +83,13 @@ type PageRenderOptions = {
   renderMode?: PageRenderMode;
   /** Dev server build: rejected deferred props keep their raw error message. */
   dev?: boolean;
+  /**
+   * Whether the page publishes the query its loader validated. Off unless the
+   * page sets `export const exposeQuery = true`, since a schema's output can be
+   * data the loader never chose to send.
+   */
+  exposeQuery?: boolean;
+  querySchema?: StandardSchemaV1;
   boundaries?: {
     notFound?: string;
     notFoundErrors?: Array<string>;
@@ -361,6 +373,47 @@ function requestParams(c: CloudContext): Record<string, string> {
   return c.req.param() as Record<string, string>;
 }
 
+/**
+ * The query the page reads. Publishing a loader's validated values is opt-in:
+ * a schema can transform a value into something the loader never returned, and
+ * that must not reach the browser on its own.
+ */
+type ValidatedPageQuery = { schema: StandardSchemaV1; value: unknown };
+
+function exposedLoaderQuery(
+  query: ValidatedPageQuery | undefined,
+  schema: StandardSchemaV1 | undefined,
+): Record<string, unknown> | undefined {
+  if (schema && query?.schema !== schema) {
+    throw new TypeError(
+      'pages: exposeQuery requires the loader to validate with the exported query schema.',
+    );
+  }
+  const validated = query?.value;
+  if (isPlainObject(validated)) {
+    return validated;
+  }
+  if (
+    typeof validated === 'function' ||
+    (validated !== null && typeof validated === 'object' && !Array.isArray(validated))
+  ) {
+    throw new TypeError('pages: exposeQuery requires the query schema to return a plain object.');
+  }
+  return undefined;
+}
+
+/** Fail in dev with the reason, instead of a 500 from page serialization. */
+function assertSerializableQuery(componentId: string, query: Record<string, unknown>): void {
+  try {
+    serializePageData({ query });
+  } catch (cause) {
+    throw new Error(
+      `pages: '${componentId}' sets exposeQuery, but a value its query schema returned cannot be serialized. Keep class instances and functions out of the schema's output, or leave exposeQuery off.`,
+      { cause },
+    );
+  }
+}
+
 /** Extract props from a handler result, handling Response wrapping from withValidator */
 async function extractProps(result: unknown): Promise<Record<string, unknown>> {
   if (result instanceof Response) {
@@ -386,21 +439,47 @@ async function extractProps(result: unknown): Promise<Record<string, unknown>> {
 async function runLoader(
   handler: PageHandler,
   c: CloudContext,
-  render: (props: Record<string, unknown>) => Promise<Response>,
-  recover?: (error: unknown, response?: Response) => Promise<Response | undefined>,
-  ownsNotFoundBoundary = false,
+  render: (
+    props: Record<string, unknown>,
+    validatedQuery?: ValidatedPageQuery,
+  ) => Promise<Response>,
+  recover?: (
+    error: unknown,
+    response?: Response,
+    validatedQuery?: ValidatedPageQuery,
+  ) => Promise<Response | undefined>,
+  options?: { ownsNotFoundBoundary?: boolean; exposeQuery?: boolean; withoutActionKey?: boolean },
 ): Promise<Response> {
   if (!handler) {
     return render({});
   }
   return runPageHandler(handler, c, async (leaf) => {
     let result: unknown;
+    let validatedQuery: ValidatedPageQuery | undefined;
+    let queryUrl: string | undefined;
+    if (options?.withoutActionKey) {
+      // Strip the selector before validation. The remaining query is decoded
+      // the same way as on a GET.
+      const url = new URL(c.req.url);
+      url.search = searchWithoutActionKey(url.search);
+      queryUrl = url.href;
+    }
+    const validation: LoaderValidationOptions = {
+      queryUrl,
+      onQuery: options?.exposeQuery
+        ? (schema, value) => {
+            validatedQuery = { schema, value };
+          }
+        : undefined,
+    };
     try {
       // Always wrapped: even without a boundary, a loader's `c.notFound()`
       // decides the response and keeps the asset fallback out of the URL.
-      result = await withLoaderNotFoundDecision(c, ownsNotFoundBoundary, () => leaf(c));
+      result = await withLoaderNotFoundDecision(c, options?.ownsNotFoundBoundary === true, () =>
+        leaf(c, validation),
+      );
     } catch (error) {
-      const recovered = await recover?.(error);
+      const recovered = await recover?.(error, undefined, validatedQuery);
       if (recovered) {
         return recovered;
       }
@@ -411,7 +490,7 @@ async function runLoader(
         result.status === 404 &&
         !result.headers.get('Content-Disposition')?.includes('attachment')
       ) {
-        const recovered = await recover?.(undefined, result);
+        const recovered = await recover?.(undefined, result, validatedQuery);
         if (recovered) {
           return recovered;
         }
@@ -425,13 +504,13 @@ async function runLoader(
     try {
       props = await extractProps(result);
     } catch (error) {
-      const recovered = await recover?.(error);
+      const recovered = await recover?.(error, undefined, validatedQuery);
       if (recovered) {
         return recovered;
       }
       throw error;
     }
-    return render(props);
+    return render(props, validatedQuery);
   });
 }
 
@@ -525,6 +604,7 @@ async function renderPageFailure(
   getAssetTags: GetAssetTags,
   configHead: HeadConfig | undefined,
   options: PageRenderOptions | undefined,
+  validatedQuery?: ValidatedPageQuery,
 ): Promise<Response | undefined> {
   const httpError = isPageResponseError(error);
   const explicit = httpError ? error.getResponse() : original;
@@ -573,6 +653,19 @@ async function renderPageFailure(
   } catch (cause) {
     throw new Error('Unable to render Pages error boundary', { cause });
   }
+  const url = requestPathWithSearch(c);
+  let query: Record<string, unknown> | undefined;
+  if (validatedQuery) {
+    try {
+      const capturedQuery = exposedLoaderQuery(validatedQuery, options?.querySchema);
+      if (capturedQuery) {
+        serializePageData({ query: capturedQuery });
+        query = capturedQuery;
+      }
+    } catch {
+      // The recovery page can use raw values when the captured query cannot be published.
+    }
+  }
   const attempted = new Set<string>();
   for (const component of candidates) {
     if (!component || attempted.has(component)) {
@@ -585,7 +678,8 @@ async function renderPageFailure(
       props,
       shared,
       params: requestParams(c),
-      url: requestPathWithSearch(c),
+      ...(query && { query }),
+      url,
       errors: null,
       head: await boundaryPageHead(
         c,
@@ -666,12 +760,12 @@ async function renderPageFailure(
 function runPageHandler(
   handler: NonNullable<PageHandler>,
   c: CloudContext,
-  endpoint: (leaf: NonNullable<PageHandler>) => Promise<Response>,
+  endpoint: (leaf: HandlerLeaf) => Promise<Response>,
 ): Promise<Response> {
   const composition = getHandlerComposition(handler);
   return composition
     ? executeComposedHandler(c, composition.middlewares, () => endpoint(composition.leaf))
-    : endpoint(handler);
+    : endpoint((context) => handler(context));
 }
 
 interface FormValidationErrors {
@@ -869,13 +963,22 @@ async function runPageGet(
     return legacyPageResponse(c);
   }
 
-  const recover = (error: unknown, response?: Response) =>
-    renderPageFailure(c, error, response, renderFn, getAssetTags, configHead, options);
+  const recover = (error: unknown, response?: Response, validatedQuery?: ValidatedPageQuery) =>
+    renderPageFailure(
+      c,
+      error,
+      response,
+      renderFn,
+      getAssetTags,
+      configHead,
+      options,
+      validatedQuery,
+    );
   // Recovery runs within the loader leaf, leaving composed middleware in control.
   return runLoader(
     handler,
     c,
-    async (props) => {
+    async (props, validatedQuery) => {
       try {
         // Read at render time so per-route middleware can set them before next()
         const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
@@ -899,12 +1002,15 @@ async function runPageGet(
           }
         }
 
+        const url = requestPathWithSearch(c);
+        const query = exposedLoaderQuery(validatedQuery, options?.querySchema);
         const pageObj: PageObject = {
           component: componentId,
           props: immediateProps,
           params: requestParams(c),
+          ...(query && { query }),
           shared,
-          url: requestPathWithSearch(c),
+          url,
           errors: null,
           ...(head && { head }),
           ...(hasDeferred && {
@@ -912,6 +1018,9 @@ async function runPageGet(
             deferredKeys,
           }),
         };
+        if (options?.dev && query) {
+          assertSerializableQuery(componentId, query);
+        }
 
         // Island pages always render HTML — no Inertia JSON navigation
         if (renderMode !== 'island' && isPagesRequest(c)) {
@@ -1003,7 +1112,7 @@ async function runPageGet(
           assetTags,
         );
       } catch (error) {
-        const recovered = await recover(error);
+        const recovered = await recover(error, undefined, validatedQuery);
         if (recovered) {
           return recovered;
         }
@@ -1011,7 +1120,10 @@ async function runPageGet(
       }
     },
     recover,
-    options?.boundaries?.notFound !== undefined,
+    {
+      ownsNotFoundBoundary: options?.boundaries?.notFound !== undefined,
+      exposeQuery: options?.exposeQuery,
+    },
   );
 }
 
@@ -1081,20 +1193,28 @@ async function runPageMutation(
   function buildMutationPageObj(
     props: Record<string, unknown>,
     errors: Record<string, string> | null,
+    validatedQuery: ValidatedPageQuery | undefined,
   ): PageObject {
     const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
     const middlewareHead = c.get('headDefaults');
     const pageHead = headFn ? headFn(c, props) : undefined;
     const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
-    return {
+    const url = requestPathWithSearch(c, hasActionKey(c.req.raw));
+    const query = exposedLoaderQuery(validatedQuery, options?.querySchema);
+    const page: PageObject = {
       component: componentId,
       props,
       params: requestParams(c),
+      ...(query && { query }),
       shared,
-      url: requestPathWithSearch(c, hasActionKey(c.req.raw)),
+      url,
       errors,
       ...(head && { head }),
     };
+    if (options?.dev && query) {
+      assertSerializableQuery(componentId, query);
+    }
+    return page;
   }
 
   // Errors from re-running the loader, which are not the action's.
@@ -1106,22 +1226,31 @@ async function runPageMutation(
       return legacyPageResponse(c, errors);
     }
     try {
-      return await runLoader(getHandler, c, async (props) => {
-        const pageObj = buildMutationPageObj(stripDeferred(props), errors);
-        varyPagesResponse(c);
-        if (isPagesRequest(c)) {
-          return pageJsonResponse(c, pageObj);
-        }
-        const { html, assetTags } = await renderPageHtml(
-          c,
-          pageObj,
-          componentId,
-          renderMode,
-          renderFn,
-          getAssetTags,
-        );
-        return renderedResponse(c, html, 'text/html; charset=utf-8', assetTags);
-      });
+      return await runLoader(
+        getHandler,
+        c,
+        async (props, validatedQuery) => {
+          const pageObj = buildMutationPageObj(stripDeferred(props), errors, validatedQuery);
+          varyPagesResponse(c);
+          if (isPagesRequest(c)) {
+            return pageJsonResponse(c, pageObj);
+          }
+          const { html, assetTags } = await renderPageHtml(
+            c,
+            pageObj,
+            componentId,
+            renderMode,
+            renderFn,
+            getAssetTags,
+          );
+          return renderedResponse(c, html, 'text/html; charset=utf-8', assetTags);
+        },
+        undefined,
+        {
+          exposeQuery: options?.exposeQuery,
+          withoutActionKey: options?.exposeQuery && hasActionKey(c.req.raw),
+        },
+      );
     } catch (e) {
       if (e instanceof Error) {
         rerenderErrors.add(e);

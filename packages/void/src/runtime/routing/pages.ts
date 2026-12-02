@@ -16,6 +16,7 @@ import {
   recoverPageHttpException,
 } from '../../pages/protocol.ts';
 import { decodePagePath } from '../../pages/url.ts';
+import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
@@ -29,6 +30,9 @@ type PageModule = {
   head?: PageGetArguments[1];
   action?: Parameters<typeof handlePageMutation>[0];
   actions?: Record<string, Parameters<typeof handlePageMutation>[0]>;
+  /** The page publishes its loader's validated query to the browser. */
+  exposeQuery?: boolean;
+  query?: StandardSchemaV1;
 };
 export type PageRouteOptions = {
   load?: () => Promise<PageModule>;
@@ -165,6 +169,13 @@ export function createNamedActionMarker(matchedRoutes: MatchedRoutes): Middlewar
     await next();
   };
 }
+function exposedPageQuery(mod: PageModule) {
+  const query = mod.query;
+  const exposeQuery =
+    mod.exposeQuery === true && typeof query?.['~standard']?.validate === 'function';
+  return { exposeQuery, querySchema: exposeQuery ? query : undefined };
+}
+
 export function createPageGetHandler(options: PageRouteOptions): (c: Context) => Promise<Response> {
   const handler = markRouteHandler(async (context: Context) => {
     if (!preparePageRequest(context, options)) {
@@ -189,7 +200,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        withBoundaryHeads(options),
+        { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
       );
     } catch (error) {
       const response = await recoverPageHttpException(
@@ -263,7 +274,7 @@ export function createPageMutationHandler(
       options.render,
       options.assets,
       options.headConfig ?? undefined,
-      withBoundaryHeads(options),
+      { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
     );
   };
   if (options.namedActions) {

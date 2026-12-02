@@ -337,7 +337,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
     setup() {
       provide("__void_shared", reactive(pageObj.shared || {}));
       provide("__void_params", reactive(pageObj.params || {}));
-      provide("__void_router", createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl));
+      provide("__void_router", createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query));
       provide("__void_navigation", idleNavigationState());
       return () => {
         patchProps(PageComponent, pageObj.props);
@@ -397,13 +397,15 @@ import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, re
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
 import { PageErrorBoundary } from "@void/vue/pages-boundary";
-import { pageBoundarySlots, showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
 
 const shared = reactive({});
 const params = reactive({});
+const queryState = shallowRef({ values: {} });
+const query = createLivePageQuery(() => queryState.value.values);
 const currentComponent = shallowRef(null);
 const currentLayouts = shallowRef([]);
 const currentProps = shallowRef({});
@@ -433,6 +435,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         if (!options?.preserveState) currentPageKey.value++;
         replaceRecord(shared, pageData.shared || {});
         replaceRecord(params, pageData.params || {});
+        queryState.value = { values: pageData.query || {} };
         currentProps.value = pageData.props;
         currentLayouts.value = layouts;
         currentComponent.value = comp;
@@ -457,12 +460,13 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     },
   }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(); throw error; });
 
-const reactiveRouter = createRouterFacade(router, () => routeUrl.value, () => params);
+const reactiveRouter = createRouterFacade(router, () => routeUrl.value, () => params, () => query);
 
 setActionRouter(reactiveRouter);
 
 Object.assign(shared, initialPageData.shared || {});
 replaceRecord(params, initialPageData.params || {});
+queryState.value = { values: initialPageData.query || {} };
 currentPageId = initialPageData.component;
 currentProps.value = initialPageData.props;
 currentComponent.value = initialComponent;
