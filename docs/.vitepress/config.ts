@@ -252,6 +252,8 @@ export default extendConfig(
     },
 
     themeConfig: {
+      variant: 'void',
+
       editLink: {
         pattern: 'https://github.com/voidzero-dev/void/edit/main/docs/:path',
         text: 'Suggest changes to this page',

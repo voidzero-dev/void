@@ -82,19 +82,6 @@
   }
 }
 
-:root {
-  --color-brand: #4f30e8;
-}
-
-:root.dark:not([data-theme]),
-:root[data-theme='dark'] {
-  --color-brand: #7d88ff;
-}
-
-:root[data-theme='light'] {
-  --color-brand: #4f30e8;
-}
-
 .dark .aside-credit-logo-dark {
   display: none !important;
 }

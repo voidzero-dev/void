@@ -1,5 +1,7 @@
-import monoIcon from '@assets/icons/vite-mono.svg';
-import footerBg from '@assets/viteplus/footer-background.jpg';
+import monoIcon from '@assets/icons/void-mono.svg';
+import logoDark from '@assets/logos/void-dark.svg';
+import logoLight from '@assets/logos/void-light.svg';
+import footerBg from '@assets/void/footer-background.jpg';
 import BaseTheme, { themeContextKey } from '@voidzero-dev/vitepress-theme';
 import type { Theme } from 'vitepress';
 import { h } from 'vue';
@@ -10,8 +12,6 @@ import DocFooter from './DocFooter.vue';
 import FileTree from './FileTree.vue';
 import PagesFileTree from './PagesFileTree.vue';
 import RoutesFileTree from './RoutesFileTree.vue';
-import logoDark from './void-dark.svg';
-import logoLight from './void-light.svg';
 import VoidAppFileTree from './VoidAppFileTree.vue';
 import voidzeroLogoDark from './voidzero-logo-dark.svg';
 import voidzeroLogoLight from './voidzero-logo-light.svg';
@@ -67,6 +67,7 @@ export default {
     app.component('PagesFileTree', PagesFileTree);
     app.component('RoutesFileTree', RoutesFileTree);
     app.component('VoidAppFileTree', VoidAppFileTree);
+    // The same assets as the theme's `src/void.ts` entry, which TypeScript cannot resolve under NodeNext.
     app.provide(themeContextKey, {
       logoDark,
       logoLight,
