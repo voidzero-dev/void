@@ -173,18 +173,31 @@ type NamedQueryKeys<T> = T extends object
 type NamedRouteQueryKeys<P> = P extends keyof PageQueryMap
   ? NamedQueryKeys<PageQueryMap[P]['input']>
   : never;
-type ClosedRouteQueryPath<P> = P extends keyof PageQueryMap
+type RouteQueryIndexes<P> = P extends keyof PageQueryMap
   ? string extends QueryKeys<PageQueryMap[P]['input']>
+    ? string | number
+    : Extract<number, QueryKeys<PageQueryMap[P]['input']>>
+  : string | number;
+type RouteWithoutQueryIndex<P, Key> = P extends RoutePath
+  ? Key extends RouteQueryIndexes<P>
     ? never
-    : number extends QueryKeys<PageQueryMap[P]['input']>
-      ? never
-      : P
+    : P
   : never;
+type QueryKeysForPaths<P> =
+  | NamedRouteQueryKeys<P>
+  | ([RouteWithoutQueryIndex<P, number>] extends [never] ? number : never);
+type QueryValueForKey<Q, K> = K extends keyof Q
+  ? Q[K]
+  : K extends number
+    ? `${K}` extends keyof Q
+      ? Q[`${K}`]
+      : never
+    : never;
 
 // Narrow each branch first so a dictionary's value types stay correlated. A
 // field is only required when the schema names it explicitly.
 type NarrowRouteQuery<Q, Keys extends PropertyKey> = Q extends object
-  ? Pick<Q, Keys & NamedQueryKeys<Q>> & { [K in Keys]?: K extends keyof Q ? Q[K] : never }
+  ? Pick<Q, Keys & NamedQueryKeys<Q>> & { [K in Keys]?: QueryValueForKey<Q, K> }
   : Q;
 type NarrowRouteQueryOptions<Options, Keys extends PropertyKey> = {
   [K in keyof Options]: NarrowRouteQuery<Options[K], Keys>;
@@ -192,9 +205,9 @@ type NarrowRouteQueryOptions<Options, Keys extends PropertyKey> = {
 type RouteQueryOptionsForPaths<P, Paths = P> = P extends RoutePath
   ? [Paths] extends [P]
     ? RouteQueryOptionsForPath<P>
-    : [ClosedRouteQueryPath<Paths>] extends [never]
+    : [RouteWithoutQueryIndex<Paths, string>] extends [never]
       ? RouteQueryOptionsForPath<P>
-      : NarrowRouteQueryOptions<RouteQueryOptionsForPath<P>, NamedRouteQueryKeys<Paths>>
+      : NarrowRouteQueryOptions<RouteQueryOptionsForPath<P>, QueryKeysForPaths<Paths>>
   : never;
 
 // The query must work for every possible path. Keep unions within each schema.

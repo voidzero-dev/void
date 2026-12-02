@@ -598,13 +598,18 @@ it('preserves dictionary branches when a union destination narrows their keys', 
 });
 
 it('preserves numeric index signatures', () => {
-  const result = typecheck([page('/levels', 'levels.server.ts')], {
-    'pages/levels.server.ts': pageWithSchema("Record<number, 'on' | 'off'>", '{}'),
+  const result = typecheck([page('/levels', 'levels.server.ts'), page('/free', 'free.server.ts')], {
+    'pages/levels.server.ts': pageWithSchema("{ [key: number]: 'on' | 'off'; q?: string }", '{}'),
+    'pages/free.server.ts': plainLoader,
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
+      "declare const path: '/levels' | '/free';",
       "routeUrl('/levels', { query: { 0: 'on' } });",
+      "routeUrl(path, { query: { 0: 'on', q: 'word' } });",
       '// @ts-expect-error invalid is outside the allowed values',
       "routeUrl('/levels', { query: { 0: 'invalid' } });",
+      '// @ts-expect-error only q is a named query key',
+      "routeUrl(path, { query: { q: 'word', typo: 'off' } });",
     ].join('\n'),
   });
   expectClean(result, result);
