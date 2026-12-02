@@ -179,7 +179,7 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
       .map((file) => readFileSync(join(pg, 'dist', 'ssr', file), 'utf8'))
       .join('\n');
     const queueIndex = worker.match(
-      new RegExp(String.raw`\b([\w$]+)\s*=\s*\{\s*"${WORKER_NAME}-demo-queue":\s*0\b`),
+      new RegExp(String.raw`(?<![\w$])([\w$]+)\s*=\s*\{\s*"${WORKER_NAME}-demo-queue":\s*0\b`),
     )?.[1];
     expect(queueIndex).toBeDefined();
     expect(worker).toContain(`Object.hasOwn(${queueIndex},`);
