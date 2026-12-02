@@ -38,6 +38,18 @@ describe('custom image renderer settings', () => {
     new OgImageResponse(input, { renderer: optionalRenderer });
   });
 
+  it('preserves the required fields of each renderer option variant', () => {
+    type Options = { mode: 'custom'; palette: Array<string> } | { mode: 'preset'; theme: string };
+    const renderer: ImageRenderer<'Brand', Uint8Array, Options> = async () => new Uint8Array();
+    const input = html`<div>Hello</div>`;
+    void renderOgImage(input, { renderer: [renderer, { mode: 'custom', palette: ['red'] }] });
+    void renderOgImage(input, { renderer: [renderer, { mode: 'preset', theme: 'dark' }] });
+    // @ts-expect-error Custom mode requires the palette.
+    void renderOgImage(input, { renderer: [renderer, { mode: 'custom' }] });
+    // @ts-expect-error The palette belongs to custom mode.
+    void renderOgImage(input, { renderer: [renderer, { mode: 'preset', palette: ['red'] }] });
+  });
+
   it('ties custom font data to passing that renderer', () => {
     const input = html`<div>Hello</div>`;
     const fonts = [{ name: 'Brand' as const, data: { opaqueId: 1 } }];
