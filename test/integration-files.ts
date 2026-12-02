@@ -19,10 +19,20 @@ export const integrationTestDirs: ReadonlyArray<string> = [
 export function listIntegrationTestFiles(workspaceRoot: string): Array<string> {
   const duration = (file: string) => integrationTimings[file] ?? 5000;
   return integrationTestDirs
-    .flatMap((dir) =>
-      readdirSync(join(workspaceRoot, dir), { recursive: true, encoding: 'utf8' })
-        .map((entry) => `${dir}/${entry.replaceAll('\\', '/')}`)
-        .filter((file) => file.endsWith('.test.ts')),
-    )
+    .flatMap((dir) => listTestFiles(workspaceRoot, dir))
     .sort((a, b) => duration(b) - duration(a) || a.localeCompare(b));
+}
+
+// A cached task's inputs include the files it touches while loading the root config, which
+// calls this. A recursive `readdirSync` stats every entry, so each integration test file became
+// an input of every cached test task and one edited file reran them all. Typed directory
+// entries come from the listings alone.
+function listTestFiles(workspaceRoot: string, dir: string): Array<string> {
+  return readdirSync(join(workspaceRoot, dir), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      return listTestFiles(workspaceRoot, path);
+    }
+    return entry.isFile() && entry.name.endsWith('.test.ts') ? [path] : [];
+  });
 }
