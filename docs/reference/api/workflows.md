@@ -9,10 +9,10 @@ Import the Workflow helpers from `void/workflows` in server code. The [Workflows
 
 ## `defineWorkflow(definition)` {#defineworkflow-definition}
 
-Pass a `run` method to `defineWorkflow()`. You can also supply `params` and `name`. Default-export the definition from a module in `workflows/` and import it wherever you want to start an instance.
+Default-export the definition from a file in `workflows/`. Only `run` is required:
 
 - **`run(event, step, { env, ctx })`** receives the instance event, Cloudflare's `WorkflowStep`, your app's typed Worker bindings, and its execution context. The value you return is available as `output` on the completed instance's status.
-- **`params`** accepts a Standard Schema. Callers send its input type. Void validates the payload when the instance starts and passes the schema's output to `run` as `event.payload`. For example, a schema can accept a timestamp string and give your handler a `Date`. The same rule applies when Cloudflare starts an instance outside Void.
+- **`params`** accepts a Standard Schema. Callers send its input type. Void validates the payload when the instance starts and passes the schema's output to `run` as `event.payload`. Validation also applies to instances started through Cloudflare.
 - **`name`** pins the resource identity when you rename or move the file. Run `void info` to see which name to use.
 
 With no schema, annotate the event as `WorkflowEvent<MyParams>` or supply the type as `defineWorkflow<MyParams>()`. The default environment type is `CloudBindings`, just like `c.env` in a route. You can supply your own environment type with `defineWorkflow<MyParams, MyEnv>()`.
@@ -25,7 +25,7 @@ Use `defineWorkflowEntrypoint({ class: MyWorkflow })` to register a native Cloud
 
 ## `WorkflowApi` {#workflowapi}
 
-Both helpers return a definition with these members.
+Use the default export to start instances or get an existing one:
 
 | Member                           | What you can do                                                                                                |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -35,7 +35,7 @@ Both helpers return a definition with these members.
 | `get(id)`                        | Get an instance to read its status, send it an event, pause, resume, restart, or terminate it.                 |
 | `class`                          | Access the registered entrypoint class.                                                                        |
 
-Both batch forms return `{ created, errors }`. For example, if an ID already exists, Cloudflare reports that entry's `index`, `id`, `code`, and `message` in `errors`. A successfully created instance can still fail when it runs. [Cloudflare batch API](https://developers.cloudflare.com/workflows/build/workers-api/#createbatch)
+Both batch forms return `{ created, errors }`. Check `errors` for entries that could not start; each includes its `index`, `id`, `code`, and `message`. Use `status()` on a created instance to check the outcome of its run. See the [Cloudflare batch API](https://developers.cloudflare.com/workflows/build/workers-api/#createbatch).
 
 You can pass an explicit binding as the first argument to `create()`, `createBatch()`, or `get()`. After `void prepare`, TypeScript checks calls such as `PublishPost.create(c.env.WORKFLOW_PUBLISH_POST, { params })` against the Workflow's input type.
 

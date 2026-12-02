@@ -51,7 +51,13 @@ void platform security model <project-id> <model-id|--default> [--accept-provide
 
 **Models.** Accept the provider notice with `--accept-provider-notice` when choosing a third-party model. To bill your own OpenAI or Anthropic account, pipe the key from your password manager to `models --provider <name> --key-stdin --yes`. Void saves it after a successful test call. Use `--remove-key` to switch back. See [Use your own provider key](/guide/platform/administration/security-audits#own-provider-key).
 
-**Scan limits.** Set `--concurrency` to the number of scans the platform can run at once. Each Cloudflare model runs one scan at a time, so additional slots can serve different models. Set `--scan-timeout` in minutes (5 to 60, default 60). `--scan-input-tokens` caps the input tokens one scan may send, cached ones included. `--scan-calls` caps the model calls of one scan (10 to 500, default 500). `--scan-usd` sets the [spend limit](/guide/platform/administration/security-audits#scan-spend-limit) of every scan; `auto` prices it from the token limits.
+| Scan limit            | What it controls                                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--concurrency`       | Scans running at once. Each Cloudflare model runs one at a time.                                                             |
+| `--scan-timeout`      | Minutes per scan: 5–60 (default 60).                                                                                         |
+| `--scan-input-tokens` | Input tokens per scan, including cached tokens.                                                                              |
+| `--scan-calls`        | Model calls per scan: 10–500 (default 500).                                                                                  |
+| `--scan-usd`          | [Spend limit per scan](/guide/platform/administration/security-audits#scan-spend-limit). Use `auto` for model-based pricing. |
 
 **Budget.** Run `void platform security budget` to see this month’s spend and caps. Use `--platform-usd` to enable a platform cap or `--project-default-usd` to enable default project caps. Turn off the default with `--project-caps off`.
 
@@ -77,9 +83,9 @@ Use `--page` and `--limit` (up to 100) to page through findings, oldest first. F
 
 To update several findings together, separate their IDs with commas. Void checks every ID before applying the change.
 
-`rescan` runs a full scan of the live deployment. It tells you which model it uses and the [scan's spend limit](/guide/platform/administration/security-audits#scan-spend-limit), then asks before it starts. Monthly caps apply to rescans too. `--client-assets` also reviews the sources of the project's client bundles from the source maps deployed with them. Project admins can start the same scan with `void project security scan`.
+`rescan` reviews the full live deployment and shows the model and [spend limit](/guide/platform/administration/security-audits#scan-spend-limit) before starting. Add `--client-assets` to review client code from deployed source maps. Project admins can run the same scan with `void project security scan`. Monthly caps apply.
 
-Turning security audits on scans nothing that is already live. `backfill` scans each live deployment in scope that has never been scanned, up to 50 projects at a time; run it again for the rest. `--plan` shows how many projects it reaches and the total of the scans' spend limits. A deployment whose code is no longer stored cannot be scanned; the preview counts these, and the next deploy of each project scans it.
+Use `backfill --plan` to see how many existing deployments need a first scan and the total of their spend limits. Run `backfill` for up to 50 projects at a time. If the platform no longer has the code, it reports that deployment and scans the project on its next deploy.
 
 `sweeps on` reviews every live app in full on a schedule, with a deeper review than a deploy scan: a project is swept when it has had no full scan for `--every-days` days (7 to 90, default 30). A few sweeps start each hour, so deploy scans keep moving. Projects whose live code is no longer stored are not swept until they deploy again. Sweeps are off by default; each one costs more than a deploy scan, and the monthly caps apply.
 

@@ -1,20 +1,19 @@
 # ImageResponse Playground
 
-Live examples for the built-in [`void/image`](https://void.cloud/guide/image-generation) renderer.
-The dev server uses local Chromium, so system fonts and emoji may look different from Cloudflare Browser Run.
-
-From the repository root:
+Run the [`void/image`](https://void.cloud/guide/image-generation) examples from the repository root:
 
 ```sh
 vp run --filter ./playground/image-gen dev
 ```
 
+Open `/examples/article` and switch between the short and long titles to see how the card wraps. `/og/article/hello` serves the PNG itself. The dev server uses local Chromium, so fonts and emoji can look different on Cloudflare Browser Run.
+
 ## Prerendering
 
-The playground uses `output: 'static'`, so `/prerendered` renders an image during the build. To check it:
+Build the playground to render a PNG before serving a request:
 
 ```sh
 vp run --filter ./playground/image-gen build
 ```
 
-The build logs `[void] prerender prerendered.html` and fails if the page can't render. `dist/client/prerendered.html` contains the image as a `data:image/png` URL and the build time. Pages with a loader still run in the Worker, so `/prerendered` in dev and preview renders again on each request.
+Open `playground/image-gen/dist/client/prerendered.html` to see the embedded PNG and the build time. In dev and preview, visiting `/prerendered` runs the loader again.

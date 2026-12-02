@@ -127,15 +127,13 @@ For Access credentials, Hyperdrive permissions, readiness, and rollback, see [Cl
 
 ## `void deploy --platform cloudflare --preview <name>` {#void-deploy-preview}
 
-Deploy a static site or SPA to a named [Cloudflare Preview](https://developers.cloudflare.com/workers/previews/) of the same Worker. Production traffic, routes and schedules are unchanged.
+Deploy a static site or SPA to a separate URL on its existing Worker. You can share the preview without changing production traffic, routes, or schedules:
 
 ```sh
 void deploy --platform cloudflare --preview pr-64
 ```
 
-Use the same `--dir` and `--spa` flags as your production deploy. Add `--skip-build` or `--dir` to reuse an earlier build.
-
-A Preview keeps its URL across deploys: `https://<name>-<worker>.<subdomain>.workers.dev`.
+Use the same `--dir` and `--spa` settings you use for production. To reuse build output, pass `--skip-build` or point `--dir` at the built site.
 
 Before the first preview:
 
@@ -144,11 +142,11 @@ Before the first preview:
 - Pin the account with `cloudflare.account_id` (`account_id` in `wrangler.jsonc`) or `CLOUDFLARE_ACCOUNT_ID`.
 - Workers that serve only routes or custom domains need `preview_urls: true`.
 
-Only static sites and SPAs can deploy a preview. A static preview gets none of the Worker's bindings, vars or secrets.
+Static previews have no access to the Worker’s bindings, variables, or secrets.
 
 Use lowercase letters, digits and single hyphens, starting with a letter. `<name>-<worker>` must fit in 63 characters. Name previews after the pull request, such as `pr-64`.
 
-With `--json`, stdout carries one JSON object on a single line (shown formatted here):
+Use `--json` in CI to get the preview URL:
 
 ```json
 {
@@ -161,16 +159,7 @@ With `--json`, stdout carries one JSON object on a single line (shown formatted 
 }
 ```
 
-| Field           | Type             | Meaning                                  |
-| --------------- | ---------------- | ---------------------------------------- |
-| `type`          | `"preview"`      | Record type                              |
-| `workerName`    | `string`         | The Worker the preview belongs to        |
-| `previewName`   | `string`         | The name passed to `--preview`           |
-| `previewUrl`    | `string`         | Serves the latest deploy of this preview |
-| `deploymentId`  | `string`         | This deployment                          |
-| `deploymentUrl` | `string \| null` | Serves only this deployment, right away  |
-
-`previewUrl` can take a few seconds to switch to the new deploy, so test `deploymentUrl` in the same job. On failure, stdout is empty and the exit code is not 0; read stderr.
+Share `previewUrl` with reviewers. It stays the same for a given name and can take a few seconds to serve the latest deploy. Use `deploymentUrl` in the same CI job when available: it points directly to that deployment and can be `null`. On failure the command exits nonzero, writes the error to stderr, and leaves stdout empty.
 
 Preview URLs are public. Protect them with [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) when needed. Workers Free allows 100 previews per Worker and Workers Paid 500; beyond that, Cloudflare deletes the one deployed to least recently.
 

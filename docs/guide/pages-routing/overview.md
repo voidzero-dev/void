@@ -486,7 +486,7 @@ A `data-void-pending` you pass to `Link` replaces the computed value. For a load
 
 ### Reading link status
 
-Use `useLinkStatus(href, options?)` when a surrounding component needs a link’s state, such as a sidebar item that highlights its whole row. Pass the same `href`, `method`, `data`, and `activeMatch` as the `Link`:
+To highlight a whole sidebar row, read `active` in the parent with `useLinkStatus()`. Give it the same destination and matching options as the link:
 
 ::: code-group
 
@@ -554,7 +554,7 @@ function SidebarItem(props: { href: Href; label: string }) {
 
 :::
 
-For content inside a `Link`, read the same state from its children:
+If only the link label changes, read `pending` from the link itself:
 
 ::: code-group
 
@@ -580,7 +580,7 @@ For content inside a `Link`, read the same state from its children:
 
 :::
 
-See [Link status](../../reference/api/pages.md#link-status) for reactive inputs and how to match a list of destinations.
+When a visit to `/users` finishes, the label changes back to “Users”. See [Link status](../../reference/api/pages.md#link-status) to match several destinations.
 
 ### Prefetching
 
@@ -607,52 +607,28 @@ Void manages scroll position for Pages automatically:
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch entirely.
 
-To open back/forward navigation and reloads like a new navigation, at the hash target or the top of the page, pass `scrollRestoration: false` to the adapter plugin:
+To scroll to the top (or to the URL’s hash) on Back, Forward, and reload, pass `scrollRestoration: false` to the adapter you already use in your Vite `plugins` list:
 
 ::: code-group
 
-```ts [React]
-// vite.config.ts
-import { voidReact } from '@void/react/plugin';
-import { defineConfig } from 'vite';
-import { voidPlugin } from 'void';
-
-export default defineConfig({
-  plugins: [voidPlugin(), voidReact({ scrollRestoration: false })],
-});
+```diff [React]
+- plugins: [voidPlugin(), voidReact()],
++ plugins: [voidPlugin(), voidReact({ scrollRestoration: false })],
 ```
 
-```ts [Vue]
-// vite.config.ts
-import { voidVue } from '@void/vue/plugin';
-import { defineConfig } from 'vite';
-import { voidPlugin } from 'void';
-
-export default defineConfig({
-  plugins: [voidPlugin(), voidVue({ scrollRestoration: false })],
-});
+```diff [Vue]
+- plugins: [voidPlugin(), voidVue()],
++ plugins: [voidPlugin(), voidVue({ scrollRestoration: false })],
 ```
 
-```ts [Svelte]
-// vite.config.ts
-import { voidSvelte } from '@void/svelte/plugin';
-import { defineConfig } from 'vite';
-import { voidPlugin } from 'void';
-
-export default defineConfig({
-  plugins: [voidPlugin(), voidSvelte({ scrollRestoration: false })],
-});
+```diff [Svelte]
+- plugins: [voidPlugin(), voidSvelte()],
++ plugins: [voidPlugin(), voidSvelte({ scrollRestoration: false })],
 ```
 
-```ts [Solid]
-// vite.config.ts
-import { voidSolid } from '@void/solid/plugin';
-import { defineConfig } from 'vite';
-import { voidPlugin } from 'void';
-
-export default defineConfig({
-  plugins: [voidPlugin(), voidSolid({ scrollRestoration: false })],
-});
+```diff [Solid]
+- plugins: [voidPlugin(), voidSolid()],
++ plugins: [voidPlugin(), voidSolid({ scrollRestoration: false })],
 ```
 
 :::

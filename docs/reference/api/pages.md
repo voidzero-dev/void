@@ -30,7 +30,7 @@ See [Typed navigation](../../guide/pages-routing/overview.md#typed-navigation) f
 
 ## Link status
 
-All four adapters export `useLinkStatus(href, options?)`. Pass the same `href`, `method`, `data`, and `activeMatch` you would give a `Link`. The `LinkStatus` result contains three booleans.
+`useLinkStatus(href, options?)` returns the same `current`, `active`, and `pending` values that `Link` gives its children. To track a particular link, pass its `href`, `method`, `data`, and `activeMatch`.
 
 | Field     | When it is true                                                                                                                                                |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -45,7 +45,7 @@ All four adapters export `useLinkStatus(href, options?)`. Pass the same `href`, 
 | Svelte  | `status.active` (destructuring reads the values only once)    | Pass getters for changing inputs.         |
 | Solid   | `status().active`                                             | Pass accessors for changing inputs.       |
 
-For a list of destinations, use `isLinkActive(router, href, options?)` and `isLinkPending(router, navigation, href, options?)`, which take the same options. Get `router` and `navigation` from `useRouter()` and `useNavigation()`:
+To find which section of a menu is active, use `isLinkActive(router, href, options?)`:
 
 ```ts
 import { isLinkActive, useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
@@ -62,7 +62,7 @@ const activeLabel = () =>
   sections.find(({ href }) => isLinkActive(router, href, { activeMatch: 'prefix' }))?.label;
 ```
 
-Call `activeLabel()` where your framework tracks changes: during render in React, in the template or a `computed()` in Vue, in markup or `$derived()` in Svelte, and in JSX or a `createMemo()` in Solid.
+Read `activeLabel()` during render so the label follows navigation. To match the pending destination instead, call `isLinkPending(router, navigation, href, options?)` with the result of `useNavigation()`.
 
 ## Prefetching {#prefetching}
 
@@ -123,7 +123,12 @@ On GET links, `data` adds query parameters to the rendered `href`. Primitive val
 
 ## Shared plugin options
 
-All four adapter plugins accept [`prefetch`](#prefetching), [`viewTransitions`](../../guide/pages-routing/view-transitions.md) to enable animated navigation, [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) to restore the saved scroll position on back/forward and reload (default `true`), and [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy) to control reloading after a deployment (default `true`).
+| Option                                                                          | What it controls                                                                    |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [`prefetch`](#prefetching)                                                      | When to load a page before the visitor follows its link.                            |
+| [`viewTransitions`](../../guide/pages-routing/view-transitions.md)              | Animations between pages.                                                           |
+| [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) | Restore the saved position on Back, Forward, and reload. Defaults to `true`.        |
+| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload after a deployment when the old page can no longer load. Defaults to `true`. |
 
 ## `@void/vue` {#void-vue}
 

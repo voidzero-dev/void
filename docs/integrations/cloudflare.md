@@ -167,16 +167,16 @@ Set this variable in the shell or CI environment running `void deploy`. Use an e
 
 ### Pull request previews
 
-Give each pull request its own URL with [Cloudflare Previews](https://developers.cloudflare.com/workers/previews/). A preview belongs to the same Worker but never receives production traffic.
+Give each pull request for your static site or SPA a stable preview URL. Deploy to the same name after each push; delete it when the pull request closes:
 
 ```sh
 void deploy --platform cloudflare --preview pr-64 --json        # create or update
 void project preview delete pr-64 --platform cloudflare         # remove
 ```
 
-Deploy production once first and set the Worker name (`cloudflare.name`, or `name` in `wrangler.jsonc`). The token needs **Workers Scripts: Edit** (part of **Workers → Editor**), since the Worker already exists, and `CLOUDFLARE_ACCOUNT_ID` pins the account. The preview job runs the pull request's code with this token, which can also deploy production. Pull requests from forks and Dependabot get no preview.
+Deploy the site to production once, then configure the [Worker name and account](../reference/cli/deploy.md#void-deploy-preview) in CI. The token needs **Workers Scripts: Edit** and can also deploy production. Only run the preview job for trusted code; the workflow below skips fork and Dependabot pull requests.
 
-This workflow deploys a preview on every push, comments its URL once, and deletes it when the pull request closes:
+For example, this pnpm workflow posts the URL on the pull request:
 
 ```yaml
 name: Preview
