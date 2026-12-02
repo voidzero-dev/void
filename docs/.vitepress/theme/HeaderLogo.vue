@@ -3,6 +3,18 @@ import { ref } from 'vue';
 
 // The theme's header logo is a static <img>, so this inline copy replaces it to animate the dot.
 const playing = ref(false);
+const spotlight = ref<SVGRadialGradientElement>();
+
+function moveLight(event: PointerEvent) {
+  if (event.pointerType === 'touch' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    return;
+  }
+  const matrix = (event.currentTarget as SVGSVGElement).getScreenCTM();
+  if (matrix && spotlight.value) {
+    const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    spotlight.value.setAttribute('gradientTransform', `translate(${x} ${y})`);
+  }
+}
 
 function play() {
   if (
@@ -25,10 +37,16 @@ function play() {
     role="img"
     aria-label="Void"
     @mouseenter="play"
+    @pointerenter="moveLight"
+    @pointermove="moveLight"
   >
-    <path
-      fill="currentColor"
-      d="M5.366 0.249L9.199 10.691L12.97 0.249H18.128L12.41 14.751H5.78L0.062 0.249H5.366ZM27.592 15C21.48 15 18.29 12.431 18.29 7.5C18.29 2.569 21.48 0 27.592 0C33.704 0 36.915 2.569 36.915 7.5C36.915 12.431 33.704 15 27.592 15ZM27.592 11.416C30.472 11.416 31.819 10.193 31.819 7.5C31.819 4.786 30.472 3.564 27.592 3.564C24.712 3.564 23.365 4.786 23.365 7.5C23.365 10.193 24.712 11.416 27.592 11.416ZM39.433 14.751V0.249H44.406V14.751H39.433ZM47.83 14.751V0.249H56.946C61.98 0.249 64.86 2.548 64.86 7.5C64.86 12.472 61.96 14.751 56.925 14.751H47.83ZM59.764 7.5C59.764 4.786 58.603 3.771 56.241 3.771H52.802V11.229H56.241C58.603 11.229 59.764 10.214 59.764 7.5Z"
+    <use href="#void-header-foil-letters" fill="currentColor" />
+    <use
+      fill="url(#void-header-foil-spectrum)"
+      class="void-logo-foil"
+      href="#void-header-foil-letters"
+      mask="url(#void-header-foil-mask)"
+      aria-hidden="true"
     />
     <g
       class="void-logo-dot"
@@ -166,6 +184,40 @@ function play() {
       </g>
     </g>
     <defs>
+      <path
+        id="void-header-foil-letters"
+        d="M5.366 0.249L9.199 10.691L12.97 0.249H18.128L12.41 14.751H5.78L0.062 0.249H5.366ZM27.592 15C21.48 15 18.29 12.431 18.29 7.5C18.29 2.569 21.48 0 27.592 0C33.704 0 36.915 2.569 36.915 7.5C36.915 12.431 33.704 15 27.592 15ZM27.592 11.416C30.472 11.416 31.819 10.193 31.819 7.5C31.819 4.786 30.472 3.564 27.592 3.564C24.712 3.564 23.365 4.786 23.365 7.5C23.365 10.193 24.712 11.416 27.592 11.416ZM39.433 14.751V0.249H44.406V14.751H39.433ZM47.83 14.751V0.249H56.946C61.98 0.249 64.86 2.548 64.86 7.5C64.86 12.472 61.96 14.751 56.925 14.751H47.83ZM59.764 7.5C59.764 4.786 58.603 3.771 56.241 3.771H52.802V11.229H56.241C58.603 11.229 59.764 10.214 59.764 7.5Z"
+      />
+      <linearGradient id="void-header-foil-spectrum" x2="1" y2=".45">
+        <stop stop-color="#8b9dff" />
+        <stop offset=".22" stop-color="#9bdfff" />
+        <stop offset=".43" stop-color="#fff1ba" />
+        <stop offset=".64" stop-color="#f4abdc" />
+        <stop offset=".85" stop-color="#bda7ff" />
+        <stop offset="1" stop-color="#8b9dff" />
+      </linearGradient>
+      <radialGradient
+        id="void-header-foil-light"
+        ref="spotlight"
+        gradientUnits="userSpaceOnUse"
+        cx="0"
+        cy="0"
+        r="22"
+        gradientTransform="translate(32 7.5)"
+      >
+        <stop offset=".15" stop-color="white" />
+        <stop offset="1" stop-color="white" stop-opacity="0" />
+      </radialGradient>
+      <mask
+        id="void-header-foil-mask"
+        maskUnits="userSpaceOnUse"
+        x="0"
+        y="0"
+        width="66"
+        height="15"
+      >
+        <rect width="66" height="15" fill="url(#void-header-foil-light)" />
+      </mask>
       <filter
         id="void-header-logo-blur"
         x="62.286"
@@ -213,6 +265,28 @@ function play() {
   height: 1rem;
   width: calc(1rem * 72.24 / 15);
   overflow: visible;
+}
+
+.void-logo-foil {
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .void-header-logo:hover .void-logo-foil {
+    opacity: 0.8;
+  }
+}
+
+a:focus-visible .void-logo-foil {
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .void-logo-foil {
+    transition: none;
+  }
 }
 
 /* Grow from the baseline, keeping the dot's left edge, until it matches the letter height. */
