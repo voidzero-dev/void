@@ -6,6 +6,9 @@ import {
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
+  assertCurrentDispatchAccessCredential,
+  dispatchAccessCredential,
+  dispatchAccessCredentialDigest,
   ensurePlatformAccessHealthChecks,
   verifyPlatformAccessHealthChecks,
   platformAccessHealthTargets,
@@ -266,6 +269,56 @@ describe('protected platform health checks', () => {
       `${input.plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
       'void-platform-health.apps.example.net/health',
     ]);
+  });
+
+  describe('saved dispatch credential freshness', () => {
+    const encoded = (clientSecret: string) =>
+      JSON.stringify({
+        resources: {
+          'health-service-token': { id: 'token-1', clientId: 'client-1', clientSecret },
+        },
+      });
+    const digest = (clientSecret: string) =>
+      dispatchAccessCredentialDigest(dispatchAccessCredential(encoded(clientSecret))!);
+    const withCredentials = (...secrets: Array<string>) => {
+      let { manifest } = fixture().input;
+      for (const secret of secrets) {
+        const completedAt = new Date().toISOString();
+        manifest = recordInstallationStep(
+          manifest,
+          {
+            key: `dispatch-health-credential:${manifest.steps.length}`,
+            completedAt,
+            resultHash: digest(secret),
+          },
+          completedAt,
+        );
+      }
+      return manifest;
+    };
+
+    it('stops before uploading a secret another host already rotated', () => {
+      expect(() =>
+        assertCurrentDispatchAccessCredential(withCredentials('old', 'new'), encoded('old')),
+      ).toThrow('older than the one deployed from another host');
+    });
+
+    it.each([
+      { label: 'the current secret', steps: ['old', 'new'], saved: 'new' },
+      { label: 'a first credential', steps: [], saved: 'new' },
+      { label: 'a rotation not yet recorded', steps: ['old'], saved: 'new' },
+    ])('accepts $label', ({ steps, saved }) => {
+      expect(() =>
+        assertCurrentDispatchAccessCredential(withCredentials(...steps), encoded(saved)),
+      ).not.toThrow();
+    });
+
+    it('accepts an explicitly supplied credential', () => {
+      vi.stubEnv('VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID', 'token-1');
+      expect(() =>
+        assertCurrentDispatchAccessCredential(withCredentials('old', 'new'), encoded('old')),
+      ).not.toThrow();
+    });
   });
 
   it('migrates a legacy workers.dev Bypass after the platform adds an application domain', async () => {

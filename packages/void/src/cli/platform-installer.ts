@@ -14,7 +14,11 @@ import { PLATFORM_ADMIN_ASSETS_DIRECTORY, resolvePlatformRuntime } from '@void/p
 import { join } from 'pathslash';
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { getErrorMessage } from './output.ts';
-import { dispatchAccessCredential } from './platform-access-health.ts';
+import {
+  assertCurrentDispatchAccessCredential,
+  dispatchAccessCredential,
+  dispatchAccessCredentialDigest,
+} from './platform-access-health.ts';
 import { publishInstallationAiLogging } from './platform-ai-logging-projection.ts';
 import {
   initializeInstalledAppAccess,
@@ -572,6 +576,10 @@ export async function installPlatform(
       checkedAuthentication,
       now,
     });
+    assertCurrentDispatchAccessCredential(
+      state.manifest,
+      state.secrets.accessHealthProvisioningJson,
+    );
 
     // Establish the durable installation checkpoint before creating any
     // resource that may need to be reconciled or removed after interruption.
@@ -746,7 +754,7 @@ export async function installPlatform(
     // Preparation can generate new setup credentials. Snapshot only after all
     // preparation has completed so the deployed API can verify the handoff.
     const dispatchAccess = dispatchAccessCredential(state.secrets.accessHealthProvisioningJson);
-    const healthCredentialDigest = dispatchAccess && hash(JSON.stringify(dispatchAccess));
+    const healthCredentialDigest = dispatchAccess && dispatchAccessCredentialDigest(dispatchAccess);
     const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
     const configs = requiresStagedCommit
       ? createPlatformWorkerConfigs({

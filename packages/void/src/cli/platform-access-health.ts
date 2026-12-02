@@ -102,6 +102,37 @@ export function dispatchAccessCredential(encoded?: string):
   return { id: token.id, clientId: token.clientId, clientSecret: token.clientSecret };
 }
 
+/** Recorded in `dispatch-health-credential:*` steps once the API Worker holds the credential. */
+export function dispatchAccessCredentialDigest(
+  credential: NonNullable<ReturnType<typeof dispatchAccessCredential>>,
+): string {
+  return createHash('sha256').update(JSON.stringify(credential)).digest('hex');
+}
+
+/**
+ * Another host may have rotated the dispatch health secret after this host
+ * saved its recovery file. The older secret matches an earlier recorded
+ * credential, not the latest one, and uploading it would undo the rotation.
+ */
+export function assertCurrentDispatchAccessCredential(
+  manifest: PlatformInstallationManifest,
+  encoded?: string,
+): void {
+  const credential = dispatchAccessCredential(encoded);
+  if (!credential || process.env.VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID) {
+    return;
+  }
+  const digest = dispatchAccessCredentialDigest(credential);
+  const recorded = manifest.steps
+    .filter((step) => step.key.startsWith('dispatch-health-credential:'))
+    .map((step) => step.resultHash);
+  if (recorded.length && recorded.at(-1) !== digest && recorded.includes(digest)) {
+    throw new Error(
+      'platform: The saved dispatch health credential is older than the one deployed from another host. Supply the current credential with VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID, VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID and VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET, then rerun the command.',
+    );
+  }
+}
+
 async function prepareHealthToken(
   access: PlatformAccessClient,
   state: PlatformAccessCheckpoint,

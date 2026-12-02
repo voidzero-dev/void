@@ -46,6 +46,7 @@ Supply its resource ID, client ID and secret through `VOID_PLATFORM_HEALTH_ACCES
 `VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID` and `VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET`.
 Renew the token in Cloudflare Access before it expires.
 After rotating its secret, supply the same three variables and run `void platform repair <id>`.
+Other machines that maintain the installation need the same three variables once, on their next upgrade or repair.
 Use the same procedure to prepare dispatch authentication on a platform originally installed without Access.
 For automatic provisioning, the setup credential needs **Access: Service Tokens Edit**
 and **Access: Apps and Policies Edit** in the hosting account. You can supply it
