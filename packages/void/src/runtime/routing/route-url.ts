@@ -156,11 +156,32 @@ type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
     : { query: PageQueryMap[P]['input'] }
   : { query?: RouteQuery };
 
+type QueryKeys<T> = T extends object ? keyof T : never;
+type NamedQueryKeys<T> = T extends object
+  ? keyof {
+      [
+        K in keyof T as string extends K
+          ? never
+          : number extends K
+            ? never
+            : symbol extends K
+              ? never
+              : K
+      ]: unknown;
+    }
+  : never;
+type NamedRouteQueryKeys<P> = P extends keyof PageQueryMap
+  ? NamedQueryKeys<PageQueryMap[P]['input']>
+  : never;
+type DisallowedRouteQueryKeys<P, K> = P extends keyof PageQueryMap
+  ? Exclude<K, QueryKeys<PageQueryMap[P]['input']>>
+  : never;
+
 // The query must work for every possible path. Keep unions within each schema.
 type RouteQueryOptions<P> = (
   P extends RoutePath ? (options: RouteQueryOptionsForPath<P>) => void : never
 ) extends (options: infer Options) => void
-  ? Options
+  ? Options & { query?: { [K in DisallowedRouteQueryKeys<P, NamedRouteQueryKeys<P>>]?: never } }
   : never;
 
 export type RouteOptions<P extends RoutePath> = {

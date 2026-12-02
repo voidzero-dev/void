@@ -166,7 +166,7 @@ import { createMutable } from "solid-js/store";
 import { hydrate, render } from "solid-js/web";
 import { PageErrorBoundary } from "@void/solid/pages-boundary";
 import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext, setActionRouter } from "@void/solid";
-import { pageBoundarySlots, showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
 ${generateComponentManifest(scan, pagesDir)}
@@ -178,7 +178,8 @@ const [boundaryGeneration, setBoundaryGeneration] = createSignal(0);
 const [layouts, setLayouts] = createSignal([]);
 const shared = createMutable({});
 const params = createMutable({});
-const query = createMutable({});
+const [pageQuery, setPageQuery] = createSignal({});
+const query = createLivePageQuery(pageQuery);
 const [errors, setErrors] = createSignal({});
 const [routeUrl, setRouteUrl] = createSignal(window.location.pathname + window.location.search + window.location.hash);
 const [routeParams, setRouteParams] = createSignal({});
@@ -222,7 +223,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
           setErrors(pageData.errors || {});
           replaceInPlace(params, nextParams);
           setRouteParams(nextParams);
-          replaceInPlace(query, pageData.query);
+          setPageQuery(pageData.query || {});
         });
       },
       onDeferredUpdate(props) {
@@ -257,7 +258,7 @@ batch(() => {
   setErrors(initialPageData.errors || {});
   replaceInPlace(params, initialPageData.params);
   setRouteParams(initialPageData.params || {});
-  replaceInPlace(query, initialPageData.query);
+  setPageQuery(initialPageData.query || {});
 });
 
 function renderSlot(depth) {

@@ -418,6 +418,26 @@ it('requires a query that both environments accept', () => {
   expectClean(result, result);
 });
 
+it('checks a shared query key against index-signature values in either environment', () => {
+  const result = typecheck(
+    [
+      page('/filter', 'filter.dev.server.ts', 'dev'),
+      page('/filter', 'filter.prod.server.ts', 'prod'),
+    ],
+    {
+      'pages/filter.dev.server.ts': pageWithSchema("Record<string, 'on' | 'off'>", '{}'),
+      'pages/filter.prod.server.ts': pageWithSchema("{ mode: 'on' | 'auto' }", '{}'),
+      'check.ts': [
+        "import { routeUrl } from 'void/routes';",
+        "routeUrl('/filter', { query: { mode: 'on' } });",
+        '// @ts-expect-error dev rejects auto, even though its schema uses an index signature',
+        "routeUrl('/filter', { query: { mode: 'auto' } });",
+      ].join('\n'),
+    },
+  );
+  expectClean(result, result);
+});
+
 it('requires multiple URL values for array inputs', () => {
   const result = typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema(
@@ -525,6 +545,35 @@ it('requires the query when any page of a union path requires it', () => {
       ].join('\n'),
     },
   );
+  expectClean(result, result);
+});
+
+it('only permits keys shared by both typed paths in a union', () => {
+  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
+    'pages/a.server.ts': pageWithSchema('{ q: string; debug?: string }', '{}'),
+    'pages/b.server.ts': pageWithSchema('{ q: string }', '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "declare const path: '/a' | '/b';",
+      "routeUrl(path, { query: { q: 'word' } });",
+      "routeUrl('/a', { query: { q: 'word', debug: '1' } });",
+      '// @ts-expect-error the strict schema for /b rejects debug',
+      "routeUrl(path, { query: { q: 'word', debug: '1' } });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('only accepts null for query fields that can be omitted', () => {
+  const result = typecheck([page('/search', 'search.server.ts')], {
+    'pages/search.server.ts': pageWithSchema('{ q: string | null; detail?: string | null }', '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "routeUrl('/search', { query: { q: 'word', detail: null } });",
+      '// @ts-expect-error null omits the required q key',
+      "routeUrl('/search', { query: { q: null } });",
+    ].join('\n'),
+  });
   expectClean(result, result);
 });
 
