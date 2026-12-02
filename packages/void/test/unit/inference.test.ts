@@ -12,6 +12,7 @@ const NO_BINDINGS: InferredBindings = {
   needsSandbox: false,
   needsLive: false,
   needsEmail: false,
+  needsBrowser: false,
 };
 
 const MODULE_BINDINGS = [
@@ -24,6 +25,7 @@ const MODULE_BINDINGS = [
   ['void/sandbox', 'needsSandbox'],
   ['void/email', 'needsEmail'],
   ['void/live', 'needsLive'],
+  ['void/image', 'needsBrowser'],
 ] as const;
 
 describe('inferBindingsFromSource', () => {
@@ -324,6 +326,13 @@ describe('inferBindingsFromSource', () => {
     `;
     const result = inferBindingsFromSource(code, 'test.ts');
     expect(result.needsEmail).toBe(false);
+  });
+
+  it('does not infer Browser Run from env.BROWSER access', () => {
+    const code = `
+      export const GET = defineHandler((c) => c.env.BROWSER.quickAction('screenshot', {}))
+    `;
+    expect(inferBindingsFromSource(code, 'test.ts').needsBrowser).toBe(false);
   });
 
   it('does not detect needsAI from unrelated identifiers', () => {

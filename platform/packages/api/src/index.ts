@@ -554,6 +554,7 @@ const app = new Hono<ApiEnv>()
       acceptsExecutionPlans: true,
       skipMigrations: true,
       d1ReadReplication: true,
+      browserRun: true,
       migrationProtocolVersion: 2,
       supportedClassifierVersions: [1],
     }),

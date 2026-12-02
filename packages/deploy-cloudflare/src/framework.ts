@@ -18,6 +18,7 @@ export type CloudflareFrameworkDeployConfig = Readonly<{
   requiredSecrets?: ReadonlyArray<string>;
   versionMetadataBinding?: string;
   ai?: Readonly<{ binding: string; gateway?: string }>;
+  browser?: Readonly<{ binding: string }>;
   /**
    * `assets.run_worker_first`. Cloudflare serves a request it does not match
    * from the asset directory when a file exists there, without starting the
@@ -102,6 +103,20 @@ export function writeCloudflareFrameworkDeployConfig(
     }
     if (options.ai.gateway) {
       upsert(['vars', '__VOID_AI_GATEWAY'], options.ai.gateway);
+    }
+  }
+
+  if (options.browser) {
+    const { browser } = readConfig();
+    if (browser === undefined) {
+      upsert(['browser'], { binding: options.browser.binding });
+    }
+    const binding =
+      isRecord(browser) && typeof browser.binding === 'string'
+        ? browser.binding
+        : options.browser.binding;
+    if (binding !== 'BROWSER') {
+      upsert(['vars', '__VOID_BROWSER_BINDING'], binding);
     }
   }
 

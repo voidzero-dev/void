@@ -201,6 +201,15 @@ function auditTarget(
     if (segments[2] === 'ai-logging') {
       return JSON.stringify({ projectId: id, mode: boundedString(body.mode, 16) });
     }
+    if (segments[2] === 'browser-rate') {
+      return JSON.stringify({
+        projectId: id,
+        rate:
+          typeof body.rate === 'number' && Number.isSafeInteger(body.rate)
+            ? body.rate
+            : boundedString(body.rate, 16),
+      });
+    }
     if (segments[2] === 'delete' || segments[2] === 'normalize') {
       return JSON.stringify({ projectId: id });
     }

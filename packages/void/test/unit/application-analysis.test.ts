@@ -124,6 +124,29 @@ describe('shared application analysis', () => {
     ]);
   });
 
+  it('infers Browser Run from void/image and honors inference.bindings.browser', () => {
+    const applicationRoot = root();
+    source(
+      applicationRoot,
+      'routes/og.ts',
+      'import { OgImageResponse } from "void/image"; export const GET = () => new OgImageResponse("");',
+    );
+
+    expect(analyzeApplicationSync(applicationRoot, { config: {} }).bindings.needsBrowser).toBe(
+      true,
+    );
+    const renamed = analyzeApplicationSync(applicationRoot, {
+      config: { inference: { bindings: { browser: 'RENDERER' } } },
+    });
+    expect(renamed.bindings.needsBrowser).toBe(true);
+    expect(renamed.bindingNames).toEqual({ browser: 'RENDERER' });
+    expect(
+      analyzeApplicationSync(applicationRoot, {
+        config: { inference: { bindings: { browser: false } } },
+      }).bindings.needsBrowser,
+    ).toBe(false);
+  });
+
   it('ignores nested migrations managed by external tools', () => {
     const applicationRoot = root();
     source(

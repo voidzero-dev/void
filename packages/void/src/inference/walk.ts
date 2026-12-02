@@ -17,6 +17,7 @@ export type InferredBindings = {
   needsSandbox: boolean;
   needsLive?: boolean;
   needsEmail?: boolean;
+  needsBrowser?: boolean;
 };
 
 // SEND_EMAIL is intentionally absent from inferred bindings: Void owns that binding
@@ -61,6 +62,7 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     needsSandbox: false,
     needsLive: false,
     needsEmail: false,
+    needsBrowser: false,
   };
 
   let parsed: ReturnType<typeof parseSync>;
@@ -109,6 +111,11 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
         break;
       case 'void/live':
         result.needsLive = true;
+        break;
+      // The default image renderer is Browser Run. Whether a call passes another
+      // renderer is only known at runtime, so the import alone decides.
+      case 'void/image':
+        result.needsBrowser = true;
         break;
     }
   }
@@ -241,5 +248,6 @@ export function mergeBindings(bindings: Array<InferredBindings>): InferredBindin
     needsSandbox: bindings.some((b) => b.needsSandbox),
     needsLive: bindings.some((b) => b.needsLive),
     needsEmail: bindings.some((b) => b.needsEmail),
+    needsBrowser: bindings.some((b) => b.needsBrowser),
   };
 }

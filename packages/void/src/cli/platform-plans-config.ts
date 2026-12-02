@@ -93,6 +93,8 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   retainedDeployments: 'Retained Worker deployments',
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
+  browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
+  browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
   concurrentBuilds: 'Concurrent builds',
   buildTimeoutMinutes: 'Build timeout (minutes)',
 };

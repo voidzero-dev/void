@@ -85,6 +85,7 @@ describe('inferProjectBindings', () => {
       needsSandbox: false,
       needsEmail: false,
       needsLive: false,
+      needsBrowser: false,
     });
   });
 

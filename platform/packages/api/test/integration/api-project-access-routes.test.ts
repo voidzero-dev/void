@@ -593,7 +593,9 @@ describe('managed build platform capability', () => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.includes('/analytics_engine/sql')) {
-          return Response.json({ data: [{ requests: 12, bandwidth_bytes: 34 }] });
+          return Response.json({
+            data: [{ requests: 12, bandwidth_bytes: 34, browser_ms: 4600 }],
+          });
         }
         if (url.includes('/graphql')) {
           return Response.json({
@@ -618,6 +620,7 @@ describe('managed build platform capability', () => {
       requests: 12,
       bandwidthBytes: 34,
       aiNeurons: 2,
+      browserRuntimeSeconds: 5,
     });
   });
 
@@ -708,7 +711,7 @@ describe('ownership-period account usage', () => {
         if (url.includes('/analytics_engine/sql')) {
           analyticsQueries.push(String(init?.body));
           return Response.json({
-            data: [{ blob1: project.id, requests: 12, bandwidth_bytes: 34 }],
+            data: [{ blob1: project.id, requests: 12, bandwidth_bytes: 34, browser_ms: 4600 }],
           });
         }
         if (url.includes('/graphql')) {
@@ -732,8 +735,12 @@ describe('ownership-period account usage', () => {
       requests: 12,
       bandwidthBytes: 34,
       aiNeurons: 2,
-      projects: [{ projectId: project.id, slug: project.slug, aiNeurons: 2 }],
+      browserRuntimeSeconds: 5,
+      projects: [
+        { projectId: project.id, slug: project.slug, aiNeurons: 2, browserRuntimeSeconds: 5 },
+      ],
     });
+    // Requests, bandwidth and Browser Run time come from one dataset query.
     expect(analyticsQueries).toHaveLength(1);
     expect(analyticsQueries[0]).toContain(ownedFrom.toISOString().replace('T', ' ').slice(0, 19));
     expect(analyticsQueries[0]).toContain(

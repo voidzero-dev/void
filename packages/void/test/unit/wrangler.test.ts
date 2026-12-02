@@ -462,6 +462,48 @@ describe('syncWranglerBindings', () => {
     expect(parsed.r2_buckets).toEqual([{ binding: 'STORAGE', bucket_name: 'default' }]);
   });
 
+  it('tells void/image a custom Browser Run binding name', () => {
+    setup('wrangler.jsonc', '{ "name": "test", "browser": { "binding": "RENDERER" } }');
+    expect(syncWranglerBindings(tmpDir, noBindings)).toBe(true);
+    const parsed = JSON.parse(readFileSync(join(tmpDir, 'wrangler.jsonc'), 'utf8'));
+    expect(parsed.vars).toEqual({ __VOID_BROWSER_BINDING: 'RENDERER' });
+    expect(syncWranglerBindings(tmpDir, noBindings)).toBe(false);
+  });
+
+  it('needs no Browser Run var for the default binding name', () => {
+    setup('wrangler.jsonc', '{ "name": "test", "browser": { "binding": "BROWSER" } }');
+    expect(syncWranglerBindings(tmpDir, noBindings)).toBe(false);
+  });
+
+  it('adds a Browser Run binding for a void/image import', () => {
+    setup('wrangler.jsonc', '{ "name": "test" }');
+    expect(syncWranglerBindings(tmpDir, { ...noBindings, needsBrowser: true })).toBe(true);
+    const parsed = JSON.parse(readFileSync(join(tmpDir, 'wrangler.jsonc'), 'utf8'));
+    expect(parsed.browser).toEqual({ binding: 'BROWSER' });
+    expect(parsed.vars).toBeUndefined();
+    expect(syncWranglerBindings(tmpDir, { ...noBindings, needsBrowser: true })).toBe(false);
+  });
+
+  it('names an inferred Browser Run binding from inference.bindings.browser', () => {
+    setup('wrangler.jsonc', '{ "name": "test" }');
+    syncWranglerBindings(
+      tmpDir,
+      { ...noBindings, needsBrowser: true },
+      { bindingNames: { browser: 'RENDERER' } },
+    );
+    const parsed = JSON.parse(readFileSync(join(tmpDir, 'wrangler.jsonc'), 'utf8'));
+    expect(parsed.browser).toEqual({ binding: 'RENDERER' });
+    expect(parsed.vars).toEqual({ __VOID_BROWSER_BINDING: 'RENDERER' });
+  });
+
+  it('keeps an authored Browser Run binding when void/image is imported', () => {
+    setup(
+      'wrangler.jsonc',
+      '{ "name": "test", "browser": { "binding": "BROWSER", "remote": true } }',
+    );
+    expect(syncWranglerBindings(tmpDir, { ...noBindings, needsBrowser: true })).toBe(false);
+  });
+
   it('uses custom binding names', () => {
     setup('wrangler.jsonc', '{ "name": "test" }');
     syncWranglerBindings(

@@ -24,6 +24,7 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   'packages/void/test/integration/full-deploy-manifest.test.ts': 6370,
   'packages/void/test/integration/http-errors-playground-dev.test.ts': 40_000,
   'packages/void/test/integration/http-errors-playground-production.test.ts': 37_000,
+  'packages/void/test/integration/image-preview.test.ts': 12_000,
   'packages/void/test/integration/kitchen-sink-build.test.ts': 7365,
   'packages/void/test/integration/kitchen-sink.test.ts': 20_887,
   'packages/void/test/integration/mysql-test.test.ts': 11_000,

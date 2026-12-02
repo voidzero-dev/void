@@ -167,6 +167,8 @@ export function verifyGeneratedDeployConfig(
     needsAI?: boolean;
     /** Custom `inference.bindings.ai` name authorized for Void's emitted AI binding. */
     aiBindingName?: string;
+    /** Browser Run binding Void adds for a `void/image` import; only then may the build add one. */
+    inferredBrowserBinding?: string;
     /** Require BETTER_AUTH_SECRET in `secrets.required` so the upload keeps the remote value. */
     authEnabled?: boolean;
     /** Additional Worker secret names the generated version must inherit. */
@@ -333,7 +335,12 @@ export function verifyGeneratedDeployConfig(
         };
       }
       for (const { name, entry } of emittedEntries) {
-        const pinnedEntry = pinned.get(name);
+        // Void adds this one Browser Run entry for a void/image import when the root has none.
+        const pinnedEntry =
+          pinned.get(name) ??
+          (field === 'browser' && pinned.size === 0 && name === expected.inferredBrowserBinding
+            ? { binding: name }
+            : undefined);
         if (pinnedEntry === undefined) {
           return {
             ok: false,

@@ -860,7 +860,6 @@ app.post('/deployment-requests', async (context) => {
     body.checkpoint.length > 160 ||
     !body.artifact ||
     body.artifact.artifactVersion !== 1 ||
-    validateManifestShape(body.artifact.manifest) ||
     !body.artifact.assetManifest ||
     typeof body.artifact.assetManifest !== 'object' ||
     Array.isArray(body.artifact.assetManifest)
@@ -869,6 +868,10 @@ app.post('/deployment-requests', async (context) => {
       'invalid_request',
       'Provide a project name, checkpoint, and valid prepared deployment artifact.',
     );
+  }
+  const manifestError = validateManifestShape(body.artifact.manifest);
+  if (manifestError) {
+    throw new OAuthError('invalid_request', manifestError);
   }
   const artifact = createDeployArtifact(body.artifact);
   const data: OAuthRequestData = {

@@ -632,6 +632,9 @@ export function voidPlugin(options?: {
           if (fileBindings.needsEmail && !bindings.needsEmail) {
             newBindings.push('Email (void/email)');
           }
+          if (fileBindings.needsBrowser && !bindings.needsBrowser) {
+            newBindings.push('Browser Run (void/image)');
+          }
           if (autoDetectAuth && fileBindings.needsAuth) {
             newBindings.push('Auth (void/auth)');
           }

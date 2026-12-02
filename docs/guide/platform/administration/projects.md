@@ -46,6 +46,16 @@ Use `off` to store no log entry or `full` to include prompts and responses. Use 
 
 The command reports when new requests are expected to follow the change, normally within 2 minutes after publishing. Check progress on the project's dashboard page or with `void platform project show <project-id>`. See the [command reference](../../../reference/cli/platform-users.md#ai-gateway-logging) for logging scope, status messages, and recovery steps.
 
+### Browser Run Rate {#browser-run-rate}
+
+Give one project a different Browser Run request rate than its owner's [plan](./plans.md) allows:
+
+```sh
+void platform project browser-rate <project-id> 300
+```
+
+The rate is the number of `void/image` renders and other Quick Actions the app may run in 10 seconds: `1`, `300`, or `0` for no limit. Use `inherit` to follow the plan again. The change applies within 2 minutes, and `void platform project show <project-id>` reports the project's own rate, its plan's rate, and the one in effect.
+
 ### Transferring Project Ownership
 
 Only an installation administrator can change a project's owner. The new owner must already have an account on this platform. In the dashboard, search for the new owner on the project page and preview the transfer before applying it. The CLI accepts a user ID:

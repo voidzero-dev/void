@@ -242,6 +242,7 @@ export async function preflightCloudflareWorker(input: {
     emailHandlers,
     authEnabled,
     needsAI,
+    inferredBrowserBinding,
     expectedCrons,
     desired,
     migrations: preBuildMigrations,
@@ -435,6 +436,7 @@ export async function preflightCloudflareWorker(input: {
       authEnabled ||
       needsSandbox ||
       needsAI ||
+      inferredBrowserBinding !== undefined ||
       expectedCrons.length ||
       desired.queues.length ||
       preBuildMigrations.length
@@ -732,6 +734,7 @@ export async function preflightCloudflareWorker(input: {
       authEnabled,
       needsAI,
       aiBindingName: source.aiBindingName,
+      inferredBrowserBinding: source.inferredBrowserBinding,
       expectedCrons,
       expectedContainers: reconstructExpectedContainers(
         voidConfig,

@@ -185,9 +185,42 @@ describe('platform usage queue bindings', () => {
     expect((configs.dispatch.queues as { producers: Array<unknown> }).producers).toEqual([
       { binding: 'USAGE_QUEUE', queue: deployment.resources.usageQueue },
     ]);
-    expect(configs.proxy.queues).toBeUndefined();
+    // The proxy signs Browser Run Quick Action usage with the same queue.
+    expect((configs.proxy.queues as { producers: Array<unknown> }).producers).toEqual([
+      { binding: 'USAGE_QUEUE', queue: deployment.resources.usageQueue },
+    ]);
     expect(configs.proxy.durable_objects).toBeUndefined();
     expect(configs.tail.queues).toBeUndefined();
+  });
+
+  it('keeps the account Browser Run binding on the proxy only', () => {
+    const configs = workerConfigs();
+
+    expect(configs.proxy.browser).toEqual({ binding: 'BROWSER' });
+    for (const worker of ['api', 'dispatch', 'tail', 'emailGateway'] as const) {
+      expect(configs[worker].browser).toBeUndefined();
+    }
+  });
+
+  it('rate limits Browser Run Quick Actions per project in the proxy', () => {
+    const configs = workerConfigs();
+
+    expect(configs.proxy.ratelimits).toEqual([
+      { name: 'BROWSER_RATE_LIMIT', namespace_id: '7201', simple: { limit: 300, period: 10 } },
+      {
+        name: 'BROWSER_RATE_LIMIT_FREE',
+        namespace_id: '7211',
+        simple: { limit: 1, period: 10 },
+      },
+    ]);
+  });
+
+  it('lets the proxy report Browser Run time to the requests dataset', () => {
+    const configs = workerConfigs();
+
+    expect(configs.proxy.analytics_engine_datasets).toEqual([
+      { binding: 'ANALYTICS', dataset: deployment.resources.requestsDataset },
+    ]);
   });
 
   it('keeps the tail worker off workers.dev and preview URLs when endpoints are public', () => {

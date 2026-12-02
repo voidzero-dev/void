@@ -178,6 +178,10 @@ Vite/CLI dependency graph.
 `void/remote` stays exported only for semver. Generated code imports
 `#self/remote`. Remove the subpath in the next major version.
 
+`void/html` re-exports Hono's `html`, `raw`, and `HtmlEscapedString` for HTML
+templates. `void/jsx` re-exports Hono JSX and its automatic JSX runtimes.
+`void/image` renders both to PNG.
+
 Build output uses `.mjs` / `.d.mts` extensions (`vp pack` / tsdown default).
 
 ### Route Filename Parsing Rules

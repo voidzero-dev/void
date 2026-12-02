@@ -45,6 +45,7 @@ void platform project normalize <id> [--plan | --yes]
 void platform project delete <id>
 void platform project owner <project-id> <user-id>
 void platform project ai-logging <project-id> <inherit|off|metadata|full> [--plan | --yes]
+void platform project browser-rate <project-id> <inherit|0|1|300> [--plan | --yes]
 ```
 
 Search matches a project's slug, ID, or owner's login. `show` includes resources, domains, the latest 10 deployments, and the latest 20 builds. `delete` removes the project and its resources.
@@ -59,6 +60,8 @@ void platform project normalize <id> --yes
 The project keeps serving traffic with its existing Cloudflare resources. If verification fails, check the route or queue name in the error before retrying. If the active deployment is missing, finish recovery on the previous compatible runtime before you upgrade.
 
 `owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports active-work blockers and the account plan that will apply. The former owner becomes a project administrator, existing project-scoped CI deploy credentials are revoked, and usage already incurred remains with the former owner.
+
+`browser-rate` sets how many Browser Run requests the project's app may make in 10 seconds, in place of its plan's `browserRequestsPer10Seconds`: `1`, `300`, or `0` for no limit. `inherit` follows the plan again. See [Browser Run Rate](../../guide/platform/administration/projects.md#browser-run-rate).
 
 ### AI Gateway Logging
 

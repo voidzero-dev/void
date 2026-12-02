@@ -10,6 +10,7 @@ import {
   PLAN_LIMITS,
   validatePlanLimits,
 } from '../../src/plans.ts';
+import type { PlanLimits } from '../../src/plans.ts';
 
 describe('installation plan contract', () => {
   test('preserves every existing built-in plan and its exact default limits', () => {
@@ -36,6 +37,8 @@ describe('installation plan contract', () => {
       retainedDeployments: 1,
       sandboxRuntimeSecondsPerMonth: 1,
       sandboxMaxConcurrentInstances: 1,
+      browserRuntimeSecondsPerMonth: 3 * 3600,
+      browserRequestsPer10Seconds: 1,
       concurrentBuilds: 1,
       buildTimeoutMinutes: 10,
     });
@@ -54,7 +57,7 @@ describe('installation plan contract', () => {
       requestsPerMonth: 0,
       buildTimeoutMinutes: 42,
     });
-    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(11);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(13);
     expect(() => parsePlanLimitsPatch({ buildTimeoutMinutes: 61 })).toThrow(
       '60-minute platform maximum',
     );
@@ -66,6 +69,65 @@ describe('installation plan contract', () => {
         'nonnegative safe integer',
       );
     }
+  });
+
+  test('fills Browser Run limits into catalogs saved before they existed without lifting quotas', () => {
+    const catalog = createDefaultPlanCatalog();
+    const withoutBrowser = (limits: PlanLimits) =>
+      Object.fromEntries(
+        Object.entries(limits).filter(
+          ([key]) =>
+            key !== 'browserRuntimeSecondsPerMonth' && key !== 'browserRequestsPer10Seconds',
+        ),
+      );
+    const saved = {
+      ...catalog,
+      plans: [
+        ...catalog.plans.map((plan) => ({ ...plan, limits: withoutBrowser(plan.limits) })),
+        { ...catalog.plans[2], id: 'team', limits: withoutBrowser(catalog.plans[2].limits) },
+      ],
+    };
+
+    const parsed = parsePlatformPlanCatalog(saved);
+    expect(
+      Object.fromEntries(
+        parsed.plans.map((plan) => [plan.id, plan.limits.browserRuntimeSecondsPerMonth]),
+      ),
+    ).toEqual({
+      free: PLAN_LIMITS.free.browserRuntimeSecondsPerMonth,
+      solo: PLAN_LIMITS.solo.browserRuntimeSecondsPerMonth,
+      pro: PLAN_LIMITS.pro.browserRuntimeSecondsPerMonth,
+      sponsored: PLAN_LIMITS.sponsored.browserRuntimeSecondsPerMonth,
+      custom: PLAN_LIMITS.custom.browserRuntimeSecondsPerMonth,
+      // A copied plan cannot be traced to its source; it gets the Free default, never unlimited.
+      team: PLAN_LIMITS.free.browserRuntimeSecondsPerMonth,
+    });
+    expect(
+      Object.fromEntries(
+        parsed.plans.map((plan) => [plan.id, plan.limits.browserRequestsPer10Seconds]),
+      ),
+    ).toEqual({
+      free: 1,
+      solo: 300,
+      pro: 300,
+      sponsored: 300,
+      custom: 0,
+      // Free's rate would throttle every app of a copied plan.
+      team: 300,
+    });
+    expect(parsePlatformPlanCatalog(catalog)).toEqual(catalog);
+  });
+
+  test('accepts only the Browser Run request rates the proxy can enforce', () => {
+    expect(parsePlanLimitsPatch({ browserRequestsPer10Seconds: 0 })).toEqual({
+      browserRequestsPer10Seconds: 0,
+    });
+    expect(() => parsePlanLimitsPatch({ browserRequestsPer10Seconds: 30 })).toThrow(
+      'browserRequestsPer10Seconds must be 0 (unlimited), 1, or 300.',
+    );
+    expect(() =>
+      validatePlanLimits({ ...PLAN_LIMITS.pro, browserRequestsPer10Seconds: 2 }),
+    ).toThrow('browserRequestsPer10Seconds must be 0 (unlimited), 1, or 300.');
   });
 
   test('uses stable bounded IDs and checks the CPU default against its ceiling', () => {

@@ -1,7 +1,10 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
+import type { BrowserRequestRate } from '@void/platform/plans';
 import { sql as drizzleSql } from 'drizzle-orm';
+import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
-import type { Db } from './db.ts';
+import type { Db, DbOrTx } from './db.ts';
+import { resolvePlanLimits } from './plans.ts';
 import type { RoutingEntry } from './routing-records.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
 import {
@@ -28,7 +31,7 @@ async function withLockedProjectOwner(
   db: Db,
   projectId: string,
   expectedOwnerUserId: string,
-  update: () => Promise<void>,
+  update: (tx: DbOrTx) => Promise<void>,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
@@ -36,7 +39,7 @@ async function withLockedProjectOwner(
     if (!project || project.user_id !== expectedOwnerUserId || project.status === 'deleting') {
       return false;
     }
-    await update();
+    await update(tx);
     return true;
   });
 }
@@ -49,6 +52,89 @@ export async function verifyActiveProjectOwner(
   return withLockedProjectOwner(db, projectId, expectedOwnerUserId, async () => {});
 }
 
+/** Per-project monthly-quota blocks the proxy checks before calling a metered service. */
+export type ProjectUsageBlock = 'ai' | 'browser';
+
+export function projectUsageBlockKey(kind: ProjectUsageBlock, projectId: string): string {
+  return `${kind}-block:${projectId}`;
+}
+
+export async function setProjectUsageBlock(
+  routing: KVNamespace,
+  db: Db,
+  kind: ProjectUsageBlock,
+  projectId: string,
+  expectedOwnerUserId: string,
+  blocked: boolean,
+): Promise<boolean> {
+  return withLockedProjectOwner(db, projectId, expectedOwnerUserId, async () => {
+    if (blocked) {
+      await routing.put(projectUsageBlockKey(kind, projectId), '1');
+    } else {
+      await routing.delete(projectUsageBlockKey(kind, projectId));
+    }
+  });
+}
+
+/**
+ * Holds the Browser Run Quick Actions a project may run in 10 seconds (`0` is
+ * unlimited). The proxy picks its rate-limit binding from it and applies the
+ * standard rate while the key is absent.
+ */
+export function browserRateKey(projectId: string): string {
+  return `browser-rate:${projectId}`;
+}
+
+/**
+ * Publishes a project's Quick Action rate: its own override, or else its plan's
+ * `browserRequestsPer10Seconds`. `override` first replaces the project's own rate
+ * (`null` removes it). Returns the published rate, or `null` when the project no
+ * longer belongs to the expected owner; nothing is saved then.
+ */
+export async function setProjectBrowserRate(
+  routing: KVNamespace,
+  db: Db,
+  projectId: string,
+  expectedOwnerUserId: string,
+  planRate: number,
+  override?: BrowserRequestRate | null,
+): Promise<number | null> {
+  let rate: number | null = null;
+  // Read and write on the locked transaction, so the publish uses one connection
+  // and a failed publish rolls the override back.
+  await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
+    if (override !== undefined) {
+      await writeProjectBrowserRateOverride(tx, projectId, override);
+    }
+    rate = (await readProjectBrowserRateOverride(tx, projectId)) ?? planRate;
+    await routing.put(browserRateKey(projectId), String(rate));
+  });
+  return rate;
+}
+
+/**
+ * Publishes a new project's rate so its first render is already limited by its
+ * plan. Best effort: the hourly usage sync publishes it otherwise.
+ */
+export async function publishNewProjectBrowserRate(
+  routing: KVNamespace,
+  db: Db,
+  project: { id: string; user_id: string },
+  plan: string,
+): Promise<void> {
+  try {
+    await setProjectBrowserRate(
+      routing,
+      db,
+      project.id,
+      project.user_id,
+      (await resolvePlanLimits(db, plan)).browserRequestsPer10Seconds,
+    );
+  } catch (error) {
+    console.error('[browser-rate] new project publish failed', { projectId: project.id, error });
+  }
+}
+
 export async function setProjectAiBlock(
   routing: KVNamespace,
   db: Db,
@@ -56,13 +142,7 @@ export async function setProjectAiBlock(
   expectedOwnerUserId: string,
   blocked: boolean,
 ): Promise<boolean> {
-  return withLockedProjectOwner(db, projectId, expectedOwnerUserId, async () => {
-    if (blocked) {
-      await routing.put(`ai-block:${projectId}`, '1');
-    } else {
-      await routing.delete(`ai-block:${projectId}`);
-    }
-  });
+  return setProjectUsageBlock(routing, db, 'ai', projectId, expectedOwnerUserId, blocked);
 }
 
 /**

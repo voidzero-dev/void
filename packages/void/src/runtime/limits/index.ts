@@ -62,7 +62,11 @@ export async function limitFromResponse(
   return new UsageLimit({
     resource,
     reason: 'rate_limit',
-    message: `${resource === 'ai' ? 'AI' : 'Service'} is temporarily unavailable because its usage limit was reached.`,
+    message: `${resourceName(resource)} is temporarily unavailable because its usage limit was reached.`,
     ...(Number.isFinite(retryTime) ? { retryAt: new Date(retryTime).toISOString() } : {}),
   });
+}
+
+function resourceName(resource: UsageLimitData['resource']): string {
+  return resource === 'ai' ? 'AI' : resource === 'browser' ? 'Browser Run' : 'Service';
 }

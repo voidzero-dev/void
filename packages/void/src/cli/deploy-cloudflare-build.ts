@@ -65,8 +65,16 @@ export async function buildCloudflareWorker(input: {
   prepareBuildOutput: () => ReturnType<typeof prepareCfBuildOutput>;
 }> {
   const { root, voidConfig, deps, exit, atomic, frameworkPreset, detectedFramework } = input;
-  const { configPath, needsAI, aiBindingName, migrationsDir, dialect, authEnabled, desired } =
-    input.source;
+  const {
+    configPath,
+    needsAI,
+    aiBindingName,
+    inferredBrowserBinding,
+    migrationsDir,
+    dialect,
+    authEnabled,
+    desired,
+  } = input.source;
   const {
     accountId,
     apiBaseUrl,
@@ -133,6 +141,7 @@ export async function buildCloudflareWorker(input: {
         preset: frameworkPreset,
         requiredSecretNames: schemaFacts.requiredKeys,
         ai: needsAI ? { binding: aiBindingName } : undefined,
+        browser: inferredBrowserBinding ? { binding: inferredBrowserBinding } : undefined,
         preserveBindings: existingWorker !== null,
         cloudflareQueueNames: desired.queueNames,
       });

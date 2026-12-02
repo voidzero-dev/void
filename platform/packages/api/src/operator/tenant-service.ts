@@ -1,3 +1,4 @@
+import type { BrowserRequestRate } from '@void/platform/plans';
 import {
   and,
   asc,
@@ -21,6 +22,7 @@ import {
 } from '../ai-logging-plans.ts';
 import type { UserAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { readProjectAiLoggingStatus } from '../ai-logging.ts';
+import { readProjectBrowserRateOverride } from '../browser-rate.ts';
 import {
   ACTIVE_BUILD_STATUSES,
   countUserDeploymentsToday,
@@ -55,6 +57,7 @@ import {
 import {
   computeDispatchLimits,
   sandboxBlockKey,
+  setProjectBrowserRate,
   setProjectsRoutingSuspension,
 } from '../routing.ts';
 import {
@@ -237,6 +240,10 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
       billingPeriodStart: since.toISOString(),
       totalRequests: projectUsages.reduce((sum, p) => sum + p.requests, 0),
       totalBandwidth: projectUsages.reduce((sum, p) => sum + p.bandwidthBytes, 0),
+      totalBrowserRuntimeSeconds: projectUsages.reduce(
+        (sum, p) => sum + p.browserRuntimeSeconds,
+        0,
+      ),
       projects: projectUsages,
     },
   };
@@ -261,7 +268,45 @@ export async function getOperatorProject(
     id,
     initialPlanDefaultFor(env),
   );
-  return { project, deployments, resources, owner, domains, builds, aiLogging };
+  const browserRate = await readProjectBrowserRate(db, project);
+  return { project, deployments, resources, owner, domains, builds, aiLogging, browserRate };
+}
+
+/** A project's Browser Run Quick Actions per 10 seconds: its own override, or its plan's. */
+async function readProjectBrowserRate(db: Db, project: Pick<Project, 'id' | 'user_id'>) {
+  const owner = await getUser(db, project.user_id);
+  const plan = (await resolvePlanLimits(db, owner?.plan ?? '')).browserRequestsPer10Seconds;
+  const override = await readProjectBrowserRateOverride(db, project.id);
+  return { override, plan, effective: override ?? plan };
+}
+
+/** Set or clear (`null`) a project's own Browser Run rate and publish the effective rate. */
+export async function setOperatorProjectBrowserRate(
+  context: Context<ApiEnv>,
+  id: string,
+  rate: BrowserRequestRate | null,
+  dryRun = false,
+) {
+  const db = context.get('db');
+  const project = await requireProject(db, id);
+  const before = await readProjectBrowserRate(db, project);
+  const after = { override: rate, plan: before.plan, effective: rate ?? before.plan };
+  const target = { id, slug: project.slug };
+  if (dryRun) {
+    return preview('project.browser-rate', target, { before, after });
+  }
+  const published = await setProjectBrowserRate(
+    context.env.ROUTING,
+    db,
+    id,
+    project.user_id,
+    before.plan,
+    rate,
+  );
+  if (published === null) {
+    throw new OperatorError(409, 'The project changed owner or is being deleted. Retry.');
+  }
+  return { ok: true, action: 'project.browser-rate', target, before, after };
 }
 
 type OwnershipTransferBlocker = Readonly<{

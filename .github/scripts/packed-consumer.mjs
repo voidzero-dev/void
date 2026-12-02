@@ -131,6 +131,9 @@ for (const entry of readdirSync(join(root, 'packages'), { withFileTypes: true })
     continue;
   }
   const directory = join(root, 'packages', entry.name);
+  if (!existsSync(join(directory, 'package.json'))) {
+    continue;
+  }
   const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
   if (manifest.private) {
     continue;
@@ -257,6 +260,15 @@ try {
         );
         const cli = join(fixture, 'node_modules/void/dist/cli/cli.mjs');
         await run(process.execPath, [cli, '--help'], fixture);
+        await run(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            "import assert from 'node:assert/strict'; import { ImageResponse, OgImageResponse } from 'void/image'; assert(ImageResponse && OgImageResponse); await assert.rejects(import('void/og')); await assert.rejects(import('@void/image'));",
+          ],
+          fixture,
+        );
         if (full && framework === 'react') {
           await run(
             manager,
@@ -590,11 +602,7 @@ if (runtime.manifest.platformVersion !== ${JSON.stringify(version)}) throw new E
         if (framework === 'react') {
           // The Node target bundles the installed void into its build, so a ValidationError from
           // void/handler is the class that page actions check, as in dev.
-          await run(
-            manager,
-            manager === 'npm' ? ['install', '@hono/node-server'] : ['add', '@hono/node-server'],
-            fixture,
-          );
+          await run(manager, [manager === 'npm' ? 'install' : 'add', '@hono/node-server'], fixture);
           writeFileSync(
             join(fixture, 'void.config.ts'),
             "import { defineConfig } from 'void/config';\nexport default defineConfig({ target: 'node' });\n",

@@ -4,6 +4,27 @@
   "compatibility_date": "2026-02-12",
   "compatibility_flags": ["nodejs_compat"],
   "ai": { "binding": "AI" },
+  // Account-level Browser Run binding. Tenant Workers never receive it: their
+  // Browser Run binding is a service binding to this Worker's BrowserRun
+  // entrypoint, which meters Quick Actions through USAGE_QUEUE and reports
+  // them to the requests dataset through ANALYTICS.
+  "browser": { "binding": "BROWSER" },
+  // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
+  // second on Workers Paid, 1 every 10 seconds on Workers Free (Free-plan projects).
+  "ratelimits": [
+    {
+      "name": "BROWSER_RATE_LIMIT",
+      "namespace_id": "7203",
+      "simple": { "limit": 300, "period": 10 },
+    },
+    {
+      "name": "BROWSER_RATE_LIMIT_FREE",
+      "namespace_id": "7213",
+      "simple": { "limit": 1, "period": 10 },
+    },
+  ],
+  "queues": { "producers": [{ "binding": "USAGE_QUEUE", "queue": "void-usage-events" }] },
+  "analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "void_requests" }],
   "kv_namespaces": [
     {
       "binding": "ROUTING",
@@ -47,6 +68,23 @@
       "name": "void-proxy",
       "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "ai": { "binding": "AI" },
+      "browser": { "binding": "BROWSER" },
+      // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
+      // second on Workers Paid, 1 every 10 seconds on Workers Free (Free-plan projects).
+      "ratelimits": [
+        {
+          "name": "BROWSER_RATE_LIMIT",
+          "namespace_id": "7201",
+          "simple": { "limit": 300, "period": 10 },
+        },
+        {
+          "name": "BROWSER_RATE_LIMIT_FREE",
+          "namespace_id": "7211",
+          "simple": { "limit": 1, "period": 10 },
+        },
+      ],
+      "queues": { "producers": [{ "binding": "USAGE_QUEUE", "queue": "void-usage-events" }] },
+      "analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "void_requests" }],
       "kv_namespaces": [
         {
           "binding": "ROUTING",
@@ -73,6 +111,25 @@
       "name": "void-proxy-staging",
       "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "ai": { "binding": "AI" },
+      "browser": { "binding": "BROWSER" },
+      // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
+      // second on Workers Paid, 1 every 10 seconds on Workers Free (Free-plan projects).
+      "ratelimits": [
+        {
+          "name": "BROWSER_RATE_LIMIT",
+          "namespace_id": "7202",
+          "simple": { "limit": 300, "period": 10 },
+        },
+        {
+          "name": "BROWSER_RATE_LIMIT_FREE",
+          "namespace_id": "7212",
+          "simple": { "limit": 1, "period": 10 },
+        },
+      ],
+      "queues": {
+        "producers": [{ "binding": "USAGE_QUEUE", "queue": "void-usage-events-staging" }],
+      },
+      "analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "void_requests_staging" }],
       "kv_namespaces": [
         {
           "binding": "ROUTING",

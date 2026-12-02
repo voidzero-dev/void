@@ -408,6 +408,16 @@ export async function uploadDeploymentWorker(input: {
     throw new Error(`reserved binding names: ${reserved.join(', ')}`);
   }
   const secretNames = new Set(userSecretNames);
+  // A secret with a resource binding's name (for example `BROWSER`) would be a
+  // duplicate binding that Cloudflare rejects with a less actionable error.
+  const shadowedBindings = workerBindings
+    .map((binding) => binding.name)
+    .filter((name) => secretNames.has(name));
+  if (shadowedBindings.length > 0) {
+    throw new Error(
+      `project secrets use binding names: ${shadowedBindings.join(', ')}. Remove or rename these project secrets, then deploy again.`,
+    );
+  }
   const collisions = userVarNames.filter((n) => secretNames.has(n));
   if (collisions.length > 0) {
     logger.warn('worker_upload', 'var_secret_collisions', { collisions });
