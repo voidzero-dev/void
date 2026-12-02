@@ -94,6 +94,8 @@ type RoutingPluginOptions = {
   remoteMode?: boolean;
   bindingNames?: { d1?: string; kv?: string; r2?: string };
   target?: 'node' | 'bun' | 'deno';
+  /** Serve the Brotli and gzip copies that the Node.js or Bun target build writes under `assets/`. */
+  precompress?: boolean;
   /** Merged with `_redirects` / `_headers` under Vite's `publicDir`; config rules take precedence. */
   routing?: import('./config.ts').RoutingConfig;
   hasSandbox?: boolean;
@@ -637,7 +639,13 @@ export function routingPlugin(
     : false;
 
   function writeNodeEntries(target: NonNullable<RoutingPluginOptions['target']>): void {
-    writeFileIfChanged(join(outDir, 'app.ts'), compileNodeApp(target, getEnvSchemaModule()));
+    writeFileIfChanged(
+      join(outDir, 'app.ts'),
+      compileNodeApp(target, {
+        precompress: options.precompress === true,
+        envSchemaModule: getEnvSchemaModule(),
+      }),
+    );
     writeFileIfChanged(join(outDir, 'index.ts'), compileNodeServer(target));
   }
 

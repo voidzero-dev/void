@@ -19,6 +19,7 @@ import {
   convertRewritesConfig,
   resolveBindingNames,
   isNodeTarget,
+  precompressesAssets,
   databaseConfigValue,
   getDatabaseCasing,
   getDatabaseDialect,
@@ -97,6 +98,39 @@ describe('routing.trailingSlash', () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('precompress', () => {
+  it.each(['node', 'bun'])('accepts true with target %s', (target) => {
+    expect(validateConfig({ target, precompress: true })).toMatchObject({ precompress: true });
+  });
+  it.each([undefined, 'cloudflare', 'deno'])('rejects true with target %s', (target) => {
+    expect(() => validateConfig({ target, precompress: true })).toThrow(
+      '"precompress" in void.json requires target: "node" or "bun".',
+    );
+  });
+  it.each([
+    ['node', undefined, true],
+    ['bun', undefined, true],
+    ['node', false, false],
+    ['bun', false, false],
+    ['deno', undefined, false],
+    ['cloudflare', undefined, false],
+    [undefined, undefined, false],
+  ] as const)(
+    'precompressesAssets for target %s with precompress %s is %s',
+    (target, precompress, expected) => {
+      expect(precompressesAssets({ target, precompress })).toBe(expected);
+    },
+  );
+  it('accepts false with the default target', () => {
+    expect(validateConfig({ precompress: false })).toMatchObject({ precompress: false });
+  });
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', (precompress) => {
+    expect(() => validateConfig({ target: 'node', precompress })).toThrow(
+      '"precompress" in void.json must be a boolean.',
+    );
   });
 });
 

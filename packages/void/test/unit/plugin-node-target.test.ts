@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
+import type { Plugin, PreviewServer, ViteBuilder, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { nodeTargetPlugin } from '../../src/plugin-node-target.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 function servePlugin(): Plugin {
-  const plugin = nodeTargetPlugin('node').find((p) => p.configureServer);
+  const plugin = nodeTargetPlugin('node', { precompress: false }).find((p) => p.configureServer);
   if (!plugin) {
     throw new Error('Expected the node target serve plugin.');
   }
@@ -106,4 +106,31 @@ describe('nodeTargetPlugin request bridge', () => {
     expect(response.status).toBe(200);
     expect(response.headers.getSetCookie()).toEqual(['session=abc; Path=/', 'csrf=xyz; Path=/']);
   });
+});
+
+describe('nodeTargetPlugin build', () => {
+  it.each([true, false])(
+    'writes precompressed assets only when precompress is %s',
+    async (precompress) => {
+      const root = mkdtempSync(join(tmpdir(), 'void-node-target-'));
+      tempDirs.push(root);
+      const assets = join(root, 'dist', 'client', 'assets');
+      const plugin = nodeTargetPlugin('node', { precompress }).find((p) => p.buildApp);
+      const client = { config: { root, build: { outDir: 'dist/client' } } };
+      const builder = {
+        environments: { ssr: {}, client },
+        build: async (environment: unknown) => {
+          if (environment === client) {
+            mkdirSync(assets, { recursive: true });
+            writeFileSync(join(assets, 'entry.js'), 'export const value = 1;\n'.repeat(100));
+          }
+        },
+      } as unknown as ViteBuilder;
+
+      await getHookHandler(plugin?.buildApp).call({} as never, builder);
+
+      expect(existsSync(join(assets, 'entry.js.br'))).toBe(precompress);
+      expect(existsSync(join(assets, 'entry.js.gz'))).toBe(precompress);
+    },
+  );
 });

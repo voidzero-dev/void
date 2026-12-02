@@ -29,7 +29,7 @@ import {
   stashCloudflareDeployPointer,
 } from './cloudflare-config.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
-import { getDatabaseCasing, readConfig, isNodeTarget } from './config.ts';
+import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
 import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
@@ -920,12 +920,14 @@ export function voidPlugin(options?: {
         headConfig: config.head,
         prerenderPaths: config.routing?.prerender,
         target: config.target as 'node' | 'bun' | 'deno',
+        precompress: precompressesAssets(config),
         routing: config.routing,
         hasSandbox: false,
       }),
       prerenderPlugin(root, config),
       ...nodeTargetPlugin(config.target as 'node' | 'bun' | 'deno', {
         trailingSlash: config.routing?.trailingSlash,
+        precompress: precompressesAssets(config),
       }),
     ];
   }

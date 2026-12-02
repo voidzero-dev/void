@@ -431,6 +431,39 @@ describe('collectAndHashAssets', () => {
     expect(assetFiles.size).toBe(2);
   });
 
+  it('skips the precompressed siblings of built assets only when asked', async () => {
+    mkdirSync(join(TMP, 'assets'), { recursive: true });
+    mkdirSync(join(TMP, 'downloads'), { recursive: true });
+    for (const file of [
+      'assets/app.js',
+      'assets/app.js.br',
+      'assets/app.js.gz',
+      'assets/archive.tar.gz',
+      'assets/photo.png',
+      'assets/photo.png.gz',
+      'downloads/data.json',
+      'downloads/data.json.gz',
+    ]) {
+      writeFileSync(join(TMP, file), file);
+    }
+
+    const all = await collectAndHashAssets(TMP);
+    const skipped = await collectAndHashAssets(TMP, undefined, { skipPrecompressed: true });
+
+    expect(Object.keys(all.assetManifest)).toHaveLength(8);
+    expect(Object.keys(skipped.assetManifest).sort()).toEqual([
+      '/assets/app.js',
+      '/assets/archive.tar.gz',
+      '/assets/photo.png',
+      '/assets/photo.png.gz',
+      '/downloads/data.json',
+      '/downloads/data.json.gz',
+    ]);
+    expect([...skipped.assetFiles.keys()].sort()).toEqual(
+      Object.keys(skipped.assetManifest).sort(),
+    );
+  });
+
   it('emits { blake3, md5, size, hash } per entry', async () => {
     writeFileSync(join(TMP, 'a.js'), 'hello\n');
 

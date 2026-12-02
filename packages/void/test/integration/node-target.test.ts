@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -125,6 +125,29 @@ describe('playground/node-app build + production', () => {
     const html = await response.text();
     expect(html).toContain('Welcome');
     expect(html).toContain('<title>Home | Node App</title>');
+  });
+
+  it('serves precompressed client assets to clients that accept them', async () => {
+    const assetsDir = join(playground.root, 'dist/client/assets');
+    const script = readdirSync(assetsDir).find(
+      (file) => file.endsWith('.js') && existsSync(join(assetsDir, `${file}.br`)),
+    );
+    expect(script).toBeDefined();
+    const source = readFileSync(join(assetsDir, script!), 'utf8');
+    for (const [acceptEncoding, contentEncoding] of [
+      ['gzip, deflate, br, zstd', 'br'],
+      ['gzip', 'gzip'],
+      ['identity', null],
+    ] as const) {
+      const response = await fetch(`${PROD_BASE}/assets/${script}`, {
+        headers: { 'accept-encoding': acceptEncoding },
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-encoding'), acceptEncoding).toBe(contentEncoding);
+      expect(response.headers.get('content-type')).toContain('javascript');
+      // fetch decodes the body, so every encoding yields the built file.
+      expect(await response.text()).toBe(source);
+    }
   });
 
   it.each(['plain', 'a b?c#d', 'a%b', '%20', 'café'])(

@@ -1484,8 +1484,13 @@ ${entryClass}`;
  */
 export function compileNodeApp(
   target: 'node' | 'bun' | 'deno',
-  envSchemaModule?: { importPath: string; helperPath: string },
+  options: {
+    /** Serve the .br and .gz siblings that the build writes under assets/. Never set for Deno; see `precompressesAssets`. */
+    precompress: boolean;
+    envSchemaModule?: { importPath: string; helperPath: string };
+  },
 ): string {
+  const { envSchemaModule } = options;
   const staticImport =
     target === 'bun'
       ? `import { serveStatic } from "hono/bun";`
@@ -1517,14 +1522,21 @@ const clientAssets = () => {
   if (!fileAssets) {
     // Resolved by nodeTargetPlugin for this emitted chunk, including shared chunks.
     const clientRoot = fileURLToPath(import.meta.voidClientDirectory);
-    const assetApp = new Hono();
-    assetApp.get("*", serveStatic({
+    const options = {
       root: clientRoot,
       allowPercentInPath: true,
       // Windows permits a trailing separator when opening a regular file.
       // Directory URLs must look up an index so they cannot alias those files.
       rewriteRequestPath: (path) => path.endsWith("/") ? path + "index.html" : path,
-    }));
+    };
+    const assetApp = new Hono();
+${
+  options.precompress
+    ? `    // The build writes .br and .gz siblings for the files under assets/.
+    assetApp.get("/assets/*", serveStatic({ ...options, precompressed: true }));
+`
+    : ''
+}    assetApp.get("*", serveStatic(options));
     fileAssets = { fetch: (request) => assetApp.fetch(request) };
   }
   return fileAssets;

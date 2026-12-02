@@ -9,6 +9,7 @@ import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
+import { isPrecompressedSibling } from '../precompress-assets.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
@@ -238,7 +239,11 @@ function checkWorkerJsAsset(relativePath: string, assetsIgnoreFilePresent: boole
 export async function collectAndHashAssets(
   dir: string,
   onProgress?: ProgressCallback,
-  opts: { ignorePatterns?: Array<string> } = {},
+  opts: {
+    ignorePatterns?: Array<string>;
+    /** Leave out the `.br` and `.gz` siblings that a Node target build writes under `assets/`. */
+    skipPrecompressed?: boolean;
+  } = {},
 ): Promise<{
   assetManifest: Record<string, DeployAssetManifestEntry>;
   assetFiles: Map<string, Buffer>;
@@ -251,13 +256,19 @@ export async function collectAndHashAssets(
       dir,
       opts.ignorePatterns,
     );
-    const files = collectAssetFiles(dir, isIgnored);
+    const collected = collectAssetFiles(dir, isIgnored).map((filePath) => ({
+      filePath,
+      relativePath: '/' + relative(dir, filePath),
+    }));
+    const paths = new Set(collected.map(({ relativePath }) => relativePath));
+    const files = opts.skipPrecompressed
+      ? collected.filter(({ relativePath }) => !isPrecompressedSibling(relativePath, paths))
+      : collected;
     let processed = 0;
-    for (const filePath of files) {
+    for (const { filePath, relativePath } of files) {
       processed++;
       await tickProgress(processed, files.length, onProgress, 'Hashing assets');
       // `collectAssetFiles` already skipped ignored paths.
-      const relativePath = '/' + relative(dir, filePath);
       checkWorkerJsAsset(relativePath, assetsIgnoreFilePresent);
       const content = readFileSync(filePath);
       const blake3 = computeAssetHash(content, filePath);
