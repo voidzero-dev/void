@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
-import type { Plugin } from 'vite';
+import type { BuildEnvironmentOptions, Plugin } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
@@ -117,6 +117,10 @@ export function voidPlugin(options?: {
     ? crypto.randomUUID()
     : getOrCreateDevTriggerToken(root);
   const config = readConfig(root);
+  // Minify worker bundles for smaller deploys (skip when output: "static"
+  // because prerendering runs the SSR bundle in Miniflare, which cannot
+  // resolve template-literal dynamic imports produced by the minifier)
+  const minifyWorkers = !isNodeTarget(config.target) && config.output !== 'static';
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
     : undefined;
@@ -428,6 +432,58 @@ export function voidPlugin(options?: {
     envSchemaFacts = facts;
   }
 
+  const workerMinifyPlugin: Plugin = {
+    name: 'void:worker-minify',
+    enforce: 'post',
+    apply: 'build',
+    configEnvironment: {
+      order: 'post',
+      handler(name, { build }) {
+        // Vite normalizes the server default to false. Record whether the app
+        // selected a minifier before resolution, without changing Vite's defaults.
+        if (
+          minifyWorkers &&
+          name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
+          build?.minify === undefined
+        ) {
+          const defaults: BuildEnvironmentOptions & { voidDefaultWorkerMinify: true } = {
+            voidDefaultWorkerMinify: true,
+          };
+          return { build: defaults };
+        }
+      },
+    },
+    outputOptions(output) {
+      if (!minifyWorkers || this.environment.name !== DEFAULT_WORKER_ENVIRONMENT_NAME) {
+        return;
+      }
+      const { build } = this.environment.config;
+      if (
+        build.minify !== false ||
+        build.lib ||
+        !('voidDefaultWorkerMinify' in build) ||
+        build.voidDefaultWorkerMinify !== true ||
+        (output.minify !== 'dce-only' && output.minify !== undefined)
+      ) {
+        return;
+      }
+      // Late overrides belong on the output. Even an explicit dce-only
+      // setting must take precedence over the default.
+      const outputs = [build.rolldownOptions?.output, build.rollupOptions?.output].flat();
+      if (outputs.some((options) => options?.minify !== undefined)) {
+        return;
+      }
+      const keepNames = { function: true, class: true };
+      return {
+        ...output,
+        minify:
+          output.keepNames === undefined
+            ? { compress: { keepNames }, mangle: { keepNames } }
+            : true,
+      };
+    },
+  };
+
   // Plugin that loads the single local `.env` file into worker bindings for
   // local dev and preview only. Production values come from remote secrets;
   // builds never turn local dotenv entries into deployable Worker vars.
@@ -508,10 +564,7 @@ export function voidPlugin(options?: {
         server: { watch: { ignored }, ...(turnOffViteCors && { cors: false }) },
       };
 
-      // Minify worker bundles for smaller deploys (skip when output: "static"
-      // because prerendering runs the SSR bundle in Miniflare, which cannot
-      // resolve template-literal dynamic imports produced by the minifier)
-      if (!isNodeTarget(config.target) && config.output !== 'static') {
+      if (minifyWorkers) {
         const envNames = framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr'];
         return {
           ...serverConfig,
@@ -1120,6 +1173,7 @@ export function voidPlugin(options?: {
     }),
     prerenderPlugin(root, config),
     implicitDeployGuard,
+    workerMinifyPlugin,
   ];
 }
 

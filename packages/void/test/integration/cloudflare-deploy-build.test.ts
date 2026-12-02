@@ -178,9 +178,13 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
       .filter((file) => file.endsWith('.js'))
       .map((file) => readFileSync(join(pg, 'dist', 'ssr', file), 'utf8'))
       .join('\n');
-    expect(worker).toContain('__queueIndexByName');
-    expect(worker).toContain(`"${WORKER_NAME}-demo-queue": 0`);
-    expect(worker).not.toContain('queueName.endsWith("-" + name)');
+    const queueIndex = worker.match(
+      new RegExp(String.raw`(?<![\w$])([\w$]+)\s*=\s*\{\s*"${WORKER_NAME}-demo-queue":\s*0\b`),
+    )?.[1];
+    expect(queueIndex).toBeDefined();
+    expect(worker).toContain(`Object.hasOwn(${queueIndex},`);
+    // No suffix fallback, in any quoting the minifier may print: "-" + name, `-` + name or `-${name}`.
+    expect(worker).not.toMatch(/\.endsWith\(\s*(?:(["'`])-\1\s*\+|`-\$\{)/);
   });
 
   it('the real emitted config passes verifyGeneratedDeployConfig unmodified', () => {
