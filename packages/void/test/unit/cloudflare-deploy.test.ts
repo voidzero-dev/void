@@ -14397,6 +14397,54 @@ describe('Workers Builds', () => {
     }
   });
 
+  it('writes no production deploy result for a Preview', async () => {
+    const outputDir = mkdtempSync(join(tmpdir(), 'void-builds-output-'));
+    try {
+      stubWorkersBuilds({ WRANGLER_CI_OVERRIDE_NAME: 'spaapp' });
+      vi.stubEnv('WRANGLER_OUTPUT_FILE_DIRECTORY', outputDir);
+      const root = makeProject({
+        'package.json': JSON.stringify({ name: 'spaapp' }),
+        'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+        'wrangler.jsonc': JSON.stringify({ name: 'spaapp', account_id: 'acc123' }),
+        'dist/index.html': '<!doctype html><div id="app"></div>',
+      });
+      const base = harness();
+      const activateVersion = vi.fn(base.deps.activateVersion);
+      const runWrangler = operationFixture((args) => {
+        if (args[0] === 'whoami') {
+          return { ...cleanExit, stdout: '{"loggedIn":true,"accounts":[]}' };
+        }
+        if (args[0] === 'previews') {
+          return {
+            ...cleanExit,
+            stdout: JSON.stringify({
+              previewId: 'prv_1',
+              previewName: 'pr-64',
+              deploymentId: 'dep_1',
+              previewUrl: 'https://pr-64-spaapp.team.workers.dev',
+              deploymentUrl: 'https://dep1-spaapp.team.workers.dev',
+            }),
+          };
+        }
+        return cleanExit;
+      });
+
+      await captureDeployOutput(() =>
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, {
+          ...base.deps,
+          runWrangler,
+          activateVersion,
+        }),
+      );
+
+      expect(base.exitCalls).toEqual([]);
+      expect(activateVersion).not.toHaveBeenCalled();
+      expect(readdirSync(outputDir)).toEqual([]);
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
   it('stops before provisioning or building when the Builds token lacks D1', async () => {
     stubWorkersBuilds({ CLOUDFLARE_API_TOKEN: 'builds-token' });
     const root = d1Project({ account_id: 'acc123', name: 'myapp' });
