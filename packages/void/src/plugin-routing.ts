@@ -56,7 +56,7 @@ import type {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
-import { loadLocalEnv } from './shared/env.ts';
+import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
   validateSsrEntries,
@@ -289,7 +289,6 @@ export function routingPlugin(
     nodeTarget: !!options.target,
     managedDispatch: false,
     explicitPrerenderPaths: options.prerenderPaths,
-    bindingHandlerPath: options.target ? undefined : resolveFile('#self/remote/binding-handler'),
     bindingNames: options.bindingNames,
   };
 
@@ -772,6 +771,14 @@ export function routingPlugin(
       compileOptions.hasLive = options.live !== undefined;
       compileOptions.managedDispatch =
         !options.target && env.command === 'build' && Boolean(process.env.VOID_DEPLOY_PROJECT_ID);
+      // Only platform dispatch calls the `/__void/*` binding handler, with a platform-issued
+      // `__VOID_PROXY_TOKEN`. Dev servers and native Cloudflare deploys never receive one.
+      compileOptions.bindingHandlerPath =
+        !options.target &&
+        env.command === 'build' &&
+        process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] !== '1'
+          ? resolveFile('#self/remote/binding-handler')
+          : undefined;
 
       if (env.command === 'serve' && options.isAuthEnabled()) {
         // Alias better-auth client subpaths to absolute file paths so

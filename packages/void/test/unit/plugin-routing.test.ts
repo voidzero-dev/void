@@ -1139,6 +1139,32 @@ describe('routingPlugin', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it.each([
+    { name: 'a platform-deployable build', command: 'build' as const, emitted: true },
+    { name: 'the dev server', command: 'serve' as const, emitted: false },
+    { name: 'a native Cloudflare deploy build', command: 'build' as const, native: true },
+  ])('injects the remote binding handler only for $name', async (testCase) => {
+    const { command, native, emitted = false } = testCase;
+    if (native) {
+      vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', '1');
+    }
+    try {
+      const root = createTempRoot();
+      writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => "ok";\n');
+      const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+      runConfig(plugin, { command, mode: 'production' });
+      resolveConfig(plugin, command);
+      await runBuildStart(plugin);
+
+      const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+      const routes = await load('virtual:void-routes');
+      expect(routes?.includes('createBindingHandler')).toBe(emitted);
+      expect(routes?.includes('app.all("/__void/*"')).toBe(emitted);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('routingPlugin native asset Worker bypass', () => {
