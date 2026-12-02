@@ -4384,11 +4384,13 @@ describe('platform installer', () => {
     appAccess,
     failAppAccess = false,
     failHealthToken = false,
+    rejectedHealthPath,
   }: {
     legacyRuntime?: boolean;
     appAccess?: 'public' | 'custom';
     failAppAccess?: boolean;
     failHealthToken?: boolean;
+    rejectedHealthPath?: string;
   }) {
     const directory = setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
@@ -4426,7 +4428,7 @@ describe('platform installer', () => {
         runtime: selectedRuntime,
         prepareHealthAccess: async () => {
           if (failHealthToken) {
-            throw new PlatformCloudflareApiError('rejected', 403);
+            throw new PlatformCloudflareApiError('rejected', 403, rejectedHealthPath);
           }
         },
         prepareAppAccess: async () =>
@@ -4642,6 +4644,18 @@ describe('platform installer', () => {
     expect(deployed).toEqual([]);
     const failed = listInstallationManifests(directory)[0];
     expect(readPendingInstallationSecrets(failed)?.appAccessTokenRejected).toBe('true');
+  });
+
+  it('names the service token permission when Cloudflare rejects the health token request', async () => {
+    const { deployed, directory, install } = await appAccessInstall({
+      appAccess: 'public',
+      failHealthToken: true,
+      rejectedHealthPath: '/accounts/account/access/service_tokens',
+    });
+    await expect(install()).rejects.toThrow('Access: Service Tokens → Edit');
+    expect(deployed).toEqual([]);
+    const failed = listInstallationManifests(directory)[0];
+    expect(readPendingInstallationSecrets(failed)?.appAccessTokenRejected).toBeUndefined();
   });
 
   it('closes the routing gate before an ambiguous fresh Worker upload', async () => {

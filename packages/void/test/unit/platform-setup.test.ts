@@ -100,6 +100,24 @@ describe('platform credential setup links', () => {
       { key: 'access_service_token', type: 'read' },
     ]);
   });
+  it.each([
+    { appAccess: 'public' as const, access: false as const },
+    { appAccess: 'custom' as const, access: false as const },
+    { appAccess: 'protected-only' as const, access: { readOnly: true, protection: true } },
+  ])(
+    'lets managed app access create the health service token ($appAccess, existing Access: $access)',
+    ({ appAccess, access }) => {
+      const input = plan();
+      const selected = {
+        ...input,
+        deployment: createPlatformDeploymentManifest({ ...input.deployment, appAccess }),
+      };
+      const permissions = permissionGroupKeys(
+        platformManagementSetupPage(selected, { access }).url,
+      );
+      expect(permissions).toContainEqual({ key: 'access_service_token', type: 'edit' });
+    },
+  );
   it('prefills a separate management token with account provisioning and zone permissions', () => {
     const original = plan('example.com');
     const page = platformManagementSetupPage(original, { access: false });

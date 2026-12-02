@@ -394,7 +394,20 @@ export async function prepareInstallationAuthentication(
         },
       });
     } catch (error) {
+      // Service tokens are managed with the Access setup or management token,
+      // never with the app access token.
       if (
+        error instanceof PlatformCloudflareApiError &&
+        [401, 403].includes(error.status) &&
+        error.requestPath?.endsWith('/access/service_tokens')
+      ) {
+        throw new Error(
+          'platform: Cloudflare rejected the dispatch health service token request. Give the management API token Account → Access: Service Tokens → Edit in the hosting account, or supply VOID_PLATFORM_HEALTH_ACCESS_SETUP_TOKEN with that permission, then resume.',
+          { cause: error },
+        );
+      }
+      if (
+        !process.env.VOID_PLATFORM_HEALTH_ACCESS_SETUP_TOKEN &&
         appAccessSetupRequired &&
         state.secrets.appAccessSetupJson &&
         (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed &&

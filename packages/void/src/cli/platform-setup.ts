@@ -132,8 +132,10 @@ export function platformManagementSetupPage(
       ? [
           { key: 'access', type: appAccessLevel },
           { key: 'access_acct', type: 'read' },
-          ...((access && access.protection) || (appAccess && plan.deployment.appAccess !== 'public')
-            ? [{ key: 'access_service_token', type: accessLevel }]
+          // Managed app access, public apps under Default-Deny included, creates
+          // the dispatch health service token even when Access applications exist.
+          ...((access && access.protection) || appAccess
+            ? [{ key: 'access_service_token', type: appAccessLevel }]
             : []),
         ]
       : []),
