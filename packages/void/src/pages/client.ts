@@ -102,7 +102,7 @@ export type VoidRouter = {
   /** Raw query string values of the current URL, unparsed. */
   readonly query: URLSearchParams;
   /** Parsed query of the rendered page, read by `usePageQuery()`. */
-  readonly _pageQuery: Record<string, unknown>;
+  readonly _pageQuery?: Record<string, unknown>;
   readonly params: Record<string, string>;
   visit(url: RouteUrlInput, options?: VisitOptions): Promise<unknown>;
   refresh(options?: VisitOptions): Promise<unknown>;
@@ -182,11 +182,15 @@ export function idleNavigationState(): NavigationState {
   };
 }
 
+export function readPageQuery(router: VoidRouter): Record<string, unknown> {
+  return router._pageQuery ?? pageUrlQuery(router.url.href);
+}
+
 export function createRouterFacade(
   router: VoidRouter,
   getCurrentUrl: () => string,
   getCurrentParams: () => Record<string, string> = () => router.params,
-  getCurrentQuery: () => Record<string, unknown> = () => router._pageQuery,
+  getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
 ): VoidRouter {
   return {
     get _hoverDelay() {

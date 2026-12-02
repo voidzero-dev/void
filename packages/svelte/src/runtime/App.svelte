@@ -38,7 +38,9 @@
   let currentPageProps = $state(init.pageProps);
   let shared = $state(init.shared);
   let params = $state(init.params || {});
-  let query = $state(init.query || {});
+  // Svelte's deep state proxy requires a regular object. Schemas can return
+  // records without a prototype, which still need reactive updates.
+  let query = $state({ ...init.query });
   let routeUrl = $state(init.routeUrl || "/");
   let navigation = $state(init.navigation || idleNavigationState());
   const router = init.router

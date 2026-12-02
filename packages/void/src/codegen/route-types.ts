@@ -254,6 +254,7 @@ export function generateRouteTypes(
     '  ) extends (options: infer Options) => void ? Options : never;',
     '  export type RouteOptions<P extends RoutePath> = {',
     '    hash?: string;',
+    "    query?: RouteQueryOptionsForPath<P>['query'];",
     '  } & RouteQueryOptions<P> & ([RoutePathMap[P]] extends [never]',
     '    ? { params?: never }',
     '    : { params: { [K in RoutePathMap[P] & string]: string | number } });',

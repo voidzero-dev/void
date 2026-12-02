@@ -1,3 +1,4 @@
+import { readPageQuery } from 'void/pages-client';
 import type { PagePath, PageQuery } from 'void/routes';
 import { useRouter } from './use-router.ts';
 
@@ -15,5 +16,5 @@ export function usePageQuery<T extends Record<string, unknown> = Record<string, 
 export function usePageQuery<P extends PagePath>(): PageQuery<P>;
 export function usePageQuery(): Record<string, unknown>;
 export function usePageQuery(): Record<string, unknown> {
-  return useRouter()._pageQuery;
+  return readPageQuery(useRouter());
 }

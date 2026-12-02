@@ -172,7 +172,7 @@ export function createNamedActionMarker(matchedRoutes: MatchedRoutes): Middlewar
 function exposedPageQuery(mod: PageModule) {
   const query = mod.query;
   const exposeQuery =
-    mod.exposeQuery === true && query != null && typeof query['~standard']?.validate === 'function';
+    mod.exposeQuery === true && typeof query?.['~standard']?.validate === 'function';
   return { exposeQuery, querySchema: exposeQuery ? query : undefined };
 }
 

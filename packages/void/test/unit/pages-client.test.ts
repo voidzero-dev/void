@@ -9,6 +9,7 @@ import {
   createVoidRouter,
   initIslands,
   mergeDataIntoHref,
+  readPageQuery,
   ssrProxy,
   submitAction,
 } from '../../src/pages/client.ts';
@@ -1080,7 +1081,7 @@ describe('createVoidRouter', () => {
     const { router } = await createTestRouter();
 
     expect(router._pageQuery).toEqual({ toString: 'x', constructor: 'y' });
-    expect(Object.keys(router._pageQuery)).toEqual(['toString', 'constructor']);
+    expect(Object.keys(readPageQuery(router))).toEqual(['toString', 'constructor']);
   });
 
   it('carries the SSR page query', () => {

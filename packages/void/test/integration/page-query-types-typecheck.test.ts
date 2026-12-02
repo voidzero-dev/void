@@ -153,6 +153,7 @@ function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) 
         allowImportingTsExtensions: true,
         paths: {
           void: [join(voidDist, 'index.d.mts')],
+          'void/pages-client': [join(voidDist, 'pages/client.d.mts')],
           'void/routes': [join(root, 'routes-base.d.ts')],
         },
       },
@@ -344,6 +345,23 @@ export declare const exposeQuery: boolean;
       "const parsed: PageQuery<'/count'> = { page: 2 };",
       "const raw: PageQuery<'/count'> = { page: '2' };",
       'void [parsed, raw];',
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('keeps query accessible to generic route options and accepts existing router mocks', () => {
+  const result = typecheck([page('/count', 'count.server.ts')], {
+    'pages/count.server.ts': pageWithSchema('{ page?: string }', '{ page: number }'),
+    'check.ts': [
+      "import type { RouteOptions, RoutePath, RouteQuery } from 'void/routes';",
+      "import type { VoidRouter } from 'void/pages-client';",
+      'function queryOf<P extends RoutePath>(options: RouteOptions<P>): RouteQuery | undefined {',
+      '  return options.query;',
+      '}',
+      "declare const oldMock: Omit<VoidRouter, '_pageQuery'>;",
+      'const router: VoidRouter = oldMock;',
+      'void [queryOf, router];',
     ].join('\n'),
   });
   expectClean(result, result);

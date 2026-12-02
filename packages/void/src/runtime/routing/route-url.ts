@@ -167,6 +167,7 @@ type RouteQueryOptions<P> = (
 
 export type RouteOptions<P extends RoutePath> = {
   hash?: string;
+  query?: RouteQueryOptionsForPath<P>['query'];
 } & RouteQueryOptions<P> &
   ([RoutePathMap[P]] extends [never]
     ? { params?: never }
