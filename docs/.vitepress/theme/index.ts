@@ -10,6 +10,7 @@ import 'virtual:group-icons.css';
 import './styles.css';
 import DocFooter from './DocFooter.vue';
 import FileTree from './FileTree.vue';
+import HeaderLogo from './HeaderLogo.vue';
 import PagesFileTree from './PagesFileTree.vue';
 import RoutesFileTree from './RoutesFileTree.vue';
 import VoidAppFileTree from './VoidAppFileTree.vue';
@@ -58,6 +59,7 @@ export default {
   extends: BaseTheme,
   Layout() {
     return h(BaseTheme.Layout, null, {
+      'nav-bar-title-before': () => h(HeaderLogo),
       'aside-ads-before': () => h(AsideCredit),
       'layout-bottom': () => [h(DocFooter), h(CodeGroupSync)],
     });
