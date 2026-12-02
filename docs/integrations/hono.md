@@ -22,8 +22,14 @@ Use Hono's built-in middleware in your global middleware files or per-route:
 import { cors } from 'hono/cors';
 import { defineMiddleware } from 'void';
 
-export default defineMiddleware(cors({ origin: 'https://example.com' }));
+const apiCors = cors({ origin: 'https://example.com' });
+
+export default defineMiddleware((c, next) =>
+  c.req.path.startsWith('/api/') ? apiCors(c, next) : next(),
+);
 ```
+
+With an `origin` other than `*`, `cors()` adds `Vary: Origin` to every response it handles, and [revalidation](../guide/edge/revalidation.md) does not cache responses that vary by request headers, so this middleware applies it only to paths under `/api/`.
 
 Your middleware handles preflight requests in dev and preview as well as in production. If you enable Vite’s [`server.cors`](https://vite.dev/config/server-options#server-cors), Vite answers preflights first. Preview uses that setting unless you override [`preview.cors`](https://vite.dev/config/preview-options#preview-cors).
 
