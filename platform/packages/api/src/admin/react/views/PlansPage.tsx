@@ -61,7 +61,7 @@ const labels: Record<EditablePlanLimit, string> = {
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
-  browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
+  browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
 };
 function limit(value: number, key?: EditablePlanLimit) {
   return value === 0
