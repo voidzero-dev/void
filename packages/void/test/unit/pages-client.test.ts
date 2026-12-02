@@ -1057,7 +1057,7 @@ describe('createVoidRouter', () => {
     expect(facade._pageQuery).toEqual({ page: 3 });
   });
 
-  it('passes raw query values to adapters for page data that predates the query field', async () => {
+  it('passes raw query values to adapters when the payload only carries the page URL', async () => {
     stubClientGlobals();
     window.location.search = '?tab=api&tab=usage';
     const applyUpdate = vi.fn();

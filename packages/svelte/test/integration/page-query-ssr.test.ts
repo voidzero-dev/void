@@ -69,19 +69,13 @@ it('renders usePageQuery() on the server with the page query', async () => {
   });
   try {
     const { renderPage } = (await server.ssrLoadModule('virtual:test-renderer')) as Renderer;
-    const html = await renderPage(
-      {
-        component: 'index',
-        props: {},
-        url: '/?status=paid',
-        params: {},
-        query: { status: 'paid' },
-      },
-      { css: '', preloads: '', body: '' },
-      'http://localhost/?status=paid',
+    const page = { component: 'index', props: {}, url: '/?status=paid', params: {} };
+    const assets = { css: '', preloads: '', body: '' };
+    const url = 'http://localhost/?status=paid';
+    expect(await renderPage(page, assets, url)).toContain('<p id="status">status=paid</p>');
+    expect(await renderPage({ ...page, query: { status: 'PAID' } }, assets, url)).toContain(
+      '<p id="status">status=PAID</p>',
     );
-    // The client hydrates with the same query, so the server must render it too.
-    expect(html).toContain('<p id="status">status=paid</p>');
   } finally {
     await server.close();
     rmSync(root, { recursive: true, force: true });

@@ -23,7 +23,7 @@ import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
 import type { DevCssAsset, PageRenderMode } from './types.ts';
-import { decodePagePath, pageUrlQuery } from './url.ts';
+import { decodePagePath } from './url.ts';
 import { ValidationError } from './validation-error.ts';
 
 export { ValidationError };
@@ -42,11 +42,7 @@ export type PageObject = {
   component: string;
   props: Record<string, unknown>;
   params: Record<string, string>;
-  /**
-   * Query the page reads. The loader's validated result when the page exposes
-   * it, otherwise the request's raw query values. A prerendered page keeps the
-   * query from its build.
-   */
+  /** The loader's validated query when the page opts into sharing it. */
   query?: Record<string, unknown>;
   shared: Record<string, unknown>;
   url: string;
@@ -384,11 +380,10 @@ function requestParams(c: CloudContext): Record<string, string> {
  */
 type ValidatedPageQuery = { schema: StandardSchemaV1; value: unknown };
 
-function pageQuery(
-  url: string,
+function exposedLoaderQuery(
   query: ValidatedPageQuery | undefined,
   schema: StandardSchemaV1 | undefined,
-): Record<string, unknown> {
+): Record<string, unknown> | undefined {
   if (schema && query?.schema !== schema) {
     throw new TypeError(
       'pages: exposeQuery requires the loader to validate with the exported query schema.',
@@ -404,7 +399,7 @@ function pageQuery(
   ) {
     throw new TypeError('pages: exposeQuery requires the query schema to return a plain object.');
   }
-  return pageUrlQuery(url);
+  return undefined;
 }
 
 /** Fail in dev with the reason, instead of a 500 from page serialization. */
@@ -659,12 +654,14 @@ async function renderPageFailure(
     throw new Error('Unable to render Pages error boundary', { cause });
   }
   const url = requestPathWithSearch(c);
-  let query: Record<string, unknown> = pageUrlQuery(url);
+  let query: Record<string, unknown> | undefined;
   if (validatedQuery) {
     try {
-      const capturedQuery = pageQuery(url, validatedQuery, options?.querySchema);
-      serializePageData({ query: capturedQuery });
-      query = capturedQuery;
+      const capturedQuery = exposedLoaderQuery(validatedQuery, options?.querySchema);
+      if (capturedQuery) {
+        serializePageData({ query: capturedQuery });
+        query = capturedQuery;
+      }
     } catch {
       // The recovery page can use raw values when the captured query cannot be published.
     }
@@ -681,7 +678,7 @@ async function renderPageFailure(
       props,
       shared,
       params: requestParams(c),
-      query,
+      ...(query && { query }),
       url,
       errors: null,
       head: await boundaryPageHead(
@@ -1006,11 +1003,12 @@ async function runPageGet(
         }
 
         const url = requestPathWithSearch(c);
+        const query = exposedLoaderQuery(validatedQuery, options?.querySchema);
         const pageObj: PageObject = {
           component: componentId,
           props: immediateProps,
           params: requestParams(c),
-          query: pageQuery(url, validatedQuery, options?.querySchema),
+          ...(query && { query }),
           shared,
           url,
           errors: null,
@@ -1020,8 +1018,8 @@ async function runPageGet(
             deferredKeys,
           }),
         };
-        if (options?.dev && options.exposeQuery && pageObj.query) {
-          assertSerializableQuery(componentId, pageObj.query);
+        if (options?.dev && query) {
+          assertSerializableQuery(componentId, query);
         }
 
         // Island pages always render HTML — no Inertia JSON navigation
@@ -1202,18 +1200,19 @@ async function runPageMutation(
     const pageHead = headFn ? headFn(c, props) : undefined;
     const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
     const url = requestPathWithSearch(c, hasActionKey(c.req.raw));
+    const query = exposedLoaderQuery(validatedQuery, options?.querySchema);
     const page: PageObject = {
       component: componentId,
       props,
       params: requestParams(c),
-      query: pageQuery(url, validatedQuery, options?.querySchema),
+      ...(query && { query }),
       shared,
       url,
       errors,
       ...(head && { head }),
     };
-    if (options?.dev && options.exposeQuery && page.query) {
-      assertSerializableQuery(componentId, page.query);
+    if (options?.dev && query) {
+      assertSerializableQuery(componentId, query);
     }
     return page;
   }

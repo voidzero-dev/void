@@ -2,7 +2,7 @@
   import { setContext, onMount, untrack } from "svelte";
   import PageErrorBoundary from "./PageErrorBoundary.svelte";
   import { pageBoundarySlots } from "void/pages-client";
-  import { createLivePageQuery, createRouterFacade, idleNavigationState } from "void/pages-client";
+  import { createLivePageQuery, createRouterFacade, idleNavigationState, readPageQuery } from "void/pages-client";
 
   let props = $props();
 
@@ -38,7 +38,7 @@
   let currentPageProps = $state(init.pageProps);
   let shared = $state(init.shared);
   let params = $state(init.params || {});
-  let query = $state.raw(init.query || {});
+  let query = $state.raw(init.query ?? (init.router ? readPageQuery(init.router) : {}));
   const liveQuery = createLivePageQuery(() => query);
   let routeUrl = $state(init.routeUrl || "/");
   let navigation = $state(init.navigation || idleNavigationState());

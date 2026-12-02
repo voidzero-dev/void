@@ -974,7 +974,7 @@ describe('handlePageMutation', () => {
       return (await json<PageResponse>(response)).query;
     };
 
-    expect(await read()).toEqual({ page: '2' });
+    expect(await read()).toBeUndefined();
     expect(await read({ exposeQuery: true })).toEqual({ page: 2 });
   });
 
@@ -1047,7 +1047,7 @@ describe('handlePageMutation', () => {
   });
 
   it.each([{ value: false }, { value: ['ADA', 'BEA'] }])(
-    'uses raw query values for a non-record result $value',
+    'omits the query field for a non-record result $value',
     async ({ value }) => {
       const query = {
         '~standard': {
@@ -1071,11 +1071,13 @@ describe('handlePageMutation', () => {
         { exposeQuery: true },
       );
 
-      expect((await json<PageResponse>(response)).query).toEqual({ tag: ['ada', 'bea'] });
+      const body = await json<PageResponse>(response);
+      expect(body).not.toHaveProperty('query');
+      expect(body.url).toBe('/users?tag=ada&tag=bea');
     },
   );
 
-  it('falls back to the raw request query when the loader has no schema', async () => {
+  it('keeps the raw query in the URL when the loader has no schema', async () => {
     const c = await createTestContext('GET', '/users?tag=a&tag=b&q=ada', {
       headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
     });
@@ -1090,10 +1092,11 @@ describe('handlePageMutation', () => {
     );
 
     const body = await json<PageResponse>(response);
-    expect(body.query).toEqual({ tag: ['a', 'b'], q: 'ada' });
+    expect(body).not.toHaveProperty('query');
+    expect(body.url).toBe('/users?tag=a&tag=b&q=ada');
   });
 
-  it('keeps query keys that name Object.prototype members as plain values', async () => {
+  it('leaves inherited-name query keys in the URL', async () => {
     const c = await createTestContext('GET', '/users?toString=x&constructor=y&__proto__=z', {
       headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
     });
@@ -1109,9 +1112,8 @@ describe('handlePageMutation', () => {
 
     expect(response.status).toBe(200);
     const body = await json<PageResponse>(response);
-    // Page data cannot carry a __proto__ key, so it stays in the URL only.
-    expect(body.query).toEqual({ toString: 'x', constructor: 'y' });
-    expect(Object.keys(body.query ?? {})).toEqual(['toString', 'constructor']);
+    expect(body).not.toHaveProperty('query');
+    expect(body.url).toBe('/users?toString=x&constructor=y&__proto__=z');
   });
 
   it('drops the action key from the page query on a mutation re-render', async () => {
@@ -1133,7 +1135,7 @@ describe('handlePageMutation', () => {
     const body = await json<PageResponse>(response);
     // The page URL leaves the action key out, so the page query must too.
     expect(body.url).toBe('/books?page=2');
-    expect(body.query).toEqual({ page: '2' });
+    expect(body).not.toHaveProperty('query');
   });
 
   it('validates the page query without the named action selector on re-render', async () => {
@@ -1191,10 +1193,12 @@ describe('handlePageMutation', () => {
       mockRenderFn,
       mockGetAssetTags,
     );
-    expect(await json<PageResponse>(response)).toMatchObject({
+    const body = await json<PageResponse>(response);
+    expect(body).toMatchObject({
       props: { loaderQuery: { delete: '', page: '2' } },
-      query: { page: '2' },
+      url: '/books?page=2',
     });
+    expect(body).not.toHaveProperty('query');
   });
 
   it("never hands the page the action's validated query", async () => {
@@ -1226,7 +1230,8 @@ describe('handlePageMutation', () => {
     );
 
     const body = await json<PageResponse>(response);
-    expect(body.query).toEqual({ coupon: 'SPRING' });
+    expect(body).not.toHaveProperty('query');
+    expect(body.url).toBe('/books?coupon=SPRING');
   });
 
   it('Response redirect — passes through', async () => {

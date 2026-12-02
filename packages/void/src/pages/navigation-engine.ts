@@ -211,7 +211,7 @@ function clonePageData(pageData: PageData): PageData {
   return deserializePageData<PageData>(serializePageData(pageData));
 }
 
-/** Older and manually rendered page payloads can omit query. Normalize before rendering. */
+/** Derive raw values from the page URL when its loader publishes no validated query. */
 function withPageQuery(pageData: PageData, requestUrl: string): PageData {
   return pageData.query === undefined
     ? { ...pageData, query: pageUrlQuery(pageData.url || requestUrl) }
