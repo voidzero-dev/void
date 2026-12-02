@@ -11,6 +11,7 @@ const roots: Array<string> = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0, roots.length)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -62,6 +63,7 @@ describe('void dev better-auth module', () => {
       ].join('\n'),
     );
     vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
 
     const server = await createServer({
       root,
