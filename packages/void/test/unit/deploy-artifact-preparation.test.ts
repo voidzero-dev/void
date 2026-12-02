@@ -64,6 +64,25 @@ it('packages real Worker and asset bytes without credentials or provider calls',
     }),
   ).not.toBe(digest);
 });
+it.each([
+  [{}, 'BROWSER'],
+  [{ cloudflare: { browser: { binding: 'SCREENSHOT' } } }, 'SCREENSHOT'],
+  [{ inference: { bindings: { browser: false } } }, undefined],
+] as const)(
+  'packages the image route with its resolved browser binding (%j)',
+  async (config, name) => {
+    mkdirSync(join(root, 'routes'));
+    writeFileSync(
+      join(root, 'routes/card.ts'),
+      "export { renderOgImage as GET } from 'void/image';",
+    );
+    writeFileSync(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest.version).toBe(name ? 6 : 3);
+    expect(artifact.manifest.bindings.browser).toBe(name);
+  },
+);
+
 it('includes configured Worker vars without copying dotenv or generated vars', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),

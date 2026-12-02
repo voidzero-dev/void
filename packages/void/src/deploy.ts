@@ -17,7 +17,12 @@ import {
 } from './cli/deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
-import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
+import {
+  buildStaticManifest,
+  collectAndHashAssets,
+  collectWorkerFiles,
+  resolveBrowserBinding,
+} from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
@@ -161,6 +166,7 @@ export async function prepareDeployArtifact(
     false,
     {
       bindings,
+      browser: resolveBrowserBinding(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
