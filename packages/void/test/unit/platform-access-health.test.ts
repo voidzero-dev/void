@@ -268,6 +268,62 @@ describe('protected platform health checks', () => {
     ]);
   });
 
+  it('migrates a legacy workers.dev Bypass after the platform adds an application domain', async () => {
+    const { env, input } = fixture(true);
+    await ensurePlatformAccessHealthChecks(input);
+    const { key, destination } = platformAccessHealthTargets(input.plan)[0];
+    const original = [...env.apps.values()][0];
+    const policies = [
+      {
+        name: 'Void platform health check',
+        decision: 'bypass',
+        precedence: 1,
+        include: [{ everyone: {} }],
+      },
+    ];
+    const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+    state.resources[key].fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          type: 'self_hosted',
+          domain: destination,
+          destinations: original.destinations,
+          policies,
+        }),
+      )
+      .digest('hex');
+    input.save(JSON.stringify(state));
+    original.policies = [{ ...policies[0], id: 'legacy-bypass' }];
+    const deployment = createPlatformDeploymentManifest({
+      ...input.plan.deployment,
+      application: {
+        baseDomain: 'apps.example.net',
+        zoneName: 'example.net',
+        workersDev: input.plan.deployment.application.workersDev,
+      },
+    });
+    const domainInput = { ...input, plan: { ...input.plan, deployment } };
+    await ensurePlatformAccessHealthChecks(domainInput);
+    const tokenId = [...env.tokens.keys()][0];
+    expect([...env.apps.values()]).toMatchObject([
+      {
+        domain: destination,
+        policies: [
+          { decision: 'non_identity', include: [{ service_token: { token_id: tokenId } }] },
+        ],
+      },
+      {
+        domain: 'void-platform-health.apps.example.net/health',
+        policies: [
+          { decision: 'non_identity', include: [{ service_token: { token_id: tokenId } }] },
+        ],
+      },
+    ]);
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(domainInput);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
   it('recovers an uncertain create by its recorded identity without creating a duplicate', async () => {
     const { env, input } = fixture();
     env.loseNextApplicationResponse();

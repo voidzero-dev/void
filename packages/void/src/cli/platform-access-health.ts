@@ -24,13 +24,33 @@ export function platformAccessHealthTargets(
   const dispatch = plan.deployment.application.zoneName
     ? `${PLATFORM_HEALTH_HOSTNAME_LABEL}.${plan.deployment.application.baseDomain}`
     : `${plan.deployment.resources.dispatchWorker}.${plan.workersSubdomain}.workers.dev`;
-  const destination = `${dispatch}/health`;
-  return [
-    {
-      key: `health-dispatch-${createHash('sha256').update(destination).digest('hex').slice(0, 12)}`,
-      destination,
-    },
-  ];
+  return [healthTarget(`${dispatch}/health`)];
+}
+
+function healthTarget(destination: string) {
+  return {
+    key: `health-dispatch-${createHash('sha256').update(destination).digest('hex').slice(0, 12)}`,
+    destination,
+  };
+}
+
+/**
+ * A workers.dev installation that later adds a domain keeps its original
+ * workers.dev health application. Keep reconciling it so a legacy Bypass
+ * policy there is migrated too.
+ */
+function reconciledHealthTargets(
+  plan: PlatformInstallPlan,
+  state: PlatformAccessCheckpoint,
+): ReadonlyArray<{ key: string; destination: string }> {
+  const targets = platformAccessHealthTargets(plan);
+  if (!plan.deployment.application.zoneName) {
+    return targets;
+  }
+  const original = healthTarget(
+    `${plan.deployment.resources.dispatchWorker}.${plan.workersSubdomain}.workers.dev/health`,
+  );
+  return state.resources[original.key] ? [original, ...targets] : targets;
 }
 
 async function readHealthPolicies(
@@ -293,7 +313,7 @@ async function reconcilePlatformAccessHealthChecks(
     spec.mode !== 'create',
     writeCheckpoint && save,
   );
-  for (const { key, destination } of platformAccessHealthTargets(input.plan)) {
+  for (const { key, destination } of reconciledHealthTargets(input.plan, state)) {
     const legacy = {
       type: 'self_hosted',
       domain: destination,
