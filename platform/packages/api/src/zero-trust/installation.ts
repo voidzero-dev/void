@@ -317,17 +317,21 @@ export async function configurePlatformZeroTrust(
       }
       await checkProtectedProjectsOnly(tx, current, input);
       if (current?.operation) {
+        const sameSelection =
+          sameIds(current.identityProviderIds, input.identityProviderIds) &&
+          sameIds(current.policyIds, input.policyIds);
         if (
           current.accountId !== accountId ||
           !!current.publicAccess !== !!input.publicAccess ||
           (input.protectedProjectsOnly !== undefined &&
             !!current.protectedProjectsOnly !== input.protectedProjectsOnly) ||
           current.protectNewProjects !== input.protectNewProjects ||
-          !sameIds(current.identityProviderIds, input.identityProviderIds) ||
-          !sameIds(current.policyIds, input.policyIds)
+          (!sameSelection && current.operation.kind === 'disable')
         ) {
           throw new ZeroTrustUnavailableError(
-            'A saved Zero Trust operation is pending. To replace its API token, configure again with the same identity providers, policies, and project selections.',
+            current.operation.kind === 'disable'
+              ? 'A saved Zero Trust disable is pending. To replace its API token, configure again with the same identity providers, policies, and project selections.'
+              : 'A saved Zero Trust operation is pending. Configure again with the same project selections to replace its API token, identity providers, or policies.',
           );
         }
         return {
@@ -335,7 +339,21 @@ export async function configurePlatformZeroTrust(
           revision: current.revision + 1,
           credential,
           teamDomain: selection.teamDomain,
-          operation: { ...current.operation, owner, leaseExpiresAt: leaseExpiresAt() },
+          identityProviderIds: [...input.identityProviderIds],
+          policyIds: [...input.policyIds],
+          // A saved policy may have been deleted, so every resume of the pending
+          // operation fails. A new selection restarts it under a new ID, which
+          // reconciles every project again. The start time and the existing-project
+          // choice stay, so the restart doesn't reseed projects changed since then.
+          operation: sameSelection
+            ? { ...current.operation, owner, leaseExpiresAt: leaseExpiresAt() }
+            : {
+                ...current.operation,
+                id: crypto.randomUUID(),
+                phase: 'seed',
+                owner,
+                leaseExpiresAt: leaseExpiresAt(),
+              },
           lastError: null,
           updatedAt: new Date().toISOString(),
         };

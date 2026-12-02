@@ -528,19 +528,9 @@ describe('Zero Trust recovery', () => {
 
   it.each([
     {
-      label: 'identity providers',
-      change: { identityProviderIds: ['idp-2'] },
-      message: 'same identity providers, policies, and project selections',
-    },
-    {
-      label: 'policies',
-      change: { policyIds: ['policy-2'] },
-      message: 'same identity providers, policies, and project selections',
-    },
-    {
       label: 'new-project protection',
       change: { protectNewProjects: false },
-      message: 'same identity providers, policies, and project selections',
+      message: 'same project selections',
     },
     {
       label: 'existing-project selection',
@@ -696,7 +686,7 @@ describe('Zero Trust recovery', () => {
     },
     { kind: 'reconcile', missing: 'policies/policy-1', replacement: { policyIds: ['policy-2'] } },
   ])(
-    'can disable a failed $kind after $missing is deleted and configure valid replacements',
+    'replaces the selection of a failed $kind after $missing is deleted',
     async ({ kind, missing, replacement }) => {
       const owner = await createTestUser(env.db, 'deleted-selection-owner');
       const project = await createTestProject(env.db, owner.id, 'deleted-selection-project');
@@ -738,37 +728,26 @@ describe('Zero Trust recovery', () => {
         operation: { kind, owner: null },
       });
       const replacement_ = replacementInput(input, replacement);
-      await expect(configurePlatformZeroTrust(platform, env.db, replacement_)).rejects.toThrow(
-        'same identity providers, policies, and project selections',
-      );
+      await configurePlatformZeroTrust(platform, env.db, replacement_);
 
-      await disablePlatformZeroTrust(platform, env.db);
-
-      expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
-        enabled: false,
-        lastError: null,
-        operation: null,
-        wildcardApplication: null,
-      });
-      expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
-        desired_protected: false,
-        effective_protected: false,
-        status: 'ready',
-        bypass_application_id: null,
-        bypass_application_name: null,
-      });
-      expect(cloudflare.applications.size).toBe(0);
-      // Enabling again chooses protection for existing projects.
-      await configurePlatformZeroTrust(platform, env.db, {
-        ...replacement_,
-        existingProjects: 'public',
-      });
-      expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
+      const recovered = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(recovered).toMatchObject({
         enabled: true,
         lastError: null,
         operation: null,
         identityProviderIds: replacement_.identityProviderIds,
         policyIds: replacement_.policyIds,
+      });
+      expect(cloudflare.applications.get(recovered.wildcardApplication!.id)).toMatchObject({
+        allowed_idps: replacement_.identityProviderIds,
+        policies: replacement_.policyIds.map((id, index) => ({ id, precedence: index + 1 })),
+      });
+      // The existing-project choice of the pending operation still applies.
+      expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+        desired_protected: false,
+        effective_protected: false,
+        status: 'ready',
+        bypass_application_id: bypassId,
       });
       expect(cloudflare.applications.size).toBe(3);
     },

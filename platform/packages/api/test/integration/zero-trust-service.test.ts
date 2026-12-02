@@ -196,6 +196,64 @@ describe('project Zero Trust reconciliation', () => {
       effective_protected: true,
     });
   });
+
+  it('recovers protected-projects-only from a deleted policy by replacing the selection', async () => {
+    const cloudflare = accessApi();
+    let policyDeleted = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      if (policyDeleted && new URL(input.toString()).pathname.endsWith('/policies/policy-1')) {
+        return Response.json(
+          { success: false, errors: [{ message: 'Selected policy was deleted' }] },
+          { status: 404 },
+        );
+      }
+      return cloudflare.fetcher(input, init);
+    });
+    const bindings = platformBindings();
+    const owner = await createTestUser(env.db, 'deleted-policy-owner');
+    const project = await createTestProject(env.db, owner.id, 'deleted-policy-project');
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const strict = {
+      ...PROTECTED_CONFIGURATION,
+      existingProjects: undefined,
+      protectedProjectsOnly: true,
+    };
+    await configurePlatformZeroTrust(bindings, env.db, strict);
+    policyDeleted = true;
+    await expect(reconcilePlatformZeroTrust(bindings, env.db)).rejects.toThrow(
+      'Selected policy was deleted',
+    );
+    expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
+      protectedProjectsOnly: true,
+      operation: { kind: 'reconcile', owner: null },
+    });
+    await expect(disablePlatformZeroTrust(bindings, env.db)).rejects.toThrow(
+      'protected-projects-only',
+    );
+    await expect(reconcilePlatformZeroTrust(bindings, env.db)).rejects.toThrow(
+      'Selected policy was deleted',
+    );
+
+    await configurePlatformZeroTrust(bindings, env.db, { ...strict, policyIds: ['policy-2'] });
+
+    const recovered = (await readZeroTrustConfigurationStrict(env.db))!;
+    expect(recovered).toMatchObject({
+      enabled: true,
+      protectedProjectsOnly: true,
+      policyIds: ['policy-2'],
+      lastError: null,
+      operation: null,
+    });
+    expect(cloudflare.applications.get(recovered.wildcardApplication!.id)).toMatchObject({
+      policies: [{ id: 'policy-2', precedence: 1 }],
+    });
+    expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+      desired_protected: true,
+      effective_protected: true,
+      status: 'ready',
+    });
+  });
+
   it('resumes using the installer health exception, protects existing and new projects, and preserves it on disable', async () => {
     let failWildcard = true;
     const cloudflare = accessApi({
