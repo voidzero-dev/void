@@ -111,24 +111,37 @@ afterEach(() => {
 describe('guided installation app access', () => {
   it('recommends the platform policy and offers explicit alternatives', async () => {
     tty(true);
-    prompts.select.mockResolvedValue('platform');
+    prompts.select.mockResolvedValueOnce('platform').mockResolvedValueOnce(true);
     expect(await selectInstallationAppAccess(protectedAuthentication)).toBe('platform');
     expect(prompts.select.mock.calls[0]?.[0]).toMatchObject({
       message: 'Who should be able to access deployed apps?',
       initialValue: 'platform',
-      options: [
-        { value: 'platform' },
-        { value: 'protected-only' },
-        { value: 'public' },
-        { value: 'custom' },
-      ],
+      options: [{ value: 'platform' }, { value: 'public' }, { value: 'custom' }],
+    });
+    expect(prompts.select.mock.calls[1]?.[0]).toMatchObject({
+      message: 'Can individual projects be made public later?',
+      initialValue: true,
+      options: [{ value: true }, { value: false }],
     });
     prompts.select.mockResolvedValue('public');
     await selectInstallationAppAccess({ authentication: { providers: ['github'] } });
+    expect(prompts.select).toHaveBeenCalledTimes(3);
     expect(
       // oxlint-disable-next-line typescript/no-unsafe-call -- Inspect the prompt options recorded by the partial prompt mock.
-      prompts.select.mock.calls[1]?.[0].options.map((v: { value: string }) => v.value),
+      prompts.select.mock.calls[2]?.[0].options.map((v: { value: string }) => v.value),
     ).toEqual(['public', 'custom']);
+  });
+  it('requires every project to stay protected when public projects are declined', async () => {
+    tty(true);
+    prompts.select.mockResolvedValueOnce('platform').mockResolvedValueOnce(false);
+    expect(await selectInstallationAppAccess(protectedAuthentication)).toBe('protected-only');
+    prompts.select.mockReset();
+    prompts.select.mockResolvedValueOnce('custom');
+    expect(await selectInstallationAppAccess(protectedAuthentication)).toBe('custom');
+    expect(await selectInstallationAppAccess(protectedAuthentication, undefined, 'platform')).toBe(
+      'platform',
+    );
+    expect(prompts.select).toHaveBeenCalledTimes(1);
   });
   it('preserves legacy and completed installation choices without prompting', async () => {
     const legacy = createPlatformDeploymentManifest({

@@ -51,11 +51,10 @@ Select the login methods you want to offer: GitHub, Google, generic OIDC, or Clo
 The installer asks **Who should be able to access deployed apps?**
 
 - **Same people allowed by the platform’s Access policy** reuses your selected company identities and policies. This is recommended when platform Access protection is enabled.
-- **Same company policy for all projects; forbid public projects** requires that policy on every project. Choose this on company accounts that forbid Bypass policies.
 - **Anyone — public apps** allows public visits.
 - **Choose a different Access policy** selects separate company rules for apps. Without platform protection, this option is **Set up Cloudflare Access protection**.
 
-New projects inherit the access policy you select.
+New projects inherit the access policy you select. If you reuse the platform’s policy, the installer then asks **Can individual projects be made public later?** Answer **No — require every project to stay protected** on company accounts that forbid Bypass policies. For other app access choices, enable **Require all projects to stay protected** in Admin → Zero Trust after installation.
 
 App protection uses the account hosting your platform. If platform login or
 protection uses another account, select equivalent identity providers and policies

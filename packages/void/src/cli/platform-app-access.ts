@@ -65,7 +65,8 @@ export async function selectInstallationAppAccess(
     return recorded.appAccess;
   }
   const protectedPlatform = !!authentication.authentication.accessProtection;
-  const selected =
+  const prompted = !supplied && process.stdin.isTTY;
+  let selected =
     supplied ??
     (!process.stdin.isTTY
       ? protectedPlatform
@@ -82,10 +83,6 @@ export async function selectInstallationAppAccess(
                       value: 'platform' as const,
                       label: 'Same people allowed by the platform’s Access policy',
                       hint: 'recommended',
-                    },
-                    {
-                      value: 'protected-only' as const,
-                      label: 'Same company policy for all projects; forbid public projects',
                     },
                   ]
                 : []),
@@ -108,6 +105,22 @@ export async function selectInstallationAppAccess(
     throw new Error(
       'platform: Reusing the platform Access policy requires --access-protection. Choose --app-access custom to protect apps separately.',
     );
+  }
+  if (
+    prompted &&
+    selected === 'platform' &&
+    !platformPromptAnswer(
+      await select({
+        message: 'Can individual projects be made public later?',
+        initialValue: true,
+        options: [
+          { value: true, label: 'Yes — allow public projects' },
+          { value: false, label: 'No — require every project to stay protected' },
+        ],
+      }),
+    )
+  ) {
+    selected = 'protected-only';
   }
   return selected;
 }
