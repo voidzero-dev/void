@@ -1575,6 +1575,12 @@ async function activateCloudflareVersionWithSecretsFile(
 
   const alias = `void-ready-${Date.now().toString(36)}`;
   if (adoptsPlaceholder) {
+    if (options.beforeUpload) {
+      if (!options.verifyUploader()) {
+        return { ok: false, reason: 'uploader-changed' };
+      }
+      await options.beforeUpload();
+    }
     // The placeholder serves nothing to keep, so publish over it as a new Worker would be.
     return bootstrapFirstDeployment(
       { ...options, message },

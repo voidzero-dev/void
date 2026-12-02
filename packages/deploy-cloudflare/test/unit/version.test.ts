@@ -6813,6 +6813,56 @@ describe('Workers Builds placeholder adoption', () => {
     ).toBe(false);
   });
 
+  it.each([false, true])(
+    'prepares migrations before publishing over the placeholder (atomic=%s)',
+    async (atomic) => {
+      const order: Array<string> = [];
+      const runWrangler = runner({
+        versions: placeholderVersions,
+        bootstrap: ok(`Worker Version ID: ${NEXT}\nhttps://my-worker.example.workers.dev`),
+      });
+      const beforeUpload = vi.fn(async () => {
+        order.push('migrations');
+      });
+      const result = await activateCloudflareVersion({
+        runWrangler: async (operation, options) => {
+          if (operation.type === 'worker.deploy') {
+            order.push('deploy');
+          }
+          return runWrangler(operation, options);
+        },
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CURRENT,
+        ...(atomic ? { atomic: true } : {}),
+        beforeUpload,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+        fetch: async () => Response.json({ ready: true }),
+      });
+      expect(result).toMatchObject({ ok: true, versionId: NEXT, previousVersionId: CURRENT });
+      expect(beforeUpload).toHaveBeenCalledOnce();
+      expect(order).toEqual(['migrations', 'deploy']);
+    },
+  );
+
+  it('does not prepare migrations once the uploader changed', async () => {
+    const runWrangler = runner({ versions: placeholderVersions });
+    const beforeUpload = vi.fn(async () => {});
+    let checks = 0;
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => ++checks === 1,
+        adoptPlaceholderVersionId: CURRENT,
+        beforeUpload,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: 'uploader-changed' });
+    expect(beforeUpload).not.toHaveBeenCalled();
+    expect(runWrangler.mock.calls.some(([args]) => args[0] === 'deploy')).toBe(false);
+  });
+
   it('stops when another version replaced the placeholder', async () => {
     const runWrangler = runner({ versions: placeholderVersions });
     await expect(
