@@ -142,6 +142,15 @@ function isInDirectory(path: string, directory: string): boolean {
  * - Generates virtual modules for the route table and worker entry
  * - Watches for file changes and triggers HMR
  */
+/** Mirrors the D1, KV and R2 bindings the managed deploy manifest declares. */
+function usesPlatformDataBindings(analysis: ApplicationAnalysis): boolean {
+  return (
+    (analysis.needsDatabase && analysis.dialect === 'sqlite') ||
+    analysis.bindings.needsKV ||
+    analysis.bindings.needsR2
+  );
+}
+
 export function routingPlugin(
   root: string,
   options: RoutingPluginOptions,
@@ -150,6 +159,7 @@ export function routingPlugin(
 } {
   let scan: ScanResult | null = null;
   let routeEnvironment: RouteEnvironment = 'prod';
+  let platformBuild = false;
   let previewing = false;
   let ssr: SsrCompileOptions | null = null;
   let authConfigPath: string | null = null;
@@ -231,6 +241,11 @@ export function routingPlugin(
     scan = nextScan;
     authConfigPath = analysis.authConfigPath;
     output = analysis.config.output;
+    // The platform dispatches only to the D1, KV and R2 bindings in the deploy manifest.
+    compileOptions.bindingHandlerPath =
+      platformBuild && usesPlatformDataBindings(analysis)
+        ? resolveFile('#self/remote/binding-handler')
+        : undefined;
     ssr = entries
       ? {
           serverEntryPath: entries.server.absolutePath,
@@ -773,12 +788,10 @@ export function routingPlugin(
         !options.target && env.command === 'build' && Boolean(process.env.VOID_DEPLOY_PROJECT_ID);
       // Only platform dispatch calls the `/__void/*` binding handler, with a platform-issued
       // `__VOID_PROXY_TOKEN`. Dev servers and native Cloudflare deploys never receive one.
-      compileOptions.bindingHandlerPath =
+      platformBuild =
         !options.target &&
         env.command === 'build' &&
-        process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] !== '1'
-          ? resolveFile('#self/remote/binding-handler')
-          : undefined;
+        process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] !== '1';
 
       if (env.command === 'serve' && options.isAuthEnabled()) {
         // Alias better-auth client subpaths to absolute file paths so
