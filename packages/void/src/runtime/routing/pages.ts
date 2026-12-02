@@ -39,10 +39,26 @@ export type PageRouteOptions = {
   headConfig: PageGetArguments[6] | null;
   renderOptions: PageGetArguments[7];
   middlewareBoundaries?: NonNullable<PageGetArguments[7]>['boundaries'];
+  /** Loads the `.server` companion of a boundary component, by plan id. */
+  boundaryHeads?: NonNullable<NonNullable<PageGetArguments[7]>['boundaries']>['loadHeads'];
   namedActions?: boolean;
   trailingSlash?: boolean;
   catchAllParam?: string;
 };
+/** Render options with the boundary head loaders, which the JSON-serialized options cannot carry. */
+function withBoundaryHeads(
+  options: PageRouteOptions,
+  boundaries = options.renderOptions?.boundaries,
+): PageGetArguments[7] {
+  return {
+    ...options.renderOptions,
+    ...(boundaries && {
+      boundaries: options.boundaryHeads
+        ? { ...boundaries, loadHeads: options.boundaryHeads }
+        : boundaries,
+    }),
+  };
+}
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
 // Register that route without the slash, then enforce the public URL and exclude
 // the final separator from the parameter before invoking application code.
@@ -113,7 +129,7 @@ export function createPageErrorHandler(
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        { ...options.renderOptions, boundaries: options.middlewareBoundaries ?? { errors: [] } },
+        withBoundaryHeads(options, options.middlewareBoundaries ?? { errors: [] }),
       );
       // oxlint-disable-next-line typescript/return-await -- Keep failures from the fallback outside boundary recovery and restore the route index immediately.
       return response ?? fallback(error, c);
@@ -173,7 +189,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        options.renderOptions,
+        withBoundaryHeads(options),
       );
     } catch (error) {
       const response = await recoverPageHttpException(
@@ -182,7 +198,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        options.renderOptions,
+        withBoundaryHeads(options),
       );
       if (response) {
         return response;
@@ -247,7 +263,7 @@ export function createPageMutationHandler(
       options.render,
       options.assets,
       options.headConfig ?? undefined,
-      options.renderOptions,
+      withBoundaryHeads(options),
     );
   };
   if (options.namedActions) {

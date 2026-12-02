@@ -213,3 +213,49 @@ describe('Pages metadata wiring', () => {
     expect(code).not.toContain('await _pload_shop__id___()');
   });
 });
+
+describe('boundary head companions', () => {
+  it('emits the boundary head loaders once and shares them across routes', () => {
+    const pages = Array.from({ length: 40 }, (_, index): PageDefinition => ({
+      pattern: `/p${index}`,
+      params: [],
+      catchAll: false,
+      componentPath: `p${index}.tsx`,
+      componentId: `p${index}`,
+      serverPath: null,
+      methods: [],
+      ssrMode: 'auto',
+      prerenderMode: 'auto',
+      renderMode: 'server',
+      shouldPrerender: false,
+    }));
+    const code = compileRouteTable(
+      makeScan({
+        pages,
+        layouts: [],
+        namedLayouts: [],
+        boundaries: [
+          {
+            kind: 'error',
+            directory: '',
+            componentId: '_error',
+            filePath: '_error.tsx',
+            serverPath: '_error.server.ts',
+          },
+        ],
+      }),
+      '/routes',
+      '/middleware',
+      '/crons',
+      '/queues',
+      null,
+      testOptions,
+      pagesOptions,
+    );
+    const count = (text: string) => code.split(text).length - 1;
+    expect(count('import("/project/pages/_error.server.ts")')).toBe(1);
+    expect(count('const __voidBoundaryHeads = {')).toBe(1);
+    expect(count('boundaryHeads: __voidBoundaryHeads')).toBeGreaterThanOrEqual(pages.length);
+    expect(code).not.toContain('boundaryHeads: {');
+  });
+});

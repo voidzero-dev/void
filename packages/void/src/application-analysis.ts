@@ -57,7 +57,7 @@ export async function getNativeWorkerSourceFiles(
 ): Promise<Array<string>> {
   const { paths } = analysis;
   const envFile = findEnvFileForPaths(analysis.root, paths);
-  const { pages } = await scanPages(analysis.root, {
+  const { pages, boundaries = [] } = await scanPages(analysis.root, {
     paths,
     trailingSlash: analysis.config.routing?.trailingSlash,
     output: analysis.config.output,
@@ -73,6 +73,9 @@ export async function getNativeWorkerSourceFiles(
     ),
     ...pages.flatMap(({ serverPath }) =>
       serverPath === null ? [] : [join(paths.pagesDir, serverPath)],
+    ),
+    ...boundaries.flatMap(({ serverPath }) =>
+      serverPath === undefined ? [] : [join(paths.pagesDir, serverPath)],
     ),
     ...(analysis.authConfigPath === null ? [] : [analysis.authConfigPath]),
     ...analysis.middleware.map(({ filePath }) => join(paths.middlewareDir, filePath)),

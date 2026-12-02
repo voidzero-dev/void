@@ -131,6 +131,11 @@ export default defineMiddleware(async (c, next) => {
       ),
     );
     write(`pages/_error.${extension}`, component('<h1>Error page</h1><p>{error.message}</p>'));
+    write(
+      'pages/_not-found.server.ts',
+      `import { defineHead } from 'void/handler';
+export const head = defineHead<{ error: { status: number } }>((_c, { error }) => ({ title: error.status === 404 ? 'Page not found' : 'Unexpected status' }));`,
+    );
     if (framework === 'vue') {
       write(
         `pages/_not-found.${extension}`,
@@ -386,7 +391,7 @@ export const loader = defineHandler(c => {
         expect(response.headers.get('X-Security')).toBe('retained');
         const text = await response.text();
         expect(text).not.toContain('SECRET_');
-        const title = `${status === 404 ? 'Not Found' : 'Internal Server Error'} | Error tests`;
+        const title = `${status === 404 ? 'Page not found' : 'Internal Server Error'} | Error tests`;
         if (pages) {
           expect(response.headers.get('X-VoidPages')).toBe('true');
           expect(deserializePageData(text)).toMatchObject({
@@ -476,7 +481,9 @@ export const loader = defineHandler(c => {
         if (name !== 'Crash') {
           await expect
             .poll(() => page.title())
-            .toBe(`${name === 'Unexpected' ? 'Internal Server Error' : 'Not Found'} | Error tests`);
+            .toBe(
+              `${name === 'Unexpected' ? 'Internal Server Error' : 'Page not found'} | Error tests`,
+            );
         }
         expect(await page.evaluate(() => (window as unknown as { marker: boolean }).marker)).toBe(
           true,
