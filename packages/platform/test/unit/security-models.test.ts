@@ -1,16 +1,19 @@
 import { expect, it } from 'vite-plus/test';
 import {
+  securityEstimateInputTokens,
   securityModelCostNanoUsd,
   securityModelCostUsd,
   securityScanReserveUsd,
 } from '../../src/security-models.ts';
 
-// I7: a scan reserves its worst case at list price; calls add up in whole nano-dollars.
-it('reserves the worst case of a scan and prices calls without drift', () => {
+// I7: a scan reserves its estimated cost. Calls add up in whole nano-dollars.
+it('estimates the scan reserve and prices calls without drift', () => {
   expect(securityScanReserveUsd('@cf/zai-org/glm-5.3')).toBe(2.208);
   expect(securityScanReserveUsd('anthropic/claude-sonnet-5.5')).toBeNull();
   const limits = { maxInputTokens: 100_000, maxOutputTokens: 10_000 };
-  expect(securityScanReserveUsd('anthropic/claude-opus-5.5', limits)).toBe(0.6);
+  expect(securityScanReserveUsd('anthropic/claude-opus-5.5', limits)).toBe(0.7);
+  expect(securityEstimateInputTokens('anthropic/claude-opus-5.5', 25)).toBe(32);
+  expect(() => securityEstimateInputTokens('anthropic/claude-opus-5.5', 0.5)).toThrow();
   let total = 0;
   for (let call = 0; call < 1000; call += 1) {
     total += securityModelCostNanoUsd('@cf/zai-org/glm-5.3', 1234, 56)!;

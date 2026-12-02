@@ -298,14 +298,16 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   and scan call caps, token caps, provider-run tools refused (`tool_not_allowed`).
 - `limits.maxScanUsd` sets the reserve for every scan, including when monthly caps are off.
   A `null` or missing value uses list price for `min(maxInputTokens, 1_200_000)` and
-  `maxOutputTokens`. The default raw input cap is 10M. Upgrades keep saved token caps
-  but lower the automatic reserve for saved caps above 1.2M.
+  `maxOutputTokens`, at 1.25× the input price for Messages. The default raw input cap is
+  10M. Upgrades keep saved token caps. Compared with list price for the whole saved cap, the
+  automatic reserve for Chat Completions and Responses is lower for caps above 1.2M. For
+  Messages, it is higher for caps below 1.5M, the same at 1.5M and lower for caps above 1.5M.
 - Each call holds its estimate on the scan row if it fits the remaining reserve. The estimate
   prices `ceil(forwarded UTF-8 bytes / 2.5)` input tokens and the call's output allowance at
-  list price. Both month rows price one input token per forwarded byte and the same output
-  allowance. Both prices use twice the input price for Messages calls. A call whose estimate
-  does not fit the scan row the proxy read is refused before it takes a session call or a
-  `@cf` rate token; the hold checks again on the fresh row.
+  list price, at 1.25× the input price for Messages. Both month rows price one input token
+  per forwarded byte and the same output allowance, at 2× the input price for Messages. A call
+  whose estimate does not fit the scan row the proxy read is refused before it takes a session
+  call or a `@cf` rate token; the hold checks again on the fresh row.
 - Settlement replaces each hold with the metered cost, including any cache discounts.
   Actual costs can take the scan over its limit. A possibly billed call whose usage isn't
   recorded, including a stream cut off after its usage arrived, adds fallback token counts.

@@ -384,8 +384,9 @@ describe('third-party calls through AI Gateway REST (I3)', () => {
     });
     expect(body).toEqual({ model: 'claude-opus-5.5', max_tokens: 4096, messages: [] });
     const bytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+    const estimatedInput = Math.ceil((bytes * 2) / 5);
     expect(h.holds[0]).toMatchObject({
-      estimateNano: securityModelCostNanoUsd(OPUS, Math.ceil((bytes * 2) / 5) * 2, 4096),
+      estimateNano: securityModelCostNanoUsd(OPUS, Math.ceil(estimatedInput * 1.25), 4096),
       worstNano: securityModelCostNanoUsd(OPUS, bytes * 2, 4096),
     });
 

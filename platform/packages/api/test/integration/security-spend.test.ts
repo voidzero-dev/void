@@ -1,4 +1,7 @@
-import { securityModelCostNanoUsd } from '@void/platform/security-models';
+import {
+  SECURITY_PROVIDER_NOTICE_VERSION,
+  securityModelCostNanoUsd,
+} from '@void/platform/security-models';
 import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { and, eq } from 'drizzle-orm';
@@ -22,6 +25,7 @@ import {
 } from '../../src/security/model-proxy.ts';
 import type { SecurityModelProxyDeps } from '../../src/security/model-proxy.ts';
 import { changeSecurityPolicy, readSecurityPolicyLenient } from '../../src/security/policy.ts';
+import { passingEntitlement } from '../helpers/security-policy.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -31,10 +35,11 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { saveSecurityPolicy } from './security-fixtures.ts';
+import { liveProject, saveSecurityPolicy } from './security-fixtures.ts';
 
 const CF = '@cf/zai-org/glm-5.3';
 const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const OPUS = 'anthropic/claude-opus-5.5';
 const NOV = '2026-11-01';
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 const LEASE = '2026-11-18T13:00:00.000Z';
@@ -320,6 +325,89 @@ describe('model proxy on real SQL', () => {
       body: JSON.stringify({ model, messages: [{ role: 'user', content }], stream }),
     });
   }
+
+  async function opusCall(tokensIn: number) {
+    const { owner, project: app, deployment } = await liveProject(env, `opus-${tokensIn}`);
+    const scanId = `ss_opus_${tokensIn}`;
+    const { limits } = await savePolicy({ entitlement: passingEntitlement() });
+    await env.db.insert(projectSecuritySettings).values({
+      project_id: app.id,
+      provider_notice_version: SECURITY_PROVIDER_NOTICE_VERSION,
+      provider_notice_at: new Date(NOW).toISOString(),
+      provider_notice_by_user_id: owner.id,
+    });
+    const reserveNano = securityScanReserveNano(OPUS, limits)!;
+    await scan(app.id, deployment.id, scanId, {
+      engine: 'agent_sdk',
+      model_used: OPUS,
+      tokens_in: tokensIn,
+      metered_nano_usd: securityModelCostNanoUsd(OPUS, (tokensIn * 5) / 4, 0)!,
+      reserved_nano_usd: reserveNano,
+    });
+
+    const fetch = vi.fn<SecurityModelProxyDeps['fetch']>(async () =>
+      Response.json({ content: [], usage: { input_tokens: 1, output_tokens: 1 } }),
+    );
+    const hold = vi.fn<SecurityModelProxyDeps['hold']>((input) =>
+      holdSecurityModelCall(env.db, input),
+    );
+    const recordFailure = vi.fn<SecurityModelProxyDeps['recordFailure']>(async () => {});
+    const request = new Request('http://model.void.internal/v1/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        model: OPUS,
+        messages: [{ role: 'user', content: 'x'.repeat(1_600_000) }],
+        max_tokens: 128_000,
+      }),
+    });
+    const response = await handleSecurityModelRequest(
+      deps({ fetch, hold, recordFailure }),
+      scanId,
+      1,
+      request,
+    );
+    await response.text();
+    const held = hold.mock.calls[0]?.[0];
+    const forwarded = fetch.mock.calls[0]?.[1]?.body;
+    return {
+      status: response.status,
+      reason: recordFailure.mock.calls[0]?.[2].reason ?? null,
+      stop: response.headers.get(SECURITY_STOP_HEADER),
+      holds: hold.mock.calls.length,
+      providerCalls: fetch.mock.calls.length,
+      forwardedBytes:
+        typeof forwarded === 'string' ? new TextEncoder().encode(forwarded).length : null,
+      reserveNano,
+      estimateNano: held?.estimateNano ?? null,
+      worstNano: held?.worstNano ?? null,
+    };
+  }
+
+  test('allows a fresh Opus scan to send a 1.6 MB call with default limits', async () => {
+    expect(await opusCall(0)).toMatchObject({
+      status: 200,
+      reason: null,
+      stop: null,
+      holds: 1,
+      providerCalls: 1,
+      forwardedBytes: 1_600_089,
+      reserveNano: 8_400_000_000,
+      estimateNano: 5_600_180_000,
+      worstNano: 15_200_712_000,
+    });
+  });
+
+  test('allows an Opus call that exactly fits the default limit, and refuses one over it', async () => {
+    // The call's 640,036 estimated input tokens bring the first total to exactly 1.2M.
+    expect(await opusCall(559_964)).toMatchObject({ status: 200, holds: 1, providerCalls: 1 });
+    expect(await opusCall(559_968)).toMatchObject({
+      status: 429,
+      reason: 'spend',
+      stop: 'tokens',
+      holds: 0,
+      providerCalls: 0,
+    });
+  });
 
   test('meters tokens × list price, and a project cap stops the next call that could cross it', async () => {
     const p = await project('spend-meter');

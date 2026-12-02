@@ -220,6 +220,16 @@ export function securityModelCostUsd(
   return nano === null ? null : nano / 1_000_000_000;
 }
 
+/**
+ * Anthropic's 5-minute cache writes cost 1.25 times the input price. The scanner's Agent SDK
+ * writes only those: it uses an API key, replaces its environment and loads no settings files
+ * (security-scanner engines/claude.ts). If it ever asks for 1-hour writes (2×), raise this.
+ */
+export function securityEstimateInputTokens(id: SecurityModelId, tokens: number): number {
+  assertTokenCount(tokens, 'tokens');
+  return getSecurityModel(id).host === 'anthropic' ? tokens + Math.ceil(tokens / 4) : tokens;
+}
+
 /** The amount reserved at scan start in USD, or `null` for an unpriced model. */
 export function securityScanReserveUsd(
   id: SecurityModelId,
@@ -232,9 +242,10 @@ export function securityScanReserveUsd(
     maxOutputTokens: SECURITY_RESERVE_OUTPUT_TOKENS,
   },
 ): number | null {
+  const inputTokens = Math.min(limits.maxInputTokens, SECURITY_RESERVE_INPUT_TOKENS);
   const defaultUsd = securityModelCostUsd(
     id,
-    Math.min(limits.maxInputTokens, SECURITY_RESERVE_INPUT_TOKENS),
+    securityEstimateInputTokens(id, inputTokens),
     limits.maxOutputTokens,
   );
   return defaultUsd === null ? null : (limits.maxScanUsd ?? defaultUsd);

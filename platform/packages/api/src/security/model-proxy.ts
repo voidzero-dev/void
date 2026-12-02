@@ -16,6 +16,7 @@ import {
   isSecurityModelId,
   isSecurityModelPriced,
   SECURITY_PROVIDER_NOTICE_VERSION,
+  securityEstimateInputTokens,
   securityModelCostNanoUsd,
 } from '@void/platform/security-models';
 import type {
@@ -1074,9 +1075,8 @@ export async function handleSecurityModelRequest(
   // An Anthropic input token written to the 1 h cache costs 2× input.
   const inputMultiplier = route === 'messages' ? 2 : 1;
   const worstNano = securityModelCostNanoUsd(model, worstInput * inputMultiplier, callOutput) ?? 0;
-  const estimateInput = Math.ceil((worstInput * 2) / 5);
-  const estimateNano =
-    securityModelCostNanoUsd(model, estimateInput * inputMultiplier, callOutput) ?? 0;
+  const estimateInput = securityEstimateInputTokens(model, Math.ceil((worstInput * 2) / 5));
+  const estimateNano = securityModelCostNanoUsd(model, estimateInput, callOutput) ?? 0;
   // A call the scan's spend limit cannot fit is refused before it takes a session call or
   // a `@cf` rate token. The hold checks again on the fresh row.
   if (scan.meteredNano + estimateNano > scan.reservedNano) {

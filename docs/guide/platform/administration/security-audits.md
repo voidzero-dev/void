@@ -189,11 +189,11 @@ Both caps are off by default. The platform pays for scans separately from a plan
 
 Every scan has a spend limit, including when monthly caps are off. To start a scan, Void reserves that amount against the monthly caps that apply. Commands that start scans show it as the estimated cost.
 
-Before each model call, Void estimates what the call costs. If that is more than what is left of the limit, Void refuses the call. The scan ends as incomplete (spend limit reached) and keeps the findings it has confirmed. A call can cost more than its estimate, so a scan can go a little over its limit.
+Before each model call, Void estimates what the call costs. If that is more than what is left of the limit, Void refuses the call. The scan ends as incomplete (spend limit reached) and keeps the findings it has confirmed. A call can cost more than its estimate, so a scan can go over its limit.
 
 Spending counts cached input at the model's cached price. Only DeepSeek and GLM have one. For the other models, cached input counts at full price.
 
-By default, the limit is the model's list price for the smaller of the input-token limit and 1.2 million tokens, plus the output-token limit. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $7.20 for Opus. The input-token limit counts cached input in full and defaults to 10 million. To set one limit for every model, from $0.01 to $12:
+By default, the limit is the model's list price for the smaller of the input-token limit and 1.2 million tokens, plus the output-token limit. For Anthropic models, the limit prices input at 1.25 times the list price, the rate for a 5-minute cache write. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $8.40 for Opus. The input-token limit counts cached input in full and defaults to 10 million. To set one limit for every model, from $0.01 to $12:
 
 ```sh
 void platform security limits --scan-usd 2.50
