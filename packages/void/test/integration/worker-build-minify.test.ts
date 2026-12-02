@@ -96,7 +96,7 @@ it.each<{
   setting: string;
   config: InlineConfig;
   minifiers: Array<unknown>;
-  comments?: { legal: boolean; jsdoc: boolean };
+  comments?: { legal: boolean; jsdoc: boolean } | boolean;
 }>([
   { setting: 'root build.minify', config: { build: { minify: false } }, minifiers: ['dce-only'] },
   {
@@ -166,6 +166,21 @@ it.each<{
     comments: { legal: false, jsdoc: false },
   },
   {
+    setting: 'an outputOptions hook setting minify and comments',
+    config: {
+      plugins: [
+        {
+          name: 'test:output-options-override',
+          outputOptions(options) {
+            return { ...options, minify: false, comments: true };
+          },
+        },
+      ],
+    },
+    minifiers: [false],
+    comments: true,
+  },
+  {
     setting: 'aliased output.minify',
     config: { build: { rollupOptions: { output: { minify: true } } } },
     minifiers: [true],
@@ -196,7 +211,9 @@ it.each<{
   });
   await builder.build(builder.environments[worker]);
   expect(outputs.map(({ minify }) => minify)).toEqual(minifiers);
-  if (comments) {
+  if (typeof comments === 'boolean') {
+    expect(outputs[0]?.comments).toBe(comments);
+  } else if (comments) {
     expect(outputs[0]?.comments).toMatchObject(comments);
   }
 });

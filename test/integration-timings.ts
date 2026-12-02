@@ -59,5 +59,6 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   'packages/void/test/integration/vinext-pages.test.ts': 9000,
   'packages/void/test/integration/websocket-middleware.test.ts': 11_188,
   'packages/void/test/integration/websockets-playground.test.ts': 16_783,
+  'packages/void/test/integration/worker-build-minify.test.ts': 4000,
   'packages/vue/test/integration/vue-pages-client.test.ts': 34_000,
 };
