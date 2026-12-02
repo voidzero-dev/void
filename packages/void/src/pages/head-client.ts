@@ -9,7 +9,8 @@ type HeadElementDescriptor = {
 };
 
 function elementDescriptorSignature(descriptor: HeadElementDescriptor): string {
-  const attrs = Object.entries(descriptor.attrs).sort(([a], [b]) => a.localeCompare(b));
+  // A code-unit order is enough for a stable key, and avoids creating a locale collator.
+  const attrs = Object.entries(descriptor.attrs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return `${encodeURIComponent(descriptor.tag)}:${attrs
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join('&')}`;
