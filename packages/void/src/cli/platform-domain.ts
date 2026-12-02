@@ -9,6 +9,11 @@ import type { PlatformApplication, PlatformInstallationManifest } from '@void/pl
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { confirm, isCancel, text } from './interactive-prompts.ts';
 import { printSuccess, note } from './output.ts';
+import {
+  dispatchAccessCredential,
+  ensurePlatformAccessHealthChecks,
+} from './platform-access-health.ts';
+import { checkpointPlatformAccessResources } from './platform-access-setup.ts';
 import type { PlatformArgs } from './platform-args.ts';
 import {
   assertPlatformOperatorCredentialCanApplyPlan,
@@ -35,6 +40,8 @@ import type { PlatformInstallPlan } from './platform-plan.ts';
 import {
   acquirePlatformLifecycleLock,
   readInstallationRecoverySecrets,
+  promoteInstallationSecrets,
+  writePendingInstallationSecrets,
   savePlatformConnection,
   writeInstallationManifest,
 } from './platform-registry.ts';
@@ -102,6 +109,9 @@ export async function applyPlatformDomain(
     verifyOwnership: (manifest: PlatformInstallationManifest) => Promise<void>;
     verifyRuntimeToken: (zoneId: string) => Promise<void>;
     probe?: (hostname: string, manifest: PlatformInstallationManifest) => Promise<void>;
+    prepareHealthAccess?: (
+      manifest: PlatformInstallationManifest,
+    ) => Promise<PlatformInstallationManifest>;
     activate?: (
       application: PlatformApplication,
       manifest: PlatformInstallationManifest,
@@ -190,8 +200,13 @@ export async function applyPlatformDomain(
     now(),
   );
   await save({ ...manifest, resources: observed.resources, updatedAt: now() });
+  if (dependencies.prepareHealthAccess) {
+    const prepared = await dependencies.prepareHealthAccess(manifest);
+    if (prepared !== manifest) {
+      await save(prepared);
+    }
+  }
   // The dispatcher health endpoint works while traffic is disabled and before the domain is canonical.
-  // Project Zero Trust leaves only this hostname of the domain outside Access.
   await (dependencies.probe ?? probePlatformDomain)(
     `${PLATFORM_HEALTH_HOSTNAME_LABEL}.${target.baseDomain}`,
     manifest,
@@ -270,13 +285,21 @@ async function probePlatformDomain(
     throw new Error('platform: No pending application domain to probe.');
   }
   const url = `https://${hostname}/health`;
+  const access = dispatchAccessCredential(
+    readInstallationRecoverySecrets(manifest)?.accessHealthProvisioningJson,
+  );
   try {
     const response = await fetch(url, {
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
       headers: {
         'X-Void-Platform-Probe': createPlatformHealthProbeToken(manifest.ownershipNonce),
-        ...cfAccessHeaders(process.env, url),
+        ...(access
+          ? {
+              'CF-Access-Client-Id': access.clientId,
+              'CF-Access-Client-Secret': access.clientSecret,
+            }
+          : cfAccessHeaders(process.env, url)),
       },
     });
     const body = await response.json<{ ok?: boolean; installationId?: string }>();
@@ -380,6 +403,42 @@ export async function runPlatformDomainCommand(args: DomainArgs): Promise<void> 
         );
       },
       verifyOwnership: (next) => verifyPlatformInstallationOwnership(client, next),
+      prepareHealthAccess: async (next) => {
+        const recovery = readInstallationRecoverySecrets(next);
+        if (!recovery?.accessHealthProvisioningJson) {
+          if (
+            next.authenticationResources?.some(
+              (resource) => resource.key === 'health-service-token',
+            )
+          ) {
+            throw new Error(
+              'platform: Restore encrypted dispatch health credentials before adding a domain.',
+            );
+          }
+          return next;
+        }
+        if (!dispatchAccessCredential(recovery.accessHealthProvisioningJson)) {
+          throw new Error(
+            'platform: Upgrade this installation to provision authenticated dispatch health checks before adding a domain.',
+          );
+        }
+        await ensurePlatformAccessHealthChecks({
+          client,
+          manifest: next,
+          plan,
+          checkpoint: recovery,
+          save: (encoded) => {
+            recovery.accessHealthProvisioningJson = encoded;
+            writePendingInstallationSecrets(next, recovery);
+            promoteInstallationSecrets(next);
+          },
+        });
+        return checkpointPlatformAccessResources(
+          next,
+          recovery.accessHealthProvisioningJson,
+          now(),
+        );
+      },
       verifyRuntimeToken: async (zoneId) => {
         const url = `${manifest.endpoints.apiUrl}/internal/platform/domain-preflight`;
         const response = await fetch(url, {

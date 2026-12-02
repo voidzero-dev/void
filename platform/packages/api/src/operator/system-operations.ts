@@ -202,7 +202,17 @@ export async function systemHealth(
               ? 'Dispatch health endpoint is not configured for this installation.'
               : 'Platform health probe token is not configured.',
           })
-        : checkUrl('dispatch', dispatchUrl, dispatchHeaders),
+        : checkUrl('dispatch', dispatchUrl, {
+            ...dispatchHeaders,
+            ...(installed &&
+            env.PLATFORM_HEALTH_ACCESS_CLIENT_ID &&
+            env.PLATFORM_HEALTH_ACCESS_CLIENT_SECRET
+              ? {
+                  'CF-Access-Client-Id': env.PLATFORM_HEALTH_ACCESS_CLIENT_ID,
+                  'CF-Access-Client-Secret': env.PLATFORM_HEALTH_ACCESS_CLIENT_SECRET,
+                }
+              : {}),
+          }),
       checkDb(db),
     ])),
   ];

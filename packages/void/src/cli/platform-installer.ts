@@ -14,6 +14,7 @@ import { PLATFORM_ADMIN_ASSETS_DIRECTORY, resolvePlatformRuntime } from '@void/p
 import { join } from 'pathslash';
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { getErrorMessage } from './output.ts';
+import { dispatchAccessCredential } from './platform-access-health.ts';
 import { publishInstallationAiLogging } from './platform-ai-logging-projection.ts';
 import {
   initializeInstalledAppAccess,
@@ -31,7 +32,7 @@ import {
   prepareInstallationAuthentication,
 } from './platform-install-preparation.ts';
 import { provisionInstallationServices } from './platform-install-provisioning.ts';
-import { uploadInstallationWorkers } from './platform-install-workers.ts';
+import { platformWorkerAction, uploadInstallationWorkers } from './platform-install-workers.ts';
 import { workerCutoverRollsForward } from './platform-installer-cutover.ts';
 import {
   assertVoidCreatedHyperdriveTrustsDatabase,
@@ -242,6 +243,17 @@ export async function installPlatform(
   const runtime = resolvedRuntime.manifest;
   if (plan.deployment.appAccess && runtime.appAccessSetup !== 1) {
     throw new Error('platform: This runtime does not support the installation’s app access setup.');
+  }
+  if (
+    runtime.authenticatedDispatchHealth !== 1 &&
+    (plan.deployment.appAccess === 'protected-only' ||
+      existing?.authenticationResources?.some(
+        (resource) => resource.key === 'health-service-token',
+      ))
+  ) {
+    throw new Error(
+      'platform: Use a runtime that supports authenticated dispatch health checks and protected-projects-only.',
+    );
   }
   assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
   assertPlatformSecurityAuditsSupported(plan.deployment, runtime);
@@ -733,10 +745,8 @@ export async function installPlatform(
     }
     // Preparation can generate new setup credentials. Snapshot only after all
     // preparation has completed so the deployed API can verify the handoff.
-    const workerDeploymentSecrets: PlatformInstallationSecrets = {
-      ...state.secrets,
-      workerSecretUpdates: state.workerSecretUpdateIntent?.updates ?? {},
-    };
+    const dispatchAccess = dispatchAccessCredential(state.secrets.accessHealthProvisioningJson);
+    const healthCredentialDigest = dispatchAccess && hash(JSON.stringify(dispatchAccess));
     const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
     const configs = requiresStagedCommit
       ? createPlatformWorkerConfigs({
@@ -778,6 +788,18 @@ export async function installPlatform(
         state.manifest = next;
       },
     }));
+    const previousHealthCredential = state.manifest.steps
+      .filter((step) => step.key.startsWith('dispatch-health-credential:'))
+      .at(-1);
+    const inheritsHealthCredential =
+      !!healthCredentialDigest &&
+      healthCredentialDigest === previousHealthCredential?.resultHash &&
+      platformWorkerAction(workerActions, 'api').action !== 'create';
+    const workerDeploymentSecrets: PlatformInstallationSecrets = {
+      ...state.secrets,
+      ...(inheritsHealthCredential ? { accessHealthProvisioningJson: undefined } : {}),
+      workerSecretUpdates: state.workerSecretUpdateIntent?.updates ?? {},
+    };
     const uploadOptions = {
       state,
       dependencies,
@@ -1042,6 +1064,7 @@ export async function installPlatform(
       ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
     }
     const healthCheckContext: PlatformHealthCheckContext = {
+      dispatchAccess,
       accountName: state.plan.account.name,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       workers: [
@@ -1144,6 +1167,17 @@ export async function installPlatform(
       runtimeProvenance,
     });
     const emailOperationId = enableInstallationServicesResult.emailOperationId;
+    if (healthCredentialDigest && !inheritsHealthCredential) {
+      state.manifest = recordInstallationStep(
+        state.manifest,
+        {
+          key: `dispatch-health-credential:${state.manifest.steps.length}`,
+          completedAt: now(),
+          resultHash: healthCredentialDigest,
+        },
+        now(),
+      );
+    }
     if (runtime.privatePreviews === 1) {
       state.manifest = recordInstallationStep(
         state.manifest,

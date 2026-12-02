@@ -481,8 +481,13 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       );
     }
     const appAccess = values.get('--app-access');
-    if (appAccess !== undefined && !['public', 'platform', 'custom'].includes(appAccess)) {
-      throw new Error('platform: --app-access accepts public, platform, or custom.');
+    if (
+      appAccess !== undefined &&
+      !['public', 'platform', 'custom', 'protected-only'].includes(appAccess)
+    ) {
+      throw new Error(
+        'platform: --app-access accepts public, platform, custom, or protected-only.',
+      );
     }
     const runtimeLogsInput = values.get('--runtime-logs');
     const runtimeLogs =

@@ -22,26 +22,10 @@ it('shows the agreed dashboard instructions with the real installation details',
     workers: ['void-example-api', 'void-example-proxy', 'void-example-dispatch'],
     resumeCommand: 'void-dev platform install --resume --name example-123',
   });
-  expect(error.message)
-    .toBe(`platform: Cloudflare Access blocked the platform health checks (Default-Deny, error 1050).
-Blocked URL: https://api.example.workers.dev
-
-To make this test platform publicly reachable:
-
-1. In account "Example account", open:
-   Zero Trust → Access controls → Applications → Create new application.
-2. Choose Self-hosted. When adding destinations, choose Worker and select:
-   void-example-api, void-example-proxy, void-example-dispatch.
-3. Add a policy: Action → Bypass; Include → Everyone.
-4. Save the policy and application, then resume:
-
-   void-dev platform install --resume --name example-123
-
-This removes Cloudflare Access protection for these Workers.
-Void’s own authentication stays enabled. Keep account-wide Default-Deny on.
-
-For platforms that must remain Access-protected:
-https://void.cloud/guide/platform/installation/maintenance#cloudflare-access`);
+  expect(error.message).toContain('account "Example account"');
+  expect(error.message).toContain('void-dev platform install --resume --name example-123');
+  expect(error.message).toContain('service-token access');
+  expect(error.message).not.toMatch(/Bypass|Everyone/);
 });
 
 it('does not tell upgrades or repairs to restart installation', () => {
@@ -56,8 +40,7 @@ it('does not tell upgrades or repairs to restart installation', () => {
 
 it('does not invent resource names when no installation context is available', () => {
   const error = new PlatformAccessBlockedError('https://api.example.com');
-  expect(error.message).toContain('In your Cloudflare account');
-  expect(error.message).toContain("This installation's API, proxy, and dispatch Workers.");
+  expect(error.message).toContain('API, proxy, and dispatch Workers in your Cloudflare account');
   expect(error.message).not.toContain('undefined');
 });
 

@@ -1554,7 +1554,7 @@ export function formatPlatformInstallPlan(
       ? [
           plan.appAccessSetupRequired === false
             ? `${pc.bold('App access:')} Preserve administrator settings`
-            : `${pc.bold('Default app access:')} ${{ public: 'Public apps', platform: 'Same as platform Access policy', custom: 'Selected Access policy' }[plan.deployment.appAccess]}`,
+            : `${pc.bold('Default app access:')} ${{ public: 'Public apps', platform: 'Same as platform Access policy', custom: 'Selected Access policy', 'protected-only': 'Platform Access policy required for every project' }[plan.deployment.appAccess]}`,
         ]
       : []),
     ...(runtimeLogs !== previousRuntimeLogs

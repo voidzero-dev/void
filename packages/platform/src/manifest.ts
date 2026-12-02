@@ -52,10 +52,12 @@ export type PlatformResourceNames = Readonly<{
   usageQueue: string;
 }>;
 
-export type PlatformAppAccess = 'public' | 'platform' | 'custom';
+export type PlatformAppAccess = 'public' | 'platform' | 'custom' | 'protected-only';
 
 function isPlatformAppAccess(value: unknown): value is PlatformAppAccess {
-  return value === 'public' || value === 'platform' || value === 'custom';
+  return (
+    value === 'public' || value === 'platform' || value === 'custom' || value === 'protected-only'
+  );
 }
 
 /**
@@ -352,7 +354,7 @@ export function createPlatformDeploymentManifest(
     throw new Error('Managed builds require the GitHub Actions capability.');
   }
   if (input.appAccess !== undefined && !isPlatformAppAccess(input.appAccess)) {
-    throw new Error('appAccess must be public, platform, or custom.');
+    throw new Error('appAccess must be public, platform, custom, or protected-only.');
   }
   if (input.runtimeLogs !== undefined && input.runtimeLogs !== 'minimal') {
     throw new Error('runtimeLogs must be minimal when set.');

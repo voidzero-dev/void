@@ -52,7 +52,10 @@ app.post('/configure', async (context) => {
       apiToken: form.apiToken,
       identityProviderIds: values(form.identityProviderIds),
       policyIds: values(form.policyIds),
-      protectNewProjects: form.protectNewProjects === 'yes',
+      protectNewProjects: form.protectNewProjects === 'yes' || form.protectedProjectsOnly === 'yes',
+      ...(form.protectedProjectsOnly === 'yes' || form.previouslyProtectedProjectsOnly === 'yes'
+        ? { protectedProjectsOnly: form.protectedProjectsOnly === 'yes' }
+        : {}),
       existingProjects: form.existingProjects,
     });
   } catch (error) {

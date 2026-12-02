@@ -542,9 +542,9 @@ const HELP_TREE = {
           },
           { command: '--no-access-protection', description: 'Skip Cloudflare Access protection' },
           {
-            command: '--app-access <public|platform|custom>',
+            command: '--app-access <public|platform|custom|protected-only>',
             description:
-              'Choose public apps, reuse platform Access, or select separate app policies',
+              'Choose public apps, reuse or require platform Access, or select separate app policies',
           },
           {
             command: '--hyperdrive <create|id>',

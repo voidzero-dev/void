@@ -461,6 +461,7 @@ export type InterruptedWorkerCutover = Readonly<{
 }>;
 
 export type PlatformHealthCheckContext = Readonly<{
+  dispatchAccess?: { clientId: string; clientSecret: string };
   accountName: string;
   accessProtected?: boolean;
   workers: ReadonlyArray<string>;

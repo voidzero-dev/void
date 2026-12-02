@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { parsePlatformAuthenticationSetup } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { Buffer } from './node-buffer.ts';
+import { dispatchAccessCredential } from './platform-access-health.ts';
 import {
   checkpointPlatformAccessResources,
   isPlatformAuthenticationPreparationKey,
@@ -511,6 +512,7 @@ export function apiWorkerSecrets(
   zoneId: string,
 ): Record<string, string> {
   return withoutEmptySecrets({
+    ...dispatchHealthSecrets(secrets),
     CF_ACCOUNT_ID: accountId,
     CF_API_TOKEN: secrets.cloudflareApiToken,
     CF_ZONE_ID: zoneId,
@@ -530,6 +532,17 @@ export function apiWorkerSecrets(
     R2_ACCESS_KEY_ID: secrets.r2AccessKeyId,
     R2_SECRET_ACCESS_KEY: secrets.r2SecretAccessKey,
   });
+}
+
+function dispatchHealthSecrets(secrets: PlatformInstallationSecrets): Record<string, string> {
+  const token = dispatchAccessCredential(secrets.accessHealthProvisioningJson);
+  return token
+    ? {
+        PLATFORM_HEALTH_ACCESS_TOKEN_ID: token.id,
+        PLATFORM_HEALTH_ACCESS_CLIENT_ID: token.clientId,
+        PLATFORM_HEALTH_ACCESS_CLIENT_SECRET: token.clientSecret,
+      }
+    : {};
 }
 
 /** Existing Workers inherit live secrets, including complete encryption keyrings. */
@@ -566,6 +579,9 @@ export function platformWorkerSecretPayload(
       ([name, value]) => allowed.includes(name) && typeof value === 'string' && value !== '',
     ),
   );
+  if (worker === 'api') {
+    Object.assign(updates, dispatchHealthSecrets(secrets));
+  }
   return Object.keys(updates).length > 0 ? updates : null;
 }
 

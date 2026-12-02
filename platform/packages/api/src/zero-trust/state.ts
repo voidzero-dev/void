@@ -308,6 +308,9 @@ export function initialProjectProtection(
 ): boolean {
   // These origins have their own live OAuth grant gate at dispatch. The client
   // preview permission authorizes this exception, not public application data.
+  if (configuration.protectedProjectsOnly) {
+    return true;
+  }
   if (project.preview_client_id) {
     return false;
   }

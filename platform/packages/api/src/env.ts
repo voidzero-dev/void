@@ -115,7 +115,7 @@ export type ApiEnv = Env & {
     DEPLOYMENTS_QUEUE_NAME?: string;
     SITE_DOMAIN?: string;
     PLATFORM_APPLICATION?: string;
-    PLATFORM_APP_ACCESS?: 'public' | 'platform' | 'custom';
+    PLATFORM_APP_ACCESS?: 'public' | 'platform' | 'custom' | 'protected-only';
     PLATFORM_APP_ACCESS_SETUP_TOKEN?: string;
     DASHBOARD_URL?: string;
     USAGE_COUNTER: DurableObjectNamespace;
@@ -164,6 +164,9 @@ export type ApiEnv = Env & {
     PLATFORM_DISPLAY_NAME?: string;
     PLATFORM_BOOTSTRAP_GITHUB_ID?: string;
     PLATFORM_HEALTH_PROBE_TOKEN?: string;
+    PLATFORM_HEALTH_ACCESS_TOKEN_ID?: string;
+    PLATFORM_HEALTH_ACCESS_CLIENT_ID?: string;
+    PLATFORM_HEALTH_ACCESS_CLIENT_SECRET?: string;
     PLATFORM_INSTALLATION_ID?: string;
     PLATFORM_TRAFFIC_STATE?: string;
     PLATFORM_VERSION?: string;

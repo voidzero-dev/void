@@ -98,6 +98,7 @@ export async function zeroTrustStatus(
               configuration.healthApplication,
               configuration.healthApplicationName,
               healthHostname,
+              env.PLATFORM_HEALTH_ACCESS_TOKEN_ID ?? '',
             )
           : { present: false, drifted: true };
         live = {

@@ -122,6 +122,7 @@ export async function claimConfiguration(
     current: ZeroTrustConfiguration | null,
     owner: string,
     startedAt: string,
+    tx: DbOrTx,
   ) => ZeroTrustConfiguration | Promise<ZeroTrustConfiguration>,
   options?: Readonly<{
     /**
@@ -141,7 +142,12 @@ export async function claimConfiguration(
     if (options?.refuseWhileGateOn && current?.operation?.kind !== 'disable') {
       await assertPublicGateOff(tx, options.refuseWhileGateOn);
     }
-    const configuration = await claim(current, crypto.randomUUID(), await operationStartedAt(tx));
+    const configuration = await claim(
+      current,
+      crypto.randomUUID(),
+      await operationStartedAt(tx),
+      tx,
+    );
     await writeZeroTrustConfiguration(tx, configuration);
     return configuration;
   });
@@ -517,15 +523,14 @@ export async function runConfigureOperation(
         }
         const name = configuration.wildcardApplicationName;
         configuration = await withZeroTrustOperationLock(db, configuration, async (lockedDb) => {
-          // Health probes reach dispatch through this bypass of `/health` on
-          // the health hostname. It exists before the wildcard covers that
-          // hostname, and dispatch never routes that path to a project.
+          // Admit the machine probe before enabling employee login on the wildcard.
           const health =
             healthHostname && configuration.healthApplicationName
               ? await client.ensureHealthApplication(
                   configuration.healthApplicationName,
                   healthHostname,
                   configuration.healthApplication,
+                  env.PLATFORM_HEALTH_ACCESS_TOKEN_ID ?? '',
                 )
               : configuration.healthApplication;
           const guardDestination = configuration.publicAccessGuardDestination;
@@ -746,8 +751,7 @@ export async function runDisableOperation(
             configuration.wildcardApplication?.id,
             configuration.wildcardApplicationName,
           );
-          // The health exception outlives the wildcard, so health probes never
-          // meet Access. Deleting the wildcard again on a retry is a no-op.
+          // Keep the probe policy until after wildcard removal.
           // A different name identifies a verified installer/operator-owned
           // exception. Keep it for platform health after project Access ends.
           if (

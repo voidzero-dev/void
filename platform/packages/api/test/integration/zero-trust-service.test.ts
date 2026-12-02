@@ -161,6 +161,41 @@ function accessApi(options?: {
 }
 
 describe('project Zero Trust reconciliation', () => {
+  it('requires all projects to be protected before locking access and rejects public transitions without writes', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    const owner = await createTestUser(env.db, 'company-owner');
+    const project = await createTestProject(env.db, owner.id, 'company-project');
+    await configurePlatformZeroTrust(bindings, env.db, {
+      ...PROTECTED_CONFIGURATION,
+      existingProjects: 'public',
+    });
+    const strict = {
+      ...PROTECTED_CONFIGURATION,
+      existingProjects: undefined,
+      protectedProjectsOnly: true,
+    };
+    cloudflare.fetcher.mockClear();
+    await expect(configurePlatformZeroTrust(bindings, env.db, strict)).rejects.toThrow(
+      'company-project',
+    );
+    expect(cloudflare.fetcher).not.toHaveBeenCalled();
+    await setProjectZeroTrustProtection(bindings, env.db, project.id, true);
+    await configurePlatformZeroTrust(bindings, env.db, strict);
+    cloudflare.fetcher.mockClear();
+    await expect(
+      setProjectZeroTrustProtection(bindings, env.db, project.id, false),
+    ).rejects.toThrow('stay protected');
+    await expect(disablePlatformZeroTrust(bindings, env.db)).rejects.toThrow(
+      'protected-projects-only',
+    );
+    expect(cloudflare.fetcher).not.toHaveBeenCalled();
+    expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+      desired_protected: true,
+      effective_protected: true,
+    });
+  });
   it('resumes using the installer health exception, protects existing and new projects, and preserves it on disable', async () => {
     let failWildcard = true;
     const cloudflare = accessApi({
@@ -178,7 +213,14 @@ describe('project Zero Trust reconciliation', () => {
       domain: 'void-platform-health.apps.example.com/health',
       destinations: [{ type: 'public', uri: 'void-platform-health.apps.example.com/health' }],
       session_duration: '24h',
-      policies: [{ decision: 'bypass', include: [{ everyone: {} }], require: [], exclude: [] }],
+      policies: [
+        {
+          decision: 'non_identity',
+          include: [{ service_token: { token_id: 'health-token' } }],
+          require: [],
+          exclude: [],
+        },
+      ],
     };
     cloudflare.applications.set(existing.id, existing);
     vi.stubGlobal('fetch', cloudflare.fetcher);
@@ -380,7 +422,9 @@ describe('project Zero Trust reconciliation', () => {
     expect(cloudflare.applications.get(health.id)).toMatchObject({
       domain: 'void-platform-health.apps.example.com/health',
       destinations: [{ type: 'public', uri: 'void-platform-health.apps.example.com/health' }],
-      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      policies: [
+        { decision: 'non_identity', include: [{ service_token: { token_id: 'health-token' } }] },
+      ],
     });
     // The exception exists before the wildcard covers its hostname.
     expect(applicationWrites()).toEqual([

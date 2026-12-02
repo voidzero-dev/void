@@ -198,6 +198,7 @@ async function loadProjectZeroTrust(db: Db, projectId: string) {
     status: saved ? zeroTrustConfigurationStatus(saved) : null,
     operation: saved?.operation?.kind ?? null,
     available: projectZeroTrustAvailable(saved),
+    protectedProjectsOnly: !!saved?.protectedProjectsOnly,
     state: publicProjectZeroTrustState(row),
   };
 }
@@ -483,6 +484,7 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     identityProviderIds: [...(saved?.identityProviderIds ?? [])],
     policyIds: [...(saved?.policyIds ?? [])],
     protectNewProjects: saved?.protectNewProjects ?? null,
+    protectedProjectsOnly: saved?.protectedProjectsOnly === true,
     operation: saved?.operation
       ? {
           kind: saved.operation.kind,

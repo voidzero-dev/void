@@ -9,33 +9,33 @@ outline: deep
 void platform install [options] [--yes]
 ```
 
-| Option                                    | Purpose                                                                                 |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| `--name <slug>`                           | Installation name used in `void-<name>-<role>` resource names; choose an unused name    |
-| `--display-name <name>`                   | Human-readable platform name                                                            |
-| `--account <id>`                          | Cloudflare account id                                                                   |
-| `--auth-config <path>`                    | Login methods, signup policy, and environment references for provider secrets           |
-| `--login-methods <methods>`               | Comma-separated `github`, `google`, `oidc`, or `cloudflare-access` login methods        |
-| `--access-protection`                     | Protect the platform UI and APIs with Cloudflare Access                                 |
-| `--no-access-protection`                  | Skip Cloudflare Access protection                                                       |
-| `--app-access <public\|platform\|custom>` | Public apps, the platform's Access policy, or separately selected app policies          |
-| `--hyperdrive <create\|id>`               | Create Hyperdrive or use the specified existing configuration                           |
-| `--application-domain <domain>`           | Base domain for deployed apps                                                           |
-| `--workers-dev`                           | Explicit testing mode; add an application domain later                                  |
-| `--zone <domain>`                         | Cloudflare zone containing the application domain                                       |
-| `--dedicated-zone`                        | Add zone-wide catch-all routes; valid only when the app domain is the whole zone        |
-| `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                             |
-| `--custom-domains`                        | Let projects add their own domains; needs a dedicated zone                              |
-| `--security-audits`                       | Allow [security audits](./platform-security.md#enable); needs Containers and Workers AI |
-| `--runtime-logs <full\|minimal>`          | `minimal` keeps request URLs and log and exception messages out of runtime logs         |
-| `--storage-location <hint\|automatic>`    | Default location hint for new project R2 buckets; `automatic` clears it                 |
-| `--control-plane-domain <domain>`         | Optional API custom hostname; defaults to `workers.dev`                                 |
-| `--no-control-plane-domain`               | Use the default `workers.dev` API hostname                                              |
-| `--dashboard-url <origin>`                | HTTPS origin of an optional dashboard deployed separately                               |
-| `--plan`                                  | Preview Cloudflare changes and save installation choices locally                        |
-| `--resume`                                | Continue the matching checkpointed installation                                         |
-| `--runtime <path>`                        | Deploy a locally built, integrity-checked runtime directory                             |
-| `--yes`                                   | Acknowledge Cloudflare changes in non-interactive use                                   |
+| Option                                                    | Purpose                                                                                                               |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `--name <slug>`                                           | Installation name used in `void-<name>-<role>` resource names; choose an unused name                                  |
+| `--display-name <name>`                                   | Human-readable platform name                                                                                          |
+| `--account <id>`                                          | Cloudflare account id                                                                                                 |
+| `--auth-config <path>`                                    | Login methods, signup policy, and environment references for provider secrets                                         |
+| `--login-methods <methods>`                               | Comma-separated `github`, `google`, `oidc`, or `cloudflare-access` login methods                                      |
+| `--access-protection`                                     | Protect the platform UI and APIs with Cloudflare Access                                                               |
+| `--no-access-protection`                                  | Skip Cloudflare Access protection                                                                                     |
+| `--app-access <public\|platform\|custom\|protected-only>` | Public apps, the platform's policy, separately selected policies, or compulsory platform protection for every project |
+| `--hyperdrive <create\|id>`                               | Create Hyperdrive or use the specified existing configuration                                                         |
+| `--application-domain <domain>`                           | Base domain for deployed apps                                                                                         |
+| `--workers-dev`                                           | Explicit testing mode; add an application domain later                                                                |
+| `--zone <domain>`                                         | Cloudflare zone containing the application domain                                                                     |
+| `--dedicated-zone`                                        | Add zone-wide catch-all routes; valid only when the app domain is the whole zone                                      |
+| `--no-dedicated-zone`                                     | Skip zone-wide application catch-all routes                                                                           |
+| `--custom-domains`                                        | Let projects add their own domains; needs a dedicated zone                                                            |
+| `--security-audits`                                       | Allow [security audits](./platform-security.md#enable); needs Containers and Workers AI                               |
+| `--runtime-logs <full\|minimal>`                          | `minimal` keeps request URLs and log and exception messages out of runtime logs                                       |
+| `--storage-location <hint\|automatic>`                    | Default location hint for new project R2 buckets; `automatic` clears it                                               |
+| `--control-plane-domain <domain>`                         | Optional API custom hostname; defaults to `workers.dev`                                                               |
+| `--no-control-plane-domain`                               | Use the default `workers.dev` API hostname                                                                            |
+| `--dashboard-url <origin>`                                | HTTPS origin of an optional dashboard deployed separately                                                             |
+| `--plan`                                                  | Preview Cloudflare changes and save installation choices locally                                                      |
+| `--resume`                                                | Continue the matching checkpointed installation                                                                       |
+| `--runtime <path>`                                        | Deploy a locally built, integrity-checked runtime directory                                                           |
+| `--yes`                                                   | Acknowledge Cloudflare changes in non-interactive use                                                                 |
 
 Follow [Install a Void Platform](../../guide/self-hosted-platform.md) for prerequisites and guided setup. Use a dedicated empty PostgreSQL database and choose a login method. Unattended installs default to GitHub.
 

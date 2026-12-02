@@ -50,8 +50,11 @@ export async function selectInstallationAppAccess(
     );
   }
   const supplied = choice ?? config?.mode;
-  if (supplied !== undefined && !['public', 'platform', 'custom'].includes(supplied)) {
-    throw new Error('platform: App access must be public, platform, or custom.');
+  if (
+    supplied !== undefined &&
+    !['public', 'platform', 'custom', 'protected-only'].includes(supplied)
+  ) {
+    throw new Error('platform: App access must be public, platform, custom, or protected-only.');
   }
   if (recorded) {
     if (supplied !== undefined && supplied !== recorded.appAccess) {
@@ -80,6 +83,10 @@ export async function selectInstallationAppAccess(
                       label: 'Same people allowed by the platform’s Access policy',
                       hint: 'recommended',
                     },
+                    {
+                      value: 'protected-only' as const,
+                      label: 'Same company policy for all projects; forbid public projects',
+                    },
                   ]
                 : []),
               { value: 'public' as const, label: 'Anyone — public apps' },
@@ -97,7 +104,7 @@ export async function selectInstallationAppAccess(
       'platform: Public apps cannot select identity policies. Choose custom app access to require company login.',
     );
   }
-  if (selected === 'platform' && !protectedPlatform) {
+  if ((selected === 'platform' || selected === 'protected-only') && !protectedPlatform) {
     throw new Error(
       'platform: Reusing the platform Access policy requires --access-protection. Choose --app-access custom to protect apps separately.',
     );
@@ -280,8 +287,9 @@ export async function prepareInstallationAppAccess(input: {
   let identityProviderIds: Array<string> = [];
   let policyIds: Array<string> = [];
   if (choice !== 'public') {
-    const reuse = choice === 'platform' && setupAccount === input.plan.account.id;
-    if (choice === 'platform' && !reuse) {
+    const reusePlatform = choice === 'platform' || choice === 'protected-only';
+    const reuse = reusePlatform && setupAccount === input.plan.account.id;
+    if (reusePlatform && !reuse) {
       log.info(
         'The platform uses Access in another account. Choose equivalent identities and policies in the hosting account for apps.',
       );

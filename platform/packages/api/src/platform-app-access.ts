@@ -95,6 +95,11 @@ export async function initializePlatformAppAccess(
       );
     }
     const current = await readZeroTrustConfigurationStrict(tx);
+    if (current && env.PLATFORM_APP_ACCESS === 'protected-only' && !current.protectedProjectsOnly) {
+      throw new ZeroTrustUnavailableError(
+        'Enable protected-projects-only on the existing Zero Trust configuration before resuming installation.',
+      );
+    }
     if (!receipt && current) {
       if (current.operation || current.lastError) {
         throw new Error('Reconcile the existing app access settings before resuming installation.');
@@ -142,6 +147,7 @@ export async function initializePlatformAppAccess(
     identityProviderIds: setup.identityProviderIds,
     policyIds: setup.policyIds,
     protectNewProjects: setup.mode === 'protected',
+    ...(env.PLATFORM_APP_ACCESS === 'protected-only' ? { protectedProjectsOnly: true } : {}),
     ...(existingProjects ? { existingProjects } : {}),
     ...(setup.mode === 'public' ? { publicAccess: true as const } : {}),
     managePublicCustomDomains: true,
@@ -298,7 +304,9 @@ export async function platformAppAccessTurnOff(context: Context<ApiEnv>): Promis
         409,
       );
     }
-    const configuration = await disablePlatformZeroTrust(context.env, db);
+    const configuration = await disablePlatformZeroTrust(context.env, db, {
+      uninstallBeforeFirstLogin: true,
+    });
     // First administrator setup does not wait for this route. Report a user
     // who signed in meanwhile, so the uninstall stops instead of continuing.
     const [signedIn] = await db.select({ id: users.id }).from(users).limit(1);

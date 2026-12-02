@@ -150,6 +150,14 @@ describe('Cloudflare Access provisioning', () => {
       { decision: 'bypass' },
       { include: [{ everyone: {} }] },
       { include: [{ ip: { ip: '0.0.0.0/0' } }] },
+      {
+        include: [{ ip: { ip: '10.0.0.0/8' } }],
+        require: [{ email_domain: { domain: 'example.com' } }],
+      },
+      {
+        include: [{ geo: { country_code: 'US' } }],
+        require: [{ email_domain: { domain: 'example.com' } }],
+      },
     ]) {
       const env = fixture();
       Object.assign(env.policy, replacement);

@@ -116,7 +116,12 @@ describe('guided installation app access', () => {
     expect(prompts.select.mock.calls[0]?.[0]).toMatchObject({
       message: 'Who should be able to access deployed apps?',
       initialValue: 'platform',
-      options: [{ value: 'platform' }, { value: 'public' }, { value: 'custom' }],
+      options: [
+        { value: 'platform' },
+        { value: 'protected-only' },
+        { value: 'public' },
+        { value: 'custom' },
+      ],
     });
     prompts.select.mockResolvedValue('public');
     await selectInstallationAppAccess({ authentication: { providers: ['github'] } });

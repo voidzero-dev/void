@@ -132,7 +132,7 @@ export function platformManagementSetupPage(
       ? [
           { key: 'access', type: appAccessLevel },
           { key: 'access_acct', type: 'read' },
-          ...(access && access.protection
+          ...((access && access.protection) || (appAccess && plan.deployment.appAccess !== 'public')
             ? [{ key: 'access_service_token', type: accessLevel }]
             : []),
         ]

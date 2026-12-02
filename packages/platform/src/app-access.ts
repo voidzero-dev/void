@@ -1,5 +1,39 @@
 import { isRecord } from './validate.ts';
 
+type DispatchHealthPolicy = {
+  name: 'Void platform health check';
+  decision: 'non_identity';
+  precedence: 1;
+  include: Array<{ service_token: { token_id: string } }>;
+};
+
+export function platformHealthAccessPolicy(tokenId: string): DispatchHealthPolicy {
+  if (!tokenId) {
+    throw new Error('Configure a dedicated Access service token for dispatch health checks.');
+  }
+  return {
+    name: 'Void platform health check',
+    decision: 'non_identity',
+    precedence: 1,
+    include: [{ service_token: { token_id: tokenId } }],
+  };
+}
+
+export function matchesHealthAccessPolicy(
+  policy: Record<string, unknown>,
+  tokenId: string,
+): boolean {
+  return (
+    !!tokenId &&
+    policy.decision === 'non_identity' &&
+    JSON.stringify(policy.include) ===
+      JSON.stringify(platformHealthAccessPolicy(tokenId).include) &&
+    [policy.require, policy.exclude].every(
+      (rules) => rules === undefined || (Array.isArray(rules) && rules.length === 0),
+    )
+  );
+}
+
 export const PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX = 'void-platform-app-access-v1';
 /** Uninstall handoff that turns off installer-managed project Zero Trust before any user exists. */
 export const PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX = 'void-platform-app-access-turn-off-v1';

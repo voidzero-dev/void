@@ -11,8 +11,8 @@ export class PlatformAccessBlockedError extends Error {
             'platform: Cloudflare Access blocked a protected platform health check (Default-Deny, error 1050).',
             `Blocked URL: ${url}`,
             'Keep employee Access protection and account-wide Default-Deny enabled.',
-            'The reserved dispatch /health endpoint uses a path-only Access exception and still requires Void’s private probe token.',
-            'Resume to verify the health exceptions and saved installer credentials.',
+            'The reserved dispatch /health endpoint requires its dedicated Access service token and Void’s private probe token.',
+            'Resume to verify Service Auth and the saved installer credentials.',
             ...(context.resumeCommand ? [`Resume: ${context.resumeCommand}`] : []),
             'https://void.cloud/guide/platform/installation/maintenance#cloudflare-access',
           ].join('\n')
@@ -20,21 +20,13 @@ export class PlatformAccessBlockedError extends Error {
             'platform: Cloudflare Access blocked the platform health checks (Default-Deny, error 1050).',
             `Blocked URL: ${url}`,
             '',
-            'To make this test platform publicly reachable:',
-            '',
-            `1. In ${context ? `account ${JSON.stringify(context.accountName)}` : 'your Cloudflare account'}, open:`,
-            '   Zero Trust → Access controls → Applications → Create new application.',
-            '2. Choose Self-hosted. When adding destinations, choose Worker and select:',
-            `   ${context ? context.workers.join(', ') + '.' : "This installation's API, proxy, and dispatch Workers."}`,
-            '3. Add a policy: Action → Bypass; Include → Everyone.',
+            'Keep account-wide Default-Deny enabled. Configure platform Access protection with a company identity policy and service-token access for the installer.',
+            context
+              ? `Check these Workers in account ${JSON.stringify(context.accountName)}: ${context.workers.join(', ')}.`
+              : 'Check the API, proxy, and dispatch Workers in your Cloudflare account.',
             context?.resumeCommand
-              ? `4. Save the policy and application, then resume:\n\n   ${context.resumeCommand}`
-              : '4. Save the policy and application, then rerun your platform command.',
-            '',
-            'This removes Cloudflare Access protection for these Workers.',
-            'Void’s own authentication stays enabled. Keep account-wide Default-Deny on.',
-            '',
-            'For platforms that must remain Access-protected:',
+              ? `Resume: ${context.resumeCommand}`
+              : 'Then rerun your platform command.',
             'https://void.cloud/guide/platform/installation/maintenance#cloudflare-access',
           ].join('\n'),
     );
@@ -73,13 +65,21 @@ export async function verifyPlatformHealth(
   dispatchOrigin?: string,
   context?: PlatformHealthCheckContext,
 ): Promise<void> {
-  const request = async (url: string): Promise<Response> => {
+  const request = async (
+    url: string,
+    dedicated?: PlatformHealthCheckContext['dispatchAccess'],
+  ): Promise<Response> => {
     for (let attempt = 0; ; attempt++) {
       try {
         return await fetcher(url, {
           headers: {
             'X-Void-Platform-Probe': healthProbeToken,
-            ...cfAccessHeaders(process.env, url),
+            ...(dedicated
+              ? {
+                  'CF-Access-Client-Id': dedicated.clientId,
+                  'CF-Access-Client-Secret': dedicated.clientSecret,
+                }
+              : cfAccessHeaders(process.env, url)),
           },
           // A login redirect must not forward the installation's probe credential.
           redirect: 'manual',
@@ -95,7 +95,7 @@ export async function verifyPlatformHealth(
       }
     }
   };
-  // Project Zero Trust leaves only this application-domain hostname outside Access.
+  // The dedicated credential is admitted only on the reserved dispatch path.
   const dispatchUrl =
     dispatchOrigin ?? `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.${applicationBaseDomain}`;
   const emailGatewayHealthUrl = context?.emailGatewayUrl
@@ -105,7 +105,7 @@ export async function verifyPlatformHealth(
     request(`${apiUrl}/health`),
     request(`${apiUrl}/.well-known/void-platform`),
     request(`${proxyUrl}/health`),
-    request(`${dispatchUrl}/health`),
+    request(`${dispatchUrl}/health`, context?.dispatchAccess),
     emailGatewayHealthUrl ? request(emailGatewayHealthUrl) : undefined,
   ]);
   if (!health.ok) {

@@ -29,12 +29,28 @@ existing gate, verify that its service policy admits the installation token and
 that the application covers the printed API and proxy origins. A Cloudflare
 management API token does not authenticate an Access-protected HTTP request.
 
-For automatic setup, resuming also creates or verifies an Access exception
-limited to `/health` and the paths under it on the reserved dispatch health
-hostname. Void still requires its private probe token on that endpoint; requests
-without it cannot reach an application. This lets installation check routing while employee protection and
-account-wide Default-Deny remain enabled. It does not bypass Access for an entire
-Worker or for deployed apps.
+For automatic setup, Void creates a dedicated Access service token for dispatch
+and admits only that token to the reserved `/health` path. Installer and System
+Health probes supply both the service credential and Void’s private probe token.
+A healthy dispatch responds with `200`; an anonymous browser or curl request
+does not. Keep employee protection and account-wide Default-Deny enabled.
+
+If Cloudflare removed an older Void health Bypass policy, run `void platform
+upgrade <id>` with Access management credentials. Leave the health application
+in place; there is no need to restore Bypass. If you manually created a reusable
+Bypass policy, review its remaining attachments in Cloudflare and remove it.
+
+For an externally managed health application, configure **Service Auth → Include →
+Service Token** with a token dedicated to the reserved dispatch `/health` path.
+Supply its resource ID, client ID and secret through `VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID`,
+`VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID` and `VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET`.
+Renew the token in Cloudflare Access before it expires.
+After rotating its secret, supply the same three variables and run `void platform repair <id>`.
+Use the same procedure to prepare dispatch authentication on a platform originally installed without Access.
+For automatic provisioning, the setup credential needs **Access: Service Tokens Edit**
+and **Access: Apps and Policies Edit** in the hosting account. You can supply it
+for this operation with `VOID_PLATFORM_HEALTH_ACCESS_SETUP_TOKEN`; the ongoing
+project management token does not need permission to create service tokens.
 
 For externally supplied credentials, set `VOID_ACCESS_CREDENTIALS` from your
 secret manager to an object keyed by each exact API/proxy origin, with

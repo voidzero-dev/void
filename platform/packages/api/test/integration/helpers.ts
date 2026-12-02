@@ -74,6 +74,7 @@ export type TestEnv = {
   DISPATCH: DispatchNamespace;
   CF_API_TOKEN: string;
   CF_ACCOUNT_ID: string;
+  PLATFORM_HEALTH_ACCESS_TOKEN_ID: string;
   CF_ZONE_ID: string;
   JWT_SECRET: string;
   EMAIL_SIGNING_SECRET: string;
@@ -583,6 +584,7 @@ export async function setupEnv(options: SetupEnvOptions = {}): Promise<TestEnv> 
     DISPATCH: {} as DispatchNamespace,
     CF_API_TOKEN,
     CF_ACCOUNT_ID,
+    PLATFORM_HEALTH_ACCESS_TOKEN_ID: 'health-token',
     CF_ZONE_ID,
     JWT_SECRET,
     EMAIL_SIGNING_SECRET,

@@ -51,6 +51,7 @@ Select the login methods you want to offer: GitHub, Google, generic OIDC, or Clo
 The installer asks **Who should be able to access deployed apps?**
 
 - **Same people allowed by the platform’s Access policy** reuses your selected company identities and policies. This is recommended when platform Access protection is enabled.
+- **Same company policy for all projects; forbid public projects** requires that policy on every project. Choose this on company accounts that forbid Bypass policies.
 - **Anyone — public apps** allows public visits.
 - **Choose a different Access policy** selects separate company rules for apps. Without platform protection, this option is **Set up Cloudflare Access protection**.
 
@@ -69,7 +70,7 @@ apps and domain changes. The installer asks before retaining a setup-only token 
 that purpose, or guides you to create a dedicated token. Public apps without
 Default-Deny need no ongoing Access-management credential.
 
-For scripts, use `--app-access public|platform|custom`. Supply
+For scripts, use `--app-access public|platform|custom|protected-only`. Supply
 `VOID_PLATFORM_APP_ACCESS_TOKEN` when app rules are needed, or add an `appAccess`
 section to your `--auth-config` file:
 

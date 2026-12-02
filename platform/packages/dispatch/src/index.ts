@@ -668,8 +668,8 @@ const dispatcher = {
         ...(env.PLATFORM_APPLICATION ? { installationId: env.PLATFORM_INSTALLATION_ID } : {}),
       });
     }
-    // Project Zero Trust leaves `/health` on this hostname outside Cloudflare
-    // Access for the probe above. Nothing else on that path may reach a
+    // Project Zero Trust reserves `/health` on this hostname for the machine
+    // probe above. Nothing else on that path may reach a
     // project; every other path stays behind Access and is routed normally.
     if (
       url.hostname.startsWith(`${PLATFORM_HEALTH_HOSTNAME_LABEL}.`) &&

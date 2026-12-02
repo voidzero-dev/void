@@ -18,7 +18,7 @@ import {
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import {
-  assertExistingProjectsChoice,
+  checkProtectedProjectsOnly,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
@@ -91,7 +91,8 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
       if (input.publicAccess) {
         await assertPublicGateOff(context.get('db'), context.env);
       }
-      assertExistingProjectsChoice(
+      await checkProtectedProjectsOnly(
+        context.get('db'),
         await readZeroTrustConfigurationStrict(context.get('db')),
         input,
       );
@@ -105,6 +106,9 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
         identityProviderIds: input.identityProviderIds,
         policyIds: input.policyIds,
         protectNewProjects: input.protectNewProjects,
+        ...(input.protectedProjectsOnly !== undefined
+          ? { protectedProjectsOnly: input.protectedProjectsOnly }
+          : {}),
         existingProjects: input.existingProjects ?? null,
         credential: 'replace-encrypted',
       }),
@@ -148,6 +152,11 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   if (dryRun(body)) {
     try {
       await assertPublicGateOff(context.get('db'), context.env);
+      if ((await readZeroTrustConfigurationStrict(context.get('db')))?.protectedProjectsOnly) {
+        throw new ZeroTrustUnavailableError(
+          'Turn off protected-projects-only before disabling project protection.',
+        );
+      }
     } catch (error) {
       operationError(error);
     }
@@ -193,6 +202,14 @@ zeroTrustOperatorRoutes.post('/zero-trust/projects/:id', async (context) => {
     let gateOn = false;
     try {
       gateOn = await publicGateIsOn(context.get('db'), context.env);
+      if (
+        !body.protected &&
+        (await readZeroTrustConfigurationStrict(context.get('db')))?.protectedProjectsOnly
+      ) {
+        throw new ZeroTrustUnavailableError(
+          'This installation requires all projects to stay protected.',
+        );
+      }
     } catch (error) {
       operationError(error);
     }

@@ -179,6 +179,8 @@ export const operatorCommands: Array<OperatorCommand> = [
     booleans: {
       'token-stdin': 'Read the Access management API token from stdin',
       'protect-new-projects': 'Protect newly created projects by default',
+      'protected-projects-only': 'Require protection for every project and forbid public projects',
+      'allow-public-projects': 'Allow individual projects to be made public again',
       'public-apps': 'Manage public app rules without identity policies',
     },
     method: 'POST',
@@ -872,11 +874,17 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
       .filter(Boolean);
     const existingProjects = values['existing-projects'];
     const publicAccess = flags.has('public-apps');
+    if (flags.has('protected-projects-only') && flags.has('allow-public-projects')) {
+      throw new Error(
+        'platform: Choose either --protected-projects-only or --allow-public-projects.',
+      );
+    }
     if (
       publicAccess &&
       (identityProviderIds?.length ||
         policyIds?.length ||
         flags.has('protect-new-projects') ||
+        flags.has('protected-projects-only') ||
         existingProjects === 'protected')
     ) {
       throw new Error(
@@ -901,7 +909,9 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
       policyIds: policyIds ?? [],
       ...(publicAccess ? { publicAccess: true } : {}),
       ...(existingProjects ? { existingProjects } : {}),
-      protectNewProjects: flags.has('protect-new-projects'),
+      protectNewProjects: flags.has('protect-new-projects') || flags.has('protected-projects-only'),
+      ...(flags.has('protected-projects-only') ? { protectedProjectsOnly: true } : {}),
+      ...(flags.has('allow-public-projects') ? { protectedProjectsOnly: false } : {}),
     };
   } else if (group === 'zero-trust' && action === 'status') {
     // A GET carries its options in the query string.

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessIdentityRule,
+  isWeakPlatformAccessNetworkInclude,
   parsePlatformAccessProtection,
   parsePlatformLoginConfiguration,
 } from '@void/platform';
@@ -134,6 +135,9 @@ export class PlatformAccessClient {
     }
     throw new Error('platform: Access inventory exceeded the supported pagination limit.');
   }
+  async update(suffix: string, body: ObjectValue): Promise<void> {
+    await this.client.request(this.path(suffix), { method: 'PUT', body: JSON.stringify(body) });
+  }
 }
 
 /** The selected providers or policies cannot protect Void; other errors are not about the selection. */
@@ -178,7 +182,7 @@ export async function verifyCompanyAccessPolicies(
       target.include.every((entry) => identityRule(entry, 'policy rule', providers)));
   const groups = new Set<string>();
   const checkedGroups = new Set<string>();
-  const checkRules = async (value: unknown, depth = 0): Promise<void> => {
+  const checkRules = async (value: unknown, include: boolean, depth = 0): Promise<void> => {
     if (value === undefined) {
       return;
     }
@@ -189,6 +193,11 @@ export async function verifyCompanyAccessPolicies(
     }
     for (const entry of value) {
       const rule = object(entry, 'policy rule');
+      if (include && isWeakPlatformAccessNetworkInclude(rule)) {
+        throw new PlatformAccessPolicyRejectedError(
+          'platform: Company Access policies must not include a country or a CIDR of /8 or wider.',
+        );
+      }
       if (Object.hasOwn(rule, 'everyone') || Object.hasOwn(rule, 'any_valid_service_token')) {
         throw new PlatformAccessPolicyRejectedError(
           'platform: Company Access policies must not allow Everyone or any valid service token.',
@@ -211,8 +220,8 @@ export async function verifyCompanyAccessPolicies(
         }
         groups.add(id);
         const group = object(await client.get(`groups/${encodeURIComponent(id)}`), 'Access group');
-        await checkRules(group.include, depth + 1);
-        await checkRules(group.require, depth + 1);
+        await checkRules(group.include, true, depth + 1);
+        await checkRules(group.require, false, depth + 1);
         if (!Array.isArray(group.include) || !group.include.length) {
           throw new PlatformAccessPolicyRejectedError(
             'platform: Access groups must contain explicit identity rules.',
@@ -248,8 +257,8 @@ export async function verifyCompanyAccessPolicies(
       continue;
     }
     allows++;
-    await checkRules(policy.include);
-    await checkRules(policy.require);
+    await checkRules(policy.include, true);
+    await checkRules(policy.require, false);
     if (!restricted(policy)) {
       throw new PlatformAccessPolicyRejectedError(
         restricted(policy, companyProviders)

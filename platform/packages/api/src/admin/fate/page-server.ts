@@ -223,6 +223,7 @@ export const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({
   identityProviderIds: true,
   policyIds: true,
   protectNewProjects: true,
+  protectedProjectsOnly: true,
   operation: true,
   lastError: true,
   checked: true,

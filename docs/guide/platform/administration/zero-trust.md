@@ -5,7 +5,7 @@ outline: deep
 
 # Project Zero Trust
 
-Project Zero Trust puts Cloudflare Access in front of the hostnames of projects deployed to your platform, including custom domains. Visitors sign in with one of your identity providers before they reach a protected project. Each project can still be made public.
+Project Zero Trust puts Cloudflare Access in front of the hostnames of projects deployed to your platform, including custom domains. Visitors sign in with one of your identity providers before they reach a protected project. By default, individual projects can still be made public. Choose **Require all projects to stay protected** in Admin → Zero Trust to forbid public projects. If Void lists existing public projects, protect them before enabling the setting.
 
 This is separate from the Access login and protection for the platform API. Projects deployed directly to Cloudflare are not affected.
 
@@ -22,7 +22,7 @@ choose to protect apps. To renew their token in Admin, leave the policy fields b
 - A Cloudflare Zero Trust organization in the account that hosts the platform, with the identity providers and reusable Access policies you want to use. Select at least one Allow policy that matches people by identity. Void rejects Bypass and Service Auth policies, and rules that allow Everyone or any service token.
 - A Cloudflare API token for that account with **Access: Apps and Policies Write** and **Access: Organizations, Identity Providers, and Groups Read**. Void keeps it separate from the platform runtime token, stores it encrypted, and never shows it again.
 - Free Access applications in the account. Cloudflare's default limit is 500 per account. Count the applications you already manage outside Void, then add the ones Void needs, as described in [Access Applications Void Creates](#access-applications-void-creates).
-- Platform API, proxy, and email gateway hostnames outside the project application domain. Configuration is rejected when project protection would cover one of them. Any other hostname under the project application domain also asks for sign-in, except `/health` and the paths under it on `void-platform-health.<your domain>`. Void keeps these open for its health checks and answers them itself, never from a project. New projects cannot use that name. A project that already uses it keeps its other paths, protected or public like any other project, but cannot serve paths that start with `/health`.
+- Platform API, proxy, and email gateway hostnames outside the project application domain. The reserved dispatch `/health` path uses a dedicated service token so Void can check it without employee sign-in. If you installed without Access management, [prepare dispatch Service Auth](../installation/maintenance.md#cloudflare-access) before enabling project Access on a domain.
 
 ## Enable Zero Trust
 
@@ -131,13 +131,13 @@ If a project must accept such requests:
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                             |
-| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                              |
-| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode           |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                        |
-| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                   |
-| Health check exception      | `void-platform-health.<your domain>/health`                               | A Bypass policy for Everyone, named `Void platform health check`         | Once, while Zero Trust is enabled on an installation with a domain |
+| Application                 | Covers                                                                                         | Policy                                                                   | Exists                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                           | Your selected policies and identity providers                            | Once for protected-app configurations                    |
+| Public app management check | A reserved, unused dispatch check path                                                         | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL                      | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                              |
+| Custom domain application   | All managed custom domains of one project                                                      | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains         |
+| Dispatch health check       | `void-platform-health.<your domain>/health` or the dispatch Worker’s `workers.dev/health` path | Service Auth for a dedicated health service token                        | Once per reserved dispatch health origin                 |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches

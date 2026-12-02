@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
@@ -6,6 +7,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   ensurePlatformAccessHealthChecks,
+  verifyPlatformAccessHealthChecks,
   platformAccessHealthTargets,
 } from '../../src/cli/platform-access-health.ts';
 import {
@@ -140,10 +142,12 @@ describe('protected platform health checks', () => {
     expect([...env.apps.values()]).toMatchObject([
       {
         domain: `${deployment.resources.dispatchWorker}.account.workers.dev/health`,
-        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+        policies: [
+          { decision: 'non_identity', include: [{ service_token: { token_id: 'token-1' } }] },
+        ],
       },
     ]);
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(2);
   });
   it.each([false, true])(
     'creates and reuses only the reserved health path (workers.dev: %s)',
@@ -161,21 +165,21 @@ describe('protected platform health checks', () => {
         policies: [
           {
             name: 'Void platform health check',
-            decision: 'bypass',
+            decision: 'non_identity',
             precedence: 1,
-            include: [{ everyone: {} }],
+            include: [{ service_token: { token_id: 'token-1' } }],
           },
         ],
       });
       expect(app).not.toHaveProperty('target_criteria');
-      expect(env.tokens.size).toBe(0);
+      expect(env.tokens.size).toBe(1);
       expect(
         JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[
           platformAccessHealthTargets(input.plan)[0].key
         ],
       ).toMatchObject({ id: app.id, pending: false });
       await ensurePlatformAccessHealthChecks(input);
-      expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+      expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(2);
     },
   );
 
@@ -192,6 +196,7 @@ describe('protected platform health checks', () => {
     await ensurePlatformAccessHealthChecks(input);
     expect(env.apps.get(employeeApp.id)).toEqual(employeeApp);
     expect(env.calls.filter((call) => call.method !== 'GET')).toEqual([
+      expect.objectContaining({ method: 'POST', path: 'service_tokens' }),
       expect.objectContaining({
         method: 'POST',
         path: 'apps',
@@ -199,6 +204,53 @@ describe('protected platform health checks', () => {
       }),
     ]);
   });
+
+  it.each([false, true])(
+    'repairs a recorded legacy dispatch app (policy removed: %s)',
+    async (removed) => {
+      const { env, input } = fixture(true);
+      await ensurePlatformAccessHealthChecks(input);
+      const { key, destination } = platformAccessHealthTargets(input.plan)[0];
+      const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+      delete state.resources['health-service-token'];
+      env.tokens.clear();
+      const app = [...env.apps.values()][0];
+      const policies = [
+        {
+          name: 'Void platform health check',
+          decision: 'bypass',
+          precedence: 1,
+          include: [{ everyone: {} }],
+        },
+      ];
+      state.resources[key].fingerprint = createHash('sha256')
+        .update(
+          JSON.stringify({
+            type: 'self_hosted',
+            domain: destination,
+            destinations: app.destinations,
+            policies,
+          }),
+        )
+        .digest('hex');
+      input.save(JSON.stringify(state));
+      app.policies = removed ? [] : [{ ...policies[0], id: 'manual-reusable' }];
+      env.calls.length = 0;
+      await verifyPlatformAccessHealthChecks(input);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+      await ensurePlatformAccessHealthChecks(input);
+      await ensurePlatformAccessHealthChecks(input);
+      expect(app.policies).toMatchObject([
+        {
+          decision: 'non_identity',
+          include: [{ service_token: { token_id: [...env.tokens.keys()][0] } }],
+        },
+      ]);
+      expect(env.calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+      expect(env.calls.some((call) => call.method === 'DELETE')).toBe(false);
+      expect(env.apps.size).toBe(1);
+    },
+  );
 
   it('retains the original exception when the platform adds an application domain', async () => {
     const { env, input } = fixture(true);
@@ -226,7 +278,7 @@ describe('protected platform health checks', () => {
       ],
     ).toMatchObject({ pending: true });
     await ensurePlatformAccessHealthChecks(input);
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(2);
     expect(
       JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[
         platformAccessHealthTargets(input.plan)[0].key
@@ -240,7 +292,7 @@ describe('protected platform health checks', () => {
     await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow('response lost');
     env.apps.clear();
     await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow('uncertain outcome');
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(2);
   });
 
   it('allows a new attempt after a definite authorization rejection', async () => {
@@ -248,7 +300,7 @@ describe('protected platform health checks', () => {
     const original = env.transport.request;
     const request = vi.spyOn(env.transport, 'request');
     request.mockImplementation(async (path, init) => {
-      if (init?.method === 'POST') {
+      if (init?.method === 'POST' && path.endsWith('/apps')) {
         throw new PlatformCloudflareApiError('denied', 403, path);
       }
       return original(path, init);
@@ -304,18 +356,26 @@ describe('protected platform health checks', () => {
       type: 'self_hosted',
       domain: destination,
       destinations: [{ type: 'public', uri: destination }],
-      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      policies: [
+        { decision: 'non_identity', include: [{ service_token: { token_id: 'token-1' } }] },
+      ],
     });
     await ensurePlatformAccessHealthChecks(input);
-    expect(input.checkpoint.accessHealthProvisioningJson).toBeUndefined();
-    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).not.toHaveProperty(
+      platformAccessHealthTargets(input.plan)[0].key,
+    );
+    expect(
+      env.calls
+        .filter((call) => call.path.startsWith('apps'))
+        .every((call) => call.method === 'GET'),
+    ).toBe(true);
   });
 
   it('does not create resources when the operator chose externally managed Access', async () => {
     const { env, input } = fixture();
     input.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'existing' });
     await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
-      'Configure an Access exception limited to',
+      'Supply a dedicated service token',
     );
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });

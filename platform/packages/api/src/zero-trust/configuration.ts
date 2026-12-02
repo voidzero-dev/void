@@ -31,6 +31,7 @@ export type ZeroTrustOperation = Readonly<{
 }>;
 
 export type ZeroTrustConfiguration = Readonly<{
+  protectedProjectsOnly?: true;
   publicAccess?: true;
   /** Public-only setups reserve a dispatch check path; the shared application never bypasses a wildcard. */
   publicAccessGuardDestination?: string;
@@ -49,8 +50,8 @@ export type ZeroTrustConfiguration = Readonly<{
   wildcardApplicationName: string;
   wildcardApplication: ManagedAccessApplication | null;
   /**
-   * Exact-host bypass for the platform health hostname, so health probes reach
-   * dispatch through the wildcard. Its name is committed before it is created.
+   * Exact-path Service Auth application for the reserved dispatch probe.
+   * Its name is committed before creation.
    */
   healthApplicationName: string | null;
   /** A name different from healthApplicationName is an external reference, never ours to mutate. */
@@ -76,6 +77,7 @@ export function zeroTrustConfigurationStatus(
 }
 
 export type ZeroTrustConfigureInput = Readonly<{
+  protectedProjectsOnly?: boolean;
   /** Installer-only public rules for accounts with Default-Deny. */
   publicAccess?: true;
   managePublicCustomDomains?: true;
@@ -283,6 +285,10 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
   }
   if (
     (input.publicAccess !== undefined && input.publicAccess !== true) ||
+    (input.protectedProjectsOnly !== undefined &&
+      (input.protectedProjectsOnly !== true ||
+        !input.protectNewProjects ||
+        !!input.publicAccess)) ||
     (input.managePublicCustomDomains !== undefined && input.managePublicCustomDomains !== true) ||
     (input.publicAccess && input.protectNewProjects)
   ) {
@@ -350,6 +356,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
     version: 1,
     revision,
     enabled: input.enabled,
+    ...(input.protectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
     protectNewProjects: input.protectNewProjects,
     accountId: requiredText(input.accountId, 'Cloudflare account id', 128),
     teamDomain,
@@ -390,6 +397,12 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
   }
   const existingProjects = value.existingProjects ?? undefined;
   if (
+    value.protectedProjectsOnly !== undefined &&
+    typeof value.protectedProjectsOnly !== 'boolean'
+  ) {
+    throw new ZeroTrustConfigurationError('protectedProjectsOnly must be a boolean');
+  }
+  if (
     existingProjects !== undefined &&
     existingProjects !== 'protected' &&
     existingProjects !== 'public'
@@ -409,6 +422,9 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
     ),
     policyIds: ids(value.policyIds, 'policies', value.publicAccess === true ? 0 : 1),
     protectNewProjects: value.protectNewProjects,
+    ...(typeof value.protectedProjectsOnly === 'boolean'
+      ? { protectedProjectsOnly: value.protectedProjectsOnly }
+      : {}),
     ...(existingProjects ? { existingProjects } : {}),
   };
 }

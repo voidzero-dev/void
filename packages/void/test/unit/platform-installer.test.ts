@@ -522,6 +522,14 @@ describe('platform installer', () => {
                   fingerprint: 'test',
                   pending: false,
                 },
+                'health-service-token': {
+                  id: 'health-token',
+                  name: 'Dispatch probe',
+                  fingerprint: 'test',
+                  clientId: 'dispatch.access',
+                  clientSecret: 'dispatch-probe-secret',
+                  pending: false,
+                },
               },
             }),
           );
@@ -590,6 +598,16 @@ describe('platform installer', () => {
           expect(prepared).toBe(true);
           if (protection) {
             expect(config.preview_urls).toBe(false);
+            if (config.name === plan.deployment.resources.apiWorker) {
+              expect(payload).toMatchObject({
+                PLATFORM_HEALTH_ACCESS_TOKEN_ID: 'health-token',
+                PLATFORM_HEALTH_ACCESS_CLIENT_ID: 'dispatch.access',
+                PLATFORM_HEALTH_ACCESS_CLIENT_SECRET: 'dispatch-probe-secret',
+              });
+            } else {
+              expect(JSON.stringify(payload)).not.toContain('dispatch-probe-secret');
+            }
+            expect(JSON.stringify(config)).not.toContain('dispatch-probe-secret');
           }
           deployed.push({ config, secrets: payload });
         },
@@ -637,10 +655,12 @@ describe('platform installer', () => {
         expect(result.manifest.authenticationResources).toMatchObject([
           { id: 'access-app', ownership: 'adopted' },
           { id: 'health-app', ownership: 'created' },
+          { id: 'health-token', kind: 'service-token', ownership: 'created' },
         ]);
         expect(
           readInstallationRecoverySecrets(result.manifest)?.accessHealthProvisioningJson,
         ).toContain('health-app');
+        expect(JSON.stringify(result.manifest)).not.toContain('dispatch-probe-secret');
       }
       expect(JSON.stringify(result.manifest)).not.toContain('google-secret');
       expect(JSON.stringify(result.manifest)).not.toContain(code);
@@ -6164,6 +6184,9 @@ describe('platform installer', () => {
     const destination = platformAccessHealthTargets(plan)[0].destination;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       expect(init?.method ?? 'GET').toBe('GET');
+      if (path.includes('/service_tokens?')) {
+        return [];
+      }
       if (path.includes('/apps?')) {
         return [
           {
@@ -6197,7 +6220,7 @@ describe('platform installer', () => {
           verifyAccessProtection: async () => {},
         },
       ),
-    ).rejects.toThrow('does not match the reserved health-check exception');
+    ).rejects.toThrow('Configure Service Auth for only the dedicated health service token');
 
     expect(listInstallationManifests(directory)[0]).toEqual(installation);
     expect(checkpoint).not.toHaveBeenCalled();

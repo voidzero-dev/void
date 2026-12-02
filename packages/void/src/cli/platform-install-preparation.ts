@@ -365,11 +365,18 @@ export async function prepareInstallationAuthentication(
   }
   if (
     state.plan.deployment.authentication.accessProtection ||
+    state.secrets.accessHealthProvisioningJson ||
+    process.env.VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID ||
     (appAccessSetupRequired &&
       state.secrets.appAccessSetupJson &&
       (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true)
   ) {
     dependencies.onProgress?.('Preparing Access for authenticated platform health checks');
+    if (runtime.authenticatedDispatchHealth !== 1) {
+      throw new Error(
+        'platform: Use a runtime that supports authenticated dispatch health checks.',
+      );
+    }
     try {
       await (dependencies.prepareHealthAccess ?? ensurePlatformAccessHealthChecks)({
         client: dependencies.client,

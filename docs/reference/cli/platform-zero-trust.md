@@ -16,6 +16,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <id[,id...]> \
   [--existing-projects <protected|public>] \
   [--protect-new-projects] \
+  [--protected-projects-only | --allow-public-projects] \
   --token-stdin \
   --yes
 void platform zero-trust reconcile
@@ -35,6 +36,12 @@ for a Default-Deny account, omit identity policies and use `--public-apps`:
 printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --public-apps --token-stdin --yes
 ```
+
+On an installation with company policies, configure with `--protected-projects-only`
+to require protection for **every** project. It implies `--protect-new-projects`
+and rejects attempts to make a project public or disable Zero Trust. Protect any
+existing public projects first; Void lists projects that prevent enabling the setting.
+An administrator can explicitly allow public projects again with `--allow-public-projects`.
 
 Add `--existing-projects public` when enabling from a disabled configuration.
 Public-only rules cannot be combined with protected project choices. To switch an

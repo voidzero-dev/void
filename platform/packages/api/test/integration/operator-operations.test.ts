@@ -683,6 +683,8 @@ describe('operator installation-aware system and worker operations', () => {
       PROXY_URL: 'https://my-proxy.example',
       SITE_DOMAIN: 'apps.example',
       PLATFORM_HEALTH_PROBE_TOKEN: 'probe',
+      PLATFORM_HEALTH_ACCESS_CLIENT_ID: 'health.access',
+      PLATFORM_HEALTH_ACCESS_CLIENT_SECRET: 'health-secret',
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ allOk: true });
@@ -690,7 +692,11 @@ describe('operator installation-aware system and worker operations', () => {
       'https://my-proxy.example/health',
       'https://void-platform-health.apps.example/health',
     ]);
-    expect(fetch.mock.calls[1][1]?.headers).toEqual({ 'X-Void-Platform-Probe': 'probe' });
+    expect(fetch.mock.calls[1][1]?.headers).toEqual({
+      'X-Void-Platform-Probe': 'probe',
+      'CF-Access-Client-Id': 'health.access',
+      'CF-Access-Client-Secret': 'health-secret',
+    });
     expect(fetch.mock.calls[0][1]?.headers).toEqual({ 'X-Void-Platform-Probe': 'probe' });
     expect(fetch.mock.calls.every(([, init]) => init?.redirect === 'manual')).toBe(true);
   });

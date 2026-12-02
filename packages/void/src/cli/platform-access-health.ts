@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
-import { PLATFORM_HEALTH_HOSTNAME_LABEL, parsePlatformAppAccessSetup } from '@void/platform';
+import {
+  PLATFORM_HEALTH_HOSTNAME_LABEL,
+  parsePlatformAppAccessSetup,
+  matchesHealthAccessPolicy,
+  platformHealthAccessPolicy,
+} from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
+import { log } from './interactive-prompts.ts';
 import {
   PlatformAccessClient,
   platformAccessCreateRejected,
@@ -27,11 +33,11 @@ export function platformAccessHealthTargets(
   ];
 }
 
-async function verifyHealthException(
+async function readHealthPolicies(
   access: PlatformAccessClient,
   app: Record<string, unknown>,
   destination: string,
-): Promise<void> {
+): Promise<Array<Record<string, unknown>>> {
   const destinations = platformAccessPublicDestinations(app);
   if (
     typeof app.id !== 'string' ||
@@ -52,19 +58,132 @@ async function verifyHealthException(
   ) {
     throw new Error(`platform: The Access health exception must cover only ${destination}.`);
   }
-  const policies = await access.list(`apps/${encodeURIComponent(app.id)}/policies`);
-  const policy = policies[0];
-  if (
-    policies.length !== 1 ||
-    policy?.decision !== 'bypass' ||
-    JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
-    (policy.require !== undefined &&
-      (!Array.isArray(policy.require) || policy.require.length > 0)) ||
-    (policy.exclude !== undefined && (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
-  ) {
+  return access.list(`apps/${encodeURIComponent(app.id)}/policies`);
+}
+
+const healthTokenKey = 'health-service-token';
+
+export function dispatchAccessCredential(encoded?: string):
+  | {
+      id: string;
+      clientId: string;
+      clientSecret: string;
+    }
+  | undefined {
+  const token = encoded
+    ? (JSON.parse(encoded) as PlatformAccessCheckpoint).resources[healthTokenKey]
+    : undefined;
+  if (!token) {
+    return undefined;
+  }
+  if (!token.id || !token.clientId || !token.clientSecret) {
+    throw new Error('platform: The dedicated health service token is incomplete.');
+  }
+  return { id: token.id, clientId: token.clientId, clientSecret: token.clientSecret };
+}
+
+async function prepareHealthToken(
+  access: PlatformAccessClient,
+  state: PlatformAccessCheckpoint,
+  external: boolean,
+  save?: () => void,
+) {
+  const name = `void-${state.installationId}-health-${state.nonce.slice(0, 16)}`;
+  const saved = state.resources[healthTokenKey];
+  const inventory = await access.list('service_tokens');
+  const id = process.env.VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID;
+  if (saved?.id && id && id !== saved.id) {
+    throw new Error('platform: Supply the recorded dispatch health service token ID.');
+  }
+  if (saved?.id && saved.clientSecret && !id) {
+    if (
+      !inventory.some(
+        (token) =>
+          token.id === saved.id &&
+          token.client_id === saved.clientId &&
+          token.name === saved.name &&
+          (!token.expires_at || Date.parse(String(token.expires_at)) > Date.now()),
+      )
+    ) {
+      throw new Error(
+        'platform: The dedicated dispatch health service token is missing, changed or expired.',
+      );
+    }
+    return saved.id;
+  }
+  if (external || id) {
+    const token = inventory.find((item) => item.id === id);
+    const clientId = process.env.VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID;
+    const clientSecret = process.env.VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET;
+    if (
+      !id ||
+      !token ||
+      !clientId ||
+      token.client_id !== clientId ||
+      !clientSecret ||
+      (token.expires_at && !(Date.parse(String(token.expires_at)) > Date.now())) ||
+      (saved?.id && saved.name !== token.name) ||
+      typeof token.name !== 'string'
+    ) {
+      throw new Error(
+        'platform: Supply a dedicated service token with VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID, VOID_PLATFORM_HEALTH_ACCESS_CLIENT_ID and VOID_PLATFORM_HEALTH_ACCESS_CLIENT_SECRET.',
+      );
+    }
+    state.resources[healthTokenKey] = {
+      id,
+      clientId,
+      clientSecret,
+      name: token.name,
+      adopted: saved?.id ? saved.adopted : true,
+      pending: false,
+      fingerprint: id,
+    };
+    save?.();
+    return id;
+  }
+  if (saved?.pending || inventory.some((token) => token.name === name)) {
     throw new Error(
-      `platform: The Access policy for ${destination} does not match the reserved health-check exception.`,
+      'platform: Dispatch health service token creation has an uncertain outcome. Inspect Access and supply a dedicated service token before retrying.',
     );
+  }
+  if (!save) {
+    return '';
+  }
+  const resource = { name, fingerprint: name, pending: true };
+  state.resources[healthTokenKey] = resource;
+  save();
+  try {
+    const token = (await access.create('service_tokens', { name, duration: '8760h' })) as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof token.id !== 'string' ||
+      !token.id ||
+      typeof token.client_id !== 'string' ||
+      !token.client_id ||
+      typeof token.client_secret !== 'string' ||
+      !token.client_secret
+    ) {
+      throw new Error(
+        'platform: Cloudflare did not return the dispatch health service token credentials.',
+      );
+    }
+    state.resources[healthTokenKey] = {
+      ...resource,
+      id: token.id,
+      clientId: token.client_id,
+      clientSecret: token.client_secret,
+      pending: false,
+    };
+    save();
+    return token.id;
+  } catch (error) {
+    if (platformAccessCreateRejected(error)) {
+      resource.pending = false;
+      save();
+    }
+    throw error;
   }
 }
 
@@ -100,19 +219,30 @@ async function reconcilePlatformAccessHealthChecks(
   if (appAccess && appAccess.accountId !== input.plan.account.id) {
     throw new Error('platform: App access recovery belongs to another Cloudflare account.');
   }
-  if (!input.plan.deployment.authentication.accessProtection && !appAccess?.managed) {
+  if (
+    !input.plan.deployment.authentication.accessProtection &&
+    !appAccess?.managed &&
+    !input.checkpoint.accessHealthProvisioningJson &&
+    !process.env.VOID_PLATFORM_HEALTH_ACCESS_TOKEN_ID
+  ) {
     return;
   }
+  const identitySpec = input.checkpoint.accessSetupSpecJson
+    ? parsePlatformAccessSetupSpec(JSON.parse(input.checkpoint.accessSetupSpecJson))
+    : undefined;
   const spec = appAccess?.managed
     ? { mode: 'create' as const, accountId: input.plan.account.id }
-    : parsePlatformAccessSetupSpec(JSON.parse(input.checkpoint.accessSetupSpecJson || 'null'));
+    : (identitySpec ?? { mode: 'create' as const, accountId: input.plan.account.id });
   const accountId = input.plan.account.id;
-  const identityAccountId = spec.accountId ?? accountId;
-  const token = appAccess?.managed
-    ? appAccess.apiToken
-    : identityAccountId === accountId
+  const identityAccountId = identitySpec?.accountId ?? accountId;
+  const hostingSetupToken =
+    identityAccountId === accountId
       ? process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN || input.checkpoint.accessManagementToken
       : undefined;
+  const setupToken = process.env.VOID_PLATFORM_HEALTH_ACCESS_SETUP_TOKEN || hostingSetupToken;
+  const token =
+    process.env.VOID_PLATFORM_HEALTH_ACCESS_SETUP_TOKEN ||
+    (appAccess?.managed ? appAccess.apiToken : setupToken);
   const accessClient = token
     ? new PlatformCloudflareClient(token, { apiBase: input.client.apiBaseUrl })
     : input.client.request
@@ -124,6 +254,16 @@ async function reconcilePlatformAccessHealthChecks(
     );
   }
   const access = new PlatformAccessClient(accessClient, accountId);
+  const tokenClient = setupToken
+    ? new PlatformCloudflareClient(setupToken, { apiBase: input.client.apiBaseUrl })
+    : input.client.request
+      ? { request: input.client.request.bind(input.client) }
+      : undefined;
+  if (!tokenClient) {
+    throw new Error(
+      'platform: Supply VOID_PLATFORM_HEALTH_ACCESS_SETUP_TOKEN with Access: Service Tokens permission in the hosting account.',
+    );
+  }
   const nonce = createHash('sha256')
     .update(`void-access-health:${input.manifest.ownershipNonce}`)
     .digest('hex')
@@ -147,8 +287,14 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
+  const tokenId = await prepareHealthToken(
+    new PlatformAccessClient(tokenClient, accountId),
+    state,
+    spec.mode !== 'create',
+    writeCheckpoint && save,
+  );
   for (const { key, destination } of platformAccessHealthTargets(input.plan)) {
-    const expected = {
+    const legacy = {
       type: 'self_hosted',
       domain: destination,
       destinations: [{ type: 'public', uri: destination }],
@@ -161,12 +307,16 @@ async function reconcilePlatformAccessHealthChecks(
         },
       ],
     };
+    const legacyFingerprint = createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+    const expected = { ...legacy, policies: tokenId ? [platformHealthAccessPolicy(tokenId)] : [] };
     const fingerprint = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
     let recorded = state.resources[key];
     const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
     if (
       recorded &&
-      (recorded.name !== name || recorded.fingerprint !== fingerprint || recorded.adopted)
+      (recorded.name !== name ||
+        (recorded.fingerprint !== fingerprint && recorded.fingerprint !== legacyFingerprint) ||
+        recorded.adopted)
     ) {
       throw new Error('platform: The recorded Access health exception changed identity or scope.');
     }
@@ -180,7 +330,12 @@ async function reconcilePlatformAccessHealthChecks(
     }
     // A manually configured or project-managed exact exception is verified without taking ownership.
     if (!recorded && matching.length === 1) {
-      await verifyHealthException(access, matching[0], destination);
+      const policies = await readHealthPolicies(access, matching[0], destination);
+      if (policies.length !== 1 || !matchesHealthAccessPolicy(policies[0], tokenId)) {
+        throw new Error(
+          `platform: Configure Service Auth for only the dedicated health service token on ${destination}.`,
+        );
+      }
       continue;
     }
     if (!recorded?.id && recorded?.pending) {
@@ -196,7 +351,7 @@ async function reconcilePlatformAccessHealthChecks(
     if (!recorded?.id) {
       if (spec.mode !== 'create') {
         throw new Error(
-          `platform: Configure an Access exception limited to ${destination}, then resume. Void's private probe token still protects this endpoint.`,
+          `platform: Configure Service Auth limited to ${destination} with the dedicated health service token, then resume.`,
         );
       }
       if (inventory.some((app) => app.name === name)) {
@@ -235,7 +390,53 @@ async function reconcilePlatformAccessHealthChecks(
     if (!app || app.id !== recorded.id || app.name !== recorded.name) {
       throw new Error('platform: The Access health application changed ownership identity.');
     }
-    await verifyHealthException(access, app, destination);
+    const policies = await readHealthPolicies(access, app, destination);
+    const matches = policies.length === 1 && matchesHealthAccessPolicy(policies[0], tokenId);
+    if (!matches) {
+      const prior = policies[0];
+      const legacyPolicy =
+        policies.length === 1 &&
+        prior.decision === 'bypass' &&
+        JSON.stringify(prior.include) === '[{"everyone":{}}]' &&
+        [prior.require, prior.exclude].every(
+          (rules) => rules === undefined || (Array.isArray(rules) && !rules.length),
+        );
+      if (recorded.fingerprint !== legacyFingerprint || (policies.length && !legacyPolicy)) {
+        throw new Error(`platform: Unexpected Access health policy on ${destination}.`);
+      }
+      if (!writeCheckpoint) {
+        continue;
+      }
+      await access.update(`apps/${encodeURIComponent(recorded.id)}`, {
+        ...expected,
+        name,
+        ...(typeof app.session_duration === 'string'
+          ? { session_duration: app.session_duration }
+          : {}),
+        ...(typeof app.app_launcher_visible === 'boolean'
+          ? { app_launcher_visible: app.app_launcher_visible }
+          : {}),
+      });
+      const updatedApp = (await access.get(`apps/${encodeURIComponent(recorded.id)}`)) as Record<
+        string,
+        unknown
+      >;
+      if (!updatedApp || updatedApp.id !== recorded.id || updatedApp.name !== name) {
+        throw new Error('platform: The updated Access health application changed identity.');
+      }
+      const updated = await readHealthPolicies(access, updatedApp, destination);
+      if (updated.length !== 1 || !matchesHealthAccessPolicy(updated[0], tokenId)) {
+        throw new Error(
+          `platform: Cloudflare did not attach the health service token policy to ${destination}.`,
+        );
+      }
+      if (legacyPolicy && prior.id) {
+        log.warn(
+          `Detached the old Bypass policy ${String(prior.id)} from ${destination}. If it is reusable, review its remaining applications and remove it in Cloudflare Access.`,
+        );
+      }
+    }
+    recorded.fingerprint = fingerprint;
     recorded.pending = false;
     save();
   }

@@ -76,10 +76,14 @@ export function platformAccessFixture(): {
           entry.id === 'employees' ? policy : { id: `inline-${index}`, ...entry },
         );
       } else if (target.startsWith('apps/')) {
-        const app = structuredClone(apps.get(target.slice(5)));
-        if (!app) {
+        const saved = apps.get(target.slice(5));
+        if (!saved) {
           throw new Error(`Unknown Access application: ${target}`);
         }
+        if (method === 'PUT') {
+          Object.assign(saved, body);
+        }
+        const app = structuredClone(saved);
         if (app.saas_app) {
           delete (app.saas_app as RecordValue).client_secret;
         }

@@ -1,4 +1,9 @@
-import { isPlatformAccessIdentityRule } from '@void/platform';
+import {
+  isPlatformAccessIdentityRule,
+  isWeakPlatformAccessNetworkInclude,
+  matchesHealthAccessPolicy,
+  platformHealthAccessPolicy,
+} from '@void/platform';
 import type { ManagedAccessApplication } from './configuration.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -218,7 +223,7 @@ export class ZeroTrustCloudflareClient {
     let allowPolicies = 0;
     const inspectedGroups = new Set<string>();
     const activeGroups = new Set<string>();
-    const checkRules = async (value: unknown, depth = 0): Promise<void> => {
+    const checkRules = async (value: unknown, include: boolean, depth = 0): Promise<void> => {
       if (value === undefined) {
         return;
       }
@@ -227,6 +232,11 @@ export class ZeroTrustCloudflareClient {
       }
       for (const raw of value) {
         const rule = object(raw, 'Access policy rule');
+        if (include && isWeakPlatformAccessNetworkInclude(rule)) {
+          throw new Error(
+            'Company Access policies must not include a country or a CIDR of /8 or wider.',
+          );
+        }
         if (Object.hasOwn(rule, 'everyone') || Object.hasOwn(rule, 'any_valid_service_token')) {
           throw new Error('Access project policies must not allow Everyone or any service token.');
         }
@@ -244,8 +254,8 @@ export class ZeroTrustCloudflareClient {
               await this.request(`groups/${encodeURIComponent(id)}`),
               'Access group',
             );
-            await checkRules(group.include, depth + 1);
-            await checkRules(group.require, depth + 1);
+            await checkRules(group.include, true, depth + 1);
+            await checkRules(group.require, false, depth + 1);
             if (!Array.isArray(group.include) || group.include.length < 1) {
               throw new Error('Access groups must contain explicit identity rules.');
             }
@@ -277,8 +287,8 @@ export class ZeroTrustCloudflareClient {
       }
       if (policy.decision === 'allow') {
         allowPolicies += 1;
-        await checkRules(policy.include);
-        await checkRules(policy.require);
+        await checkRules(policy.include, true);
+        await checkRules(policy.require, false);
         const hasRequiredIdentity =
           Array.isArray(policy.require) &&
           policy.require.some((entry) =>
@@ -485,6 +495,7 @@ export class ZeroTrustCloudflareClient {
   private async verifyExistingHealthApplication(
     application: ObjectValue,
     hostname: string,
+    tokenId: string,
     current?: ManagedAccessApplication,
   ): Promise<ManagedAccessApplication> {
     const id = text(application.id, 'application id');
@@ -511,7 +522,7 @@ export class ZeroTrustCloudflareClient {
       );
     }
     // Read policies directly: application inventory may contain only policy references.
-    // Two entries are enough to reject anything other than a single exact bypass.
+    // Two entries are enough to reject anything other than the single service-token policy.
     const policies = await this.request<ReadonlyArray<ObjectValue>>(
       `apps/${encodeURIComponent(id)}/policies?page=1&per_page=2`,
     );
@@ -519,12 +530,8 @@ export class ZeroTrustCloudflareClient {
     if (
       !Array.isArray(policies) ||
       policies.length !== 1 ||
-      policy?.decision !== 'bypass' ||
-      JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
-      (policy.require !== undefined &&
-        (!Array.isArray(policy.require) || policy.require.length > 0)) ||
-      (policy.exclude !== undefined &&
-        (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
+      !policy ||
+      !matchesHealthAccessPolicy(policy, tokenId)
     ) {
       throw new Error(
         `The existing Access policy for ${destination} must remain the reserved health-check exception.`,
@@ -537,6 +544,7 @@ export class ZeroTrustCloudflareClient {
     name: string,
     hostname: string,
     current: ManagedAccessApplication | null,
+    tokenId: string,
   ): Promise<ManagedAccessApplication> {
     if (current && current.name !== name) {
       const application = await this.application(current.id);
@@ -545,11 +553,11 @@ export class ZeroTrustCloudflareClient {
           'The existing Access health application is missing. Restore it before reconciling project Zero Trust.',
         );
       }
-      return this.verifyExistingHealthApplication(application, hostname, current);
+      return this.verifyExistingHealthApplication(application, hostname, tokenId, current);
     }
     const { application, inventory } = await this.locateOwnedApplication(current?.id, name);
     if (application) {
-      return this.ensureApplication(healthCheckApplication(name, hostname), {
+      return this.ensureApplication(healthCheckApplication(name, hostname, tokenId), {
         id: text(application.id, 'application id'),
         name,
       });
@@ -572,24 +580,28 @@ export class ZeroTrustCloudflareClient {
           'The existing Access health application disappeared. Inspect Access before retrying.',
         );
       }
-      return this.verifyExistingHealthApplication(existing, hostname);
+      return this.verifyExistingHealthApplication(existing, hostname, tokenId);
     }
-    return this.ensureApplication(healthCheckApplication(name, hostname), { name });
+    return this.ensureApplication(healthCheckApplication(name, hostname, tokenId), { name });
   }
 
   async inspectHealthApplication(
     current: ManagedAccessApplication,
     managedName: string | null,
     hostname: string,
+    tokenId: string,
   ): Promise<{ present: boolean; drifted: boolean }> {
     if (current.name === managedName) {
-      return this.inspectApplication(current, healthCheckApplication(current.name, hostname));
+      return this.inspectApplication(
+        current,
+        healthCheckApplication(current.name, hostname, tokenId),
+      );
     }
     const application = await this.application(current.id);
     if (!application) {
       return { present: false, drifted: true };
     }
-    await this.verifyExistingHealthApplication(application, hostname, current);
+    await this.verifyExistingHealthApplication(application, hostname, tokenId, current);
     return { present: true, drifted: false };
   }
 
@@ -631,15 +643,18 @@ export function bypassPolicy(name: string): ReadonlyArray<ObjectValue> {
 }
 
 /**
- * The bypass that keeps platform health probes outside project Access. It
- * covers only `/health` (and, as Access matches paths, its subpaths) on the
- * health hostname; every other path there stays under the wildcard application.
+ * Only the reserved path and its subpaths admit the dispatch service token.
+ * Every other path on the hostname stays under the wildcard application.
  */
-export function healthCheckApplication(name: string, hostname: string): AccessApplicationSpec {
+export function healthCheckApplication(
+  name: string,
+  hostname: string,
+  tokenId: string,
+): AccessApplicationSpec {
   return {
     name,
     destinations: [`${hostname}/health`],
-    policies: bypassPolicy('Void platform health check'),
+    policies: [platformHealthAccessPolicy(tokenId)],
   };
 }
 

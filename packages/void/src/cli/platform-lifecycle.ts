@@ -797,6 +797,11 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         'platform: This runtime does not support guided app access. Use the current packaged runtime.',
       );
     }
+    if (appAccess === 'protected-only' && runtime.manifest.authenticatedDispatchHealth !== 1) {
+      throw new Error(
+        'platform: Protected-projects-only requires a runtime that supports authenticated dispatch health checks.',
+      );
+    }
     const planInput = {
       appAccess,
       authentication: authenticationSelection.authentication,

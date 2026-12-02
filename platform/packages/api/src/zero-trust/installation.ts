@@ -4,7 +4,8 @@ import {
   platformHealthHostname,
 } from '@void/platform';
 import type { PlatformApplication } from '@void/platform';
-import type { Db } from '../db.ts';
+import { sql } from 'drizzle-orm';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { armFastMaintenance } from '../fast-maintenance.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
@@ -159,6 +160,14 @@ export function assertExistingProjectsChoice(
   input: ZeroTrustConfigureInput,
 ): void {
   if (
+    (input.protectedProjectsOnly ?? current?.protectedProjectsOnly) &&
+    (!input.protectNewProjects || input.publicAccess || input.existingProjects === 'public')
+  ) {
+    throw new ZeroTrustUnavailableError(
+      'Protected-projects-only requires protected new and existing projects.',
+    );
+  }
+  if (
     input.publicAccess &&
     (input.existingProjects === 'protected' ||
       input.protectNewProjects ||
@@ -203,6 +212,34 @@ export function assertExistingProjectsChoice(
 const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && left.every((id) => right.includes(id));
 
+export async function checkProtectedProjectsOnly(
+  db: DbOrTx,
+  current: ZeroTrustConfiguration | null,
+  input: ZeroTrustConfigureInput,
+) {
+  assertExistingProjectsChoice(current, input);
+  if (!input.protectedProjectsOnly || current?.protectedProjectsOnly) {
+    return;
+  }
+  if (current?.operation) {
+    throw new ZeroTrustUnavailableError(
+      'Finish the current Zero Trust operation before requiring protected projects.',
+    );
+  }
+  const { rows } = await db.execute(sql`
+    SELECT p.slug FROM projects p LEFT JOIN project_zero_trust z ON z.project_id = p.id
+    WHERE p.status <> 'deleting' AND (
+      ${!!current?.enabled} = false OR z.desired_protected IS NOT TRUE OR z.effective_protected IS NOT TRUE
+      OR z.bypass_application_id IS NOT NULL
+    ) ORDER BY p.slug LIMIT 25
+  `);
+  if (rows.length) {
+    throw new ZeroTrustUnavailableError(
+      `Protect these projects before enabling protected-projects-only: ${rows.map((row) => row.slug).join(', ')}.`,
+    );
+  }
+}
+
 export async function configurePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -224,7 +261,7 @@ export async function configurePlatformZeroTrust(
   if (input.publicAccess) {
     await assertPublicGateOff(db, env);
   }
-  assertExistingProjectsChoice(previous, input);
+  await checkProtectedProjectsOnly(db, previous, input);
   const replacingDisableCredential = previous?.operation?.kind === 'disable';
   // A disable removes the wildcard, so a replacement credential for it must
   // not be blocked by hostnames that moved under the wildcard afterwards.
@@ -232,6 +269,15 @@ export async function configurePlatformZeroTrust(
     assertWildcardExcludesControlPlane(env, destinations, options.requestUrl);
   }
   const application = readPlatformApplication(env);
+  if (
+    !replacingDisableCredential &&
+    (platformHealthHostname(application) || input.protectedProjectsOnly) &&
+    !env.PLATFORM_HEALTH_ACCESS_TOKEN_ID
+  ) {
+    throw new ZeroTrustUnavailableError(
+      'Prepare dispatch Service Auth before configuring project Access. Run platform repair with a dedicated health service token.',
+    );
+  }
   const publicGuardHostname =
     platformHealthHostname(application) ??
     (application.workersDev && env.DISPATCH_WORKER_NAME
@@ -260,7 +306,7 @@ export async function configurePlatformZeroTrust(
   );
   const configuration = await claimConfiguration(
     db,
-    async (current, owner, startedAt) => {
+    async (current, owner, startedAt, tx) => {
       if (
         replacingDisableCredential &&
         (current?.revision !== previous.revision || current.operation?.kind !== 'disable')
@@ -269,11 +315,13 @@ export async function configurePlatformZeroTrust(
           'The saved Zero Trust operation changed. Retry configuration.',
         );
       }
-      assertExistingProjectsChoice(current, input);
+      await checkProtectedProjectsOnly(tx, current, input);
       if (current?.operation) {
         if (
           current.accountId !== accountId ||
           !!current.publicAccess !== !!input.publicAccess ||
+          (input.protectedProjectsOnly !== undefined &&
+            !!current.protectedProjectsOnly !== input.protectedProjectsOnly) ||
           current.protectNewProjects !== input.protectNewProjects ||
           !sameIds(current.identityProviderIds, input.identityProviderIds) ||
           !sameIds(current.policyIds, input.policyIds)
@@ -295,6 +343,9 @@ export async function configurePlatformZeroTrust(
       const now = new Date().toISOString();
       return {
         version: 1,
+        ...((input.protectedProjectsOnly ?? current?.protectedProjectsOnly)
+          ? { protectedProjectsOnly: true as const }
+          : {}),
         ...(input.publicAccess
           ? { publicAccess: true as const, publicAccessGuardDestination }
           : {}),
@@ -406,6 +457,7 @@ export async function reconcilePlatformZeroTrust(
 export async function disablePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
+  options?: { uninstallBeforeFirstLogin: true },
 ): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
   const saved = await readZeroTrustConfigurationStrict(db);
   if (!saved) {
@@ -419,6 +471,11 @@ export async function disablePlatformZeroTrust(
     (current, owner, startedAt) => {
       if (!current) {
         throw new ZeroTrustUnavailableError('Project Zero Trust is not configured.');
+      }
+      if (current.protectedProjectsOnly && !options?.uninstallBeforeFirstLogin) {
+        throw new ZeroTrustUnavailableError(
+          'Turn off protected-projects-only before disabling project protection.',
+        );
       }
       const now = new Date().toISOString();
       return {

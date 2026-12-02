@@ -1885,6 +1885,7 @@ describe('scheduled() — stale pending domain janitor', () => {
       ...makeBindings(env),
       SITE_DOMAIN: 'apps.example.com',
       PLATFORM_INSTALLATION_ID: 'installation-test',
+      PLATFORM_HEALTH_ACCESS_TOKEN_ID: 'health-token',
     } as ApiEnv['Bindings'];
 
     await configurePlatformZeroTrust(bindings, env.db, {

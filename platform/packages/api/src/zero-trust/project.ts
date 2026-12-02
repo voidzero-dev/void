@@ -173,6 +173,14 @@ async function checkpointProjectReconciliation(
     }
     const existing = await getProjectZeroTrustState(lockedDb, projectId);
     if (
+      configuration.protectedProjectsOnly &&
+      (options?.desiredProtection ?? existing?.desired_protected) === false
+    ) {
+      throw new ZeroTrustUnavailableError(
+        'This installation requires all projects to stay protected.',
+      );
+    }
+    if (
       intent?.kind === 'ask' &&
       options?.desiredProtection === false &&
       existing?.desired_protected

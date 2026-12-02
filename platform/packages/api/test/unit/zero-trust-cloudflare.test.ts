@@ -78,7 +78,7 @@ describe('ZeroTrustCloudflareClient', () => {
       destinations: [{ type: 'public', uri: healthDestination }],
       // Installer defaults need not match project Access session/IdP settings.
       session_duration: '24h',
-      policies: bypassPolicy('Void platform health check'),
+      policies: [platformHealthAccessPolicy('health-token')],
     };
   }
 
@@ -94,13 +94,13 @@ describe('ZeroTrustCloudflareClient', () => {
     };
 
     await expect(
-      client.ensureHealthApplication('project-health', healthHostname, null),
+      client.ensureHealthApplication('project-health', healthHostname, null, 'health-token'),
     ).resolves.toEqual(expected);
     await expect(
-      client.ensureHealthApplication('project-health', healthHostname, expected),
+      client.ensureHealthApplication('project-health', healthHostname, expected, 'health-token'),
     ).resolves.toEqual(expected);
     await expect(
-      client.inspectHealthApplication(expected, 'project-health', healthHostname),
+      client.inspectHealthApplication(expected, 'project-health', healthHostname, 'health-token'),
     ).resolves.toEqual({ present: true, drifted: false });
     expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
     expect(applications.get(existing.id)).toEqual(existing);
@@ -135,11 +135,19 @@ describe('ZeroTrustCloudflareClient', () => {
       'require rule',
       {
         policies: [
-          { ...bypassPolicy('Health')[0], require: [{ email_domain: { domain: 'example.com' } }] },
+          {
+            ...platformHealthAccessPolicy('health-token'),
+            require: [{ email_domain: { domain: 'example.com' } }],
+          },
         ],
       },
     ],
-    ['exclude rule', { policies: [{ ...bypassPolicy('Health')[0], exclude: [{ everyone: {} }] }] }],
+    [
+      'exclude rule',
+      {
+        policies: [{ ...platformHealthAccessPolicy('health-token'), exclude: [{ everyone: {} }] }],
+      },
+    ],
   ])(
     'rejects an external health exception with %s without changing it',
     async (_label, changes) => {
@@ -147,7 +155,7 @@ describe('ZeroTrustCloudflareClient', () => {
       const existing = { ...existingHealthApplication(), ...changes };
       applications.set(existing.id, existing);
       await expect(
-        client.ensureHealthApplication('project-health', healthHostname, null),
+        client.ensureHealthApplication('project-health', healthHostname, null, 'health-token'),
       ).rejects.toThrow('existing Access');
       expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
       expect(applications.get(existing.id)).toEqual(existing);
@@ -160,20 +168,25 @@ describe('ZeroTrustCloudflareClient', () => {
     applications.set(existing.id, existing);
     applications.set('duplicate', { ...existing, id: 'duplicate', name: 'other-health' });
     await expect(
-      client.ensureHealthApplication('project-health', healthHostname, null),
+      client.ensureHealthApplication('project-health', healthHostname, null, 'health-token'),
     ).rejects.toThrow('Multiple Access applications');
     applications.delete('duplicate');
-    const reference = await client.ensureHealthApplication('project-health', healthHostname, null);
+    const reference = await client.ensureHealthApplication(
+      'project-health',
+      healthHostname,
+      null,
+      'health-token',
+    );
     applications.set(existing.id, { ...existing, aud: 'changed-audience' });
     await expect(
-      client.ensureHealthApplication('project-health', healthHostname, reference),
+      client.ensureHealthApplication('project-health', healthHostname, reference, 'health-token'),
     ).rejects.toThrow('recorded identity');
     applications.delete(existing.id);
     await expect(
-      client.ensureHealthApplication('project-health', healthHostname, reference),
+      client.ensureHealthApplication('project-health', healthHostname, reference, 'health-token'),
     ).rejects.toThrow('missing');
     await expect(
-      client.inspectHealthApplication(reference, 'project-health', healthHostname),
+      client.inspectHealthApplication(reference, 'project-health', healthHostname, 'health-token'),
     ).resolves.toEqual({ present: false, drifted: true });
     expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
   });
@@ -260,7 +273,7 @@ describe('ZeroTrustCloudflareClient', () => {
 
     await expect(
       client.validateSelection({ identityProviderIds: ['idp-1'], policyIds: ['mixed'] }),
-    ).rejects.toThrow('must restrict company identities');
+    ).rejects.toThrow('must not include a country');
   });
 
   it('creates, verifies, updates, and deletes a self-hosted application', async () => {
@@ -684,3 +697,4 @@ describe('ZeroTrustCloudflareClient', () => {
     expect(applications.size).toBe(2);
   });
 });
+import { platformHealthAccessPolicy } from '@void/platform';
