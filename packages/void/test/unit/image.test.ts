@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { setImmediate } from 'node:timers/promises';
-import { jsx } from 'hono/jsx';
+import { ErrorBoundary, jsx } from 'hono/jsx';
 import { Suspense } from 'hono/jsx/streaming';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { envContext } from '../../src/runtime/env/raw.ts';
@@ -87,6 +87,53 @@ describe('void/image', () => {
       height: 200,
       palette: ['#f00'],
     });
+  });
+
+  it.each(['response', 'bytes'] as const)(
+    'keeps an async error boundary fallback in a template (%s)',
+    async (api) => {
+      const onError = vi.fn();
+      const fail = async () => {
+        throw new Error('card unavailable');
+      };
+      const boundary = jsx(
+        ErrorBoundary,
+        { fallback: jsx('p', {}, 'Fallback card'), onError },
+        jsx(fail, {}),
+      );
+      const input = html`<main>${boundary}</main>`;
+      const quickAction = vi.fn(
+        async (_action: string, _options: { html: string }) => new Response(png),
+      );
+      const size = { width: 32, height: 32 };
+      await envContext.run({ BROWSER: { quickAction } }, () =>
+        api === 'response'
+          ? new ImageResponse(input, size).arrayBuffer()
+          : renderImage(input, size),
+      );
+      expect(quickAction.mock.calls[0][1].html).toContain('<main><p>Fallback card</p></main>');
+      expect(onError).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('preserves a template fallback used as a JSX child', async () => {
+    const onError = vi.fn();
+    const fail = async () => {
+      throw new Error('card unavailable');
+    };
+    const child = html`<main>
+      ${jsx(ErrorBoundary, { fallback: jsx('p', {}, 'Recovered'), onError }, jsx(fail, {}))}
+    </main>`;
+    const quickAction = vi.fn(
+      async (_action: string, _options: { html: string }) => new Response(png),
+    );
+    await envContext.run({ BROWSER: { quickAction } }, () =>
+      new ImageResponse(jsx('section', {}, child), { width: 32, height: 32 }).arrayBuffer(),
+    );
+    expect(quickAction.mock.calls[0][1].html).toMatch(
+      /<section><main>\s*<p>Recovered<\/p>\s*<\/main><\/section>/,
+    );
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('does not call JSX components of a response that is never read', async () => {

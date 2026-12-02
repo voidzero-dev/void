@@ -1,5 +1,5 @@
 import type { BrowserRunFontData } from './browser-run/fonts.ts';
-import { observeImageInput } from './input.ts';
+import { prepareImageInput } from './input.ts';
 import type {
   AnyImageRenderer,
   DefaultImageRenderer,
@@ -19,11 +19,11 @@ export async function renderImage<
   options: RenderImageOptions<Renderer, FontFamily>,
 ): Promise<Uint8Array<ArrayBuffer>> {
   // A renderer can fail before it reads the input.
-  observeImageInput(element);
+  const input = prepareImageInput(element);
   const { renderer: selection, ...renderOptions } = options;
   if (!selection) {
     const { browserRunRenderer } = await import('./browser-run/index.ts');
-    return browserRunRenderer(element, {
+    return browserRunRenderer(input, {
       ...renderOptions,
       fonts: renderOptions.fonts as Array<ImageFont<string, BrowserRunFontData>> | undefined,
     });
@@ -37,7 +37,7 @@ export async function renderImage<
     input: ImageInput,
     settings: typeof renderOptions,
   ) => Promise<Uint8Array<ArrayBuffer>>;
-  return invoke(element, Object.assign({}, rendererOptions, renderOptions));
+  return invoke(input, Object.assign({}, rendererOptions, renderOptions));
 }
 
 /** Open Graph rendering options, with default dimensions of 1200 × 630. */
