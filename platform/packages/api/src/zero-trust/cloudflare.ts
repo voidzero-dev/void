@@ -1,6 +1,5 @@
 import {
   isPlatformAccessIdentityRule,
-  isWeakPlatformAccessNetworkInclude,
   matchesHealthAccessPolicy,
   platformHealthAccessPolicy,
 } from '@void/platform';
@@ -223,7 +222,7 @@ export class ZeroTrustCloudflareClient {
     let allowPolicies = 0;
     const inspectedGroups = new Set<string>();
     const activeGroups = new Set<string>();
-    const checkRules = async (value: unknown, include: boolean, depth = 0): Promise<void> => {
+    const checkRules = async (value: unknown, depth = 0): Promise<void> => {
       if (value === undefined) {
         return;
       }
@@ -232,11 +231,6 @@ export class ZeroTrustCloudflareClient {
       }
       for (const raw of value) {
         const rule = object(raw, 'Access policy rule');
-        if (include && isWeakPlatformAccessNetworkInclude(rule)) {
-          throw new Error(
-            'Company Access policies must not include a country or a CIDR of /8 or wider.',
-          );
-        }
         if (Object.hasOwn(rule, 'everyone') || Object.hasOwn(rule, 'any_valid_service_token')) {
           throw new Error('Access project policies must not allow Everyone or any service token.');
         }
@@ -254,8 +248,8 @@ export class ZeroTrustCloudflareClient {
               await this.request(`groups/${encodeURIComponent(id)}`),
               'Access group',
             );
-            await checkRules(group.include, true, depth + 1);
-            await checkRules(group.require, false, depth + 1);
+            await checkRules(group.include, depth + 1);
+            await checkRules(group.require, depth + 1);
             if (!Array.isArray(group.include) || group.include.length < 1) {
               throw new Error('Access groups must contain explicit identity rules.');
             }
@@ -287,8 +281,8 @@ export class ZeroTrustCloudflareClient {
       }
       if (policy.decision === 'allow') {
         allowPolicies += 1;
-        await checkRules(policy.include, true);
-        await checkRules(policy.require, false);
+        await checkRules(policy.include);
+        await checkRules(policy.require);
         const hasRequiredIdentity =
           Array.isArray(policy.require) &&
           policy.require.some((entry) =>

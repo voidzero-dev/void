@@ -2,7 +2,6 @@ export {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessEmailDomain,
   isPlatformAccessIdentityRule,
-  isWeakPlatformAccessNetworkInclude,
 } from './access-policy.ts';
 export {
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,

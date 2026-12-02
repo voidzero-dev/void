@@ -150,14 +150,8 @@ describe('Cloudflare Access provisioning', () => {
       { decision: 'bypass' },
       { include: [{ everyone: {} }] },
       { include: [{ ip: { ip: '0.0.0.0/0' } }] },
-      {
-        include: [{ ip: { ip: '10.0.0.0/8' } }],
-        require: [{ email_domain: { domain: 'example.com' } }],
-      },
-      {
-        include: [{ geo: { country_code: 'US' } }],
-        require: [{ email_domain: { domain: 'example.com' } }],
-      },
+      { include: [{ geo: { country_code: 'US' } }], require: [] },
+      { include: [{ ip: { ip: '10.0.0.0/8' } }], require: [{ geo: { country_code: 'US' } }] },
     ]) {
       const env = fixture();
       Object.assign(env.policy, replacement);
@@ -167,6 +161,17 @@ describe('Cloudflare Access provisioning', () => {
       expect(env.calls.some((call) => call.method === 'POST')).toBe(false);
     }
   });
+
+  it.each([{ geo: { country_code: 'US' } }, { ip: { ip: '10.0.0.0/8' } }])(
+    'accepts a %j include when the policy requires a company identity',
+    async (rule) => {
+      const env = fixture();
+      env.policy.include = [rule];
+      env.policy.require = [{ email_domain: { domain: 'example.com' } }];
+      await provisionPlatformAccess(env.client, { ...base, protection: {} }, fresh(), () => {});
+      expect(env.apps.size).toBe(1);
+    },
+  );
 
   it.each([
     { azureAD: { id: 'company-group', identity_provider_id: 'company-idp' } },

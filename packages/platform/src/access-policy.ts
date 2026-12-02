@@ -32,20 +32,6 @@ function plainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Access security rejects country and broad network includes even alongside an identity requirement. */
-export function isWeakPlatformAccessNetworkInclude(
-  rule: Readonly<Record<string, unknown>>,
-): boolean {
-  if (Object.hasOwn(rule, 'geo') || Object.hasOwn(rule, 'country')) {
-    return true;
-  }
-  if (!plainObject(rule.ip) || typeof rule.ip.ip !== 'string') {
-    return false;
-  }
-  const prefix = /\/(\d+)$/.exec(rule.ip.ip)?.[1];
-  return prefix !== undefined && Number(prefix) <= 8;
-}
-
 /** An exact email domain, such as `example.com`, without wildcards or an `@`. */
 export function isPlatformAccessEmailDomain(value: unknown): value is string {
   return typeof value === 'string' && /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(value);

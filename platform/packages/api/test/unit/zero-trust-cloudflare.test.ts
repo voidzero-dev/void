@@ -273,7 +273,29 @@ describe('ZeroTrustCloudflareClient', () => {
 
     await expect(
       client.validateSelection({ identityProviderIds: ['idp-1'], policyIds: ['mixed'] }),
-    ).rejects.toThrow('must not include a country');
+    ).rejects.toThrow('must restrict company identities');
+  });
+
+  it('accepts a country include when the policy requires a company identity', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      const path = new URL(input.toString()).pathname;
+      if (path.endsWith('/organizations')) {
+        return envelope({ auth_domain: 'company.cloudflareaccess.com' });
+      }
+      if (path.endsWith('/identity_providers/idp-1')) {
+        return envelope({ id: 'idp-1' });
+      }
+      return envelope({
+        decision: 'allow',
+        include: [{ geo: { country_code: 'US' } }],
+        require: [{ email_domain: { domain: 'example.com' } }],
+      });
+    });
+    const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+    await expect(
+      client.validateSelection({ identityProviderIds: ['idp-1'], policyIds: ['regional'] }),
+    ).resolves.toHaveProperty('teamDomain');
   });
 
   it('creates, verifies, updates, and deletes a self-hosted application', async () => {
