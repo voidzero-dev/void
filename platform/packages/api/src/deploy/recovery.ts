@@ -29,7 +29,7 @@ import {
   removeQueueConsumer,
   getDispatchWorkerProxyToken,
 } from '../provisioning/cloudflare-api.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
+import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import { projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
@@ -346,7 +346,7 @@ export async function replayDeploymentCutover(
     ? await resolveCutoverProxyToken(env, workerName, project.id)
     : null;
 
-  await reconcileManagedDurableObjects(env, db, project.id, deployment.id, manifest);
+  await reconcileManagedResources(env, db, project.id, deployment.id, manifest);
   await env.ROUTING.put(projectRouteKey(project), routingJson);
   await reconcileProjectDomainRoutes(env, domains, routingJson);
   if (!isStatic && manifest.schedules?.length) {
@@ -412,7 +412,7 @@ export async function clearProjectExternalState(
   const resources = await getProjectResources(db, project.id);
   const queueNames = await persistedQueueNames(db, project.id);
 
-  await reconcileManagedDurableObjects(env, db, project.id, null, null);
+  await reconcileManagedResources(env, db, project.id, null, null);
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
   await clearCronScheduler(env, project.id);

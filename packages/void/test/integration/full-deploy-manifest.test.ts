@@ -219,7 +219,7 @@ describe('managed deployment manifests (built Worker)', () => {
     playground?.cleanup();
   });
 
-  it('deploys an explicit static directory alongside Workflow sources', async () => {
+  it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {
     const workflows = join(fixture, 'workflows');
     mkdirSync(workflows);
     onTestFinished(() => rmSync(workflows, { recursive: true, force: true }));
@@ -228,10 +228,15 @@ describe('managed deployment manifests (built Worker)', () => {
       "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
     );
     const captured = installPlatformMocks();
-    await expect(runDeploy(fixture, { platform: 'void' })).rejects.toThrow(
-      'not supported on Void platforms',
+    await runDeploy(fixture, { platform: 'void' });
+    expect(captured.finalizeBody?.manifest).toMatchObject({
+      version: 7,
+      workflows: [{ bindingName: 'WORKFLOW_JOB', className: 'JobWorkflow' }],
+    });
+    mockDetectFramework.mockReturnValue({ name: 'sveltekit', class: 'b' });
+    await expect(runDeploy(fixture, { platform: 'void', skipBuild: true })).rejects.toThrow(
+      'not framework adapter mode',
     );
-    expect(fetchMock).not.toHaveBeenCalled();
     await runDeploy(fixture, { platform: 'void', dir: 'dist/client' });
     expect(captured.finalizeBody?.manifest).toMatchObject({ type: 'static', bindings: {} });
   });

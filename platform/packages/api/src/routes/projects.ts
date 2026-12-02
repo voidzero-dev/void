@@ -70,7 +70,12 @@ import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations
 import { getProjectDeploymentWorkerName, getProjectQueueName } from '../naming.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { hasSqlState } from '../pg-errors.ts';
-import { initialPlanDefaultFor, resolvePlan, resolvePlanLimits } from '../plans.ts';
+import {
+  initialPlanDefaultFor,
+  resolvePlan,
+  resolvePlanLimits,
+  workflowScheduleLimitError,
+} from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
 import { MAX_SLUG_LENGTH, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
@@ -89,7 +94,6 @@ import {
   snapshotQueueConsumer,
   updateHyperdrive,
 } from '../provisioning/cloudflare-api.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import {
   addDestination,
   listDestinations,
@@ -98,6 +102,7 @@ import {
   // rather than shadowing it — they match different CF error wordings.
   isAlreadyExistsError as isDestinationAlreadyExistsError,
 } from '../provisioning/email-routing.ts';
+import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { isManagedSandbox, verifySandboxController } from '../provisioning/sandbox-controller.ts';
 import {
   proxyTokenRotationWarnings,
@@ -1201,10 +1206,12 @@ const app = new Hono<ApiEnv>()
           const manifest: DeployManifest | null = target.manifest
             ? (JSON.parse(target.manifest) as DeployManifest)
             : null;
-          const dispatchLimits = computeDispatchLimits(
-            await resolvePlanLimits(tx, lockedAccess.owner.plan),
-            manifest?.limits,
-          );
+          const currentLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
+          const scheduleError = workflowScheduleLimitError(manifest?.workflows, currentLimits);
+          if (scheduleError) {
+            throw new RollbackError(409, 'workflow schedule limit', undefined, scheduleError);
+          }
+          const dispatchLimits = computeDispatchLimits(currentLimits, manifest?.limits);
           // Rollback external-write pass depends only on authoritative
           // persistent sources (pg deployments table for queue activation
           // history; target's manifest + unconditional DO reconciliation
@@ -1338,7 +1345,7 @@ const app = new Hono<ApiEnv>()
           // preceded by an exact snapshot and compensated in reverse order
           // before the transaction releases the project lock.
           try {
-            await reconcileManagedDurableObjects(
+            await reconcileManagedResources(
               context.env,
               tx,
               projectId,

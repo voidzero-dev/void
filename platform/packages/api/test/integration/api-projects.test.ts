@@ -2527,6 +2527,53 @@ describe('POST /projects/:id/rollback', () => {
     expect(routing.limits).toEqual({ cpuMs: 10, subRequests: 50 });
   });
 
+  it('refuses to reactivate schedules from a retained deployment that exceed the current plan', async () => {
+    const user = await createTestUser(
+      env.db,
+      'schedule-rollback-owner',
+      'github',
+      undefined,
+      'pro',
+    );
+    const project = await createTestProject(env.db, user.id);
+    const target = await createDeployment(
+      env.db,
+      project.id,
+      JSON.stringify({
+        version: 7,
+        type: 'void',
+        bindings: {},
+        workflows: [
+          {
+            bindingName: 'WORKFLOW_REPORT',
+            className: 'ReportWorkflow',
+            settings: { schedules: [{ cron: '0 0 * * 1' }, { cron: '0 0 * * 2' }] },
+          },
+        ],
+      }),
+    );
+    await updateDeploymentStatus(env.db, target.id, 'live');
+    await markDeploymentRetained(env.db, target.id, true);
+    const current = await createDeployment(
+      env.db,
+      project.id,
+      JSON.stringify({ version: 3, bindings: {} }),
+    );
+    await updateDeploymentStatus(env.db, current.id, 'live');
+    await setActiveDeployment(env.db, project.id, current.id);
+    await env.db.update(users).set({ plan: 'free' }).where(eq(users.id, user.id));
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deploymentId: target.id }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'workflow schedule limit' });
+  });
+
   it('restores the target deployment type and Worker asset metadata', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'rollback-assets-app');

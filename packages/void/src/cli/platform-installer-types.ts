@@ -159,6 +159,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   /** Let API Zero Trust writers run again; called before traffic is enabled. */
   liftProjectZeroTrustFence?: () => Promise<void>;
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
+  assertWorkflowRollbackSafe?: () => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -285,7 +286,10 @@ export type PlatformInstallerDependencies = Readonly<{
   /** The upgrade command already holds this lock before the installer can write any state. */
   upgradePreflightLock?: Pick<
     PlatformDatabaseLifecycleLock,
-    'preflightDatabaseUpgrade' | 'readAuthenticationState' | 'requiredSafetyProtocols'
+    | 'assertWorkflowRollbackSafe'
+    | 'preflightDatabaseUpgrade'
+    | 'readAuthenticationState'
+    | 'requiredSafetyProtocols'
   >;
   claimDatabase?: (
     databaseUrl: string,

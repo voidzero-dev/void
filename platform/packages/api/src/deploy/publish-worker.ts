@@ -27,15 +27,15 @@ import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { resolvePlanLimits } from '../plans.ts';
+import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
   perDeployContainerApplicationName,
 } from '../provisioning/containers.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
+import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
@@ -51,6 +51,7 @@ import type {
   DeploymentStatus,
 } from '../types.ts';
 import type { WorkerModule } from '../worker-upload.ts';
+import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
@@ -370,10 +371,12 @@ export async function publishWorkerDeployment(input: {
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
-    const dispatchLimits = computeDispatchLimits(
-      await resolvePlanLimits(txDb, currentOwner.plan),
-      manifest.limits,
-    );
+    const currentLimits = await resolvePlanLimits(txDb, currentOwner.plan);
+    const scheduleError = workflowScheduleLimitError(manifest.workflows, currentLimits);
+    if (scheduleError) {
+      throw new Error(scheduleError);
+    }
+    const dispatchLimits = computeDispatchLimits(currentLimits, manifest.limits);
     const existingRouting = await context.env.ROUTING.get(projectRouteKey(project));
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
@@ -398,7 +401,7 @@ export async function publishWorkerDeployment(input: {
       zeroTrust,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
-    await reconcileManagedDurableObjects(
+    await reconcileManagedResources(
       context.env,
       txDb,
       projectId,
@@ -499,24 +502,25 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
-    const { evictable, activeToKeep } = await context.get('db').transaction(async (tx) => {
+    const { evictable, protectedDeployments } = await context.get('db').transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
       const lockedProject = await getProject(tx, projectId);
       const evictable: typeof toEvict = [];
-      let activeToKeep: (typeof toEvict)[number] | undefined;
+      const protectedDeployments: typeof toEvict = [];
+      const pinned = await pinnedWorkflowDeployments(tx, projectId, toEvict);
       for (const old of toEvict) {
-        if (lockedProject?.active_deployment_id === old.id) {
-          activeToKeep = old;
+        if (lockedProject?.active_deployment_id === old.id || pinned.has(old.id)) {
+          protectedDeployments.push(old);
           continue;
         }
         await markDeploymentRetained(tx, old.id, false);
         evictable.push(old);
       }
-      return { evictable, activeToKeep };
+      return { evictable, protectedDeployments };
     });
 
     let assetCleanupSafe = true;
-    if (activeToKeep) {
+    for (const activeToKeep of protectedDeployments) {
       if (!activeToKeep.asset_hashes) {
         assetCleanupSafe = false;
       } else {

@@ -145,6 +145,18 @@
     {
       "platformVersion": "1.11.0",
       "schemaDigest": "908e7aab4ad12e872e2e0e7e17bb5072971e9a260fb378f6f6abc43af68ea883"
+    },
+    {
+      "platformVersion": "1.12.0",
+      "schemaDigest": "b1acb4109dac821bd00863007cb10b8ba8faa479e6feb26aaf7e28f35c288e97"
+    },
+    {
+      "platformVersion": "1.12.1",
+      "schemaDigest": "b1acb4109dac821bd00863007cb10b8ba8faa479e6feb26aaf7e28f35c288e97"
+    },
+    {
+      "platformVersion": "1.12.2",
+      "schemaDigest": "b1acb4109dac821bd00863007cb10b8ba8faa479e6feb26aaf7e28f35c288e97"
     }
   ]
 }

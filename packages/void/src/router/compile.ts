@@ -1465,10 +1465,18 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
     await handleEmail(message, this.env, this.ctx);
   }\n`
     : '';
+  const workflowMethod = workflows.length
+    ? `  runVoidWorkflow(className, event, step) {
+    switch (className) {
+      ${workflows.map(({ className }) => `case ${JSON.stringify(className)}: return new ${className}(this.ctx, this.env).run(event, step);`).join('\n      ')}
+      default: throw new Error('Unknown Workflow class.');
+    }
+  }\n`
+    : '';
   const entryClass = `export default class extends WorkerEntrypoint {
   async fetch(request) { return __voidFetch(request, this.env, this.ctx); }
   async scheduled(controller) { return handleScheduled(controller, this.env, this.ctx); }
-${queueMethodBody}${emailMethodBody}}`;
+${queueMethodBody}${emailMethodBody}${workflowMethod}}`;
 
   const queueImport = hasQueues ? ', __processQueue' : '';
   const queueFunction = hasQueues

@@ -54,6 +54,7 @@ import {
 } from './platform-installer-secrets.ts';
 import { PlatformWorkerRecoveryIncompleteError } from './platform-installer-types.ts';
 import type {
+  PlatformDatabaseLifecycleLock,
   PlatformInstallerDependencies,
   PlatformWorkerRollback,
   InstallationCheckpointWriter,
@@ -422,7 +423,22 @@ export async function installPlatform(
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
+  const checkWorkflowCompatibility = async (
+    lock: Pick<PlatformDatabaseLifecycleLock, 'assertWorkflowRollbackSafe'>,
+  ) => {
+    if (
+      runtime.managedWorkflows !== 1 &&
+      (state.manifest.managedWorkflows === 1 ||
+        dependencies.databaseRollbackSource?.manifest.managedWorkflows === 1)
+    ) {
+      if (!lock.assertWorkflowRollbackSafe) {
+        throw new Error('platform: Cannot check Workflow state on the platform database.');
+      }
+      await lock.assertWorkflowRollbackSafe();
+    }
+  };
   if (upgradePreflightLock) {
+    await checkWorkflowCompatibility(upgradePreflightLock);
     assertSecretUpdateAuthority();
     assertPlatformRuntimeSafety(
       runtime,
@@ -494,6 +510,7 @@ export async function installPlatform(
   }
   if (!upgradePreflightLock) {
     try {
+      await checkWorkflowCompatibility(releaseDatabaseLock);
       assertSecretUpdateAuthority();
     } catch (error) {
       await releaseDatabaseLock();
@@ -897,6 +914,8 @@ export async function installPlatform(
         ...state.manifest,
         deployment: state.plan.deployment,
         deploymentExecution: runtime.deploymentExecution,
+        managedWorkflows: runtime.managedWorkflows ?? 0,
+        schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,
         updatedAt: now(),

@@ -1,3 +1,5 @@
+import type { WorkflowDefinition } from './workflows.ts';
+export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
 export {
   R2_LOCATION_HINTS,
@@ -10,6 +12,7 @@ export {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
 
@@ -321,6 +324,7 @@ export type DeployManifest = {
   sandbox?: SandboxManifestMeta;
   live?: LiveManifestMeta;
   durableObjects?: DurableObjectManifestMeta;
+  workflows?: Array<WorkflowDefinition>;
 };
 
 export type DeployEvent =

@@ -161,6 +161,7 @@ try {
     },
     applicationRoutingVersion: 1,
     privatePreviews: 1,
+    managedWorkflows: 1,
     authenticationProtocolVersion: 1,
     deploymentExecution: 1,
     appAccessSetup: 1,
@@ -171,7 +172,7 @@ try {
     database,
     platformVersion: packageJson.version,
     safetyProtocols: { sandboxDrain: 3 },
-    schemaVersion: 2,
+    schemaVersion: 3,
     // scripts/stamp-source-revision.mjs records the revision after this cached build.
     sourceRevision: null,
     usageProtocolVersion: PLATFORM_USAGE_PROTOCOL_VERSION,

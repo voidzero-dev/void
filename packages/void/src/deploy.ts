@@ -28,7 +28,8 @@ import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
-import { assertNoWorkflowsForPlatform } from './workflows/platform.ts';
+import { managedWorkflowDefinitions } from './workflows/config.ts';
+import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
 /**
  * A disposable Cloudflare Build Output directory. Experimental: it follows Cloudflare's draft
@@ -92,12 +93,12 @@ export async function prepareDeployArtifact(
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
   if (!preset) {
-    assertNoWorkflowsForPlatform(root);
     analysis = await analyzeApplication(root, { config, environment: 'prod' });
     if (
       !config.inference?.appType &&
       !analysis.framework &&
       !analysis.durableObjects.length &&
+      !analysis.workflows.length &&
       !analysis.websockets.length &&
       !Object.values(analysis.bindings).some(Boolean)
     ) {
@@ -130,6 +131,9 @@ export async function prepareDeployArtifact(
     };
   }
   analysis ??= await analyzeApplication(root, { config, environment: 'prod' });
+  if (analysis.framework && analysis.workflows.length) {
+    throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
+  }
   if (analysis.bindings.needsSandbox || analysis.bindings.needsLive) {
     throw new Error(
       'Artifact preparation does not yet support Sandbox or Live resources. Use void deploy for those apps.',
@@ -178,6 +182,7 @@ export async function prepareDeployArtifact(
       dialect,
       webSockets: websockets,
       durableObjects: analysis.durableObjects,
+      workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
       ssr:
         ssr ||
         scan.routes.length > 0 ||

@@ -19,7 +19,7 @@ import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError } from '../project-access.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
+import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
 import {
@@ -378,7 +378,7 @@ export async function recoverFailedDeployment(input: {
           const committedActive = lockedProject.active_deployment_id
             ? await getDeployment(tx, lockedProject.active_deployment_id)
             : null;
-          await reconcileManagedDurableObjects(
+          await reconcileManagedResources(
             context.env,
             tx,
             projectId,

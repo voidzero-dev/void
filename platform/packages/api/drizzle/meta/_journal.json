@@ -414,6 +414,20 @@
       "when": 1794980793652,
       "tag": "0065_security_audits",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796187415650,
+      "tag": "0066_managed_workflow_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796189570296,
+      "tag": "0067_workflow_plan_limits",
+      "breakpoints": true
     }
   ]
 }

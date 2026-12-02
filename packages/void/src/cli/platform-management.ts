@@ -794,6 +794,7 @@ export async function runInstalledPlatformCommand(
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           checkpoint: databaseLock?.checkpoint,
+          assertWorkflowRollbackSafe: databaseLock?.assertWorkflowRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,

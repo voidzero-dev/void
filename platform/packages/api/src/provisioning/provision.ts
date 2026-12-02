@@ -295,6 +295,7 @@ function deleteCfResource(
       return deleteR2Bucket(accountId, apiToken, cfId);
     case 'queue':
       return deleteQueue(accountId, apiToken, cfId);
+    case 'workflow':
     case 'durable-object':
     case 'hyperdrive':
     case 'container':
@@ -334,6 +335,7 @@ async function createCfResource(
       throw new Error(
         'Hyperdrive resources are provisioned via the database endpoint, not ensureResource',
       );
+    case 'workflow':
     case 'durable-object':
       throw new Error('Custom Durable Objects are provisioned during Worker deployment');
     case 'container':
@@ -367,6 +369,7 @@ async function lookupCfResource(
       throw new Error(
         'Hyperdrive resources are provisioned via the database endpoint, not ensureResource',
       );
+    case 'workflow':
     case 'durable-object':
       throw new Error('Custom Durable Objects are provisioned during Worker deployment');
     case 'container':

@@ -78,7 +78,7 @@ export function cleanupJobsForResource(
       payload: {
         type: resource.type,
         cfId: resource.cf_id,
-        ...(resource.type === 'durable-object'
+        ...(resource.type === 'durable-object' || resource.type === 'workflow'
           ? { className: resource.binding_name, metadata: JSON.stringify(resource.metadata) }
           : {}),
       },

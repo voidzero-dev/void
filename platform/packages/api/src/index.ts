@@ -76,6 +76,7 @@ import type { ApiEnv } from './env.ts';
 import { ErrorAlertMonitor } from './error-alert-monitor.ts';
 import { armFastMaintenance, fastMaintenanceArmedAt } from './fast-maintenance.ts';
 import { cancelContainerBuildDos } from './github/cancel-builds.ts';
+import { ManagedWorkflowControl, reapWorkflowRuns } from './managed-workflow-control.ts';
 import { authMiddleware } from './middleware/auth.ts';
 import { platformAccessProtection } from './middleware/platform-access.ts';
 import {
@@ -925,6 +926,10 @@ async function runScheduledMaintenance(
       );
   }
 
+  await reapWorkflowRuns(env, db).catch((error: unknown) =>
+    console.error('[scheduled] Workflow retention failed:', error),
+  );
+
   // Re-arm the build scheduler if any container builds are still queued. The
   // webhook push handler pokes BUILD_SCHEDULER best-effort after inserting a
   // build row; the DO lets its alarm lapse on an empty queue. If that poke
@@ -1395,6 +1400,7 @@ export {
   ErrorAlertMonitor,
   SandboxConcurrencyCounter,
   SandboxControl,
+  ManagedWorkflowControl,
   SecurityScanControl,
   SecurityScanScheduler,
   BuildScheduler,

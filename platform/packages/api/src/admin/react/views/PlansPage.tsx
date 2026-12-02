@@ -42,6 +42,10 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
     title: 'Deployments and builds',
     keys: ['deploysPerDay', 'retainedDeployments', 'concurrentBuilds', 'buildTimeoutMinutes'],
   },
+  {
+    title: 'Workflows',
+    keys: ['workflowsPerProject', 'workflowSchedulesPerProject', 'workflowMaxConcurrentInstances'],
+  },
   { title: 'Sandbox', keys: ['sandboxRuntimeSecondsPerMonth', 'sandboxMaxConcurrentInstances'] },
   {
     title: 'Browser Run',
@@ -60,6 +64,9 @@ const labels: Record<EditablePlanLimit, string> = {
   buildTimeoutMinutes: 'Build timeout (minutes)',
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
+  workflowsPerProject: 'Workflow definitions per project',
+  workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
+  workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
 };

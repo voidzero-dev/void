@@ -765,6 +765,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     );
   release.prepareSandboxDrain = (requiredAdmissionProtocol) =>
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
+  release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1112,5 +1113,20 @@ async function claimPlatformDatabaseConnection(
   } catch (error) {
     await client.query('ROLLBACK').catch(() => ({ rows: [] }));
     throw error;
+  }
+}
+
+/** Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog saved with Workflow limits. */
+export async function assertWorkflowRollbackSafe(client: QueryConnection): Promise<void> {
+  const result = await client.query<{ in_use: boolean }>(`SELECT
+    EXISTS (SELECT 1 FROM resources WHERE type='workflow')
+    OR EXISTS (SELECT 1 FROM project_cleanup_jobs WHERE kind='cf-resource' AND payload->>'type'='workflow')
+    OR EXISTS (SELECT 1 FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+      WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['workflowsPerProject','workflowSchedulesPerProject','workflowMaxConcurrentInstances'])
+    AS in_use`);
+  if (result.rows[0]?.in_use !== false) {
+    throw new Error(
+      'platform: This installation has Workflow resources or saved Workflow plan limits. Choose a rollback runtime that supports managed Workflows.',
+    );
   }
 }

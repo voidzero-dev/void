@@ -870,6 +870,7 @@ export async function runDeploymentPipeline(input: {
           // serving manifest under `manifest:{deploymentId}` and the
           // routing entry under `project.slug`.
           return await publishStaticDeployment({
+            deadline: execution?.deadline,
             get currentStep() {
               return currentStep;
             },

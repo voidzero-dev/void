@@ -3,10 +3,11 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
+  WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isRecord,
 } from '@void/deploy-core';
-import type { StorageConfig } from '@void/deploy-core';
+import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
 import { hash as blake3hash } from 'blake3-jit';
 import ignore from 'ignore';
 import { extname, join, relative } from 'pathslash';
@@ -496,6 +497,7 @@ export function buildVoidManifest(opts: {
   fallbackRules?: Array<DevRedirectRule>;
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   webSockets?: Array<WebSocketRouteDefinition>;
+  workflows?: ReadonlyArray<WorkflowDefinition>;
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
   /** Browser Run binding name from `cloudflare.browser`. */
   browser?: string;
@@ -526,6 +528,10 @@ export function buildVoidManifest(opts: {
   const manifest: DeployManifest = { version: 3, assetManifestVersion: 2, bindings: {} };
   if (opts.alwaysUseHttps !== undefined) {
     manifest.alwaysUseHttps = opts.alwaysUseHttps;
+  }
+  if (opts.workflows?.length) {
+    requireManifestVersion(manifest, WORKFLOWS_MANIFEST_VERSION);
+    manifest.workflows = [...opts.workflows];
   }
   if (opts.durableObjects?.length) {
     requireManifestVersion(manifest, DURABLE_OBJECTS_MANIFEST_VERSION);

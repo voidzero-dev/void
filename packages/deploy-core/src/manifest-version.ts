@@ -7,7 +7,7 @@
  * the manifest and silently ignore the field. The new version makes that
  * platform reject the deployment instead.
  */
-export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6];
+export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6, 7];
 
 /** The first version that can declare custom Durable Objects. */
 export const DURABLE_OBJECTS_MANIFEST_VERSION = 4;
@@ -17,6 +17,9 @@ export const STORAGE_MANIFEST_VERSION = 5;
 
 /** The first version that can declare a Browser Run binding. */
 export const BROWSER_MANIFEST_VERSION = 6;
+
+/** The first version that provisions application Workflows. */
+export const WORKFLOWS_MANIFEST_VERSION = 7;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);

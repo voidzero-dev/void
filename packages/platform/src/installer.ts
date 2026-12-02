@@ -41,6 +41,7 @@ export type PlatformRuntimeDatabaseManifest = Readonly<{
 
 export type PlatformRuntimeManifest = Readonly<{
   appAccessSetup?: 1;
+  managedWorkflows?: 1;
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
   storageLocationHint?: 1;
@@ -63,7 +64,7 @@ export type PlatformRuntimeManifest = Readonly<{
   database: PlatformRuntimeDatabaseManifest;
   platformVersion: string;
   safetyProtocols: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
-  schemaVersion: 2;
+  schemaVersion: 2 | 3;
   sourceRevision: string | null;
   /** Queue payload contract shared by the API consumer and trusted producers. */
   usageProtocolVersion: 0 | 1 | 2;
@@ -100,11 +101,17 @@ export function platformDatabaseSchemaDigest(
 
 export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeManifest {
   const root = record(value, 'runtime manifest');
+  if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
+    throw new Error('Unsupported managed Workflow protocol.');
+  }
   if (root.privatePreviews !== undefined && root.privatePreviews !== 1) {
     throw new Error('Unsupported private preview protocol.');
   }
-  if (root.schemaVersion !== 2) {
-    throw new Error('runtime manifest schemaVersion must be 2');
+  if (root.schemaVersion !== 2 && root.schemaVersion !== 3) {
+    throw new Error('runtime manifest schemaVersion must be 2 or 3');
+  }
+  if (root.managedWorkflows === 1 && root.schemaVersion !== 3) {
+    throw new Error('Managed Workflows require runtime manifest schemaVersion 3.');
   }
   if (root.appAccessSetup !== undefined && root.appAccessSetup !== 1) {
     throw new Error('Unsupported app access setup protocol.');
@@ -235,6 +242,7 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   return {
     artifacts,
+    ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
@@ -257,7 +265,7 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     },
     platformVersion: nonemptyString(root.platformVersion, 'runtime manifest platformVersion'),
     safetyProtocols: parseSafetyProtocols(root.safetyProtocols),
-    schemaVersion: 2,
+    schemaVersion: root.schemaVersion,
     sourceRevision:
       root.sourceRevision === undefined || root.sourceRevision === null
         ? null

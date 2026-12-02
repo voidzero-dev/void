@@ -1,3 +1,4 @@
+import type { WorkflowDefinition } from '@void/deploy-core';
 import { createDefaultPlanCatalog, parsePlatformPlanCatalog } from '@void/platform/plans';
 import type {
   BuiltinPlanId,
@@ -10,6 +11,7 @@ import type { DbOrTx } from './db.ts';
 import { OperatorError } from './operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
 import { users } from './schema.ts';
+import { guardWorkflowStateWrite } from './workflow-lifecycle.ts';
 
 export async function readPlanCatalogWithAccounts(
   db: DbOrTx,
@@ -23,6 +25,22 @@ export async function readPlanCatalogWithAccounts(
 }
 
 export const PLAN_CATALOG_SETTING = 'plans:catalog';
+
+/** Each recurring cron expression occupies its own Cloudflare account schedule. */
+export function workflowScheduleLimitError(
+  workflows: ReadonlyArray<WorkflowDefinition> | undefined,
+  limits: PlanLimits,
+): string | null {
+  const limit = limits.workflowSchedulesPerProject;
+  const count =
+    workflows?.reduce(
+      (total, workflow) => total + (workflow.settings?.schedules?.length ?? 0),
+      0,
+    ) ?? 0;
+  return limit > 0 && count > limit
+    ? `This deployment requests ${count} recurring Workflow schedules. Your plan allows ${limit} per project.`
+    : null;
+}
 
 /**
  * Serialize catalog changes and account assignments, including the first write.
@@ -78,7 +96,10 @@ export function parseSavedPlanCatalog(
 }
 
 export async function writePlanCatalog(db: DbOrTx, catalog: PlatformPlanCatalog): Promise<void> {
-  await setPlatformSetting(db, PLAN_CATALOG_SETTING, parsePlatformPlanCatalog(catalog));
+  await db.transaction(async (tx) => {
+    await guardWorkflowStateWrite(tx);
+    await setPlatformSetting(tx, PLAN_CATALOG_SETTING, parsePlatformPlanCatalog(catalog));
+  });
 }
 
 /** Preserve the legacy free limits for accounts with an unknown historic plan ID. */

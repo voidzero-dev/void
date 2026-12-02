@@ -807,6 +807,30 @@ export const projectSecrets = pgTable(
 // ---------------------------------------------------------------------------
 // resources
 // ---------------------------------------------------------------------------
+/** An instance keeps its tenant Worker available across deploys and rollbacks. */
+export const workflowRuns = pgTable(
+  'workflow_runs',
+  {
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    workflow: text('workflow').notNull(),
+    instance_id: text('instance_id').notNull(),
+    deployment_id: text('deployment_id')
+      .notNull()
+      .references(() => deployments.id, { onDelete: 'cascade' }),
+    holds_slot: boolean('holds_slot').notNull().default(true),
+    instance_started_at: timestamp('instance_started_at', { mode: 'date' }),
+    checked_at: timestamp('checked_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.project_id, table.workflow, table.instance_id] }),
+    index('workflow_runs_project_slot_idx').on(table.project_id, table.holds_slot),
+    index('workflow_runs_deployment_idx').on(table.deployment_id),
+    index('workflow_runs_checked_idx').on(table.checked_at),
+  ],
+);
+
 export const resources = pgTable(
   'resources',
   {
@@ -816,7 +840,9 @@ export const resources = pgTable(
       .references(() => projects.id),
     type: text('type')
       .notNull()
-      .$type<'d1' | 'kv' | 'r2' | 'queue' | 'hyperdrive' | 'container' | 'durable-object'>(),
+      .$type<
+        'd1' | 'kv' | 'r2' | 'queue' | 'hyperdrive' | 'container' | 'durable-object' | 'workflow'
+      >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),
     metadata: jsonb('metadata')

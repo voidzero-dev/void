@@ -16,7 +16,7 @@ import type { ApiEnv } from '../env.ts';
 import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
+import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { projectRouteKey } from '../routing.ts';
 import { buildStaticRoutingJson } from '../routing.ts';
 import { deployments } from '../schema.ts';
@@ -31,6 +31,7 @@ import type {
   Project,
   DeploymentStatus,
 } from '../types.ts';
+import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
@@ -40,6 +41,7 @@ import { attachServingStoreMetadata } from './serving-assets.ts';
 import { projectPublicUrls } from './shared.ts';
 
 export async function publishStaticDeployment(input: {
+  readonly deadline?: number;
   currentStep: string;
   readonly manifest: DeployManifest;
   readonly emit: (event: DeployEvent) => void;
@@ -205,7 +207,15 @@ export async function publishStaticDeployment(input: {
       zeroTrust,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
-    await reconcileManagedDurableObjects(context.env, txDb, projectId, deployment.id, manifest);
+    await reconcileManagedResources(
+      context.env,
+      txDb,
+      projectId,
+      deployment.id,
+      manifest,
+      undefined,
+      input.deadline,
+    );
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });
@@ -285,20 +295,21 @@ export async function publishStaticDeployment(input: {
       }
     }
 
-    const { evictable, activeToKeep } = await context.get('db').transaction(async (tx) => {
+    const { evictable, protectedDeployments } = await context.get('db').transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
       const lockedProject = await getProject(tx, projectId);
       const evictable: typeof toEvict = [];
-      let activeToKeep: (typeof toEvict)[number] | undefined;
+      const protectedDeployments: typeof toEvict = [];
+      const pinned = await pinnedWorkflowDeployments(tx, projectId, toEvict);
       for (const old of toEvict) {
-        if (lockedProject?.active_deployment_id === old.id) {
-          activeToKeep = old;
+        if (lockedProject?.active_deployment_id === old.id || pinned.has(old.id)) {
+          protectedDeployments.push(old);
           continue;
         }
         await markDeploymentRetained(tx, old.id, false);
         evictable.push(old);
       }
-      return { evictable, activeToKeep };
+      return { evictable, protectedDeployments };
     });
 
     // A rollback can make a row selected for eviction active before
@@ -307,7 +318,7 @@ export async function publishStaticDeployment(input: {
     // legacy metadata fails closed by disabling asset GC for this
     // pass; retaining extra bytes is safer than deleting live bytes.
     let assetCleanupSafe = true;
-    if (activeToKeep) {
+    for (const activeToKeep of protectedDeployments) {
       if (!activeToKeep.asset_hashes) {
         assetCleanupSafe = false;
       } else {

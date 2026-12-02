@@ -132,6 +132,18 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               <TableCell>{formatLimit(limits.aiNeuronsPerMonth)}</TableCell>
             </TableRow>
             <TableRow>
+              <TableCell>Workflow definitions / project</TableCell>
+              <TableCell>{formatLimit(limits.workflowsPerProject)}</TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell>Recurring Workflow schedules / project</TableCell>
+              <TableCell>{formatLimit(limits.workflowSchedulesPerProject)}</TableCell>
+            </TableRow>
+            <TableRow>
+              <TableCell>Concurrent Workflow instances / project</TableCell>
+              <TableCell>{formatLimit(limits.workflowMaxConcurrentInstances)}</TableCell>
+            </TableRow>
+            <TableRow>
               <TableCell>Browser Run seconds / month</TableCell>
               <TableCell>{formatLimit(limits.browserRuntimeSecondsPerMonth)}</TableCell>
             </TableRow>

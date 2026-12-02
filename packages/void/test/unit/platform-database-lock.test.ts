@@ -1,7 +1,10 @@
 import { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { claimPlatformDatabase } from '../../src/cli/platform-installer-database.ts';
+import {
+  assertWorkflowRollbackSafe,
+  claimPlatformDatabase,
+} from '../../src/cli/platform-installer-database.ts';
 import { acquirePlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
 import type { PlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
 
@@ -169,3 +172,25 @@ it('turns a dropped lifecycle lock connection into a clear failure instead of a 
   expect(queries).toEqual([]);
   expect(releases).toEqual([reset]);
 }, 30_000);
+
+it('allows an additive schema rollback until a Workflow, cleanup job or saved Workflow plan requires the new runtime', async () => {
+  await database.exec(`
+    CREATE TABLE resources (type text);
+    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb);
+    CREATE TABLE platform_settings (key text, value jsonb);
+  `);
+  const check = () => assertWorkflowRollbackSafe({ query: (text) => database.query(text) });
+  await check();
+  await database.exec("INSERT INTO resources VALUES ('workflow')");
+  await expect(check()).rejects.toThrow('supports managed Workflows');
+  await database.exec(
+    'DELETE FROM resources; INSERT INTO project_cleanup_jobs VALUES (\'cf-resource\',\'{"type":"workflow"}\')',
+  );
+  await expect(check()).rejects.toThrow('supports managed Workflows');
+  await database.exec(
+    'DELETE FROM project_cleanup_jobs; INSERT INTO platform_settings VALUES (\'plans:catalog\',\'{"plans":[{"limits":{"workflowsPerProject":3}}]}\')',
+  );
+  await expect(check()).rejects.toThrow('supports managed Workflows');
+  await database.exec('DELETE FROM platform_settings');
+  await check();
+});

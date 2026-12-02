@@ -43,7 +43,7 @@ import type { ApiEnv } from '../env.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { resolvePlanLimits } from '../plans.ts';
+import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
@@ -274,6 +274,15 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     return context.json({ event: 'error', message: shapeError }, 400);
   }
   const incomingManifest = body.manifest as DeployManifest;
+  if (incomingManifest.workflows?.length) {
+    const scheduleError = workflowScheduleLimitError(
+      incomingManifest.workflows,
+      await resolvePlanLimits(context.get('db'), access.owner.plan),
+    );
+    if (scheduleError) {
+      return context.json({ event: 'error', message: scheduleError }, 400);
+    }
+  }
   if (
     context.get('oauthApproval') &&
     !context.env.DEPLOYMENTS_QUEUE &&

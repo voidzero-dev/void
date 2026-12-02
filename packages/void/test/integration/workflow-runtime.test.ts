@@ -24,6 +24,7 @@ async function startWorker(options: {
   entry?: WorkerEntryOptions;
   local?: LocalBindings;
   envSchema?: string;
+  separateWorkflowOwner?: boolean;
 }): Promise<Miniflare> {
   const root = mkdtempSync(join(tmpdir(), 'void-workflow-runtime-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -69,18 +70,43 @@ ${options.routes ?? 'export default { fetch: () => new Response() };'}`,
       },
     },
   });
-  const worker = new Miniflare(
-    convertV4MiniflareOptions({
-      compatibilityDate: '2026-07-01',
-      compatibilityFlags: ['nodejs_compat'],
-      modules: true,
-      modulesRoot: join(root, 'dist'),
-      scriptPath: join(root, 'dist/worker.mjs'),
-      ...(options.directory === undefined && {
-        workflows: { JOB: { name: 'job', className: 'Job' } },
-      }),
-      ...options.local,
+  const application = {
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+    modules: true as const,
+    modulesRoot: join(root, 'dist'),
+    scriptPath: join(root, 'dist/worker.mjs'),
+    ...(options.directory === undefined && {
+      workflows: { JOB: { name: 'job', className: 'Job' } },
     }),
+    ...options.local,
+  };
+  const worker = new Miniflare(
+    convertV4MiniflareOptions(
+      options.separateWorkflowOwner
+        ? {
+            workers: [
+              {
+                ...application,
+                name: 'app',
+                workflows: { JOB: { name: 'job', className: 'Bridge', scriptName: 'owner' } },
+              },
+              {
+                name: 'owner',
+                compatibilityDate: application.compatibilityDate,
+                modules: true,
+                script: `import { WorkflowEntrypoint } from 'cloudflare:workers';
+export class Bridge extends WorkflowEntrypoint {
+  run(event, step) { return this.env.APP.runVoidWorkflow('Job', event, step); }
+}
+export default { fetch() { return new Response(); } };`,
+                serviceBindings: { APP: 'app' },
+                workflows: { JOB: { name: 'job', className: 'Bridge' } },
+              },
+            ],
+          }
+        : application,
+    ),
   );
   try {
     await worker.ready;
@@ -96,6 +122,28 @@ async function expectOutput(instance: WorkflowInstance, output: unknown): Promis
   await expect.poll(async () => (await instance.status()).status).toMatch(/^(complete|errored)$/);
   expect(await instance.status()).toMatchObject({ status: 'complete', output });
 }
+
+it('runs durable steps through the platform owner with the application’s bindings', async () => {
+  const worker = await startWorker({
+    separateWorkflowOwner: true,
+    local: { bindings: { VALUE: 'tenant value' } },
+    definition: `import { defineWorkflow } from ${workflows};
+export default defineWorkflow({
+  async run(event, step, { env }) {
+    const before = await step.do('read tenant binding', async () => env.VALUE);
+    const resumed = await step.waitForEvent('wait', { type: 'resume', timeout: '1 minute' });
+    return [event.payload, before, resumed.payload];
+  }
+});`,
+    routes: `import Job from './job.ts';
+export default { async fetch() { return new Response((await Job.create({ params: 'start' })).id); } };`,
+  });
+  const id = await (await worker.dispatchFetch('http://localhost/start')).text();
+  const { JOB } = await worker.getBindings<{ JOB: Workflow }>('app');
+  const instance = await JOB.get(id);
+  await instance.sendEvent({ type: 'resume', payload: 'done' });
+  await expectOutput(instance, ['start', 'tenant value', 'done']);
+});
 
 it.each(['callback', 'native'])(
   'prepares cold %s runs and a fresh D1 session per step',

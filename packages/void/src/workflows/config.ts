@@ -1,4 +1,10 @@
-import { workflowExports, isLocalWorkflow } from '@void/deploy-cloudflare';
+import {
+  workflowExports,
+  isLocalWorkflow,
+  readWorkflowDeclarations,
+} from '@void/deploy-cloudflare';
+import { isWorkflowSettings } from '@void/deploy-core';
+import type { WorkflowDefinition } from '@void/deploy-core';
 import { bindingEntriesForField } from '../cli/wrangler.ts';
 import { cloudflareWorkflowName } from './scan.ts';
 import type { WorkflowModule } from './scan.ts';
@@ -44,4 +50,48 @@ export function planWorkflows(
     additions.push({ name, binding: module.bindingName, class_name: module.className });
   }
   return { additions, entries: [...existing, ...additions] };
+}
+
+/** Keep project-local class settings; the platform allocates the account-scoped names. */
+export function managedWorkflowDefinitions(
+  config: Record<string, unknown> = {},
+  modules: ReadonlyArray<WorkflowModule>,
+): Array<WorkflowDefinition> {
+  if (!modules.length && !config.workflows && !config.exports) {
+    return [];
+  }
+  const workerName = typeof config.name === 'string' ? config.name : '';
+  const { entries } = planWorkflows(config, modules, workerName);
+  const definitions = readWorkflowDeclarations({ ...config, name: workerName, workflows: entries });
+  const byClass = new Map(modules.map((module) => [module.className, module]));
+  return definitions.map((entry) => {
+    if (!isLocalWorkflow(entry, workerName) || typeof entry.class_name !== 'string') {
+      throw new Error('workflows: Void platforms require a local definition in workflows/.');
+    }
+    const module = byClass.get(entry.class_name);
+    if (!module || entry.binding !== module.bindingName) {
+      throw new Error(
+        'workflows: a managed Workflow binding must match its definition in workflows/.',
+      );
+    }
+    const {
+      class_name: className,
+      binding: bindingName,
+      name: _name,
+      type: _type,
+      script_name: _scriptName,
+      schedules,
+      ...settings
+    } = entry;
+    if (schedules !== undefined) {
+      const list: ReadonlyArray<unknown> = Array.isArray(schedules) ? schedules : [schedules];
+      settings.schedules = list.map((cron) => (typeof cron === 'string' ? { cron } : cron));
+    }
+    if (!isWorkflowSettings(settings)) {
+      throw new Error('workflows: invalid settings for ' + className + '.');
+    }
+    return Object.keys(settings).length
+      ? { className, bindingName, settings }
+      : { className, bindingName };
+  });
 }

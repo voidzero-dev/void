@@ -14,6 +14,17 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { loadPlatformRuntime } from '../../src/cli/platform-installer.ts';
 
 describe('platform runtime manifest', () => {
+  it('uses a new artifact format for managed Workflows and still loads previous runtimes', () => {
+    const current = readPlatformRuntimeManifest();
+    expect(current).toMatchObject({ schemaVersion: 3, managedWorkflows: 1 });
+    const { managedWorkflows: _protocol, ...legacy } = current;
+    expect(parsePlatformRuntimeManifest({ ...legacy, schemaVersion: 2 })).toMatchObject({
+      schemaVersion: 2,
+    });
+    expect(() => parsePlatformRuntimeManifest({ ...current, schemaVersion: 2 })).toThrow(
+      'Managed Workflows require runtime manifest schemaVersion 3',
+    );
+  });
   it('declares durable deployment execution without rejecting legacy runtime manifests', () => {
     const current = readPlatformRuntimeManifest();
     const { deploymentExecution: _deploymentExecution, ...legacy } = current;

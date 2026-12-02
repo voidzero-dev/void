@@ -203,7 +203,14 @@ it('allows an explicit asset-only deploy from a project with Workflows', async (
   const definition =
     "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });";
   writeFileSync(file, definition);
-  await expect(prepareDeployArtifact(root)).rejects.toThrow('not supported on Void platforms');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { nuxt: '*' } }));
+  await expect(prepareDeployArtifact(root)).rejects.toThrow('not framework adapter mode');
+  rmSync(join(root, 'package.json'));
+  const managed = await prepareDeployArtifact(root);
+  expect(managed.artifact.manifest).toMatchObject({
+    version: 7,
+    workflows: [{ bindingName: 'WORKFLOW_JOB', className: 'JobWorkflow' }],
+  });
   // Packaging explicit static output must not even parse the Worker sources.
   writeFileSync(file, definition + '\nconst broken = );');
   writeFileSync(

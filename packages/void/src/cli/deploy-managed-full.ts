@@ -24,6 +24,7 @@ import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/c
 import { resolveRemoteMode } from '../shared/env.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
+import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient } from './client.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
@@ -286,6 +287,7 @@ export async function runFullDeploy(
       allPrerenderable &&
       !nonPageBackend &&
       analysis.durableObjects.length === 0 &&
+      analysis.workflows.length === 0 &&
       schedules.length === 0 &&
       queues.length === 0
     ) {
@@ -461,6 +463,7 @@ export async function runFullDeploy(
       dialect,
       webSockets,
       durableObjects: analysis.durableObjects,
+      workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,

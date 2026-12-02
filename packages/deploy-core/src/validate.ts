@@ -2,11 +2,13 @@ import { isRecord } from './is-record.ts';
 import {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
+  WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isSupportedManifestVersion,
   unsupportedManifestVersionMessage,
 } from './manifest-version.ts';
 import { isR2LocationHint } from './storage.ts';
+import { isWorkflowSettings } from './workflows.ts';
 
 export const MANIFEST_REDIRECT_RULE_STATUSES: ReadonlySet<number> = new Set([
   200, 301, 302, 303, 307, 308,
@@ -616,6 +618,52 @@ export function validateManifestShape(manifest: unknown): string | null {
     ]);
     if (migrationsError) {
       return migrationsError;
+    }
+  }
+
+  if (manifest.workflows !== undefined) {
+    if (
+      version < WORKFLOWS_MANIFEST_VERSION ||
+      !Array.isArray(manifest.workflows) ||
+      !manifest.workflows.length ||
+      manifest.type !== 'void'
+    ) {
+      return 'invalid manifest shape: workflows requires a Void Worker and at least one local definition on manifest version 7 or later';
+    }
+    const names = otherBindingNames(manifest, bindings);
+    const classes = new Set<string>();
+    if (isRecord(manifest.sandbox)) {
+      names.add(manifest.sandbox.bindingName);
+    }
+    const durable = manifest.durableObjects;
+    if (isRecord(durable) && Array.isArray(durable.bindings)) {
+      for (const entry of durable.bindings) {
+        if (isRecord(entry)) {
+          names.add(entry.bindingName);
+          if (typeof entry.className === 'string') {
+            classes.add(entry.className);
+          }
+        }
+      }
+    }
+    for (const entry of manifest.workflows) {
+      if (
+        !isRecord(entry) ||
+        Object.keys(entry).some(
+          (key) => key !== 'bindingName' && key !== 'className' && key !== 'settings',
+        ) ||
+        typeof entry.bindingName !== 'string' ||
+        (entry.settings !== undefined && !isWorkflowSettings(entry.settings)) ||
+        !/^WORKFLOW_[A-Z0-9_]{1,120}$/.test(entry.bindingName) ||
+        typeof entry.className !== 'string' ||
+        !/^[A-Za-z][A-Za-z0-9]{0,126}$/.test(entry.className) ||
+        names.has(entry.bindingName) ||
+        classes.has(entry.className)
+      ) {
+        return 'invalid manifest shape: workflows must declare unique local Workflow bindings and classes';
+      }
+      names.add(entry.bindingName);
+      classes.add(entry.className);
     }
   }
 

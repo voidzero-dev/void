@@ -363,3 +363,21 @@ describe('cron expression cap', () => {
     expect(result).toContain('1000 per-project limit');
   });
 });
+
+describe('managed Workflows', () => {
+  const workflow = { bindingName: 'WORKFLOW_JOB', className: 'JobWorkflow' };
+  const manifest = { version: 7, type: 'void', bindings: {}, workflows: [workflow] };
+  it('accepts local definitions with the Workflow manifest version', () => {
+    expect(validateManifestShape(manifest)).toBeNull();
+  });
+  it.each([
+    { ...manifest, version: 6 },
+    { ...manifest, type: 'static' },
+    { ...manifest, workflows: [workflow, workflow] },
+    { ...manifest, workflows: [{ ...workflow, script_name: 'another-project' }] },
+    { ...manifest, vars: { WORKFLOW_JOB: 'conflict' } },
+    { ...manifest, durableObjects: { bindings: [{ ...workflow, storage: 'sqlite' }] } },
+  ])('rejects unsupported or ambiguous Workflow manifests', (input) => {
+    expect(validateManifestShape(input)).toContain('workflow');
+  });
+});

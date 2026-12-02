@@ -70,6 +70,7 @@ import {
 import { deleteManagedDurableObject } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
 import { deleteSandboxController, isManagedSandbox } from './sandbox-controller.ts';
+import { deleteManagedWorkflow } from './workflows.ts';
 
 function deleteCloudflareResource(
   accountId: string,
@@ -89,6 +90,7 @@ function deleteCloudflareResource(
       return deleteQueue(accountId, apiToken, resource.cf_id);
     case 'hyperdrive':
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
+    case 'workflow':
     case 'durable-object':
       throw new Error('Custom Durable Object deletion requires project ownership verification.');
     case 'container':
@@ -147,8 +149,10 @@ async function executeCleanupJob(
 ): Promise<void> {
   switch (job.kind) {
     case 'cf-resource':
-      if (job.payload.type === 'durable-object') {
-        await deleteManagedDurableObject(env, job.project_id, {
+      if (job.payload.type === 'durable-object' || job.payload.type === 'workflow') {
+        const remove =
+          job.payload.type === 'workflow' ? deleteManagedWorkflow : deleteManagedDurableObject;
+        await remove(env, job.project_id, {
           cf_id: jobValue(job, 'cfId'),
           binding_name: jobValue(job, 'className'),
           metadata: JSON.parse(jobValue(job, 'metadata')) as Record<string, unknown>,

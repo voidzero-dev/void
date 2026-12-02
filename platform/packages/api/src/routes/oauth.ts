@@ -243,7 +243,7 @@ async function consentPage(context: Context<ApiEnv>, request: typeof oauthReques
   }
   const summary =
     artifact && artifactDigest
-      ? `<p>Resources: ${h(Object.keys(artifact.manifest.bindings).join(', ') || 'none')}. ${Object.keys(artifact.assetManifest).length} assets; ${request.data.workerModules?.length ?? 0} Worker modules.</p><details><summary>Deployment details</summary><pre>${h(JSON.stringify(artifact.manifest, null, 2))}</pre><p>Artifact: ${h(artifactDigest)}</p></details>`
+      ? `<p>Resources: ${h([...Object.keys(artifact.manifest.bindings), ...(artifact.manifest.workflows?.length ? ['workflows'] : [])].join(', ') || 'none')}. ${Object.keys(artifact.assetManifest).length} assets; ${request.data.workerModules?.length ?? 0} Worker modules.</p><details><summary>Deployment details</summary><pre>${h(JSON.stringify(artifact.manifest, null, 2))}</pre><p>Artifact: ${h(artifactDigest)}</p></details>`
       : '';
   // Chrome makes same-origin form Origin opaque under no-referrer. Keep the
   // strict Origin check while suppressing referrers to every external client.

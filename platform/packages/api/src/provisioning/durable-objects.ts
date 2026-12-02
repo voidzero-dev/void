@@ -707,6 +707,7 @@ export async function reconcileManagedDurableObjects(
   manifest: DeployManifest | null,
   recordUndo?: (undo: () => Promise<void>) => void,
   deadline?: number,
+  projectResources?: ReadonlyArray<Resource>,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
@@ -715,7 +716,7 @@ export async function reconcileManagedDurableObjects(
   // long as the move did. So each upload may use half of what is left before
   // `deadline` once the hosts this pass already moved are paid for.
   let movedMs = 0;
-  for (const resource of await getProjectResources(db, projectId)) {
+  for (const resource of projectResources ?? (await getProjectResources(db, projectId))) {
     if (resource.type !== 'durable-object') {
       continue;
     }

@@ -2,8 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
-import { planWorkflows } from '../../src/workflows/config.ts';
-import { assertNoWorkflowsForPlatform } from '../../src/workflows/platform.ts';
+import { managedWorkflowDefinitions, planWorkflows } from '../../src/workflows/config.ts';
 import {
   cloudflareWorkflowName,
   deriveWorkflowResourceIdentity,
@@ -43,7 +42,6 @@ it('discovers nested JSX definitions and skips private paths, declarations and d
       className: 'MailWelcomeWorkflow',
     },
   ]);
-  expect(() => assertNoWorkflowsForPlatform(root)).toThrow('void deploy --platform cloudflare');
 });
 
 it('ignores unrelated modules, re-exports and local functions with the same name', () => {
@@ -57,7 +55,6 @@ it('ignores unrelated modules, re-exports and local functions with the same name
       "import * as wf from './_helpers'; const { defineWorkflow: job } = wf; export default job({});",
   });
   expect(scanWorkflowModules(root)).toEqual([]);
-  expect(() => assertNoWorkflowsForPlatform(root)).not.toThrow();
 });
 
 it('reads local value aliases and pinned names without evaluating user code', () => {
@@ -135,4 +132,60 @@ it('rejects authored Workflow binding and provider-name collisions', () => {
       planWorkflows({ workflows: [{ ...entry, ...conflict }] }, [workflow], 'app'),
     ).toThrow(/already configured/);
   }
+});
+
+it('packages configured limits, retention and schedules without delegating account-level names to apps', () => {
+  const root = project({
+    'job.ts':
+      "import {defineWorkflow} from 'void/workflows'; export default defineWorkflow({async run(){}});",
+  });
+  const modules = scanWorkflowModules(root);
+  expect(
+    managedWorkflowDefinitions(
+      {
+        workflows: [
+          {
+            binding: 'WORKFLOW_JOB',
+            name: 'provider-name',
+            class_name: 'JobWorkflow',
+            concurrency: { limit: 2 },
+            schedules: '0 1 * * *',
+          },
+        ],
+        exports: {
+          JobWorkflow: {
+            type: 'workflow',
+            name: 'provider-name',
+            default_retention: { success_retention: '1 day' },
+          },
+        },
+      },
+      modules,
+    ),
+  ).toEqual([
+    {
+      bindingName: 'WORKFLOW_JOB',
+      className: 'JobWorkflow',
+      settings: {
+        concurrency: { limit: 2 },
+        schedules: [{ cron: '0 1 * * *' }],
+        default_retention: { success_retention: '1 day' },
+      },
+    },
+  ]);
+  expect(() =>
+    managedWorkflowDefinitions(
+      {
+        workflows: [
+          {
+            binding: 'WORKFLOW_JOB',
+            name: 'foreign',
+            class_name: 'JobWorkflow',
+            script_name: 'other-project',
+          },
+        ],
+      },
+      modules,
+    ),
+  ).toThrow();
 });

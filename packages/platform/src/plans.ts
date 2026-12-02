@@ -29,6 +29,12 @@ export type PlanLimits = Readonly<{
   sandboxRuntimeSecondsPerMonth: number;
   /** Max simultaneous live sandbox containers (0 = unlimited) */
   sandboxMaxConcurrentInstances: number;
+  /** Max provisioned Workflow definitions per project (0 = unlimited). */
+  workflowsPerProject: number;
+  /** Max recurring Workflow cron expressions across a project (0 = unlimited). */
+  workflowSchedulesPerProject: number;
+  /** Max unfinished Workflow instances admitted per project (0 = unlimited). */
+  workflowMaxConcurrentInstances: number;
   /** Max Browser Run Quick Action seconds per billing month (0 = unlimited) */
   browserRuntimeSecondsPerMonth: number;
   /**
@@ -59,6 +65,9 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     // 0 = unlimited in PlanLimits convention, so 1 effectively disables sandbox for free users.
     sandboxRuntimeSecondsPerMonth: 1,
     sandboxMaxConcurrentInstances: 1,
+    workflowsPerProject: 3,
+    workflowSchedulesPerProject: 1,
+    workflowMaxConcurrentInstances: 5,
     browserRuntimeSecondsPerMonth: 3 * 3600,
     browserRequestsPer10Seconds: 1,
     concurrentBuilds: 1,
@@ -77,6 +86,9 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 5,
     sandboxRuntimeSecondsPerMonth: 30 * 3600,
     sandboxMaxConcurrentInstances: 2,
+    workflowsPerProject: 12,
+    workflowSchedulesPerProject: 3,
+    workflowMaxConcurrentInstances: 25,
     browserRuntimeSecondsPerMonth: 10 * 3600,
     browserRequestsPer10Seconds: 300,
     concurrentBuilds: 2,
@@ -95,6 +107,9 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 25,
     sandboxRuntimeSecondsPerMonth: 200 * 3600,
     sandboxMaxConcurrentInstances: 10,
+    workflowsPerProject: 32,
+    workflowSchedulesPerProject: 10,
+    workflowMaxConcurrentInstances: 100,
     browserRuntimeSecondsPerMonth: 20 * 3600,
     browserRequestsPer10Seconds: 300,
     concurrentBuilds: 3,
@@ -113,6 +128,9 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 0,
     sandboxRuntimeSecondsPerMonth: 0,
     sandboxMaxConcurrentInstances: 0,
+    workflowsPerProject: 0,
+    workflowSchedulesPerProject: 0,
+    workflowMaxConcurrentInstances: 0,
     browserRuntimeSecondsPerMonth: 0,
     browserRequestsPer10Seconds: 300,
     concurrentBuilds: 6,
@@ -131,6 +149,9 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     retainedDeployments: 0,
     sandboxRuntimeSecondsPerMonth: 0,
     sandboxMaxConcurrentInstances: 0,
+    workflowsPerProject: 0,
+    workflowSchedulesPerProject: 0,
+    workflowMaxConcurrentInstances: 0,
     browserRuntimeSecondsPerMonth: 0,
     browserRequestsPer10Seconds: 0,
     concurrentBuilds: 0,
@@ -156,6 +177,9 @@ export const PLAN_EDITABLE_LIMIT_KEYS = [
   'retainedDeployments',
   'sandboxRuntimeSecondsPerMonth',
   'sandboxMaxConcurrentInstances',
+  'workflowsPerProject',
+  'workflowSchedulesPerProject',
+  'workflowMaxConcurrentInstances',
   'browserRuntimeSecondsPerMonth',
   'browserRequestsPer10Seconds',
   'concurrentBuilds',
@@ -293,6 +317,9 @@ export function validatePlanLimits(limits: PlanLimits): void {
  * Limits introduced after an installation saved its catalog.
  */
 const ADDED_PLAN_LIMITS = [
+  'workflowsPerProject',
+  'workflowSchedulesPerProject',
+  'workflowMaxConcurrentInstances',
   'browserRuntimeSecondsPerMonth',
   'browserRequestsPer10Seconds',
 ] as const satisfies ReadonlyArray<keyof PlanLimits>;

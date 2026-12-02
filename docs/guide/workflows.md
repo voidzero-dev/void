@@ -84,11 +84,11 @@ The default export has the same `create()`, `createBatch()`, and `get()` methods
 
 ## Names and bindings
 
-Void turns `workflows/publish-post.ts` into the `WORKFLOW_PUBLISH_POST` binding and the `PublishPostWorkflow` class. On Cloudflare the Workflow is named `<worker-name>_publish-post`. Instances belong to that name. Before moving a deployed Workflow, run `void info` and copy the suggested `name` into its definition. New and existing instances will still belong to the same Workflow.
+Void turns `workflows/publish-post.ts` into the `WORKFLOW_PUBLISH_POST` binding and the `PublishPostWorkflow` class. Before moving a deployed Workflow, run `void info` and copy the suggested `name` into its definition. New and existing instances will still belong to the same Workflow.
 
 Keep `workflows/` at the project root, including when you set `sourceDir`. A path like `workflows/posts/publish.ts` uses the name `posts-publish`. Prefix a file or directory with `_` to keep step helpers beside the Workflow without registering them. In a CommonJS project, use `.mts` or `.mjs` for Workflow modules. If your tsconfig has an explicit `include` list, add `workflows`.
 
-The definition's `name` must be a static string containing an ASCII letter or digit. To use an existing account-wide Workflow name or shorten a generated name that exceeds 64 characters, set the name on its binding.
+The definition's `name` must be a static string containing an ASCII letter or digit. Direct Cloudflare deploys name the Workflow `<worker-name>_publish-post`. To use an existing account-wide Workflow name or shorten one that exceeds 64 characters on that target, set the name on its binding.
 
 ```ts
 // void.config.ts
@@ -105,6 +105,14 @@ export default defineConfig({
 
 If your config already declares the Workflow in `cloudflare.exports`, use the generated class name as the export key. Void uses the name and settings from that export.
 
+## Deploy to a Void platform
+
+Deploy the app with `void deploy --platform void`. Void provisions a separate Workflow for each definition in your project. Two projects can use the same Workflow and instance names.
+
+Workflow schedules, concurrency, step limits, and retention settings in `cloudflare.workflows` apply on deploy and rollback. The platform chooses the account-wide resource name.
+
+An instance uses the deployment active when it first runs. It resumes on that same deployment after a sleep, a new deploy, or a rollback. The project’s [plan](./platform/administration/plans.md) sets how many Workflows it can provision, how many recurring cron schedules it can activate across them, and how many instances can run at once. Further instances wait for capacity. To publish only the static site, run `void deploy --platform void --dir dist/client`.
+
 ## Deploy to Cloudflare
 
 Run the Workflow locally in a native Void app, then deploy it to your Cloudflare account with `void deploy --platform cloudflare`. [Workers Free includes Workflows](https://developers.cloudflare.com/workflows/reference/limits/).
@@ -112,5 +120,3 @@ Run the Workflow locally in a native Void app, then deploy it to your Cloudflare
 Recurring Workflow schedules, more than 1,024 steps, concurrency above 100, or default retention longer than 3 days require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Paid accounts support up to 25,000 steps and 30 days of retention. To keep completed or failed instances longer, set `default_retention.success_retention` or `default_retention.error_retention` to a duration like `"7 days"` or a whole number of milliseconds. For paid settings, your API token needs **Account Settings: Read** to check the account limits and **Workers Scripts: Edit** to publish.
 
 If Cloudflare cannot stage a Workflow addition, rename, or removal, review the change and run `void deploy --platform cloudflare --atomic`. The new version will receive traffic before Void checks readiness.
-
-Void platforms do not host Workflows. To publish just the static site there, build it and run `void deploy --platform void --dir dist/client`.

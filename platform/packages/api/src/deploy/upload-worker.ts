@@ -30,6 +30,7 @@ import {
   provisionSandboxController,
   sandboxControllerWorkerName,
 } from '../provisioning/sandbox-controller.ts';
+import { prepareManagedWorkflows } from '../provisioning/workflows.ts';
 import { issueProjectProxyToken } from '../proxy-token-rotation.ts';
 import { RESERVED_BINDING_NAMES } from '../reserved-bindings.ts';
 import { ensureProjectUsagePolicy } from '../routing.ts';
@@ -414,9 +415,11 @@ export async function uploadDeploymentWorker(input: {
   const secretNames = new Set(userSecretNames);
   // A secret with a resource binding's name (for example `BROWSER`) would be a
   // duplicate binding that Cloudflare rejects with a less actionable error.
-  const shadowedBindings = workerBindings
-    .map((binding) => binding.name)
-    .filter((name) => secretNames.has(name));
+  const applicationBindings = [
+    ...workerBindings.map((binding) => binding.name),
+    ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
+  ];
+  const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
     throw new Error(
       `project secrets use binding names: ${shadowedBindings.join(', ')}. Remove or rename these project secrets, then deploy again.`,
@@ -448,6 +451,14 @@ export async function uploadDeploymentWorker(input: {
       .set({ manifest: JSON.stringify(manifest) })
       .where(eq(deployments.id, deployment.id));
   }
+  const workflowBindings = await prepareManagedWorkflows(
+    context.env,
+    context.get('db'),
+    projectId,
+    deployment.id,
+    manifest.workflows ?? [],
+    input.deadline,
+  );
   const customDurableBindings = managedDurableObjectBindings(manifest);
   const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
   if (manifest.sandbox) {
@@ -482,6 +493,7 @@ export async function uploadDeploymentWorker(input: {
     ...plainTextBindings,
     ...secretBindings,
     ...workerBindings,
+    ...workflowBindings,
     ...websocketBindings,
     ...customDurableBindings,
     ...sandboxBindings,

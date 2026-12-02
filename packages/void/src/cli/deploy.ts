@@ -5,7 +5,8 @@ import { readConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import { assertNoWorkflowsForPlatform } from '../workflows/platform.ts';
+import { FRAMEWORK_WORKFLOWS_ERROR } from '../workflows/platform.ts';
+import { scanWorkflowModules } from '../workflows/scan.ts';
 import { getApiUrl, getToken, getTokenSource } from './auth.ts';
 import { isExpiredTokenError, PlatformClient } from './client.ts';
 import { maybeLinkCloudflareDeploy } from './cloudflare-link.ts';
@@ -39,7 +40,7 @@ import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
-import { detectPreset, FRAMEWORK_PRESETS, isStaticAppType } from './preset.ts';
+import { detectPreset, FRAMEWORK_PRESETS } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
@@ -172,15 +173,6 @@ async function runManagedDeploy(
   options: RunDeployOptions,
   cliLog: CliLogger,
 ): Promise<void> {
-  // An explicit static deployment can share a project with a Cloudflare Workflow.
-  // Reject Worker deploys before looking up or creating a managed project.
-  if (
-    !options.dir &&
-    existsSync(join(root, 'workflows')) &&
-    !isStaticAppType(readConfig(root).inference?.appType)
-  ) {
-    assertNoWorkflowsForPlatform(root);
-  }
   // Resolve the connected recipient before credentials, OIDC, builds, or platform requests.
   const apiUrl = getApiUrl(root);
   const requestedProjectSlug = getRequestedProjectSlug(options);
@@ -331,6 +323,9 @@ async function runManagedDeploy(
         buildEnv(),
       );
       if (!preset && detected) {
+        if (scanWorkflowModules(root).length) {
+          throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
+        }
         cliLog.info('framework_detected', {
           name: detected.name,
           class: detected.class,

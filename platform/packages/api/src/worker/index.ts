@@ -8,6 +8,7 @@ export {
   ErrorAlertMonitor,
   SandboxConcurrencyCounter,
   SandboxControl,
+  ManagedWorkflowControl,
   SecurityScanControl,
   SecurityScanScheduler,
   UsageCounter,

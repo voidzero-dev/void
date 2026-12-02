@@ -92,7 +92,9 @@ export function planSecurityRuntimeCopy(
     // Static-only apps have no Worker to run (spec §8.6).
     return { kind: 'skip', reason: 'static' };
   }
-  const dropped: Array<string> = [];
+  const dropped: Array<string> = (manifest.workflows ?? []).map(
+    (workflow) => workflow.bindingName + ' (workflow)',
+  );
   const stores: Array<SecurityCopyStore> = [];
   const queues: Array<string> = [];
   const counts = { d: 0, k: 0, r: 0 };

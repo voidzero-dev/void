@@ -37,6 +37,9 @@ describe('installation plan contract', () => {
       retainedDeployments: 1,
       sandboxRuntimeSecondsPerMonth: 1,
       sandboxMaxConcurrentInstances: 1,
+      workflowsPerProject: 3,
+      workflowSchedulesPerProject: 1,
+      workflowMaxConcurrentInstances: 5,
       browserRuntimeSecondsPerMonth: 3 * 3600,
       browserRequestsPer10Seconds: 1,
       concurrentBuilds: 1,
@@ -57,7 +60,10 @@ describe('installation plan contract', () => {
       requestsPerMonth: 0,
       buildTimeoutMinutes: 42,
     });
-    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(13);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(16);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowsPerProject');
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowSchedulesPerProject');
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowMaxConcurrentInstances');
     expect(() => parsePlanLimitsPatch({ buildTimeoutMinutes: 61 })).toThrow(
       '60-minute platform maximum',
     );
@@ -177,4 +183,43 @@ describe('installation plan contract', () => {
       }),
     ).toThrow('missing');
   });
+});
+
+test('upgrades saved Workflow limits by plan id while preserving explicit limits and copied plans', () => {
+  const catalog = createDefaultPlanCatalog();
+  const plans = catalog.plans.map((plan) => {
+    const {
+      workflowsPerProject: _definitions,
+      workflowSchedulesPerProject: _schedules,
+      workflowMaxConcurrentInstances: _concurrency,
+      ...limits
+    } = plan.limits;
+    return { ...plan, limits };
+  });
+  const saved = {
+    ...catalog,
+    plans: [
+      ...plans,
+      {
+        ...plans[0],
+        id: 'team',
+        limits: { ...plans[0].limits, workflowMaxConcurrentInstances: 17 },
+      },
+    ],
+  };
+  expect(
+    parsePlatformPlanCatalog(saved).plans.map((p) => [
+      p.id,
+      p.limits.workflowsPerProject,
+      p.limits.workflowSchedulesPerProject,
+      p.limits.workflowMaxConcurrentInstances,
+    ]),
+  ).toEqual([
+    ['free', 3, 1, 5],
+    ['solo', 12, 3, 25],
+    ['pro', 32, 10, 100],
+    ['sponsored', 0, 0, 0],
+    ['custom', 0, 0, 0],
+    ['team', 3, 1, 17],
+  ]);
 });

@@ -6282,6 +6282,29 @@ describe('platform installer', () => {
     expect(checkpoint).toHaveBeenLastCalledWith(failed);
   });
 
+  it('checks for Workflow state before a same-schema custom runtime removes support', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    const { managedWorkflows: _protocol, ...withoutWorkflows } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('existing Workflow resources'));
+    const deployWorker = vi.fn();
+    await expect(
+      installPlatform(upgradedPlan, secrets, upgraded.manifest, {
+        acquireDatabaseLifecycleLock: async () =>
+          Object.assign(async () => {}, {
+            assertWorkflowRollbackSafe: guard,
+          }),
+        claimDatabase,
+        client: upgradeClient,
+        deployWorker,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime: { ...current, manifest: withoutWorkflows, manifestSha256: 'f'.repeat(64) },
+      }),
+    ).rejects.toThrow('existing Workflow resources');
+    expect(guard).toHaveBeenCalledOnce();
+    expect(deployWorker).not.toHaveBeenCalled();
+  });
+
   it('rolls the database schema back and forward from recorded manifests', async () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const currentRuntime = resolvePlatformRuntime(getPlatformRuntimeDirectory());
@@ -6291,6 +6314,8 @@ describe('platform installer', () => {
       manifest: {
         ...currentRuntime.manifest,
         database: earlierDatabase,
+        managedWorkflows: undefined,
+        schemaVersion: 2 as const,
         platformVersion: '0.10.13-compatible',
       },
       manifestSha256: 'a'.repeat(64),
@@ -6323,10 +6348,12 @@ describe('platform installer', () => {
       },
     };
     const verifiedRollbackSchemas: Array<string> = [];
+    const checkWorkflows = vi.fn().mockResolvedValue(undefined);
     const rollbackResult = await installPlatform(upgradedPlan, secrets, rollbackStartingPoint, {
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           prepareSandboxDrain: async () => sandboxDrainPreparation('complete'),
+          assertWorkflowRollbackSafe: checkWorkflows,
           verifyDatabase: async (
             _runtimeDirectory: string,
             database: PlatformRuntimeDatabaseManifest,
@@ -6343,7 +6370,10 @@ describe('platform installer', () => {
       verifyHealth: async () => {},
     });
     expect(verifiedRollbackSchemas).toEqual([rollbackSource.manifest.database.schemaDigest]);
+    expect(checkWorkflows).toHaveBeenCalledOnce();
     expect(rollbackResult.manifest).toMatchObject({
+      managedWorkflows: 0,
+      schemaVersion: 1,
       databaseSchemaDigest: rollbackSource.manifest.database.schemaDigest,
       platformVersion: earlierRuntime.manifest.platformVersion,
       runtime: { manifestSha256: earlierRuntime.manifestSha256 },
@@ -6379,6 +6409,8 @@ describe('platform installer', () => {
     });
     expect(verifiedRollForwardSchemas).toEqual([rollbackSource.manifest.database.schemaDigest]);
     expect(rollForwardResult.manifest).toMatchObject({
+      managedWorkflows: 1,
+      schemaVersion: 2,
       databaseSchemaDigest: rollbackSource.manifest.database.schemaDigest,
       platformVersion: rollbackSource.manifest.platformVersion,
       runtime: { manifestSha256: rollbackSource.manifestSha256 },

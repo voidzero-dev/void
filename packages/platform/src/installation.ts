@@ -12,7 +12,7 @@ import {
   requiredString,
 } from './validate.ts';
 
-export const PLATFORM_INSTALLATION_SCHEMA_VERSION = 1 as const;
+export const PLATFORM_INSTALLATION_SCHEMA_VERSION = 2 as const;
 export const PLATFORM_DISABLED_KEY = '__void/platform/disabled/v1';
 export const PLATFORM_DISABLED_VALUE = 'disabled';
 export const PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY = '__void/platform/installation/v1';
@@ -169,6 +169,8 @@ export type PlatformInstallationManifest = Readonly<{
   deployment: PlatformDeploymentManifest;
   /** Last durable deployment execution protocol activated by the installer. */
   deploymentExecution?: 1;
+  /** Workflow support in the last activated runtime. Unrecorded on earlier installations. */
+  managedWorkflows?: 0 | 1;
   /** Desired domain while DNS/TLS activation is pending; current addressing remains live. */
   pendingDomain?: PlatformDeploymentManifest['application'];
   desiredState: 'enabled' | 'disabled';
@@ -180,7 +182,7 @@ export type PlatformInstallationManifest = Readonly<{
   resources: ReadonlyArray<InstallationResource>;
   runtime: PlatformRuntimeProvenance | null;
   safetyProtocols: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
-  schemaVersion: typeof PLATFORM_INSTALLATION_SCHEMA_VERSION;
+  schemaVersion: 1 | typeof PLATFORM_INSTALLATION_SCHEMA_VERSION;
   status: InstallationStatus;
   steps: ReadonlyArray<InstallationStep>;
   updatedAt: string;
@@ -346,7 +348,7 @@ export function createPlatformInstallationManifest(input: {
     resources: [],
     runtime: null,
     safetyProtocols: input.safetyProtocols ?? { sandboxDrain: 0 },
-    schemaVersion: PLATFORM_INSTALLATION_SCHEMA_VERSION,
+    schemaVersion: 1,
     status: 'draft',
     steps: [],
     updatedAt: createdAt,
@@ -446,7 +448,7 @@ export function recordInstallationStep(
 
 export function parsePlatformInstallationManifest(value: unknown): PlatformInstallationManifest {
   assertRecord(value, 'Platform installation manifest');
-  if (value.schemaVersion !== PLATFORM_INSTALLATION_SCHEMA_VERSION) {
+  if (value.schemaVersion !== 1 && value.schemaVersion !== PLATFORM_INSTALLATION_SCHEMA_VERSION) {
     throw new Error(
       `Unsupported platform installation schema version: ${String(value.schemaVersion)}.`,
     );
@@ -574,7 +576,20 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
       ? ([...next.steps].reverse().find((step) => step.key.startsWith('database-schema:'))
           ?.resultHash ?? null)
       : requiredString(value.databaseSchemaDigest, 'databaseSchemaDigest');
-  return { ...next, databaseSchemaDigest: recordedDatabaseSchemaDigest, updatedAt };
+  if (
+    value.managedWorkflows !== undefined &&
+    value.managedWorkflows !== 0 &&
+    value.managedWorkflows !== 1
+  ) {
+    throw new Error('Unsupported managed Workflow protocol.');
+  }
+  return {
+    ...next,
+    schemaVersion: value.schemaVersion,
+    ...(value.managedWorkflows !== undefined && { managedWorkflows: value.managedWorkflows }),
+    databaseSchemaDigest: recordedDatabaseSchemaDigest,
+    updatedAt,
+  };
 }
 
 function parseAuthenticationResources(
