@@ -1,4 +1,4 @@
-import type { QueryValues } from '../../pages/url.ts';
+import { getQueryParams } from 'hono/utils/url';
 import { flattenIssues } from '../../standard-schema.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { CloudContext } from './index.ts';
@@ -193,7 +193,7 @@ async function readBody(c: CloudContext): Promise<unknown> {
 export async function runValidation<V extends ValidatorSlots>(
   validators: V,
   c: CloudContext,
-  query?: QueryValues,
+  queryUrl?: string,
 ): Promise<ValidationSuccess<V> | ValidationFailure> {
   const input: Record<string, unknown> = {};
   const allIssues: Array<{
@@ -212,14 +212,16 @@ export async function runValidation<V extends ValidatorSlots>(
   }
 
   if (validators.query) {
-    const raw =
-      query ??
-      Object.fromEntries(
-        Object.entries(c.req.queries()).map(([key, values]) => [
-          key,
-          values.length === 1 ? values[0] : values,
-        ]),
-      );
+    const queries =
+      queryUrl === undefined
+        ? c.req.queries()
+        : (getQueryParams(queryUrl) as Record<string, Array<string>>);
+    const raw = Object.fromEntries(
+      Object.entries(queries).map(([key, values]) => [
+        key,
+        values.length === 1 ? values[0] : values,
+      ]),
+    );
     const result = await validateSlot(validators.query, raw);
     if (result.ok) {
       input.query = result.value;

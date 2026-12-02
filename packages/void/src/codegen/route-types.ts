@@ -225,7 +225,8 @@ export function generateRouteTypes(
     '    : T extends readonly unknown[] ? RouteQueryArrayOf<T> : RouteQueryItemOf<T>;',
     // Map each branch of a union input on its own, so a branch keeps its own keys.
     '  type RouteQueryFieldsOf<I> = I extends readonly unknown[] ? never',
-    '    : I extends object ? { [K in keyof I]: RouteQueryValueOf<I[K]> } : never;',
+    '    : I extends object ? keyof I extends never ? Record<string, never>',
+    '      : { [K in keyof I]: RouteQueryValueOf<I[K]> } : never;',
     // An `unknown` input (a preprocessed schema) names no keys, so any URL query fits.
     '  type PageQueryInputOf<S> = [S] extends [never] ? unknown',
     '    : S extends StandardSchemaV1',

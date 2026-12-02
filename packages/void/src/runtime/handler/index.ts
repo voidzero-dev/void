@@ -331,7 +331,7 @@ export namespace defineHandler {
       handler: (c: CloudContext, input: HandlerInput<V>) => R,
     ): TypedHandler<V, Exclude<Awaited<R>, Response>> => {
       const leaf: HandlerLeaf = async (c, validation) => {
-        const result = await runValidation(validators, c, validation?.query);
+        const result = await runValidation(validators, c, validation?.queryUrl);
         if (!result.ok) {
           return result.response;
         }

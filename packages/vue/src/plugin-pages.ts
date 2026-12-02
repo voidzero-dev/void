@@ -404,7 +404,22 @@ ${generateComponentManifest(scan, pagesDir)}
 
 const shared = reactive({});
 const params = reactive({});
-const query = reactive({});
+// Vue reserves properties such as hasOwnProperty on reactive records. Keep the
+// query unproxied by Vue and track replacement so existing consumers stay live.
+const queryState = shallowRef({ values: {} });
+const query = new Proxy({}, {
+  get: (_, key) => Reflect.get(queryState.value.values, key),
+  has: (_, key) => Reflect.has(queryState.value.values, key),
+  ownKeys: () => Reflect.ownKeys(queryState.value.values),
+  getOwnPropertyDescriptor(_, key) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(queryState.value.values, key);
+    return descriptor && { ...descriptor, configurable: true };
+  },
+  set: () => false,
+  defineProperty: () => false,
+  deleteProperty: () => false,
+  preventExtensions: () => false,
+});
 const currentComponent = shallowRef(null);
 const currentLayouts = shallowRef([]);
 const currentProps = shallowRef({});
@@ -434,7 +449,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         if (!options?.preserveState) currentPageKey.value++;
         replaceRecord(shared, pageData.shared || {});
         replaceRecord(params, pageData.params || {});
-        replaceRecord(query, pageData.query || {});
+        queryState.value = { values: pageData.query || {} };
         currentProps.value = pageData.props;
         currentLayouts.value = layouts;
         currentComponent.value = comp;
@@ -465,7 +480,7 @@ setActionRouter(reactiveRouter);
 
 Object.assign(shared, initialPageData.shared || {});
 replaceRecord(params, initialPageData.params || {});
-replaceRecord(query, initialPageData.query || {});
+queryState.value = { values: initialPageData.query || {} };
 currentPageId = initialPageData.component;
 currentProps.value = initialPageData.props;
 currentComponent.value = initialComponent;

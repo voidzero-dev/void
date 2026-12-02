@@ -1094,13 +1094,13 @@ describe('handlePageMutation', () => {
         vendor: 'test',
         validate(value: unknown) {
           const params = value as Record<string, string>;
-          return Object.keys(params).length === 1 && params.page === '2'
-            ? { value: { page: 2 } }
-            : { issues: [{ message: 'Expected only the page parameter' }] };
+          return Object.keys(params).length === 2 && params.page === '2' && params.term === '%FF'
+            ? { value: { page: 2, term: params.term } }
+            : { issues: [{ message: 'Expected the same page and term parameters as on GET' }] };
         },
       },
     } satisfies StandardSchemaV1;
-    const c = await createTestContext('POST', '/books?delete&page=2', {
+    const c = await createTestContext('POST', '/books?delete&page=2&term=%FF', {
       headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
     });
     markActionKey(c.req.raw);
@@ -1116,7 +1116,7 @@ describe('handlePageMutation', () => {
       { exposeQuery: true },
     );
     expect(response.status).toBe(200);
-    expect((await json<PageResponse>(response)).query).toEqual({ page: 2 });
+    expect((await json<PageResponse>(response)).query).toEqual({ page: 2, term: '%FF' });
   });
 
   it("never hands the page the action's validated query", async () => {

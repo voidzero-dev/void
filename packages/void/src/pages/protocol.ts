@@ -23,7 +23,7 @@ import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
 import type { DevCssAsset, PageRenderMode } from './types.ts';
-import { decodePagePath, groupQueryValues, pageUrlQuery } from './url.ts';
+import { decodePagePath, pageUrlQuery } from './url.ts';
 import { ValidationError } from './validation-error.ts';
 
 export { ValidationError };
@@ -457,12 +457,16 @@ async function runLoader(
   return runPageHandler(handler, c, async (leaf) => {
     let result: unknown;
     let validatedQuery: ValidatedPageQuery | undefined;
+    let queryUrl: string | undefined;
+    if (options?.withoutActionKey) {
+      // Strip the selector before validation. The remaining query is decoded
+      // the same way as on a GET.
+      const url = new URL(c.req.url);
+      url.search = searchWithoutActionKey(url.search);
+      queryUrl = url.href;
+    }
     const validation: LoaderValidationOptions = {
-      // The action chooses its handler using the first key. The loader reruns
-      // with the rest of the destination's query, as it would on a GET.
-      query: options?.withoutActionKey
-        ? groupQueryValues(new URLSearchParams(searchWithoutActionKey(new URL(c.req.url).search)))
-        : undefined,
+      queryUrl,
       onQuery: options?.exposeQuery
         ? (schema, value) => {
             validatedQuery = { schema, value };

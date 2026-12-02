@@ -431,6 +431,22 @@ it('requires multiple URL values for array inputs', () => {
   expectClean(result, result);
 });
 
+it('allows an empty query schema without accepting strings or unexpected keys', () => {
+  const result = typecheck([page('/empty', 'empty.server.ts')], {
+    'pages/empty.server.ts': pageWithSchema('{}', '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "routeUrl('/empty');",
+      "routeUrl('/empty', { query: {} });",
+      '// @ts-expect-error query must be a record',
+      "routeUrl('/empty', { query: 'abc' });",
+      '// @ts-expect-error the schema declares no query keys',
+      "routeUrl('/empty', { query: { typo: 1 } });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
 it('keeps each branch of a union schema input', () => {
   const union = "{ kind: 'id'; id: string } | { kind: 'slug'; slug: string }";
   const result = typecheck([page('/item', 'item.server.ts')], {

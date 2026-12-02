@@ -1,4 +1,3 @@
-import type { QueryValues } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 // Internal: not part of the package exports. `defineHandler(middleware..., leaf)`
 // records its middleware and leaf here so page loaders and actions can build the
@@ -7,7 +6,7 @@ import type { CloudContext } from './index.ts';
 
 type Middleware = (c: CloudContext, next: () => Promise<void>) => unknown;
 export type LoaderValidationOptions = {
-  query?: QueryValues;
+  queryUrl?: string;
   onQuery?: (schema: StandardSchemaV1, value: unknown) => void;
 };
 export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions) => unknown;
