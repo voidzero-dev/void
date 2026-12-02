@@ -167,6 +167,7 @@ describe('void/image', () => {
     'async template': 'html`<div>${promise}</div>`',
     // `<p>{promise}</p>` and a nested `<><div><p>{promise}</p></div></>` in TSX.
     'JSX child': "jsx('p', { children: promise })",
+    'JSX attribute': "jsx('img', { alt: promise })",
     'component children prop':
       "createElement(({children}) => createElement('p', null, children), {children: promise})",
     'nested JSX child':

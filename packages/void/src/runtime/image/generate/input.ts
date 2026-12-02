@@ -24,6 +24,11 @@ function prepareValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
 
   let result: unknown = value;
   if (value instanceof Promise) {
+    if (Object.hasOwn(value, 'toString')) {
+      // Hono CSS values are promises with their own string representation and stylesheet metadata.
+      value.catch(ignore);
+      return value;
+    }
     const pending = value.then((resolved: unknown) => prepareValue(resolved, seen));
     pending.catch(ignore);
     result = pending;
@@ -36,6 +41,13 @@ function prepareValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
     const children = prepareValue(value.children, seen);
     let props = value.props;
     for (const [key, prop] of Object.entries(value.props)) {
+      if (key !== 'children') {
+        // Attribute callbacks (for example hono/css) use the enclosing document's render context.
+        if (prop instanceof Promise) {
+          prop.catch(ignore);
+        }
+        continue;
+      }
       const prepared = prepareValue(prop, seen);
       if (prepared !== prop) {
         if (props === value.props) {
