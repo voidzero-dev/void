@@ -75,13 +75,26 @@ export function createBareVoidRedirectPlugin(): Plugin {
   };
 }
 
-/** Preserve route-miss identity across Hono's bodyless compression copy. */
+/**
+ * Replace Hono's compress() in server code. In workerd it does nothing: the runtime compresses
+ * each response by its Content-Encoding header, so a body that compress() already compressed
+ * would be compressed twice, and Cloudflare compresses responses for clients that accept it.
+ * Elsewhere it keeps route-miss identity across compress()'s bodyless HEAD copy.
+ */
 export function createHonoCompressionPlugin(
   routingRuntime: string = fileURLToPath(import.meta.resolve('#self/runtime/routing')),
 ): Plugin {
   const prefix = '\0void:hono-compress:';
   return {
     name: 'void:hono-compression',
+    configEnvironment(name) {
+      if (name === 'client') {
+        return;
+      }
+      // The dependency optimizer bundles installed packages without plugins. Keep hono/compress
+      // out of those bundles, so a package that imports it gets the module below.
+      return { optimizeDeps: { exclude: ['hono/compress'] } };
+    },
     resolveId: {
       order: 'pre',
       filter: { id: /^hono\/compress$/ },
@@ -98,6 +111,12 @@ export function createHonoCompressionPlugin(
     load(id) {
       if (id.startsWith(prefix)) {
         const original = JSON.stringify(id.slice(prefix.length));
+        if (this.environment.config.resolve.conditions.includes('workerd')) {
+          return `
+            export * from ${original};
+            export const compress = () => (c, next) => next();
+          `;
+        }
         return `
           export * from ${original};
           import { compress as honoCompress } from ${original};

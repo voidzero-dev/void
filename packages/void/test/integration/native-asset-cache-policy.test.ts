@@ -293,6 +293,8 @@ beforeAll(async () => {
     root: join(import.meta.dirname, '../..'),
     configFile: false,
     logLevel: 'silent',
+    // Without the `workerd` condition the plugin keeps Hono's compress(), so the compressed
+    // mode follows route misses through it.
     plugins: [createHonoCompressionPlugin(runtimeSource('routing/index.ts'))],
     resolve: { dedupe: ['hono'] },
     ssr: { noExternal: true },
