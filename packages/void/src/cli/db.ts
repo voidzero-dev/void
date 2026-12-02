@@ -101,8 +101,31 @@ function configuredD1Binding(root: string): string {
   return resolveBindingNames(readConfig(root).inference?.bindings)?.d1 ?? 'DB';
 }
 
+// Drizzle Kit applies a push when Escape answers its confirmation (drizzle-team/drizzle-orm#6745).
+// While its prompt reads keys, cancel on Escape, also when Node reads it together with the next key.
+const DRIZZLE_PUSH_SCRIPT = String.raw`
+const { writeSync } = require('node:fs');
+const { stdin, stdout } = process;
+stdin.on('keypress', (_, key) => {
+  const sequence = key?.sequence;
+  if (!stdin.isRaw || !sequence?.startsWith('\x1b')) return;
+  if (key.code && !sequence.startsWith('\x1b\x1b')) return;
+  stdin.setRawMode(false);
+  writeSync(stdout.fd, '\x1b[?25h\nDatabase schema push cancelled.\n');
+  process.exit(1);
+});
+// Let Kit start reading stdin when it shows the prompt.
+stdin.pause();
+require(process.argv[1]);
+`;
+
 function runDrizzleKit(root: string, args: Array<string>): void {
-  execFileSync(process.execPath, [drizzleKitBin, ...args], {
+  const kitArgs = [drizzleKitBin, ...args];
+  const nodeArgs =
+    args[0] === 'push' && process.stdin.isTTY
+      ? ['--input-type=commonjs', '--eval', DRIZZLE_PUSH_SCRIPT, '--', ...kitArgs]
+      : kitArgs;
+  execFileSync(process.execPath, nodeArgs, {
     cwd: root,
     stdio: 'inherit',
   });
