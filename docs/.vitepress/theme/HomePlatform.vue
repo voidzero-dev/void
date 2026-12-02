@@ -23,7 +23,7 @@ const featureAnimations = {
     >
       <div class="px-5 py-6 md:p-10 flex flex-col justify-between gap-15">
         <div class="flex flex-col gap-5">
-          <Icon :icon="feature.iconify" class="size-5 text-electric" aria-hidden="true" />
+          <Icon :icon="feature.iconify" class="size-5 text-(--color-brand)" aria-hidden="true" />
           <h3 :id="feature.id" class="text-primary text-xl md:text-3xl">{{ feature.title }}</h3>
           <p class="max-w-[25rem] text-primary/70 text-base text-pretty">{{ feature.details }}</p>
           <ul class="checkmark-list">
@@ -75,6 +75,9 @@ const featureAnimations = {
 
 <style scoped>
 .platform-features {
+  /* The theme sets the brand colour for the whole page, and the home page is dark,
+     so this white section uses the Void variant's light-mode brand colour. */
+  --color-brand: #a800c2;
   background: var(--color-white);
   color: var(--color-primary);
 }
@@ -85,7 +88,7 @@ const featureAnimations = {
 }
 
 .platform-resources-background {
-  background: var(--color-wine) url('./assets/backgrounds/viteplus.jpg') center / cover;
+  background: var(--color-wine) url('./assets/backgrounds/void.jpg') center / cover;
   overflow: hidden;
 }
 

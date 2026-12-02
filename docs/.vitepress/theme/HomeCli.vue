@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
       </p>
     </div>
 
-    <div ref="stage" class="wrapper border-t border-nickel terminal-background cli-stage">
+    <div ref="stage" class="wrapper border-t border-nickel cli-stage">
       <TabsRoot :model-value="selected" class="cli-terminal" @update:model-value="choose">
         <TabsContent :key="demo.id" :value="demo.id" class="cli-panel">
           <TerminalPlayer
@@ -205,7 +205,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   height: 640px;
   padding: 112px 40px 0;
-  background-color: var(--color-wine);
+  background: var(--color-wine) url('@assets/void/footer-background.jpg') center / cover;
   overflow: clip;
 }
 .cli-terminal {
