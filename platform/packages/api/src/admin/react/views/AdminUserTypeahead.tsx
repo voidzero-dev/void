@@ -53,7 +53,14 @@ export function AdminUserTypeahead({
       searchSource={source}
       value={selected}
       onChange={onChange}
-      onChangeQuery={() => onChange(null)}
+      // Typing drops the earlier pick so the form never submits a user the
+      // field no longer shows. A pick itself reports an empty query right after
+      // `onChange(item)`; clearing on that would undo the pick.
+      onChangeQuery={(query: string) => {
+        if (query !== '') {
+          onChange(null);
+        }
+      }}
       renderItem={(item: AdminUserSuggestion) => (
         <TypeaheadItem item={item} description={item.auxiliaryData?.description} />
       )}
