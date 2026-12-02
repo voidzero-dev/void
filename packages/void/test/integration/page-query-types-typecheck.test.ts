@@ -564,6 +564,23 @@ it('only permits keys shared by both typed paths in a union', () => {
   expectClean(result, result);
 });
 
+it('uses the closed query shape when another route in the union allows any key', () => {
+  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
+    'pages/a.server.ts': pageWithSchema("Record<string, 'on' | 'off'>", '{}'),
+    'pages/b.server.ts': pageWithSchema("{ q: 'on' | 'auto' }", '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "declare const path: '/a' | '/b';",
+      "routeUrl(path, { query: { q: 'on' } });",
+      '// @ts-expect-error /b has no debug key',
+      "routeUrl(path, { query: { q: 'on', debug: 'off' } });",
+      '// @ts-expect-error /a rejects the auto value',
+      "routeUrl(path, { query: { q: 'auto' } });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
 it('only accepts null for query fields that can be omitted', () => {
   const result = typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema('{ q: string | null; detail?: string | null }', '{}'),
@@ -572,6 +589,18 @@ it('only accepts null for query fields that can be omitted', () => {
       "routeUrl('/search', { query: { q: 'word', detail: null } });",
       '// @ts-expect-error null omits the required q key',
       "routeUrl('/search', { query: { q: null } });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('can omit an optional dictionary key with a null value', () => {
+  const result = typecheck([page('/search', 'search.server.ts')], {
+    'pages/search.server.ts': pageWithSchema('Record<string, string | null>', '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "routeUrl('/search');",
+      "routeUrl('/search', { query: { tag: null } });",
     ].join('\n'),
   });
   expectClean(result, result);

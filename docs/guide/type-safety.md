@@ -260,7 +260,7 @@ export const loader = defineHandler.withValidator({ query })(async (c, { query }
 });
 ```
 
-`routeUrl()`, `router.visit()`, and `c.redirect()` check their `query` against that schema. A key outside it, a value outside it, or a missing required key is a type error:
+`routeUrl()`, `router.visit()`, and `c.redirect()` check query values and required keys against that schema. Inline query objects also catch unknown keys:
 
 ```ts
 import { routeUrl } from 'void/routes';
