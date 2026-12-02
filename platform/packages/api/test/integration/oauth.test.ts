@@ -294,9 +294,15 @@ describe('registered OAuth applications', () => {
     expect((await create(old.access_token)).status).toBe(403);
     const { token } = await connect({ scope: 'profile preview:deploy' });
     expect(token.scope).toBe('profile preview:deploy');
+    const fetchPolicy = vi.fn(async (_req: Request) => Response.json({ ok: true }));
+    vi.spyOn(env.USAGE_COUNTER, 'get').mockReturnValue({ fetch: fetchPolicy } as never);
     const created = await create(token.access_token);
     expect(created.status).toBe(201);
     const preview = await created.json<{ project_id: string }>();
+    const policy = fetchPolicy.mock.calls.find(
+      ([req]) => new URL(req.url).pathname === '/ensure-project',
+    )?.[0];
+    expect(await policy?.json()).toMatchObject({ projectId: preview.project_id, userId: user.id });
     expect(
       (await (await create(token.access_token)).json<{ project_id: string }>()).project_id,
     ).toBe(preview.project_id);

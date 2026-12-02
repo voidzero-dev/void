@@ -35,6 +35,7 @@ vi.mock('../../src/db.ts', () => ({
     ids.map((id) => ({ id, user_id: 'u1', slug: id })),
   ),
   getProjectOwnershipPeriodsByProjectIds: vi.fn(async () => []),
+  getOpenProjectOwnershipPeriodsByProjectIds: vi.fn(async () => []),
   // routing.ts (imported transitively via setProjectsRoutingSuspension) reads a
   // project's active domains here. Default to none so request-suspension tests
   // that don't seed domains keep their slug-only behaviour.
@@ -2815,6 +2816,47 @@ describe('UsageCounter Browser Run metering', () => {
 
     expect(res.status).toBe(200);
     expect(kv.store.get('browser-rate:p3')).toBe('1');
+  });
+
+  it('applies an existing monthly block when ordinary usage first discovers a project', async () => {
+    const { counter, kv } = makeCounter({
+      ownerUserId: 'u1',
+      browserSuspended: true,
+      projectSlugs: { p1: 'p1' },
+    });
+    await counter.fetch(
+      recordRequest(
+        [{ projectId: 'p2', userId: 'u1', slug: 'new-project', requests: 1, responseBytes: 0 }],
+        'u1',
+      ),
+    );
+    expect(kv.store.get('browser-block:p2')).toBe('1');
+    expect(kv.calls.filter(([, key]) => key === 'browser-block:p1')).toEqual([]);
+  });
+
+  it('publishes account policy before a new project renders, without republishing on deploy', async () => {
+    const { counter, kv } = makeCounter({ ownerUserId: 'u1', browserSuspended: true });
+    const ensure = () =>
+      counter.fetch(
+        new Request('https://do/ensure-project', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectId: 'p3',
+            slug: 'p3',
+            userId: 'u1',
+            ownershipStartedAt: '2026-01-01T00:00:00Z',
+            billingPeriodStart: '2026-01-01T00:00:00Z',
+          }),
+        }),
+      );
+    expect((await ensure()).status).toBe(200);
+    expect((await ensure()).status).toBe(200);
+    expect(kv.calls.filter(([, key]) => key === 'browser-block:p3')).toEqual([
+      ['put', 'browser-block:p3', '1'],
+    ]);
+    expect(kv.calls.filter(([, key]) => key === 'browser-rate:p3')).toEqual([
+      ['put', 'browser-rate:p3', '300'],
+    ]);
   });
 
   it('blocks a project attached while the account is over its allowance', async () => {

@@ -3,6 +3,7 @@ import {
   createDb,
   getUser,
   getProjectOwnershipPeriodsByProjectIds,
+  getOpenProjectOwnershipPeriodsByProjectIds,
   getProjectsByIds,
   suspendUser,
   unsuspendUserIfReason,
@@ -305,8 +306,8 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     if (request.method === 'POST' && path === '/init') {
       return this.handleInit(request);
     }
-    if (request.method === 'POST' && path === '/attach-project') {
-      return this.handleAttachProject(request);
+    if (request.method === 'POST' && (path === '/attach-project' || path === '/ensure-project')) {
+      return this.handleAttachProject(request, path === '/ensure-project');
     }
     if (request.method === 'POST' && path === '/detach-project') {
       return this.handleDetachProject(request);
@@ -484,7 +485,13 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       state.sandboxRuntimeSuspended = true;
     }
 
-    if (evaluateBrowserRuntimeLimit(state, limits) && !state.browserSuspended) {
+    if (state.browserSuspended) {
+      await settleWrites(
+        [...approvedAttachments].map((id) =>
+          setProjectUsageBlock(this.env.ROUTING, getDb(), 'browser', id, body.userId, true),
+        ),
+      );
+    } else if (evaluateBrowserRuntimeLimit(state, limits)) {
       const ownedProjects = await this.ownedProjects(getDb(), state.projectSlugs, body.userId);
       await settleWrites(
         ownedProjects.map((project) =>
@@ -638,7 +645,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     return Response.json({ ok: true });
   }
 
-  private async handleAttachProject(request: Request): Promise<Response> {
+  private async handleAttachProject(request: Request, onlyIfMissing: boolean): Promise<Response> {
     const body = await request.json<{
       projectId: string;
       slug: string;
@@ -674,6 +681,17 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     // Ownership transfer requests may have waited behind a concurrent plan
     // change. PostgreSQL is authoritative; never restore the caller's stale
     // pre-transfer snapshot into this counter.
+    const unchangedPeriod =
+      state.billingPeriodInitialized &&
+      Date.parse(state.billingPeriodStart) === Date.parse(body.billingPeriodStart ?? '');
+    if (
+      onlyIfMissing &&
+      unchangedPeriod &&
+      state.plan === owner.plan &&
+      Object.hasOwn(state.projectSlugs, body.projectId)
+    ) {
+      return Response.json({ ok: true });
+    }
     state.plan = owner.plan;
     if (body.billingPeriodStart !== undefined) {
       await this.syncBillingPeriod(state, body.billingPeriodStart, owner.plan);
@@ -705,7 +723,12 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       return Response.json({ error: 'project owner changed' }, { status: 409 });
     }
     state.projectSlugs[body.projectId] = body.slug;
-    state.projectOwnershipStarts[body.projectId] = body.ownershipStartedAt;
+    const ownershipStart = onlyIfMissing
+      ? (await getOpenProjectOwnershipPeriodsByProjectIds(db, [body.projectId])).find(
+          (period) => period.owner_user_id === state.ownerUserId,
+        )?.starts_at
+      : body.ownershipStartedAt;
+    state.projectOwnershipStarts[body.projectId] = ownershipStart ?? body.ownershipStartedAt;
     if (state.requestsSuspended) {
       await this.suspendProjects(
         db,

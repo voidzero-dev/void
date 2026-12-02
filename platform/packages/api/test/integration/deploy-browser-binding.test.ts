@@ -135,6 +135,18 @@ describe('Browser Run binding in managed deployments', () => {
     }
   });
 
+  it('does not upload a browser binding until the account counter confirms project policy', async () => {
+    const fetchPolicy = vi.fn(async (req: Request) =>
+      new URL(req.url).pathname === '/ensure-project'
+        ? new Response(null, { status: 503 })
+        : Response.json({}),
+    );
+    vi.spyOn(env.USAGE_COUNTER, 'get').mockReturnValue({ fetch: fetchPolicy } as never);
+    const result = await deploy({ version: 6, bindings: { browser: 'BROWSER' } });
+    expect(result.body).toContain('Could not initialize project usage policy');
+    expect(result.uploads).toEqual([]);
+  });
+
   it('refuses a project secret that would shadow the Browser Run binding', async () => {
     const result = await deploy(
       { version: 6, bindings: { browser: 'BROWSER' } },
