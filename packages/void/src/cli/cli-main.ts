@@ -8,7 +8,7 @@ import { parseDeployArgs } from './args.ts';
 import { authSubcommands, parseAuthArgs } from './auth-args.ts';
 import { buildSubcommands, parseBuildArgs } from './build-args.ts';
 import { cloudflareSubcommands, parseCloudflareArgs } from './cloudflare-args.ts';
-import { formatCloudflareUserMessage } from './cloudflare-user-output.ts';
+import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { parseConnectArgs } from './connect-args.ts';
 import { dbSubcommands, parseDbArgs } from './db-args.ts';
 import { domainSubcommands, parseDomainArgs } from './domain-args.ts';
@@ -18,6 +18,7 @@ import { genSubcommands, parseGenArgs } from './gen-args.ts';
 import { githubSubcommands, parseGithubArgs } from './github-args.ts';
 import { getHelpPath, printGlobalHelp, printHelpPage, printVoidHeader } from './help.ts';
 import { parseInfoArgs } from './info-args.ts';
+import { PromptInputClosedError } from './interactive-prompts.ts';
 import { operatorGroups } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
 import { formatUrl, pc } from './output.ts';
@@ -88,7 +89,10 @@ async function runSubcommandGroup<T>(
       await run(root, parsed);
     }
   } catch (err) {
-    if (command === 'platform' && args.includes('--json')) {
+    if (
+      (command === 'platform' || err instanceof PromptInputClosedError) &&
+      args.includes('--json')
+    ) {
       console.error(
         JSON.stringify(
           err instanceof OperatorClientError
@@ -130,6 +134,8 @@ async function runSubcommandGroup<T>(
           ? `${platformMessage}\n${isPartialResult(err) ? 'Partial result' : 'Details'}:\n${JSON.stringify(err.details, null, 2)}`
           : platformMessage,
       );
+    } else if (err instanceof PromptInputClosedError) {
+      console.error(message);
     } else {
       // A command printing JSON keeps stdout for its result.
       log.error(message, args.includes('--json') ? { output: process.stderr } : undefined);
@@ -193,8 +199,8 @@ const subcommandGroups = {
   db: () =>
     runSubcommandGroup('db', dbSubcommands, parseDbArgs, async (root, parsed) => {
       if (parsed.action === 'execute' && parsed.json) {
-        const { runDbExecuteProcess } = await import('./db-execute-process.ts');
-        await runDbExecuteProcess(root, args);
+        const { runJsonCommandProcess } = await import('./json-command-process.ts');
+        await runJsonCommandProcess(root, args);
       } else {
         const { runDbCommand } = await import('./db.ts');
         await runDbCommand(root, parsed);
@@ -235,15 +241,23 @@ if (helpPath) {
   try {
     deployArgs = parseDeployArgs(args.slice(1));
   } catch (err) {
-    log.error(formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)));
+    log.error(
+      formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)),
+      args.includes('--json') ? { output: process.stderr } : undefined,
+    );
     process.exit(1);
   }
 
-  const { runDeploy } = await import('./deploy.ts');
-  await runDeploy(root, deployArgs).catch((err: unknown) => {
-    log.error(formatCloudflareUserMessage(err instanceof Error ? err.message : String(err)));
-    process.exit(1);
-  });
+  if (deployArgs.json) {
+    const { runJsonCommandProcess } = await import('./json-command-process.ts');
+    await runJsonCommandProcess(root, args);
+  } else {
+    const { runDeploy } = await import('./deploy.ts');
+    await runDeploy(root, deployArgs).catch((err: unknown) => {
+      logCloudflareUserError(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+  }
 } else if (command === 'connect') {
   await (async () => {
     const parsed = parseConnectArgs(args.slice(1));
@@ -352,7 +366,7 @@ if (helpPath) {
     },
     {
       name: 'project',
-      hint: 'status | link | list | team | token | zero-trust | security | logs | requests | rollback | cancel | delete | purge-cache',
+      hint: 'status | link | list | team | token | zero-trust | security | logs | requests | rollback | preview | cancel | delete | purge-cache',
       description: 'Manage projects, teams, deployments, and scoped CI credentials',
     },
     { name: 'secret', hint: 'list | put | delete | sync', description: 'Manage project secrets' },

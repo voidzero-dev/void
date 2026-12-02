@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
-import { relative } from 'pathslash';
+import { basename, relative } from 'pathslash';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
-import type { NotFoundHandling } from '../config.ts';
+import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
 import type { MigrationPlanBundle } from '../migrations/plan.ts';
 import { createBoundaryManifest } from '../pages/boundary-plans.ts';
 import { resolveLayoutIds } from '../pages/layout-resolution.ts';
@@ -30,6 +30,7 @@ export type AuthCompileOptions = {
   authConfigPath: string | null;
   authDatabasePath: string;
   authSchemaPath: string;
+  authDateType?: MySqlAuthDateType;
   dialect: 'sqlite' | 'postgresql' | 'mysql';
   providers: Array<VoidAuthProvider> | null;
 };
@@ -1056,6 +1057,37 @@ function compilePageRoutes(
     ];
   }
   lines.push('const __loadPagesManifest = __createManifestLoader();');
+  // A boundary's optional `.server` companion supplies head(); its module loads only when that boundary renders.
+  const boundaryHeadLoaders: Record<string, string> = {};
+  const boundaryHeadModules = new Map<string, string>();
+  for (const plan of Object.values(boundaryManifest.plans)) {
+    const serverPath = scan.pages.boundaries?.find(
+      (boundary) => boundary.filePath === plan.filePath,
+    )?.serverPath;
+    if (!serverPath) {
+      continue;
+    }
+    let loader = boundaryHeadModules.get(serverPath);
+    if (!loader) {
+      loader = `__boundaryHead${boundaryHeadModules.size}`;
+      boundaryHeadModules.set(serverPath, loader);
+      lines.push(
+        `const ${loader} = __createModuleLoader(() => import(${JSON.stringify(`${pages.pagesDir}/${serverPath}`)}));`,
+      );
+    }
+    boundaryHeadLoaders[plan.id] = loader;
+  }
+  // Emitted once and shared by reference, so route count doesn't multiply its size.
+  if (boundaryHeadModules.size) {
+    lines.push(
+      `const __voidBoundaryHeads = { ${Object.entries(boundaryHeadLoaders)
+        .map(([id, loader]) => `${JSON.stringify(id)}: ${loader}`)
+        .join(', ')} };`,
+    );
+  }
+  const boundaryHeadsOption = boundaryHeadModules.size
+    ? 'boundaryHeads: __voidBoundaryHeads, '
+    : '';
   const assetMetadata = {
     pageCssKeys,
     devRootPhases: options.dev ? pageDevRootPhases : undefined,
@@ -1074,7 +1106,7 @@ function compilePageRoutes(
   if (boundaryManifest.root) {
     const island = scan.pages.pages.length > 0 && scan.pages.pages.every((page) => page.island);
     lines.push(
-      `const __voidRootNotFoundOptions = { componentId: ${JSON.stringify(boundaryManifest.root)}, load: async () => ({ loader: () => new Response(null, { status: 404 }) }), render: ${island ? 'renderIslandPage' : 'renderPage'}, assets: ${island && pages.islandClientEntryId ? 'getIslandsAssetTags' : 'getPagesAssetTags'}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: island ? 'island' : 'server', dev: options.dev === true, boundaries: { notFound: boundaryManifest.root, errors: boundaryManifest.rootErrors ?? [] } })} }; const __voidRootNotFound = __createPageGetHandler(__voidRootNotFoundOptions); export const __voidRenderStaticNotFound = __createStaticNotFound({ ...__voidRootNotFoundOptions, render: renderPage, assets: getPagesAssetTags });`,
+      `const __voidRootNotFoundOptions = { ${boundaryHeadsOption}componentId: ${JSON.stringify(boundaryManifest.root)}, load: async () => ({ loader: () => new Response(null, { status: 404 }) }), render: ${island ? 'renderIslandPage' : 'renderPage'}, assets: ${island && pages.islandClientEntryId ? 'getIslandsAssetTags' : 'getPagesAssetTags'}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: island ? 'island' : 'server', dev: options.dev === true, boundaries: { notFound: boundaryManifest.root, errors: boundaryManifest.rootErrors ?? [] } })} }; const __voidRootNotFound = __createPageGetHandler(__voidRootNotFoundOptions); export const __voidRenderStaticNotFound = __createStaticNotFound({ ...__voidRootNotFoundOptions, render: renderPage, assets: getPagesAssetTags });`,
     );
   }
 
@@ -1120,7 +1152,7 @@ function compilePageRoutes(
     const pattern = trailingCatchAll ? page.pattern.slice(0, -1) : page.pattern;
     const catchAllParam = page.pattern.match(/:([^/{}]+)\{\.\+\}\/$/)?.[1];
     const middlewareBoundaries = `middlewareBoundaries: ${JSON.stringify({ notFound: boundaryManifest.root, errors: (boundaryManifest.pages[page.componentId]?.errors ?? []).filter((id) => !boundaryManifest.plans[id].directory) })}, `;
-    const routeOptions = `{ ${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
+    const routeOptions = `{ ${boundaryHeadsOption}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
     lines.push(`app.get(${JSON.stringify(pattern)}, __createPageGetHandler(${routeOptions}));`);
     if (page.methods.includes('action') || page.methods.includes('actions')) {
       lines.push(
@@ -1198,13 +1230,23 @@ export interface WorkerEntryOptions {
    * imported from `filePath`, bound to `bindingName`, and re-exported as
    * `className` so wrangler's `durable_objects.bindings` can find it.
    */
-  durableObjects?: Array<{
-    bindingName: string;
-    className: string;
-    filePath: string;
-    name?: string;
-  }>;
+  durableObjects?: Array<ResourceModuleEntry>;
+  /**
+   * Workflow definitions (`workflows/` directory). Each entry is imported from
+   * `filePath`, bound to `bindingName`, and re-exported as `className` so
+   * the Cloudflare `workflows` config can find it.
+   */
+  workflows?: Array<ResourceModuleEntry>;
 }
+
+type ResourceModuleEntry = {
+  bindingName: string;
+  className: string;
+  filePath: string;
+  /** Path relative to the convention directory, for error messages. Defaults to the file name. */
+  relativePath?: string;
+  name?: string;
+};
 
 /**
  * Generate the Worker entry module code.
@@ -1239,6 +1281,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     isr,
     notFound = 'none',
     durableObjects = [],
+    workflows = [],
   } = options;
   const remotePath = remote?.remotePath;
   const remoteBindingNames = JSON.stringify(remote?.bindingNames);
@@ -1281,18 +1324,40 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
       ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
       : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
     : '';
-  const durableObjectImports = durableObjects
-    .map(
-      ({ filePath }, index) =>
-        `import __voidDurableObject${index} from ${JSON.stringify(filePath)};`,
-    )
-    .join('\n');
-  const durableObjectExports = durableObjects
-    .map(
-      ({ bindingName, className, name }, index) =>
-        `__voidDurableObject${index}.__bind(${JSON.stringify(bindingName)}${name !== undefined ? `, ${JSON.stringify(name)}` : ''});\nexport const ${className} = __voidDurableObject${index}.class;`,
-    )
-    .join('\n');
+  const workflowOptions = [
+    isr && 'isrDeploymentId: __VOID_ISR_DEPLOYMENT_ID',
+    envSchemaModule && 'validateEnv: _validateEnvOnce',
+    remotePath && `remoteEnv: (env) => ${createRemoteEnvCall}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const workflowEntryImport = workflows.length
+    ? `import { createWorkflowEntrypoint as __createWorkflowEntrypoint } from ${JSON.stringify(fileURLToPath(import.meta.resolve('#self/runtime/workflow-entry')))};\n`
+    : '';
+  function resourceExports(
+    entries: Array<ResourceModuleEntry>,
+    directory: 'workflows' | 'durable-objects',
+  ) {
+    const workflow = directory === 'workflows';
+    const prefix = workflow ? 'workflows' : 'durable';
+    const helpers = workflow
+      ? 'defineWorkflow() or defineWorkflowEntrypoint()'
+      : 'defineDurableState() or defineDurableObject()';
+    return entries
+      .map(({ bindingName, className, filePath, relativePath, name }, index) => {
+        const local = (workflow ? '__voidWorkflow' : '__voidDurableObject') + index;
+        const file = relativePath ?? basename(filePath.replaceAll('\\', '/'));
+        const message = `${prefix}: ${directory}/${file} must default-export ${helpers}.`;
+        const resourceClass = `${local}.class`;
+        // Namespace imports let the startup guard diagnose a missing default export.
+        return `import * as ${local}Module from ${JSON.stringify(filePath)};
+const ${local} = ${local}Module.default;
+if (typeof ${local}?.__bind !== "function") throw new Error(${JSON.stringify(message)});
+${local}.__bind(${JSON.stringify(bindingName)}${name === undefined ? '' : ', ' + JSON.stringify(name)});
+export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceClass}, { ${workflowOptions} })` : resourceClass};`;
+      })
+      .join('\n');
+  }
   const runtimeEnvImport = `import { withRuntimeEnv } from ${JSON.stringify(runtimeEnvPath)};\n`;
   const remoteImport = remote
     ? `import { createRemoteEnv } from ${JSON.stringify(remote.remotePath)};\n`
@@ -1431,7 +1496,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 `
     : '';
   return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
-${durableObjectImports}\n${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
+${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
 ${emailHandler}
@@ -1439,7 +1504,8 @@ ${emailReceiptHandler}
 ${queueFunction}${webSocketClasses.map((name) => `export { ${name} };`).join('\n')}
 ${liveExport}
 ${sandboxExport}
-${durableObjectExports}
+${resourceExports(durableObjects, 'durable-objects')}
+${resourceExports(workflows, 'workflows')}
 ${entryClass}`;
 }
 

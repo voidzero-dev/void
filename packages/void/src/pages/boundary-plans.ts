@@ -22,6 +22,13 @@ export type BoundaryManifest = {
   root?: string;
   rootErrors?: Array<string>;
 };
+/** What the client manifest carries; the server companion stays out of it. */
+const planFields = ({ kind, directory, componentId, filePath }: PageBoundaryDefinition) => ({
+  kind,
+  directory,
+  componentId,
+  filePath,
+});
 const encloses = (outer: string, inner: string) =>
   !outer || outer === inner || inner.startsWith(outer + '/');
 
@@ -45,7 +52,7 @@ export function createBoundaryManifest(scan: PageScanResult): BoundaryManifest {
         .filter((l) => encloses(l.directory, boundary.directory))
         .map((l) => layoutKey(l.id));
       const id = `_void:boundary:${JSON.stringify([page.componentId, boundary.componentId, retained])}`;
-      plans[id] = { id, ...boundary, source: page.componentId, layouts: retained };
+      plans[id] = { id, ...planFields(boundary), source: page.componentId, layouts: retained };
       return id;
     };
     const errors = candidates.filter((b) => b.kind === 'error');
@@ -71,7 +78,7 @@ export function createBoundaryManifest(scan: PageScanResult): BoundaryManifest {
     const id = `_void:boundary:root-not-found:${JSON.stringify(scan.layouts.filter((l) => !l.directory).map((l) => l.filePath))}`;
     plans[id] = {
       id,
-      ...root,
+      ...planFields(root),
       source: id,
       layouts: scan.layouts
         .filter((l) => !l.directory)
@@ -81,7 +88,12 @@ export function createBoundaryManifest(scan: PageScanResult): BoundaryManifest {
     const rootErrors: Array<string> = [];
     if (error) {
       const errorId = `_void:boundary:root-error:${id}`;
-      plans[errorId] = { ...error, id: errorId, source: id, layouts: [...plans[id].layouts] };
+      plans[errorId] = {
+        ...planFields(error),
+        id: errorId,
+        source: id,
+        layouts: [...plans[id].layouts],
+      };
       rootErrors.push(errorId);
     }
     pages[id] = {

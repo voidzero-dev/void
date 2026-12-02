@@ -34,7 +34,9 @@ void platform uninstall [id] --plan
 void platform uninstall [id]
 ```
 
-Uninstall blocks platform traffic, removes Queues that no remaining platform Worker uses, and lists the resources left for you to review. Use `--plan` to review deletions and retained resources before making changes. By default, Workers, the Queues they use, KV, R2, Hyperdrive, the dispatch namespace, and AI Gateway remain in your account. Adopted resources, external PostgreSQL, and zones are always retained. To install a platform again, use a new empty PostgreSQL database. Email Routing settings are retained; `--purge-resources` removes only the rules that send mail to the platform. DNS records, routes, custom domains, and Cloudflare Access resources are retained unless you use `--purge-resources`.
+Uninstall stops platform traffic. It removes Queues that no remaining platform Worker uses and lists what’s left in your account. By default, that includes Workers and their Queues, KV, R2, Hyperdrive, the dispatch namespace, AI Gateway, DNS records, routes, custom domains, and Access resources.
+
+Your zones, adopted resources, and external PostgreSQL database stay in your account, even with `--purge-resources`. Use a new empty database if you install again. For email, `--purge-resources` removes only the rules that send mail to the platform.
 
 When uninstall finishes, the record of what was kept stays at `~/.void/platforms/<account-id>/<installation-id>.json`. Without `--purge-data`, the encrypted credentials file `<installation-id>.recovery.enc` next to it is kept too. Delete both once you have finished the manual cleanup below.
 
@@ -57,7 +59,9 @@ void platform uninstall [id] --purge-resources
 
 `--purge-resources` includes `--purge-data`. It also deletes the platform Workers, Queues, the application Workers left in the dispatch namespace, the R2 bucket and its objects, the AI Gateway, the platform DNS record, Worker routes and custom domains, and the Access applications and service tokens the installer created. The plan lists each resource in deletion order, and everything that stays. If Cloudflare shows that the AI Gateway was created after installation, for example because it was deleted and created again under the same name, it is kept and listed.
 
-With [security audits](/guide/platform/administration/security-audits) on, uninstall also deletes the scanner Worker, its container applications, the scanner images copied into the account's container registry, the scan copy namespace, its sandbox Worker, and any leftover scan copies before the platform Workers, even without `--purge-resources`. Stored scan data lives under `security-scans/` in the platform's R2 bucket, so it stays with the bucket: `--purge-resources` deletes it, and otherwise empty the bucket yourself. Deleting a project deletes its findings and scan data. A scanner object that another installation owns is kept and named in a warning.
+If you enabled [security audits](/guide/platform/administration/security-audits), even a standard uninstall removes the scanner Worker, its container applications and registry images, the scan copy namespace and its sandbox Worker, and leftover scan copies. The CLI lists scanner resources owned by another installation and leaves them in place.
+
+Scan data stays under `security-scans/` in the platform R2 bucket. To remove it, empty the bucket or use `--purge-resources` to delete the bucket. Deleting an individual project also deletes its findings and scan data.
 
 If the platform sends email, it first deletes the Email Routing rules in the sender domain's zone that send mail to the platform email gateway Worker, and resets such a catch-all rule to drop mail. It leaves Email Routing enabled and keeps the sender domain's MX, SPF, and DKIM records.
 
@@ -100,13 +104,3 @@ If no platform user exists yet, for example because first administrator setup di
 not finish, nobody can run `zero-trust disable`. Uninstall then turns off project
 Zero Trust and deletes its applications itself. Run it on the computer that installed
 the platform. If the uninstall asks you to, update an older platform runtime first.
-
-::: details Why some resources require manual cleanup
-
-Resources that may have been shared or repurposed require manual review before deletion. Void verifies ownership, keeps those resources in place, and blocks platform traffic.
-
-If removal is interrupted, rerun the command to continue. If a resource has changed ownership, resolve the reported conflict before retrying.
-
-External PostgreSQL and its data always remain under your control.
-
-:::

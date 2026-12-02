@@ -34,6 +34,22 @@ async function run(reply: () => Promise<unknown>, env: NodeJS.ProcessEnv = {}) {
 }
 
 describe('deploy security notice', () => {
+  it('explains a scan spend stop on the preceding deploy', async () => {
+    const lastScan = status().lastScan!;
+    const { lines } = await run(async () =>
+      status({
+        previousScan: {
+          ...lastScan,
+          deploymentId: 'dpl_prior',
+          status: 'incomplete',
+          statusReason: 'spend_cap',
+        },
+      }),
+    );
+    expect(lines).toContain(
+      '  Warning: the security scan of dpl_prior did not finish (the scan reached its spend limit).',
+    );
+  });
   it('prints the queued scan and urgent rows for a user session, with ANSI stripped', async () => {
     const text = (await run(async () => status({ urgent: urgent(2) }))).lines.join('\n');
     expect(text).toContain('Security scan queued · model @cf/deepseek-ai/deepseek-v4.1-flash-1017');

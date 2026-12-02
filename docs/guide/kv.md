@@ -26,7 +26,7 @@ Values are automatically parsed as JSON. If the stored value isn't valid JSON, t
 await kv.put('user:123', { name: 'Alice', role: 'admin' });
 ```
 
-Values, including strings, are JSON-serialized. Reads preserve their types, so a string such as `"123"` or `"null"` comes back as a string.
+`get()` preserves the type you stored with `put()`, including strings such as `"123"` and `"null"`.
 
 Add a TTL (in seconds) or absolute expiration (Unix timestamp):
 

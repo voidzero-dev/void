@@ -28,6 +28,7 @@ import {
   saveSecurityPolicy,
   scanResult,
   securityBindings,
+  securityOff,
 } from './security-fixtures.ts';
 
 const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
@@ -118,13 +119,27 @@ async function scanRow(id: string) {
 }
 
 describe('local checks (I12)', () => {
+  it('names the Off mode in one sentence when it refuses a check', async () => {
+    await saveSecurityPolicy(env, { mode: 'disabled' });
+    const { owner, project } = await setup();
+    const res = await call(`/projects/${project.id}/security/checks`, owner.jwt, {
+      body: tree().request,
+    });
+    expect(res.status).toBe(409);
+    expect((await json(res)).message).toBe(
+      `${project.slug} is not scanned: security audits are off on this platform.`,
+    );
+  });
+
   it('a check is stored apart: it opens no finding, event or email and is no project scan', async () => {
     await saveSecurityPolicy(env);
     const { owner, project, reader } = await setup();
     const { archive, request } = tree();
     const path = `/projects/${project.id}/security/checks`;
     expect((await call(path, reader.jwt, { body: request })).status).toBe(403);
-    expect((await call(path, owner.jwt, { body: request, bindings: env })).status).toBe(501);
+    expect(
+      (await call(path, owner.jwt, { body: request, bindings: securityOff(env) })).status,
+    ).toBe(501);
 
     const response = await call(path, owner.jwt, { body: request });
     expect(response.status).toBe(201);

@@ -81,7 +81,7 @@ dist/
 
 `vite preview` also uses `app.js` to serve your built app locally.
 
-Installed packages that depend on `void` are bundled into `dist/ssr`. If one of their dependencies uses a native addon or reads files next to its own code, add that dependency, in the version the package uses, to your app's `dependencies`. The build then leaves it to Node.
+Void bundles packages that depend on `void` into `dist/ssr`. If one of those packages loads a native addon or reads files from a dependency at runtime, add that dependency to your app’s `dependencies`. Match the version the package uses and deploy it alongside the server.
 
 ## What Works
 
@@ -123,7 +123,7 @@ WebSocket route files (`*.ws.ts`) require Cloudflare. You can still use the `voi
 
 ### No cron job runtime
 
-You can still define [cron jobs](../guide/jobs.md) in `crons/` and they will compile into the bundle, but there is no built-in scheduler to invoke them. On Cloudflare, Workers Cron Triggers call the `scheduled` handler automatically. On Node.js, you'll need an external scheduler (e.g. `node-cron`, systemd timers, or your hosting platform's cron) to trigger the exported handler.
+To run [cron jobs](../guide/jobs.md) from `crons/`, call the exported `scheduled` handler from your hosting platform's scheduler, a systemd timer, or a library such as `node-cron`.
 
 ### No inbound email
 

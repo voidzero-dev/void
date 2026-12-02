@@ -165,6 +165,87 @@ export CF_ACCESS_READINESS_ORIGIN="https://app.example.com"
 
 Set this variable in the shell or CI environment running `void deploy`. Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
 
+### Pull request previews
+
+Give each pull request its own URL with [Cloudflare Previews](https://developers.cloudflare.com/workers/previews/). A preview belongs to the same Worker but never receives production traffic.
+
+```sh
+void deploy --platform cloudflare --preview pr-64 --json        # create or update
+void project preview delete pr-64 --platform cloudflare         # remove
+```
+
+Deploy production once first and set the Worker name (`cloudflare.name`, or `name` in `wrangler.jsonc`). The token needs **Workers Scripts: Edit** (part of **Workers → Editor**), since the Worker already exists, and `CLOUDFLARE_ACCOUNT_ID` pins the account. The preview job runs the pull request's code with this token, which can also deploy production. Pull requests from forks and Dependabot get no preview.
+
+This workflow deploys a preview on every push, comments its URL once, and deletes it when the pull request closes:
+
+```yaml
+name: Preview
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  # A new push cancels an older preview deploy; cleanup waits for it instead.
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
+jobs:
+  deploy:
+    # Fork and Dependabot pull requests get no repository secrets.
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with: { node-version: lts/*, check-latest: true, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - id: preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW: pr-${{ github.event.pull_request.number }}
+        run: |
+          pnpm exec void deploy --platform cloudflare --preview "$PREVIEW" --json > preview.json
+          url=$(jq -er .previewUrl preview.json)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      # The preview URL never changes for a pull request, so comment once.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          URL: ${{ steps.preview.outputs.url }}
+        run: |
+          if ! gh pr view "$PR" --json comments --jq '.comments[].body' | grep -qF "$URL"; then
+            gh pr comment "$PR" --body "Preview: $URL"
+          fi
+  cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      # Trusted base-branch code; it still exists after the pull request closes.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with: { node-version: lts/*, check-latest: true, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW: pr-${{ github.event.pull_request.number }}
+        run: pnpm exec void project preview delete "$PREVIEW" --platform cloudflare
+```
+
+Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yarn or Bun? Use the setup steps that `void init --github` writes. If an earlier job builds the site, download its output and add `--skip-build`. Preview URLs are public; see [`void deploy --preview`](../reference/cli/deploy.md#void-deploy-preview) for the JSON output, naming rules and limits.
+
 ### Databases and secrets
 
 For PostgreSQL and MySQL, supply `DATABASE_URL` to the deploy process. Void uses it for Hyperdrive and migrations without writing it to config. MySQL schema changes can partially apply before an error; see [failed MySQL migrations](../guide/database/mysql.md#failed-migrations).
@@ -183,7 +264,7 @@ If readiness or trigger updates fail, Void restores the previous deployment. If 
 
 Finish or cancel gradual rollouts in Cloudflare before deploying through Void.
 
-For an existing Durable Object Worker that Cloudflare cannot stage, review the changes and use:
+If you add, rename, or remove a Workflow or Durable Object class, Cloudflare may ask you to deploy the existing Worker atomically. Review the class changes, then run the deploy again with `--atomic`.
 
 ```sh
 void deploy --platform cloudflare --atomic
@@ -202,12 +283,27 @@ void project rollback [version]
 
 Void restores recorded triggers along with the code. Versions without a complete trigger snapshot keep current routes and schedules. Database recovery is separate: use [`void db restore`](../reference/cli/database.md#void-db-restore) to undo D1 migrations.
 
+#### Clear a deployment with a candidate at 0%
+
+If `void deploy` reports two versions, one at 100% and one at 0%, the live version is still serving all traffic. To clear the unused candidate before retrying, check the deployment in Cloudflare.
+
+1. Pause other deploys and let any in progress finish. In the Cloudflare dashboard, select the account and Worker named in the error, then open **Deployments**.
+2. Confirm **Active Deployment** still shows the exact versions and percentages Void reported. Continue only if the 0% version is unused, including by version overrides.
+3. Select **Rollback** on the live version. [Cloudflare's split deployment rollback guide](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#rolling-back-from-a-split-deployment)
+
+Retry when **Active Deployment** lists only the live version. If Void still reports the pair, wait and retry.
+
+Cloudflare can reject a rollback after a secret change (error `10220`).
+
+A newer inactive upload can still block a first link or a static deploy that inherits secrets after rollback. If Void reports a version-history or secret inheritance error, inspect the active and latest Worker versions in Cloudflare before retrying.
+
 #### Scope and limitations
 
 Void deploys native apps, static sites, SPAs, supported SSGs, and Cloudflare builds from TanStack Start, React Router, SvelteKit, Nuxt, Analog, and Astro. The vinext adapters are experimental.
 
 - Native apps support Void routing rules. Framework apps on the direct target must configure redirects, rewrites, fallbacks, and headers through their framework or Worker.
 - `--skip-build` works for existing static output. Worker apps require a fresh build.
+- `--preview` works for static sites and SPAs only.
 - Named Cloudflare environments aren't supported. Use a separate Void project config for each target.
 - Sandbox requires Workers Paid and Docker. See [Sandbox requirements](../guide/sandboxes.md#deployment) for plan and token permissions.
 - Email to arbitrary recipients, and all sending from apps without `email/` handlers, requires Workers Paid. Apps with handlers keep inbound mail and verified recipients on Workers Free. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
@@ -217,7 +313,7 @@ Commit Durable Object migration history in `void.lock.json`. Do not delete or re
 
 ### Managing the deployed app
 
-`void secret`, `void domain`, `void project status|list|logs|rollback`, and remote `void db` commands use the selected account and Worker. Logs are a live tail.
+`void secret`, `void domain`, `void project status|list|logs|rollback`, `void project preview delete`, and remote `void db` commands use the selected account and Worker. Logs are a live tail.
 
 Custom domain commands update routes immediately. If a first deployment times out while DNS or TLS is propagating, check the domain in Cloudflare and retry once `/__void/ready` is reachable.
 

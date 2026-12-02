@@ -16,6 +16,7 @@ import {
   readVoidDevCredentials,
 } from './plugin-ai-setup.ts';
 import { hasBinding, shouldInjectEmailDevInboxVar } from './plugin-binding-utils.ts';
+import { defaultCloudflareWorkerName } from './plugin-cloudflare-config.ts';
 import type { WorkerConfig, WorkerConfigFields } from './plugin-cloudflare-config.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import { cloudflareQueueName, readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -29,11 +30,12 @@ import {
   sandboxContainerConfig,
   assertSandboxNamespaceConfig,
 } from './sandbox/config.ts';
-import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
+import { CLOUDFLARE_DEPLOY_BUILD_ENV, CLOUDFLARE_WORKER_NAME_BUILD_ENV } from './shared/env.ts';
 import {
   CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV,
   selectNativeVersionMetadataBinding,
 } from './shared/version-metadata.ts';
+import { planWorkflows } from './workflows/config.ts';
 
 type DurableObjectBinding = { name: string; class_name: string };
 type DurableObjectMigration = {
@@ -392,6 +394,21 @@ export function mergeWorkerBindings(
       }));
     if (migrationAdditions.length > 0) {
       result.migrations = [...existingMigrations, ...migrationAdditions];
+    }
+  }
+
+  if (application.workflows.length) {
+    const deployName =
+      process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1' &&
+      process.env[CLOUDFLARE_WORKER_NAME_BUILD_ENV];
+    const { additions } = planWorkflows(
+      resolved,
+      application.workflows,
+      deployName || (resolved.name ?? defaultCloudflareWorkerName(root)),
+    );
+    // The provider appends the patch to the authored bindings.
+    if (additions.length) {
+      result.workflows = additions;
     }
   }
 

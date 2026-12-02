@@ -11,9 +11,13 @@ outline: deep
 void domain add <hostname> [--project <name>]
 ```
 
-Add a custom domain to the saved target. Hosted Void projects print the DNS records needed for SaaS hostname validation. Direct Cloudflare projects add a `custom_domain` route and immediately synchronize only the route configuration, leaving cron, queue, and workflow triggers unchanged; Cloudflare manages the DNS record and TLS certificate in a zone on the pinned account. Convert a legacy singular `route` field to a `routes` array first so adding the domain cannot shadow the existing route.
+To serve your app at `shop.example.com`, run:
 
-> Wildcard custom hostnames (`*.example.com`) are not supported — register each subdomain individually.
+```sh
+void domain add shop.example.com
+```
+
+For a hosted project, add the DNS records printed by the CLI. For a direct Cloudflare deployment, Void adds the domain route immediately and Cloudflare manages DNS and TLS in the selected account’s zone. If your config has a legacy `route` field, convert it to a `routes` array first. Register each subdomain individually.
 
 ## `void domain delete` {#void-domain-delete}
 
@@ -39,4 +43,4 @@ void domain status <hostname> [--project <name>] [--verbose]
 
 Show domain verification and TLS certificate status, including DNS records to configure and any required action. Domains activate automatically once verification and certificate issuance finish.
 
-For direct Cloudflare projects, status reports whether the route is present in the Void Cloudflare config. It does not claim to inspect remote certificate issuance; Cloudflare owns that state and exposes it in the dashboard. `--project` is hosted-only.
+On direct Cloudflare, status shows whether the route is configured in `void.config.ts`. Check certificate issuance in the Cloudflare dashboard. The `--project` option applies to hosted projects.

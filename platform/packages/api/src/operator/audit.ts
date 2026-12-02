@@ -337,10 +337,11 @@ function auditTarget(
     const limits =
       body.limits && typeof body.limits === 'object' && !Array.isArray(body.limits)
         ? Object.fromEntries(
-            Object.entries(body.limits).filter(
-              ([key, value]) =>
-                (SECURITY_LIMIT_KEYS as ReadonlyArray<string>).includes(key) &&
-                Number.isSafeInteger(value),
+            Object.entries(body.limits).filter(([key, value]) =>
+              key === 'maxScanUsd'
+                ? securityUsdTarget(value) !== undefined
+                : (SECURITY_LIMIT_KEYS as ReadonlyArray<string>).includes(key) &&
+                  Number.isSafeInteger(value),
             ),
           )
         : undefined;

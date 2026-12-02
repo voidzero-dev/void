@@ -32,6 +32,8 @@ For a one-time deployment elsewhere, connect to that platform, then set
 `VOID_API_URL` for the deploy command and pass `--project <slug>`. This preserves
 the app's existing saved destination, including when the target project is new.
 
+Static PR previews: `void deploy --platform cloudflare --preview pr-<n> --json` (deploy production first); remove with `void project preview delete pr-<n> --platform cloudflare`.
+
 Use `void deploy --skip-migrations` when database migrations run separately; it skips application and authentication SQL for that invocation. Ensure the code supports the current database schema and follow `docs/guide/deployment.md` for the release workflow.
 
 ## Task Routing
@@ -51,6 +53,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | AI inference (Workers AI, providers)       | `docs/guide/ai.md`                                                                        |
 | Platform AI logging policy                 | `docs/reference/cli/platform-users.md#ai-gateway-logging`                                 |
 | Durable State and WebSockets               | `docs/guide/durable-state.md`, `docs/guide/websockets.md`                                 |
+| Define, start, or deploy a Workflow        | `docs/guide/workflows.md`, `docs/reference/api/workflows.md`                              |
 | Server-sent events and live streams        | `docs/guide/sse.md`, `docs/guide/live.md`                                                 |
 | Sandboxes                                  | `docs/guide/sandboxes.md`                                                                 |
 | Email                                      | `docs/guide/email.md`, then the matching guide under `docs/guide/email/`                  |
@@ -62,7 +65,6 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Connected apps and artifact preparation    | `docs/guide/platform/administration/connected-apps.md`, `docs/reference/api/deploy.md`    |
 | Deployment and CI                          | `docs/guide/deployment.md`, `docs/reference/cli/deploy.md`                                |
 | Install or maintain a company platform     | `docs/guide/self-hosted-platform.md`, `docs/reference/cli/platform-installation.md`       |
-| Develop or deploy a platform fork          | `docs/guide/platform-development.md`, `docs/guide/self-hosted-platform.md`                |
 | Platform administration                    | `docs/guide/platform-administration.md`, `docs/reference/cli/platform.md`                 |
 | Security audits, scan before public        | `docs/guide/platform/administration/security-audits.md`                                   |
 | Security audit admin commands              | `docs/reference/cli/platform-security.md`                                                 |
@@ -95,11 +97,11 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
   guides and use `void info` to preserve resource names and instance keys.
 - Declare application environment keys in `env.ts` and access them through
   `void/env`; follow `docs/guide/env-vars.md` for local and production values.
-- In Pages navigation, style the current link with `Link`'s `aria-current` and `data-void-active`
-  attributes (`activeMatch="prefix"` for sections) instead of comparing `useRouter().path`; see
-  `docs/guide/pages-routing/overview.md#active-links`. Show a loading state on
-  the clicked link with `data-void-pending` instead of matching `useNavigation().location`
-  yourself; see `docs/guide/pages-routing/overview.md#pending-links`.
+- For Pages navigation, style links with `aria-current`, `data-void-active`
+  (`activeMatch="prefix"` for sections), and `data-void-pending`. For other UI, read
+  `useLinkStatus()`, `Link` children, or `isLinkActive()`/`isLinkPending()` for lists
+  instead of comparing `useRouter().path` or `useNavigation().location` yourself. See
+  `docs/guide/pages-routing/overview.md#reading-link-status`.
 - For platform setup, follow the pages linked from
   `docs/guide/self-hosted-platform.md`. Use `void platform list` to find the
   installation slug for maintenance. For recovery, use its documented resume

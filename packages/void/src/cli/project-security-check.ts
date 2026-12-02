@@ -227,9 +227,10 @@ export function checkResultLines(
   options: { fresh?: boolean } = {},
 ): Array<string> {
   const { check, result } = view;
+  const reason = check.statusReason === 'spend_cap' ? 'spend limit reached' : check.statusReason;
   const head = [
     `${slug} · local check ${cleanLine(check.id)}`,
-    `  ${cleanLine(check.status)}${check.statusReason ? ` (${cleanLine(check.statusReason)})` : ''}${check.coverageLabel ? ` · ${cleanLine(check.coverageLabel)}` : ''} · ${plural(check.filesScanned, 'file')}${check.model ? ` · ${cleanLine(check.model)}` : ''}`,
+    `  ${cleanLine(check.status)}${reason ? ` (${cleanLine(reason)})` : ''}${check.coverageLabel ? ` · ${cleanLine(check.coverageLabel)}` : ''} · ${plural(check.filesScanned, 'file')}${check.model ? ` · ${cleanLine(check.model)}` : ''}`,
   ];
   if (!ENDED_WITH_RESULT.has(check.status)) {
     return head;

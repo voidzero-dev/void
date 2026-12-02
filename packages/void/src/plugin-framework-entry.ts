@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'pathslash';
+import type { Plugin } from 'vite';
 import { findEnvFile } from './codegen/env-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import type { DatabaseDialect, NotFoundHandling } from './config.ts';
@@ -10,6 +11,7 @@ import {
 } from './plugin-framework-triggers.ts';
 import type { Framework } from './plugin-inference.ts';
 import { compileAssetFallbackHelper } from './router/compile.ts';
+import { readPackageJson } from './shared/package-json.ts';
 
 /**
  * Resolve the server entry module for a Class A framework. We always wrap
@@ -71,6 +73,20 @@ function isFileEntry(root: string, main: string): boolean {
   return statSync(resolve(root, main), { throwIfNoEntry: false })?.isFile() === true;
 }
 
+function resolveCustomWorkerEntry(framework: Framework, root: string, main: unknown): string {
+  if (typeof main !== 'string' || main.trim() === '') {
+    throw new Error('config: cloudflare.main must be a non-empty Worker entry path.');
+  }
+  if (!isFileEntry(root, main)) {
+    return main;
+  }
+  const original = resolve(root, main);
+  if (original === resolve(root, '.void', `${framework}-trigger-wrapper.ts`)) {
+    throw new Error("config: cloudflare.main cannot point to Void's generated framework wrapper.");
+  }
+  return original;
+}
+
 /** The framework's own server entry, before our trigger wrapper. */
 export function getOriginalFrameworkEntry(
   framework: Framework,
@@ -78,7 +94,7 @@ export function getOriginalFrameworkEntry(
   configuredMain?: unknown,
 ): string {
   switch (framework) {
-    case 'tanstack-start': {
+    case 'tanstack-start':
       if (
         configuredMain === undefined ||
         configuredMain === TANSTACK_SERVER_ENTRY ||
@@ -86,22 +102,11 @@ export function getOriginalFrameworkEntry(
       ) {
         return TANSTACK_SERVER_ENTRY;
       }
-      if (typeof configuredMain !== 'string' || configuredMain.trim() === '') {
-        throw new Error('config: cloudflare.main must be a non-empty Worker entry path.');
-      }
-      if (!isFileEntry(root, configuredMain)) {
-        return configuredMain;
-      }
-      const original = resolve(root, configuredMain);
-      if (original === resolve(root, '.void', 'tanstack-start-trigger-wrapper.ts')) {
-        throw new Error(
-          "config: cloudflare.main cannot point to Void's generated framework wrapper.",
-        );
-      }
-      return original;
-    }
+      return resolveCustomWorkerEntry(framework, root, configuredMain);
     case 'react-router':
-      return generateReactRouterEntry(root);
+      return configuredMain === undefined
+        ? generateReactRouterEntry(root)
+        : resolveCustomWorkerEntry(framework, root, configuredMain);
     case 'vinext-app':
       return 'vinext/server/app-router-entry';
     case 'vinext-pages':
@@ -203,6 +208,61 @@ ${fetchMethod}
 ${isBuild && assetFallback ? `${compileAssetFallbackHelper(assetsDir, false, notFound)}\n` : ''}`;
   writeFileIfChanged(wrapperPath, body);
   return wrapperPath;
+}
+
+const REACT_ROUTER_NODE_DEFAULT = /\/dist\/config\/defaults\/entry\.server\.node\.tsx$/;
+
+const reactRouterEdgeEntry = `import { createElement } from "react";
+import { renderToReadableStream } from "react-dom/server";
+import { ServerRouter } from "react-router";
+import { isbot } from "isbot";
+
+export const streamTimeout = 5_000;
+
+export default async function handleRequest(request, status, headers, context) {
+  if (request.method === "HEAD") {
+    return new Response(null, { status, headers });
+  }
+
+  let shellRendered = false;
+  const body = await renderToReadableStream(
+    createElement(ServerRouter, { context, url: request.url }),
+    {
+      signal: AbortSignal.timeout(streamTimeout + 1000),
+      onError(error) {
+        status = 500;
+        if (shellRendered) console.error(error);
+      },
+    },
+  );
+  shellRendered = true;
+
+  if (context.isSpaMode || isbot(request.headers.get("user-agent"))) {
+    await body.allReady;
+  }
+  headers.set("Content-Type", "text/html");
+  return new Response(body, { status, headers });
+}
+`;
+
+export function reactRouterEdgeEntryPlugin(): Plugin {
+  return {
+    name: 'void:react-router-edge-entry',
+    enforce: 'pre',
+    load: {
+      filter: { id: REACT_ROUTER_NODE_DEFAULT },
+      handler(id) {
+        if (!this.environment.config.resolve.conditions.includes('workerd')) {
+          return;
+        }
+        // React Router selects this module after checking its configured app directory.
+        const packageRoot = id.replace(REACT_ROUTER_NODE_DEFAULT, '');
+        if (readPackageJson(packageRoot)?.name === '@react-router/dev') {
+          return reactRouterEdgeEntry;
+        }
+      },
+    },
+  };
 }
 
 /** Generate a worker entry for React Router v7 projects. */

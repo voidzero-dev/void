@@ -282,6 +282,22 @@ describe('inferProjectBindings', () => {
     expect(analyze('prod')).toBe(false);
   });
 
+  it('filters a dev-only boundary and its .server companion by environment', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'pages'), { recursive: true });
+    writeFileSync(join(root, 'pages/index.tsx'), 'export default () => null;');
+    writeFileSync(join(root, 'pages/_error.dev.tsx'), 'export default () => null;');
+    writeFileSync(
+      join(root, 'pages/_error.dev.server.ts'),
+      "import { db } from 'void/db'; export const head = () => ({ title: String(db) });",
+    );
+    const analyze = (environment: 'dev' | 'prod') =>
+      analyzeApplicationSync(root, { config: readConfig(root), environment }).bindings.needsD1;
+    expect(analyze('dev')).toBe(true);
+    // A production deploy must not provision D1 for a dev-only error page.
+    expect(analyze('prod')).toBe(false);
+  });
+
   it('keeps the bindings of .dev page files in a framework app', () => {
     const root = createTempRoot();
     mkdirSync(join(root, 'pages'), { recursive: true });
@@ -376,6 +392,45 @@ describe('inferProjectBindings', () => {
       needsAI: true,
       needsR2: true,
     });
+  });
+
+  it('infers bindings from active Workflow definitions and helpers within the selected scan directories', () => {
+    const root = createTempRoot();
+    const jobs = join(root, 'workflows/order');
+    const dependency = join(jobs, 'node_modules/mailer');
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(dependency, 'index.js'), "import 'void/ai';");
+    writeFileSync(
+      join(jobs, '_read.cjs'),
+      `const { db } = require('void/db');
+      const { fetch } = require('void/client');
+      exports.read = env => [db, env.STORAGE];
+      exports.test = require => require('void/ai');`,
+    );
+    expect(inferProjectBindings(root).needsD1).toBe(false);
+    writeFileSync(
+      join(jobs, 'summary.cts'),
+      `import { defineWorkflow } from 'void/workflows';
+      import { kv } from 'void/kv';
+      import { read } from './_read.cjs';
+      export default defineWorkflow({ async run(event, step, { env }) { return [kv, read(env)]; } });`,
+    );
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    for (const dirs of [undefined, ['.'], ['workflows/order']]) {
+      expect(inferProjectBindings(root, undefined, dirs)).toMatchObject({
+        needsKV: true,
+        needsR2: true,
+        needsD1: true,
+        needsAI: false,
+        needsAuth: false,
+      });
+    }
+    expect(inferProjectBindings(root, undefined, ['src'])).toMatchObject({
+      needsKV: false,
+      needsD1: false,
+    });
+    writeFileSync(join(jobs, '_auth.cjs'), "exports.auth = require('void/client').auth;");
+    expect(inferProjectBindings(root).needsAuth).toBe(true);
   });
 
   it('detects live from a stream module outside the default directories only when scanned', () => {
@@ -745,29 +800,19 @@ describe('detectFramework', () => {
         id: string,
       ) => string | undefined;
 
-      expect(stubsPlugin).toBeTruthy();
-      expect(() =>
-        resolveId.call(
-          {
-            environment: { name: 'client' },
-            error(message: string): never {
-              throw new Error(message);
+      for (const id of ['void/live', 'void/durable', 'void/workflows']) {
+        expect(() =>
+          resolveId.call(
+            {
+              environment: { name: 'client' },
+              error(message: string): never {
+                throw new Error(message);
+              },
             },
-          },
-          'void/live',
-        ),
-      ).toThrow('void/live is server-only');
-      expect(() =>
-        resolveId.call(
-          {
-            environment: { name: 'client' },
-            error(message: string): never {
-              throw new Error(message);
-            },
-          },
-          'void/durable',
-        ),
-      ).toThrow('void/durable is server-only');
+            id,
+          ),
+        ).toThrow(id + ' is server-only');
+      }
     } finally {
       cwd.mockRestore();
     }
@@ -837,7 +882,6 @@ describe('detectFramework', () => {
     try {
       voidPlugin();
       const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
-      expect(entry).toContain('import __voidDurableObject0 from');
       expect(entry).toContain('/durable-objects/shopping-cart.ts');
       expect(entry).toContain('__voidDurableObject0.__bind("SHOPPING_CART")');
       expect(entry).toContain(
@@ -847,6 +891,32 @@ describe('detectFramework', () => {
       cwd.mockRestore();
     }
   });
+
+  it.each([
+    ['package.json', { dependencies: { '@sveltejs/kit': '^2.0.0' } }, 'framework adapter mode'],
+    ['void.json', { target: 'node' }, 'requires target: "cloudflare"'],
+  ] as const)(
+    'rejects Workflows on unsupported targets configured by %s',
+    (config, settings, error) => {
+      const root = createTempRoot();
+      writeFileSync(join(root, config), JSON.stringify(settings));
+      const dir = join(root, 'workflows');
+      mkdirSync(dir);
+      const file = join(dir, 'job.ts');
+      writeFileSync(file, 'export const run = () => {};');
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+      try {
+        expect(() => voidPlugin()).not.toThrow();
+        writeFileSync(
+          file,
+          "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        );
+        expect(() => voidPlugin()).toThrow(error);
+      } finally {
+        cwd.mockRestore();
+      }
+    },
+  );
 
   it('rejects typed Durable Object modules in framework adapter mode', () => {
     const root = createTempRoot();

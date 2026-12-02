@@ -16,12 +16,18 @@ import {
   securityNotifications,
   securityScans,
 } from '../../src/schema.ts';
+import {
+  forgetModelCalls,
+  readModelCallFailure,
+  recordModelCallFailure,
+} from '../../src/security/call-ledger.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
 import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
 import { reapExpiredSecurityScans } from '../../src/security/queue.ts';
 import { runSecurityScanQueue, securityScanQueueStore } from '../../src/security/scheduler.ts';
 import type { SchedulerStorage } from '../../src/security/scheduler.ts';
+import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -124,6 +130,81 @@ function ingest(scanId: string, report: ReturnType<typeof scanResult>, attempt =
 }
 
 describe('scan result ingest', () => {
+  it.each([
+    ['spend', 'spend_cap'],
+    ['spend-then-upstream', 'spend_cap'],
+    ['tokens', 'token_cap'],
+    ['previous-attempt', 'token_cap'],
+    ['unavailable', 'token_cap'],
+  ] as const)(
+    'labels a token stop from the current attempt ledger (%s)',
+    async (latest, expected) => {
+      const p = await setup();
+      const deployment = await deploy(p.id);
+      const id = 'ss_ledger';
+      await runningScan(id, p.id, deployment.id, { attempt: 2 });
+      const { storage } = memoryDurableStorage();
+      const spend = { reason: 'spend', httpStatus: 429, at: 100 } as const;
+      await recordModelCallFailure(storage, id, 1, spend);
+      if (latest !== 'previous-attempt') {
+        await recordModelCallFailure(storage, id, 2, spend);
+      }
+      if (latest === 'tokens') {
+        await recordModelCallFailure(storage, id, 2, { ...spend, reason: 'tokens', at: 200 });
+      }
+      if (latest === 'spend-then-upstream') {
+        // Another call fails after the refusal; the stop must still decide the result.
+        await recordModelCallFailure(storage, id, 2, {
+          reason: 'upstream',
+          httpStatus: 503,
+          at: 200,
+        });
+      }
+      const keepsFindings = latest === 'spend' || latest === 'spend-then-upstream';
+      const operations: Array<string> = [];
+      onEnv = securityBindings(env, {
+        scheduler: {
+          modelCallFailure: async (scanId: string, attempt: number) => {
+            operations.push('read:' + attempt);
+            if (latest === 'unavailable') {
+              throw new Error('fixture ledger unavailable');
+            }
+            return readModelCallFailure(storage, scanId, attempt);
+          },
+          forgetModelCalls: async (scanId: string, attempt: number) => {
+            if (keepsFindings) {
+              expect((await scan(id)).status_reason).toBe('spend_cap');
+            }
+            operations.push('forget:' + attempt);
+            return forgetModelCalls(storage, scanId, attempt);
+          },
+        },
+      });
+      await expect(
+        ingest(
+          id,
+          scanResult(id, keepsFindings ? [findingRecord()] : [], {
+            attempt: 2,
+            status: 'incomplete',
+            reason: 'token_cap',
+          }),
+          2,
+        ),
+      ).resolves.toMatchObject({ kind: 'stored', status: 'incomplete' });
+      expect(await scan(id)).toMatchObject({
+        status: 'incomplete',
+        status_reason: expected,
+        attempt: 2,
+      });
+      if (keepsFindings) {
+        expect(await findingsOf(p.id)).toMatchObject([{ verdict: 'confirmed' }]);
+      }
+      expect(operations).toEqual(['read:2', 'forget:2']);
+      expect(await readModelCallFailure(storage, id, 2)).toBeNull();
+      expect(await readModelCallFailure(storage, id, 1)).toMatchObject({ reason: 'spend' });
+    },
+  );
+
   it('drives a queued scan through claim, input and result to stored findings', async () => {
     await saveSecurityPolicy(env);
     const project = await setup();

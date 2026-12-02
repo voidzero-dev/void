@@ -21,6 +21,7 @@
   "assets": { "directory": "./dist/admin-assets" },
   "compatibility_date": "2026-02-12",
   "compatibility_flags": ["nodejs_compat"],
+  "ai": { "binding": "AI" },
   "observability": {
     "enabled": true,
   },
@@ -237,6 +238,7 @@
         },
       ],
       "name": "void-api",
+      "ai": { "binding": "AI" },
       "version_metadata": { "binding": "VERSION_METADATA" },
       "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "hyperdrive": [
@@ -396,6 +398,7 @@
         },
       ],
       "name": "void-api-staging",
+      "ai": { "binding": "AI" },
       "version_metadata": { "binding": "VERSION_METADATA" },
       "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "hyperdrive": [

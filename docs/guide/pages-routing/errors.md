@@ -92,7 +92,7 @@ Action errors that reach a client boundary keep their HTTP status and public mes
 
 ## HTTP exceptions
 
-Throw an `HTTPException` to show a specific error in your page's layout. For example, a suspended account can return `403` with an explanation:
+If a suspended user visits the account page, you can explain why they can’t open it. Throw an `HTTPException` from the loader with the status and message you want them to see.
 
 ```ts
 // pages/account.server.ts
@@ -112,11 +112,29 @@ Error components handle these exceptions on page GET and HEAD requests. API rout
 
 Use [`c.status()`](./loaders.md#response-status) instead when you want an error status while rendering the requested page with its normal props.
 
+Void renders the error inside the layouts at or above the `_error` file, including named layouts. With `layout = false`, the error renders on its own. To keep a section’s navigation visible, put an `_error` in that section.
+
 ## Nested errors
 
 Put an error component in a subdirectory to customize that section. Void uses the closest one and keeps its surrounding layouts. If a layout fails, an error component outside that layout handles it. If an error component fails, Void tries an outer one, then its built-in error page.
 
-Boundary components don't have `.server` companions, actions, or their own `layout` export. They aren't routes: `/error` and `/not-found` remain available for ordinary pages. `.dev` and `.prod` variants work like other Pages components.
+Boundary components don't have loaders, actions, or their own `layout` export. A `.server` companion is allowed only for [`head()`](#page-titles). They aren't routes: `/error` and `/not-found` remain available for ordinary pages. `.dev` and `.prod` variants work like other Pages components.
+
+## Page titles
+
+Error pages use the default titles `Not Found` and `Internal Server Error`, with your [`titleTemplate`](./head.md#page-title-templates) applied. To set your own, add an optional `.server.ts` file next to `_not-found` or `_error` and export a [`head()`](./head.md) from it. It receives the Hono context and the same `error` the component renders:
+
+```ts
+// pages/_error.server.ts (or pages/_not-found.server.ts)
+import { defineHead } from 'void/handler';
+import type { ErrorPageProps } from 'void/pages';
+
+export const head = defineHead<ErrorPageProps>((c, { error }) => ({
+  title: error.status === 404 ? 'Page not found' : 'Something went wrong',
+}));
+```
+
+`head()` can return anything a page's head can, and it merges with your config and middleware the same way, so `titleTemplate` still applies. A boundary whose `head()` sets no `title` keeps the default one. The file can only export `head()`; a loader or action is an error. If `head()` throws, Void logs the error and renders the page with the default title.
 
 ## Recovery
 

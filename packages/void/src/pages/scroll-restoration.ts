@@ -1,12 +1,18 @@
 type ScrollPosition = { x: number; y: number };
+/**
+ * A saved position, or 'reset' when restoration is off and the entry was shown before:
+ * it scrolls to its hash target or the top, like a new visit. `null` means the entry has
+ * no saved position.
+ */
+export type RestoredScroll = ScrollPosition | 'reset' | null;
 type HistoryState = { __voidScrollKey?: unknown; scrollX?: unknown; scrollY?: unknown } | null;
 type ScrollRestoration = {
   readonly ready: boolean;
-  start(): ScrollPosition | null;
+  start(): RestoredScroll;
   save(): void;
   writeHistory(url: string, replace: boolean): void;
   commit(): void;
-  pop(state: unknown): ScrollPosition | null;
+  pop(state: unknown): RestoredScroll;
 };
 
 const STORAGE_PREFIX = 'void:scroll:';
@@ -30,12 +36,30 @@ function newKey(): string {
   return crypto.getRandomValues(new Uint32Array(4)).join('-');
 }
 
+/**
+ * Whether this document was loaded by reload or back/forward. It covers an entry the
+ * client never keyed, such as a page reloaded before its client script ran.
+ */
+function revisitedDocument(): boolean {
+  try {
+    const type = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming)
+      ?.type;
+    return type === 'reload' || type === 'back_forward';
+  } catch {
+    return false;
+  }
+}
+
 function currentUrl(): string {
   return window.location.pathname + window.location.search + window.location.hash;
 }
 
-/** Positions belong to the rendered entry, even after the browser starts a traversal. */
-export function createScrollRestoration(): ScrollRestoration {
+/**
+ * Positions belong to the rendered entry, even after the browser starts a traversal.
+ * With `restore` off, entries keep their keys but no position is saved, and an entry
+ * shown before returns 'reset', so back/forward and reload scroll like a new visit.
+ */
+export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
   let renderedUrl = currentUrl();
@@ -63,7 +87,7 @@ export function createScrollRestoration(): ScrollRestoration {
   }
 
   function save(): void {
-    if (!ready || !renderedKey) {
+    if (!restore || !ready || !renderedKey) {
       return;
     }
     const position = { x: window.scrollX, y: window.scrollY };
@@ -80,8 +104,9 @@ export function createScrollRestoration(): ScrollRestoration {
       return ready;
     },
 
-    start(): ScrollPosition | null {
+    start(): RestoredScroll {
       renderedKey = readKey(history.state);
+      const returning = renderedKey !== null;
       if (!renderedKey) {
         renderedKey = newKey();
         history.replaceState(
@@ -92,6 +117,9 @@ export function createScrollRestoration(): ScrollRestoration {
       history.scrollRestoration = 'manual';
       // Do not mutate history here: WebKit can already expose the incoming entry.
       window.addEventListener('pagehide', save);
+      if (!restore) {
+        return returning || revisitedDocument() ? 'reset' : null;
+      }
       return read(renderedKey);
     },
 
@@ -116,10 +144,11 @@ export function createScrollRestoration(): ScrollRestoration {
       ready = true;
     },
 
-    pop(rawState: unknown): ScrollPosition | null {
+    pop(rawState: unknown): RestoredScroll {
       save();
       const state = rawState as HistoryState;
       let key = readKey(state);
+      const returning = key !== null;
       // Ordinary fragment links copy the previous entry's state. Give the new
       // fragment entry its own identity before the adapter commits it.
       const newFragment = key === renderedKey && currentUrl() !== renderedUrl;
@@ -127,9 +156,13 @@ export function createScrollRestoration(): ScrollRestoration {
         key = newKey();
         history.replaceState({ ...state, __voidScrollKey: key }, '');
       }
-      return newFragment
-        ? null
-        : (read(key) ?? readPosition({ x: state?.scrollX, y: state?.scrollY }));
+      if (newFragment) {
+        return null;
+      }
+      if (!restore) {
+        return returning ? 'reset' : null;
+      }
+      return read(key) ?? readPosition({ x: state?.scrollX, y: state?.scrollY });
     },
   };
 }

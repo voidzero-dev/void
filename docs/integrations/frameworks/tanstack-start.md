@@ -5,7 +5,7 @@ outline: deep
 
 # TanStack Start
 
-Add `voidPlugin()` alongside the [TanStack Start](https://tanstack.com/start/latest) Vite plugin to use Void's database, storage, and deployment features. You don't need a separate Cloudflare adapter.
+Add `voidPlugin()` alongside the [TanStack Start](https://tanstack.com/start/latest) Vite plugin to use Void's database, storage, and deployment features. Void includes the Cloudflare adapter.
 
 ## Setup
 
@@ -42,17 +42,19 @@ export default defineConfig({
 ### 4. Deploy
 
 ```bash
-void auth login
+void connect --platform cloudflare
 void deploy
 ```
 
+`void connect` signs you in to Cloudflare, asks which account to use, and saves it as the deploy target. To deploy to a Void platform run by your team instead, see [Deployment](../../guide/deployment.md).
+
 ## Using Void Features
 
-Most [Void platform features](../../guide/app-types.md#void-apps) work with TanStack Start. Use them in server functions:
-
-Void-managed auth is not supported in framework mode yet. Use Better Auth's official TanStack Start integration directly for now.
+Use Void resources in server functions. For authentication, use your framework’s Better Auth integration.
 
 ### Database
+
+To fetch your users from a TanStack Start component, define a server function that queries the `users` table.
 
 ```tsx
 import { users } from '@schema';
@@ -66,7 +68,9 @@ const getUsers = createServerFn().handler(async () => {
 
 ### Other resources
 
-Use [KV](../../guide/kv.md), [object storage](../../guide/storage.md), and [AI](../../guide/ai.md) from server-side code with the same imports as a Void app. Add [cron jobs](../../guide/jobs.md) in `crons/` and [queue consumers](../../guide/queues.md) in `queues/`.
+See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
+
+To run a queue consumer locally, start the dev server and use the [manual queue trigger](../../guide/queues.md#local-development). Use the dev server’s port and the token in `.void/dev-trigger-token`. Calling `send()` in dev or preview accepts the message without running the consumer. Preview reads `queues/` and `env.ts` from your project, so keep both as they were when you built the app.
 
 ### Environment Variables
 

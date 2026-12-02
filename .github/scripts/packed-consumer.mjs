@@ -7,9 +7,11 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path/posix';
 import { fileURLToPath } from 'node:url';
@@ -279,6 +281,7 @@ try {
         }
         const manifest = JSON.parse(readFileSync(join(fixture, 'package.json'), 'utf8'));
         if (useVitePlus) {
+          assert.equal(manifest.devDependencies['@cloudflare/oxlint-config'], '^0.2.0');
           assert.equal(
             manifest.devDependencies['vite-plus'],
             vitePlusVersion,
@@ -312,6 +315,7 @@ try {
             !manifest.devDependencies?.['vite-plus'],
             'Plain Vite init must not install Vite+',
           );
+          assert(!manifest.devDependencies?.['@cloudflare/oxlint-config']);
           const installedVite = JSON.parse(
             readFileSync(join(fixture, 'node_modules/vite/package.json'), 'utf8'),
           );
@@ -322,8 +326,50 @@ try {
           JSON.parse(readFileSync(join(fixture, 'node_modules/void/package.json'), 'utf8')).version,
           version,
         );
+        if (framework === 'react') {
+          // A standalone Workflow can be the only Void import in a worker project.
+          writeFileSync(
+            join(fixture, 'workflow.mts'),
+            `import { defineWorkflow } from 'void/workflows';
+const job = defineWorkflow<{ id: string }>({
+  async run(event, step, { env }) { return step.do('lookup', () => env.KV.get(event.payload.id)); },
+});
+void job.createBatch({ count: 2, params: { id: '1' } });
+declare const receiver: Workflow<{ id: string; recipient: string }>;
+// @ts-expect-error The receiver also requires a recipient.
+void job.create(receiver, { params: { id: '1' } });
+export default job;`,
+          );
+          await run(
+            process.execPath,
+            [
+              join(fixture, 'node_modules/typescript/bin/tsc'),
+              '--ignoreConfig',
+              '--noEmit',
+              '--strict',
+              '--module',
+              'NodeNext',
+              '--target',
+              'ES2022',
+              '--lib',
+              'ES2022',
+              '--typeRoots',
+              './no-ambient-types',
+              'workflow.mts',
+            ],
+            fixture,
+          );
+          rmSync(join(fixture, 'workflow.mts'));
+        }
         await run(process.execPath, [cli, 'prepare'], fixture);
         await run(manager, manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'], fixture);
+        const vite = join(
+          fixture,
+          useVitePlus ? 'node_modules/vite-plus/bin/vp' : 'node_modules/vite/bin/vite.js',
+        );
+        if (useVitePlus) {
+          await run(process.execPath, [vite, 'lint'], fixture);
+        }
         const extension = framework === 'vue' ? 'vue' : framework === 'svelte' ? 'svelte' : 'tsx';
         writeFileSync(join(fixture, `pages/index.${extension}`), pages[framework]);
         writeFileSync(join(fixture, `pages/next.${extension}`), pages[framework]);
@@ -347,14 +393,58 @@ try {
         );
         mkdirSync(join(fixture, 'public'), { recursive: true });
         writeFileSync(join(fixture, 'public/packed.txt'), label);
-        const vite = join(
-          fixture,
-          useVitePlus ? 'node_modules/vite-plus/bin/vp' : 'node_modules/vite/bin/vite.js',
-        );
         await run(process.execPath, [vite, 'build'], fixture);
+        if (framework === 'svelte') {
+          const adapter = join(fixture, 'node_modules/@void/svelte');
+          const manifest = JSON.parse(readFileSync(join(adapter, 'package.json'), 'utf8'));
+          const rootExport = manifest.exports['.'];
+          assert.equal(Object.keys(rootExport)[0], 'types');
+          mkdirSync(join(fixture, 'src'), { recursive: true });
+          const probe = join(fixture, 'src/packed-svelte-root.mts');
+          writeFileSync(
+            probe,
+            `import { Form, Link } from '@void/svelte';
+import type { ComponentProps } from 'svelte';
+// @ts-expect-error Form requires a model
+export const missingForm: ComponentProps<typeof Form> = {};
+// @ts-expect-error Link href excludes numbers
+export const wrongHref: ComponentProps<typeof Link>['href'] = 123;
+export const href: ComponentProps<typeof Link>['href'] = '/';
+`,
+          );
+          const require = createRequire(join(root, 'packages/svelte/package.json'));
+          const ts = createRequire(require.resolve('svelte2tsx'))('typescript');
+          const program = ts.createProgram([probe], {
+            module: ts.ModuleKind.Node16,
+            target: ts.ScriptTarget.ES2022,
+            strict: true,
+            customConditions: ['svelte'],
+          });
+          const directory = realpathSync(adapter);
+          assert(program.getSourceFile(join(directory, rootExport.types)));
+          for (const file of program.getSourceFiles()) {
+            if (file.fileName.startsWith(directory + '/')) {
+              assert(file.isDeclarationFile, file.fileName);
+            } else if (file.fileName !== probe) {
+              continue;
+            }
+            const errors = program.getSemanticDiagnostics(file);
+            assert.equal(
+              errors.length,
+              0,
+              errors
+                .map((error) => String(ts.flattenDiagnosticMessageText(error.messageText, '\n')))
+                .join('\n'),
+            );
+          }
+        }
         await run(
           process.execPath,
-          [join(fixture, 'node_modules/typescript/bin/tsc'), '--noEmit'],
+          [
+            join(fixture, 'node_modules/typescript/bin/tsc'),
+            '--noEmit',
+            ...(framework === 'svelte' ? ['--customConditions', 'svelte'] : []),
+          ],
           fixture,
         );
         if (useVitePlus) {

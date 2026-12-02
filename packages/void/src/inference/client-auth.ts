@@ -22,8 +22,12 @@ function propertyName(node: AstNode) {
 }
 
 /** Detect runtime auth imports and namespace reads without confusing aliases or type names. */
-export function inferClientAuth(parsed: ReturnType<typeof parseSync>, code: string): boolean {
-  let hasNamespace = false;
+export function inferClientAuth(
+  parsed: ReturnType<typeof parseSync>,
+  code: string,
+  requiredNamespaces: ReadonlySet<AstNode>,
+): boolean {
+  let hasNamespace = requiredNamespaces.size > 0;
   for (const statement of parsed.module.staticImports) {
     if (!CLIENT_MODULES.has(statement.moduleRequest.value)) {
       continue;
@@ -60,10 +64,13 @@ export function inferClientAuth(parsed: ReturnType<typeof parseSync>, code: stri
   ) {
     return false;
   }
-  return inferNamespaceAuth(asAstProgram(parsed.program));
+  return inferNamespaceAuth(asAstProgram(parsed.program), requiredNamespaces);
 }
 
-function inferNamespaceAuth(program: AstProgram): boolean {
+function inferNamespaceAuth(
+  program: AstProgram,
+  requiredNamespaces: ReadonlySet<AstNode>,
+): boolean {
   const namespaces = new Set<AstNode>();
   for (const statement of program.body ?? []) {
     const source = staticLiteral(statement.source as AstNode | undefined);
@@ -123,6 +130,10 @@ function inferNamespaceAuth(program: AstProgram): boolean {
     const aliases: Array<AstNode> = [];
     let found = false;
     while ((node = unwrapStaticExpression(node))) {
+      if (requiredNamespaces.has(node)) {
+        found = true;
+        break;
+      }
       if (node.type === 'AwaitExpression') {
         node = node.argument as AstNode;
         continue;

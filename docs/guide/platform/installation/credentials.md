@@ -42,7 +42,7 @@ Compare each token's form with the permission checklist below. The installer sav
 
 ::: details Permissions to select for each token
 
-Use the following permissions for the core platform. Confirm **Workers → Admin** for the account on both forms. The installer creates platform Workers, and the runtime token deploys apps into the platform's dispatch namespace. Cloudflare may label write access as **Edit** or **Write**, depending on the token screen. See its [permission reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
+Select **Workers → Admin** on both token forms. The management token lets the installer create the platform Workers. The runtime token lets your team deploy apps into the platform’s dispatch namespace. Use the table below for the remaining permissions. Cloudflare labels write access **Edit** or **Write**, depending on the screen. See the [Cloudflare permission reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
 
 | Scope   | Permission         | Management | Runtime                                                                                                                               |
 | ------- | ------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |

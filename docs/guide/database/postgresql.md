@@ -66,7 +66,7 @@ export const users = pgTable('users', {
 
 ## Migrations
 
-The migration workflow is the same as D1:
+Generate and apply migrations locally:
 
 ```bash
 # Generate migration files from schema changes
@@ -79,7 +79,7 @@ void db migrate
 void db status
 ```
 
-The main difference is that PostgreSQL supports **transactional DDL**. Each migration is wrapped in `BEGIN` and `COMMIT`, so a failure rolls back the whole migration instead of leaving the database half-updated.
+PostgreSQL rolls back the entire migration if a statement fails.
 
 `void deploy` applies pending migrations before making the new version live. See [Deployment](../deployment.md).
 

@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.12.0",
+  "version": "1.12.2",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -46,6 +46,7 @@
     "#self/runtime/migration-handler-pg": "./dist/runtime/db/migrations/postgres-handler.mjs",
     "#self/runtime/migration-handler-mysql": "./dist/runtime/db/migrations/mysql-handler.mjs",
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
+    "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
     "#self/runtime/routing": "./dist/runtime/routing/index.mjs"
   },
   "exports": {
@@ -169,6 +170,11 @@
       "types": "./dist/runtime/durable/index.d.mts",
       "import": "./dist/runtime/durable/index.mjs",
       "require": "./dist/runtime/durable/index.mjs"
+    },
+    "./workflows": {
+      "types": "./dist/runtime/workflows/index.d.mts",
+      "import": "./dist/runtime/workflows/index.mjs",
+      "require": "./dist/runtime/workflows/index.mjs"
     },
     "./seed": {
       "types": "./dist/runtime/db/seed.d.mts",
@@ -388,7 +394,7 @@
     "mime": "catalog:",
     "miniflare": "catalog:",
     "minimatch": "catalog:",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.25.0",
     "pg": "^8.23.1",
     "postal-mime": "catalog:",
     "proper-lockfile": "^4.1.2",
@@ -397,7 +403,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@cloudflare/codemods": "catalog:",
+    "@cloudflare/autoconfig": "catalog:",
     "@electric-sql/pglite": "catalog:",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
@@ -423,16 +429,12 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@void/md": "workspace:*",
     "arktype": ">=2.0.0",
     "valibot": ">=1.0.0-beta.7",
     "vite": "^8.0.0",
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {
-    "@void/md": {
-      "optional": true
-    },
     "arktype": {
       "optional": true
     },

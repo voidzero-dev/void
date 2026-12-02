@@ -15,6 +15,8 @@ You can also use your own client-side router and call Void's APIs with [typed fe
 
 In an empty project, `void init` can set up Pages for you. Choose Vite+ or plain Vite, then React, Vue, Svelte, or Solid and a database or static starter. The generated app includes the matching Vite config and page files.
 
+New Vue starters use TypeScript 6 so `defineProps<T>()` can import a props type. If you use TypeScript 7 with Vue 3.5’s default compiler and a page, error component, or child component fails on an imported props type, declare the type in the component or install `typescript@6`. [Vue compiler issue](https://github.com/vuejs/core/pull/15085)
+
 If you're adding Pages mode manually, install a framework adapter alongside `void`:
 
 ::: code-group
@@ -130,23 +132,13 @@ The first request receives rendered HTML. Later navigations run the loader and u
 
 ### After a deploy
 
-An open tab keeps the code it loaded. Deploy while it stays open, and its next navigation asks for chunks that no longer exist.
+Say someone opens your blog, leaves the tab open, and follows a link after you deploy. Void loads the destination as a fresh page so the tab gets the new build. The URL keeps its query string and fragment. If the visitor was submitting a form, Void won’t send it twice.
 
-Void recovers that navigation. The tab sends the build it is running with each page request, and an answer from a different build makes it load the requested page as a document instead of rendering it. The destination keeps its query string and fragment, and the current page stays visible until the load starts.
+If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md).
 
-These never reload the tab:
+### Client-only pages
 
-- A prefetch drops the response and lets the next navigation decide.
-- A form submission keeps its response, so the action never runs twice. If the action redirects, the destination loads as a document.
-- A failed request is not treated as a deploy.
-
-If that document load still returns the old build, for example from a CDN that caches HTML across deploys, the tab shows an error page instead of reloading again. Keep HTML out of shared caches, or purge it on deploy.
-
-Prerendered pages of an [`output: "static"`](../ssg.md) app are served as files and are not covered: a stale tab still reaches its error boundary there.
-
-Recovery is on by default. Set `deployRecovery: false` in your framework plugin's options to keep your own [error boundaries](./errors.md) in charge instead.
-
-To opt a specific route out of server-rendered component HTML, export `ssr = false` from its companion `.server.ts` file:
+To render a page component in the browser, export `ssr = false` from its companion `.server.ts` file:
 
 ```ts
 // pages/dashboard.server.ts
@@ -492,6 +484,104 @@ A pending link matches the destination's path, query, and hash. A link to `/user
 
 A `data-void-pending` you pass to `Link` replaces the computed value. For a loading indicator that covers the whole page, use [`useNavigation()`](../../reference/api/pages.md).
 
+### Reading link status
+
+Use `useLinkStatus(href, options?)` when a surrounding component needs a link’s state, such as a sidebar item that highlights its whole row. Pass the same `href`, `method`, `data`, and `activeMatch` as the `Link`:
+
+::: code-group
+
+```tsx [React]
+import { Link, useLinkStatus } from '@void/react';
+import type { Href } from 'void/routes';
+
+function SidebarItem({ href, label }: { href: Href; label: string }) {
+  const { active } = useLinkStatus(href, { activeMatch: 'prefix' });
+  return (
+    <li className={active ? 'item item-active' : 'item'}>
+      <Link href={href} activeMatch="prefix">
+        {label}
+      </Link>
+    </li>
+  );
+}
+```
+
+```vue [Vue]
+<script setup lang="ts">
+import { Link, useLinkStatus } from '@void/vue';
+import type { Href } from 'void/routes';
+
+const props = defineProps<{ href: Href; label: string }>();
+const status = useLinkStatus(() => props.href, { activeMatch: 'prefix' });
+</script>
+
+<template>
+  <li :class="['item', { 'item-active': status.active }]">
+    <Link :href="href" active-match="prefix">{{ label }}</Link>
+  </li>
+</template>
+```
+
+```svelte [Svelte]
+<script lang="ts">
+  import { Link, useLinkStatus } from '@void/svelte';
+  import type { Href } from 'void/routes';
+
+  let { href, label }: { href: Href; label: string } = $props();
+  const status = useLinkStatus(() => href, { activeMatch: 'prefix' });
+</script>
+
+<li class="item" class:item-active={status.active}>
+  <Link {href} activeMatch="prefix">{label}</Link>
+</li>
+```
+
+```tsx [Solid]
+import { Link, useLinkStatus } from '@void/solid';
+import type { Href } from 'void/routes';
+
+function SidebarItem(props: { href: Href; label: string }) {
+  const status = useLinkStatus(() => props.href, { activeMatch: 'prefix' });
+  return (
+    <li class="item" classList={{ 'item-active': status().active }}>
+      <Link href={props.href} activeMatch="prefix">
+        {props.label}
+      </Link>
+    </li>
+  );
+}
+```
+
+:::
+
+For content inside a `Link`, read the same state from its children:
+
+::: code-group
+
+```tsx [React]
+<Link href="/users">{({ pending }) => (pending ? 'Loading users…' : 'Users')}</Link>
+```
+
+```vue [Vue]
+<Link href="/users" v-slot="{ pending }">{{ pending ? 'Loading users…' : 'Users' }}</Link>
+```
+
+```svelte [Svelte]
+<Link href="/users">
+  {#snippet children({ pending })}
+    {pending ? 'Loading users…' : 'Users'}
+  {/snippet}
+</Link>
+```
+
+```tsx [Solid]
+<Link href="/users">{({ pending }) => (pending ? 'Loading users…' : 'Users')}</Link>
+```
+
+:::
+
+See [Link status](../../reference/api/pages.md#link-status) for reactive inputs and how to match a list of destinations.
+
 ### Prefetching
 
 Add `prefetch` to a `Link` to load its page before the user clicks. This markup works in all four adapters:
@@ -516,6 +606,56 @@ Void manages scroll position for Pages automatically:
 - **New navigation** scrolls to the top of the page.
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch entirely.
+
+To open back/forward navigation and reloads like a new navigation, at the hash target or the top of the page, pass `scrollRestoration: false` to the adapter plugin:
+
+::: code-group
+
+```ts [React]
+// vite.config.ts
+import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact({ scrollRestoration: false })],
+});
+```
+
+```ts [Vue]
+// vite.config.ts
+import { voidVue } from '@void/vue/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidVue({ scrollRestoration: false })],
+});
+```
+
+```ts [Svelte]
+// vite.config.ts
+import { voidSvelte } from '@void/svelte/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidSvelte({ scrollRestoration: false })],
+});
+```
+
+```ts [Solid]
+// vite.config.ts
+import { voidSolid } from '@void/solid/plugin';
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidSolid({ scrollRestoration: false })],
+});
+```
+
+:::
 
 To keep the current scroll position, pass `preserveScroll: true`:
 

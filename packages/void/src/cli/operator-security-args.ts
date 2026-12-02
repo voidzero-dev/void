@@ -58,11 +58,17 @@ const commands: Array<Omit<OperatorCommand, 'group'>> = [
   },
   {
     action: 'limits',
-    description: 'Set scan limits: concurrent scans and the time one scan may run',
+    description:
+      'Set scan limits: concurrent scans, the time one scan may run, its input tokens, its model calls and its spend limit',
     path: '/security/policy',
     values: {
       concurrency: 'Scans that run at once (1 to 10)',
       'scan-timeout': 'Minutes one scan may run (5 to 60)',
+      'scan-input-tokens':
+        'Input tokens one scan may send, cached ones included (50000 to 20000000)',
+      'scan-calls': 'Model calls one scan may make (10 to 500)',
+      'scan-usd':
+        'Spend limit of one scan in USD (0.01 to 12), or auto to price it from the token limits',
     },
     method: 'POST',
   },
@@ -512,10 +518,22 @@ export function applySecurityArgs(
         ...(values['scan-timeout']
           ? { timeoutMinutes: wholeNumber(values['scan-timeout'], 'scan-timeout') }
           : {}),
+        ...(values['scan-input-tokens']
+          ? { maxInputTokens: wholeNumber(values['scan-input-tokens'], 'scan-input-tokens') }
+          : {}),
+        ...(values['scan-calls']
+          ? { modelCallsPerScan: wholeNumber(values['scan-calls'], 'scan-calls') }
+          : {}),
+        ...(values['scan-usd']
+          ? {
+              maxScanUsd:
+                values['scan-usd'] === 'auto' ? null : dollars(values['scan-usd'], 'scan-usd'),
+            }
+          : {}),
       };
       if (Object.keys(limits).length === 0) {
         throw new Error(
-          'platform: Usage: void platform security limits [--concurrency <n>] [--scan-timeout <minutes>].',
+          'platform: Usage: void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>].',
         );
       }
       parsed.body = { limits };
@@ -579,14 +597,15 @@ export function applySecurityArgs(
       return;
     }
     case 'resolve': {
-      const reason =
-        values.reason !== undefined && hasOwnKey(REASONS, values.reason)
-          ? REASONS[values.reason]
-          : undefined;
-      if (!reason) {
+      if (values.reason === undefined) {
         throw new Error('platform: --reason is required: fixed, false-positive or accepted-risk.');
       }
-      parsed.body.reason = reason;
+      if (!hasOwnKey(REASONS, values.reason)) {
+        throw new Error(
+          `platform: Invalid --reason '${values.reason}'. Use one of fixed|false-positive|accepted-risk.`,
+        );
+      }
+      parsed.body.reason = REASONS[values.reason];
       parsed.body.comment = requireText(values.comment, 'comment');
       return;
     }

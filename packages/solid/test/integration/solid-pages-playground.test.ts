@@ -14,6 +14,7 @@ import {
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 import {
+  assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
 } from '../../../../test/pages-client-contract.ts';
@@ -82,28 +83,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       throw error;
     }
   }
-
-  it('hydrates without console errors', async () => {
-    const page = await newPage();
-    const errors: Array<string> = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-
-    try {
-      await page.goto(BASE + '/');
-      await page.waitForFunction(() =>
-        document.querySelector('h1')?.textContent?.includes('Welcome'),
-      );
-      const text = await page.textContent('body');
-      expect(text).toContain('Welcome');
-      expect(errors).toEqual([]);
-    } finally {
-      await page.context().close();
-    }
-  });
 
   it('layout and page state persist across navigation and validation errors', async () => {
     const page = await newPage();
@@ -277,6 +256,7 @@ describe('solid-pages client (preview)', { retry: 2 }, () => {
 
   beforeAll(async () => {
     execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),

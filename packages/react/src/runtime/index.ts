@@ -1,5 +1,5 @@
 export { Form } from './form.tsx';
-export { Link } from './link.tsx';
+export { Link, useLinkStatus, type LinkProps } from './link.tsx';
 export { useRouter } from './use-router.ts';
 export { useParams } from './use-params.ts';
 export { usePageQuery } from './use-page-query.ts';
@@ -11,6 +11,8 @@ export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,
   isCallSiteActionError,
+  isLinkActive,
+  isLinkPending,
   isVoidActionError,
   type ActionResult,
   type VoidActionError,
@@ -26,4 +28,4 @@ export {
 export type { InferProps } from 'void';
 export type Deferred<T> = Promise<T>;
 
-export type { PageError, ErrorPageProps } from 'void/pages-client';
+export type { PageError, ErrorPageProps, LinkStatus, LinkStatusOptions } from 'void/pages-client';

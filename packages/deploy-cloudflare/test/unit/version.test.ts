@@ -1,12 +1,18 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   activateCloudflareVersion,
   assertCloudflareDurableObjectLifecycleSupported,
   deployCloudflareVersionTriggers,
   encodeCloudflareVersionMessage,
+  summarizeCloudflareMigrations,
+  cloudflareVersionMessageReference,
+  cloudflareVersionMessageModule,
+  resolveCloudflareVersionMessage,
   extractWorkersDevSubdomain,
   normalizeReadinessAccessOrigin,
   normalizeWorkersDevSubdomain,
@@ -18,13 +24,24 @@ import type {
   CloudflareOperation,
   CloudflareTriggerConfig,
 } from '../../src/index.ts';
-import { STALE_VERSION_HISTORY_DELAYS_MS } from '../../src/version.ts';
+import {
+  stabilizeCloudflareVersionTriggers,
+  STALE_VERSION_HISTORY_DELAYS_MS,
+} from '../../src/version.ts';
 import { operationFixture } from '../operation-fixture.ts';
 import { apiSecretDraftVersion, voidSecretDraftVersion } from '../secret-draft-fixture.ts';
 
 const CURRENT = '11111111-1111-4111-8111-111111111111';
 const NEXT = '22222222-2222-4222-8222-222222222222';
 const CONCURRENT = '33333333-3333-4333-8333-333333333333';
+const STAGING_PAIR = {
+  id: 'staging-deployment',
+  versions: [
+    { version_id: CURRENT, percentage: 100 },
+    { version_id: CONCURRENT, percentage: 0 },
+  ],
+};
+const STAGING_GUIDANCE = 'Active Deployment still shows this exact pair';
 
 function triggersWith(overrides: Partial<CloudflareTriggerConfig> = {}): CloudflareTriggerConfig {
   return {
@@ -78,7 +95,7 @@ function sdkDraftActivation(
     async (operation: CloudflareOperation): Promise<CloudflareCommandResult> => {
       operations.push(operation);
       if (operation.type === 'deployments.status') {
-        return { ...ok(), data: { versions: traffic } };
+        return { ...ok(), data: { id: 'production-deployment', versions: traffic } };
       }
       if (operation.type === 'versions.list') {
         return {
@@ -234,6 +251,7 @@ function runner(overrides?: {
   let triggerCalls = 0;
   let statusCalls = 0;
   let activeVersionId: string | null = CURRENT;
+  let deploymentId = 'initial-deployment';
   let deploymentVersions: Array<VersionTraffic> = [{ version_id: CURRENT, percentage: 100 }];
   let uploaded = false;
   return operationFixture((args: Array<string>) => {
@@ -246,7 +264,7 @@ function runner(overrides?: {
         }
         return overrides.status;
       }
-      return ok(JSON.stringify({ versions: deploymentVersions }));
+      return ok(JSON.stringify({ id: deploymentId, versions: deploymentVersions }));
     }
     if (args[0] === 'versions' && args[1] === 'upload') {
       uploaded = true;
@@ -262,12 +280,14 @@ function runner(overrides?: {
       const result =
         deployCalls === 1 ? (overrides?.activate ?? ok()) : (overrides?.rollback ?? ok());
       if (result.status === 0) {
+        deploymentId = `deployment-${deployCalls}`;
         deploymentVersions = args.flatMap((argument) => {
           const matched = argument.match(/^([^@]+)@(\d+(?:\.\d+)?)$/);
           return matched ? [{ version_id: matched[1], percentage: Number(matched[2]) }] : [];
         });
         activeVersionId =
           deploymentVersions.find((version) => version.percentage === 100)?.version_id ?? null;
+        return { ...result, data: result.data ?? { id: deploymentId } };
       }
       return result;
     }
@@ -376,6 +396,8 @@ function recoveryActivation(setup: {
             return { ...ok(), data: setup.previousSource };
           }
           return { stdout: '', stderr: 'Version view is unavailable.', status: 1 };
+        case 'triggers.clear-workflow-schedules':
+          return { ...ok(), data: true };
         case 'versions.upload':
           uploaded = true;
           return {
@@ -561,7 +583,10 @@ describe('Cloudflare version activation', () => {
         entered.resolve();
         return release.promise;
       });
-      const activation = activateCloudflareVersion(fixture.options);
+      const activation = activateCloudflareVersion({
+        ...fixture.options,
+        accountId: 'test-account',
+      });
       await entered.promise;
       fixture.changeOwner(
         kind === 'replacement'
@@ -572,11 +597,15 @@ describe('Cloudflare version activation', () => {
             ],
       );
       release.resolve(true);
-      expect(await activation).toMatchObject({
+      const result = await activation;
+      expect(result).toMatchObject({
         ok: false,
         reason: 'deployment-changed',
         rollback: 'not-needed',
       });
+      if (kind === 'companion') {
+        expect(result).toHaveProperty('diagnostic', expect.stringContaining(STAGING_GUIDANCE));
+      }
       expect(fixture.events).not.toContain('upload');
       expect(fixture.events).not.toContain('publish');
       expect(fixture.fetcher).not.toHaveBeenCalled();
@@ -1166,6 +1195,39 @@ describe('Cloudflare version activation', () => {
       runWrangler.mock.calls.some(([args]) => args[0] === 'versions' && args[1] === 'deploy'),
     ).toBe(false);
   });
+
+  it.each(['atomic publication', 'readiness staging', 'activation'] as const)(
+    'explains the staging pair before %s',
+    async (gate) => {
+      const base = runner(
+        gate === 'readiness staging' ? { upload: ok(`Worker Version ID: ${NEXT}`) } : {},
+      );
+      let statuses = 0;
+      const runWrangler = operationFixture((args: Array<string>) =>
+        args[0] === 'deployments' && ++statuses === 2
+          ? ok(JSON.stringify(STAGING_PAIR))
+          : base(args),
+      );
+      const result = await activateCloudflareVersion({
+        runWrangler,
+        accountId: 'test-account',
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        atomic: gate === 'atomic publication',
+        workersDevSubdomain: 'example',
+        message: encodeCloudflareVersionMessage([]),
+        fetch: async () => Response.json({ ready: true }),
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'deployment-changed',
+        diagnostic: expect.stringContaining(STAGING_GUIDANCE),
+      });
+      expect(deployRequests(runWrangler)).toEqual([]);
+      expect(runWrangler.mock.calls.some(([args]) => args[0] === 'deploy')).toBe(false);
+    },
+  );
+
   it('pins active secrets for atomic publication when the active version is the latest', async () => {
     const base = runner({
       bootstrap: ok(`Worker Version ID: ${NEXT}\nhttps://my-worker.example.workers.dev`),
@@ -1761,19 +1823,30 @@ describe('Cloudflare version activation', () => {
     expect(candidateIds).toEqual([NEXT, CONCURRENT]);
   });
 
-  it.each([{ phase: 'before' }, { phase: 'after' }] as const)(
-    'stops without saving a candidate when a rollback lands during the version list wait ($phase upload)',
-    async ({ phase }) => {
+  it.each([
+    { phase: 'before', change: 'rollback' },
+    { phase: 'after', change: 'rollback' },
+    { phase: 'before', change: 'staging pair' },
+    { phase: 'after', change: 'staging pair' },
+  ] as const)(
+    'stops without saving a candidate when a $change appears during the version list wait ($phase upload)',
+    async ({ phase, change }) => {
       const base = runner();
       let uploaded = false;
-      let rolledBack = false;
+      let ownerChanged = false;
       let reads = 0;
       const runWrangler = operationFixture((args: Array<string>) => {
         if (args[0] === 'versions' && args[1] === 'upload') {
           uploaded = true;
         }
-        if (args[0] === 'deployments' && rolledBack) {
-          return ok(JSON.stringify({ versions: [{ version_id: CONCURRENT, percentage: 100 }] }));
+        if (args[0] === 'deployments' && ownerChanged) {
+          return ok(
+            JSON.stringify(
+              change === 'staging pair'
+                ? STAGING_PAIR
+                : { versions: [{ version_id: CONCURRENT, percentage: 100 }] },
+            ),
+          );
         }
         if (args[0] === 'versions' && args[1] === 'list' && uploaded === (phase === 'after')) {
           reads++;
@@ -1793,13 +1866,13 @@ describe('Cloudflare version activation', () => {
         return base(args);
       });
       const sleep = vi.fn(async (_milliseconds: number) => {
-        // Someone rolls production back to CONCURRENT while this deploy waits.
-        rolledBack = true;
+        ownerChanged = true;
       });
       const recordVerifiedCandidate = vi.fn();
       const fetch = vi.fn(async () => Response.json({ ready: true }));
       const result = await activateCloudflareVersion({
         runWrangler,
+        accountId: 'test-account',
         workerName: 'my-worker',
         verifyUploader: () => true,
         verifyInheritedSecrets: true,
@@ -1812,11 +1885,14 @@ describe('Cloudflare version activation', () => {
       expect(result).toMatchObject({
         ok: false,
         reason: 'deployment-changed',
-        activeVersionId: CONCURRENT,
+        activeVersionId: change === 'staging pair' ? CURRENT : CONCURRENT,
         rollback: 'not-needed',
       });
+      if (change === 'staging pair') {
+        expect(result).toHaveProperty('diagnostic', expect.stringContaining(STAGING_GUIDANCE));
+      }
       expect(sleep.mock.calls).toEqual([[10]]);
-      // A receipt naming CURRENT as the parent would break the next deploy from CONCURRENT.
+      // The deployment must match the starting snapshot before Void records the candidate.
       expect(recordVerifiedCandidate).not.toHaveBeenCalled();
       expect(runWrangler.mock.calls.some(([args]) => args[1] === 'upload')).toBe(phase === 'after');
       expect(fetch).not.toHaveBeenCalled();
@@ -2697,23 +2773,270 @@ describe('Cloudflare version activation', () => {
     ]);
   });
 
-  it('clears schedules without deleting removed workflow state', async () => {
-    let applied: Record<string, unknown> | undefined;
-    await deployCloudflareVersionTriggers({
-      runWrangler: operationFixture(async (args) => {
-        applied = readConfigArg(args);
-        return ok();
-      }),
-      workerName: 'app',
-      triggerConfig: triggersWith(),
-      previousTriggerConfig: triggersWith({
-        workflows: [{ name: 'nightly', class_name: 'NightlyWorkflow', schedules: ['0 0 * * *'] }],
-      }),
-    });
+  it('replays bound and export-only Workflow settings from version metadata', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'void-workflow-exports-'));
+    const configPath = join(directory, 'wrangler.json');
+    const bound = { binding: 'JOB', class_name: 'Job', name: 'app_job' };
+    const settings = { schedules: ['0 0 * * *'], default_retention: { error_retention: '7 days' } };
+    const daily = { type: 'workflow', name: 'daily', limits: { steps: 2000 } };
+    try {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          name: 'app',
+          workflows: [bound],
+          exports: {
+            Job: { type: 'workflow', name: bound.name, ...settings },
+            Daily: daily,
+          },
+        }),
+      );
+      const metadata = parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], readCloudflareTriggerConfig(configPath)),
+      );
+      if (metadata?.schema !== 2) {
+        throw new Error('Missing trigger snapshot');
+      }
+      const runWrangler = vi.fn(
+        operationFixture((args) => {
+          expect(readConfigArg(args)).toMatchObject({
+            workflows: [{ ...bound, ...settings }],
+            exports: { Daily: daily },
+          });
+          return ok();
+        }),
+      );
+      await deployCloudflareVersionTriggers({
+        runWrangler,
+        workerName: 'app',
+        configPath,
+        triggerConfig: metadata.triggerConfig,
+      });
+      expect(runWrangler).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
-    expect(applied?.workflows).toEqual([
-      { name: 'nightly', class_name: 'NightlyWorkflow', schedules: [] },
-    ]);
+  it('authenticates a large recovery module from the exact Worker version', async () => {
+    const routes = Array.from(
+      { length: 64 },
+      (_, i) =>
+        createHash('sha256').update(String(i)).digest('hex').slice(0, 32) + '.example.com/*',
+    );
+    const triggers = triggersWith({ routes });
+    const message = encodeCloudflareVersionMessage(['001.sql'], triggers);
+    const reference = cloudflareVersionMessageReference(message)!;
+    const module = {
+      name: cloudflareVersionMessageModule(reference),
+      content_type: 'text/plain',
+      content_base64: btoa(message),
+    };
+    const source = { id: CURRENT, modules: [module] };
+    const read = vi.fn(async () => source);
+    expect(reference).toMatch(/^void:ref:[a-f0-9]{64}:1:[a-f0-9]{64}$/);
+    expect(parseCloudflareVersionMessage(reference)?.migrationSummary).toEqual(
+      summarizeCloudflareMigrations(['001.sql']),
+    );
+    expect(await resolveCloudflareVersionMessage(message, CURRENT, read)).toBe(message);
+    expect(read).not.toHaveBeenCalled();
+    expect(
+      parseCloudflareVersionMessage(
+        await resolveCloudflareVersionMessage(reference, CURRENT, read),
+      ),
+    ).toMatchObject({ triggerConfig: triggers });
+    const legacyReference = reference.split(':').slice(0, 3).join(':');
+    expect(await resolveCloudflareVersionMessage(legacyReference, CURRENT, read)).toBe(message);
+    await expect(
+      resolveCloudflareVersionMessage(reference.replace(':1:', ':2:'), CURRENT, read),
+    ).rejects.toThrow('verify the recovery metadata');
+    for (const bad of [
+      { ...source, id: NEXT },
+      { ...source, modules: [] },
+      { ...source, modules: [module, module] },
+      { ...source, modules: [{ ...module, content_base64: btoa(message + ' ') }] },
+    ]) {
+      await expect(
+        resolveCloudflareVersionMessage(reference, CURRENT, async () => bad),
+      ).rejects.toThrow('verify the recovery metadata');
+    }
+    const recovery = recoveryActivation({
+      previous: { id: CURRENT, number: 1, annotations: { 'workers/message': reference } },
+      previousSource: source,
+      triggers: [TRIGGER_FAILURE],
+    });
+    const outcome = await activateCloudflareVersion({
+      ...recovery.options,
+      message: encodeCloudflareVersionMessage(['002.sql'], triggersWith({ preserveRoutes: true })),
+    });
+    const upload = recovery.options.runWrangler.mock.calls.find(
+      ([op]) => op.type === 'versions.upload',
+    )?.[0];
+    expect(
+      upload?.type === 'versions.upload' && parseCloudflareVersionMessage(upload.message),
+    ).toMatchObject({
+      migrations: ['002.sql'],
+      triggerConfig: { routes },
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      rollback: 'succeeded',
+      triggersRestored: 'yes',
+    });
+    // Read earlier compressed records, including migration histories reduced to a digest.
+    const previous = {
+      schema: 2,
+      migrations: null,
+      migrationSummary: {
+        count: 1,
+        digest: createHash('sha256').update('["001.sql"]').digest('hex'),
+      },
+      triggerConfig: triggersWith(),
+    };
+    const compressed = 'void:z:' + deflateRawSync(JSON.stringify(previous)).toString('base64url');
+    expect(parseCloudflareVersionMessage(compressed)).toEqual(previous);
+  });
+
+  it.each([false, true])(
+    'rechecks the uploader after preparing migrations (atomic=%s)',
+    async (atomic) => {
+      const fixture = recoveryActivation({ previous: VOID_SCHEMA_2_PREVIOUS, atomic });
+      let pinned = true;
+      const beforeUpload = vi.fn(async () => {
+        await Promise.resolve();
+        pinned = false;
+      });
+      const result = await activateCloudflareVersion({
+        ...fixture.options,
+        verifyUploader: () => pinned,
+        beforeUpload,
+      });
+      expect(beforeUpload).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ ok: false, reason: 'uploader-changed' });
+      expect(
+        fixture.options.runWrangler.mock.calls.map(([operation]) => operation.type),
+      ).not.toContain(atomic ? 'worker.deploy' : 'versions.upload');
+    },
+  );
+
+  it.each([false, true])(
+    'refuses to upload when traffic changes during migrations (atomic=%s)',
+    async (atomic) => {
+      const { options } = recoveryActivation({ previous: VOID_SCHEMA_2_PREVIOUS, atomic });
+      const activation = await activateCloudflareVersion({
+        ...options,
+        beforeUpload: async () => {
+          await options.runWrangler({
+            type: 'versions.deploy',
+            workerName: 'app',
+            versions: [{ versionId: NEXT, percentage: 100 }],
+          });
+        },
+      });
+      expect(activation).toMatchObject({
+        ok: false,
+        reason: 'deployment-changed',
+        activeVersionId: NEXT,
+      });
+      expect(options.runWrangler.mock.calls.map(([operation]) => operation.type)).not.toContain(
+        atomic ? 'worker.deploy' : 'versions.upload',
+      );
+    },
+  );
+
+  it('renames a scheduled Workflow at quota, retries a failed clear, and retires its recovery record', async () => {
+    const old = {
+      name: 'nightly',
+      binding: 'JOB',
+      class_name: 'Job',
+      schedules: '0 0 * * *',
+      concurrency: { limit: 2 },
+    };
+    const steady = { ...old, name: 'steady', binding: 'STEADY', class_name: 'Steady' };
+    const previous = [
+      old,
+      old,
+      steady,
+      { ...old, name: 'external', script_name: 'other' },
+      { ...old, name: 'off', schedules: [] },
+    ];
+    const replacement = { ...old, name: 'pinned' };
+    const desired = encodeCloudflareVersionMessage(
+      [],
+      triggersWith({ workflows: [replacement, steady] }),
+    );
+    let activeMessage = encodeCloudflareVersionMessage([], triggersWith({ workflows: previous }));
+    const installed = new Set(['nightly', 'steady']); // 98 other schedules fill the account's remaining slots.
+    const operations: Array<string> = [];
+    for (const attempt of [1, 2, 3]) {
+      const fixture = recoveryActivation({
+        atomic: true,
+        previous: { id: CURRENT, number: 1, annotations: { 'workers/message': activeMessage } },
+      });
+      const result = await activateCloudflareVersion({
+        ...fixture.options,
+        message: desired,
+        runWrangler: async (operation) => {
+          if (operation.type === 'worker.deploy') {
+            expect(operation.deferWorkflowSchedules).toEqual(attempt < 3 ? ['pinned'] : undefined);
+            activeMessage = operation.message ?? '';
+          }
+          if (operation.type === 'triggers.clear-workflow-schedules') {
+            expect(operation).toMatchObject({
+              workflowName: 'nightly',
+              className: 'Job',
+              concurrency: old.concurrency,
+            });
+            operations.push(operation.inspectOnly ? 'inspect' : 'clear');
+            if (operation.inspectOnly) {
+              return { ...ok(), data: installed.has('nightly') };
+            }
+            if (attempt === 1) {
+              return { ...ok(), status: 1, stderr: '503' };
+            }
+            installed.delete('nightly');
+            return ok();
+          }
+          if (operation.type === 'triggers.deploy') {
+            expect(JSON.parse(readFileSync(operation.configPath!, 'utf8')).workflows).toEqual([
+              replacement,
+              steady,
+            ]);
+            if (!installed.has('pinned') && installed.size >= 2) {
+              return { ...ok(), status: 1, stderr: 'Schedule quota exceeded' };
+            }
+            installed.add('pinned');
+          }
+          return fixture.options.runWrangler(operation);
+        },
+      });
+      expect(result.ok, JSON.stringify(result)).toBe(attempt !== 1);
+      expect(activeMessage.includes('workflowScheduleCleanup')).toBe(attempt < 3);
+    }
+    expect([...installed]).toEqual(['steady', 'pinned']);
+    expect(operations).toEqual(['clear', 'inspect', 'clear', 'inspect', 'clear']);
+  });
+
+  it('finishes pending schedule cleanup when rolling back to a version from before the Workflow', async () => {
+    const cleanup = { workflowName: 'nightly', className: 'Job' };
+    const cleared: Array<string> = [];
+    const result = await stabilizeCloudflareVersionTriggers({
+      workerName: 'app',
+      targetVersionId: CURRENT,
+      targetTriggerConfig: triggersWith(),
+      previousTriggerConfig: triggersWith({ workflowScheduleCleanup: [cleanup] }),
+      runWrangler: async (operation) => {
+        if (operation.type === 'deployments.status') {
+          return { ...ok(), data: { versions: [{ version_id: CURRENT, percentage: 100 }] } };
+        }
+        if (operation.type === 'triggers.clear-workflow-schedules') {
+          cleared.push(operation.workflowName);
+        }
+        return ok();
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(cleared).toEqual(['nightly']);
   });
 
   it('publishes an explicit empty set when removing the final custom domain', async () => {
@@ -3817,13 +4140,17 @@ describe('Cloudflare version activation', () => {
     ).toBe(false);
   });
 
-  it('probes a zero-percent Durable Object version through a production workers.dev URL', async () => {
-    const runWrangler = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
+  it('probes and publishes a Durable Object candidate when only the first status read shows the split', async () => {
+    const runWrangler = runner({
+      status: ok(JSON.stringify(STAGING_PAIR)),
+      upload: ok(`Worker Version ID: ${NEXT}`),
+    });
     const fetcher = vi.fn(async () => Response.json({ ready: true }));
 
     await expect(
       activateCloudflareVersion({
         runWrangler,
+        accountId: 'test-account',
         verifyUploader: () => true,
         workerName: 'my-worker',
         workersDevSubdomain: 'developer-platform-experience',
@@ -3862,6 +4189,486 @@ describe('Cloudflare version activation', () => {
       }),
     );
   });
+
+  describe('staged deployment status', () => {
+    const status = (id: string | undefined, ...versions: Array<VersionTraffic>) => ({
+      ...ok(),
+      data: { id, versions },
+    });
+    const beforeUpload = status('before-upload', { version_id: CURRENT, percentage: 100 });
+    const previous = status('before-staging', { version_id: CURRENT, percentage: 100 });
+    const concurrent = status('concurrent', { version_id: CONCURRENT, percentage: 100 });
+    const staging = [`${CURRENT}@100`, `${NEXT}@0`];
+
+    function stagedActivation(...statusReads: Array<CloudflareCommandResult>) {
+      const base = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
+      let staged = false;
+      let readBeforeUpload = false;
+      const runWrangler = operationFixture((args: Array<string>) => {
+        if (args[0] === 'deployments') {
+          if (!staged) {
+            const read = readBeforeUpload ? previous : beforeUpload;
+            readBeforeUpload = true;
+            return read;
+          }
+          const read = statusReads.shift();
+          if (read) {
+            return read;
+          }
+        }
+        staged ||= args.includes(`${NEXT}@0`);
+        return base(args);
+      });
+      const sleep = vi.fn(async (_milliseconds: number) => {});
+      return {
+        runWrangler,
+        sleep,
+        options: {
+          runWrangler,
+          verifyUploader: () => true,
+          workerName: 'my-worker',
+          workersDevSubdomain: 'example',
+          message: encodeCloudflareVersionMessage([]),
+          fetch: async () => Response.json({ ready: true }),
+          versionHistoryRetryDelaysMs: [17, 29],
+          sleep,
+        },
+      };
+    }
+
+    it('skips staging cleanup when failed status reads are followed by a different deployment ID', async () => {
+      const { options, runWrangler } = stagedActivation(
+        { ...ok(), status: 1 },
+        { ...ok(), status: 1 },
+        { ...ok(), status: 1 },
+        status(
+          'other-staging',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        ),
+      );
+
+      const result = await activateCloudflareVersion(options);
+
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'status-failed',
+        beforeActivation: true,
+        rollback: 'unsafe',
+      });
+    });
+
+    it('stops when the staging write does not report its deployment ID', async () => {
+      const { options, runWrangler } = stagedActivation();
+
+      const result = await activateCloudflareVersion({
+        ...options,
+        runWrangler: (operation, command) => {
+          const result = runWrangler(operation, command);
+          return operation.type === 'versions.deploy' ? ok() : result;
+        },
+      });
+
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'status-failed',
+        beforeActivation: true,
+        diagnostic:
+          "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.",
+      });
+      expect(result).not.toHaveProperty('rollback');
+    });
+
+    it('explains how to clear the pair when the staging write does not report its ID', async () => {
+      const { options, runWrangler } = stagedActivation();
+
+      const result = await activateCloudflareVersion({
+        ...options,
+        accountId: 'account-1',
+        runWrangler: (operation, command) => {
+          const result = runWrangler(operation, command);
+          return operation.type === 'versions.deploy' ? ok() : result;
+        },
+      });
+
+      expect(result).toMatchObject({ ok: false, reason: 'status-failed' });
+      expect(result.ok ? '' : result.diagnostic).toContain(
+        `has ${CURRENT} at 100% and ${NEXT} at 0%`,
+      );
+    });
+
+    it('waits for Cloudflare to show its 0% staging deployment before activating', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(previous);
+
+      await expect(activateCloudflareVersion(options)).resolves.toMatchObject({
+        ok: true,
+        versionId: NEXT,
+      });
+      expect(sleep.mock.calls).toEqual([[17]]);
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+    });
+
+    it.each([
+      ['a different active version', concurrent, CONCURRENT],
+      [
+        'a different staged version',
+        status(
+          'concurrent',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: CONCURRENT, percentage: 0 },
+        ),
+        CURRENT,
+      ],
+    ] as const)(
+      'stops at %s during the wait without another traffic write',
+      async (_kind, read, activeVersionId) => {
+        const { options, runWrangler, sleep } = stagedActivation(previous, read);
+
+        await expect(activateCloudflareVersion(options)).resolves.toEqual({
+          ok: false,
+          reason: 'deployment-changed',
+          beforeActivation: true,
+          versionId: NEXT,
+          previousVersionId: CURRENT,
+          activeVersionId,
+          rollback: 'not-needed',
+        });
+        expect(sleep.mock.calls).toEqual([[17]]);
+        expect(deployRequests(runWrangler)).toEqual([staging]);
+        expect(runWrangler.mock.calls.some(([args]) => args[0] === 'triggers')).toBe(false);
+      },
+    );
+
+    it.each([
+      ['a different deployment ID', 'concurrent'],
+      ['no deployment ID', undefined],
+    ] as const)(
+      'stops at once when the previous version shows under %s during the wait',
+      async (_kind, id) => {
+        // Another deployment of the previous version can be someone's rollback, so it is not lag.
+        const { options, runWrangler, sleep } = stagedActivation(
+          previous,
+          status(id, { version_id: CURRENT, percentage: 100 }),
+        );
+
+        const result = await activateCloudflareVersion({ ...options, accountId: 'account-1' });
+
+        expect(result).toMatchObject({
+          ok: false,
+          reason: 'deployment-changed',
+          activeVersionId: CURRENT,
+          // An earlier stale read could also hide the real previous deployment, so Void doesn't
+          // claim that nothing was left behind.
+          rollback: 'unsafe',
+        });
+        expect(result).not.toHaveProperty('diagnostic');
+        expect(sleep.mock.calls).toEqual([[17]]);
+        expect(deployRequests(runWrangler)).toEqual([staging]);
+      },
+    );
+
+    it('does not activate over a rollback that shows before its staging deployment', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(
+        status('rollback', { version_id: CURRENT, percentage: 100 }),
+        status(
+          'deployment-1',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        ),
+      );
+
+      await expect(activateCloudflareVersion(options)).resolves.toMatchObject({
+        ok: false,
+        reason: 'deployment-changed',
+      });
+      expect(sleep).not.toHaveBeenCalled();
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+    });
+
+    it('stops without a write when another staging deployment shows during the wait', async () => {
+      const { options, runWrangler } = stagedActivation(
+        previous,
+        status(
+          'staged',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        ),
+      );
+
+      await expect(activateCloudflareVersion(options)).resolves.toMatchObject({
+        ok: false,
+        reason: 'deployment-changed',
+        activeVersionId: CURRENT,
+        rollback: 'not-needed',
+      });
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+    });
+
+    it('clears its staging deployment if the status only catches up during the final ownership check', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(previous, previous, previous);
+
+      await expect(activateCloudflareVersion(options)).resolves.toEqual({
+        ok: false,
+        reason: 'deployment-changed',
+        beforeActivation: true,
+        versionId: NEXT,
+        previousVersionId: CURRENT,
+        activeVersionId: CURRENT,
+        rollback: 'succeeded',
+      });
+      expect(sleep.mock.calls).toEqual([[17], [29]]);
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${CURRENT}@100`]]);
+    });
+
+    it.each([
+      ['another deployment', concurrent, CONCURRENT],
+      ['the pre-staging deployment', previous, CURRENT],
+    ] as const)(
+      'leaves production alone when the final ownership check sees %s',
+      async (_kind, read, activeVersionId) => {
+        const { options, runWrangler, sleep } = stagedActivation(
+          previous,
+          previous,
+          previous,
+          read,
+        );
+
+        await expect(activateCloudflareVersion(options)).resolves.toEqual({
+          ok: false,
+          reason: 'deployment-changed',
+          beforeActivation: true,
+          versionId: NEXT,
+          previousVersionId: CURRENT,
+          activeVersionId,
+          rollback: 'unsafe',
+        });
+        expect(sleep.mock.calls).toEqual([[17], [29]]);
+        expect(deployRequests(runWrangler)).toEqual([staging]);
+      },
+    );
+
+    it('keeps waiting after a failed read and activates once the staging deployment shows', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(previous, { ...ok(), status: 1 });
+
+      await expect(activateCloudflareVersion(options)).resolves.toMatchObject({
+        ok: true,
+        versionId: NEXT,
+      });
+      expect(sleep.mock.calls).toEqual([[17], [29]]);
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+    });
+
+    it('clears its staging deployment after failed reads if the ownership check confirms it', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(
+        previous,
+        { ...ok(), status: 1 },
+        { ...ok(), status: 1 },
+      );
+
+      await expect(activateCloudflareVersion(options)).resolves.toEqual({
+        ok: false,
+        reason: 'status-failed',
+        beforeActivation: true,
+        status: 1,
+        versionId: NEXT,
+        previousVersionId: CURRENT,
+        activeVersionId: CURRENT,
+        rollback: 'succeeded',
+      });
+      expect(sleep.mock.calls).toEqual([[17], [29]]);
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${CURRENT}@100`]]);
+    });
+
+    it('explains how to clear the pair when it cannot confirm its staging deployment', async () => {
+      const { options } = stagedActivation(previous, previous, previous, previous);
+
+      const result = await activateCloudflareVersion({ ...options, accountId: 'account-1' });
+
+      expect(result).toMatchObject({ ok: false, rollback: 'unsafe' });
+      expect(result.ok ? '' : result.diagnostic).toContain(
+        `has ${CURRENT} at 100% and ${NEXT} at 0%`,
+      );
+    });
+
+    it.each([
+      [
+        'a different deployment with the staged split',
+        status(
+          'other-staging',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        ),
+        [],
+      ],
+      ['its own staging deployment', undefined, [[`${CURRENT}@100`]]],
+      [
+        'the new version at 100% after a write that returned no ID',
+        status('unknown-activation', { version_id: NEXT, percentage: 100 }),
+        [[`${CURRENT}@100`]],
+      ],
+    ] as const)(
+      'after a failed activation, cleans up only when it sees %s',
+      async (_kind, cleanupRead, cleanupWrites) => {
+        const staged = status(
+          'deployment-1',
+          { version_id: CURRENT, percentage: 100 },
+          { version_id: NEXT, percentage: 0 },
+        );
+        // The cleanup read sees the staging deployment unless the case gives another one.
+        const { options, runWrangler } = stagedActivation(staged, cleanupRead ?? staged);
+
+        const result = await activateCloudflareVersion({
+          ...options,
+          runWrangler: (operation, command) => {
+            const result = runWrangler(operation, command);
+            return operation.type === 'versions.deploy' &&
+              operation.versions.some(
+                (version) => version.versionId === NEXT && version.percentage === 100,
+              )
+              ? { ...ok(), status: 1 }
+              : result;
+          },
+        });
+
+        expect(result).toMatchObject({
+          ok: false,
+          reason: 'activation-failed',
+          rollback: cleanupWrites.length ? 'succeeded' : 'unsafe',
+        });
+        expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`], ...cleanupWrites]);
+      },
+    );
+
+    it('after a failed activation that returned an ID, cleans up only that deployment', async () => {
+      const staged = status(
+        'deployment-1',
+        { version_id: CURRENT, percentage: 100 },
+        { version_id: NEXT, percentage: 0 },
+      );
+      const { options, runWrangler } = stagedActivation(
+        staged,
+        status('other', { version_id: NEXT, percentage: 100 }),
+      );
+
+      const result = await activateCloudflareVersion({
+        ...options,
+        runWrangler: (operation, command) => {
+          const result = runWrangler(operation, command);
+          return operation.type === 'versions.deploy' &&
+            operation.versions.some(
+              (version) => version.versionId === NEXT && version.percentage === 100,
+            )
+            ? { ...ok(), status: 1, data: { id: 'activation-1' } }
+            : result;
+        },
+      });
+
+      expect(result).toMatchObject({ ok: false, reason: 'activation-failed', rollback: 'unsafe' });
+      expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+    });
+
+    it('stops at a split during the wait without writing traffic', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(
+        previous,
+        status(
+          'concurrent',
+          { version_id: CURRENT, percentage: 50 },
+          { version_id: CONCURRENT, percentage: 50 },
+        ),
+      );
+
+      await expect(activateCloudflareVersion(options)).resolves.toEqual({
+        ok: false,
+        reason: 'traffic-split-unsupported',
+        versionId: NEXT,
+        previousVersionId: CURRENT,
+      });
+      expect(sleep.mock.calls).toEqual([[17]]);
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+    });
+
+    it('does not read or write through an uploader that changes during the wait', async () => {
+      const { options, runWrangler, sleep } = stagedActivation(previous);
+      let trusted = true;
+      sleep.mockImplementation(async () => {
+        trusted = false;
+      });
+
+      await expect(
+        activateCloudflareVersion({ ...options, verifyUploader: () => trusted }),
+      ).resolves.toMatchObject({
+        ok: false,
+        reason: 'uploader-changed',
+        beforeActivation: true,
+        rollback: 'unsafe',
+      });
+      expect(sleep.mock.calls).toEqual([[17]]);
+      expect(runWrangler.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        sleep.mock.invocationCallOrder[0],
+      );
+      expect(deployRequests(runWrangler)).toEqual([staging]);
+    });
+  });
+
+  it.each([
+    [
+      'adds beforeActivation when the final status read fails',
+      { ...ok(), status: 7 },
+      { reason: 'status-failed', status: 7, beforeActivation: true },
+    ],
+    [
+      'adds beforeActivation when the final status read reports a different deployment',
+      ok(JSON.stringify({ versions: [{ version_id: CONCURRENT, percentage: 100 }] })),
+      {
+        reason: 'deployment-changed',
+        activeVersionId: CONCURRENT,
+        rollback: 'not-needed',
+        beforeActivation: true,
+      },
+    ],
+    [
+      'reports the traffic split from the final status read',
+      ok(
+        JSON.stringify({
+          versions: [
+            { version_id: CURRENT, percentage: 50 },
+            { version_id: CONCURRENT, percentage: 50 },
+          ],
+        }),
+      ),
+      { reason: 'traffic-split-unsupported' },
+    ],
+  ] as const)(
+    '%s after readiness succeeds on the path without a staging deployment',
+    async (_title, read, expected) => {
+      const base = runner();
+      let statusReads = 0;
+      const runWrangler = operationFixture((args: Array<string>) => {
+        if (args[0] === 'deployments' && ++statusReads === 2) {
+          return read;
+        }
+        return base(args);
+      });
+
+      await expect(
+        activateCloudflareVersion({
+          runWrangler,
+          verifyUploader: () => true,
+          workerName: 'my-worker',
+          message: encodeCloudflareVersionMessage([]),
+          fetch: async () => Response.json({ ready: true }),
+        }),
+      ).resolves.toEqual({
+        ok: false,
+        versionId: NEXT,
+        previousVersionId: CURRENT,
+        ...expected,
+      });
+      expect(deployRequests(runWrangler)).toEqual([]);
+    },
+  );
 
   it('does not stage over a production owner that changed after upload', async () => {
     let statusCalls = 0;
@@ -3968,10 +4775,11 @@ describe('Cloudflare version activation', () => {
 
   it('does not restore failed readiness staging over a concurrent candidate', async () => {
     let deploymentVersions = [{ version_id: CURRENT, percentage: 100 }];
+    let deploymentId = 'initial';
     let deployCalls = 0;
     const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'deployments') {
-        return ok(JSON.stringify({ versions: deploymentVersions }));
+        return ok(JSON.stringify({ id: deploymentId, versions: deploymentVersions }));
       }
       if (args[0] === 'versions' && args[1] === 'list') {
         return ok(JSON.stringify([{ id: CURRENT, annotations: {} }]));
@@ -3981,11 +4789,12 @@ describe('Cloudflare version activation', () => {
       }
       if (args[0] === 'versions' && args[1] === 'deploy') {
         deployCalls++;
+        deploymentId = 'staged';
         deploymentVersions = [
           { version_id: CURRENT, percentage: 100 },
           { version_id: NEXT, percentage: 0 },
         ];
-        return ok();
+        return { ...ok(), data: { id: deploymentId } };
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
@@ -3998,6 +4807,7 @@ describe('Cloudflare version activation', () => {
         workersDevSubdomain: 'developer-platform-experience',
         message: encodeCloudflareVersionMessage([]),
         fetch: async () => {
+          deploymentId = 'concurrent';
           deploymentVersions = [
             { version_id: CURRENT, percentage: 100 },
             { version_id: CONCURRENT, percentage: 0 },

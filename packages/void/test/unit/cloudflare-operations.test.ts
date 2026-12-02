@@ -1,7 +1,11 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encodeCloudflareVersionMessage } from '@void/deploy-cloudflare';
+import {
+  cloudflareVersionMessageModule,
+  cloudflareVersionMessageReference,
+  encodeCloudflareVersionMessage,
+} from '@void/deploy-cloudflare';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   activateCloudflareExistingVersion,
@@ -20,6 +24,7 @@ import {
   readCloudflareWorkerStatus,
   readCloudflareD1Migrations,
   resolveCloudflareD1Context,
+  resolveCloudflareWorkerVersion,
   restoreCloudflareD1Database,
   syncCloudflareSecrets,
   tailCloudflareWorker,
@@ -266,6 +271,15 @@ describe('Cloudflare secret operations', () => {
 
 describe('Cloudflare version operations', () => {
   it('reads deployment status and recent versions', async () => {
+    const message = encodeCloudflareVersionMessage(['001.sql'], {
+      workers_dev: true,
+      preview_urls: true,
+      routes: ['x'.repeat(1100)],
+      crons: [],
+      queueConsumers: [],
+      workflows: [],
+    });
+    const reference = cloudflareVersionMessageReference(message)!;
     const runner = vi.fn<CloudflareOperationRunner>((args) => {
       if (args.type === 'deployments.status') {
         return ok({ versions: [{ version_id: 'v2', percentage: 100 }] });
@@ -274,14 +288,62 @@ describe('Cloudflare version operations', () => {
         return ok([{ versions: [{ version_id: 'v1', percentage: 100 }] }]);
       }
       return ok([
-        { id: 'v1', metadata: {}, annotations: {} },
-        { id: 'v2', metadata: {}, annotations: {} },
+        {
+          id: 'v1',
+          annotations: { 'workers/message': reference.split(':').slice(0, 3).join(':') },
+        },
+        { id: 'v2', annotations: { 'workers/message': reference } },
       ]);
     });
     const status = await readCloudflareWorkerStatus(context(runner));
     expect(status.activeVersionId).toBe('v2');
     expect(status.deployedVersionIds).toEqual(['v1', 'v2']);
-    expect(status.versions.map((version) => version.id)).toEqual(['v1', 'v2']);
+    expect(status.versions.map((version) => version.metadata?.migrationSummary?.count)).toEqual([
+      undefined,
+      1,
+    ]);
+    expect(runner).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads recovery data only for the selected large version', async () => {
+    const crons = ['0 0 * * *'];
+    const routes = Array.from({ length: 1000 }, (_, i) => i + '.example.com/*');
+    const message = encodeCloudflareVersionMessage(['001.sql'], {
+      workers_dev: true,
+      preview_urls: true,
+      routes,
+      crons,
+      queueConsumers: [],
+      workflows: [],
+    });
+    const reference = cloudflareVersionMessageReference(message)!;
+    const [selected] = parseCloudflareVersions([
+      { id: 'v2', annotations: { 'workers/message': reference } },
+    ]);
+    const runner = vi.fn<CloudflareOperationRunner>(() =>
+      ok({
+        id: 'v2',
+        modules: [
+          {
+            name: cloudflareVersionMessageModule(reference),
+            content_type: 'text/plain',
+            content_base64: btoa(message),
+          },
+        ],
+      }),
+    );
+    expect(selected.metadata?.migrationSummary?.count).toBe(1);
+    const resolved = await resolveCloudflareWorkerVersion(context(runner), selected);
+    expect(resolved.metadata).toMatchObject({
+      migrations: ['001.sql'],
+      triggerConfig: { routes, crons },
+    });
+    expect(runner).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'versions.view', versionId: 'v2', includeSource: true }),
+      { capture: true },
+    );
+    expect(await resolveCloudflareWorkerVersion(context(runner), resolved)).toBe(resolved);
+    expect(runner).toHaveBeenCalledOnce();
   });
 
   it('activates the selected version and restores its versioned triggers', async () => {

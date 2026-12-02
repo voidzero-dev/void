@@ -37,6 +37,7 @@ import {
   securityIso as iso,
   securityProjectBudgetView,
   securityProjectModelView,
+  securityPolicyReasonClause,
   securityProjectPolicyView,
   securityScanView,
   securityUrgentSql,
@@ -324,7 +325,9 @@ export async function setProjectSecurityPolicyOverride(
     policy,
   });
   const lines = [`${slug}: ${SECURITY_PROJECT_POLICY_COPY[input.override]}.`];
-  lines.push(`Scans apply: ${scope.applies ? 'yes' : 'no'} (${scope.reason}).`);
+  lines.push(
+    `Scans apply: ${scope.applies ? 'yes' : 'no'} (${securityPolicyReasonClause(scope.reason)}).`,
+  );
   if (from !== input.override) {
     if (input.override === 'never') {
       // `applies` under `never` means a public request is open: its gate scan (and the
@@ -499,8 +502,10 @@ export async function listOperatorSecurityScans(
   );
   const month = securitySpendMonth(now);
   // The month figures are installation-wide (they track the installation budget), so the
-  // project, status and trigger filters shape the list only.
-  const [rows, page, summary] = await Promise.all([
+  // project, status and trigger filters shape the list only. Scan rows go with their project;
+  // the metered spend comes from the platform ledger, so it keeps deleted projects and
+  // matches the budget.
+  const [rows, page, summary, [spend]] = await Promise.all([
     db
       .select({
         ...scanColumns,
@@ -522,13 +527,16 @@ export async function listOperatorSecurityScans(
       .select({
         status: securityScans.status,
         total: count(),
-        metered: sql<number>`COALESCE(SUM(${securityScans.metered_nano_usd}), 0)::float8`,
         gateway: sql<number>`COALESCE(SUM(${securityScans.cost_nano_usd}), 0)::float8`,
         budgetSkipped: sql<number>`COUNT(*) FILTER (WHERE ${securityScans.status} = 'skipped' AND ${securityScans.status_reason} LIKE 'budget%')::int`,
       })
       .from(securityScans)
       .where(sql`${securityScans.created_at} >= ${`${month}T00:00:00Z`}::timestamptz`)
       .groupBy(securityScans.status),
+    db
+      .select({ spent: securityPlatformSpend.spent_nano_usd })
+      .from(securityPlatformSpend)
+      .where(eq(securityPlatformSpend.month, month)),
   ]);
   const monthTotal = (status: string) => summary.find((row) => row.status === status)?.total ?? 0;
   return {
@@ -544,7 +552,7 @@ export async function listOperatorSecurityScans(
     month: {
       month,
       scans: summary.reduce((sum, row) => sum + row.total, 0),
-      meteredUsd: summary.reduce((sum, row) => sum + row.metered, 0) / NANO_USD_PER_USD,
+      meteredUsd: (spend?.spent ?? 0) / NANO_USD_PER_USD,
       gatewayUsd: summary.reduce((sum, row) => sum + row.gateway, 0) / NANO_USD_PER_USD,
       refused: monthTotal('refused'),
       failed: monthTotal('failed') + monthTotal('timed_out'),
@@ -738,7 +746,7 @@ export async function previewSecurityRescan(
   if (!scope.applies) {
     throw new OperatorError(
       409,
-      `${project.slug} is not scanned: ${scope.reason}.`,
+      `${project.slug} is not scanned: ${securityPolicyReasonClause(scope.reason)}.`,
       'security_not_in_scope',
     );
   }
@@ -797,7 +805,8 @@ export async function previewSecurityRescan(
     .limit(1);
   const settings = await readSecurityProjectSettings(db, projectId);
   const model = securityProjectModelView(policy, settings);
-  const worstCase = model.id === null ? null : securityScanReserveNano(model.id, policy.limits);
+  const reserve = model.id === null ? null : securityScanReserveNano(model.id, policy.limits);
+  const estimatedUsd = reserve === null ? null : reserve / NANO_USD_PER_USD;
   return {
     target: { projectId, slug: project.slug, deploymentId: live.id },
     alreadyScanned: scanned !== undefined,
@@ -805,7 +814,9 @@ export async function previewSecurityRescan(
     clientAssets: options.clientAssets === true,
     model: model.id,
     thirdParty: model.thirdParty,
-    worstCaseUsd: worstCase === null ? null : worstCase / NANO_USD_PER_USD,
+    estimatedUsd,
+    /** @deprecated The same estimate as `estimatedUsd`, for older CLIs. */
+    worstCaseUsd: estimatedUsd,
     budget: await securityProjectBudgetView(db, projectId, policy, settings.caps),
   };
 }

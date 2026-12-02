@@ -20,7 +20,7 @@ export function inferDurableResourceName(filePath: string): string {
   return filePath.replaceAll('\\', '/').split('/').at(-1)?.replace(MODULE_PATTERN, '') ?? '';
 }
 
-const DURABLE_HELPERS = new Set(['defineDurableState', 'defineDurableObject']);
+const DURABLE_HELPERS = ['defineDurableState', 'defineDurableObject'] as const;
 
 export function deriveDurableResourceIdentity(name: string): DurableResourceIdentity {
   const parts = resourceNameWords(name);
@@ -48,6 +48,7 @@ export function scanDurableObjectModules(root: string): Array<DurableObjectModul
       const definition = readResourceDefinition(
         filePath,
         readFileSync(filePath, 'utf8'),
+        'void/durable',
         DURABLE_HELPERS,
       );
       const name = definition?.name;

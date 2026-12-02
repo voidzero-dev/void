@@ -17,6 +17,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -216,6 +217,23 @@ describe('managed deployment manifests (built Worker)', () => {
 
   afterAll(() => {
     playground?.cleanup();
+  });
+
+  it('deploys an explicit static directory alongside Workflow sources', async () => {
+    const workflows = join(fixture, 'workflows');
+    mkdirSync(workflows);
+    onTestFinished(() => rmSync(workflows, { recursive: true, force: true }));
+    writeFileSync(
+      join(workflows, 'job.ts'),
+      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+    );
+    const captured = installPlatformMocks();
+    await expect(runDeploy(fixture, { platform: 'void' })).rejects.toThrow(
+      'not supported on Void platforms',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    await runDeploy(fixture, { platform: 'void', dir: 'dist/client' });
+    expect(captured.finalizeBody?.manifest).toMatchObject({ type: 'static', bindings: {} });
   });
 
   beforeEach(() => {

@@ -39,7 +39,8 @@ export class CloudflareAuthSecretError extends Error {
   }
 }
 
-const CLOUDFLARE_WORKERS_PAID_URL = 'https://dash.cloudflare.com/?to=/:account/workers/plans';
+export const CLOUDFLARE_WORKERS_PAID_URL =
+  'https://dash.cloudflare.com/?to=/:account/workers/plans';
 
 const CLOUDFLARE_CONTAINERS_PRICING_URL = 'https://developers.cloudflare.com/containers/pricing/';
 

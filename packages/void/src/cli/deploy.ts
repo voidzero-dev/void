@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
-import { confirm, isCancel } from '@voidzero-dev/vite-plus-prompts';
 import { join } from 'pathslash';
 import { stashCloudflareDeployPointer } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
+import { assertNoWorkflowsForPlatform } from '../workflows/platform.ts';
 import { getApiUrl, getToken, getTokenSource } from './auth.ts';
 import { isExpiredTokenError, PlatformClient } from './client.ts';
 import { maybeLinkCloudflareDeploy } from './cloudflare-link.ts';
@@ -32,13 +32,14 @@ import {
   maskGithubActionsSecret,
 } from './github-oidc.ts';
 import { assertInstalledVoidMatchesCli } from './installed-void.ts';
+import { confirm, isCancel } from './interactive-prompts.ts';
 import { openDeployLog } from './log-file.ts';
 import type { CliLogger } from './log-file.ts';
 import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
-import { detectPreset, FRAMEWORK_PRESETS } from './preset.ts';
+import { detectPreset, FRAMEWORK_PRESETS, isStaticAppType } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
@@ -69,6 +70,7 @@ export async function runDeploy(root: string, options?: RunDeployOptions): Promi
     spa: options?.spa === true ? true : undefined,
     skipBuild: options?.skipBuild === true ? true : undefined,
     skipMigrations: options?.skipMigrations === true ? true : undefined,
+    preview: options?.preview,
     nodeVersion: process.version,
     platform: process.platform,
     arch: process.arch,
@@ -170,6 +172,15 @@ async function runManagedDeploy(
   options: RunDeployOptions,
   cliLog: CliLogger,
 ): Promise<void> {
+  // An explicit static deployment can share a project with a Cloudflare Workflow.
+  // Reject Worker deploys before looking up or creating a managed project.
+  if (
+    !options.dir &&
+    existsSync(join(root, 'workflows')) &&
+    !isStaticAppType(readConfig(root).inference?.appType)
+  ) {
+    assertNoWorkflowsForPlatform(root);
+  }
   // Resolve the connected recipient before credentials, OIDC, builds, or platform requests.
   const apiUrl = getApiUrl(root);
   const requestedProjectSlug = getRequestedProjectSlug(options);
@@ -308,11 +319,7 @@ async function runManagedDeploy(
         output: voidConfig.output,
       });
 
-      let preset = resolveStaticDeployPreset(root, voidConfig, {
-        dir: options?.dir,
-        spa: options?.spa,
-      });
-
+      let preset = resolveStaticDeployPreset(root, voidConfig, options);
       // Check for known framework after static overrides.
       const detected = detectFramework(root);
       // Detect git commit before build (only when not skipping build). Same scrub as

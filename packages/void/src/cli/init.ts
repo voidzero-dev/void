@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { isRecord } from '@void/deploy-core';
 import type { PlatformDiscoveryDocument } from '@void/platform';
-import { log, confirm, isCancel, cancel, select, text } from '@voidzero-dev/vite-plus-prompts';
 import { parse } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
@@ -46,6 +45,7 @@ import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
 import { runBehindSpinner } from './init-subprocess.ts';
 import { configureVitePlusScaffold, resolveVitePlusBootstrapSpec } from './init-vite-plus.ts';
+import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
 import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
@@ -55,11 +55,13 @@ import type { DeploymentPlatform } from './project.ts';
 import {
   createPagesStarterTemplate,
   detectScaffoldFrameworkFromDependencies,
+  getGeneratedViteConfigPath,
   getScaffoldTsconfigCompilerOptions,
   SCAFFOLD_BASE_DEV_DEPENDENCIES,
   SCAFFOLD_FRAMEWORKS,
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
+  SCAFFOLD_SVELTE_CONFIG,
   SCAFFOLD_TOOLCHAIN_OPTIONS,
 } from './template.ts';
 import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from './template.ts';
@@ -81,6 +83,7 @@ import {
 export type InitArgs = {
   tsconfig: boolean;
   github: boolean;
+  install?: boolean;
   git?: boolean;
   toolchain?: ScaffoldToolchain;
   framework?: ScaffoldFramework;
@@ -110,6 +113,26 @@ function parseChoice<T extends string>(
   return value as T;
 }
 
+function readDelegatedPackageManager(): ProjectState['packageManager'] | undefined {
+  const packageManager = process.env.VOID_PACKAGE_MANAGER;
+  if (!packageManager) {
+    return undefined;
+  }
+
+  const supportedPackageManagers: ReadonlyArray<ProjectState['packageManager']> = [
+    'npm',
+    'pnpm',
+    'yarn',
+    'bun',
+  ];
+  if (!supportedPackageManagers.includes(packageManager as ProjectState['packageManager'])) {
+    throw new Error(
+      `init: VOID_PACKAGE_MANAGER must be one of ${supportedPackageManagers.join(', ')}.`,
+    );
+  }
+  return packageManager as ProjectState['packageManager'];
+}
+
 export function parseInitArgs(args: Array<string>): InitArgs {
   let parsed: ReturnType<typeof parseArgs>;
   try {
@@ -118,6 +141,7 @@ export function parseInitArgs(args: Array<string>): InitArgs {
       options: {
         tsconfig: { type: 'boolean' },
         github: { type: 'boolean' },
+        install: { type: 'boolean' },
         git: { type: 'boolean' },
         toolchain: { type: 'string' },
         framework: { type: 'string' },
@@ -135,6 +159,7 @@ export function parseInitArgs(args: Array<string>): InitArgs {
   return {
     tsconfig: parsed.values.tsconfig === true,
     github: parsed.values.github === true,
+    install: parsed.values.install as boolean | undefined,
     git: parsed.values.git as boolean | undefined,
     toolchain: parseChoice(
       'toolchain',
@@ -211,6 +236,7 @@ const EMPTY_PROJECT_ALLOWED_PACKAGES = new Set([
   'hono',
   'vite',
   'vite-plus',
+  '@cloudflare/oxlint-config',
   'typescript',
   '@rolldown/plugin-babel',
   '@vitejs/plugin-react',
@@ -557,6 +583,15 @@ export function isScaffoldableEmptyProject(root: string): boolean {
     if (entry.name === 'pnpm-workspace.yaml' && isEmptyProjectAllowedPnpmWorkspaceFile(root)) {
       continue;
     }
+    if (entry.name === SCAFFOLD_SVELTE_CONFIG.filename && entry.isFile()) {
+      try {
+        if (readFileSync(join(root, entry.name), 'utf8') === SCAFFOLD_SVELTE_CONFIG.content) {
+          continue;
+        }
+      } catch {
+        return false;
+      }
+    }
     if (entry.name.startsWith('README')) {
       continue;
     }
@@ -636,6 +671,11 @@ function validateSubfolderName(root: string, value: string | undefined): string 
 async function resolveInitRoot(root: string): Promise<string> {
   if (!shouldPromptForInitLocation(root)) {
     return root;
+  }
+  if (!process.stdin.isTTY) {
+    throw new Error(
+      'init: Run from the app root or an empty directory, or use a terminal to choose a project folder.',
+    );
   }
 
   const choice = await select({
@@ -809,7 +849,10 @@ function resolveWorkspaceDeferral(
   return { workspaceRoot };
 }
 
-export function detectProjectState(root: string): ProjectState {
+export function detectProjectState(
+  root: string,
+  fallbackPackageManager?: ProjectState['packageManager'],
+): ProjectState {
   let hasTypescript = false;
   let pkg: unknown;
   try {
@@ -840,7 +883,7 @@ export function detectProjectState(root: string): ProjectState {
     if (field === 'pnpm' || field === 'yarn' || field === 'bun') {
       packageManager = field;
     } else {
-      packageManager = 'npm';
+      packageManager = fallbackPackageManager ?? 'npm';
     }
   }
 
@@ -1046,7 +1089,7 @@ function setupTsconfig(
         types: ['void/env'],
         ...getScaffoldTsconfigCompilerOptions(pagesFramework),
       },
-      include: ['src', 'pages', 'routes', 'middleware', 'crons', 'queues', 'db'],
+      include: ['src', 'pages', 'routes', 'middleware', 'crons', 'queues', 'workflows', 'db'],
     };
     writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2) + '\n');
     report.created('tsconfig.json');
@@ -1242,7 +1285,7 @@ async function promptStarterMode(starter?: ScaffoldStarterMode): Promise<Scaffol
       {
         value: 'mysql',
         label: 'MySQL',
-        hint: 'Scaffolds the same starter with MySQL, a generated migration, a seed file, and writes database: "mysql" to void.config.ts.',
+        hint: 'Scaffolds the same starter with MySQL, a generated migration, a seed file, and writes MySQL settings to void.config.ts.',
       },
       {
         value: 'static',
@@ -1384,6 +1427,7 @@ async function askDeploymentPlatform(
 
 export async function ensureVoidPlatformConnection(
   root: string,
+  activate = true,
 ): Promise<PlatformDiscoveryDocument> {
   let selectedApiUrl: string | null = null;
   let promptedForPlatform = false;
@@ -1398,6 +1442,11 @@ export async function ensureVoidPlatformConnection(
     // A genuinely new user must identify the company platform before login.
   }
   if (!selectedApiUrl) {
+    if (!process.stdin.isTTY) {
+      throw new Error(
+        'init: Run `void connect <url> --no-login` before choosing Void, or pass `--deploy none`.',
+      );
+    }
     promptedForPlatform = true;
     const value = await text({
       message: 'Void platform API URL:',
@@ -1410,7 +1459,9 @@ export async function ensureVoidPlatformConnection(
     selectedApiUrl = String(value);
   }
   const discovery = await discoverPlatform(selectedApiUrl);
-  saveDiscoveredPlatform(discovery);
+  if (activate) {
+    saveDiscoveredPlatform(discovery);
+  }
   if (promptedForPlatform) {
     log.step(`Connected to ${discovery.displayName} at ${formatUrl(discovery.apiUrl)}.`);
   }
@@ -1419,7 +1470,7 @@ export async function ensureVoidPlatformConnection(
 
 async function setupCloudflareDeployment(root: string): Promise<void> {
   try {
-    await connectCloudflare(root, true);
+    await connectCloudflare(root);
   } catch (error) {
     log.warn(error instanceof Error ? error.message : String(error));
     note(
@@ -1918,12 +1969,51 @@ export function resolveProjectInstall(
   };
 }
 
+/** Write a recovery command that preserves npm's project and user configuration layers. */
+function writeNpxInstallRecovery(root: string, npmrc: string, args: Array<string>): string {
+  const file = '.void/retry-npm-install.cjs';
+  const path = join(root, file);
+  const script = `const { spawnSync } = require('node:child_process');
+const { copyFileSync, existsSync, mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+
+const root = resolve(__dirname, '..');
+const npmrc = resolve(root, ${JSON.stringify(relative(root, npmrc))});
+const prefix = mkdtempSync(join(tmpdir(), 'void-init-'));
+const { npm_config_workspace, NPM_CONFIG_WORKSPACE, ...env } = process.env;
+const shell = process.platform === 'win32';
+const prefixArg = shell ? '"' + prefix + '"' : prefix;
+
+try {
+  if (existsSync(npmrc)) {
+    copyFileSync(npmrc, join(prefix, '.npmrc'));
+  }
+  const result = spawnSync(
+    'npx',
+    ['--prefix', prefixArg, '--workspaces=false', ...${JSON.stringify(args)}],
+    { cwd: root, shell, env, stdio: 'inherit' },
+  );
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+  if (process.exitCode === 0) rmSync(__filename);
+} finally {
+  rmSync(prefix, { recursive: true, force: true });
+}
+`;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, script);
+  return file;
+}
+
 /** Install the project's dependencies. Returns how long the installer ran, in milliseconds. */
 export async function installProjectDependencies(
   root: string,
   install: ProjectInstall,
+  report: Pick<InitReport, 'unfinished'> = { unfinished: undefined },
 ): Promise<number> {
   const { installer, command, args } = install;
+  let recoveryFile: string | undefined;
   const result = await runBehindSpinner(
     `Installing dependencies with ${installer}`,
     command,
@@ -1933,12 +2023,42 @@ export async function installProjectDependencies(
       shell: command !== process.execPath && process.platform === 'win32',
       failed: `Failed to install dependencies with ${installer}`,
     },
+    (directory) => {
+      try {
+        const { npm_config_workspace: _lower, NPM_CONFIG_WORKSPACE: _upper, ...env } = process.env;
+        const shell = process.platform === 'win32';
+        const options = { cwd: root, shell, env, stdio: 'pipe' as const, timeout: 10_000 };
+        const npmPrefix = execFileSync('npm', ['--force', '--workspaces=null', 'prefix'], options);
+        const npmrc = join(npmPrefix.toString().replace(/\r?\n$/, ''), '.npmrc');
+        writeFileSync(join(directory, '.npmrc'), existsSync(npmrc) ? readFileSync(npmrc) : '');
+        const prefix = resolve(directory);
+        const prefixArg = shell ? quoteShellArgument(prefix) : prefix;
+        if (report.unfinished !== undefined && install.manualCommand) {
+          try {
+            recoveryFile = writeNpxInstallRecovery(root, npmrc, args);
+            const recovery = commandInProject(root, `node ${recoveryFile}`);
+            report.unfinished = report.unfinished.replace(
+              commandInProject(root, install.manualCommand),
+              () => recovery,
+            );
+          } catch {
+            // A recovery file is optional when the automatic retry can run.
+          }
+        }
+        return { args: ['--prefix', prefixArg, '--workspaces=false', ...args], env };
+      } catch {
+        return undefined;
+      }
+    },
   );
 
   if (result.status !== 0) {
     throw new Error(`${installer} install failed with exit code ${result.status ?? 'unknown'}`);
   }
 
+  if (recoveryFile) {
+    rmSync(join(root, recoveryFile), { force: true });
+  }
   return result.durationMs;
 }
 
@@ -1978,20 +2098,10 @@ function scaffoldPagesApp(
   starterMode: ScaffoldStarterMode,
   toolchain: ScaffoldToolchain,
   report: InitReport,
+  writeDevEnginesPackageManager: boolean,
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const packageJsonExisted = existsSync(packageJsonPath);
-  const template = createPagesStarterTemplate({
-    framework,
-    starterMode,
-    toolchain,
-    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
-    adapterPackageSpec: resolveScaffoldDependencySpec(
-      root,
-      SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
-      getOwnVersion(),
-    ),
-  });
   let pkg: JsonObject = {};
 
   if (packageJsonExisted) {
@@ -2012,6 +2122,19 @@ function scaffoldPagesApp(
   if (!pkg.type) {
     pkg.type = 'module';
   }
+
+  const template = createPagesStarterTemplate({
+    framework,
+    starterMode,
+    toolchain,
+    packageType: pkg.type,
+    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
+    adapterPackageSpec: resolveScaffoldDependencySpec(
+      root,
+      SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
+      getOwnVersion(),
+    ),
+  });
 
   const scripts = asRecord(pkg.scripts) ?? {};
   pkg.scripts = scripts;
@@ -2086,6 +2209,12 @@ function scaffoldPagesApp(
       packageManager,
       pkg,
     );
+  }
+
+  if (writeDevEnginesPackageManager) {
+    const devEngines = asRecord(pkg.devEngines) ?? {};
+    devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
+    pkg.devEngines = devEngines;
   }
 
   writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + '\n');
@@ -2212,11 +2341,6 @@ export default defineConfig({
 `;
 }
 
-function getGeneratedViteConfigPath(root: string): 'vite.config.ts' | 'vite.config.mts' {
-  const pkg = readPackageJson(root);
-  return pkg?.type === 'module' ? 'vite.config.ts' : 'vite.config.mts';
-}
-
 function noteManualViteConfigSetup(configPath?: string): void {
   const target = configPath ?? 'your framework Vite config';
   note(
@@ -2305,7 +2429,13 @@ function ensureExistingProjectViteConfig(
 
   const configPath = findViteConfig(root);
   if (!configPath) {
-    writeFileIfMissing(root, getGeneratedViteConfigPath(root), getBasicVoidViteConfig(), report);
+    const packageType = readPackageJson(root)?.type;
+    writeFileIfMissing(
+      root,
+      getGeneratedViteConfigPath(packageType),
+      getBasicVoidViteConfig(),
+      report,
+    );
     return;
   }
 
@@ -2530,10 +2660,34 @@ export async function runInitCommand(root: string, initArgs?: InitArgs): Promise
 }
 
 async function runInitSteps(root: string, report: InitReport, initArgs?: InitArgs): Promise<void> {
+  const delegatedPackageManager = readDelegatedPackageManager();
   const targeted = Boolean(initArgs && (initArgs.tsconfig || initArgs.github));
+  const interactive = process.stdin.isTTY;
   const requestedRoot = root;
   if (!targeted) {
     root = await resolveInitRoot(root);
+  }
+  const workspaceSubpackage = isInsideWorkspaceSubpackage(root);
+  if (workspaceSubpackage && initArgs?.git !== undefined) {
+    throw new Error(
+      'init: The --git/--no-git options are not available when adding a package to an existing monorepo.',
+    );
+  }
+  let deploymentPlatform: DeploymentPlatform | null = null;
+  let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
+  if (!targeted && !interactive) {
+    if (!detectFramework(root) && isScaffoldableEmptyProject(root)) {
+      await promptScaffoldToolchain(initArgs?.toolchain);
+      await promptScaffoldFramework(detectPagesFramework(root) ?? initArgs?.framework);
+      await promptStarterMode(initArgs?.starter);
+    }
+    deploymentPlatform = await askDeploymentPlatform(
+      root,
+      initArgs?.deploy ?? readDeploymentPlatform(root) ?? undefined,
+    );
+    if (deploymentPlatform === 'void') {
+      voidPlatformDiscovery = await ensureVoidPlatformConnection(root, false);
+    }
   }
   /** The new folder for the project, when the user asked init to create one. */
   const subfolder = root === requestedRoot ? undefined : relative(requestedRoot, root);
@@ -2557,12 +2711,6 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     );
     report.next(`Commit ${new Intl.ListFormat('en').format(migrated)}`);
   }
-  const workspaceSubpackage = isInsideWorkspaceSubpackage(root);
-  if (workspaceSubpackage && initArgs?.git !== undefined) {
-    throw new Error(
-      'init: The --git/--no-git options are not available when adding a package to an existing monorepo.',
-    );
-  }
   // Say what init will do before its first question. `.git` is allowed in an
   // empty project, so detecting before `git init` gives the same result.
   const framework = detectFramework(root);
@@ -2583,11 +2731,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     !workspaceSubpackage && (!targeted || initArgs?.git !== undefined)
       ? await setupGit(root, initArgs?.git)
       : false;
-  const preScaffoldState = detectProjectState(root);
+  const preScaffoldState = detectProjectState(root, delegatedPackageManager);
   const detectedPagesFramework = detectPagesFramework(root);
   let scaffoldedPagesFramework: ScaffoldFramework | undefined;
   let scaffoldedStarterMode: Exclude<ScaffoldStarterMode, 'static'> | undefined;
-  let starterDeploymentPlatform: DeploymentPlatform | undefined;
   let didScaffoldStarter = false;
   let scaffoldAddedDependencies = false;
   let workspaceSubpackageSkip = false;
@@ -2605,7 +2752,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     const starterMode = await promptStarterMode(initArgs?.starter);
     // A partial starter takes the existing-project path on retry, so ask every
     // question before creating its files. The deployment choice is saved below.
-    starterDeploymentPlatform = await askDeploymentPlatform(root, initArgs?.deploy);
+    deploymentPlatform ??= await askDeploymentPlatform(root, initArgs?.deploy);
     const existingPackageJson = readPackageJson(root);
     const hasPackageManager =
       hasLocalLockfile(root) ||
@@ -2613,7 +2760,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       parsePackageManagerField(existingPackageJson) !== undefined ||
       resolveWorkspaceDeferral(root, existingPackageJson) !== undefined;
     const scaffoldPackageManager =
-      scaffoldToolchain === 'vite-plus' && !hasPackageManager
+      scaffoldToolchain === 'vite-plus' && !hasPackageManager && !delegatedPackageManager
         ? 'pnpm'
         : preScaffoldState.packageManager;
     const scaffoldWroteDeps = scaffoldPagesApp(
@@ -2623,6 +2770,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       starterMode,
       scaffoldToolchain,
       report,
+      !workspaceSubpackage,
     );
     report.setStarter(describeStarter(scaffoldedPagesFramework, starterMode, subfolder));
 
@@ -2653,7 +2801,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     didScaffoldStarter = true;
   }
 
-  const state = detectProjectState(root);
+  const state = detectProjectState(root, delegatedPackageManager);
   const pagesFramework = scaffoldedPagesFramework ?? detectPagesFramework(root);
 
   if (!targeted && !didScaffoldStarter) {
@@ -2701,7 +2849,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     migrateFrameworkAdapterPaths(root);
   }
 
-  if (!targeted && !didScaffoldStarter) {
+  if (!targeted && !didScaffoldStarter && interactive) {
     applyDatabaseSetup(root, await promptDatabaseSetup(root), report);
   }
 
@@ -2728,6 +2876,8 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     } else if (existingDemoFiles.length > 0) {
       const names = existingDemoFiles.map((file) => relative(root, file)).join(', ');
       log.info(`Project already has ${names}, skipping demo`);
+    } else if (!interactive) {
+      log.info('Run `void init` in a terminal to scaffold demo code.');
     } else {
       const scaffold = await confirm({
         message: 'Scaffold demo code? (migration + API route + frontend fetch)',
@@ -2757,22 +2907,19 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     }
   }
 
-  let deploymentPlatform: DeploymentPlatform | null;
   if (targeted) {
     // Targeted runs keep the saved deployment preference without prompting.
     deploymentPlatform = readDeploymentPlatform(root);
   } else {
-    deploymentPlatform =
-      starterDeploymentPlatform ?? (await askDeploymentPlatform(root, initArgs?.deploy));
+    deploymentPlatform ??= await askDeploymentPlatform(root, initArgs?.deploy);
     writeDeploymentPlatform(root, deploymentPlatform);
   }
-  let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
 
   if (!targeted && deploymentPlatform === 'cloudflare') {
     await setupCloudflareDeployment(root);
   }
   if (!targeted && deploymentPlatform === 'void') {
-    voidPlatformDiscovery = await ensureVoidPlatformConnection(root);
+    voidPlatformDiscovery ??= await ensureVoidPlatformConnection(root);
   }
 
   // GitHub reads workflows only from the repository root, so skip every
@@ -2807,6 +2954,12 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
         deploymentPlatform === 'cloudflare' ? 'cloudflare' : 'void',
         voidPlatformDiscovery?.apiUrl,
       );
+    } else if (!interactive) {
+      if (!existsSync(join(root, WORKFLOW_FILE))) {
+        const url = process.env.VOID_API_URL && voidPlatformDiscovery?.apiUrl;
+        const prefix = url ? `VOID_API_URL=${quoteShellArgument(url)} ` : '';
+        log.info(`Run \`${prefix}void init --github\` to set up GitHub Actions.`);
+      }
     } else {
       const setupGha = await confirm({
         message: 'Create .github/workflows/void-deploy.yml to deploy on pushes to main?',
@@ -2857,13 +3010,17 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
         : './node_modules/.bin/void'
       : projectVoidRunner[state.packageManager];
   const manualMigration = `${voidRunner} db generate`;
-  if (scaffoldAddedDependencies) {
+  if (scaffoldAddedDependencies && initArgs?.install === false) {
+    const install = resolveProjectInstall(root, state.packageManager);
+    const manualInstall = commandInProject(root, install.manualCommand);
+    report.next(`Run \`${manualInstall}\` to install dependencies`);
+  } else if (scaffoldAddedDependencies) {
     const install = resolveProjectInstall(root, state.packageManager);
     const manualInstall = commandInProject(root, install.manualCommand);
     report.unfinished = migrationMode
       ? `Run \`${manualInstall}\`, then \`${manualMigration}\` to finish setup`
       : `Run \`${manualInstall}\` to finish setup`;
-    const duration = await installProjectDependencies(root, install);
+    const duration = await installProjectDependencies(root, install, report);
     report.done(`Installed dependencies in ${formatDuration(duration)}`);
   } else if (packageDependencyRemoved && !workspaceSubpackageSkip) {
     // The project is installed, so its user has a way to run the installer.
@@ -2871,7 +3028,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     const manualInstall = commandInProject(root, `${installer} install`);
     report.next(`Run \`${manualInstall}\` to update your lockfile`);
   }
-  if (migrationMode) {
+  if (migrationMode && initArgs?.install === false) {
+    report.next(`Run \`${commandInProject(root, manualMigration)}\` to finish setup`);
+  }
+  if (migrationMode && initArgs?.install !== false) {
     report.unfinished = `Run \`${commandInProject(root, manualMigration)}\` to finish setup`;
     await generateStarterMigration(root, migrationMode);
     report.done('Generated the initial database migration');
@@ -2889,6 +3049,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   if (gitInitialized) {
     report.next(`Git (optional): ${initialCommitCommand(root)}`);
   }
+  if (!targeted && !interactive && voidPlatformDiscovery) {
+    saveDiscoveredPlatform(voidPlatformDiscovery);
+  }
 
   report.print(targeted);
   if (workspaceSubpackageSkip) {
@@ -2902,6 +3065,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     }
   } else {
     const devCommand = commandInProject(root, getDevCommand(root, framework));
-    printSuccess(`Project initialized. Run \`${devCommand}\` to start developing.`);
+    printSuccess(
+      initArgs?.install === false && (scaffoldAddedDependencies || migrationMode)
+        ? 'Project initialized. Follow the next steps to finish setup.'
+        : `Project initialized. Run \`${devCommand}\` to start developing.`,
+    );
   }
 }

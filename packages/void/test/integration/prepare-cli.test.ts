@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -45,10 +53,12 @@ function createProject(options: { withSources?: boolean; sourceDir?: string } = 
 function runVoid(
   root: string,
   args: Array<string>,
+  input?: string,
 ): { stdout: string; stderr: string; status: number } {
   const res = spawnSync(process.execPath, [CLI_ENTRY, ...args], {
     cwd: root,
     encoding: 'utf8',
+    input,
     env: {
       PATH: process.env.PATH,
       HOME: root,
@@ -67,6 +77,67 @@ afterEach(() => {
   for (const root of roots.splice(0, roots.length)) {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it.each([
+  ['commonjs', 'env.mts'],
+  ['module', 'env.ts'],
+])('builds a %s app with a sourceDir env schema after init', (type, schemaFile) => {
+  const root = createProject();
+  const vite = join(PACKAGE_ROOT, 'node_modules', 'vite');
+  mkdirSync(join(root, 'node_modules'));
+  symlinkSync(PACKAGE_ROOT, join(root, 'node_modules', 'void'), 'junction');
+  symlinkSync(vite, join(root, 'node_modules', 'vite'), 'junction');
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      name: 'source-dir-app',
+      type,
+      devDependencies: { typescript: '*', vite: '*', void: '*' },
+    }),
+  );
+  writeFileSync(join(root, 'void.config.ts'), "export default { sourceDir: 'app' };\n");
+  writeFileSync(
+    join(root, type === 'commonjs' ? 'vite.config.mts' : 'vite.config.ts'),
+    "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };\n",
+  );
+  writeFileSync(join(root, 'index.html'), '<!doctype html><main>Source directory app</main>\n');
+  writeFileSync(join(root, '.env'), 'TEST_GREETING=hello\n');
+  mkdirSync(join(root, 'app', 'routes'), { recursive: true });
+  writeFileSync(
+    join(root, 'app', 'routes', 'hello.ts'),
+    "export const GET = () => new Response('ok');\n",
+  );
+  const envFile = join(root, 'app', schemaFile);
+  const schema =
+    "import { defineEnv, string } from 'void/env';\nexport default defineEnv({ TEST_GREETING: string() });\n";
+  if (type === 'commonjs') {
+    writeFileSync(envFile, schema);
+  }
+
+  // Select "No Database Yet" for this existing project.
+  const init = runVoid(root, ['init', '--deploy', 'none', '--no-git'], '\u001b[B'.repeat(3) + '\r');
+  expect(init.status, init.stdout + init.stderr).toBe(0);
+  const envTypes = join(root, '.void', 'env.d.ts');
+  rmSync(envTypes, { force: true });
+  const buildSource = `import { createBuilder } from 'vite';
+const builder = await createBuilder({});
+await builder.buildApp();`;
+  const build = spawnSync(process.execPath, ['--input-type=module', '--eval', buildSource], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  expect(build.status, build.stderr).toBe(0);
+  const schemaSource = readFileSync(envFile, 'utf8');
+  if (type === 'commonjs') {
+    expect(schemaSource).toBe(schema);
+  } else {
+    expect(schemaSource).toContain('TEST_GREETING: string(),');
+  }
+  expect(readFileSync(envTypes, 'utf8')).toContain(`typeof import("../app/${schemaFile}")`);
+  expect(existsSync(join(root, 'env.ts'))).toBe(false);
+  expect(existsSync(join(root, 'env.mts'))).toBe(false);
 });
 
 describe('void prepare (subprocess)', () => {

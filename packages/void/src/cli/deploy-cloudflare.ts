@@ -3,6 +3,7 @@ import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { readCloudflareCandidate } from './cloudflare-candidate.ts';
 import { createCloudflareChildReporter } from './cloudflare-child-report.ts';
+import { hasDeployConfigSource } from './cloudflare-deploy/classify.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
 import {
@@ -10,7 +11,7 @@ import {
   removeDeployPointer,
 } from './deploy-artifact-validation.ts';
 import { buildCloudflareWorker } from './deploy-cloudflare-build.ts';
-import { migrateCloudflareWorker } from './deploy-cloudflare-migrate.ts';
+import { prepareCloudflareWorkerMigrations } from './deploy-cloudflare-migrate.ts';
 import {
   prepareCloudflareDeploySource,
   preflightCloudflareWorker,
@@ -40,6 +41,15 @@ export async function runCloudflareDeploy(
   options = withRecordedReadinessAccessOrigin(options);
   const initialCloudflareLink = readCloudflareLink(root);
   const initialCloudflareCandidate = readCloudflareCandidate(root);
+  let d1RestoreCommand: string | undefined;
+  // When migrations were applied, every later failure names the restore point again.
+  const reportRestore = () => {
+    const command = d1RestoreCommand;
+    d1RestoreCommand = undefined;
+    if (command) {
+      logD1RestoreAfterDeployFailure(command);
+    }
+  };
   const exitProcess = deps.exit ?? ((code: number): never => process.exit(code));
   // Most failures leave through exit(), which skips the deploy_end that runDeploy writes on a
   // throw. Record it here. The logger keeps only the first deploy_end, so a path that already
@@ -48,6 +58,7 @@ export async function runCloudflareDeploy(
     if (code === 0) {
       cliLog.info('deploy_end', { ok: true, exitCode: code });
     } else {
+      reportRestore();
       cliLog.error('deploy_end', undefined, { ok: false, exitCode: code });
     }
     return exitProcess(code);
@@ -56,11 +67,19 @@ export async function runCloudflareDeploy(
   deps = { ...deps, exit };
   // One redactor for the whole deploy, so a bearer learned by one child is scrubbed everywhere.
   const reporter = createCloudflareChildReporter(cliLog);
+  const seedConfig =
+    !initialCloudflareLink && !options.reuseExistingWorker && !hasDeployConfigSource(root);
   const voidConfig = readConfig(root);
   const atomic = options.atomic === true || voidConfig.deploy?.cloudflare?.mode === 'atomic';
   if (atomic && (options.reuseExistingWorker || initialCloudflareLink)) {
     log.error(
       'deploy: atomic deployment is unavailable during the existing Worker handoff. Complete the handoff first.',
+    );
+    return exit(1);
+  }
+  if (options.preview !== undefined && (options.reuseExistingWorker || initialCloudflareLink)) {
+    log.error(
+      'deploy: previews are unavailable during the existing Worker handoff. Complete the handoff with a production deploy first.',
     );
     return exit(1);
   }
@@ -101,13 +120,13 @@ export async function runCloudflareDeploy(
     resolveCloudflareStaticPreset(root, voidConfig, options) ??
     (await resolveCloudflareVoidStaticPreset(root, voidConfig));
   if (staticPreset) {
-    if (atomic) {
-      log.error('deploy: atomic deployment is only for Workers with Durable Objects.');
+    if (atomic && options.preview !== undefined) {
+      log.error('deploy: --atomic is unavailable for static previews.');
       return exit(1);
     }
     return runCloudflareStaticDeploy(
       root,
-      options,
+      { ...options, atomic },
       voidConfig,
       staticPreset,
       cliLog,
@@ -116,6 +135,22 @@ export async function runCloudflareDeploy(
       initialCloudflareCandidate,
       reporter,
     );
+  }
+
+  if (options.preview !== undefined) {
+    log.error(
+      [
+        'deploy: --preview currently supports static sites and single-page apps only.',
+        'This app needs a Worker (server routes, bindings, migrations or secrets), and a Preview would share or skip them. Deploy it without --preview.',
+        // Without a build there is nothing to recognize a static site by.
+        ...(options.skipBuild
+          ? [
+              'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
+            ]
+          : []),
+      ].join('\n'),
+    );
+    return exit(1);
   }
 
   // After the static branch: a static framework build is served by the thin
@@ -131,7 +166,7 @@ export async function runCloudflareDeploy(
     return exit(1);
   }
 
-  const source = await prepareCloudflareDeploySource(root, options, voidConfig);
+  const source = await prepareCloudflareDeploySource(root, { ...options, seedConfig }, voidConfig);
   if (!source) {
     return exit(1);
   }
@@ -162,43 +197,21 @@ export async function runCloudflareDeploy(
     source,
     preflight,
   });
-  const migration = await migrateCloudflareWorker({
-    root,
-    deps,
-    exit,
-    cliLog,
-    source,
-    preflight,
-    build,
+  const deployment = { root, deps, exit, cliLog, source, preflight, build };
+  const migration = await prepareCloudflareWorkerMigrations({
+    ...deployment,
     skipMigrations: options.skipMigrations,
+    onD1Restore: (command) => {
+      d1RestoreCommand = command;
+    },
   });
-  // When migrations were applied, every later failure names the restore point again.
-  let restoreReported = false;
-  const reportRestore = () => {
-    if (migration.d1RestoreCommand && !restoreReported) {
-      restoreReported = true;
-      logD1RestoreAfterDeployFailure(migration.d1RestoreCommand);
-    }
-  };
-  const exitAfterMigrations = (code: number): never => {
-    if (code !== 0) {
-      reportRestore();
-    }
-    return exit(code);
-  };
   try {
     await publishCloudflareWorker({
-      root,
-      deps,
-      exit: exitAfterMigrations,
-      cliLog,
+      ...deployment,
       reporter,
       atomic,
       detectedFramework,
       initialCloudflareCandidate,
-      source,
-      preflight,
-      build,
       migration,
     });
   } catch (error) {

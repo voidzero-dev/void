@@ -425,6 +425,34 @@ describe('resolveFullDeployBuildCommand', () => {
 });
 
 describe('resolveStaticDeployPreset', () => {
+  it('selects the public asset directory for an explicitly static project as backend sources are added', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'workflows'));
+    writeFileSync(join(root, 'workflows', 'chart.svg'), '<svg/>');
+    writeFileSync(join(root, 'index.html'), '<main/>');
+    const config = { inference: { appType: 'static' as const } };
+    expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(root);
+    writeFileSync(
+      join(root, 'workflows/job.ts'),
+      "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({async run() {}})",
+    );
+    expect(resolveStaticDeployPreset(root, config)?.outputDir).toBe(toSlash(join(root, 'dist')));
+    mkdirSync(join(root, 'routes'));
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+    );
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ scripts: { build: 'vite build' }, devDependencies: { vite: 'latest' } }),
+    );
+    expect(resolveStaticDeployPreset(root, { inference: { appType: 'spa' } })).toEqual({
+      appType: 'spa',
+      buildCommand: 'npm run build',
+      outputDir: toSlash(join(root, 'dist/client')),
+    });
+  });
   it('treats --dir as a static deploy override even in framework-shaped projects', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);

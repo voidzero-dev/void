@@ -1,7 +1,7 @@
-import { cancel, confirm, isCancel, log } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import { promptAndCreateProject } from './create-project.ts';
+import { cancel, confirm, isCancel, log } from './interactive-prompts.ts';
 import { promptForLoginToken } from './login.ts';
 import { attachSelectedPlatform, readProjectConfig, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
@@ -12,6 +12,12 @@ export async function maybeSetupDeployProject(root: string): Promise<ProjectConf
   if (existing) {
     log.info(`Project already linked: ${existing.slug}`);
     return existing;
+  }
+  if (!process.stdin.isTTY) {
+    log.info(
+      'Run `void account login` if needed. Link in a terminal with `void project link`, or run `void project link <slug>`.',
+    );
+    return null;
   }
 
   const existingToken = getToken(root);

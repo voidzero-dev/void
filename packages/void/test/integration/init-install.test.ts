@@ -1,9 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { commandInProject } from '../../src/cli/init-shell.ts';
 import { installProjectDependencies, resolveProjectInstall } from '../../src/cli/init.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 
@@ -11,15 +21,16 @@ let root: string;
 let bin: string;
 let callsFile: string;
 
-function executable(name: string, status = 0): void {
+function executable(name: string, status = 0, body?: string): void {
   const script = join(bin, `${name}.cjs`);
+  const defaultBody = `process.stdout.write(${JSON.stringify(`${name}: resolving packages\n`)});
+process.stderr.write(${JSON.stringify(`${name}: registry unreachable\n`)});`;
   writeFileSync(
     script,
     `const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ command: ${JSON.stringify(name)}, args: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
 if (!process.argv.includes('--version')) {
-  process.stdout.write(${JSON.stringify(`${name}: resolving packages\n`)});
-  process.stderr.write(${JSON.stringify(`${name}: registry unreachable\n`)});
+  ${body ?? defaultBody}
 }
 process.exitCode = process.argv.includes('--version') ? 0 : ${status};
 `,
@@ -31,6 +42,10 @@ process.exitCode = process.argv.includes('--version') ? 0 : ${status};
       mode: 0o755,
     });
   }
+}
+
+function npmRejection(reason: string): string {
+  return `npm error code EBADDEVENGINES\nnpm error EBADDEVENGINES ${reason}`;
 }
 
 function calls(): Array<unknown> {
@@ -126,6 +141,165 @@ describe('init dependency installation (real subprocesses)', () => {
       ]);
     },
   );
+
+  it.each([
+    ['Invalid engine "packageManager"', 0],
+    ['Invalid devEngines.packageManager', 7],
+  ] as const)('retries %s once using the effective workspace npmrc', async (reason, status) => {
+    const app = join(root, 'packages/app');
+    const npmrc = 'registry=https://registry.example/\nworkspaces=true\n';
+    const snapshot = join(root, 'bootstrap.json');
+    const mismatch = npmRejection(reason).replaceAll('npm error', 'npm \u001b[31merror\u001b[0m');
+    mkdirSync(join(app, '.void'), { recursive: true });
+    writeFileSync(join(app, 'package.json'), readFileSync(join(root, 'package.json')));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
+    writeFileSync(join(root, '.npmrc'), npmrc);
+    writeFileSync(join(app, '.npmrc'), 'registry=https://wrong.example/\n');
+    vi.stubEnv('npm_config_workspace', 'app');
+    vi.stubEnv('NPM_CONFIG_WORKSPACE', 'app');
+    executable('npm', 0, `console.log(${JSON.stringify(root)});`);
+    executable(
+      'npx',
+      status,
+      `const { readFileSync, writeFileSync } = require('node:fs');
+const [flag, prefix] = process.argv.slice(2);
+if (flag !== '--prefix') {
+  console.error('npm warn config ignoring workspace config');
+  console.error(${JSON.stringify(mismatch)});
+  process.exit(1);
+}
+const npmrc = readFileSync(require('node:path').join(prefix, '.npmrc'), 'utf8');
+const selectors = ['npm_config_workspace', 'NPM_CONFIG_WORKSPACE'].map(key => process.env[key] ?? null);
+writeFileSync(${JSON.stringify(snapshot)}, JSON.stringify({ prefix, npmrc, selectors }));
+console.error('Retry output');
+`,
+    );
+
+    const plan = resolveProjectInstall(app, 'pnpm');
+    const report = { unfinished: commandInProject(app, plan.manualCommand) };
+    const result = installProjectDependencies(app, plan, report);
+    if (status === 0) {
+      await expect(result).resolves.toBeGreaterThan(0);
+      expect(output()).not.toContain('Retry output');
+    } else {
+      await expect(result).rejects.toThrow('vp install failed with exit code 7');
+      expect(output()).toContain('Retry output');
+      expect(report.unfinished).toContain('node .void/retry-npm-install.cjs');
+    }
+    expect(output()).not.toContain('EBADDEVENGINES');
+    const copied = JSON.parse(readFileSync(snapshot, 'utf8'));
+    const args = ['--yes', '--package=vite-plus@^1.3.0', 'vp', 'install', '--no-frozen-lockfile'];
+    expect(calls()).toEqual([
+      { command: 'npx', args, cwd: app },
+      { command: 'npm', args: ['--force', '--workspaces=null', 'prefix'], cwd: app },
+      {
+        command: 'npx',
+        args: ['--prefix', copied.prefix, '--workspaces=false', ...args],
+        cwd: app,
+      },
+    ]);
+    expect(copied.npmrc).toBe(npmrc);
+    expect(copied.selectors).toEqual([null, null]);
+    expect(existsSync(copied.prefix)).toBe(false);
+    const recoveryScript = join(app, '.void/retry-npm-install.cjs');
+    if (status !== 0) {
+      // Use the live workspace config after the user has repaired the install.
+      const repaired = npmrc + 'fetch-retries=0\n';
+      writeFileSync(join(root, '.npmrc'), repaired);
+      expect(readFileSync(recoveryScript, 'utf8')).not.toContain('registry.example');
+      executable(
+        'npx',
+        0,
+        `
+const { readFileSync, writeFileSync } = require('node:fs');
+const [, prefix] = process.argv.slice(2);
+const npmrc = readFileSync(require('node:path').join(prefix, '.npmrc'), 'utf8');
+const selectors = ['npm_config_workspace', 'NPM_CONFIG_WORKSPACE'].map(key => process.env[key] ?? null);
+writeFileSync(${JSON.stringify(snapshot)}, JSON.stringify({ prefix, npmrc, selectors }));
+`,
+      );
+      const recovery = spawnSync(process.execPath, [recoveryScript], {
+        cwd: app,
+        encoding: 'utf8',
+      });
+      expect(recovery.status, recovery.stderr).toBe(0);
+      const retry = JSON.parse(readFileSync(snapshot, 'utf8'));
+      expect(retry.npmrc).toBe(repaired);
+      expect(retry.selectors).toEqual([null, null]);
+      expect(existsSync(retry.prefix)).toBe(false);
+    }
+    expect(existsSync(recoveryScript)).toBe(false);
+  });
+
+  it('reports a runtime engine mismatch after one attempt', async () => {
+    const rejection = npmRejection('Invalid devEngines.runtime');
+    executable('npx', 1, `console.error(${JSON.stringify(rejection)});`);
+    executable('npm', 0, `console.log(${JSON.stringify(root)});`);
+
+    await expect(install(root)).rejects.toThrow('vp install failed with exit code 1');
+    expect(output()).toContain(rejection);
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('reports a nested npm error without repeating postinstall', async () => {
+    const marker = join(root, 'postinstall.txt');
+    const rejection = npmRejection('Invalid devEngines.packageManager');
+    executable('npm', 0, `console.log(${JSON.stringify(root)});`);
+    executable(
+      'npx',
+      1,
+      `console.log('> fixture postinstall');
+appendFileSync(${JSON.stringify(marker)}, 'ran\\n');
+console.error(${JSON.stringify(rejection)});
+console.error('npm error code 1');`,
+    );
+
+    await expect(install(root)).rejects.toThrow('vp install failed with exit code 1');
+    expect(readFileSync(marker, 'utf8')).toBe('ran\n');
+    expect(output()).toContain(rejection);
+    expect(calls()).toHaveLength(1);
+  });
+
+  it.each(['prefix lookup', 'npmrc copy'])(
+    'reports the first failure when %s fails',
+    async (phase) => {
+      const temp = join(root, 'temporary directory');
+      mkdirSync(temp);
+      vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', temp);
+      const rejection = npmRejection('Invalid devEngines.packageManager');
+      executable('npx', 1, `console.error(${JSON.stringify(rejection)});`);
+      executable(
+        'npm',
+        phase === 'prefix lookup' ? 1 : 0,
+        `console.log(${JSON.stringify(root)});
+console.error('prefix lookup output');`,
+      );
+      if (phase === 'npmrc copy') {
+        mkdirSync(join(root, '.npmrc'));
+      }
+      const plan = resolveProjectInstall(root, 'pnpm');
+      const hint = commandInProject(root, plan.manualCommand);
+      const report = { unfinished: hint };
+
+      await expect(installProjectDependencies(root, plan, report)).rejects.toThrow(
+        'vp install failed with exit code 1',
+      );
+      expect(output()).toContain(rejection);
+      expect(output()).not.toContain('prefix lookup output');
+      expect(report.unfinished).toBe(hint);
+      expect(calls()).toHaveLength(2);
+      expect(readdirSync(temp)).toEqual([]);
+    },
+  );
+
+  it('reports a registry error from npx after one attempt', async () => {
+    executable('npx', 1);
+
+    await expect(install(root)).rejects.toThrow('vp install failed with exit code 1');
+
+    expect(calls()).toHaveLength(1);
+    expect(output()).toContain('npx: registry unreachable');
+  });
 
   it.each([
     ['pnpm', 'catalog:', 'catalog'],

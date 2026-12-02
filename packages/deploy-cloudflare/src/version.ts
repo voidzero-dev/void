@@ -1,12 +1,14 @@
+import { Buffer as NodeBuffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { inflateRawSync } from 'node:zlib';
 import { canonicalJson, isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { parseRootWranglerConfig } from './config.ts';
-import { cloudflareCommandDiagnostic } from './diagnostics.ts';
+import { commandDiagnosticFields } from './diagnostics.ts';
 import {
   isCleanCommandExit,
   isCompletedCommand,
@@ -14,7 +16,7 @@ import {
   isWorkerNotFound,
 } from './execute.ts';
 import type { CloudflareCommandResult, CloudflareCommandRunner } from './execute.ts';
-import type { CloudflareUploadResult } from './operations.ts';
+import type { CloudflareUploadResult, WorkflowScheduleCleanup } from './operations.ts';
 import {
   isVoidSecretDraftHeader,
   isVoidSecretOnlyDraft,
@@ -22,22 +24,48 @@ import {
   VOID_SECRET_DRAFT_MESSAGE,
   VOID_SECRET_DRAFT_SOURCE,
 } from './secret-draft.ts';
+import { cloudflareStagingPairGuidance } from './staging-guidance.ts';
+import {
+  inspectWorkflowSchedule,
+  isLocalWorkflow,
+  readWorkflowDeclarations,
+  workflowScheduleCount,
+} from './workflows.ts';
 
 const DURABLE_MIGRATION_VERSION_ERROR = 10_211;
 const CLOUDFLARE_SECRET_CHANGED_ERROR = 10_220;
+
+type MigrationSummary = Readonly<{ count: number; digest: string }>;
+
+export function summarizeCloudflareMigrations(names: ReadonlyArray<string>): MigrationSummary {
+  return {
+    count: names.length,
+    digest: createHash('sha256').update(JSON.stringify(names)).digest('hex'),
+  };
+}
 
 export type CloudflareVersionMetadata =
   | Readonly<{
       schema: 1;
       migrations: ReadonlyArray<string> | null;
+      migrationSummary?: MigrationSummary;
     }>
   | Readonly<{
       schema: 2;
       migrations: ReadonlyArray<string> | null;
+      migrationSummary?: MigrationSummary;
       triggerConfig: CloudflareTriggerConfig;
       /** Digest of the complete Worker upload input, when supplied by the caller. */
       contentHash?: string;
     }>;
+
+export function cloudflareMigrationSummary(
+  metadata: CloudflareVersionMetadata | null | undefined,
+): MigrationSummary | undefined {
+  return metadata?.migrations
+    ? summarizeCloudflareMigrations(metadata.migrations)
+    : metadata?.migrationSummary;
+}
 
 export type CloudflareTriggerConfig = Readonly<{
   /** This version retained the existing triggers instead of publishing a snapshot. */
@@ -57,6 +85,10 @@ export type CloudflareTriggerConfig = Readonly<{
   crons: ReadonlyArray<unknown>;
   queueConsumers: ReadonlyArray<unknown>;
   workflows: ReadonlyArray<unknown>;
+  /** Replay a previous name's schedule removal until the provider confirms it is clear. */
+  workflowScheduleCleanup?: ReadonlyArray<WorkflowScheduleCleanup>;
+  /** Scheduled names waiting for the old names to release capacity, including on an atomic retry. */
+  deferredWorkflowSchedules?: ReadonlyArray<string>;
   /**
    * Email Routing addresses (`addresses` in Wrangler config). The Cloudflare CLI applies its
    * Email Routing plan inside `triggers deploy` — `undefined` skips the plan entirely, while
@@ -117,10 +149,11 @@ export type CloudflareVersionActivation =
         | 'triggers-failed';
       status?: number;
       cloudflareErrorCode?: number;
-      /** Bounded uploader error text with terminal escapes removed and common credential formats redacted. */
       diagnostic?: string;
       /** Wrangler reached Cloudflare's Containers entitlement endpoint and received a 403. */
       containersUnavailable?: boolean;
+      /** The deployment stopped after upload and before activation. */
+      beforeActivation?: true;
       versionId?: string;
       previousVersionId?: string | null;
       rollback?: 'not-needed' | 'succeeded' | 'failed' | 'unavailable' | 'unsafe';
@@ -167,6 +200,7 @@ type CurrentProductionVersion =
       kind: 'ok';
       versionId: string | null;
       versions: ReadonlyArray<ProductionVersionPercentage>;
+      deploymentId?: string;
     }
   | { kind: 'failed'; status: number }
   | { kind: 'split' };
@@ -177,16 +211,100 @@ type RecentCloudflareVersion = Readonly<{
   inspection: Record<string, unknown>;
 }>;
 
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- workers-types declares Buffer as any in this Node package.
+const Buffer = NodeBuffer as BufferConstructor;
+const MAX_VERSION_MESSAGE_BYTES = 1000;
+
 /** Encode migration state into Cloudflare's version annotation for safe rollback diagnostics. */
 export function encodeCloudflareVersionMessage(
-  migrations: ReadonlyArray<string> | null,
+  history: ReadonlyArray<string> | MigrationSummary | null,
   triggerConfig?: CloudflareTriggerConfig,
   contentHash?: string,
 ): string {
+  const migrationState =
+    history && 'digest' in history
+      ? { migrations: null, migrationSummary: history }
+      : { migrations: history };
   const metadata: CloudflareVersionMetadata = triggerConfig
-    ? { schema: 2, migrations, triggerConfig, ...(contentHash ? { contentHash } : {}) }
-    : { schema: 1, migrations };
+    ? { schema: 2, ...migrationState, triggerConfig, ...(contentHash ? { contentHash } : {}) }
+    : { schema: 1, ...migrationState };
   return `void:${JSON.stringify(metadata)}`;
+}
+
+/** The immutable Worker version annotation shared by the deployment and installer APIs. */
+export function cloudflareVersionAnnotation(version: unknown): string | null {
+  const message =
+    isRecord(version) && isRecord(version.annotations) && version.annotations['workers/message'];
+  return typeof message === 'string' ? message : null;
+}
+
+const VERSION_REFERENCE = /^void:ref:([a-f0-9]{64})(?::(0|[1-9]\d*):([a-f0-9]{64})|:unknown)?$/;
+
+/** The provider annotation for a recovery record that needs its own Worker module. */
+export function cloudflareVersionMessageReference(message: string): string | undefined {
+  if (Buffer.byteLength(message) <= MAX_VERSION_MESSAGE_BYTES) {
+    return undefined;
+  }
+  const metadata = parseCloudflareVersionMessage(message);
+  if (!metadata) {
+    return undefined;
+  }
+  const summary = cloudflareMigrationSummary(metadata);
+  const digest = createHash('sha256').update(message).digest('hex');
+  return 'void:ref:' + digest + (summary ? ':' + summary.count + ':' + summary.digest : ':unknown');
+}
+
+export function cloudflareVersionMessageModule(reference: string): string {
+  const match = VERSION_REFERENCE.exec(reference);
+  if (!match) {
+    throw new Error('Invalid Cloudflare recovery metadata reference.');
+  }
+  return '__void_recovery_' + match[1] + '.txt';
+}
+
+class CloudflareVersionRecoveryError extends Error {}
+
+/** Resolve only references written by Void, using the exact immutable Worker's modules. */
+export async function resolveCloudflareVersionMessage(
+  message: string | null,
+  versionId: string,
+  // oxlint-disable-next-line quality/no-unknown-returns -- Validate the provider response before reading module bytes.
+  source: VersionReader | (() => Promise<unknown>),
+): Promise<string | null> {
+  if (!message || !VERSION_REFERENCE.test(message)) {
+    return message;
+  }
+  try {
+    const name = cloudflareVersionMessageModule(message);
+    const version =
+      typeof source === 'function' ? await source() : await readVersionSource(source, versionId);
+    if (isRecord(version) && version.id === versionId && Array.isArray(version.modules)) {
+      const modules: Array<unknown> = version.modules;
+      const matching = modules.filter((module) => isRecord(module) && module.name === name);
+      const module = matching[0];
+      if (
+        matching.length === 1 &&
+        isRecord(module) &&
+        module.content_type === 'text/plain' &&
+        typeof module.content_base64 === 'string'
+      ) {
+        const value = Buffer.from(module.content_base64, 'base64').toString('utf8');
+        const expected = cloudflareVersionMessageReference(value);
+        // Early references contained only the full record's SHA-256.
+        if (expected === message || expected?.startsWith(message + ':')) {
+          return value;
+        }
+      }
+    }
+  } catch (cause) {
+    throw new CloudflareVersionRecoveryError(
+      `Could not read the recovery metadata for Cloudflare Worker version ${versionId}.`,
+      { cause },
+    );
+  }
+  throw new CloudflareVersionRecoveryError(
+    `Could not verify the recovery metadata for Cloudflare Worker version ${versionId}.`,
+  );
 }
 
 /** Read migration state written by {@link encodeCloudflareVersionMessage}. */
@@ -196,8 +314,24 @@ export function parseCloudflareVersionMessage(
   if (!message?.startsWith('void:')) {
     return null;
   }
+  const reference = VERSION_REFERENCE.exec(message);
+  if (reference) {
+    if (message.endsWith(':unknown')) {
+      return { schema: 1, migrations: null };
+    }
+    const count = Number(reference[2]);
+    return reference[2] && Number.isSafeInteger(count)
+      ? { schema: 1, migrations: null, migrationSummary: { count, digest: reference[3] } }
+      : null;
+  }
   try {
-    const value: unknown = JSON.parse(message.slice(5));
+    const json =
+      message.startsWith('void:z:') && message.length <= MAX_VERSION_MESSAGE_BYTES
+        ? inflateRawSync(Buffer.from(message.slice(7), 'base64url'), {
+            maxOutputLength: 1024 * 1024,
+          }).toString('utf8')
+        : message.slice(5);
+    const value: unknown = JSON.parse(json);
     if (
       !isRecord(value) ||
       (value.schema !== 1 && value.schema !== 2) ||
@@ -209,11 +343,28 @@ export function parseCloudflareVersionMessage(
     ) {
       return null;
     }
+    const summary = value.migrationSummary;
+    let migrationSummary: MigrationSummary | undefined;
+    if (
+      value.migrations === null &&
+      isRecord(summary) &&
+      typeof summary.count === 'number' &&
+      Number.isSafeInteger(summary.count) &&
+      summary.count >= 0 &&
+      typeof summary.digest === 'string' &&
+      /^[a-f0-9]{64}$/.test(summary.digest)
+    ) {
+      migrationSummary = { count: summary.count, digest: summary.digest };
+    }
+    const migrationState = {
+      migrations: value.migrations,
+      ...(migrationSummary && { migrationSummary }),
+    };
     if (value.schema === 1) {
       // Schema 1 did not capture preview_urls and represented an omitted
       // workers_dev ambiguously. Keep its migration history, but never expose
       // its incomplete trigger state to rollback.
-      return { schema: 1, migrations: value.migrations };
+      return { schema: 1, ...migrationState };
     }
     const triggerConfig = parseTriggerConfig(value.triggerConfig);
     if (!triggerConfig) {
@@ -221,7 +372,7 @@ export function parseCloudflareVersionMessage(
     }
     return {
       schema: 2,
-      migrations: value.migrations,
+      ...migrationState,
       triggerConfig,
       ...(typeof value.contentHash === 'string' && /^[a-f0-9]{64}$/.test(value.contentHash)
         ? { contentHash: value.contentHash }
@@ -282,19 +433,36 @@ export async function deployCloudflareVersionTriggers(options: {
   // config so an ephemeral assets directory (or another bundle-only field) cannot break the
   // post-activation reconciliation after `versions upload` has already consumed it.
   const base = pickWranglerTriggerContext(source);
-  const config = triggerWranglerConfig(
-    base,
-    triggerConfigWithRemovedWorkflowSchedules(
-      options.workerName,
-      options.triggerConfig,
-      options.previousTriggerConfig,
-    ),
-    options.manageRoutes,
-  );
+  const config = triggerWranglerConfig(base, options.triggerConfig, options.manageRoutes);
   const directory = mkdtempSync(join(tmpdir(), 'void-version-triggers-'));
   const configPath = join(directory, 'wrangler.json');
   try {
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    // Workflow schedules share an account quota. Release the retired names before registering replacements.
+    const scheduled = scheduledWorkflows(
+      options.workerName,
+      options.previousTriggerConfig?.workflows,
+    );
+    const removed = removedWorkflowSchedules(
+      options.triggerConfig,
+      options.previousTriggerConfig,
+      scheduled,
+    );
+    for (const workflow of removed.values()) {
+      const cleared = await options.runWrangler(
+        {
+          ...workflow,
+          type: 'triggers.clear-workflow-schedules',
+          workerName: options.workerName,
+          configPath,
+          inspectOnly: false,
+        },
+        { capture: true },
+      );
+      if (!isCleanCommandExit(cleared)) {
+        return cleared;
+      }
+    }
     const deployed = await options.runWrangler(
       { type: 'triggers.deploy', configPath, workerName: options.workerName },
       { capture: false },
@@ -511,6 +679,7 @@ function mergeTriggerCleanupBaselines(
     crons: unique(present.flatMap((config) => config.crons)),
     queueConsumers: unique(present.flatMap((config) => config.queueConsumers)),
     workflows: unique(present.flatMap((config) => config.workflows)),
+    workflowScheduleCleanup: present.flatMap((config) => config.workflowScheduleCleanup ?? []),
     ...(withAddresses.length === 0
       ? {}
       : { addresses: [...new Set(withAddresses.flatMap((config) => config.addresses ?? []))] }),
@@ -568,34 +737,84 @@ function triggerConfigWithQueueConsumerCleanup(
   };
 }
 
-function triggerConfigWithRemovedWorkflowSchedules(
-  workerName: string,
+/** Local schedules, keyed by the account-scoped Workflow name. */
+function scheduledWorkflows(workerName: string, workflows: ReadonlyArray<unknown> = []) {
+  const result = new Map<string, { count: number; cleanup: WorkflowScheduleCleanup }>();
+  for (const workflow of workflows) {
+    if (
+      isLocalWorkflow(workflow, workerName) &&
+      typeof workflow.name === 'string' &&
+      typeof workflow.class_name === 'string'
+    ) {
+      const count = workflowScheduleCount(workflow.schedules);
+      if (count) {
+        result.set(workflow.name, {
+          count,
+          cleanup: {
+            workflowName: workflow.name,
+            className: workflow.class_name,
+            limits: workflow.limits,
+            concurrency: workflow.concurrency,
+            default_retention: workflow.default_retention,
+          },
+        });
+      }
+    }
+  }
+  return result;
+}
+
+function removedWorkflowSchedules(
   desired: CloudflareTriggerConfig,
   previous: CloudflareTriggerConfig | undefined,
-): CloudflareTriggerConfig {
-  if (!previous) {
+  scheduled: ReturnType<typeof scheduledWorkflows>,
+) {
+  const pending = new Map<string, WorkflowScheduleCleanup>();
+  for (const entry of [
+    ...(previous?.workflowScheduleCleanup ?? []),
+    ...(desired.workflowScheduleCleanup ?? []),
+  ]) {
+    pending.set(entry.workflowName, entry);
+  }
+  for (const [name, { cleanup }] of scheduled) {
+    pending.set(name, cleanup);
+  }
+  for (const workflow of desired.workflows) {
+    if (isRecord(workflow) && typeof workflow.name === 'string') {
+      pending.delete(workflow.name);
+    }
+  }
+  return pending;
+}
+
+// A failed atomic publication can leave code live before its schedules have been reconciled.
+async function recordWorkflowScheduleCleanup(
+  options: CloudflareVersionActivationOptions,
+  desired: CloudflareTriggerConfig,
+  previous: CloudflareTriggerConfig,
+): Promise<CloudflareTriggerConfig> {
+  const scheduled = scheduledWorkflows(options.workerName, previous.workflows);
+  const pending = removedWorkflowSchedules(desired, previous, scheduled);
+  for (const [name, entry] of pending) {
+    if (!scheduled.has(name) && (await inspectWorkflowSchedule(options, entry)) === false) {
+      pending.delete(name);
+    }
+  }
+  if (!pending.size) {
     return desired;
   }
-  const desiredNames = new Set(
-    desired.workflows.flatMap((workflow) =>
-      isRecord(workflow) && typeof workflow.name === 'string' ? [workflow.name] : [],
-    ),
-  );
-  const removed = previous.workflows.flatMap((workflow) => {
+  // Retain unregistered replacements on retries; older snapshots only identify the removals.
+  const deferredWorkflowSchedules: Array<string> = [];
+  for (const [name, { count }] of scheduledWorkflows(options.workerName, desired.workflows)) {
     if (
-      !isRecord(workflow) ||
-      typeof workflow.name !== 'string' ||
-      typeof workflow.class_name !== 'string' ||
-      desiredNames.has(workflow.name) ||
-      (typeof workflow.script_name === 'string' && workflow.script_name !== workerName)
+      count > (scheduled.get(name)?.count ?? 0) ||
+      (previous.deferredWorkflowSchedules?.includes(name) ??
+        Boolean(previous.workflowScheduleCleanup?.length))
     ) {
-      return [];
+      deferredWorkflowSchedules.push(name);
     }
-    return [{ ...workflow, schedules: [] }];
-  });
-  return removed.length === 0
-    ? desired
-    : { ...desired, workflows: [...desired.workflows, ...removed] };
+  }
+  return { ...desired, workflowScheduleCleanup: [...pending.values()], deferredWorkflowSchedules };
 }
 
 function hasCustomDomains(routes: ReadonlyArray<unknown> | undefined): boolean {
@@ -641,7 +860,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
   // rollback do not accidentally reopen the public workers.dev hostname.
   const workersDev =
     typeof config.workers_dev === 'boolean' ? config.workers_dev : routes.length === 0;
-  const addresses = readEmailAddresses(config.addresses);
+  const addresses = readStringArray(config.addresses);
   return {
     ...(config.routes === undefined && config.route === undefined ? { preserveRoutes: true } : {}),
     ...(config.workers_dev === undefined ? { preserveWorkersDev: true } : {}),
@@ -654,7 +873,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
     routes,
     crons: Array.isArray(triggers.crons) ? triggers.crons : [],
     queueConsumers: Array.isArray(queues.consumers) ? queues.consumers : [],
-    workflows: Array.isArray(config.workflows) ? config.workflows : [],
+    workflows: readWorkflowDeclarations(config),
     ...(addresses === undefined ? {} : { addresses }),
   };
 }
@@ -670,8 +889,8 @@ function desiredTriggerConfigFor(
   return configPath ? readCloudflareTriggerConfig(configPath) : triggerConfigFromWrangler({});
 }
 
-/** A well-formed `addresses` array, or `undefined` when the field is absent or malformed. */
-function readEmailAddresses(value: unknown): ReadonlyArray<string> | undefined {
+/** A string array, or undefined when the field is absent or malformed. */
+function readStringArray(value: unknown): ReadonlyArray<string> | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
     ? value
     : undefined;
@@ -690,7 +909,9 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
   if (!isRecord(value)) {
     return null;
   }
-  const addresses = readEmailAddresses(value.addresses);
+  const addresses = readStringArray(value.addresses);
+  const cleanup = value.workflowScheduleCleanup;
+  const deferred = readStringArray(value.deferredWorkflowSchedules);
   if (
     ['preserve', 'preserveRoutes', 'preserveWorkersDev', 'preservePreviewUrls', 'logpush'].some(
       (key) => value[key] !== undefined && typeof value[key] !== 'boolean',
@@ -703,6 +924,15 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     !Array.isArray(value.crons) ||
     !Array.isArray(value.queueConsumers) ||
     !Array.isArray(value.workflows) ||
+    (value.deferredWorkflowSchedules !== undefined && deferred === undefined) ||
+    (cleanup !== undefined &&
+      (!Array.isArray(cleanup) ||
+        !cleanup.every(
+          (entry): entry is WorkflowScheduleCleanup =>
+            isRecord(entry) &&
+            typeof entry.workflowName === 'string' &&
+            typeof entry.className === 'string',
+        ))) ||
     (value.addresses !== undefined && addresses === undefined)
   ) {
     return null;
@@ -721,6 +951,8 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     crons: value.crons,
     queueConsumers: value.queueConsumers,
     workflows: value.workflows,
+    ...(cleanup && { workflowScheduleCleanup: cleanup }),
+    ...(deferred && { deferredWorkflowSchedules: deferred }),
     ...(addresses === undefined ? {} : { addresses }),
   };
 }
@@ -741,6 +973,21 @@ function triggerWranglerConfig(
   const queues = isRecord(base.queues) ? { ...base.queues } : {};
   triggers.crons = [...triggerConfig.crons];
   queues.consumers = [...triggerConfig.queueConsumers];
+  const workflowExports = new Map<string, unknown>();
+  const workflows: Array<unknown> = [];
+  for (const entry of triggerConfig.workflows) {
+    if (
+      isRecord(entry) &&
+      entry.type === 'workflow' &&
+      typeof entry.class_name === 'string' &&
+      entry.binding === undefined
+    ) {
+      const { class_name: className, ...declaration } = entry;
+      workflowExports.set(className, declaration);
+    } else {
+      workflows.push(entry);
+    }
+  }
   const config: WranglerTriggerConfig = {
     ...base,
     ...(triggerConfig.observability === undefined
@@ -749,7 +996,8 @@ function triggerWranglerConfig(
     ...(triggerConfig.logpush === undefined ? {} : { logpush: triggerConfig.logpush }),
     triggers,
     queues,
-    workflows: [...triggerConfig.workflows],
+    workflows,
+    ...(workflowExports.size ? { exports: Object.fromEntries(workflowExports) } : {}),
     workers_dev: triggerConfig.workers_dev,
     preview_urls: triggerConfig.preview_urls,
   };
@@ -822,6 +1070,7 @@ function isCandidatePreviewUrl(
 }
 
 export type CloudflareVersionActivationOptions = {
+  accountId?: string;
   /** Human-readable deployment phases; the caller owns terminal rendering. */
   onProgress?: (message: string) => void;
   /** Reuse an inspected Worker without republishing its domains or other triggers. */
@@ -861,6 +1110,8 @@ export type CloudflareVersionActivationOptions = {
    */
   readinessHeadersOrigin?: string;
   message: string;
+  /** Apply database migrations after verifying the recovery state and inherited secrets, before upload. */
+  beforeUpload?: () => Promise<void>;
   /** Direct empty-domain publisher for the Wrangler reconciliation gap. */
   publishEmptyCustomDomains?: () => Promise<CloudflareCommandResult>;
   publishEmptyCrons?: () => Promise<CloudflareCommandResult>;
@@ -877,7 +1128,7 @@ export type CloudflareVersionActivationOptions = {
   fetch?: typeof globalThis.fetch;
   sleep?: (milliseconds: number) => Promise<void>;
   /**
-   * Waits between reads of Cloudflare's Worker version list while it lags behind a write.
+   * Waits between reads while Cloudflare's Worker version list or staged deployment status lags.
    * Defaults to {@link STALE_VERSION_HISTORY_DELAYS_MS}.
    */
   versionHistoryRetryDelaysMs?: ReadonlyArray<number>;
@@ -893,7 +1144,7 @@ export type CloudflareVersionActivationOptions = {
     activeVersionId: string,
     bindings: ReadonlyArray<{ name: string; type: 'secret_text' | 'secret_key' }>,
   ) => Promise<boolean> | boolean;
-  /** Explicitly publish an existing Durable Object Worker in one atomic operation. */
+  /** Explicitly publish an existing Worker in one atomic operation. */
   atomic?: boolean;
   /**
    * Plaintext secrets to attach only to the uploaded candidate version. Supplying every remote
@@ -1040,6 +1291,7 @@ async function activateCloudflareVersionWithSecretsFile(
           reason: 'deployment-changed',
           activeVersionId: owner.kind === 'ok' ? owner.versionId : null,
           rollback: 'not-needed',
+          ...cloudflareStagingPairGuidance(owner.deployment, options),
         };
       }
     }
@@ -1197,12 +1449,27 @@ async function activateCloudflareVersionWithSecretsFile(
     }
     desiredTriggerConfig = resolved;
   }
-  const message =
-    desiredMetadata?.schema === 2
-      ? encodeCloudflareVersionMessage(desiredMetadata.migrations, desiredTriggerConfig)
-      : options.message;
   const versionedPreviousTriggerConfig =
     previousMetadata?.schema === 2 ? previousMetadata.triggerConfig : undefined;
+  if (
+    versionedPreviousTriggerConfig &&
+    !desiredTriggerConfig.preserve &&
+    !options.preserveTriggers
+  ) {
+    desiredTriggerConfig = await recordWorkflowScheduleCleanup(
+      options,
+      desiredTriggerConfig,
+      versionedPreviousTriggerConfig,
+    );
+  }
+  const message =
+    desiredMetadata?.schema === 2
+      ? encodeCloudflareVersionMessage(
+          desiredMetadata.migrations ?? desiredMetadata.migrationSummary ?? null,
+          desiredTriggerConfig,
+          desiredMetadata.contentHash,
+        )
+      : options.message;
   const versionedPreviousTriggerConfigWithTraffic =
     versionedPreviousTriggerConfig && previousTrafficConfig
       ? { ...versionedPreviousTriggerConfig, ...previousTrafficConfig }
@@ -1217,7 +1484,8 @@ async function activateCloudflareVersionWithSecretsFile(
     !options.preserveTriggers &&
     !options.requirePreviewForReadiness &&
     previousVersion?.isVoidSecretOnlyDraft === true;
-  if (previous.versionId !== null && (options.atomic || bootstrapVoidDraft)) {
+  const atomicUpload = previousVersionId !== null && (options.atomic || bootstrapVoidDraft);
+  if (atomicUpload) {
     // The exact private cf placeholder has no serving preview. Publish its first
     // application once through the bootstrap path, pinning its active secrets
     // just as for an explicitly atomic release.
@@ -1227,7 +1495,7 @@ async function activateCloudflareVersionWithSecretsFile(
     if (bootstrapVoidDraft || (!pinnedActiveSecrets && options.pinActiveSecrets)) {
       let activeSecrets: Awaited<ReturnType<typeof readCloudflareVersionSecretBindings>>;
       try {
-        activeSecrets = await readCloudflareVersionSecretBindings(options, previous.versionId);
+        activeSecrets = await readCloudflareVersionSecretBindings(options, previousVersionId);
       } catch {
         return { ok: false, reason: 'inheritance-source-unavailable' };
       }
@@ -1258,7 +1526,7 @@ async function activateCloudflareVersionWithSecretsFile(
         }
         let pinned: boolean;
         try {
-          pinned = await options.pinActiveSecrets(previous.versionId, activeSecrets);
+          pinned = await options.pinActiveSecrets(previousVersionId, activeSecrets);
         } catch {
           return { ok: false, reason: 'inheritance-source-unavailable' };
         }
@@ -1267,24 +1535,16 @@ async function activateCloudflareVersionWithSecretsFile(
         }
       }
     }
-    return bootstrapFirstDeployment(
-      { ...options, message },
-      previous.versionId,
-      options.atomic === true,
-      previousTriggerConfig,
-      previousIsRestorePlaceholder,
-    );
-  }
-  // The ordinary cf uploader refuses a non-interactive revision of an API-origin
-  // Worker. Keep inherited secrets on the same UUID-pinned upload path used by
-  // bootstrap, rather than bypassing cf's general overwrite confirmation. An
-  // explicitly supplied replacement retains its existing upload semantics.
-  if (
+  } else if (
     previous.versionId !== null &&
     !pinnedActiveSecrets &&
     options.pinActiveSecrets &&
     options.candidateSecretsFilePath === undefined
   ) {
+    // The ordinary cf uploader refuses a non-interactive revision of an API-origin
+    // Worker. Keep inherited secrets on the same UUID-pinned upload path used by
+    // bootstrap, rather than bypassing cf's general overwrite confirmation. An
+    // explicitly supplied replacement retains its existing upload semantics.
     let activeSecrets: Awaited<ReturnType<typeof readCloudflareVersionSecretBindings>>;
     try {
       activeSecrets = await readCloudflareVersionSecretBindings(options, previous.versionId);
@@ -1313,28 +1573,29 @@ async function activateCloudflareVersionWithSecretsFile(
       pinnedActiveSecrets = activeSecrets;
     }
   }
-  if (pinnedActiveSecrets) {
+  if (options.beforeUpload) {
     if (!options.verifyUploader()) {
       return { ok: false, reason: 'uploader-changed' };
     }
-    const owner = await readCurrentProductionVersion(options);
-    if (owner.kind === 'failed') {
-      return { ok: false, reason: 'status-failed', status: owner.status };
-    }
-    if (
-      owner.kind !== 'ok' ||
-      previousVersionId === null ||
-      owner.versionId !== previous.versionId ||
-      !productionVersionPercentagesEqual(owner.versions, [
-        { versionId: previousVersionId, percentage: 100 },
-      ])
-    ) {
-      return {
-        ok: false,
-        reason: 'deployment-changed',
-        activeVersionId: owner.kind === 'ok' ? owner.versionId : null,
-        rollback: 'not-needed',
-      };
+    await options.beforeUpload();
+  }
+  if (atomicUpload) {
+    return bootstrapFirstDeployment(
+      { ...options, message },
+      previousVersionId,
+      options.atomic === true,
+      previousTriggerConfig,
+      previousIsRestorePlaceholder,
+    );
+  }
+  if (pinnedActiveSecrets || options.beforeUpload) {
+    const blocked = await checkUploadOwnership(
+      options,
+      previousVersionId,
+      pinnedActiveSecrets ? undefined : previous.versions,
+    );
+    if (blocked) {
+      return blocked;
     }
   }
   options.onProgress?.('Uploading the Worker and assets...');
@@ -1505,6 +1766,7 @@ async function activateCloudflareVersionWithSecretsFile(
         activeVersionId: ownerAfterWait.kind === 'ok' ? ownerAfterWait.versionId : null,
         rollback: 'not-needed',
         triggerRepair: 'succeeded',
+        ...cloudflareStagingPairGuidance(ownerAfterWait.deployment, options),
       };
     }
   }
@@ -1557,7 +1819,11 @@ async function activateCloudflareVersionWithSecretsFile(
     : undefined;
   let readinessUrl = reportedPreviewUrl;
   let readinessUsesCustomRoute = false;
-  let stagedVersionOverride = false;
+  let stagedVersionOverride: Extract<ReadinessStagingResult, { ok: true }> | undefined;
+  const stagedOwnership = (staging: { deploymentId: string }): OwnedDeployment => ({
+    traffic: stagedVersionPercentages(previous.versionId, versionId),
+    deploymentId: staging.deploymentId,
+  });
   if (!readinessUrl) {
     if (
       !options.preserveTriggers &&
@@ -1582,16 +1848,16 @@ async function activateCloudflareVersionWithSecretsFile(
       if (fallbackSubdomain && fallbackSubdomain === options.readinessHeadersWorkersDevSubdomain) {
         authenticatedWorkersDevSubdomain = fallbackSubdomain;
       }
-      const stagingFailure = await stageCandidateForReadiness(
+      const staging = await stageCandidateForReadiness(
         options,
         previous.versionId,
         versionId,
         message,
       );
-      if (stagingFailure) {
-        return stagingFailure;
+      if (!staging.ok) {
+        return staging;
       }
-      stagedVersionOverride = true;
+      stagedVersionOverride = staging;
     } else if (
       desiredTriggerConfig.workers_dev ||
       desiredTriggerConfig.routes.length > 0 ||
@@ -1653,19 +1919,19 @@ async function activateCloudflareVersionWithSecretsFile(
           )
         : customRouteReadinessUrl(desiredTriggerConfig.routes);
       if (stableReadinessUrl && stableReadinessUrl !== readinessUrl) {
-        const stagingFailure = await stageCandidateForReadiness(
+        const staging = await stageCandidateForReadiness(
           options,
           previous.versionId,
           versionId,
           message,
         );
-        if (stagingFailure) {
-          return stagingFailure;
+        if (!staging.ok) {
+          return staging;
         }
         readinessUrl = stableReadinessUrl;
         authenticatedWorkersDevSubdomain = extractWorkersDevSubdomain(stableReadinessUrl);
         readinessUsesCustomRoute = !desiredTriggerConfig.workers_dev;
-        stagedVersionOverride = true;
+        stagedVersionOverride = staging;
         ready = await probe(readinessUrl);
       }
     }
@@ -1680,7 +1946,7 @@ async function activateCloudflareVersionWithSecretsFile(
           : {}),
         ...(stagedVersionOverride
           ? await restorePreviousVersion(options, previous.versionId, 'readiness failed', [
-              stagedVersionPercentages(previous.versionId, versionId),
+              stagedOwnership(stagedVersionOverride),
             ])
           : { rollback: 'not-needed' as const }),
       };
@@ -1690,6 +1956,7 @@ async function activateCloudflareVersionWithSecretsFile(
     return {
       ok: false,
       reason: 'uploader-changed',
+      beforeActivation: true,
       versionId,
       previousVersionId: previous.versionId,
       ...(stagedVersionOverride
@@ -1697,7 +1964,7 @@ async function activateCloudflareVersionWithSecretsFile(
             options,
             previous.versionId,
             'uploader verification failed',
-            [stagedVersionPercentages(previous.versionId, versionId)],
+            [stagedOwnership(stagedVersionOverride)],
           )
         : { rollback: 'not-needed' as const }),
     };
@@ -1705,15 +1972,61 @@ async function activateCloudflareVersionWithSecretsFile(
 
   // Readiness can take long enough for another deploy or rollback to finish. Never flatten that
   // newer operation using the stale `previous` snapshot captured before this upload began.
-  const ownerBeforeActivation = await readCurrentProductionVersion(options);
-  if (ownerBeforeActivation.kind === 'failed') {
-    return {
-      ok: false,
-      reason: 'status-failed',
-      status: ownerBeforeActivation.status,
-      versionId,
-      previousVersionId: previous.versionId,
-    };
+  // Cloudflare's create-deployment API has no conditional write, so a deployment made after this
+  // read, or not listed yet, can still be overwritten. Requiring the exact staging deployment ID
+  // narrows that window; nothing on Void's side can close it.
+  const previousTraffic = previous.versionId
+    ? [{ versionId: previous.versionId, percentage: 100 }]
+    : [];
+  const stagedTraffic = stagedVersionOverride
+    ? stagedVersionPercentages(previous.versionId, versionId)
+    : undefined;
+  let ownerBeforeActivation = await readCurrentProductionVersion(options);
+  let laggingStagingStatus = false;
+  let previousTrafficUnderNewerId = false;
+  if (stagedVersionOverride && stagedTraffic?.length) {
+    const { previousDeploymentId } = stagedVersionOverride;
+    // Cloudflare's status can lag behind the staging write and still show the pre-staging
+    // deployment, or a read can fail. Wait for either to clear. The previous version under any
+    // other deployment ID is not lag: it can be someone's rollback, which Void must not wait out
+    // or overwrite.
+    const isLaggingStagingStatus = (owner: CurrentProductionVersion) =>
+      owner.kind === 'failed' ||
+      (owner.kind === 'ok' &&
+        previousDeploymentId !== undefined &&
+        owner.deploymentId === previousDeploymentId &&
+        productionVersionPercentagesEqual(owner.versions, previousTraffic));
+    const statusDelays = options.versionHistoryRetryDelaysMs ?? STALE_VERSION_HISTORY_DELAYS_MS;
+    for (
+      let attempt = 0;
+      attempt < statusDelays.length && isLaggingStagingStatus(ownerBeforeActivation);
+      attempt++
+    ) {
+      if (attempt === 0) {
+        options.onProgress?.(
+          "Waiting for Cloudflare's deployment status to show the staged version...",
+        );
+      }
+      await (options.sleep ?? delay)(statusDelays[attempt]);
+      if (!options.verifyUploader()) {
+        return {
+          ok: false,
+          reason: 'uploader-changed',
+          beforeActivation: true,
+          versionId,
+          previousVersionId: previous.versionId,
+          rollback: 'unsafe',
+        };
+      }
+      ownerBeforeActivation = await readCurrentProductionVersion(options);
+    }
+    laggingStagingStatus = isLaggingStagingStatus(ownerBeforeActivation);
+    // An earlier stale read can also hide the real previous deployment, so this may still be lag.
+    // Void can't tell which, so it doesn't claim that nothing was left behind.
+    previousTrafficUnderNewerId =
+      ownerBeforeActivation.kind === 'ok' &&
+      ownerBeforeActivation.deploymentId !== previousDeploymentId &&
+      productionVersionPercentagesEqual(ownerBeforeActivation.versions, previousTraffic);
   }
   if (ownerBeforeActivation.kind === 'split') {
     return {
@@ -1723,26 +2036,64 @@ async function activateCloudflareVersionWithSecretsFile(
       previousVersionId: previous.versionId,
     };
   }
-  const expectedTrafficBeforeActivation = stagedVersionOverride
-    ? stagedVersionPercentages(previous.versionId, versionId)
-    : previous.versionId
-      ? [{ versionId: previous.versionId, percentage: 100 }]
-      : [];
   if (
+    ownerBeforeActivation.kind === 'failed' ||
     ownerBeforeActivation.versionId !== previous.versionId ||
+    (stagedVersionOverride !== undefined &&
+      ownerBeforeActivation.deploymentId !== stagedVersionOverride.deploymentId) ||
     !productionVersionPercentagesEqual(
       ownerBeforeActivation.versions,
-      expectedTrafficBeforeActivation,
+      stagedTraffic ?? previousTraffic,
     )
   ) {
+    const failure =
+      ownerBeforeActivation.kind === 'failed'
+        ? { reason: 'status-failed' as const, status: ownerBeforeActivation.status }
+        : { reason: 'deployment-changed' as const };
+    // Status that never caught up may hide Void's staging deployment, so remove it if a fresh
+    // read shows it. Any other deployment is newer than Void's and is left alone.
+    const restore: Omit<PreviousVersionRestore, 'rollback'> & {
+      rollback?: PreviousVersionRestore['rollback'] | 'not-needed';
+    } =
+      stagedVersionOverride && laggingStagingStatus
+        ? await restorePreviousVersion(
+            options,
+            previous.versionId,
+            'pre-activation status check failed',
+            [stagedOwnership(stagedVersionOverride)],
+          )
+        : ownerBeforeActivation.kind === 'ok'
+          ? {
+              activeVersionId: ownerBeforeActivation.versionId,
+              rollback: previousTrafficUnderNewerId ? 'unsafe' : 'not-needed',
+            }
+          : {};
+    // Describe Void's pair only when the last read can still hide it: the read failed, showed
+    // the previous version alone, or the cleanup write failed after ownership was confirmed.
+    const stagingLeft =
+      (restore.rollback === 'unsafe' &&
+        !previousTrafficUnderNewerId &&
+        (restore.activeVersionId === undefined ||
+          restore.activeVersionId === null ||
+          restore.activeVersionId === previous.versionId)) ||
+      restore.rollback === 'failed'
+        ? stagedVersionOverride
+        : undefined;
     return {
       ok: false,
-      reason: 'deployment-changed',
+      ...failure,
+      beforeActivation: true,
       versionId,
       previousVersionId: previous.versionId,
-      activeVersionId: ownerBeforeActivation.versionId,
-      rollback: 'not-needed',
-      triggerRepair: 'succeeded',
+      ...restore,
+      ...cloudflareStagingPairGuidance(
+        stagingLeft
+          ? stagedPairDeployment(stagingLeft.deploymentId, previous.versionId, versionId)
+          : ownerBeforeActivation.kind === 'ok'
+            ? ownerBeforeActivation.deployment
+            : undefined,
+        options,
+      ),
     };
   }
 
@@ -1757,8 +2108,15 @@ async function activateCloudflareVersionWithSecretsFile(
       previousVersionId: previous.versionId,
       ...(stagedVersionOverride
         ? await restorePreviousVersion(options, previous.versionId, 'version activation failed', [
-            stagedVersionPercentages(previous.versionId, versionId),
-            [{ versionId, percentage: 100 }],
+            stagedOwnership(stagedVersionOverride),
+            // A failed write may still have applied. Only this deploy has the new version, so
+            // new@100 is Void's; match its ID too when Cloudflare returned one.
+            {
+              traffic: [{ versionId, percentage: 100 }],
+              ...(isRecord(activate.data) && typeof activate.data.id === 'string'
+                ? { deploymentId: activate.data.id }
+                : {}),
+            },
           ])
         : { rollback: 'not-needed' as const }),
     };
@@ -1971,7 +2329,7 @@ async function restorePreviousVersionAndTriggers(
   targetTriggerConfig: CloudflareTriggerConfig,
 ): Promise<PreviousVersionRestore> {
   const traffic = await restorePreviousVersion(options, previousVersionId, cause, [
-    [{ versionId: failedVersionId, percentage: 100 }],
+    { traffic: [{ versionId: failedVersionId, percentage: 100 }] },
   ]);
   if (traffic.rollback !== 'succeeded') {
     // Without a status read, the failed version still owns traffic: the caller saw it at 100%
@@ -2019,11 +2377,27 @@ async function restorePreviousVersionAndTriggers(
   };
 }
 
+type VersionReader = Pick<
+  CloudflareVersionActivationOptions,
+  'configPath' | 'runWrangler' | 'workerName'
+>;
+
+async function readVersionSource(
+  { runWrangler, configPath, workerName }: VersionReader,
+  versionId: string,
+) {
+  const response = await runWrangler(
+    { type: 'versions.view', versionId, configPath, workerName, includeSource: true },
+    { capture: true },
+  );
+  const version = response.data;
+  return isCleanCommandExit(response) && isRecord(version) && version.id === versionId
+    ? version
+    : null;
+}
+
 async function readCloudflareVersionMetadata(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
+  options: VersionReader,
   versionId: string,
 ): Promise<CloudflareVersionMetadata | null> {
   return (await readCloudflareVersionInspection(options, versionId))?.metadata ?? null;
@@ -2041,10 +2415,7 @@ type CloudflareVersionInspection = Readonly<{
 }>;
 
 async function readCloudflareVersionInspection(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
+  options: VersionReader,
   versionId: string,
   knownVersions?: ReadonlyArray<unknown>,
 ): Promise<CloudflareVersionInspection | null> {
@@ -2070,7 +2441,6 @@ async function readCloudflareVersionInspection(
         continue;
       }
       const annotations = isRecord(entry.annotations) ? entry.annotations : undefined;
-      const message = annotations?.['workers/message'];
       // The list endpoint omits resources. Inspect the exact active version before deciding
       // whether secret provisioning left a placeholder rather than an existing application.
       let draft = entry;
@@ -2081,30 +2451,20 @@ async function readCloudflareVersionInspection(
           isVoidSecretDraftHeader(entry)) &&
         !isWranglerSecretOnlyDraft(entry)
       ) {
-        draftUnknown = true;
-        const inspection = await options.runWrangler(
-          {
-            type: 'versions.view',
-            versionId,
-            configPath: options.configPath,
-            workerName: options.workerName,
-            includeSource: true,
-          },
-          { capture: true },
-        );
-        if (isCleanCommandExit(inspection)) {
-          const inspected: unknown = inspection.data;
-          if (isRecord(inspected) && inspected.id === versionId) {
-            draft = inspected;
-            draftUnknown = false;
-          }
-        }
+        const inspected = await readVersionSource(options, versionId);
+        draftUnknown = inspected === null;
+        draft = inspected ?? entry;
       }
+      const resolvedMessage = await resolveCloudflareVersionMessage(
+        cloudflareVersionAnnotation(entry),
+        versionId,
+        options,
+      );
       const inspectedDraft = draft;
       const isVoidDraft = isVoidSecretOnlyDraft(inspectedDraft);
       return {
-        metadata: typeof message === 'string' ? parseCloudflareVersionMessage(message) : null,
-        message: typeof message === 'string' ? message : null,
+        metadata: parseCloudflareVersionMessage(resolvedMessage),
+        message: resolvedMessage,
         isSecretOnlyDraft: isWranglerSecretOnlyDraft(draft) || isVoidDraft,
         isVoidSecretOnlyDraft: isVoidDraft,
         voidDraftSecretNames: isVoidDraft
@@ -2113,7 +2473,10 @@ async function readCloudflareVersionInspection(
         draftUnknown,
       };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof CloudflareVersionRecoveryError) {
+      throw error;
+    }
     return null;
   }
   return null;
@@ -2126,31 +2489,15 @@ async function readCloudflareVersionInspection(
  * Returns null when the version could not be read.
  */
 async function isVoidSecretDraftPlaceholderVersion(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
+  options: VersionReader,
   versionId: string,
 ): Promise<boolean | null> {
   try {
-    const view = await options.runWrangler(
-      {
-        type: 'versions.view',
-        versionId,
-        configPath: options.configPath,
-        workerName: options.workerName,
-        includeSource: true,
-      },
-      { capture: true },
-    );
-    // null: the version could not be read, so it may still be the placeholder.
-    if (!isCleanCommandExit(view)) {
+    const entry = await readVersionSource(options, versionId);
+    if (!entry) {
       return null;
     }
-    const entry: unknown = view.data;
     if (
-      !isRecord(entry) ||
-      entry.id !== versionId ||
       !isRecord(entry.annotations) ||
       entry.annotations['workers/message'] !== VOID_SECRET_DRAFT_MESSAGE ||
       !Array.isArray(entry.modules) ||
@@ -2182,10 +2529,7 @@ export const STALE_VERSION_HISTORY_DELAYS_MS: ReadonlyArray<number> = [
 
 /** The Worker Version's sequential number, or null when it cannot be read. */
 async function readCloudflareVersionNumber(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
+  options: VersionReader,
   versionId: string,
 ): Promise<number | null> {
   try {
@@ -2223,10 +2567,7 @@ type RecentCloudflareVersionHistory = {
 };
 
 async function readRecentCloudflareVersionHistory(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
+  options: VersionReader,
 ): Promise<RecentCloudflareVersionHistory> {
   const result = await options.runWrangler(
     { type: 'versions.list', configPath: options.configPath, workerName: options.workerName },
@@ -2297,10 +2638,7 @@ async function candidateReplacesAllRemoteSecrets(
 }
 
 async function readCloudflareVersionSecretBindings(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
+  options: VersionReader,
   versionId: string,
 ): Promise<Array<{ name: string; type: 'secret_key' | 'secret_text' }> | null> {
   const result = await options.runWrangler(
@@ -2336,6 +2674,36 @@ async function readCloudflareVersionSecretBindings(
   return secrets;
 }
 
+/** Confirm the uploader and the exact traffic split immediately before publication. */
+async function checkUploadOwnership(
+  options: CloudflareVersionActivationOptions,
+  previousVersionId: string | null,
+  expectedVersions: ReadonlyArray<ProductionVersionPercentage> = previousVersionId
+    ? [{ versionId: previousVersionId, percentage: 100 }]
+    : [],
+): Promise<Extract<CloudflareVersionActivation, { ok: false }> | undefined> {
+  if (!options.verifyUploader()) {
+    return { ok: false, reason: 'uploader-changed' };
+  }
+  const current = await readCurrentProductionVersion(options);
+  if (current.kind === 'failed') {
+    return { ok: false, reason: 'status-failed', status: current.status };
+  }
+  if (
+    current.kind !== 'ok' ||
+    current.versionId !== previousVersionId ||
+    !productionVersionPercentagesEqual(current.versions, expectedVersions)
+  ) {
+    return {
+      ok: false,
+      reason: 'deployment-changed',
+      activeVersionId: current.kind === 'ok' ? current.versionId : null,
+      rollback: 'not-needed',
+      ...cloudflareStagingPairGuidance(current.deployment, options),
+    };
+  }
+}
+
 /**
  * The Versions API cannot create a Worker or its initial Durable Object migration history, and
  * some accounts do not expose a version preview until their first ordinary deployment. A
@@ -2349,39 +2717,24 @@ async function bootstrapFirstDeployment(
   previousTriggerConfig?: CloudflareTriggerConfig,
   previousIsRestorePlaceholder?: () => Promise<boolean | null>,
 ): Promise<CloudflareVersionActivation> {
-  if (!options.verifyUploader()) {
-    return { ok: false, reason: 'uploader-changed' };
-  }
-  {
-    const current = await readCurrentProductionVersion(options);
-    if (current.kind === 'failed') {
-      return { ok: false, reason: 'status-failed', status: current.status };
-    }
-    if (
-      current.kind !== 'ok' ||
-      current.versionId !== previousVersionId ||
-      !productionVersionPercentagesEqual(
-        current.versions,
-        previousVersionId ? [{ versionId: previousVersionId, percentage: 100 }] : [],
-      )
-    ) {
-      return {
-        ok: false,
-        reason: 'deployment-changed',
-        activeVersionId: current.kind === 'ok' ? current.versionId : null,
-        rollback: 'not-needed',
-      };
-    }
+  const blocked = await checkUploadOwnership(options, previousVersionId);
+  if (blocked) {
+    return blocked;
   }
   options.onProgress?.(
     atomic ? 'Publishing the Worker atomically...' : 'Publishing the first Worker deployment...',
   );
+  const desiredMetadata = parseCloudflareVersionMessage(options.message);
+  const desiredTriggerConfig = desiredTriggerConfigFor(desiredMetadata, options.configPath);
   const bootstrap = await options.runWrangler(
     {
       type: 'worker.deploy',
       configPath: options.configPath,
       workerName: options.workerName,
       message: options.message,
+      ...(desiredTriggerConfig.deferredWorkflowSchedules?.length && {
+        deferWorkflowSchedules: desiredTriggerConfig.deferredWorkflowSchedules,
+      }),
       secretsFilePath: options.candidateSecretsFilePath,
       assetsDirectory: options.assetsDirectoryOverride,
     },
@@ -2400,8 +2753,6 @@ async function bootstrapFirstDeployment(
   }
   const published = readUploadResult(bootstrap);
   const versionId = published?.versionId;
-  const desiredMetadata = parseCloudflareVersionMessage(options.message);
-  const desiredTriggerConfig = desiredTriggerConfigFor(desiredMetadata, options.configPath);
   const reportedUrl = published?.previewUrl ?? published?.workersDevUrl;
   let reportedOrConfiguredUrl =
     reportedUrl ??
@@ -2764,11 +3115,6 @@ function versionPercentages(
   });
 }
 
-function commandDiagnosticFields(result: CloudflareCommandResult): { diagnostic?: string } {
-  const diagnostic = cloudflareCommandDiagnostic(result);
-  return diagnostic ? { diagnostic } : {};
-}
-
 function isContainersUnavailable(result: CloudflareCommandResult): boolean {
   return (
     result.failure === 'containers-unavailable' ||
@@ -2784,11 +3130,8 @@ function isContainersUnavailable(result: CloudflareCommandResult): boolean {
 }
 
 async function readCurrentProductionVersion(
-  options: Pick<
-    Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
-  >,
-): Promise<CurrentProductionVersion> {
+  options: VersionReader,
+): Promise<CurrentProductionVersion & { deployment?: Record<string, unknown> }> {
   const result = await options.runWrangler(
     { type: 'deployments.status', configPath: options.configPath, workerName: options.workerName },
     { capture: true },
@@ -2838,6 +3181,8 @@ async function readCurrentProductionVersion(
       kind: 'ok',
       versionId: active?.versionId ?? null,
       versions,
+      deployment,
+      deploymentId: typeof deployment.id === 'string' ? deployment.id : undefined,
     };
   } catch {
     return { kind: 'failed', status: result.status };
@@ -2871,13 +3216,32 @@ function stagedVersionPercentages(
     : [];
 }
 
+/** The 0% staging deployment Void wrote, in the shape `deployments.status` returns. */
+function stagedPairDeployment(
+  deploymentId: string,
+  previousVersionId: string | null,
+  versionId: string,
+) {
+  return {
+    id: deploymentId,
+    versions: stagedVersionPercentages(previousVersionId, versionId).map((entry) => ({
+      version_id: entry.versionId,
+      percentage: entry.percentage,
+    })),
+  };
+}
+
+type ReadinessStagingResult =
+  | { ok: true; previousDeploymentId: string | undefined; deploymentId: string }
+  | Extract<CloudflareVersionActivation, { ok: false }>;
+
 /** Stage the candidate at 0% beside the unchanged previous version so readiness can select it. */
 async function stageCandidateForReadiness(
   options: CloudflareVersionActivationOptions,
   previousVersionId: string | null,
   versionId: string,
   message: string,
-): Promise<Extract<CloudflareVersionActivation, { ok: false }> | null> {
+): Promise<ReadinessStagingResult> {
   if (!options.verifyUploader()) {
     return {
       ok: false,
@@ -2887,9 +3251,9 @@ async function stageCandidateForReadiness(
       rollback: 'not-needed',
     };
   }
-  const ownerFailure = await verifyReadinessStagingOwner(options, previousVersionId, versionId);
-  if (ownerFailure) {
-    return ownerFailure;
+  const owner = await verifyReadinessStagingOwner(options, previousVersionId, versionId);
+  if (!owner.ok) {
+    return owner;
   }
   const staged = await deployVersionPercentages(
     options,
@@ -2909,17 +3273,42 @@ async function stageCandidateForReadiness(
       rollback: 'not-needed',
     };
   }
-  return null;
+  const deploymentId = isRecord(staged.data) ? staged.data.id : undefined;
+  if (typeof deploymentId !== 'string' || !deploymentId.trim()) {
+    // Without the ID, Void can't tell its own deployment from a later one with the same split,
+    // so it leaves the pair in place rather than risk overwriting someone else's deployment.
+    const guidance = cloudflareStagingPairGuidance(
+      stagedPairDeployment('(unknown)', previousVersionId, versionId),
+      options,
+    );
+    return {
+      ok: false,
+      reason: 'status-failed',
+      beforeActivation: true,
+      diagnostic: [
+        "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.",
+        guidance?.diagnostic,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      versionId,
+      previousVersionId,
+    };
+  }
+  return { ...owner, deploymentId };
 }
 
 async function verifyReadinessStagingOwner(
   options: Pick<
     Parameters<typeof activateCloudflareVersion>[0],
-    'configPath' | 'runWrangler' | 'workerName'
+    'accountId' | 'configPath' | 'runWrangler' | 'workerName'
   >,
   previousVersionId: string | null,
   versionId: string,
-): Promise<Extract<CloudflareVersionActivation, { ok: false }> | null> {
+): Promise<
+  | { ok: true; previousDeploymentId: string | undefined }
+  | Extract<CloudflareVersionActivation, { ok: false }>
+> {
   const owner = await readCurrentProductionVersion(options);
   if (owner.kind === 'failed') {
     return {
@@ -2952,9 +3341,10 @@ async function verifyReadinessStagingOwner(
       previousVersionId,
       activeVersionId: owner.versionId,
       rollback: 'not-needed',
+      ...cloudflareStagingPairGuidance(owner.deployment, options),
     };
   }
-  return null;
+  return { ok: true, previousDeploymentId: owner.deploymentId };
 }
 
 async function probeReadiness(
@@ -3211,6 +3601,16 @@ type PreviousVersionRestore = Readonly<{
   triggersRestored?: 'yes' | 'no' | 'unknown';
 }>;
 
+/**
+ * A deployment Void wrote. With `deploymentId`, only that exact deployment counts: another
+ * deployment can have the same split. Leave it out only for traffic no one else can write,
+ * such as a version this deploy just uploaded at 100%.
+ */
+type OwnedDeployment = {
+  traffic: ReadonlyArray<ProductionVersionPercentage>;
+  deploymentId?: string;
+};
+
 async function restorePreviousVersion(
   options: Pick<
     Parameters<typeof activateCloudflareVersion>[0],
@@ -3218,7 +3618,7 @@ async function restorePreviousVersion(
   >,
   previousVersionId: string | null,
   cause: string,
-  expectedOwnedTraffic: ReadonlyArray<ReadonlyArray<ProductionVersionPercentage>>,
+  expectedOwned: ReadonlyArray<OwnedDeployment>,
 ): Promise<PreviousVersionRestore> {
   if (!previousVersionId) {
     return { rollback: 'unavailable' };
@@ -3231,8 +3631,10 @@ async function restorePreviousVersion(
     return {
       owns:
         owner.kind === 'ok' &&
-        expectedOwnedTraffic.some((expected) =>
-          productionVersionPercentagesEqual(owner.versions, expected),
+        expectedOwned.some(
+          (expected) =>
+            (expected.deploymentId === undefined || owner.deploymentId === expected.deploymentId) &&
+            productionVersionPercentagesEqual(owner.versions, expected.traffic),
         ),
       activeVersionId: owner.kind === 'ok' ? owner.versionId : null,
     };

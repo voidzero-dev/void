@@ -69,6 +69,42 @@ async function gateScans(s: Setup) {
 }
 
 describe('public gate (I6)', () => {
+  it('keeps a public request protected after a spend stop', async () => {
+    const s = await setup();
+    await keepInput(s);
+    const scanId = 'ss_partial';
+    await insertRunningScan(env, scanId, s.project.id, s.deployment.id, { trigger: 'gate' });
+    expect((await ask(s)).publicRequest?.state).toBe('waiting_scan');
+    const bindings = {
+      ...s.platform,
+      SECURITY_SCAN_SCHEDULER: schedulerStub({
+        modelCallFailure: async () => ({ reason: 'spend', httpStatus: 429, at: Date.now() }),
+        forgetModelCalls: async () => {},
+      }),
+    };
+    await expect(
+      ingestSecurityScanResult(
+        bindings,
+        env.db,
+        scanId,
+        1,
+        scanResult(scanId, [], {
+          status: 'incomplete',
+          reason: 'token_cap',
+        }),
+      ),
+    ).resolves.toMatchObject({ status: 'incomplete' });
+    expect(await gateScans(s)).toMatchObject([
+      {
+        status: 'incomplete',
+        status_reason: 'spend_cap',
+      },
+    ]);
+    const rechecked = await recheckPublicRequest(s.platform, env.db, s.project.id);
+    expect(rechecked?.state).toBe('held_no_result');
+    expect((await ztRow(s)).desired_protected).toBe(true);
+  });
+
   it('holds a request with no scan, then goes public once a scan passes', async () => {
     const s = await setup();
     const asked = await ask(s);

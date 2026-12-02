@@ -1,6 +1,6 @@
 // Two profiles, the same for every engine (spec §8.1):
 //   deploy_diff  one hunt session, then one fresh verify session per candidate
-//                (at most `maxVerify`).
+//                (at most `maxVerify`, each at most `maxVerifyTurns` turns).
 //   standard     scheduled sweeps (M25): one hunt session per focus area over the
 //                whole app, candidates merged by fingerprint, then the same verify step.
 // "confirmed (static)" needs both the hunt trace and a separate verify session.
@@ -15,6 +15,7 @@ import { withoutRuntimeFields, withVerdictSource } from './runtime/copy.ts';
 import type { CopyClient } from './runtime/copy.ts';
 import { outcomeStatus } from './status.ts';
 import type { StatusFields, StatusFile } from './status.ts';
+import { TASK_LIMITS } from './task.ts';
 import type { ScanTask } from './task.ts';
 
 export type PhasesResult = StatusFields & {
@@ -95,15 +96,19 @@ export async function runPhases(options: PhasesOptions): Promise<PhasesResult> {
       ? options.copy
       : null;
 
+  const verifyTurns = Math.min(task.maxTurns, TASK_LIMITS.maxVerifyTurns);
   for (const [position, candidate] of toVerify.entries()) {
     const session = copy?.sessionTool() ?? null;
-    const outcome = await run({
-      phase: 'verify',
-      index: firstVerifyIndex + position,
-      prompt: verifyPrompt(candidate, { runtime: session !== null }),
-      check: oneRecordAtMost,
-      ...(session ? { tools: [session.tool] } : {}),
-    });
+    const outcome = await run(
+      {
+        phase: 'verify',
+        index: firstVerifyIndex + position,
+        prompt: verifyPrompt(candidate, { runtime: session !== null }),
+        check: oneRecordAtMost,
+        ...(session ? { tools: [session.tool] } : {}),
+      },
+      verifyTurns,
+    );
     if (outcome.kind === 'bad_output') {
       // One unreadable check must not cost the findings already confirmed. The candidate
       // stays a lead, the other candidates still get their session, and the scan ends

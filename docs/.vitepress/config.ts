@@ -127,6 +127,7 @@ const referenceItems: Array<SidebarItem> = [
       { text: 'Authentication', link: '/reference/api/auth' },
       { text: 'Fetch Client', link: '/reference/api/client' },
       { text: 'Durable State and WebSockets', link: '/reference/api/durable' },
+      { text: 'Workflows', link: '/reference/api/workflows' },
       { text: 'Deployment artifacts', link: '/reference/api/deploy' },
       { text: 'Database and Seeding', link: '/reference/api/database' },
       { text: 'Resource Clients', link: '/reference/api/resources' },
@@ -202,17 +203,6 @@ const platformSidebar = [
       { text: 'Operations', link: '/guide/platform/administration/operations' },
     ],
   },
-  {
-    text: 'Development & Customization',
-    icon: 'lucide:code',
-    collapsed: false,
-    items: [
-      { text: 'Overview', link: '/guide/platform-development' },
-      { text: 'Local Development', link: '/guide/platform/development/local' },
-      { text: 'Runtime and Source Builds', link: '/guide/platform/development/runtime' },
-      { text: 'Schema and CI', link: '/guide/platform/development/schema-ci' },
-    ],
-  },
 ];
 
 const socialLinks = [
@@ -276,14 +266,12 @@ export default extendConfig(
         {
           text: 'Guide',
           link: '/guide/',
-          activeMatch:
-            '^/guide/(?!platform/|self-hosted-platform|platform-administration|platform-development)',
+          activeMatch: '^/guide/(?!platform/|self-hosted-platform|platform-administration)',
         },
         {
           text: 'Platform',
           link: '/guide/self-hosted-platform',
-          activeMatch:
-            '^/guide/(platform/|self-hosted-platform|platform-administration|platform-development)',
+          activeMatch: '^/guide/(platform/|self-hosted-platform|platform-administration)',
         },
         referenceLinks,
         integrationLinks,
@@ -295,7 +283,6 @@ export default extendConfig(
         '/guide/platform/': platformSidebar,
         '/guide/self-hosted-platform': platformSidebar,
         '/guide/platform-administration': platformSidebar,
-        '/guide/platform-development': platformSidebar,
         '/guide/': [
           {
             text: 'Getting Started',
@@ -387,6 +374,7 @@ export default extendConfig(
               { text: 'Sandboxes', link: '/guide/sandboxes' },
               { text: 'Cron Jobs', link: '/guide/jobs' },
               { text: 'Queues', link: '/guide/queues' },
+              { text: 'Workflows', link: '/guide/workflows' },
               { text: 'WebSockets', link: '/guide/websockets' },
               { text: 'Server-Sent Events', link: '/guide/sse' },
               { text: 'Live Event Streams', link: '/guide/live' },

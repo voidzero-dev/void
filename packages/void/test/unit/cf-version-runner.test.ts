@@ -11,6 +11,7 @@ import type { Duplex } from 'node:stream';
 import timers from 'node:timers/promises';
 import {
   getWorkerAssetsDir,
+  getWorkerBundleDir,
   getWorkerConfigPath,
   readBuildOutput,
   writeContainerConfig,
@@ -21,6 +22,8 @@ import { describe, expect, it as serialIt, vi } from 'vite-plus/test';
 import { cloudflareCommandDiagnostic } from '../../../deploy-cloudflare/src/diagnostics.ts';
 import {
   activateCloudflareVersion,
+  cloudflareVersionMessageModule,
+  cloudflareVersionMessageReference,
   deployCloudflareVersionTriggers,
   encodeCloudflareVersionMessage,
   readCloudflareTriggerConfig,
@@ -57,8 +60,8 @@ import {
 // globals, and Vitest clears every mock's call history whenever another test starts.
 const it = serialIt.concurrent;
 
-it.each([false, true])(
-  'uploads the same package versions as real cf when preserving secrets (atomic=%s)',
+serialIt.each([false, true])(
+  'matches cf package versions and honors the opt-out when preserving secrets (atomic=%s)',
   async (atomic) => {
     const activeVersionId = '11111111-1111-4111-8111-111111111111';
     const root = mkdtempSync(join(tmpdir(), 'void-cf-package-context-'));
@@ -164,7 +167,9 @@ it.each([false, true])(
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ success: true, errors: [], messages: [], result }));
     });
+    const instrumentationEnv = 'CLOUDFLARE_DEPENDENCIES_INSTRUMENTATION';
     try {
+      vi.stubEnv(instrumentationEnv, undefined);
       const apiBaseUrl = await listen(server);
       // The fake response need only acknowledge the upload, not cf's subsequent presentation.
       const result = await pinnedCf(apiBaseUrl)(['workers', 'versions', 'create', '--prebuilt'], {
@@ -188,7 +193,7 @@ it.each([false, true])(
           requiredNames: [],
         })!(activeVersionId, [{ name: 'AUTH_SECRET', type: 'secret_text' }]),
       ).toBe(true);
-      await uploadPinnedCloudflareVersion({
+      const uploadOptions = {
         output: prepared!,
         accountId: 'account-id',
         apiBaseUrl,
@@ -196,7 +201,8 @@ it.each([false, true])(
         token: 'synthetic-token',
         atomic,
         verifyUploader: () => true,
-      });
+      };
+      await uploadPinnedCloudflareVersion(uploadOptions);
       expect(uploads).toHaveLength(2);
       expect(uploads[1].package_dependencies).toEqual(uploads[0].package_dependencies);
       expect(uploads[1].bindings).toContainEqual({
@@ -205,7 +211,21 @@ it.each([false, true])(
         version_id: activeVersionId,
       });
       expect(uploads[1].modules).toEqual([expect.objectContaining({ name: 'index.js' })]);
+
+      vi.stubEnv(instrumentationEnv, atomic ? 'FaLsE' : 'false');
+      await uploadPinnedCloudflareVersion(uploadOptions);
+      expect(uploads).toHaveLength(3);
+      expect(uploads[2]).not.toHaveProperty('package_dependencies');
+      const optOutBody = { ...uploads[1] };
+      delete optOutBody.package_dependencies;
+      expect(uploads[2]).toEqual(optOutBody);
+
+      vi.stubEnv(instrumentationEnv, 'TrUe');
+      await uploadPinnedCloudflareVersion(uploadOptions);
+      expect(uploads).toHaveLength(4);
+      expect(uploads[3]).toEqual(uploads[1]);
     } finally {
+      vi.unstubAllEnvs();
       await prepared!.dispose();
     }
   },
@@ -779,15 +799,18 @@ it.each(
       ],
       ['user-authored', authoredAssetHeaders],
       ['empty', ''],
-      ['custom ignore negation', authoredAssetHeaders],
+      ['framework redirects', authoredAssetHeaders],
+      ['plain Worker redirects', authoredAssetHeaders],
       ['missing', undefined],
     ] as const
   ).flatMap(([kind, headers]) =>
     [false, true].map((workerFirst) => ({ kind, headers, workerFirst })),
   ),
 )(
-  'uploads generated and user-authored _headers files with pinned secrets ($kind, worker-first=$workerFirst)',
+  'uploads asset routing files with pinned secrets ($kind, worker-first=$workerFirst)',
   async ({ kind, headers, workerFirst }) => {
+    const forwardAssetRedirects = kind === 'framework redirects';
+    const redirects = '/old /new 302\n';
     const runWorkerFirst = workerFirst ? ['/**', '!/assets/*'] : undefined;
     const prepared = await output({
       secrets: { required: ['AUTH_SECRET'] },
@@ -799,18 +822,18 @@ it.each(
       },
     });
     try {
+      if (forwardAssetRedirects) {
+        prepared.forwardAssetRedirects = true;
+      }
       if (headers !== undefined) {
         writeFileSync(join(getWorkerAssetsDir(prepared.directory), '_headers'), headers);
       }
-      if (kind === 'custom ignore negation') {
+      if (forwardAssetRedirects || kind === 'plain Worker redirects') {
         writeFileSync(
           join(getWorkerAssetsDir(prepared.directory), '.assetsignore'),
           'private.txt\n!/_headers\n!/_redirects\n!/.assetsignore\n',
         );
-        writeFileSync(
-          join(getWorkerAssetsDir(prepared.directory), '_redirects'),
-          '/old /new 302\n',
-        );
+        writeFileSync(join(getWorkerAssetsDir(prepared.directory), '_redirects'), redirects);
       }
       await pinActiveWorkerSecrets({
         output: prepared,
@@ -863,20 +886,23 @@ it.each(
           ...(runWorkerFirst === undefined ? {} : { run_worker_first: runWorkerFirst }),
         },
       });
-      const modules = (body.modules as Array<{ name: string }>).filter(({ name }) =>
-        ['_headers', '_redirects', '.assetsignore'].includes(name),
-      );
-      expect(modules).toEqual(
-        headers !== undefined
-          ? [
-              {
-                name: '_headers',
-                content_type: 'text/plain',
-                content_base64: Buffer.from(headers).toString('base64'),
-              },
-            ]
-          : [],
-      );
+      const modules = (
+        body.modules as Array<{ name: string; content_type: string; content_base64: string }>
+      )
+        .filter(({ name }) => ['_headers', '_redirects', '.assetsignore'].includes(name))
+        .map(({ name, content_type, content_base64 }) => ({
+          name,
+          content_type,
+          content: Buffer.from(content_base64, 'base64').toString('utf8'),
+        }));
+      expect(modules).toEqual([
+        ...(headers === undefined
+          ? []
+          : [{ name: '_headers', content_type: 'text/plain', content: headers }]),
+        ...(forwardAssetRedirects
+          ? [{ name: '_redirects', content_type: 'text/plain', content: redirects }]
+          : []),
+      ]);
     } finally {
       await prepared.dispose();
     }
@@ -974,18 +1000,39 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
         }),
       );
     });
-    const uploaded = await uploadPinnedCloudflareVersion({
+    const message = encodeCloudflareVersionMessage(['migration-例'.repeat(200)]);
+    const reference = cloudflareVersionMessageReference(message)!;
+    const name = cloudflareVersionMessageModule(reference);
+    const runner = createCfVersionRunner({
       output: prepared,
-      accountId: 'account-id',
-      apiBaseUrl: await listen(server),
       workerName: 'void-test',
-      token: 'synthetic-token',
-      atomic: false,
-      verifyUploader: () => true,
+      runCf: () => {
+        throw new Error('Expected pinned API upload');
+      },
+      verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+      pinnedUpload: {
+        accountId: 'account-id',
+        apiBaseUrl: await listen(server),
+        verifyUploader: () => true,
+        getToken: async () => ({ ok: true, token: 'synthetic-token' }),
+      },
     });
-    expect(uploaded.id).toBe('22222222-2222-4222-8222-222222222222');
+    const uploaded = await runner(
+      { type: 'versions.upload', workerName: 'void-test', message },
+      { capture: true },
+    );
+    expect(uploaded.status, uploaded.stderr).toBe(0);
+    expect(existsSync(join(getWorkerBundleDir(prepared.directory), name))).toBe(false);
     expect(uploads).toHaveLength(1);
     expect(uploads[0]).toMatchObject({
+      annotations: { 'workers/message': reference },
+      modules: expect.arrayContaining([
+        {
+          name,
+          content_type: 'text/plain',
+          content_base64: Buffer.from(message).toString('base64'),
+        },
+      ]),
       limits: { cpu_ms: 30_000 },
       placement: { mode: 'smart' },
       cache_options: { enabled: true, cross_version_cache: true },
@@ -2356,7 +2403,8 @@ it.each([undefined, false, true])(
           return { status: 0, stdout: '', stderr: '' };
         },
       });
-      for (const message of [undefined, 'Void automatic rollback after readiness failed.']) {
+      const large = encodeCloudflareVersionMessage(['migration'.repeat(200)]);
+      for (const message of [undefined, 'Void automatic rollback after readiness failed.', large]) {
         const result = await runner(
           {
             type: 'versions.deploy',
@@ -2371,6 +2419,11 @@ it.each([undefined, false, true])(
         const args = calls.at(-1)!;
         expect(args.includes('--bypass-deployment-checks')).toBe(bypassDeploymentChecks === true);
         expect(args.includes('--body')).toBe(message !== undefined);
+        if (message === large) {
+          expect(JSON.parse(args[args.indexOf('--body') + 1]).annotations['workers/message']).toBe(
+            cloudflareVersionMessageReference(large),
+          );
+        }
         expect(args).toContain('--versions');
       }
     } finally {
@@ -2532,7 +2585,7 @@ it('applies the immutable trigger snapshot through a private cf output copy', as
   }
 });
 
-it.each(['restore', 'remove'] as const)(
+it.each(['restore', 'remove', 'rename'] as const)(
   'replays workflow exports and schedules when triggers %s the previous workflow state',
   async (operation) => {
     const workflow = {
@@ -2547,29 +2600,45 @@ it.each(['restore', 'remove'] as const)(
       migrations: [{ tag: 'v1', new_sqlite_classes: ['State'] }],
       workflows: operation === 'restore' ? [workflow] : [],
     });
-    const desiredWorkflow = { ...workflow, schedules: ['30 * * * *'], concurrency: { limit: 2 } };
+    const desiredWorkflow = {
+      ...workflow,
+      name: operation === 'rename' ? 'renamed-job' : workflow.name,
+      schedules: ['30 * * * *'],
+      concurrency: { limit: 2 },
+    };
+    const removedNames: Array<string> = [];
     try {
       const calls: Array<Array<string>> = [];
       const runner = createCfVersionRunner({
         output: prepared,
         workerName: 'void-test',
         verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+        clearWorkflowSchedules: async (request) => {
+          if (request.type === 'triggers.clear-workflow-schedules') {
+            removedNames.push(request.workflowName);
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
         runCf: (args, { cwd }) => {
           calls.push(args);
           const worker = JSON.parse(readFileSync(getWorkerConfigPath(cwd), 'utf8'));
-          expect(worker.exports.Job).toEqual({
-            type: 'workflow',
-            name: 'void-job',
-            ...(operation === 'restore'
-              ? { schedules: ['30 * * * *'], concurrency: { limit: 2 } }
-              : {}),
-          });
-          expect(worker.env.JOB).toMatchObject({
-            type: 'workflow',
-            name: 'void-job',
-            worker: 'void-test',
-            exportName: 'Job',
-          });
+          if (operation === 'remove') {
+            expect(worker.exports.Job).toBeUndefined();
+            expect(worker.env.JOB).toBeUndefined();
+          } else {
+            expect(worker.exports.Job).toEqual({
+              type: 'workflow',
+              name: desiredWorkflow.name,
+              schedules: ['30 * * * *'],
+              concurrency: { limit: 2 },
+            });
+            expect(worker.env.JOB).toMatchObject({
+              type: 'workflow',
+              name: desiredWorkflow.name,
+              worker: 'void-test',
+              exportName: 'Job',
+            });
+          }
           expect(worker.exports.State).toMatchObject({ type: 'durable-object', storage: 'sqlite' });
           expect(worker.env.STATE).toMatchObject({ type: 'durable-object' });
           expect(worker.env.FIXED).toEqual({ type: 'text', value: 'value' });
@@ -2589,12 +2658,13 @@ it.each(['restore', 'remove'] as const)(
         runWrangler: runner,
         triggerConfig: {
           ...base,
-          workflows: operation === 'restore' ? [desiredWorkflow] : [],
+          workflows: operation === 'remove' ? [] : [desiredWorkflow],
         },
         previousTriggerConfig: { ...base, workflows: [workflow] },
       });
       expect(result.status).toBe(0);
       expect(calls).toEqual([['workers', 'triggers', 'deploy', '--prebuilt']]);
+      expect(removedNames).toEqual(operation === 'restore' ? [] : ['void-job']);
       const original = JSON.parse(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8'));
       expect(original.exports.Job?.schedules).toEqual(
         operation === 'restore' ? ['0 * * * *'] : undefined,
@@ -2606,16 +2676,16 @@ it.each(['restore', 'remove'] as const)(
 );
 
 it(
-  'applies all local Workflow settings through the real pinned cf trigger transport',
+  'preserves version exports while deferring replacement schedules in the real atomic cf upload',
   async () => {
     const workflow = {
-      binding: 'JOB',
-      name: 'void-job',
+      name: 'new',
       class_name: 'Job',
-      limits: { steps: 7 },
+      binding: 'JOB',
+      schedules: ['0 0 * * *'],
+      limits: { steps: 400 },
       concurrency: { limit: 2 },
-      schedules: ['0 * * * *'],
-      default_retention: { success_retention: '1 day', error_retention: '3 days' },
+      default_retention: { success_retention: '1 day' },
     };
     const prepared = await output({
       workers_dev: false,
@@ -2623,66 +2693,93 @@ it(
       workflows: [workflow],
     });
     const original = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
-    const requests: Array<{ method: string; path: string; body: unknown }> = [];
-    const server = createServer(async (request, response) => {
-      const chunks: Array<Buffer> = [];
-      for await (const chunk of request) {
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = Buffer.concat(chunks).toString('utf8');
-      requests.push({
-        method: request.method ?? '',
-        path: request.url ?? '',
-        body: body ? JSON.parse(body) : undefined,
-      });
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(
-        JSON.stringify({
-          success: true,
-          errors: [],
-          result: request.url?.endsWith('/workers/subdomain')
-            ? { subdomain: 'fixture' }
-            : { subdomain: { enabled: false, previews_enabled: false } },
-        }),
-      );
-    });
-    const apiBaseUrl = await listen(server);
+    const uploaded: Array<unknown> = [];
+    const registered: Array<unknown> = [];
+    const paths: Array<string> = [];
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const api = await listen(
+      createServer(async (request, response) => {
+        const path = new URL(request.url!, 'http://localhost').pathname;
+        paths.push(request.method + ' ' + path);
+        const chunks: Array<Buffer> = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        const body = Buffer.concat(chunks);
+        let result: unknown = {};
+        if (path.endsWith('/workers/workers/void-test')) {
+          result = { subdomain: { enabled: false, previews_enabled: false } };
+        } else if (path.endsWith('/secrets')) {
+          result = [];
+        } else if (path.endsWith('/workers/services/void-test')) {
+          result = {
+            default_environment: {
+              environment: 'production',
+              script: { id: 'void-test', last_deployed_from: 'wrangler' },
+            },
+          };
+        } else if (request.headers['content-type']?.includes('multipart/form-data')) {
+          const form = await new Request('http://localhost', {
+            method: 'POST',
+            headers: { 'content-type': request.headers['content-type'] },
+            body,
+          }).formData();
+          uploaded.push(JSON.parse(String(form.get('metadata'))).exports);
+          result = {
+            id: versionId,
+            deployment_id: versionId,
+            version_id: versionId,
+            number: 2,
+            resources: { script: { etag: 'test' } },
+            startup_time_ms: 2,
+            available_on_subdomain: false,
+          };
+        } else if (path.endsWith('/workflows/new')) {
+          if (request.method === 'PUT') {
+            registered.push(JSON.parse(body.toString('utf8')));
+          }
+          result = { name: 'new', class_name: 'Job', script_name: 'void-test' };
+        } else if (path.endsWith('/workers/subdomain')) {
+          result = { subdomain: 'fixture' };
+        } else if (path.endsWith('/subdomain')) {
+          result = { enabled: false, previews_enabled: false };
+        } else if (path.endsWith('/deployments')) {
+          result = { deployments: [] };
+        }
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ success: true, errors: [], messages: [], result }));
+      }),
+    );
     try {
       const runner = createCfVersionRunner({
         output: prepared,
         workerName: 'void-test',
-        runCf: pinnedCf(apiBaseUrl),
+        runCf: pinnedCf(api),
         verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
       });
-      const result = await deployCloudflareVersionTriggers({
+      const result = await runner(
+        { type: 'worker.deploy', workerName: 'void-test', deferWorkflowSchedules: ['new'] },
+        { capture: true },
+      );
+      const detail = JSON.stringify({ paths, result });
+      expect(result, detail).toMatchObject({ status: 0, data: { versionId } });
+      const { binding: _binding, class_name, schedules, ...settings } = workflow;
+      expect(uploaded, detail).toEqual([{ Job: { type: 'workflow', ...settings, schedules } }]);
+      const { name: _name, ...provider } = settings;
+      const registration = { script_name: 'void-test', class_name, ...provider };
+      expect(registered, detail).toEqual([registration]);
+      const configPath = join(outputRoot(prepared), 'dist', 'ssr', 'wrangler.json');
+      const reconciled = await deployCloudflareVersionTriggers({
         workerName: 'void-test',
-        configPath: join(outputRoot(prepared), 'dist', 'ssr', 'wrangler.json'),
+        configPath,
+        triggerConfig: readCloudflareTriggerConfig(configPath),
         runWrangler: runner,
-        triggerConfig: {
-          workers_dev: false,
-          preview_urls: false,
-          routes: [],
-          crons: [],
-          queueConsumers: [],
-          workflows: [workflow],
-        },
       });
-      expect(result, result.stdout + result.stderr).toMatchObject({ status: 0 });
-      expect(requests.filter(({ path }) => path.includes('/workflows/'))).toEqual([
-        {
-          method: 'PUT',
-          path: '/client/v4/accounts/account-id/workflows/void-job',
-          body: {
-            script_name: 'void-test',
-            class_name: 'Job',
-            limits: { steps: 7 },
-            concurrency: { limit: 2 },
-            schedules: [{ cron: '0 * * * *' }],
-            default_retention: { success_retention: '1 day', error_retention: '3 days' },
-          },
-        },
+      expect(reconciled, reconciled.stderr).toMatchObject({ status: 0 });
+      expect(registered).toEqual([
+        registration,
+        { ...registration, schedules: [{ cron: schedules[0] }] },
       ]);
-      expect(requests.some(({ path }) => path.includes('/versions'))).toBe(false);
       expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(original);
     } finally {
       await prepared.dispose();
@@ -3379,4 +3476,65 @@ describe('settings credential before activation', () => {
       await prepared.dispose();
     }
   });
+});
+
+it('deploys a named Preview from the prebuilt output without touching versions or traffic', async () => {
+  const prepared = await output();
+  try {
+    const calls: Array<{ args: Array<string>; cwd: string | undefined }> = [];
+    const verified: Array<string> = [];
+    const preview = {
+      type: 'preview',
+      preview_id: 'prv_1',
+      preview_name: 'pr-64',
+      preview_urls: ['https://pr-64-void-test.team.workers.dev'],
+      deployment_id: 'dep_1',
+      deployment_urls: ['https://dep1-void-test.team.workers.dev'],
+    };
+    const runner = createCfVersionRunner({
+      output: prepared,
+      workerName: 'void-test',
+      verifyResources: async (directory) => {
+        verified.push(directory);
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      runCf: (args, run) => {
+        calls.push({ args, cwd: run.cwd });
+        return {
+          status: 0,
+          // cf prints the record as JSON on stdout and its progress on stderr.
+          stdout: `${JSON.stringify(preview, null, 2)}\n`,
+          stderr: 'Uploading assets\n',
+        };
+      },
+    });
+    const result = await runner(
+      { type: 'previews.deploy', workerName: 'void-test', previewName: 'pr-64' },
+      { capture: true },
+    );
+    expect(result.status).toBe(0);
+    expect(result.data).toEqual({
+      previewId: 'prv_1',
+      previewName: 'pr-64',
+      deploymentId: 'dep_1',
+      previewUrl: 'https://pr-64-void-test.team.workers.dev',
+      deploymentUrl: 'https://dep1-void-test.team.workers.dev',
+    });
+    expect(verified).toEqual([prepared.directory]);
+    expect(calls).toEqual([
+      {
+        args: ['previews', 'deploy', '--prebuilt', '--preview-name=pr-64'],
+        cwd: prepared.directory,
+      },
+    ]);
+
+    const moved = await runner(
+      { type: 'previews.deploy', workerName: 'other-worker', previewName: 'pr-64' },
+      { capture: true },
+    );
+    expect(moved.status).not.toBe(0);
+    expect(calls).toHaveLength(1);
+  } finally {
+    await prepared.dispose();
+  }
 });

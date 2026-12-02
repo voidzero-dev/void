@@ -117,6 +117,12 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   } | null>;
   authoritativeManifest?: PlatformInstallationManifest | null;
   checkpoint?: (manifest: PlatformInstallationManifest) => Promise<void>;
+  preflightDatabaseUpgrade?: (
+    runtimeDirectory: string,
+    database: PlatformRuntimeDatabaseManifest,
+    manifest: PlatformInstallationManifest,
+    hasPriorWorkers: boolean,
+  ) => Promise<void>;
   prepareDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -159,7 +165,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   ) => Promise<void>;
 };
 
-type PlatformLiveAuthenticationState = NonNullable<
+export type PlatformLiveAuthenticationState = NonNullable<
   Awaited<ReturnType<NonNullable<PlatformDatabaseLifecycleLock['readAuthenticationState']>>>
 >;
 
@@ -218,6 +224,7 @@ export type InstallerClient = Pick<
   | 'createZone'
   | 'deleteKvBulk'
   | 'deleteKvValue'
+  | 'hasWorkerDurableObjectBinding'
   | 'getWorkerPlainTextBindings'
   | 'listKvKeys'
   | 'listWorkerDomains'
@@ -275,6 +282,11 @@ export type PlatformInstallerDependencies = Readonly<{
     installationId: string,
     ownershipNonce: string,
   ) => Promise<PlatformDatabaseLifecycleLock>;
+  /** The upgrade command already holds this lock before the installer can write any state. */
+  upgradePreflightLock?: Pick<
+    PlatformDatabaseLifecycleLock,
+    'preflightDatabaseUpgrade' | 'readAuthenticationState' | 'requiredSafetyProtocols'
+  >;
   claimDatabase?: (
     databaseUrl: string,
     installationId: string,
@@ -292,6 +304,7 @@ export type PlatformInstallerDependencies = Readonly<{
   now?: () => string;
   onProgress?: (message: string) => void;
   operation?: PlatformLifecycleOperation['action'];
+  onFirstWrite?: () => void;
   prepareDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -394,6 +407,8 @@ export type PlatformWorkerDeploymentOptions = Readonly<{
   retainNewWorker: () => Promise<void>;
   /** False uploads a new version even when the active one has identical input. */
   reuseMatchingVersion?: boolean;
+  /** Activating this version provisions a class the previous version cannot serve. */
+  provisionsDurableObject?: boolean;
   /**
    * The operator agreed to replace changes made to this Worker outside Void.
    * Its active version can then lack Void's record of its triggers.

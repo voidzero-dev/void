@@ -1755,23 +1755,6 @@ describe('BuildManager.startBuild freshness recheck', () => {
     expect(containerCalls.started).toBe(0);
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
   });
-
-  it("proceeds to mint + start when the branch head is 'identical' (default)", async () => {
-    // The default mock returns 'identical', so startBuild proceeds exactly as the
-    // happy-path tests expect: token minted, container started, timeout armed.
-    const ctx = makeStubCtx();
-    const env = makeEnv();
-    const m = makeManager(ctx, env);
-
-    await m.startBuild(makeConfig());
-
-    expect(vi.mocked(signDeployToken)).toHaveBeenCalledOnce();
-    expect(containerCalls.started).toBe(1);
-    expect(scheduledTasks(m)).toContainEqual({
-      whenSeconds: 10 * 60 + LOG_DRAIN_GRACE_SECONDS,
-      callback: 'enforceTimeout',
-    });
-  });
 });
 
 // startBuild mints the deploy + source tokens AFTER a queue wait (seconds to

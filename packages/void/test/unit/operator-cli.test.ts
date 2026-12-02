@@ -2140,6 +2140,43 @@ describe('platform security commands', () => {
     );
   });
 
+  it('sets the scan input-token, call and spend limits, with auto for the automatic spend limit', async () => {
+    quiet();
+    const calls = serve([
+      { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 3 },
+      { ok: true },
+      { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 4 },
+      { ok: true },
+    ]);
+    await run(
+      'limits',
+      '--scan-input-tokens',
+      '10000000',
+      '--scan-calls',
+      '500',
+      '--scan-usd',
+      'auto',
+      '--yes',
+    );
+    await run('limits', '--scan-usd', '2.50', '--yes');
+    expect(calls.filter((call) => call.body?.dryRun).map((call) => call.body?.limits)).toEqual([
+      { maxInputTokens: 10_000_000, modelCallsPerScan: 500, maxScanUsd: null },
+      { maxScanUsd: 2.5 },
+    ]);
+    expect(() => parseOperatorArgs(['security', 'limits', '--scan-usd', 'lots'])).toThrow(
+      '--scan-usd must be a dollar amount',
+    );
+  });
+
+  it('tells a missing resolve --reason from an unknown one', () => {
+    const resolve = (...flags: Array<string>) =>
+      parseOperatorArgs(['security', 'resolve', 'acme-web', 'F-1', '--comment', 'x', ...flags]);
+    expect(() => resolve()).toThrow('platform: --reason is required');
+    expect(() => resolve('--reason', 'bogus')).toThrow(
+      "platform: Invalid --reason 'bogus'. Use one of fixed|false-positive|accepted-risk.",
+    );
+  });
+
   it('reads a provider key from stdin once and never prints it', async () => {
     const out = quiet();
     vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {

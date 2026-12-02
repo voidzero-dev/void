@@ -124,16 +124,16 @@ Inspect a plan's default with `void platform config plans show <plan-id>` or the
 
 ## Security Scan Cap {#security-scan-cap}
 
-With [security audits](./security-audits.md) on, a plan can set the most each of its projects may spend on scans in a calendar month (UTC). In the dashboard, edit the plan's **Security scan cap**: **Policy default**, **Monthly amount**, or **No cap**. From the CLI:
+To give every project on the `team` plan a $200 monthly budget for [security scans](./security-audits.md), preview the change and then apply it. You can also edit **Security scan cap** on the plan’s dashboard page.
 
 ```sh
 void platform config plans set team --security-cap 200 --plan
 void platform config plans set team --security-cap 200 --yes
 ```
 
-`--security-cap` takes a USD amount, `none` for no cap, or `inherit` for the default project cap. Plan files use the `securityCap` field with the same values. A plan amount applies even while project caps are off, and `none` lifts the default project cap for the plan's projects. A limit you set for one project comes first. The platform cap still stops every scan once it is used up.
+The amount is in USD per project per calendar month (UTC). Use `none` to lift the default project cap for this plan, or `inherit` to use that default again. Plan files accept the same values in `securityCap`. A plan amount applies even when default project caps are off. A project-specific limit takes precedence, and the overall platform budget still applies.
 
-A change applies right away: to the next scan that starts, and to scans already running from their next model call, so a lower cap can stop one. Copying a plan copies its scan cap, and accounts moved to a replacement plan get that plan's cap. See [Spending caps](./security-audits.md#spending-caps).
+The next scan uses the new cap. If you lower it during a scan, the scan can stop at its next model call. Copying a plan copies its cap. Moving an account to another plan gives its projects the new plan’s cap. See [Spending caps](./security-audits.md#spending-caps).
 
 ## Archive or Remove a Plan
 

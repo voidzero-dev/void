@@ -4,11 +4,12 @@
  *
  *   fence ─► model allowlist (+ third-party credits check and notice) ─► body (only
  *   function/custom tools) ─► caps (session, scan calls, tokens) ─► `@cf` rate token
- *   ─► budget hold ─► @cf: env.AI.run │ anthropic / openai: /ai/v1 (or a saved key, M33)
+ *   ─► scan and monthly spend holds ─► @cf: env.AI.run │ anthropic / openai: /ai/v1 (or a saved key, M33)
  *   ─► usage from the JSON or SSE answer ─► settle
  *
  * A stop the runner must act on carries `x-void-scan-stop` (402 for credits); other
- * refusals are retried once. `GET /v1/void/last-failure` returns the last refused call.
+ * refusals are retried once. `GET /v1/void/last-failure` returns the attempt's latest stop,
+ * or its latest failure when it had no stop, and reports a spend refusal as `tokens`.
  */
 import {
   getSecurityModel,
@@ -90,7 +91,7 @@ const ROUTE_HOST: Readonly<Record<ModelApi, SecurityModelHost>> = {
   responses: 'openai',
 };
 
-/** A request body above this is refused; 2M input tokens fit with room to spare. */
+/** Reject a model request body above 16 MiB. */
 const SECURITY_MODEL_MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 /** Output limit of one call when the caller sets none (Engine B sends none). */
 export const SECURITY_DEFAULT_CALL_OUTPUT_TOKENS = 16_384;
@@ -131,6 +132,9 @@ export type SecurityModelScan = Readonly<{
   modelCalls: number;
   tokensIn: number;
   tokensOut: number;
+  /** The scan's spend so far (open call estimates included) and its spend limit. */
+  meteredNano: number;
+  reservedNano: number;
   /** `project_security_settings`; `null` when the project has no row. */
   projectNoticeVersion: number | null;
   monthlyCapCents: number | null;
@@ -236,6 +240,8 @@ export async function loadSecurityModelScan(
       modelCalls: securityScans.model_calls,
       tokensIn: securityScans.tokens_in,
       tokensOut: securityScans.tokens_out,
+      meteredNano: securityScans.metered_nano_usd,
+      reservedNano: securityScans.reserved_nano_usd,
       projectNoticeVersion: projectSecuritySettings.provider_notice_version,
       monthlyCapCents: projectSecuritySettings.monthly_cap_cents,
       capCeilingCents: projectSecuritySettings.cap_ceiling_cents,
@@ -675,7 +681,7 @@ type CallPlan = Readonly<{
 type Upstream =
   | Readonly<{ kind: 'json'; value: unknown }>
   | Readonly<{ kind: 'stream'; body: ReadableStream<Uint8Array> }>
-  // Billing unknown (unreadable 2xx, or lost with no status): the worst case stays charged.
+  // An unreadable success or connection loss can leave billing unknown.
   | Readonly<{ kind: 'paid_unreadable'; detail: string }>
   | Readonly<{ kind: 'failed'; status: number; credits: boolean; detail: string }>;
 
@@ -976,7 +982,10 @@ export async function handleSecurityModelRequest(
 ): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === 'GET' && url.pathname === SECURITY_MODEL_FAILURE_PATH) {
-    return Response.json({ failure: await deps.lastFailure(scanId, attempt) });
+    const failure = await deps.lastFailure(scanId, attempt);
+    return Response.json({
+      failure: failure?.reason === 'spend' ? { ...failure, reason: 'tokens' } : failure,
+    });
   }
   const route = ROUTES[url.pathname];
   if (request.method !== 'POST' || route === undefined) {
@@ -1060,11 +1069,19 @@ export async function handleSecurityModelRequest(
   }
   const stream = body.stream === true;
   const forwarded = route === 'chat' ? { ...body, model: undefined } : body;
-  // A token is at least one byte, so the body length bounds the input tokens.
+  // Use the forwarded byte count as the conservative input allowance for monthly holds.
   const worstInput = new TextEncoder().encode(JSON.stringify(forwarded)).byteLength;
   // An Anthropic input token written to the 1 h cache costs 2× input.
-  const worstBilledInput = route === 'messages' ? worstInput * 2 : worstInput;
-  const worstNano = securityModelCostNanoUsd(model, worstBilledInput, callOutput) ?? 0;
+  const inputMultiplier = route === 'messages' ? 2 : 1;
+  const worstNano = securityModelCostNanoUsd(model, worstInput * inputMultiplier, callOutput) ?? 0;
+  const estimateInput = Math.ceil((worstInput * 2) / 5);
+  const estimateNano =
+    securityModelCostNanoUsd(model, estimateInput * inputMultiplier, callOutput) ?? 0;
+  // A call the scan's spend limit cannot fit is refused before it takes a session call or
+  // a `@cf` rate token. The hold checks again on the fresh row.
+  if (scan.meteredNano + estimateNano > scan.reservedNano) {
+    return failed('spend', stop('tokens'));
+  }
 
   // Session count and `@cf` rate token. Waiting here does not use a model call.
   const waitUntil = deps.now() + SECURITY_RATE_WAIT_LIMIT_MS;
@@ -1091,7 +1108,7 @@ export async function handleSecurityModelRequest(
     await deps.sleep(Math.min(admitted.waitMs, left));
   }
 
-  // A cap lowered during the wait applies to this call (spec §16.1, edge #50).
+  // Refresh the monthly caps after the rate wait.
   const capScan = waited ? await deps.loadScan(scanId) : scan;
   if (!capScan || !judgeScanFence(capScan, attempt, deps.now()).ok) {
     return notRunning();
@@ -1102,6 +1119,7 @@ export async function handleSecurityModelRequest(
     attempt,
     projectId: scan.projectId,
     worstNano,
+    estimateNano,
     maxCalls: limits.modelCallsPerScan,
     maxInputTokens: limits.maxInputTokens,
     maxOutputTokens: limits.maxOutputTokens,
@@ -1111,6 +1129,9 @@ export async function handleSecurityModelRequest(
   if (!hold.ok) {
     if (hold.reason === 'fence') {
       return notRunning();
+    }
+    if (hold.reason === 'spend') {
+      return failed('spend', stop('tokens'));
     }
     // Only a cap whose spend reached it is used up; a call too big for what is left is not.
     if (hold.reason === 'budget' && hold.spentNano >= hold.capNano) {
@@ -1125,8 +1146,8 @@ export async function handleSecurityModelRequest(
     return stopped(hold.reason);
   }
 
-  // `paid`: the model answered. Without usage in that answer the worst case stays
-  // charged, tokens included; a call that failed upstream costs nothing.
+  // A possibly billed call with missing usage keeps both holds and adds fallback tokens.
+  // A known upstream rejection costs nothing.
   const settle = async (usage: ModelUsage | null, paid: boolean) => {
     const tokens =
       usage ?? (paid ? { input: worstInput, output: callOutput } : { input: 0, output: 0 });
@@ -1138,7 +1159,7 @@ export async function handleSecurityModelRequest(
           usage.cachedInput,
         ) ?? 0)
       : paid
-        ? hold.holdNano
+        ? null
         : 0;
     try {
       const settlement = await deps.settle({
@@ -1146,6 +1167,7 @@ export async function handleSecurityModelRequest(
         projectId: scan.projectId,
         month: hold.month,
         holdNano: hold.holdNano,
+        estimateNano,
         actualNano,
         inputTokens: tokens.input,
         outputTokens: tokens.output,
@@ -1154,7 +1176,7 @@ export async function handleSecurityModelRequest(
         .notifyCaps?.({ projectId: scan.projectId, month: hold.month, caps, settlement })
         .catch(capAlertFailed);
     } catch (error) {
-      // The hold stays charged: the meter errs high, never low.
+      // Each meter retains its own hold when settlement fails.
       console.error('[security-model-proxy] settle failed', { scanId, attempt, error });
     }
   };

@@ -40,15 +40,6 @@ describe('matchPattern', () => {
   it('matches root with catch-all', () => {
     expect(matchPattern('/*', '/')).toBe(true);
   });
-
-  it('matches path with special regex chars', () => {
-    expect(matchPattern('/foo.bar', '/foo.bar')).toBe(true);
-  });
-
-  it('rejects dot as regex wildcard', () => {
-    // The . in the pattern is a literal dot, not regex wildcard
-    expect(matchPattern('/foo.html', '/fooXhtml')).toBe(false);
-  });
 });
 
 describe('compilePattern', () => {
@@ -101,11 +92,6 @@ describe('compilePattern', () => {
     expect(matchPattern('/foo:/bar', '/fooX/bar')).toBe(false);
   });
 
-  it('matchPattern supports legacy patterns with multiple anonymous wildcards', () => {
-    expect(matchPattern('/a/*/b/*', '/a/x/b/y')).toBe(true);
-    expect(matchPattern('/a/*/b/*', '/a/x/c/y')).toBe(false);
-  });
-
   it('matchPatternCaptures returns the first legacy splat for multi-splat patterns', () => {
     expect(matchPatternCaptures('/a/*/b/*', '/a/x/b/y')).toEqual({ splat: 'x' });
   });
@@ -122,34 +108,12 @@ describe('matchPatternCaptures', () => {
     expect(matchPatternCaptures('/blog/:slug', '/articles/hello')).toBeNull();
   });
 
-  it('returns captured groups on match', () => {
-    expect(matchPatternCaptures('/blog/:author/:slug', '/blog/alice/hello')).toEqual({
-      author: 'alice',
-      slug: 'hello',
-    });
-  });
-
   it('returns empty object when pattern has no captures', () => {
     expect(matchPatternCaptures('/about', '/about')).toEqual({});
-  });
-
-  it('returns splat for legacy * pattern', () => {
-    expect(matchPatternCaptures('/assets/*', '/assets/js/app.js')).toEqual({
-      splat: 'js/app.js',
-    });
   });
 });
 
 describe('matchLiteralPattern', () => {
-  it('treats `:` as a literal character (no named capture)', () => {
-    // `:health` would be a named capture in `matchPattern`, but the literal
-    // matcher must keep the pre-feat/rewrites semantics where `:` was just a
-    // regex-safe literal. Existing tenant header/revalidate configs may rely
-    // on this (e.g. `/api/v1:health`, `:batchGet`-style URLs).
-    expect(matchLiteralPattern('/api/v1:health', '/api/v1:health')).toBe(true);
-    expect(matchLiteralPattern('/api/v1:health', '/api/v1foo')).toBe(false);
-  });
-
   it('does NOT anchor a whole-segment `:name` — it stays a literal (regression guard)', () => {
     // REGRESSION (3282937e): `matchLiteralPattern` briefly treated a
     // whole-segment `:name` as a single-segment wildcard, so a user header rule

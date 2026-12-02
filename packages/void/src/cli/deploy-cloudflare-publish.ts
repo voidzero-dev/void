@@ -1,9 +1,4 @@
-import {
-  activateCloudflareVersion,
-  encodeCloudflareVersionMessage,
-  parseRootWranglerConfig,
-  readCloudflareTriggerConfig,
-} from '@void/deploy-cloudflare';
+import { activateCloudflareVersion, parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import type { detectFramework } from '../plugin-inference.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { createActiveSecretPinner } from './cf-version-runner.ts';
@@ -65,21 +60,24 @@ export async function publishCloudflareWorker(input: {
     readinessAccessOrigin,
   } = input.preflight;
   const { d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
-  const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, appliedMigrations } =
+  const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, message, applyMigrations } =
     input.migration;
 
   const queueConsumerCleanup = readWranglerManagedQueueCleanupCandidates(configPath);
-  assertCloudflareDeployTargetUnchanged({
-    root,
-    existingWorker,
-    pinnedHandoffLink,
-    initialCloudflareCandidate,
-    accountId,
-    workerName,
-  });
+  const verifyTarget = () =>
+    assertCloudflareDeployTargetUnchanged({
+      root,
+      existingWorker,
+      pinnedHandoffLink,
+      initialCloudflareCandidate,
+      accountId,
+      workerName,
+    });
+  verifyTarget();
   if (usesCf && !cfUploaderIsPinned()) {
     return exit(1);
   }
+  let appliedMigrations = 0;
   const cfOutput = usesCf ? await prepareBuildOutput() : null;
   if (!cfOutput && usesCf) {
     log.error('deploy: cf could not prepare the built Worker for deployment.');
@@ -124,16 +122,20 @@ export async function publishCloudflareWorker(input: {
         initialCloudflareCandidate,
         assertUploaderStillPinned,
         approvedKv: approvedHandoffKv,
+        previousWorkflowVersionId: input.build.previousWorkflowVersionId,
         queueConsumerCleanup,
       }),
       runWrangler: activationRunner,
       verifyUploader: cfOutput ? cfUploaderIsPinned : assertUploaderStillPinned,
       requireVersionMetadata: existingWorker === null || hasVersionMetadata,
       requirePreviewForReadiness: existingWorker !== null && !hasVersionMetadata,
-      message: encodeCloudflareVersionMessage(input.migration.migrationHistory, {
-        ...readCloudflareTriggerConfig(generatedConfigPath, configPath),
-        ...(existingWorker ? { preserve: true } : {}),
-      }),
+      message,
+      beforeUpload:
+        applyMigrations &&
+        (async () => {
+          appliedMigrations = await applyMigrations();
+          verifyTarget();
+        }),
       allowFirstDeploymentBootstrap: workerWasMissingBeforeSecretProvisioning,
       ...(pinActiveSecrets ? { pinActiveSecrets } : {}),
       atomic,
@@ -173,8 +175,7 @@ export async function publishCloudflareWorker(input: {
     formatDeploySummary({
       workerName,
       migrations: appliedMigrations,
-      d1MigrationsCurrent:
-        input.migration.migrationHistory !== null && d1MigrateToken !== undefined,
+      d1MigrationsCurrent: applyMigrations !== undefined && d1MigrateToken !== undefined,
       // Existing Worker handoffs preserve remote triggers rather than publishing source jobs.
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,

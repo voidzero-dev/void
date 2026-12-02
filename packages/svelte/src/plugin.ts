@@ -9,6 +9,7 @@ export type VoidSvelteOptions = Readonly<{
   svelte?: Parameters<typeof svelte>[0];
   viewTransitions?: boolean;
   prefetch?: PrefetchConfig;
+  scrollRestoration?: boolean;
   deployRecovery?: boolean;
 }>;
 

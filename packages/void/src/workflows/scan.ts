@@ -1,0 +1,90 @@
+import { join } from 'pathslash';
+import { globSync } from 'tinyglobby';
+import { readResourceDefinition } from '../shared/resource-definition.ts';
+import { resourceNameWords } from '../shared/resource-name.ts';
+import { deriveFromSource } from '../shared/source-analysis-cache.ts';
+
+export type WorkflowModule = {
+  filePath: string;
+  /** Path relative to `workflows/`, with `/` separators. */
+  relativePath: string;
+  definition: 'defineWorkflow' | 'defineWorkflowEntrypoint';
+  bindingName: string;
+  className: string;
+  /** Kebab-case resource name. Cloudflare Workflow names are derived from it. */
+  resourceName: string;
+  name?: string;
+};
+
+const MODULE_PATTERN = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const MODULE_GLOB = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
+
+const WORKFLOW_HELPERS = ['defineWorkflow', 'defineWorkflowEntrypoint'] as const;
+
+export function inferWorkflowResourceName(relativePath: string): string {
+  return relativePath.replaceAll('\\', '/').replace(MODULE_PATTERN, '').replaceAll('/', '-');
+}
+
+export function deriveWorkflowResourceIdentity(
+  name: string,
+): Pick<WorkflowModule, 'bindingName' | 'className' | 'resourceName'> {
+  const parts = resourceNameWords(name);
+  const classBase = parts.map((part) => part[0].toUpperCase() + part.slice(1)).join('');
+  return {
+    bindingName: `WORKFLOW_${parts.join('_').toUpperCase()}`,
+    className: /^\d/.test(classBase) ? `Workflow${classBase}` : `${classBase}Workflow`,
+    resourceName: parts.join('-').toLowerCase(),
+  };
+}
+
+export function cloudflareWorkflowName(resourceName: string, workerName?: string): string {
+  // Resource names contain only letters, digits and hyphens. The last underscore
+  // always separates the original Worker name from its resource.
+  const name = workerName ? `${workerName}_${resourceName}` : resourceName;
+  if (name.length > 64) {
+    throw new Error(
+      `workflows: generated Workflow name '${name}' exceeds Cloudflare's limit of 64 characters. Choose a shorter name in cloudflare.workflows.`,
+    );
+  }
+  return name;
+}
+
+export function scanWorkflowModules(root: string): Array<WorkflowModule> {
+  const directory = join(root, 'workflows');
+  const files = globSync(MODULE_GLOB, {
+    cwd: directory,
+    ignore: ['**/_*', '**/_*/**', '**/node_modules/**', '**/*.d.{ts,mts,cts}'],
+  }).sort((a, b) => a.localeCompare(b));
+  const modules: Array<WorkflowModule> = [];
+  const seen = new Set<string>();
+  for (const relativePath of files) {
+    const filePath = join(directory, relativePath);
+    const definition = deriveFromSource(filePath, 'workflow-definition', (source) =>
+      readResourceDefinition(filePath, source, 'void/workflows', WORKFLOW_HELPERS),
+    );
+    if (!definition) {
+      continue;
+    }
+    const { name } = definition;
+    const resourceName = name ?? inferWorkflowResourceName(relativePath);
+    const identity = deriveWorkflowResourceIdentity(resourceName);
+    if (!identity.resourceName) {
+      throw new Error(`workflows: cannot derive a name from workflows/${relativePath}.`);
+    }
+    if (seen.has(identity.bindingName) || seen.has(identity.className)) {
+      throw new Error(
+        `workflows: duplicate generated name for 'workflows/${relativePath}'. Choose a different resource name or rename one of the workflows files.`,
+      );
+    }
+    seen.add(identity.bindingName);
+    seen.add(identity.className);
+    modules.push({
+      filePath,
+      relativePath,
+      definition: definition.helper,
+      ...identity,
+      ...(name === undefined ? {} : { name }),
+    });
+  }
+  return modules;
+}

@@ -95,7 +95,70 @@ function plural(count: number, word: string): string {
   return `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
 }
 
-/** `built-output diff · 12 files`, `full scan (first scan) · partial (backlog 4,600 files)`. */
+/**
+ * `<note> N files` per way a file is dropped. The first three are project files the scan
+ * never read, which hold the public gate; client assets and unverified third-party code
+ * are noted apart and do not.
+ */
+export const SECURITY_DROP_NOTES = {
+  bad_path: 'dropped-bad-path',
+  oversize: 'dropped-oversize',
+  binary: 'dropped-binary',
+  asset: 'assets-dropped',
+  unverified: 'third-party-unverified-dropped',
+} as const;
+
+/** Notes (`<name> N files`) that make a scan without a backlog partial (§7.4), as words. */
+const PARTIAL_NOTES = [
+  ['input-capped', (n: number) => `${plural(n, 'file')} over the input limit`],
+  [SECURITY_DROP_NOTES.oversize, (n: number) => `${plural(n, 'file')} too large to read`],
+  [SECURITY_DROP_NOTES.binary, (n: number) => `${plural(n, 'file')} not text`],
+  [
+    SECURITY_DROP_NOTES.bad_path,
+    (n: number) => `${plural(n, 'file')} with a path the scan cannot send`,
+  ],
+  [SECURITY_DROP_NOTES.asset, (n: number) => `${plural(n, 'asset')} not read`],
+  [
+    SECURITY_DROP_NOTES.unverified,
+    (n: number) => `${plural(n, 'unverified package file')} left out`,
+  ],
+] as const;
+const DEPENDENCIES_LEFT_OUT = 'dependencies not reviewed';
+
+/** The count of a `<name> N files` note, or null when no note has that name. */
+function noteCount(notes: ReadonlyArray<string>, name: string): number | null {
+  for (const note of notes) {
+    if (note.startsWith(`${name} `)) {
+      const count = Number(note.slice(name.length + 1).split(' ')[0]);
+      return Number.isSafeInteger(count) && count > 0 ? count : null;
+    }
+  }
+  return null;
+}
+
+/** Why a scan is partial when nothing waits in the backlog; empty for rows without notes. */
+function partialReasons(notes: ReadonlyArray<string>): Array<string> {
+  if (notes.includes('partial-third-party-only')) {
+    return [DEPENDENCIES_LEFT_OUT];
+  }
+  const reasons: Array<string> = [];
+  for (const [name, words] of PARTIAL_NOTES) {
+    const count = noteCount(notes, name);
+    if (count !== null) {
+      reasons.push(words(count));
+    }
+  }
+  // More than 5% of the bytes left out, registry code among them (§7.4).
+  if (reasons.length === 0 && noteCount(notes, 'third-party-dropped') !== null) {
+    reasons.push(DEPENDENCIES_LEFT_OUT);
+  }
+  return reasons;
+}
+
+/**
+ * `built-output diff · 12 files`, `full scan (first scan) · partial (backlog 4,600 files)`,
+ * `full scan (rescan) · partial (dependencies not reviewed)`.
+ */
 export function securityCoverageLabel(row: SecurityCoverageRow): string | null {
   if (row.tier === null) {
     return null;
@@ -111,7 +174,8 @@ export function securityCoverageLabel(row: SecurityCoverageRow): string | null {
   if (row.backlogFiles > 0) {
     label += ` · partial (backlog ${plural(row.backlogFiles, 'file')})`;
   } else if (row.coverage === 'partial') {
-    label += ' · partial';
+    const reasons = partialReasons(row.coverageNotes);
+    label += reasons.length > 0 ? ` · partial (${reasons.join(', ')})` : ' · partial';
   }
   if (row.coverageNotes.some((note) => note.startsWith(SECURITY_RUNTIME_COPY_NOT_MADE_NOTE))) {
     label += ' · static only (runtime copy not made)';

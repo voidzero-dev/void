@@ -5,11 +5,7 @@ outline: deep
 
 # Security Audits
 
-Security audits run an AI review of the code that changed in each deploy, and report serious problems to the people who own the project. The scan starts after the deploy is live. A scan or a finding never blocks, delays, or fails a deploy.
-
-AI review can be wrong. "No findings" means nothing was found, not that the code is safe. Treat it as a second pair of eyes next to human review.
-
-This feature is off until you turn it on. Projects deployed directly to Cloudflare are not affected.
+You can have Void review each deployment and tell your team when it finds a security issue. The review starts after the app goes live. Your team can inspect a finding, discuss it, and record how it was resolved. Review the results yourself, since a scan can miss vulnerabilities.
 
 ## Requirements
 
@@ -26,6 +22,8 @@ The upgrade that adds security audits includes a database migration for the scan
 
 ## Turn it on
 
+Suppose you want to scan public apps and spend up to $500 a month across the platform. Enable the feature, check your account, then set the budget before choosing which apps to scan.
+
 ```sh
 void platform upgrade --security-audits
 void platform security probe
@@ -33,7 +31,7 @@ void platform security budget --platform-usd 500
 void platform security policy public
 ```
 
-The probe checks that the account can run scans and names anything missing. Spending caps are off by default, so set a [platform cap](#spending-caps) before you choose a mode. Turning a scan mode on runs the probe first and refuses when it fails. The probe runs again each day while scans are on; if it starts failing, the policy stays on, new deploys are not scanned, and the admin pages show a banner.
+`probe` tells you which requirements your account meets and what you still need to configure. Monthly spending caps are off by default. When you enable a scan mode, the probe must pass. Void checks again daily. If a later check fails, the administrator UI shows a banner and scans pause until the account is ready again.
 
 | Mode                 | Scans                                                           |
 | -------------------- | --------------------------------------------------------------- |
@@ -41,7 +39,7 @@ The probe checks that the account can run scans and names anything missing. Spen
 | Public projects only | Projects that are public, or that have no Zero Trust protection |
 | All projects         | Every project                                                   |
 
-A mode change scans nothing right away. Each project is scanned at its next deploy: the first scan reviews the whole deployment, later scans what changed since the last good scan. Use `--plan` to preview how many projects a change reaches. To scan apps that are already live, see [Scan live apps again](#scan-live-apps).
+The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
@@ -57,11 +55,29 @@ A project's rule has no effect while the mode is Off. Its project page and `void
 
 A scan starts when a deploy goes live. Rollbacks, failed deploys, and `preview-*` projects are not scanned. A newer deploy replaces a scan that is still queued. A redeploy with no code change is recorded as "no changes" and costs nothing.
 
-Void reviews the source that changed when it can see it, and otherwise the built output mapped back to source. Third-party package code, lockfiles, binaries, and secret-like files are left out, and stored secret values are replaced before any model sees the code. Void tells registry packages from your code by the project's `pnpm-lock.yaml` or `package-lock.json`; without one, package code is reviewed too and the result notes `third-party-unverified`. Each result states what it covered, such as `Changes since dpl_7c20 · source diff · 14 files · complete`. Large changes are scanned in parts, and the page shows the files still waiting.
+Open a scan to see which files it reviewed. For example, `Changes since dpl_7c20 · source diff · 14 files · complete` means it reviewed 14 changed files since that deployment. For large changes you can also see which files are still waiting.
+
+A scan labeled `partial` did not review everything, and the label says why:
+
+- `backlog N files`: the files did not fit in one scan. The next scans review them first.
+- `dependencies not reviewed`: packages installed from a registry made up much of the code. Scans never review them.
+- `N files too large to read`, `not text`, or `with a path the scan cannot send`: those files stay unreviewed until you change them.
+
+Findings a partial scan confirmed are kept.
+
+Void reviews changed source when it’s available. Otherwise it reviews the built output mapped back to source. It skips lockfiles, binaries, and files such as private keys, and redacts stored secret values before sending code to the model. Keep your `pnpm-lock.yaml` or `package-lock.json` in the project so Void can identify and skip registry packages. Without a lockfile, the scan includes package code and reports `third-party-unverified`.
 
 ### Check code before you deploy
 
-Developers who can deploy a project can scan their code first with `void project security check`. It sends the git-tracked files of the current folder, as they are on disk; untracked files, secret-like files, lockfiles, and binaries stay on the machine. It shows what it sends, which model reviews it, and the most it can cost, then asks before it uploads. It needs the policy to apply to the project (not the `never` rule), waits in the queue like any scan, and counts toward the caps. The result shows in the terminal and is kept for 30 days. It is not saved as project findings, sends no email, and does not affect a request to go public. See [`void project security check`](../../../reference/cli/project.md#void-project-security).
+To check a change before you deploy it, run this from the app’s directory:
+
+```sh
+void project security check
+```
+
+The CLI lists the files it will upload, the model that will review them, and the [scan’s spend limit](#scan-spend-limit). It includes your current edits to Git-tracked files and skips untracked files, secret-like files, lockfiles, and binaries. Confirm to queue the check.
+
+Anyone with deploy access can run a check on a project covered by the scan policy. It counts toward the same spending caps as a deploy scan. Read the result in the terminal now, or look it up by its check ID for up to 30 days. A local check doesn’t update project findings, send email, or change a request to go public. See [project security commands](../../../reference/cli/project.md#void-project-security).
 
 ## Models and the provider notice
 
@@ -73,32 +89,45 @@ Developers who can deploy a project can scan their code first with `void project
 | `anthropic/claude-sonnet-5.5`                        | Anthropic  |
 | `anthropic/claude-opus-5.5`                          | Anthropic  |
 
-A model run by a third party sees the project's changed code, the files it uses, and past findings and comments. The provider may keep request data for a limited time and may refuse security-looking code; a refused scan shows as refused, never as passed. So code does not go to a third party until someone accepts the notice: you once for a third-party platform default, and a project owner or administrator once per project. Until then the project uses a Cloudflare model. To keep all code in Cloudflare, block the third-party models.
+Before you choose OpenAI or Anthropic, decide whether the provider may receive the project’s changed code, related files, and past findings and comments. Providers may retain request data for a limited time or refuse a scan. A refusal appears in the scan result.
 
-A third-party model also needs an AI permission on the platform's runtime token, unless you [saved your own key](#own-provider-key). See [Permissions to select for each token](/guide/platform/installation/credentials). The probe names a missing permission and lists models that cannot be picked yet. For these models the probe also copies a scanner image into the account's container registry, which can take more than one probe run; a provider whose models are all blocked gets no copy.
+Accept the provider notice when you set a third-party platform default. Each project also needs its owner or an administrator to accept the notice. Until then, Void uses a Cloudflare model for that project. Block third-party models to keep all reviews on Cloudflare.
+
+A third-party model also needs an AI permission on the platform's runtime token, unless you [saved your own key](#own-provider-key). See [Permissions to select for each token](/guide/platform/installation/credentials). The probe names a missing permission and lists models that cannot be picked yet. If a scanner image is still being prepared, run the probe again.
 
 Project owners and administrators pick their project's model from the same list with `void project security model`.
 
 ### Use your own provider key {#own-provider-key}
 
-By default, OpenAI and Anthropic models are paid from the account's [AI Gateway Unified Billing](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) credits. To bill your own key and agreement with the provider instead:
+OpenAI and Anthropic scans use your account’s [AI Gateway Unified Billing](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) credits by default. To use your own Anthropic key, pass it to the CLI on standard input.
 
 ```sh
 printf "%s" "$ANTHROPIC_API_KEY" | void platform security models --provider anthropic --key-stdin --yes
 void platform security probe
 ```
 
-Void saves the key, encrypted, only if a 1-token test call with it works. Calls still go through AI Gateway, are metered at list price, and count toward the [spending caps](#spending-caps). Run the probe after saving if that provider's models could not be picked before. Saving a new key replaces the old one. `--remove-key` deletes it: scans go back to Unified Billing, and the models cannot be picked until the probe passes again. `void platform security status` shows which keys are saved, never the key.
+Void tests the key before saving it encrypted. Calls still go through AI Gateway, are metered at list price, and count toward the [spending caps](#spending-caps). Run the probe after saving if that provider's models could not be picked before. Saving a new key replaces the old one. `--remove-key` deletes it: scans go back to Unified Billing, and the models cannot be picked until the probe passes again. `void platform security status` shows which keys are saved, never the key.
 
 ## Findings
 
-Only a human closes a finding. A scan can add one, confirm it again, or reopen it, never close it. Resolve a finding as fixed, false positive, or accepted risk, with a comment of up to 4,000 characters. The comment and resolution feed the next scan, so the same false alarm does not come back. Comments never hide anything; only a false-positive resolution does.
+Resolve a finding as fixed, false positive, or accepted risk, with a comment of up to 4,000 characters. Subsequent scans can confirm or reopen findings. Project owners, project admins, and platform admins can close a finding after reviewing it.
 
-A finding is **urgent** when it is confirmed, critical or high, and still open. Leads and lower severities are never urgent.
+An **urgent** finding is open, confirmed, and rated critical or high.
 
-A project admin or the owner can change the severity of an open finding, with a comment: `void project security severity F-12 medium --comment "Only reachable by admins"`. The new severity sticks across scans; lowering a critical or high finding takes it out of the urgent count, as a resolve does.
+If a finding’s severity needs adjusting, the project owner or an admin can change it and explain why:
 
-When a project secret's value appears, as is or encoded, in the deployed Worker code or a static text file (`.js`, `.html`, `.json`, `.css`, `.txt`, up to 8 MB), the platform reports a `secret-in-output` finding that names the secret but never shows its value, one per secret for static files and one for Worker code. In a static file it is high and urgent, since anyone can download it once the project is public: rotate the secret and keep it on the server. In Worker code it is medium: read it from `env` instead. A value meant to be public, such as a publishable key, can be resolved as accepted risk; it stays resolved when later deploys change the bundle.
+```sh
+void project security severity F-12 medium --comment "Only reachable by admins"
+```
+
+Later scans keep that severity. In this example, a finding previously rated high drops out of the urgent count.
+
+A `secret-in-output` finding tells you which secret appears in a deployed file. Void checks for the value in plain or encoded form and shows only its name. You can see one finding per secret for static files and another for Worker code.
+
+- **Static files.** Anyone can download the secret after the app goes public. Rotate it and move it to server code. This is a high-severity finding. Void checks `.js`, `.html`, `.json`, `.css`, and `.txt` files up to 8 MB.
+- **Worker code.** Read the secret from `env` at runtime. A secret in the Worker bundle is a medium-severity finding.
+
+If the value is meant to be public, such as a publishable key, resolve it as accepted risk. A later build of the bundle keeps that resolution.
 
 With a Cloudflare model, a scan can test a possible finding on a throwaway copy of the deployment: the same code with empty databases, fake secrets, and no internet access, reachable only by the scanner and deleted when the scan ends. Such a finding shows as `confirmed (runtime)` in `void project security show`. The copy is part of the scan cost.
 
@@ -118,7 +147,7 @@ Open urgent findings show:
 
 Export findings as SARIF with `void project security list --format sarif` (or `void platform security findings --format sarif` for every project).
 
-A scan that does not succeed says what happened, and the next scan covers those changes. A refused, timed-out, or failed scan is never counted as clean.
+After a failed scan, the next scan includes the unreviewed changes.
 
 ## Scan live apps again {#scan-live-apps}
 
@@ -131,31 +160,59 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-A full scan names its model and the most it can cost, then asks first. Add `--client-assets` to also review the client bundles' sources, from the source maps deployed with them. Backfill handles up to 50 projects at a time; run it again for the rest. Only a few sweeps start each hour, so deploy scans keep moving. Fallback scans the same changes once more on the default `@cf` model when a third-party model refuses, times out, or returns unreadable output; it never sends code from a `@cf` scan to a third party. Sweeps and fallback are off by default. A deployment whose code is no longer stored cannot be scanned again until the project deploys. See [Findings and scans](/reference/cli/platform-security#findings-scans).
+A full scan names its model and its [spend limit](#scan-spend-limit), then asks first. Add `--client-assets` to also review the client bundles' sources, from the source maps deployed with them. Backfill handles up to 50 projects at a time; run it again for the rest. Only a few sweeps start each hour, so deploy scans keep moving. Fallback scans the same changes once more on the default `@cf` model when a third-party model refuses, times out, or returns unreadable output; it never sends code from a `@cf` scan to a third party. Sweeps and fallback are off by default. A deployment whose code is no longer stored cannot be scanned again until the project deploys. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
 ## GitHub checks {#github-checks}
 
-Each scan of a deploy built from a repository connected with `void github connect` (either executor) adds a `Void Security Audit` check to the commit. A `void deploy` from a terminal or an unconnected CI job gets none. The check is always **neutral**, so it never blocks a merge, and shows only the urgent count and a link to the project's security page, because anyone who can see the repository can read it. A scan that did not finish says so.
+If you connected a repository with `void github connect`, open the `Void Security Audit` check on the deployed commit. It shows the urgent count and links to the project’s security page, where access is limited to project members. Incomplete scans are labeled. The check is neutral and works with either build executor. Terminal deployments and unconnected CI jobs don’t add GitHub checks.
 
 While an urgent finding is open, each open pull request for that commit (up to five) gets one comment with the same counts, updated in place by later scans. The comment needs the GitHub App's **Pull requests: Read and write** permission; with read-only access, only the check is posted.
 
-**Re-run** on the check starts a full rescan of the live deployment when the person who clicks it signs in to the platform with that GitHub account and is the project's owner or an admin. Otherwise, or on a check of an older deployment, it does nothing. **Re-run all** reruns the build.
+To scan the live deployment again, select **Re-run** on its check. Sign in to Void with the same GitHub account you use as project owner or admin. Only the live deployment can be rescanned this way. **Re-run all** reruns the build.
 
 ## Spending caps
 
-The platform pays for scans; they do not count against the plan's AI limits. Two monthly caps (calendar month, UTC) are off by default:
-
-- A **platform cap** that stops all scans when it is used up.
-- A **project cap**, with a default for every project. A project owner or administrator can set a lower cap for their project, up to the limit you give that project, else the owner's plan cap, else the default when project caps are on.
-
-A scan starts only if its worst case fits under both caps. A used-up cap skips scans, never deploys, and the first scan after the reset or a raise covers what was skipped. Rescans and scans before public count too. The Scans page in the administrator UI shows the metered cost next to what AI Gateway reports about an hour later. At 80% and 100% of a cap, the owner and project administrators (project cap) or platform administrators (platform cap) get one email per month.
+Suppose you have a $500 monthly platform budget and want each project to spend at most $50. Projects on your Pro plan can spend up to $200 each:
 
 ```sh
 void platform security budget --platform-usd 500 --project-default-usd 50
 void platform config plans set pro --security-cap 200
 ```
 
-A plan cap applies to each project whose owner is on that plan, even with project caps off. `--security-cap none` removes it and `inherit` returns to the default. See [Security scan cap](./plans.md#security-scan-cap).
+A Pro project can now use up to $200 of the shared $500 budget. A project-specific limit takes precedence over the owner’s plan, followed by the default project cap. An owner or project admin can choose a lower limit for their own project. Plan caps apply even when default project caps are off. Set a plan’s `--security-cap` to `none` to remove its cap or `inherit` to use the default. See [Security scan cap](./plans.md#security-scan-cap).
+
+All scans, including rescans and scans before going public, count toward these budgets, which reset each calendar month (UTC). A monthly cap can skip or stop a scan while deploys continue. When scanning resumes, the next scan reviews changes since the last successful scan, or the whole app if there isn’t one to compare with.
+
+Both caps are off by default. The platform pays for scans separately from a plan’s AI usage. On the **Scans** page, you can compare the metered cost with the cost AI Gateway reports about an hour later. Project owners and admins receive email when a project reaches 80% and 100% of its cap. Platform admins receive the same alerts for the platform cap, once per threshold each month.
+
+### Scan spend limit {#scan-spend-limit}
+
+Every scan has a spend limit, including when monthly caps are off. To start a scan, Void reserves that amount against the monthly caps that apply. Commands that start scans show it as the estimated cost.
+
+Before each model call, Void estimates what the call costs. If that is more than what is left of the limit, Void refuses the call. The scan ends as incomplete (spend limit reached) and keeps the findings it has confirmed. A call can cost more than its estimate, so a scan can go a little over its limit.
+
+Spending counts cached input at the model's cached price. Only DeepSeek and GLM have one. For the other models, cached input counts at full price.
+
+By default, the limit is the model's list price for the smaller of the input-token limit and 1.2 million tokens, plus the output-token limit. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $7.20 for Opus. The input-token limit counts cached input in full and defaults to 10 million. To set one limit for every model, from $0.01 to $12:
+
+```sh
+void platform security limits --scan-usd 2.50
+void platform security limits --scan-usd auto   # back to the default
+```
+
+Turning scans on saves the token limits, and upgrading doesn't change saved values. An installation that turned scans on when the default was 1.2 million input tokens keeps that limit until you raise it:
+
+```sh
+void platform security limits --scan-input-tokens 10000000
+```
+
+A saved input-token limit above 1.2 million no longer raises the default spend limit. For example, a DeepSeek policy with 2 million input tokens and the default output limit goes from $0.744 to $0.504. Set `--scan-usd` to keep a higher limit.
+
+The same applies to the model-call limit and the scan timeout. An installation that turned scans on when the defaults were 80 calls and 20 minutes keeps them, so a first scan of a whole app can end as incomplete (call limit reached) or time out. Raise both to the current defaults:
+
+```sh
+void platform security limits --scan-calls 500 --scan-timeout 60
+```
 
 ## Emails
 
@@ -193,7 +250,7 @@ When someone runs `void project zero-trust public`, the project **stays protecte
 | Files not read   | The scan could not read some project files (too large, not text, or a path it cannot send) | Fix them and deploy again, or bypass        |
 | Needs a deploy   | The live code cannot prove it, or a fix needs a newer deploy                               | Deploy again, or bypass                     |
 
-A finding resolved as false positive or accepted risk lets the request go on at once. One resolved as **fixed** counts only after a clean scan of a newer deploy (an unchanged Worker redeploy is enough; a static site needs a changed deploy). A rescan of the same deployment proves nothing.
+If you resolve a finding as false positive or accepted risk, the pending request can continue immediately. If you mark it **fixed**, deploy the fix so Void can verify it. A clean scan of a newer Worker deployment qualifies even if the code is unchanged. A static site needs a changed deployment.
 
 The gate covers only the change from protected to public for an existing project. Projects that start public, and `preview-*` projects, are not covered. A later finding never makes a public project private again.
 
@@ -210,4 +267,4 @@ A bypass never skips an open urgent finding: it is refused and nothing is record
 
 ## What users see
 
-Project members use `void project security status`, `list --urgent`, `check`, and `void project zero-trust status`. See [Projects](/reference/cli/project#void-project-security). A new CLI talking to a platform without security audits says so. Older CLIs print nothing extra after a deploy, and never report a held request as public.
+Project members can check findings and public requests with [`void project security` and `void project zero-trust status`](/reference/cli/project#void-project-security).

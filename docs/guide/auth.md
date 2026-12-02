@@ -139,9 +139,7 @@ Calls such as `signUpEmail` sign the current browser in as the new user. To crea
 
 ## Querying Authentication Tables
 
-To query users or reference them from your own tables, import Void's generated authentication schema from `@auth-schema`. It exports `userTable`, `sessionTable`, `accountTable`, `verificationTable`, and any tables added by your Better Auth plugins. Like `@schema`, it needs no setup when your root `tsconfig.json` extends `.void/tsconfig.json`.
-
-Query users with Drizzle:
+To list the people who signed up most recently, import `userTable` from `@auth-schema` and order the rows by `createdAt`. The alias works like `@schema` when your root `tsconfig.json` extends `.void/tsconfig.json`.
 
 ```ts
 import { userTable } from '@auth-schema';
@@ -152,7 +150,7 @@ export function listUsers() {
 }
 ```
 
-To associate a post with its author, reference `userTable.id`:
+The same schema gives you `sessionTable`, `accountTable`, `verificationTable`, and the tables added by your Better Auth plugins. You can also use them in your own schema. For example, give each post an author by referencing `userTable.id`.
 
 ```ts
 import { userTable } from '@auth-schema';

@@ -41,7 +41,6 @@ import { cloudflare } from './plugin-cloudflare.ts';
 import type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare.ts';
 import {
   afterServerReady,
-  warnIfPackageJsonIsNotEsm,
   isViteBuildOrPreview,
   getOrCreateDevTriggerToken,
   devTriggerSecretGuardPlugin,
@@ -60,6 +59,7 @@ import {
   generateClassATriggerWrapper,
   hasVinextMiddleware,
   getOriginalFrameworkEntry,
+  reactRouterEdgeEntryPlugin,
 } from './plugin-framework-entry.ts';
 import { frameworkTriggersPlugin } from './plugin-framework-triggers.ts';
 import { createFrameworkPlugins } from './plugin-framework.ts';
@@ -79,6 +79,7 @@ import {
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
   createDefaultWorkerEnvironmentPlugin,
+  createHonoCompressionPlugin,
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
@@ -89,6 +90,7 @@ import type { RouteEnvironment } from './router/parse-filename.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
+import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
 const scheduledPointerCleanups = new Set<string>();
 
@@ -107,7 +109,6 @@ export function voidPlugin(options?: {
     // needs it, because build prerendering can open a remote session too.
     selectVoidCloudflareLogin();
   }
-  warnIfPackageJsonIsNotEsm(root);
   // Token only matters in serve — the dispatch module that uses it is
   // DCE'd from production worker bundles. In build/preview we still need
   // *some* string (the wrapper embeds it for completeness), but we skip
@@ -116,7 +117,6 @@ export function voidPlugin(options?: {
     ? crypto.randomUUID()
     : getOrCreateDevTriggerToken(root);
   const config = readConfig(root);
-  syncBindingTypes(root, config);
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
     : undefined;
@@ -170,6 +170,7 @@ export function voidPlugin(options?: {
     },
   };
   let application = analyzeApplicationSync(root, { config });
+  syncBindingTypes(root, config, application.workflows);
   const { paths, dialect, bindingNames, authConfigPath } = application;
   const analyses = new Map<RouteEnvironment, ApplicationAnalysis>();
   const getApplicationAnalysis = (environment: RouteEnvironment, refresh = false) => {
@@ -266,23 +267,33 @@ export function voidPlugin(options?: {
       'durable: durable-objects/ is currently supported in Void apps only, not framework adapter mode.',
     );
   }
-  for (const module of durableObjects) {
-    const websocketCollision = websocketRoutes.find(
-      (route) => route.bindingName === module.bindingName || route.className === module.className,
+  const workflows = application.workflows;
+  if (detected && workflows.length > 0) {
+    throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
+  }
+  const reservedResources = websocketRoutes.map(({ bindingName, className, filePath }) => ({
+    bindingName,
+    className,
+    source: `WebSocket route '${filePath}'`,
+  }));
+  for (const module of [...durableObjects, ...workflows]) {
+    const { bindingName, className, filePath } = module;
+    const existing = reservedResources.find(
+      (resource) => resource.bindingName === bindingName || resource.className === className,
     );
-    if (websocketCollision) {
-      throw new Error(
-        `durable: durable-objects/${module.filePath.split('/').pop()} conflicts with WebSocket route '${websocketCollision.filePath}'. Rename one of the files.`,
-      );
-    }
-    if (
+    const sandboxCollision =
       sandboxConfig &&
-      (sandboxConfig.binding === module.bindingName || sandboxConfig.className === module.className)
-    ) {
+      (bindingName === sandboxConfig.binding || className === sandboxConfig.className);
+    if (existing || sandboxCollision) {
+      const source =
+        'relativePath' in module
+          ? `workflows: workflows/${module.relativePath}`
+          : `durable: durable-objects/${filePath.split('/').pop()}`;
       throw new Error(
-        `durable: durable-objects/${module.filePath.split('/').pop()} conflicts with the configured Sandbox binding or class. Rename the Durable Object file.`,
+        `${source} conflicts with ${existing?.source ?? 'the configured Sandbox binding or class'}. Rename the conflicting resource.`,
       );
     }
+    reservedResources.push({ bindingName, className, source: `'${filePath}'` });
   }
   let websocketTombstones: Array<string> = [];
   if (!isNodeTarget(config.target)) {
@@ -299,13 +310,9 @@ export function voidPlugin(options?: {
   const liveConfig = !isNodeTarget(config.target)
     ? bindings.needsLive
       ? resolveLiveBindingConfig(root, {
-          reservedBindings: [
-            ...websocketRoutes.map((route) => route.bindingName),
-            ...durableObjects.map((module) => module.bindingName),
-          ],
+          reservedBindings: reservedResources.map(({ bindingName }) => bindingName),
           reservedClasses: [
-            ...websocketRoutes.map((route) => route.className),
-            ...durableObjects.map((module) => module.className),
+            ...reservedResources.map(({ className }) => className),
             sandboxConfig?.className,
           ],
         })
@@ -491,7 +498,15 @@ export function voidPlugin(options?: {
         assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, '/**'];
       }
 
-      const watchConfig = { server: { watch: { ignored } } };
+      // A Void app answers CORS, preflights included, from its own middleware.
+      // Vite adds its CORS middleware ahead of every plugin's and ends each
+      // OPTIONS request there, so with it on no preflight reaches the app in
+      // dev or preview. `preview.cors` falls back to `server.cors`, so preview
+      // follows this unless the config sets it. Framework apps keep Vite's default.
+      const turnOffViteCors = !framework && userConfig.server?.cors === undefined;
+      const serverConfig = {
+        server: { watch: { ignored }, ...(turnOffViteCors && { cors: false }) },
+      };
 
       // Minify worker bundles for smaller deploys (skip when output: "static"
       // because prerendering runs the SSR bundle in Miniflare, which cannot
@@ -499,12 +514,12 @@ export function voidPlugin(options?: {
       if (!isNodeTarget(config.target) && config.output !== 'static') {
         const envNames = framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr'];
         return {
-          ...watchConfig,
+          ...serverConfig,
           environments: Object.fromEntries(envNames.map((n) => [n, { build: { minify: true } }])),
         };
       }
 
-      return watchConfig;
+      return serverConfig;
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy
@@ -579,7 +594,10 @@ export function voidPlugin(options?: {
     name: 'void:binding-watch',
     apply: 'serve',
     configureServer(server) {
-      const effectiveDirs = scanDirs ?? DEFAULT_SCAN_DIRS;
+      const effectiveDirs = scanDirs ?? [
+        ...DEFAULT_SCAN_DIRS,
+        ...(workflows.length > 0 ? ['workflows'] : []),
+      ];
       const watchDirs = [...new Set([...effectiveDirs, 'src'])].map((d) => join(root, d));
       let hintShown = false;
       const check = (path: string) => {
@@ -800,6 +818,7 @@ export function voidPlugin(options?: {
       frameworkBuildWrapperPlugin,
       frameworkTriggersPlugin(root, { devTriggerToken }),
       devTriggersHintPlugin(root, devTriggerToken),
+      ...(framework === 'react-router' ? [reactRouterEdgeEntryPlugin()] : []),
       ...cloudflare({
         configPath: cloudflareConfigPath,
         ...inspectorPortOption,
@@ -807,12 +826,38 @@ export function voidPlugin(options?: {
         auxiliaryWorkers: options?.auxiliaryWorkers,
         viteEnvironment,
         config: mergeBindings,
+        localQueueProducers: () => ({
+          queues: application.queues,
+          reserved: envSchemaFacts?.serverKeys ?? [],
+        }),
       }),
       implicitDeployGuard,
     ];
   }
 
   // Default mode: full Hono routing + generated entry
+
+  const pagesClientInput: Plugin = {
+    name: 'void:pages-client-input',
+    apply: 'build',
+    applyToEnvironment: (environment) => environment.name !== 'client',
+    options: {
+      order: 'post',
+      handler(options) {
+        const { input } = options;
+        if (
+          input &&
+          typeof input === 'object' &&
+          !Array.isArray(input) &&
+          input['pages-client'] === 'virtual:void-pages-client'
+        ) {
+          const entries = { ...input };
+          delete entries['pages-client'];
+          return { ...options, input: entries };
+        }
+      },
+    },
+  };
 
   // Non-CF targets: skip binding inference, D1, migrations, wrangler
   if (isNodeTarget(config.target)) {
@@ -847,6 +892,11 @@ export function voidPlugin(options?: {
         `durable: durable-objects/ requires target: "cloudflare". It is not available with target: '${config.target}'.`,
       );
     }
+    if (workflows.length > 0) {
+      throw new Error(
+        `workflows: workflows/ requires target: "cloudflare". It is not available with target: '${config.target}'.`,
+      );
+    }
     // `compileNodeApp` imports only the Hono app from the route table; the
     // `__emailHandler` the table exports for `email/` is never invoked, so
     // without this the build succeeds and every inbound handler is dead code.
@@ -870,6 +920,7 @@ export function voidPlugin(options?: {
       serverRuntimeOptimizerPlugin,
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+      pagesClientInput,
       routingPlugin(root, {
         getApplicationAnalysis,
         isAuthEnabled: () => false,
@@ -1003,6 +1054,7 @@ export function voidPlugin(options?: {
       return shouldEmitLive() ? liveConfig : undefined;
     },
     durableObjects,
+    workflows,
     websocketTombstones,
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
     // Native builds of eligible apps let Cloudflare serve hashed build files directly.
@@ -1012,6 +1064,7 @@ export function voidPlugin(options?: {
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
+    createHonoCompressionPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),
@@ -1027,6 +1080,7 @@ export function voidPlugin(options?: {
     bindingRuntimePlugin(bindingNames),
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
+    pagesClientInput,
     routes,
     drizzlePlugin(root, true, dialect, {
       d1BindingName: bindingNames?.d1,

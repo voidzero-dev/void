@@ -76,10 +76,14 @@ describe('read-only security page', () => {
     await saveSecurityPolicy(env);
     const { project, people } = await projectWithRoles(env);
     const deployment = await createTestDeployment(env.db, project.id);
-    await insertCompletedScan(env, project.id, deployment.id);
+    await insertCompletedScan(env, project.id, deployment.id, {
+      status: 'incomplete',
+      status_reason: 'spend_cap',
+    });
     await insertSecurityFinding(env, project.id, { number: 1, severity: 'critical' });
 
     const owner = await view(await signIn(people.owner.id, project.id));
+    expect(owner).toContain('Last scan reached its spend limit. Confirmed findings are kept.');
     expect(owner).toContain('1 urgent finding is open</strong>');
     expect(owner).toContain('SECRET TITLE 1');
     expect(owner).toContain('src/routes/secret-1.ts:41');
@@ -104,7 +108,7 @@ describe('read-only security page', () => {
     await insertSecurityFinding(env, project.id, { number: 1, severity: 'critical' });
     const cookie = await signIn(people.admin.id, project.id);
     const path = '/security/projects/acme-web/findings/F-1/resolve';
-    const form = { reason: 'fixed', comment: 'patched in #12', expectedRevision: '1' };
+    const form = { reason: 'false_positive', comment: 'patched in #12', expectedRevision: '1' };
 
     expect((await post(path, form, cookie, 'https://evil.example')).status).toBe(403);
     const [open] = await env.db.select().from(securityFindings);
@@ -117,6 +121,9 @@ describe('read-only security page', () => {
       .select()
       .from(securityFindings)
       .where(eq(securityFindings.project_id, project.id));
-    expect(row).toMatchObject({ state: 'resolved', resolution: 'fixed', revision: 2 });
+    expect(row).toMatchObject({ state: 'resolved', resolution: 'false_positive', revision: 2 });
+    const page = await view(cookie);
+    expect(page).toContain('Resolved as false positive');
+    expect(page).toContain('resolved (false positive)');
   });
 });

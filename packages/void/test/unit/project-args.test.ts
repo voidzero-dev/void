@@ -404,4 +404,57 @@ describe('security', () => {
       'comment is required',
     );
   });
+
+  it('tells a missing --reason from an unknown one', () => {
+    expect(() => parseProjectArgs(['security', 'resolve', 'F-1', '--comment', 'x'])).toThrow(
+      'project: --reason is required: fixed, false-positive or accepted-risk.',
+    );
+    expect(() =>
+      parseProjectArgs(['security', 'resolve', 'F-1', '--reason', 'bogus', '--comment', 'x']),
+    ).toThrow("project: Invalid --reason 'bogus'. Use one of fixed|false-positive|accepted-risk.");
+  });
+
+  it('shows the comment command in its own form when the text is empty', () => {
+    expect(() => parseProjectArgs(['security', 'comment', 'F-4', ' '])).toThrow(
+      'project: A comment is required. Say why, for example: void project security comment F-4 "Checked with the team"',
+    );
+  });
+});
+
+describe('parseProjectArgs preview', () => {
+  it('opens the preview help when no action is given', () => {
+    expect(parseProjectArgs(['preview'])).toEqual({ subcommand: 'preview', action: '' });
+  });
+
+  it('parses preview delete with an optional platform', () => {
+    expect(parseProjectArgs(['preview', 'delete', 'pr-64'])).toEqual({
+      subcommand: 'preview',
+      action: 'delete',
+      name: 'pr-64',
+    });
+    expect(parseProjectArgs(['preview', '--platform=cloudflare', 'delete', 'pr-64'])).toEqual({
+      subcommand: 'preview',
+      action: 'delete',
+      name: 'pr-64',
+      platform: 'cloudflare',
+    });
+  });
+
+  it.each([
+    [['preview', 'delete']],
+    [['preview', 'delete', '-x']],
+    [['preview', 'delete', 'pr-64', 'pr-65']],
+    [['preview', 'list']],
+    [['preview', 'delete pr-64']],
+  ])('refuses %j', (args) => {
+    expect(() => parseProjectArgs(args)).toThrow(
+      'project: Usage: void project preview delete <name> [--platform cloudflare].',
+    );
+  });
+
+  it('names the platform it does not accept', () => {
+    expect(() => parseProjectArgs(['preview', 'delete', 'pr-64', '--platform', 'void'])).toThrow(
+      "project: `preview --platform` accepts only 'cloudflare', got 'void'.",
+    );
+  });
 });

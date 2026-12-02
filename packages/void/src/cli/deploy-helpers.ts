@@ -1,6 +1,5 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { isCancel, log as clackLog, text } from '@voidzero-dev/vite-plus-prompts';
 import { join, resolve } from 'pathslash';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
@@ -12,7 +11,7 @@ import type { QueueDefinition } from '../queues/scan.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
 import type { DeploymentResponse, ProjectResponse } from './client.ts';
-import { formatCloudflareUserMessage } from './cloudflare-user-output.ts';
+import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { promptAndCreateProject, reportProjectCreationWarnings } from './create-project.ts';
 import type {
   PrerenderSourceInputs,
@@ -21,9 +20,16 @@ import type {
   RunDeployOptions,
 } from './deploy-types.ts';
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
+import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, getErrorMessage, pc } from './output.ts';
-import { detectPreset, formatProjectCommand, resolveProjectCommand } from './preset.ts';
+import {
+  isStaticAppType,
+  defaultViteClientDir,
+  detectPreset,
+  formatProjectCommand,
+  resolveProjectCommand,
+} from './preset.ts';
 import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
@@ -44,7 +50,7 @@ export const log: Record<
   'error' | 'info' | 'message' | 'step' | 'warn',
   (message: string) => void
 > = {
-  error: (message: string) => clackLog.error(formatCloudflareUserMessage(message)),
+  error: logCloudflareUserError,
   info: (message: string) => clackLog.info(formatCloudflareUserMessage(message)),
   message: (message: string) => clackLog.message(formatCloudflareUserMessage(message)),
   step: (message: string) => clackLog.step(formatCloudflareUserMessage(message)),
@@ -377,23 +383,16 @@ export function resolveStaticDeployPreset(
   }
 
   const appType = voidConfig.inference?.appType;
-  if (appType === 'static' || appType === 'spa') {
+  if (isStaticAppType(appType)) {
     const outputDir = voidConfig.inference?.outputDir;
-    const preset: StaticPreset = {
-      buildCommand: null,
-      outputDir: outputDir ? resolve(root, outputDir) : join(root, 'dist'),
+    const detected = detectPreset(root, { spa: options?.spa, explicitStatic: { outputDir } });
+    return {
       appType,
+      buildCommand: detected?.buildCommand ?? null,
+      outputDir: outputDir
+        ? resolve(root, outputDir)
+        : (detected?.outputDir ?? defaultViteClientDir(root)),
     };
-
-    // Re-detect build command (config stores app type, not command).
-    const detectedPreset = detectPreset(root, { spa: options?.spa });
-    if (detectedPreset) {
-      preset.buildCommand = detectedPreset.buildCommand;
-      if (!outputDir) {
-        preset.outputDir = detectedPreset.outputDir;
-      }
-    }
-    return preset;
   }
 
   return null;

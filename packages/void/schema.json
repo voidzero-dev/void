@@ -406,7 +406,7 @@
             "mode": {
               "type": "string",
               "enum": ["staged", "atomic"],
-              "description": "Staged is the default and verifies readiness before traffic. Atomic publishes a Durable Object Worker directly and verifies readiness afterward."
+              "description": "Staged is the default and verifies readiness before traffic. Atomic publishes a Worker with Durable Objects or Workflows directly and verifies readiness afterward."
             }
           },
           "additionalProperties": false
@@ -437,10 +437,21 @@
             "readReplication": {
               "type": "boolean",
               "description": "Enable or disable D1 read replication during deployment. Omit to preserve existing settings; new databases default to replication off."
+            },
+            "authDateType": {
+              "type": "string",
+              "enum": ["timestamp", "datetime"],
+              "description": "MySQL column type for generated auth dates. Defaults to timestamp when omitted."
             }
           },
           "if": { "required": ["readReplication"] },
           "then": { "properties": { "dialect": { "const": "sqlite" } } },
+          "allOf": [
+            {
+              "if": { "required": ["authDateType"] },
+              "then": { "required": ["dialect"], "properties": { "dialect": { "const": "mysql" } } }
+            }
+          ],
           "additionalProperties": false
         }
       ]

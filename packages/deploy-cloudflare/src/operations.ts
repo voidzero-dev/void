@@ -4,12 +4,28 @@ import type { R2LocationHint } from '@void/deploy-core';
 type ConfigTarget = { configPath?: string };
 type WorkerTarget = ConfigTarget & { workerName?: string };
 
+export type WorkflowScheduleCleanup = {
+  workflowName: string;
+  className: string;
+  limits?: unknown;
+  concurrency?: unknown;
+  default_retention?: unknown;
+};
+
 export type CloudflareOperation =
   | ({ type: 'auth.whoami' | 'auth.login' | 'auth.logout' | 'auth.token' } & ConfigTarget)
   | ({
       type: 'd1.list' | 'kv.namespace.list' | 'containers.list' | 'workers.subdomain.get';
     } & ConfigTarget)
   | ({ type: 'd1.info'; name: string } & ConfigTarget)
+  | ({
+      type: 'workflows.entitlement';
+      fedramp: boolean;
+      schedules: boolean;
+      steps: number;
+      concurrency: number;
+      retentionMs: number;
+    } & ConfigTarget)
   | { type: 'd1.create'; name: string; binding: string; configPath: string }
   | ({ type: 'd1.execute'; database: string; configPath: string } & (
       | { sql: string; file?: never }
@@ -61,6 +77,8 @@ export type CloudflareOperation =
       secretsFilePath?: string;
       assetsDirectory?: string;
       previewAlias?: string;
+      /** Install these schedules after removed schedules have released their account slots. */
+      deferWorkflowSchedules?: ReadonlyArray<string>;
       noBundle?: boolean;
       /**
        * Attach the Cloudflare CLI to this terminal so that it can ask the
@@ -68,14 +86,39 @@ export type CloudflareOperation =
        */
       interactive?: boolean;
     } & WorkerTarget)
+  | ({
+      /**
+       * Create or update a named Workers Preview from the prebuilt output. A Preview has its own
+       * URL and settings and never receives production traffic.
+       */
+      type: 'previews.deploy';
+      previewName: string;
+    } & WorkerTarget)
+  | ({ type: 'previews.delete'; previewName: string } & WorkerTarget)
   | ({ type: 'triggers.deploy'; assets?: boolean } & WorkerTarget)
   | ({ type: 'triggers.clear-crons' | 'triggers.clear-domains' } & WorkerTarget)
+  | ({
+      type: 'triggers.clear-workflow-schedules';
+      workerName: string;
+      inspectOnly?: boolean;
+    } & WorkflowScheduleCleanup &
+      ConfigTarget)
   | ({ type: 'tail'; search?: string; versionId?: string; status?: 'error' } & WorkerTarget);
 
 export type CloudflareUploadResult = {
   versionId: string;
   previewUrl?: string;
   workersDevUrl?: string;
+};
+
+/** Structured `previews.deploy` data, decoded by the runner from the provider's response. */
+export type CloudflarePreviewUploadResult = {
+  previewId: string;
+  previewName: string;
+  deploymentId: string;
+  /** Absent when the Worker has Preview URLs turned off. */
+  previewUrl?: string;
+  deploymentUrl?: string;
 };
 
 export type CloudflareProviderError = {

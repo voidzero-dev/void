@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   cloudflareCommandDiagnostic,
+  encodeCloudflareVersionMessage,
   CloudflareWorkerInspectionError,
   parseCloudflareVersionMessage,
   parseRootWranglerConfig,
@@ -25,12 +26,16 @@ import ignore from 'ignore';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
-import { activateCloudflareVersion as activateCloudflareVersionPrimitive } from '../../../deploy-cloudflare/src/index.ts';
+import {
+  activateCloudflareVersion as activateCloudflareVersionPrimitive,
+  assertCloudflareDurableObjectLifecycleSupported,
+} from '../../../deploy-cloudflare/src/index.ts';
 import {
   operationFixture,
   operationFixtureRequest,
 } from '../../../deploy-cloudflare/test/operation-fixture.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
+import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
 import { readCloudflareLink } from '../../src/cli/cloudflare-link.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import {
@@ -198,6 +203,119 @@ const cleanExit: DeployWranglerRunResult = {
   error: null,
 };
 
+it('does not change traffic when another Cloudflare deployment has the staged split', async () => {
+  const root = makeProject({
+    'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
+  });
+  const live = '11111111-1111-4111-8111-111111111111';
+  const candidate = '22222222-2222-4222-8222-222222222222';
+  const stagedTraffic = [
+    { version_id: live, percentage: 100 },
+    { version_id: candidate, percentage: 0 },
+  ];
+  const writes: Array<Array<{ version_id: string; percentage: number }>> = [];
+  const runWrangler = createCfVersionRunner({
+    output: { directory: root, dispose: async () => {} },
+    workerName: 'site',
+    verifyResources: async () => cleanExit,
+    runCf: (args) => {
+      const command = args.slice(1, 3).join(' ');
+      if (command === 'deployments list') {
+        return {
+          ...cleanExit,
+          stdout: JSON.stringify({
+            deployments: [
+              {
+                id: writes.length ? 'other-deployment' : 'live-deployment',
+                versions: writes.at(-1) ?? [{ version_id: live, percentage: 100 }],
+              },
+            ],
+          }),
+        };
+      }
+      if (command === 'versions create') {
+        return { ...cleanExit, stdout: JSON.stringify({ versionId: candidate }) };
+      }
+      if (command === 'deployments create') {
+        const versions = JSON.parse(args[args.indexOf('--versions') + 1]) as typeof stagedTraffic;
+        writes.push(versions);
+        return { ...cleanExit, stdout: JSON.stringify({ id: 'void-staging', versions }) };
+      }
+      throw new Error(`Unexpected cf command: ${command}`);
+    },
+  });
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    workersDevSubdomain: 'example',
+    preserveTriggers: true,
+    message: 'Staged deployment',
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(writes).toEqual([stagedTraffic]);
+  expect(result).toMatchObject({ ok: false, reason: 'deployment-changed', beforeActivation: true });
+});
+
+it('reports successful staging cleanup when deployment status catches up after the activation check', async () => {
+  const root = makeProject({
+    'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
+  });
+  const live = '11111111-1111-4111-8111-111111111111';
+  const candidate = '22222222-2222-4222-8222-222222222222';
+  const previous = {
+    id: 'live-deployment',
+    versions: [{ version_id: live, percentage: 100 }],
+  };
+  const staging = {
+    id: 'void-staging',
+    versions: [...previous.versions, { version_id: candidate, percentage: 0 }],
+  };
+  // The status read only sees the staging write when Void checks ownership for cleanup.
+  const statusReads = [previous, previous, previous, staging];
+  const writes: Array<Array<string>> = [];
+  const runWrangler: DeployWranglerRun = (operation) => {
+    switch (operation.type) {
+      case 'deployments.status':
+        return { ...cleanExit, data: statusReads.shift() };
+      case 'versions.upload':
+        return { ...cleanExit, data: { versionId: candidate } };
+      case 'versions.deploy':
+        writes.push(
+          operation.versions.map(({ versionId, percentage }) => `${versionId}@${percentage}`),
+        );
+        return { ...cleanExit, data: { id: writes.length === 1 ? staging.id : 'restored' } };
+      default:
+        throw new Error(`Unexpected Cloudflare operation: ${operation.type}`);
+    }
+  };
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    accountId: 'test-account',
+    workersDevSubdomain: 'example',
+    preserveTriggers: true,
+    message: 'Staged deployment',
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(writes).toEqual([[`${live}@100`, `${candidate}@0`], [`${live}@100`]]);
+  if (result.ok) {
+    throw new Error('Expected staging cleanup to stop activation');
+  }
+  expect(formatCloudflareActivationError(result)).toBe(
+    `deploy: Cloudflare deployment status did not show the expected deployment, so Void did not activate Worker version ${candidate}. Void removed its 0% staging deployment, and the previous version still serves all traffic. Inspect \`void project status\` before retrying.`,
+  );
+});
+
 // Most native deploy failures leave through exit(1), which skips the deploy_end that runDeploy
 // writes on a throw. These tests read the JSONL file back from a temp home folder.
 describe('Cloudflare deploy log end record', () => {
@@ -296,6 +414,13 @@ describe('Cloudflare deploy log end record', () => {
 });
 
 describe('Cloudflare activation diagnostics', () => {
+  it('returns the staging-pair diagnostic for a deployment change', () => {
+    const diagnostic = 'Open the Worker Deployments tab and check Active Deployment.';
+    expect(
+      formatCloudflareActivationError({ ok: false, reason: 'deployment-changed', diagnostic }),
+    ).toBe(diagnostic);
+  });
+
   it.each(['worker', 'static'] as const)(
     'flushes the %s upload diagnostic before exiting',
     async (kind) => {
@@ -517,6 +642,107 @@ describe('Cloudflare activation diagnostics', () => {
     },
   );
 
+  it.each([
+    [
+      'succeeded',
+      ' Void removed its 0% staging deployment, and the previous version still serves all traffic.',
+    ],
+    [
+      'failed',
+      ' Void tried to remove its 0% staging deployment, but Cloudflare did not confirm it.',
+    ],
+    ['not-needed', ''],
+  ] as const)('reports staging cleanup outcome %s', (rollback, details) => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'deployment-changed',
+      beforeActivation: true,
+      rollback,
+    });
+    expect(message).toBe(
+      `deploy: Cloudflare deployment status did not show the expected deployment.${details} Inspect \`void project status\` before retrying.`,
+    );
+  });
+
+  it('reports an uploader change before activation when staging cleanup is unsafe', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'uploader-changed',
+      beforeActivation: true,
+      rollback: 'unsafe',
+    });
+    expect(message).toBe(
+      "deploy: Void's verified Cloudflare uploader changed before version activation, so Void did not run it to remove its 0% staging deployment. Reinstall dependencies from your lockfile and inspect `void project status` immediately.",
+    );
+  });
+
+  it('reports that the current deployment is unchanged when staging ownership is unconfirmed', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'deployment-changed',
+      beforeActivation: true,
+      activeVersionId: 'another-version',
+      rollback: 'unsafe',
+    });
+    expect(message).toBe(
+      'deploy: Cloudflare deployment status did not show the expected deployment. Worker version another-version now serves traffic. Void could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
+    );
+  });
+
+  it('says Void left its staging deployment when Cloudflare returned no ID for it', () => {
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const diagnostic =
+      "Cloudflare accepted Void's 0% staging deployment but did not return its ID, so Void stopped and left it in place.";
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      beforeActivation: true,
+      versionId,
+      diagnostic,
+    });
+    expect(message).toContain(`Worker version ${versionId} was uploaded`);
+    expect(message.endsWith(`\n\n${diagnostic}`)).toBe(true);
+    expect(message).not.toContain('could not confirm');
+  });
+
+  it('reports the uploaded version when the final deployment status read fails', () => {
+    const versionId = '22222222-2222-4222-8222-222222222222';
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      beforeActivation: true,
+      versionId,
+      rollback: 'succeeded',
+    });
+    expect(message).toBe(
+      `deploy: Worker version ${versionId} was uploaded, but Cloudflare deployment status could not be verified before activation.${' Void removed its 0% staging deployment, and the previous version still serves all traffic.'} Inspect \`void project status\` before retrying.`,
+    );
+  });
+
+  it.each([
+    [
+      '22222222-2222-4222-8222-222222222222',
+      'in Cloudflare, then retry. Void uploaded Worker version 22222222-2222-4222-8222-222222222222 and stopped before activating it.',
+    ],
+    [undefined, 'in Cloudflare, then retry; no version was uploaded.'],
+  ] as const)(
+    'describes the upload state when the deployment status shows a traffic split (%s)',
+    (versionId, lastLine) => {
+      const message = formatCloudflareActivationError({
+        ok: false,
+        reason: 'traffic-split-unsupported',
+        versionId,
+      });
+      expect(message).toBe(
+        [
+          'deploy: the current Cloudflare deployment splits traffic across multiple Worker Versions.',
+          'Void will not flatten an existing gradual rollout to 100%. Finish or cancel that rollout',
+          lastLine,
+        ].join('\n'),
+      );
+    },
+  );
+
   it('does not suggest an account subdomain when workers.dev is off', () => {
     const versionId = '22222222-2222-4222-8222-222222222222';
     for (const reason of [
@@ -702,8 +928,22 @@ describe('Cloudflare activation diagnostics', () => {
         ok: false,
         reason: 'readiness-failed',
         rollback: 'unsafe',
+        activeVersionId: null,
       }),
-    ).toContain('did not invoke the changed Wrangler binary');
+    ).toContain(
+      'could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged. Inspect `void project status` before retrying.',
+    );
+  });
+
+  it('recommends reinstalling dependencies when uploader verification blocks readiness cleanup', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'readiness-failed',
+      rollback: 'unsafe',
+    });
+    expect(message).toContain('its verified Cloudflare uploader changed');
+    expect(message).toContain('Reinstall dependencies from your lockfile');
+    expect(message).not.toContain('Wrangler');
   });
 
   it.each(['readiness-failed', 'uploader-changed'] as const)(
@@ -746,7 +986,7 @@ describe('Cloudflare activation diagnostics', () => {
     expect(message).toContain('CF_ACCESS_READINESS_ORIGIN=https://dashboard.example.com');
     expect(message).toContain('only if you control this hostname and it serves this Worker');
     expect(message).toContain(
-      'For a Worker with Durable Object migration history, `void deploy --platform cloudflare --atomic`',
+      'For a Worker with Durable Object migration history or a local Workflow, `void deploy --platform cloudflare --atomic`',
     );
     expect(message).toContain('still exits with an error');
     expect(message).toContain('traffic was restored to the previous version');
@@ -1108,6 +1348,7 @@ function harness(overrides: Partial<CloudflareDeployDeps> = {}): {
     // One `deploy` call through the runner the deploy passed in, so a test that swaps the runner
     // still sees whether the upload happened. packages/deploy-cloudflare tests the real activation.
     activateVersion: async (options) => {
+      await options.beforeUpload?.();
       if (!options.verifyUploader()) {
         return { ok: false, reason: 'uploader-changed' };
       }
@@ -1206,6 +1447,52 @@ it('reaches the native Worker build for VitePress with a configured Void backend
     output.mockRestore();
   }
 });
+
+it.each([undefined, 'void'] as const)(
+  'selects Versions API asset redirects with a vinext dependency and appType %s',
+  async (appType) => {
+    const config = { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' };
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*', vinext: '*' } }),
+      'void.config.ts': `export default ${JSON.stringify({
+        inference: { appType, build: 'node build.mjs' },
+        cloudflare: config,
+      })};`,
+      'dist/ssr/wrangler.json': JSON.stringify({ ...config, main: 'index.js' }),
+      'dist/ssr/index.js': 'export default { fetch: () => new Response("hello") };',
+    });
+    const [cloudflareDeployHelpers, cfVersionRunner] = await Promise.all([
+      import('../../src/cli/deploy-cloudflare-helpers.ts'),
+      import('../../src/cli/cf-version-runner.ts'),
+    ]);
+    const connect = cloudflareDeployHelpers.connectCloudflareDeployAccount;
+    const connectAccount = vi
+      .spyOn(cloudflareDeployHelpers, 'connectCloudflareDeployAccount')
+      .mockImplementation(async (options) => {
+        const connection = await connect(options);
+        return connection && { ...connection, usesCf: true, cfUploaderIsPinned: () => true };
+      });
+    const pinSecrets = vi.spyOn(cfVersionRunner, 'createActiveSecretPinner');
+    const { deps } = harness({
+      activateVersion: async () => ({
+        ok: true,
+        versionId: '22222222-2222-4222-8222-222222222222',
+        previewUrl: 'https://site.example.com',
+        previousVersionId: null,
+      }),
+    });
+    try {
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+      expect(pinSecrets).toHaveBeenCalledOnce();
+      expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
+        appType === undefined ? true : undefined,
+      );
+    } finally {
+      pinSecrets.mockRestore();
+      connectAccount.mockRestore();
+    }
+  },
+);
 
 describe('existing Cloudflare site handoff', () => {
   const existing = {
@@ -1676,29 +1963,118 @@ describe('existing Cloudflare site handoff', () => {
     expect(lookups).toEqual([{ ok: true, subdomain: 'team.fed' }]);
   });
 
-  it('refuses an atomic deploy when the Worker has no Durable Object migration history', async () => {
+  it.each(['convention', 'export only'] as const)(
+    'authorizes atomic publication for a new local Workflow (%s)',
+    async (kind) => {
+      const root = site();
+      const configPath = join(root, 'wrangler.jsonc');
+      const workflow = {
+        name: 'site_notify',
+        class_name: 'NotifyWorkflow',
+        binding: 'WORKFLOW_NOTIFY',
+      };
+      if (kind === 'convention') {
+        mkdirSync(join(root, 'workflows'));
+        writeFileSync(
+          join(root, 'workflows/notify.ts'),
+          "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        );
+      } else {
+        writeFileSync(
+          configPath,
+          JSON.stringify({
+            ...parseRootWranglerConfig(configPath),
+            exports: { NotifyWorkflow: { type: 'workflow', name: workflow.name } },
+          }),
+        );
+      }
+      const readExistingWorker = vi.fn();
+      const { deps } = harness({
+        readExistingWorker,
+        verifyDeployConfig: verifyGeneratedDeployConfig,
+        runBuild: () => {
+          build(root);
+          if (kind === 'convention') {
+            const path = join(root, 'dist/ssr/wrangler.json');
+            writeFileSync(
+              path,
+              JSON.stringify({ ...parseRootWranglerConfig(path), workflows: [workflow] }),
+            );
+          }
+        },
+      });
+      const activate = vi.spyOn(deps, 'activateVersion');
+      await runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps);
+      expect(readExistingWorker).not.toHaveBeenCalled();
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ atomic: true, expectedPreviousVersionId: undefined }),
+      );
+    },
+  );
+
+  it.each([
+    'binding',
+    'export only',
+    'to static',
+    'retry cleanup',
+    'completed cleanup',
+    'external',
+  ] as const)('pins the active Worker when removing its last Workflow (%s)', async (kind) => {
     const root = site();
-    const activateVersion = vi.fn();
-    const assertDurableObjectLifecycle = vi.fn();
+    const binding = { type: 'workflow', name: 'JOB', class_name: 'Job', workflow_name: 'old' };
+    const hasCleanup = kind.endsWith('cleanup');
+    const active = {
+      ...existing,
+      bindings:
+        kind === 'external'
+          ? [{ ...binding, script_name: 'other' }]
+          : kind === 'binding' || kind === 'to static'
+            ? [binding]
+            : [],
+      runtime: {
+        ...existing.runtime,
+        ...(kind === 'export only' && { exports: { Job: { type: 'workflow', name: 'old' } } }),
+      },
+      ...(hasCleanup && {
+        versionMessage: encodeCloudflareVersionMessage([], {
+          workers_dev: true,
+          preview_urls: false,
+          routes: [],
+          crons: [],
+          queueConsumers: [],
+          workflows: [],
+          workflowScheduleCleanup: [{ workflowName: 'old', className: 'Job' }],
+        }),
+      }),
+    };
     const { deps } = harness({
       runBuild: () => build(root),
-      activateVersion,
-      assertDurableObjectLifecycle,
+      readExistingWorker: async () => active,
     });
-    const output = vi.spyOn(log, 'error').mockImplementation(() => {});
-    try {
-      await expect(
-        runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
-      ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'atomic deployment is only for Workers with Durable Object migration history',
-        ),
+    const run = deps.runWrangler!;
+    deps.runWrangler = (op, options) =>
+      op.type === 'triggers.clear-workflow-schedules' && op.inspectOnly
+        ? { ...cleanExit, data: kind === 'retry cleanup' }
+        : run(op, options);
+    if (kind === 'to static') {
+      mkdirSync(join(root, 'dist'));
+      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+    }
+    const activate = vi.spyOn(deps, 'activateVersion');
+    const deploy = runCloudflareDeploy(
+      root,
+      { platform: 'cloudflare', atomic: true, ...(kind === 'to static' && { dir: 'dist' }) },
+      silentCliLog,
+      deps,
+    );
+    if (kind === 'external' || kind === 'completed cleanup') {
+      await expect(deploy).rejects.toBeInstanceOf(ExitError);
+      expect(activate).not.toHaveBeenCalled();
+    } else {
+      await deploy;
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ atomic: true, expectedPreviousVersionId: existing.versionId }),
       );
-      expect(activateVersion).not.toHaveBeenCalled();
-      expect(assertDurableObjectLifecycle).not.toHaveBeenCalled();
-    } finally {
-      output.mockRestore();
     }
   });
 
@@ -1727,6 +2103,112 @@ describe('existing Cloudflare site handoff', () => {
       expect.objectContaining({ allowPendingAtomicMigration: true }),
     );
     expect(activateVersion).toHaveBeenCalledWith(expect.objectContaining({ atomic: true }));
+  });
+
+  it('guides an established Durable Object Worker through clearing a staging pair and retrying', async () => {
+    const root = site();
+    const configPath = join(root, 'wrangler.jsonc');
+    const config = {
+      ...parseRootWranglerConfig(configPath),
+      name: 'wrangler-canary',
+      migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
+      workers_dev: true,
+      preview_urls: false,
+      routes: [],
+    };
+    writeFileSync(configPath, JSON.stringify(config));
+    vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', 'example');
+
+    const live = '11111111-1111-4111-8111-111111111111';
+    const abandoned = '22222222-2222-4222-8222-222222222222';
+    const next = '33333333-3333-4333-8333-333333333333';
+    const liveOnly = [{ version_id: live, percentage: 100 }];
+    let traffic = [...liveOnly, { version_id: abandoned, percentage: 0 }];
+    let deploymentId = 'stuck-deployment';
+    const versions = [live, abandoned].map((id, index) => ({ id, number: index + 1 }));
+    const publishes: Array<Array<string>> = [];
+    const runWrangler: DeployWranglerRun = (operation) => {
+      switch (operation.type) {
+        case 'auth.whoami':
+          return { ...cleanExit, data: { loggedIn: true, accounts: [] } };
+        case 'deployments.status':
+          return { ...cleanExit, data: { id: deploymentId, versions: traffic } };
+        case 'versions.list':
+          return { ...cleanExit, data: versions.slice() };
+        case 'versions.view':
+          return {
+            ...cleanExit,
+            data: {
+              ...versions.find(({ id }) => id === operation.versionId),
+              resources: {
+                bindings: [{ name: 'ROOM', type: 'durable_object_namespace', class_name: 'Room' }],
+                script: { handlers: ['fetch'] },
+                script_runtime: {},
+              },
+            },
+          };
+        case 'versions.upload':
+          versions.push({ id: next, number: 3 });
+          return { ...cleanExit, data: { versionId: next } };
+        case 'versions.deploy':
+          publishes.push(
+            operation.versions.map(({ versionId, percentage }) => `${versionId}@${percentage}`),
+          );
+          traffic = operation.versions.map(({ versionId, percentage }) => ({
+            version_id: versionId,
+            percentage,
+          }));
+          deploymentId = `publish-${publishes.length}`;
+          return { ...cleanExit, data: { id: deploymentId } };
+        case 'triggers.deploy':
+        case 'triggers.clear-crons':
+          return cleanExit;
+        default:
+          throw new Error(`Unexpected Cloudflare operation: ${operation.type}`);
+      }
+    };
+    const { deps, exitCalls } = harness({
+      runWrangler,
+      runBuild: () => build(root),
+      assertDurableObjectLifecycle: (options) =>
+        assertCloudflareDurableObjectLifecycleSupported({
+          ...options,
+          readMigrationTag: async () => 'v1',
+        }),
+      activateVersion: (options) =>
+        activateCloudflareVersionPrimitive({
+          ...options,
+          fetch: async () => Response.json({ ready: true, versionId: next }),
+        }),
+    });
+    const deploy = () => runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+    const output = await captureDeployOutput(async () => {
+      await expect(deploy()).rejects.toBeInstanceOf(ExitError);
+    });
+    const message = output.replaceAll(/\s+/g, ' ');
+    expect
+      .soft(message)
+      .toContain(
+        `Cloudflare Worker "wrangler-canary" in account personal has ${live} at 100% and ${abandoned} at 0%`,
+      );
+    expect.soft(message).toContain('Pause other deploys');
+    expect.soft(message).toContain('Active Deployment still shows this exact pair');
+    expect.soft(message).toContain('version overrides');
+    expect.soft(message).toContain('roll back to the live version');
+    expect.soft(message).toContain('If Void still reports the pair, wait and retry.');
+    expect
+      .soft(output)
+      .toContain(
+        'https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#rolling-back-from-a-split-deployment',
+      );
+    expect(publishes).toEqual([]);
+    expect(versions.at(-1)?.id).toBe(abandoned);
+
+    deploymentId = 'cleared-deployment';
+    traffic = liveOnly;
+    expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+    expect(exitCalls).toEqual([1]);
+    expect(publishes).toEqual([[`${live}@100`, `${next}@0`], [`${next}@100`]]);
   });
 
   it('uses the project Cloudflare deploy mode on subsequent plain deploys', async () => {
@@ -3273,7 +3755,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     "producers": [{ "binding": "BILLING", "queue": "billing" }],
     "consumers": [{ "queue": "billing" }]
   },
-  "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }]
+  "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }],
+  "exports": { "BillingFlow": { "type": "workflow", "name": "billing-flow", "schedules": ["0 0 * * *"] } }
 }\n`;
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'switchable-app' }),
@@ -3293,6 +3776,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(generated.durable_objects).toEqual({ bindings: [] });
     expect(generated.queues).toEqual({ producers: [], consumers: [] });
     expect(generated.workflows).toEqual([]);
+    expect(generated.exports).not.toHaveProperty('BillingFlow');
     expect(output).toMatch(/[╭+].*https:\/\/preview\.example\.workers\.dev.*[╮+]/);
     expect(output).toContain('switchable-app → Cloudflare');
     expect(output.indexOf('switchable-app → Cloudflare')).toBeLessThan(
@@ -4208,6 +4692,94 @@ describe('runCloudflareDeploy — preflight', () => {
     expect(trace.indexOf('wrangler:whoami')).toBeLessThan(trace.indexOf('wrangler:containers'));
     expect(trace.indexOf('wrangler:containers')).toBeLessThan(trace.indexOf('build'));
   });
+
+  it.each([
+    { settings: {}, allowed: undefined },
+    {
+      settings: {
+        schedules: [],
+        limits: { steps: 1024 },
+        concurrency: { limit: 100 },
+        default_retention: { error_retention: '72 hours' },
+      },
+      allowed: undefined,
+    },
+    { settings: { schedules: '0 * * * *' }, allowed: false, expected: { schedules: true } },
+    { settings: { limits: { steps: 1025 } }, allowed: false, expected: { steps: 1025 } },
+    { settings: { concurrency: { limit: 101 } }, allowed: false, expected: { concurrency: 101 } },
+    {
+      settings: { default_retention: { success_retention: 259_200_001 } },
+      allowed: false,
+      expected: { retentionMs: 259_200_001 },
+    },
+    {
+      settings: {
+        schedules: ['0 * * * *'],
+        limits: { steps: 2500 },
+        default_retention: { error_retention: '7 days' },
+      },
+      allowed: true,
+      expected: { schedules: true, steps: 2500, retentionMs: 604_800_000 },
+    },
+  ])(
+    'checks Workflow settings before provisioning: $settings',
+    async ({ settings, allowed, expected }) => {
+      vi.stubEnv('CLOUDFLARE_API_TOKEN', undefined);
+      vi.stubEnv('CF_API_TOKEN', undefined);
+      const name = 'myapp_notify';
+      const root = d1Project(
+        {
+          ...PROVISIONED_D1,
+          ...(allowed === true
+            ? { exports: { NotifyWorkflow: { type: 'workflow', name, ...settings } } }
+            : {
+                workflows: [
+                  { binding: 'WORKFLOW_NOTIFY', class_name: 'NotifyWorkflow', name, ...settings },
+                ],
+              }),
+        },
+        {
+          'workflows/notify.ts':
+            "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+        },
+      );
+      const { deps, trace } = harness();
+      const run = deps.runWrangler!;
+      deps.runWrangler = (operation, options) => {
+        if (operation.type !== 'workflows.entitlement') {
+          return run(operation, options);
+        }
+        expect(operation).toMatchObject({
+          schedules: false,
+          steps: 0,
+          concurrency: 0,
+          retentionMs: 0,
+          ...expected,
+        });
+        trace.push('check-workflows');
+        return { ...cleanExit, data: allowed };
+      };
+      const deploy = runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', provision: true },
+        silentCliLog,
+        deps,
+      );
+      if (allowed === false) {
+        await expect(deploy).rejects.toBeInstanceOf(ExitError);
+      } else {
+        await deploy;
+      }
+      const important = [...new Set(trace)].filter((event) =>
+        ['wrangler:whoami', 'check-workflows', 'provision', 'build'].includes(event),
+      );
+      expect(important).toEqual([
+        'wrangler:whoami',
+        ...(allowed === undefined ? [] : ['check-workflows']),
+        ...(allowed === false ? [] : ['provision', 'build']),
+      ]);
+    },
+  );
 
   it('fails before provisioning or building when Sandbox Containers are unavailable', async () => {
     const root = sandboxProject();
@@ -7836,42 +8408,45 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     expect(trace).toContain('wrangler:deploy');
   });
 
-  it('persists framework queue bindings before building', async () => {
-    const root = makeProject({
-      'package.json': JSON.stringify({
-        name: 'skapp',
-        dependencies: { '@sveltejs/kit': '2.0.0' },
-      }),
-      'void.json': JSON.stringify({}),
-      'queues/email.ts': [
-        'export const maxBatchSize = 25;',
-        'export const maxBatchTimeout = 10;',
-        'export const maxConcurrency = 2;',
-        'export const maxRetries = 4;',
-        'export const retryDelay = 30;',
-        'export default async function email() {}',
-      ].join('\n'),
-      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'skapp' }, null, 2),
-    });
-    const { deps } = harness();
-    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+  it.each(['@sveltejs/kit', '@tanstack/react-start'])(
+    'persists framework queue bindings before building %s',
+    async (framework) => {
+      const root = makeProject({
+        'package.json': JSON.stringify({
+          name: 'skapp',
+          dependencies: { [framework]: '2.0.0' },
+        }),
+        'void.json': JSON.stringify({}),
+        'queues/email.ts': [
+          'export const maxBatchSize = 25;',
+          'export const maxBatchTimeout = 10;',
+          'export const maxConcurrency = 2;',
+          'export const maxRetries = 4;',
+          'export const retryDelay = 30;',
+          'export default async function email() {}',
+        ].join('\n'),
+        'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'skapp' }, null, 2),
+      });
+      const { deps } = harness();
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
-    expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
-      queues: {
-        producers: [{ binding: 'QUEUE_EMAIL', queue: 'skapp-email' }],
-        consumers: [
-          {
-            queue: 'skapp-email',
-            max_batch_size: 25,
-            max_batch_timeout: 10,
-            max_concurrency: 2,
-            max_retries: 4,
-            retry_delay: 30,
-          },
-        ],
-      },
-    });
-  });
+      expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
+        queues: {
+          producers: [{ binding: 'QUEUE_EMAIL', queue: 'skapp-email' }],
+          consumers: [
+            {
+              queue: 'skapp-email',
+              max_batch_size: 25,
+              max_batch_timeout: 10,
+              max_concurrency: 2,
+              max_retries: 4,
+              retry_delay: 30,
+            },
+          ],
+        },
+      });
+    },
+  );
 
   it('clears removed framework concurrency from generated config and the lock before building', async () => {
     const root = makeProject({
@@ -9703,7 +10278,10 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       });
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
-        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
+          return { ok: false, reason: 'upload-failed', status: 1 };
+        },
         // process.exit never returns, so the restore point must be named before it.
         exit: (code) => {
           order.push('exit');
@@ -9730,9 +10308,18 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     it('names the restore point again when the built config fails its check', async () => {
       const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
+      const run = migratingWrangler(true);
+      let applied = false;
       const { deps } = harness({
-        runWrangler: migratingWrangler(true),
-        verifyDeployConfig: () => ({ ok: false, reason: 'different account' }),
+        runWrangler: async (operation, options) => {
+          const result = await run(operation, options);
+          if (operation.type === 'd1.migrations.apply') {
+            applied = true;
+          }
+          return result;
+        },
+        verifyDeployConfig: () =>
+          applied ? { ok: false, reason: 'different account' } : { ok: true },
       });
       try {
         await expect(
@@ -9749,7 +10336,8 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
-        activateVersion: async () => {
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
           throw new Error('connection reset');
         },
       });
@@ -9768,7 +10356,10 @@ describe('runCloudflareDeploy — remote migration gates', () => {
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(false),
-        activateVersion: async () => ({ ok: false, reason: 'upload-failed', status: 1 }),
+        activateVersion: async (options) => {
+          await options.beforeUpload?.();
+          return { ok: false, reason: 'upload-failed', status: 1 };
+        },
       });
       try {
         await expect(
@@ -12766,5 +13357,262 @@ describe('runCloudflareDeploy — `addresses` is whole-object pinned across the 
     });
     expect(dropped.ok).toBe(false);
     expect(dropped.reason).toMatch(/addresses/);
+  });
+});
+
+describe('runCloudflareDeploy — previews', () => {
+  /** Join the lines the terminal renderer wrapped, so long messages can be matched whole. */
+  const unwrap = (text: string) =>
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .join(' ');
+
+  // What the cf runner decodes from `cf previews deploy`.
+  const previewRecord: Record<string, string> = {
+    previewId: 'prv_1',
+    previewName: 'pr-64',
+    deploymentId: 'dep_1',
+    previewUrl: 'https://pr-64-spaapp.team.workers.dev',
+    deploymentUrl: 'https://dep1-spaapp.team.workers.dev',
+  };
+
+  function previewHarness(record: unknown = previewRecord) {
+    const base = harness();
+    const wranglerArgs: Array<Array<string>> = [];
+    const activateVersion = vi.fn(base.deps.activateVersion);
+    const runWrangler = operationFixture((args) => {
+      wranglerArgs.push(args);
+      if (args[0] === 'whoami') {
+        return { ...cleanExit, stdout: '{"loggedIn":true,"accounts":[]}' };
+      }
+      if (args[0] === 'previews') {
+        return { ...cleanExit, stdout: JSON.stringify(record) };
+      }
+      return cleanExit;
+    });
+    return {
+      deps: { ...base.deps, runWrangler, activateVersion } satisfies CloudflareDeployDeps,
+      exitCalls: base.exitCalls,
+      wranglerArgs,
+      activateVersion,
+    };
+  }
+
+  const spa = (config: Record<string, unknown> = { name: 'spaapp', account_id: 'acc123' }) =>
+    makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify(config),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+    });
+
+  it('deploys a named Preview without activating, moving traffic or recording production state', async () => {
+    const root = spa();
+    const { deps, exitCalls, wranglerArgs, activateVersion } = previewHarness();
+    const output = await captureDeployOutput(() =>
+      runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+    );
+
+    expect(exitCalls).toEqual([]);
+    expect(activateVersion).not.toHaveBeenCalled();
+    // Only the session check, the Worker check and the Preview deploy reach Cloudflare: no
+    // version upload, traffic split, trigger or secret operation.
+    expect(wranglerArgs.map((args) => args.slice(0, 2))).toEqual([
+      ['whoami', '--json'],
+      ['deployments', 'status'],
+      ['previews', 'deploy'],
+    ]);
+    expect(wranglerArgs[2]).toEqual(['previews', 'deploy', '--prebuilt', '--preview-name=pr-64']);
+    expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
+    expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toEqual({
+      name: 'spaapp',
+      account_id: 'acc123',
+    });
+    expect(output).toContain('spaapp → Cloudflare Preview pr-64');
+    expect(output).toContain('https://pr-64-spaapp.team.workers.dev');
+    expect(output).toContain('Preview pr-64 deployed. Production is unchanged.');
+  });
+
+  it('gives writeResult exactly one preview record', async () => {
+    const root = spa();
+    const { deps, exitCalls } = previewHarness();
+    const results: Array<string> = [];
+    await captureDeployOutput(() =>
+      runCloudflareDeploy(
+        root,
+        {
+          platform: 'cloudflare',
+          preview: 'pr-64',
+          json: true,
+          writeResult: (text) => results.push(text),
+        },
+        silentCliLog,
+        deps,
+      ),
+    );
+
+    expect(exitCalls).toEqual([]);
+    expect(results).toHaveLength(1);
+    expect(results[0]?.endsWith('}\n')).toBe(true);
+    expect(JSON.parse(results[0] ?? '')).toEqual({
+      type: 'preview',
+      workerName: 'spaapp',
+      previewName: 'pr-64',
+      previewUrl: 'https://pr-64-spaapp.team.workers.dev',
+      deploymentId: 'dep_1',
+      deploymentUrl: 'https://dep1-spaapp.team.workers.dev',
+    });
+  });
+
+  it('stages a config without the Worker bindings, vars or migrations', async () => {
+    const root = spa({
+      name: 'spaapp',
+      account_id: 'acc123',
+      kv_namespaces: [{ binding: 'KV', id: 'kv' }],
+      d1_databases: [{ binding: 'DB', database_name: 'db', database_id: 'db' }],
+      vars: { MODE: 'production' },
+      migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
+    });
+    const { deps, exitCalls } = previewHarness();
+    await captureDeployOutput(() =>
+      runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+    );
+    expect(exitCalls).toEqual([]);
+    const staged = parseRootWranglerConfig(
+      join(root, '.void/deploy/cloudflare-preview/wrangler-static.json'),
+    );
+    expect(staged).toMatchObject({ name: 'spaapp', account_id: 'acc123' });
+    // Production's staging folder is left alone, so a deploy running beside it keeps its bindings.
+    expect(existsSync(join(root, '.void/deploy/cloudflare/wrangler-static.json'))).toBe(false);
+    for (const key of ['kv_namespaces', 'd1_databases', 'vars', 'migrations']) {
+      expect(staged).not.toHaveProperty(key);
+    }
+  });
+
+  it('stops before uploading when the Worker has no production deployment', async () => {
+    const root = spa();
+    const base = previewHarness();
+    const runWrangler = operationFixture((args) => {
+      base.wranglerArgs.push(args);
+      if (args[0] === 'whoami') {
+        return { ...cleanExit, stdout: '{"loggedIn":true,"accounts":[]}' };
+      }
+      return args[0] === 'deployments' ? { ...cleanExit, status: 1, errorCode: 10_007 } : cleanExit;
+    });
+    const output = await captureDeployOutput(() =>
+      expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, {
+          ...base.deps,
+          runWrangler,
+        }),
+      ).rejects.toThrow(ExitError),
+    );
+    expect(base.exitCalls).toEqual([1]);
+    expect(unwrap(output)).toContain(
+      'deploy: Worker "spaapp" has no production deployment in Cloudflare account acc123. Nothing was uploaded.',
+    );
+    expect(base.wranglerArgs.some((args) => args[0] === 'previews')).toBe(false);
+  });
+
+  it('fails clearly when the Worker has Preview URLs turned off', async () => {
+    const root = spa();
+    const { previewUrl: _, ...withoutUrl } = previewRecord;
+    const { deps, exitCalls } = previewHarness(withoutUrl);
+    const output = await captureDeployOutput(() =>
+      expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toThrow(ExitError),
+    );
+    expect(exitCalls).toEqual([1]);
+    expect(unwrap(output)).toContain(
+      'Cloudflare created deployment dep_1 for preview "pr-64", but Preview URLs are off for Worker "spaapp", so it has no URL.',
+    );
+    expect(unwrap(output)).toContain('Set preview_urls: true (preview_urls in wrangler.jsonc)');
+    expect(unwrap(output)).toContain(
+      'The preview stays on the Worker until you remove it: void project preview delete pr-64 --platform cloudflare',
+    );
+  });
+
+  it.each([
+    ['a bad name', 'PR_64', undefined, '"PR_64" is not a valid preview name'],
+    [
+      'no Worker name',
+      'pr-64',
+      { account_id: 'acc123' },
+      '--preview needs the Worker name (name in wrangler.jsonc)',
+    ],
+    [
+      'no pinned account',
+      'pr-64',
+      { name: 'spaapp' },
+      '--preview needs a pinned Cloudflare account. Set account_id in wrangler.jsonc',
+    ],
+    [
+      'a name too long for the Worker',
+      `pr-${'1'.repeat(60)}`,
+      undefined,
+      'must be at most 63 characters, so use at most 56',
+    ],
+    [
+      'any name, when the Worker name leaves no room',
+      'pr-1',
+      { name: 'w'.repeat(62), account_id: 'acc123' },
+      'so the Worker name can have at most 61',
+    ],
+  ])('refuses %s before any Cloudflare call', async (_case, preview, config, message) => {
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
+    const root = spa(config);
+    const { deps, exitCalls, wranglerArgs } = previewHarness();
+    const output = await captureDeployOutput(() =>
+      expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview }, silentCliLog, deps),
+      ).rejects.toThrow(ExitError),
+    );
+    expect(exitCalls).toEqual([1]);
+    expect(unwrap(output)).toContain(message);
+    expect(wranglerArgs).toEqual([]);
+  });
+
+  it('refuses an app that needs a Worker before any Cloudflare operation', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'workerapp' }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'routes/index.ts': 'export const GET = () => "hi";\n',
+    });
+    const { deps, exitCalls, wranglerArgs } = previewHarness();
+    const output = await captureDeployOutput(() =>
+      expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toThrow(ExitError),
+    );
+    expect(exitCalls).toEqual([1]);
+    expect(output).toContain('--preview currently supports static sites and single-page apps');
+    expect(output).not.toContain('no earlier build was found');
+    expect(wranglerArgs).toEqual([]);
+  });
+
+  it('says a missing build may be the cause with --skip-build', async () => {
+    // A static site whose build output is missing looks like any other app.
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'staticapp' }),
+      'wrangler.jsonc': JSON.stringify({ name: 'staticapp', account_id: 'acc123' }),
+    });
+    const { deps, exitCalls, wranglerArgs } = previewHarness();
+    const output = await captureDeployOutput(() =>
+      expect(
+        runCloudflareDeploy(
+          root,
+          { platform: 'cloudflare', preview: 'pr-64', skipBuild: true },
+          silentCliLog,
+          deps,
+        ),
+      ).rejects.toThrow(ExitError),
+    );
+    expect(exitCalls).toEqual([1]);
+    expect(unwrap(output)).toContain(
+      'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
+    );
+    expect(wranglerArgs).toEqual([]);
   });
 });

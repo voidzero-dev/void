@@ -69,19 +69,17 @@ function createDb(connectionString: string): MySql2Database<Schema>;
 
 ## `setSession(start)` {#setsession}
 
-D1 only. Set the starting bookmark or constraint for the default request's `db`. Call it in middleware before the first use of `db`. It does not change explicitly created clients or later requests.
+Call `setSession()` in middleware to choose where the current request’s first D1 query can run. Set it before reading any property on `db`, including `db.$client`. Use one of these starting values:
 
-Pass `'first-primary'`, `'first-unconstrained'`, or `{ bookmark: string }`. Wrap bookmark strings in an object, including strings returned by `getBookmark()`. If no incoming bookmark is available, pass `'first-unconstrained'`.
+| Value                   | First query                                                                                                            |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `'first-primary'`       | Read from the primary.                                                                                                 |
+| `{ bookmark }`          | Read from a database at least as up to date as the bookmark. Use the string from `getBookmark()` on the same database. |
+| `'first-unconstrained'` | Allow a replica when you have no incoming bookmark. This preserves a stronger requirement set by earlier middleware.   |
 
-Use bookmarks only with the database that issued them. Keep client-side storage database-specific and clear saved bookmarks when switching databases; clearing them starts a new consistency chain.
+Until the first access to `db`, you can replace the starting value. Once the session is open, you can repeat the original value, pass `'first-unconstrained'`, or supply a bookmark no newer than the current one. A request for a stronger guarantee throws. Use `createDb(binding, { session })` for a separate session.
 
-The session opens when you read a database property, including extracting a method or accessing `$client`; it does not wait for a query to execute. Awaiting or inspecting the `db` object does not open it.
-
-Passing `'first-unconstrained'` preserves any bookmark or primary-first requirement already configured, even before the first use of `db`. Other starting values replace the configuration until the session opens.
-
-After the session opens, repeated calls preserve it when the requirement is already satisfied: the original starting value, `'first-unconstrained'`, or a bookmark no newer than the session's current bookmark. This lets middleware run again during a local server-side fetch without resetting database progress. Repeating `'first-primary'` does not force another primary read.
-
-A newer bookmark or changing an opened session to `'first-primary'` throws. Configure these before using `db`, or use `createDb(binding, { session })` for an independent session.
+The setting applies only to the default `db` for this request. Store bookmarks separately for each database and clear them when you switch databases.
 
 ```ts
 function setSession(start: DbSessionStart): void;

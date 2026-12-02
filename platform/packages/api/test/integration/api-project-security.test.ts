@@ -1,3 +1,4 @@
+import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
@@ -15,7 +16,9 @@ import {
   insertSecurityFinding,
   projectWithRoles,
   saveSecurityPolicy,
+  securityOff,
   securityOn,
+  storedSecurityPolicy,
 } from './security-fixtures.ts';
 import {
   askPublic,
@@ -104,12 +107,28 @@ describe('project security routes', () => {
       body: { ...resolve, reason: 'false_positive' },
     });
     expect(stale.status).toBe(409);
+    expect((await json(stale)).message).toContain('F-1 changed while you were working on it');
+    // With the current revision nobody else changed it: it was already resolved.
+    const again = await call(`${base}/resolve`, people.owner.jwt, {
+      method: 'POST',
+      body: { ...resolve, expectedRevision: 2 },
+    });
+    expect(again.status).toBe(409);
+    expect(await json(again)).toMatchObject({
+      error: 'finding changed',
+      message: 'F-1 is already resolved (fixed).',
+    });
 
     const reopened = await call(`${base}/reopen`, people.admin.jwt, {
       method: 'POST',
       body: { comment: 'still broken', expectedRevision: 2 },
     });
     expect(await json(reopened)).toMatchObject({ state: 'open', revision: 3 });
+    const reopenOpen = await call(`${base}/reopen`, people.admin.jwt, {
+      method: 'POST',
+      body: { comment: 'again', expectedRevision: 3 },
+    });
+    expect(await json(reopenOpen)).toMatchObject({ message: 'F-1 is already open.' });
     const actions = await env.db.select().from(securityFindingEvents);
     expect(actions.map((event) => event.action).sort()).toEqual(['reopened', 'resolved']);
   });
@@ -137,7 +156,9 @@ describe('project security routes', () => {
   });
 
   it('queues one rescan of the live deployment and refuses a second', async () => {
-    await saveSecurityPolicy(env);
+    await saveSecurityPolicy(env, {
+      limits: { ...defaultSecurityPolicy().limits, maxScanUsd: 2.58 },
+    });
     const { project, people } = await projectWithRoles(env);
     const deployment = await createTestDeployment(env.db, project.id);
     await env.STATIC_ASSETS_R2.put(
@@ -145,6 +166,9 @@ describe('project security routes', () => {
       '[]',
     );
     const path = `/projects/${project.id}/security/scans`;
+    const preview = await call(path, people.owner.jwt, { method: 'POST', body: { dryRun: true } });
+    expect(preview.status).toBe(200);
+    expect(await json(preview)).toMatchObject({ estimatedUsd: 2.58, worstCaseUsd: 2.58 });
     const queued = await call(path, people.owner.jwt, { method: 'POST', body: {} });
     expect(queued.status).toBe(202);
     const { scanId } = await json(queued);
@@ -160,6 +184,7 @@ describe('project security routes', () => {
   it('a third-party model needs the provider notice; writes answer 501 with the capability off (I8, I13)', async () => {
     const FOREIGN = 'openai/gpt-6.1-terra';
     await saveSecurityPolicy(env, {
+      limits: { ...defaultSecurityPolicy().limits, maxInputTokens: 1_200_000, maxScanUsd: 2.58 },
       entitlement: freshEntitlement({ openai: true, anthropic: false }),
       thirdPartyNotice: { version: 1, acceptedAt: new Date().toISOString(), acceptedByUserId: 'u' },
     });
@@ -170,7 +195,7 @@ describe('project security routes', () => {
         body,
         bindings,
       });
-    expect((await put({ model: '@cf/zai-org/glm-5.3' }, env)).status).toBe(501);
+    expect((await put({ model: '@cf/zai-org/glm-5.3' }, securityOff(env))).status).toBe(501);
     expect(await env.db.select().from(projectSecuritySettings)).toEqual([]);
 
     const needsNotice = await put({ model: FOREIGN });
@@ -182,5 +207,9 @@ describe('project security routes', () => {
     expect(accepted.status).toBe(200);
     const [row] = await env.db.select().from(projectSecuritySettings);
     expect(row).toMatchObject({ model: FOREIGN, provider_notice_version: 1 });
+    expect((await storedSecurityPolicy(env))?.limits).toMatchObject({
+      maxInputTokens: 1_200_000,
+      maxScanUsd: 2.58,
+    });
   });
 });

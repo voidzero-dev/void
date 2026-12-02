@@ -1,9 +1,14 @@
 import { existsSync } from 'node:fs';
 import {
   assertCloudflareBindingsPreserved,
+  parseCloudflareVersionMessage,
+  resolveCloudflareVersionMessage,
   parseRootWranglerConfig,
   readExistingCloudflareWorker,
   readWranglerTopLevelString,
+  inspectWorkflowSchedule,
+  isLocalWorkflow,
+  workflowExports,
 } from '@void/deploy-cloudflare';
 import type {
   ApprovedCloudflareKvBinding,
@@ -133,7 +138,7 @@ function logCloudflareAuthFailure(error: unknown): void {
   }
 }
 
-type CloudflareDeployConnection = {
+export type CloudflareDeployConnection = {
   apiBaseUrl: string;
   /** The workers.dev region, pinned with the API base. Undefined if it does not resolve. */
   complianceRegion: ComplianceRegion | undefined;
@@ -305,6 +310,7 @@ export function createCfActivationRunner(options: {
     output: cfOutput,
     workerName: options.workerName,
     runCf,
+    clearWorkflowSchedules: runWrangler,
     pinnedUpload: {
       accountId,
       apiBaseUrl,
@@ -318,6 +324,42 @@ export function createCfActivationRunner(options: {
       verifyCompatibilityRunner: options.verifyCompatibilityRunner,
     }),
   });
+}
+
+/** Pin the active version when its local Workflow qualifies a removal for atomic publication. */
+export async function activeWorkflowVersionForRemoval(
+  options: Parameters<typeof readExistingCloudflareWorker>[0],
+  readWorker: typeof readExistingCloudflareWorker = readExistingCloudflareWorker,
+): Promise<string> {
+  const active = await readWorker(options);
+  const ownsWorkflow = active.bindings.some(
+    (binding) =>
+      binding.type === 'workflow' &&
+      typeof binding.class_name === 'string' &&
+      isLocalWorkflow(binding, options.workerName),
+  );
+  if (ownsWorkflow || Object.keys(workflowExports(active.runtime.exports)).length > 0) {
+    return active.versionId;
+  }
+  const metadata = parseCloudflareVersionMessage(
+    await resolveCloudflareVersionMessage(active.versionMessage ?? null, active.versionId, options),
+  );
+  if (metadata?.schema === 2) {
+    for (const cleanup of metadata.triggerConfig.workflowScheduleCleanup ?? []) {
+      const scheduled = await inspectWorkflowSchedule(options, cleanup);
+      if (scheduled === null) {
+        throw new Error(
+          'deploy: could not verify outstanding Workflow schedule cleanup before atomic publication.',
+        );
+      }
+      if (scheduled) {
+        return active.versionId;
+      }
+    }
+  }
+  throw new Error(
+    'deploy: atomic deployment requires Durable Object migration history or a local Workflow in the new or active Worker.',
+  );
 }
 
 /**
@@ -346,6 +388,7 @@ export function cloudflareCandidateActivationOptions(options: {
   assertUploaderStillPinned: () => boolean;
   approvedKv: ReadonlyArray<ApprovedCloudflareKvBinding>;
   staticAssetsBinding?: string;
+  previousWorkflowVersionId?: string;
   queueConsumerCleanup: ReturnType<typeof readWranglerManagedQueueCleanupCandidates>;
 }): Omit<
   CloudflareActivationOptions,
@@ -361,9 +404,10 @@ export function cloudflareCandidateActivationOptions(options: {
   const candidateReceipt = pinnedHandoffLink?.candidateReceipt;
   return {
     workerName,
+    accountId,
     configPath,
     preserveTriggers: existingWorker !== null,
-    expectedPreviousVersionId: existingWorker?.versionId,
+    expectedPreviousVersionId: existingWorker?.versionId ?? options.previousWorkflowVersionId,
     trustedInheritanceVersionIds: existingWorker
       ? candidateReceipt?.parentVersionId === existingWorker.versionId
         ? candidateReceipt.versionIds
@@ -553,6 +597,19 @@ export function formatCloudflareActivationError(
     : message;
 }
 
+function formatStagingCleanup(result: Exclude<CloudflareActivationResult, { ok: true }>): string {
+  switch (result.rollback) {
+    case 'succeeded':
+      return ' Void removed its 0% staging deployment, and the previous version still serves all traffic.';
+    case 'failed':
+      return ' Void tried to remove its 0% staging deployment, but Cloudflare did not confirm it.';
+    case 'unsafe':
+      return ' Void could not confirm that the newest deployment is its own 0% staging deployment, so it left it unchanged.';
+    default:
+      return '';
+  }
+}
+
 function formatCloudflareActivationFailure(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
 ): string {
@@ -562,6 +619,7 @@ function formatCloudflareActivationFailure(
       ? ''
       : ` Cloudflare error code: ${String(result.cloudflareErrorCode)}.`;
   const diagnostic = result.diagnostic ? `\n\n${result.diagnostic}` : '';
+  const stagingCleanup = result.beforeActivation ? formatStagingCleanup(result) : '';
   switch (result.reason) {
     case 'uploader-changed':
       if (result.rollback === 'succeeded') {
@@ -574,18 +632,33 @@ function formatCloudflareActivationFailure(
         return 'deploy: the verified Wrangler uploader changed after version activation, and automatic traffic restoration failed. Inspect `void project status` immediately.';
       }
       if (result.rollback === 'unsafe') {
-        return 'deploy: the verified Wrangler uploader changed after version activation. Void did not invoke the changed binary to restore traffic; reinstall Wrangler from a trusted lockfile and inspect `void project status` immediately.';
+        return result.beforeActivation
+          ? "deploy: Void's verified Cloudflare uploader changed before version activation, so Void did not run it to remove its 0% staging deployment. Reinstall dependencies from your lockfile and inspect `void project status` immediately."
+          : 'deploy: the verified Wrangler uploader changed after version activation. Void did not invoke the changed binary to restore traffic; reinstall Wrangler from a trusted lockfile and inspect `void project status` immediately.';
       }
       return 'deploy: the verified Wrangler uploader changed before version activation.';
     case 'status-failed':
       if (result.versionId) {
-        if (result.rollback === 'not-needed') {
-          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}. Inspect \`void project status\` before retrying.`;
+        if (result.beforeActivation || result.rollback === 'not-needed') {
+          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}.${stagingCleanup} Inspect \`void project status\` before retrying.${diagnostic}`;
         }
         return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.`;
       }
       return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.`;
     case 'deployment-changed':
+      if (result.beforeActivation) {
+        const active =
+          result.activeVersionId && result.activeVersionId !== result.previousVersionId
+            ? ` Worker version ${result.activeVersionId} now serves traffic.`
+            : '';
+        const stopped = result.versionId
+          ? `, so Void did not activate Worker version ${result.versionId}`
+          : '';
+        return `deploy: Cloudflare deployment status did not show the expected deployment${stopped}.${active}${stagingCleanup} Inspect \`void project status\` before retrying.${diagnostic}`;
+      }
+      if (result.diagnostic) {
+        return result.diagnostic;
+      }
       return result.triggerRepair === 'succeeded'
         ? `deploy: another Cloudflare operation superseded this deployment. Void restored triggers for the active version ${result.activeVersionId ?? '(unknown)'}; retry from fresh deployment status.`
         : `deploy: another Cloudflare operation superseded this deployment, but its trigger state could not be verified. Inspect the active Worker version ${result.activeVersionId ?? '(unknown)'} immediately.`;
@@ -612,7 +685,9 @@ function formatCloudflareActivationFailure(
       return [
         'deploy: the current Cloudflare deployment splits traffic across multiple Worker Versions.',
         'Void will not flatten an existing gradual rollout to 100%. Finish or cancel that rollout',
-        'in Cloudflare, then retry; no version was uploaded.',
+        result.versionId
+          ? `in Cloudflare, then retry. Void uploaded Worker version ${result.versionId} and stopped before activating it.`
+          : 'in Cloudflare, then retry; no version was uploaded.',
       ].join('\n');
     case 'upload-failed':
       return `deploy: Cloudflare Worker Version upload failed${status}; production traffic is unchanged.${cloudflareCode}${diagnostic}`;
@@ -828,7 +903,7 @@ function customRouteAccessHint(origin: string): Array<string> {
 }
 
 const ATOMIC_ACCESS_ALTERNATIVE =
-  'For a Worker with Durable Object migration history, `void deploy --platform cloudflare --atomic` publishes without the zero-traffic check. The new version receives traffic first, and the command still exits with an error because Void cannot verify readiness through Access.';
+  'For a Worker with Durable Object migration history or a local Workflow, `void deploy --platform cloudflare --atomic` publishes without the zero-traffic check. The new version receives traffic first, and the command still exits with an error because Void cannot verify readiness through Access.';
 
 function formatCloudflareReadinessRestoration(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
@@ -839,7 +914,10 @@ function formatCloudflareReadinessRestoration(
     case 'failed':
       return 'Automatic traffic restoration failed; inspect `void project status` immediately.';
     case 'unsafe':
-      return 'Void did not invoke the changed Wrangler binary to restore traffic; reinstall Wrangler from a trusted lockfile and inspect `void project status` immediately.';
+      // Uploader verification stops cleanup before a status read, so activeVersionId is absent.
+      return result.activeVersionId === undefined
+        ? 'Void skipped staging cleanup because its verified Cloudflare uploader changed. Reinstall dependencies from your lockfile and inspect `void project status` before retrying.'
+        : `${formatStagingCleanup(result).trim()} Inspect \`void project status\` before retrying.`;
     case 'unavailable':
       return 'No previous version was available to restore; inspect `void project status` immediately.';
     default:

@@ -15,6 +15,7 @@ import {
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 import {
+  assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
 } from '../../../../test/pages-client-contract.ts';
@@ -508,33 +509,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       throw error;
     }
   }
-
-  it('hydrates without React errors', async () => {
-    const page = await newPage();
-    const errors: Array<string> = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error' || msg.text().includes('Hydration')) {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', (error) => {
-      errors.push(error.message);
-    });
-
-    try {
-      await page.goto(BASE + '/');
-      await page.waitForFunction(() =>
-        document.querySelector('h1')?.textContent?.includes('Welcome'),
-      );
-      const text = await page.textContent('body');
-      expect(text).toContain('Welcome');
-      expect(
-        errors.filter((e) => e.includes('Hydration') || e.includes('error while hydrating')),
-      ).toEqual([]);
-    } finally {
-      await page.context().close();
-    }
-  });
 
   it.for(['default', 'commit'] as const)(
     'router.visit resolves after the React navigation commits with %s completion',
@@ -1350,6 +1324,7 @@ describe('react-pages client (preview)', { retry: 2 }, () => {
 
   beforeAll(async () => {
     execFileSync('vp', ['run', 'build'], { cwd: REACT_PAGES_ROOT, stdio: 'pipe' });
+    assertPagesClientBuild(REACT_PAGES_ROOT);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(REACT_PAGES_ROOT, 'preview', port)),

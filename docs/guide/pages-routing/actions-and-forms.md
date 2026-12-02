@@ -34,9 +34,9 @@ Middleware does not run again after the action. To change [shared data](./layout
 
 ## Form
 
-Pair `Form` with `useForm` to submit values and display validation and action errors. Inputs stay editable when a submission fails.
+A `Form` submits the values you manage with `useForm`. For example, the form below sends a name and email address to the `/users` action. If the action rejects the email, the user can correct it and submit again without retyping their name.
 
-Import `Form` from your adapter. Pass `form` and, optionally, `method="put"`, `"patch"`, or `"delete"`; the default is `"post"`. Use `renderError` for a custom action-error renderer (a snippet in Svelte).
+Import `Form` from your adapter and pass it the `form` object. The default method is `"post"`. Set `method` to `"put"`, `"patch"`, or `"delete"` for other actions.
 
 ## `useForm`
 
@@ -66,14 +66,12 @@ export default function CreateUser() {
         value={form.data.name}
         onChange={(e) => form.setData('name', e.target.value)}
       />
-      {form.errors.name && <span>{form.errors.name}</span>}
 
       <input
         name="email"
         value={form.data.email}
         onChange={(e) => form.setData('email', e.target.value)}
       />
-      {form.errors.email && <span>{form.errors.email}</span>}
 
       <SubmitButton />
     </Form>
@@ -92,10 +90,7 @@ const form = useForm('/users', { name: '', email: '' });
 <template>
   <Form :form="form">
     <input v-model="form.data.name" />
-    <span v-if="form.errors.name">{{ form.errors.name }}</span>
-
     <input v-model="form.data.email" />
-    <span v-if="form.errors.email">{{ form.errors.email }}</span>
 
     <button :disabled="form.pending">Create</button>
   </Form>
@@ -112,10 +107,7 @@ const form = useForm('/users', { name: '', email: '' });
 
 <Form {form}>
   <input bind:value={form.data.name} />
-  {#if form.errors.name}<span>{form.errors.name}</span>{/if}
-
   <input bind:value={form.data.email} />
-  {#if form.errors.email}<span>{form.errors.email}</span>{/if}
 
   <button disabled={form.pending}>Create</button>
 </Form>
@@ -131,10 +123,7 @@ export default function CreateUser() {
   return (
     <Form form={form}>
       <input value={form.data.name} onInput={(e) => form.setData('name', e.target.value)} />
-      {form.errors.name && <span>{form.errors.name}</span>}
-
       <input value={form.data.email} onInput={(e) => form.setData('email', e.target.value)} />
-      {form.errors.email && <span>{form.errors.email}</span>}
 
       <button disabled={form.pending}>Create</button>
     </Form>
@@ -144,7 +133,9 @@ export default function CreateUser() {
 
 :::
 
-The types are inferred from your action's `withValidator()` schema in the companion `.server.ts` file. If no validator is defined, the body type falls back to `Record<string, unknown>`, and you still get URL autocomplete.
+The validator in `index.server.ts` supplies the types for `name` and `email`. Without a validator you still get URL completion, and the body type is `Record<string, unknown>`.
+
+`Form` displays `form.error` in an alert above the inputs. If there’s no action error, it joins the field messages from `form.errors` in the same alert. Use `renderError` to customize the action-error text (a snippet in Svelte). Field messages still appear in the alert.
 
 ### `useForm` API
 
@@ -167,7 +158,7 @@ The types are inferred from your action's `withValidator()` schema in the compan
 | `clearErrors(...fields)`         | Clear validation errors. Field names autocomplete. Clearing a parent field also clears the errors of its nested fields.                                                                                  |
 | `clearError()`                   | Clear `error`.                                                                                                                                                                                           |
 
-Use `setError()` for client-side validation. Editing a value clears its error and the errors of the nested values that changed with it. Fields you did not change keep their errors.
+For a nested field, call `form.setError('profile.name', 'Please enter a name')`. Editing that name clears its error and keeps errors on other fields. Call `form.clearErrors('profile')` to clear errors on the whole profile.
 
 For a native React form, use `form.post`, `form.put`, `form.patch`, or `form.delete` as a native form action. For an awaitable mutation, use `action()`. In Vue, Svelte, and Solid, form submissions return `Promise<void>`; catch thrown errors or use your framework's error handling.
 
@@ -333,9 +324,41 @@ import { useForm } from '@void/react'; // or "@void/vue", "@void/svelte", "@void
 const form = useForm('/users', { name: '', email: '' }, { throwOnError: false });
 ```
 
-Validation errors appear in `form.errors`; other HTTP failures appear in `form.error`. `Form` displays the error for you. In React, `onError` also receives it.
+Validation errors appear in `form.errors`. Other HTTP failures appear in `form.error`. In React, `onError` also receives the error.
 
-Network errors and other unexpected failures still throw. Cancelled submissions don't set a form error.
+Network errors and other unexpected failures still throw. Cancelled submissions don't set `form.error`.
+
+When the alert shows field errors, rendering `form.errors.<field>` inside `Form` repeats the message. To show each message beside its input, use a plain `<form>` that submits with `form.post`. A plain form can submit during a retry delay unless you block submission yourself.
+
+In React, pass `form.post` as the form's action.
+
+```tsx
+import { useForm } from '@void/react';
+
+export default function CreateUser() {
+  const form = useForm('/users', { name: '', email: '' });
+
+  return (
+    <form action={form.post}>
+      <input
+        name="name"
+        value={form.data.name}
+        onChange={(e) => form.setData('name', e.target.value)}
+      />
+      {form.errors.name && <span>{form.errors.name}</span>}
+
+      <input
+        name="email"
+        value={form.data.email}
+        onChange={(e) => form.setData('email', e.target.value)}
+      />
+      {form.errors.email && <span>{form.errors.email}</span>}
+
+      <button disabled={form.pending}>Create</button>
+    </form>
+  );
+}
+```
 
 Use `isVoidActionError()` to read an action error's `status` and `message`, including thrown errors:
 

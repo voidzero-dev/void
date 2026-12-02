@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '@void/deploy-core';
 import { eq } from 'drizzle-orm';
+import { PgTransaction } from 'drizzle-orm/pg-core';
 import {
   describe,
   it,
@@ -4044,6 +4045,10 @@ describe('POST /projects/:id/migrations/rename', () => {
     const hold = new Promise<void>((r) => {
       release = r;
     });
+    let held: () => void = () => {};
+    const reachedHold = new Promise<void>((r) => {
+      held = r;
+    });
     let holdsFired = 0;
 
     mockCfApi({
@@ -4055,6 +4060,7 @@ describe('POST /projects/:id/migrations/rename', () => {
           // Pause until the rename request has been issued so the interleave
           // window is maximized. The test releases after a short delay to
           // let the second request reach the app and begin its transaction.
+          held();
           await hold;
         }
         return base(url, init);
@@ -4075,10 +4081,8 @@ describe('POST /projects/:id/migrations/rename', () => {
       }),
       env,
     );
-    // Give /apply a tick to enter its transaction and hit the hold.
-    await new Promise((r) => {
-      setTimeout(r, 20);
-    });
+    // Start /rename only once /apply has reached the hold, however slow the host is.
+    await Promise.race([reachedHold, applyPromise]);
     const renamePromise = app.fetch(
       authedReq(`/projects/${project.id}/migrations/rename`, user.jwt, {
         method: 'POST',
@@ -4385,9 +4389,29 @@ describe('POST /projects/:id/migrations/rename', () => {
     });
     mockCfApi({ queryD1: makeQueryD1(state) });
 
-    // Kick rollback first — it will route through all the KV work and
-    // then enter the row-locked setActiveDeployment. /apply kicks off
-    // right after and races to acquire the same lock.
+    // Rollback locks the project row twice: once to create its lease, then
+    // again for the cutover. Each locked transaction re-checks access right
+    // after `SELECT … FOR UPDATE`. /apply must start during the second one:
+    // if it starts during the first, PostgreSQL can hand it the lock between
+    // the two, and it appends to the old active deployment.
+    const requireCapability = projectAccess.requireProjectCapability;
+    let lockedChecks = 0;
+    let locked = false;
+    let lockTaken: () => void = () => {};
+    const rollbackLocked = new Promise<void>((r) => {
+      lockTaken = r;
+    });
+    vi.spyOn(projectAccess, 'requireProjectCapability').mockImplementation(async (...args) => {
+      if (args[0] instanceof PgTransaction) {
+        lockedChecks += 1;
+        if (lockedChecks === 2) {
+          locked = true;
+          lockTaken();
+        }
+      }
+      return requireCapability(...args);
+    });
+
     const rollbackPromise = app.fetch(
       authedReq(`/projects/${project.id}/rollback`, user.jwt, {
         method: 'POST',
@@ -4395,11 +4419,8 @@ describe('POST /projects/:id/migrations/rename', () => {
       }),
       env,
     );
-    // Give rollback a small head start so it reaches its locked
-    // critical section before /apply tries to enter its own lock.
-    await new Promise((r) => {
-      setTimeout(r, 20);
-    });
+    await Promise.race([rollbackLocked, rollbackPromise]);
+    expect(locked).toBe(true);
     const applyPromise = app.fetch(
       authedReq(`/projects/${project.id}/migrations/apply`, user.jwt, {
         method: 'POST',

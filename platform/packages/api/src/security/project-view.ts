@@ -87,6 +87,14 @@ const MAX_URGENT_ROWS = 5;
 const notLocal = ne(securityScans.trigger, 'local');
 
 /**
+ * The policy reason inside a sentence (`<slug> is not scanned: <clause>.`). The reasons are
+ * clauses, except the Off one, which pages show on its own as a sentence.
+ */
+export function securityPolicyReasonClause(reason: string): string {
+  return reason.endsWith('.') ? `${reason.charAt(0).toLowerCase()}${reason.slice(1, -1)}` : reason;
+}
+
+/**
  * Whether scans apply to this project now, and why (spec §11.4). A project counts as
  * protected only when every part says so. The project rule (M34) comes after the mode:
  * `never` takes the project out (a public request still scans it), `always` keeps a
@@ -250,7 +258,7 @@ export function securityProjectModelView(
 /**
  * `capUsd` is the cap that applies now (the lower of the limit and the project's own) and
  * `ceilingUsd` the most a project admin may set; `null` is none. `scanReserveUsd` is the
- * most one scan with `model` can cost (spec §16.1): a scan starts only when it still fits.
+ * spend limit of one scan with `model` (spec §16.1): a scan starts only when it still fits.
  */
 export async function securityProjectBudgetView(
   db: DbOrTx,
@@ -327,7 +335,7 @@ type ScanRow = Awaited<ReturnType<typeof scanRows>>[number];
 
 /**
  * Why the budget skipped a scan (spec §16.1), from the scheduler's `error_class`: `*_cap`
- * = that cap is used up, `*_reserve` = one scan's worst case does not fit in what is left.
+ * = that cap is used up, `*_reserve` = one scan's spend limit does not fit in what is left.
  */
 const BUDGET_CAUSES = [
   'project_cap',

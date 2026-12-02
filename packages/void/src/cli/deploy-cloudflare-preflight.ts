@@ -5,12 +5,13 @@ import {
   readStoredResourceName,
   readWranglerTopLevelString,
   assertExistingCloudflareConfig,
+  isLocalWorkflow,
+  readWorkflowDeclarations,
 } from '@void/deploy-cloudflare';
 import type {
   ExistingCloudflareWorker,
   ApprovedCloudflareKvBinding,
 } from '@void/deploy-cloudflare';
-import { confirm, isCancel } from '@voidzero-dev/vite-plus-prompts';
 import { basename, dirname, relative } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
@@ -20,6 +21,8 @@ import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
 import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
+import { planWorkflows } from '../workflows/config.ts';
+import { requestedWorkflowLimits, workflowSettingsFit } from '../workflows/limits.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import { classifyCloudflareDeployApp } from './cloudflare-deploy/classify.ts';
 import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-isr.ts';
@@ -27,6 +30,7 @@ import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import { resolveEnvSchemaFactsDefault } from './deploy-artifact-validation.ts';
+import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import {
   snapshotBindingIdentities,
   snapshotPassthroughIdentities,
@@ -39,6 +43,7 @@ import {
   prepareExistingCloudflareDeployWithAuth,
 } from './deploy-cloudflare-auth.ts';
 import { hasVoidSendEmailBinding, runCloudflareEmailStep } from './deploy-cloudflare-email.ts';
+import type { CloudflareDeployConnection } from './deploy-cloudflare-helpers.ts';
 import {
   confirmCloudflareDeployAuthentication,
   connectCloudflareDeployAccount,
@@ -55,6 +60,7 @@ import {
   deriveWorkerName,
   formatCloudflareSandboxUnavailable,
   CLOUDFLARE_RESOURCE_LABELS,
+  CLOUDFLARE_WORKERS_PAID_URL,
 } from './deploy-resources.ts';
 import { printDeployContext } from './deploy-summary.ts';
 import { buildSchemaProbeEnv } from './deploy-transport.ts';
@@ -67,16 +73,17 @@ import { createNodeEmailDns, SEND_EMAIL_BINDING } from './email-cloudflare.ts';
 import type { EnvSchemaProbeResult } from './env-schema-probe.ts';
 import { selfHostSchemaFailureMessage } from './env-validation.ts';
 import type { SelfHostSchemaFacts } from './env-validation.ts';
+import { confirm, isCancel } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
-import type { ComplianceRegion, ProvisionDriftEntry } from './provision.ts';
+import type { ProvisionDriftEntry } from './provision.ts';
 import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
 export async function prepareCloudflareDeploySource(
   root: string,
-  options: RunDeployOptions,
+  options: RunDeployOptions & { seedConfig: boolean },
   voidConfig: VoidConfig,
 ): Promise<
   ({ configPath: string } & Awaited<ReturnType<typeof computeDesiredCloudflareResources>>) | null
@@ -190,7 +197,18 @@ export type CloudflareDeploySource = NonNullable<
   Awaited<ReturnType<typeof prepareCloudflareDeploySource>>
 >;
 
-export type CloudflarePreflight = Awaited<ReturnType<typeof preflightCloudflareWorker>>;
+export type CloudflarePreflight = Omit<CloudflareDeployConnection, 'rootConfig'> & {
+  workerName: string;
+  emailMap: EmailAddressMapInput | null;
+  schemaFacts: SelfHostSchemaFacts;
+  existingWorker: ExistingCloudflareWorker | null;
+  pinnedHandoffLink: CloudflareLink | null;
+  approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
+  hasLocalWorkflows: boolean;
+  verification: Parameters<typeof verifyGeneratedDeployConfig>[1] & {
+    bindingIdentitySnapshot: ReturnType<typeof snapshotBindingIdentities>;
+  };
+};
 
 /** Pin the account and uploader, set up email, provision resources and snapshot the pins. */
 export async function preflightCloudflareWorker(input: {
@@ -204,28 +222,7 @@ export async function preflightCloudflareWorker(input: {
   readonly initialCloudflareLink: CloudflareLink | null;
   readonly detectedFramework: ReturnType<typeof detectFramework>;
   readonly source: CloudflareDeploySource;
-}): Promise<{
-  apiBaseUrl: string;
-  complianceRegion: ComplianceRegion | undefined;
-  usesCf: boolean;
-  cfUploaderIsPinned: () => boolean;
-  assertUploaderStillPinned: () => boolean;
-  accountId: string;
-  workersDevSubdomain: string | undefined;
-  readinessAccessOrigin: string | undefined;
-  runWrangler: NonNullable<CloudflareDeployDeps['runWrangler']>;
-  workerName: string;
-  emailMap: EmailAddressMapInput | null;
-  schemaFacts: SelfHostSchemaFacts;
-  existingWorker: ExistingCloudflareWorker | null;
-  pinnedHandoffLink: CloudflareLink | null;
-  approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
-  bindingIdentitySnapshot: ReturnType<typeof snapshotBindingIdentities>;
-  passthroughIdentitySnapshot: ReturnType<typeof snapshotPassthroughIdentities>;
-  passthroughRawFields: ReturnType<typeof snapshotPassthroughRawFields>;
-  expectedContainers: ReturnType<typeof reconstructExpectedContainers>;
-  expectedDurableObjectState: ReturnType<typeof reconstructExpectedDurableObjectState>;
-}> {
+}): Promise<CloudflarePreflight> {
   const {
     root,
     voidConfig,
@@ -275,20 +272,54 @@ export async function preflightCloudflareWorker(input: {
   if (!connection) {
     return exit(1);
   }
-  const {
-    apiBaseUrl,
-    complianceRegion,
-    usesCf,
-    cfUploaderIsPinned,
-    assertUploaderStillPinned,
-    accountId,
-    workersDevSubdomain,
-    readinessAccessOrigin,
-    runWrangler,
-  } = connection;
-  rootConfig = connection.rootConfig;
+  const { rootConfig: connectedConfig, ...target } = connection;
+  const { apiBaseUrl, complianceRegion, accountId, runWrangler, assertUploaderStillPinned } =
+    target;
+  rootConfig = connectedConfig;
   const workerName = readWranglerTopLevelString(rootConfig, 'name') ?? deriveWorkerName(root);
+  const { entries: expectedWorkflows } = planWorkflows(
+    rootConfig,
+    source.analysis.workflows,
+    workerName,
+  );
   printDeployContext(workerName, 'Cloudflare');
+
+  const localWorkflows = readWorkflowDeclarations({
+    ...rootConfig,
+    name: workerName,
+    workflows: expectedWorkflows,
+  }).filter((workflow) => isLocalWorkflow(workflow, workerName));
+  const required = requestedWorkflowLimits(localWorkflows);
+  const checkWorkflowPlan = !workflowSettingsFit(required);
+  if (checkWorkflowPlan) {
+    if (
+      !(await confirmCloudflareDeployAuthentication(connection, configPath)) ||
+      !assertUploaderStillPinned()
+    ) {
+      return exit(1);
+    }
+    const checked = await runWrangler(
+      {
+        type: 'workflows.entitlement',
+        ...required,
+        configPath,
+        fedramp: complianceRegion === 'fedramp_high',
+      },
+      { capture: true },
+    );
+    if (!isCleanCloudflareExit(checked) || checked.data !== true) {
+      log.error(
+        [
+          `deploy: could not confirm the requested Workflow settings for Cloudflare account ${accountId}.`,
+          'Workers Free supports unscheduled Workflows with up to 1,024 steps, 100 concurrent instances and 3 days of retention.',
+          'Workers Paid supports schedules, up to 25,000 steps and up to 30 days of retention.',
+          `Enable Workers Paid at ${CLOUDFLARE_WORKERS_PAID_URL} or use settings within your account limits.`,
+          'The deploy token needs Account Settings: Read to check entitlements and Workers Scripts: Edit to publish.',
+        ].join('\n'),
+      );
+      return exit(1);
+    }
+  }
 
   // Email setup makes credentialed calls, so it runs before the env-schema probe runs any
   // project code. Its config writes become part of the baseline the probe check compares.
@@ -388,7 +419,11 @@ export async function preflightCloudflareWorker(input: {
   }
 
   // The probe ran project code, so the uploader is re-checked before this credentialed run.
-  if (!(await confirmCloudflareDeployAuthentication(connection, configPath))) {
+  if (
+    checkWorkflowPlan
+      ? !assertUploaderStillPinned()
+      : !(await confirmCloudflareDeployAuthentication(connection, configPath))
+  ) {
     return exit(1);
   }
 
@@ -676,15 +711,6 @@ export async function preflightCloudflareWorker(input: {
   // binding, container or migration it added, dropped or retargeted. Nothing legitimate
   // rewrites a binding id in the root config after this point.
   const preBuildRootConfig = parseRootWranglerConfig(configPath);
-  const bindingIdentitySnapshot = snapshotBindingIdentities(preBuildRootConfig);
-  const passthroughIdentitySnapshot = snapshotPassthroughIdentities(preBuildRootConfig);
-  const passthroughRawFields = snapshotPassthroughRawFields(preBuildRootConfig);
-  const expectedContainers = reconstructExpectedContainers(
-    voidConfig,
-    root,
-    preBuildRootConfig,
-    needsSandbox,
-  );
   const expectedDurableObjectState = reconstructExpectedDurableObjectState(
     voidConfig,
     root,
@@ -692,25 +718,36 @@ export async function preflightCloudflareWorker(input: {
     { needsSandbox, needsLive, analysis: source.analysis },
   );
   return {
-    apiBaseUrl,
-    complianceRegion,
-    usesCf,
-    cfUploaderIsPinned,
-    assertUploaderStillPinned,
-    accountId,
-    workersDevSubdomain,
-    readinessAccessOrigin,
-    runWrangler,
+    ...target,
     workerName,
     emailMap,
     schemaFacts,
     existingWorker,
     pinnedHandoffLink,
     approvedHandoffKv,
-    bindingIdentitySnapshot,
-    passthroughIdentitySnapshot,
-    passthroughRawFields,
-    expectedContainers,
-    expectedDurableObjectState,
+    verification: {
+      workerName,
+      accountId,
+      desired,
+      authEnabled,
+      needsAI,
+      aiBindingName: source.aiBindingName,
+      expectedCrons,
+      expectedContainers: reconstructExpectedContainers(
+        voidConfig,
+        root,
+        preBuildRootConfig,
+        needsSandbox,
+      ),
+      expectedMigrations: expectedDurableObjectState.migrations,
+      expectedDurableObjectBindings: expectedDurableObjectState.bindings,
+      bindingIdentitySnapshot: snapshotBindingIdentities(preBuildRootConfig),
+      passthroughIdentitySnapshot: snapshotPassthroughIdentities({
+        ...preBuildRootConfig,
+        workflows: expectedWorkflows,
+      }),
+      passthroughRawFields: snapshotPassthroughRawFields(preBuildRootConfig),
+    },
+    hasLocalWorkflows: localWorkflows.length > 0,
   };
 }

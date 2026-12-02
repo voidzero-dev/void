@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { convertWranglerConfig } from '@cloudflare/autoconfig/wrangler-to-cf';
+import type { MigrationFollowUp, OutputValue } from '@cloudflare/autoconfig/wrangler-to-cf';
 import {
   bindings,
   CloudflareConfigSchema,
@@ -6,8 +8,6 @@ import {
   triggers,
 } from '@cloudflare/config';
 import { isRecord } from '@void/deploy-core';
-import { convertWranglerConfig } from './cf-config-convert/config-converter.ts';
-import type { MigrationFollowUp, OutputValue } from './cf-config-convert/types.ts';
 
 type JsonObject = Record<string, unknown>;
 
@@ -154,6 +154,7 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
       'concurrency',
       'schedules',
       'default_retention',
+      'jurisdiction',
     ]);
     for (const key of Object.keys(workflow)) {
       if (!allowed.has(key)) {
@@ -170,19 +171,26 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
       exportName: workflow.class_name,
     };
     if (workflow.script_name !== undefined && workflow.script_name !== worker.name) {
+      if (
+        Object.values(exports).some(
+          (value) => isRecord(value) && value.type === 'workflow' && value.name === workflow.name,
+        )
+      ) {
+        throw new Error(
+          `External Workflow ${workflow.name} conflicts with a local Workflow export.`,
+        );
+      }
       continue;
     }
     const retention = record(workflow.default_retention);
-    if (Object.hasOwn(exports, workflow.class_name)) {
-      throw new Error(`Duplicate Worker export ${workflow.class_name}.`);
-    }
     const schedules =
       Array.isArray(workflow.schedules) && workflow.schedules.length === 0
         ? undefined
         : workflow.schedules;
-    exports[workflow.class_name] = {
+    const declaration = {
       type: 'workflow',
       name: workflow.name,
+      ...(workflow.jurisdiction !== undefined ? { jurisdiction: workflow.jurisdiction } : {}),
       ...(workflow.limits !== undefined ? { limits: workflow.limits } : {}),
       ...(workflow.concurrency !== undefined ? { concurrency: workflow.concurrency } : {}),
       ...(schedules !== undefined ? { schedules } : {}),
@@ -199,6 +207,18 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
           }
         : {}),
     };
+    const existing = record(exports[workflow.class_name]);
+    if (
+      existing &&
+      Object.entries(declaration).some(
+        ([key, value]) => Object.hasOwn(existing, key) && !isDeepStrictEqual(existing[key], value),
+      )
+    ) {
+      throw new Error(
+        `Conflicting Worker export ${workflow.class_name} for Workflow ${workflow.name}.`,
+      );
+    }
+    exports[workflow.class_name] = { ...existing, ...declaration };
   }
   worker.env = env;
   worker.exports = exports;
@@ -207,11 +227,6 @@ function applyWorkflows(raw: JsonObject, worker: JsonObject): void {
 function assertHandledFollowUps(followUps: Array<MigrationFollowUp>): void {
   for (const item of followUps) {
     if (!item.blocking) {
-      continue;
-    }
-    // We consume only Worker settings for prebuilt output, never the generated Vite config.
-    // Upgrading that unused config's plugin is unnecessary; keep other follow-ups blocking.
-    if (item.code === 'vite-plugin-install-disabled' && item.sourcePath === undefined) {
       continue;
     }
     const path = item.sourcePath ?? item.code;
@@ -419,7 +434,7 @@ export function translateWranglerConfig(raw: JsonObject, mode: string): Wrangler
   // sharing objects with the caller.
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- Normalize the value to the JSON configuration written to disk.
   const serialized = JSON.parse(JSON.stringify(raw)) as JsonObject;
-  const converted = convertWranglerConfig(serialized, 'vite', []);
+  const converted = convertWranglerConfig(serialized, { bundler: 'vite' });
   const branch = converted.environments.get(mode) ?? converted.base;
   const input = record(outputValue(branch.config));
   const worker = record(input?.worker);

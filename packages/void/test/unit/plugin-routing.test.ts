@@ -17,6 +17,7 @@ import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as authConfig from '../../src/auth/config.ts';
+import { prepareProject } from '../../src/codegen/prepare.ts';
 import { ensureProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
 import { readConfig } from '../../src/config.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
@@ -169,6 +170,30 @@ describe('routingPlugin', () => {
       'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":false,"notFound":"single-page-application"});',
     );
   });
+
+  it.each([
+    ['mysql', 'timestamp'],
+    [{ dialect: 'mysql', authDateType: 'datetime' }, 'datetime'],
+  ] as const)(
+    'prepares and builds the same auth schema with database %j',
+    async (database, dateType) => {
+      const root = createTempRoot();
+      writeFileSync(
+        join(root, 'void.json'),
+        JSON.stringify({ database, auth: { providers: ['email'] } }),
+      );
+      await prepareProject(root);
+      const schemaPath = join(root, '.void', 'better-auth-schema.ts');
+      const prepared = readFileSync(schemaPath, 'utf8');
+      expect(prepared).toContain(`"expiresAt": ${dateType}("expiresAt", { mode: "date", fsp: 3 })`);
+
+      const plugin = createRoutingPlugin(root, { isAuthEnabled: () => true });
+      resolveConfig(plugin, 'build');
+      rmSync(schemaPath);
+      await runBuildStart(plugin);
+      expect(readFileSync(schemaPath, 'utf8')).toBe(prepared);
+    },
+  );
 
   it('uses the configured D1 binding for the auth database', async () => {
     const root = createTempRoot();

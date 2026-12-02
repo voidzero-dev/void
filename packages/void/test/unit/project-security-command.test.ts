@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
+import { checkResultLines } from '../../src/cli/project-security-check.ts';
+import {
+  formatFinding,
+  formatFindingList,
+  formatScans,
+  formatStatus,
+  rescanConfirmLines,
+  scanStatusCopy,
+} from '../../src/cli/project-security.ts';
+import type { SecurityFinding } from '../../src/cli/security-api-types.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
-import { securityStatus } from '../helpers/security-status.ts';
+import { scanSummary, securityStatus } from '../helpers/security-status.ts';
 
 const linked = () => linkedProject({ slug: 'acme-web' });
 
@@ -51,6 +61,31 @@ function route(handlers: Record<string, () => Response>) {
 const run = (root: string, args: Array<string>) => runProjectCommand(root, parseProjectArgs(args));
 const S = '/projects/project_1/security';
 const F = `${S}/findings`;
+it('explains the per-scan spend limit in project status and scan history', () => {
+  const lastScan = {
+    ...status.lastScan!,
+    status: 'incomplete' as const,
+    statusReason: 'spend_cap',
+  };
+  expect(scanStatusCopy({ ...status, lastScan })).toContain('Last scan reached its spend limit.');
+  expect(formatScans([lastScan]).join('\n')).toContain('scan spend limit reached');
+  const check = { check: { ...lastScan, coverageNotes: [] }, ended: true, result: null };
+  expect(checkResultLines('acme-web', check)[1]).toContain('incomplete (spend limit reached)');
+});
+
+it('calls the rescan cost an estimate, also from a platform that sends only worstCaseUsd', () => {
+  const preview = {
+    deploymentId: 'dep_1',
+    alreadyScanned: false,
+    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    budget: null,
+  };
+  for (const amounts of [{ estimatedUsd: 0.504, worstCaseUsd: 0.504 }, { worstCaseUsd: 0.504 }]) {
+    const text = rescanConfirmLines({ ...preview, ...amounts }).join('\n');
+    expect(text).toContain('Estimated cost: up to $0.50.');
+    expect(text).not.toContain('can cost');
+  }
+});
 const finding = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   verdict: 'confirmed',
@@ -110,18 +145,26 @@ describe('void project security', () => {
     const calls = route({
       [`GET ${F}/F-1`]: () => Response.json({ finding: finding('F-1', { revision: 4 }) }),
       [`GET ${F}/F-2`]: () => Response.json({ finding: finding('F-2') }),
+      [`GET ${F}/F-3`]: () => Response.json({ finding: finding('F-3') }),
       [`POST ${F}/F-1/resolve`]: () =>
         Response.json({ ok: true, id: 'F-1', state: 'resolved', resolution: 'fixed' }),
       [`POST ${F}/F-2/resolve`]: () =>
-        Response.json({ error: 'finding changed', message: 'F-2 changed.' }, { status: 409 }),
+        Response.json(
+          { error: 'finding changed', message: 'F-2 is already resolved (fixed).' },
+          { status: 409 },
+        ),
+      [`POST ${F}/F-3/resolve`]: () =>
+        Response.json({ error: 'conflict', message: 'Try again.' }, { status: 409 }),
       [`GET ${S}`]: () => Response.json(status),
     });
     const out = captureOutput();
     await expect(
-      run(root, ['security', 'resolve', 'F-1,F-2', '--reason', 'fixed', '--comment', 'Bound']),
-    ).rejects.toThrow('1 of 2 findings were not resolved');
+      run(root, ['security', 'resolve', 'F-1,F-2,F-3', '--reason', 'fixed', '--comment', 'Bound']),
+    ).rejects.toThrow('project: Not resolved: F-2, F-3.');
     expect(out.output()).toContain('F-1 resolved (fixed)');
-    expect(out.output()).toContain('F-2: F-2 changed.');
+    // The id is not repeated when the platform message already starts with it.
+    expect(out.output()).toContain('✖ F-2 is already resolved (fixed).');
+    expect(out.output()).toContain('✖ F-3: Try again.');
     expect(calls.find((c) => c.path === `${F}/F-1/resolve`)?.body).toEqual({
       reason: 'fixed',
       comment: 'Bound',
@@ -178,5 +221,111 @@ describe('void project security', () => {
     await run(root, ['security', 'scan', '--yes']);
     expect(calls.map((c) => c.body)).toEqual([{ dryRun: true }, { dryRun: true }, {}]);
     expect(out.output()).toContain('✓ Full scan ss_new of dpl_9a1d queued.');
+  });
+
+  it('shows the model choices and names them when a pick is refused', async () => {
+    const root = linked();
+    const choices = {
+      choices: [
+        { id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', thirdParty: false },
+        { id: '@cf/zai-org/glm-5.3', thirdParty: false },
+      ],
+    };
+    route({
+      [`GET ${S}`]: () => Response.json({ ...status, modelChoices: choices }),
+      [`PUT ${S}/model`]: () =>
+        Response.json(
+          { error: 'security model not allowed', message: 'x/y is not a security audit model.' },
+          { status: 422 },
+        ),
+    });
+    const out = captureOutput();
+    await run(root, ['security', 'model']);
+    const lines = out.output().split('\n');
+    expect(lines).toContain('  Choices    @cf/deepseek-ai/deepseek-v4.1-flash-1017');
+    expect(lines).toContain('             @cf/zai-org/glm-5.3');
+    expect(lines).toContain(
+      '  Change     void project security model <id>   or   void project security model --default',
+    );
+    // The model asked for is the one in use: no second line repeats it.
+    expect(out.output()).not.toContain('Asked for');
+    await expect(run(root, ['security', 'model', 'x/y'])).rejects.toThrow(
+      'x/y is not a security audit model. Models you can pick: @cf/deepseek-ai/deepseek-v4.1-flash-1017, @cf/zai-org/glm-5.3.',
+    );
+  });
+});
+
+describe('void project security output', () => {
+  const asFinding = (id: string, extra: Record<string, unknown> = {}): SecurityFinding => ({
+    ...finding(id),
+    verdict: 'confirmed',
+    severity: 'high',
+    ...extra,
+  });
+
+  it('fits the finding and scan columns to their values', () => {
+    expect(formatFindingList([asFinding('F-1')])).toEqual([
+      'F-1  high  open  title F-1 (src/a.ts:3)',
+    ]);
+    const list = formatFindingList([
+      asFinding('F-1'),
+      asFinding('F-10', {
+        severity: 'informational',
+        state: 'resolved',
+        resolution: 'false_positive',
+      }),
+    ]);
+    expect(list[1]).toBe('F-10  informational  resolved (false positive)  title F-10 (src/a.ts:3)');
+    expect(list[0]?.indexOf('title')).toBe(list[1]?.indexOf('title'));
+
+    const scans = formatScans([
+      scanSummary({ status: 'succeeded', trigger: 'local', deploymentId: null }),
+      scanSummary({ status: 'succeeded', trigger: 'rescan', deploymentId: 'dpl_7phduml24lqz' }),
+    ]);
+    expect(scans[0]?.indexOf('local')).toBe(scans[1]?.indexOf('rescan'));
+  });
+
+  it('words the history and leaves blank lines empty', () => {
+    const event = {
+      actorKind: 'user',
+      actorRole: 'owner',
+      actor: 'a@example.com',
+      comment: null,
+      createdAt: '2026-12-01T12:01:00.000Z',
+    };
+    const lines = formatFinding(asFinding('F-4', { evidence: 'first\n\nsecond' }), [
+      {
+        ...event,
+        action: 'severity_edited',
+        resolution: null,
+        severityFrom: 'low',
+        severityTo: 'high',
+      },
+      { ...event, action: 'resolved', resolution: 'false_positive', comment: 'one\n\ntwo' },
+    ]);
+    const text = lines.join('\n');
+    expect(text).toContain('· severity edited (low → high) ·');
+    expect(text).toContain('· resolved (false positive) ·');
+    expect(text).not.toContain('severity_edited');
+    expect(lines.filter((line) => line.trim() === '' && line !== '')).toEqual([]);
+  });
+
+  it('names the mode only when it, not the project rule, decides', () => {
+    const policy = {
+      mode: 'public',
+      applies: true,
+      reason: 'a platform admin turned scans on for this project',
+      publicGate: false,
+    };
+    const line = (override?: 'always' | 'inherit') =>
+      formatStatus('acme-web', securityStatus({ policy: { ...policy, override } })).find((text) =>
+        text.startsWith('  Policy'),
+      );
+    expect(line('always')).toBe(
+      '  Policy     applies: a platform admin turned scans on for this project',
+    );
+    expect(line('inherit')).toContain('(Public projects only)');
+    // An older platform sends no rule: the mode stays named.
+    expect(line()).toContain('(Public projects only)');
   });
 });

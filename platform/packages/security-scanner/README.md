@@ -24,7 +24,8 @@ controller ──stdin tar──► node runner.mjs --stdin-tar [--root /scan]
   (`void_loop` | `agent_sdk` | `codex_sdk`), `model`, `tier`
   (`source_diff` | `built_diff` | `full`), `changed_files` (relative to
   `/scan/input`), optional `limits.max_turns` (≤ 40) and `limits.max_verify`
-  (≤ 10). Unknown fields are ignored.
+  (≤ 10). A verify session gets at most 30 turns, or `max_turns` if lower. Unknown
+  fields are ignored.
 - The tar may hold only `task.json`, `input/…` and `memory/…`. Symlinks, links,
   devices, `..`, absolute paths and duplicates refuse the whole input
   (`failed`, `error_class: input_invalid`).

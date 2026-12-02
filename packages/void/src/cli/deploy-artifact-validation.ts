@@ -5,6 +5,7 @@ import {
   readConfigEntryString as readD1EntryString,
   readStoredResourceName,
   assertExistingCloudflareConfig,
+  workflowExports,
 } from '@void/deploy-cloudflare';
 import type {
   ExistingCloudflareWorker,
@@ -324,6 +325,13 @@ export function verifyGeneratedDeployConfig(
         };
       }
       const pinned = passthrough.get(field) ?? new Map<string, Record<string, unknown>>();
+      // Each Workflow binding names exactly one local or external Workflow.
+      if (field === 'workflows' && emittedEntries.length !== pinned.size) {
+        return {
+          ok: false,
+          reason: 'generated config workflows differ from the pre-build Workflow set.',
+        };
+      }
       for (const { name, entry } of emittedEntries) {
         const pinnedEntry = pinned.get(name);
         if (pinnedEntry === undefined) {
@@ -370,6 +378,12 @@ export function verifyGeneratedDeployConfig(
   // `[]` deletes every email routing rule the Worker owns, so it must match exactly.
   if (expected.passthroughRawFields) {
     const raw = expected.passthroughRawFields;
+    if (!deepEqual(workflowExports(generated.exports), workflowExports(raw.get('exports')))) {
+      return {
+        ok: false,
+        reason: 'generated Workflow exports differ from the pre-build configuration.',
+      };
+    }
     for (const field of DEPLOY_WHOLE_OBJECT_PINNED_FIELDS) {
       const emitted = generated[field];
       const rootValue = raw.get(field);

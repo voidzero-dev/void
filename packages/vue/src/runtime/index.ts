@@ -5,12 +5,16 @@ export { useParams } from './use-params.ts';
 export { usePageQuery } from './use-page-query.ts';
 export { useShared } from './use-shared.ts';
 export { useForm } from './use-form.ts';
+export { useLinkStatus } from './use-link-status.ts';
+export type { LinkStatus, LinkStatusOptions } from 'void/pages-client';
 export { useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.ts';
 export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,
   isCallSiteActionError,
+  isLinkActive,
+  isLinkPending,
   isVoidActionError,
   type ActionResult,
   type VoidActionError,

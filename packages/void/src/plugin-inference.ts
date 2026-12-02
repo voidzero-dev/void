@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join, toSlash } from 'pathslash';
+import { join, relative, toSlash } from 'pathslash';
 import { globSync } from 'tinyglobby';
 import { applyBindingOverrides } from './application-features.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
@@ -17,6 +17,7 @@ import { isWebSocketPatternFile } from './router/websocket.ts';
 import { conventionFileGlobs, isRouteFile } from './shared/convention-files.ts';
 import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
+import { scanWorkflowModules } from './workflows/scan.ts';
 
 const SOURCE_GLOB = '**/*.{ts,tsx,mts,js,jsx,mjs,astro}';
 
@@ -118,6 +119,8 @@ export type InferenceOptions = {
   environment?: RouteEnvironment;
   /** Also filter Void page files and their `.server` companions by environment. Off for framework apps. */
   filterPages?: boolean;
+  /** Whether the application has a Workflow definition and its convention directory is active. */
+  hasWorkflows?: boolean;
 };
 
 function extractAstroFrontmatter(code: string): string {
@@ -151,18 +154,30 @@ export function inferProjectBindings(
   scanDirs?: ReadonlyArray<string>,
 ): InferredBindings {
   const paths = options?.paths ?? readProjectPaths(root);
-  const dirs =
-    scanDirs ?? (paths.sourceDir ? [paths.sourceDir, 'durable-objects'] : DEFAULT_SCAN_DIRS);
+  const hasWorkflows = options?.hasWorkflows ?? scanWorkflowModules(root).length > 0;
+  const dirs = scanDirs ?? [
+    ...(paths.sourceDir ? [paths.sourceDir, 'durable-objects'] : DEFAULT_SCAN_DIRS),
+    ...(hasWorkflows ? ['workflows'] : []),
+  ];
   const allBindings: Array<InferredBindings> = [];
   const scannedFiles = new Set<string>();
   const routesPrefix = `${toSlash(paths.routesDir).replace(/\/$/, '')}/`;
   const pagesDir = toSlash(paths.pagesDir);
   const pagesPrefix = pagesDir.endsWith('/') ? pagesDir : `${pagesDir}/`;
-  const scanSourceFiles = (dirPath: string): Array<string> =>
-    globSync(conventionFileGlobs(dirPath, SOURCE_GLOB, paths.routesDir), {
+  const workflowsDir = join(root, 'workflows');
+  const scanSourceFiles = (dirPath: string): Array<string> => {
+    const patterns = conventionFileGlobs(dirPath, SOURCE_GLOB, paths.routesDir);
+    const withinWorkflows = dirPath === workflowsDir || dirPath.startsWith(`${workflowsDir}/`);
+    const prefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
+    if (hasWorkflows && prefix !== '..' && !prefix.startsWith('../')) {
+      patterns.push(join(prefix, '**/*.{cts,cjs}'));
+    }
+    return globSync(patterns, {
       cwd: dirPath,
       absolute: true,
+      ignore: [join(prefix, '**/node_modules/**')],
     });
+  };
   const addFile = (file: string): void => {
     const normalizedFile = toSlash(file);
     if (scannedFiles.has(normalizedFile)) {

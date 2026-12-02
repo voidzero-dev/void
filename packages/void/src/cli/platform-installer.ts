@@ -26,10 +26,13 @@ import {
 import { verifyExternalPlatformHyperdrive } from './platform-auth-database.ts';
 import { parsePostgresConnectionString } from './platform-cloudflare.ts';
 import { enableInstallationServices } from './platform-install-activation.ts';
-import { prepareInstallationAuthentication } from './platform-install-preparation.ts';
+import {
+  preflightInstallationAuthentication,
+  prepareInstallationAuthentication,
+} from './platform-install-preparation.ts';
 import { provisionInstallationServices } from './platform-install-provisioning.ts';
 import { uploadInstallationWorkers } from './platform-install-workers.ts';
-import { workerCutoverUpdatesSecrets } from './platform-installer-cutover.ts';
+import { workerCutoverRollsForward } from './platform-installer-cutover.ts';
 import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
@@ -57,6 +60,7 @@ import type {
   PlatformInstallationSecrets,
   PlatformInstallationResult,
   PlatformInstallRunState,
+  PlatformLiveAuthenticationState,
   PlatformWorkerKey,
   PlatformWorkerSecretUpdateIntent,
   InstallerClient,
@@ -251,6 +255,14 @@ export async function installPlatform(
       'platform: This installation has private previews. Use a runtime with private preview support.',
     );
   }
+  if (
+    runtime.securityAudits !== 1 &&
+    existing?.steps.some((step) => step.key.startsWith('worker-scheduler-migration:'))
+  ) {
+    throw new Error(
+      'platform: Resume this installation with a runtime that exports SecurityScanScheduler.',
+    );
+  }
   if (runtime.emailProtocolVersion !== 1 && plan.deployment.capabilities.email) {
     throw new Error(
       'platform: This runtime cannot serve enabled platform email without email protocol version 1.',
@@ -334,6 +346,7 @@ export async function installPlatform(
     hadPriorWorkers &&
     existing?.deployment.authentication.configurable !== true &&
     runtime.authenticationProtocolVersion === 1;
+  let restoredPublicEndpoints = previousPublicEndpoints;
   let workerTrafficGuarded = false;
   let manifest: PlatformInstallationManifest;
   if (!existing) {
@@ -398,11 +411,43 @@ export async function installPlatform(
     workerDeploymentCommitted: false,
     authenticationEnforcementActive: false,
   };
+  const assertSecretUpdateAuthority = () =>
+    assertPlatformWorkerSecretUpdateAuthority({
+      explicitUpdates: explicitWorkerSecretUpdates,
+      localIntent: state.secrets.pendingWorkerSecretUpdateIntent,
+      manifest: state.manifest,
+      requiresEmailSigningSecret:
+        state.manifest.deployment.capabilities.email || state.plan.deployment.capabilities.email,
+    });
+  const upgradePreflightLock = dependencies.upgradePreflightLock;
+  const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
+  let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
+  if (upgradePreflightLock) {
+    assertSecretUpdateAuthority();
+    assertPlatformRuntimeSafety(
+      runtime,
+      state.manifest.safetyProtocols,
+      upgradePreflightLock.requiredSafetyProtocols,
+    );
+    await upgradePreflightLock.preflightDatabaseUpgrade?.(
+      runtimeDirectory,
+      runtime.database,
+      state.manifest,
+      hadPriorWorkers,
+    );
+    checkedAuthentication = await preflightInstallationAuthentication(
+      authenticationInput,
+      upgradePreflightLock,
+    );
+  }
+
   const pendingSecrets = secretCheckpoint(state.secrets, state.workerSecretUpdateIntent);
-  writePendingInstallationSecrets(state.manifest, {
-    ...pendingSecrets,
-    databaseClaimState: 'claiming',
-  });
+  writePendingInstallationSecrets(
+    state.manifest,
+    { ...pendingSecrets, databaseClaimState: 'claiming' },
+    undefined,
+    dependencies.onFirstWrite,
+  );
 
   dependencies.onProgress?.('Preparing the platform database');
   try {
@@ -447,17 +492,13 @@ export async function installPlatform(
       'platform: This installation changed on another host. Local state was refreshed; rerun the command to review a current plan.',
     );
   }
-  try {
-    assertPlatformWorkerSecretUpdateAuthority({
-      explicitUpdates: explicitWorkerSecretUpdates,
-      localIntent: state.secrets.pendingWorkerSecretUpdateIntent,
-      manifest: state.manifest,
-      requiresEmailSigningSecret:
-        state.manifest.deployment.capabilities.email || state.plan.deployment.capabilities.email,
-    });
-  } catch (error) {
-    await releaseDatabaseLock();
-    throw error;
+  if (!upgradePreflightLock) {
+    try {
+      assertSecretUpdateAuthority();
+    } catch (error) {
+      await releaseDatabaseLock();
+      throw error;
+    }
   }
   // Progress is checkpointed under the same lifecycle lock as mutations. Do not
   // update it from parallel Worker upload callbacks.
@@ -476,11 +517,13 @@ export async function installPlatform(
   };
   let operationStarted = false;
   try {
-    assertPlatformRuntimeSafety(
-      runtime,
-      state.manifest.safetyProtocols,
-      releaseDatabaseLock.requiredSafetyProtocols,
-    );
+    if (!upgradePreflightLock) {
+      assertPlatformRuntimeSafety(
+        runtime,
+        state.manifest.safetyProtocols,
+        releaseDatabaseLock.requiredSafetyProtocols,
+      );
+    }
     if (existing) {
       await dependencies.verifyExistingOwnership?.(
         state.manifest,
@@ -512,12 +555,10 @@ export async function installPlatform(
     };
     await checkpointOperation('preparing');
     await prepareInstallationAuthentication({
-      state,
+      ...authenticationInput,
       releaseDatabaseLock,
-      runtime,
-      authenticationProtocolTransition,
+      checkedAuthentication,
       now,
-      dependencies,
     });
 
     // Establish the durable installation checkpoint before creating any
@@ -583,11 +624,21 @@ export async function installPlatform(
       );
     const requiresSandboxDrain =
       !preserveDisabled && targetSandboxDrainProtocol >= 1 && sandboxDrainState === 'pending';
+    const apiAction = state.plan.actions.find((action) => action.key === 'api-worker');
+    const provisionScheduler =
+      runtime.securityAudits === 1 &&
+      apiAction?.action === 'update' &&
+      !(await dependencies.client.hasWorkerDurableObjectBinding(
+        plan.account.id,
+        apiAction.name,
+        'SecurityScanScheduler',
+      ));
     const requiresTrafficGuard =
+      provisionScheduler ||
       !previousPublicEndpoints ||
       (hadPriorWorkers && !!state.workerSecretUpdateIntent) ||
       (!!interruptedCutover &&
-        workerCutoverUpdatesSecrets(state.manifest, interruptedCutover.generation)) ||
+        workerCutoverRollsForward(state.manifest, interruptedCutover.generation)) ||
       recoveringUnsafeTraffic ||
       createsWorker ||
       recoveringCreatedWorker ||
@@ -636,11 +687,21 @@ export async function installPlatform(
       publicEndpoints: !preserveDisabled,
       trafficState: preserveDisabled ? 'staging' : 'enabled',
     });
+    // The maintenance version declares the class but cannot bind its namespace until activation.
+    const schedulerConfigs = provisionScheduler
+      ? createPlatformWorkerConfigs({
+          ...configInput,
+          privatePreviews: runtime.privatePreviews === 1,
+          publicEndpoints: !preserveDisabled,
+          trafficState: 'staging',
+          deferSecurityScanSchedulerBinding: true,
+        })
+      : null;
     // The Cloudflare CLI asks the operator before it replaces changes made
     // outside Void. Let it ask now: the resources that these configs use
     // exist, and this run has not paused traffic or deployed a Worker.
     const outsideChangeConfigs = workerKeys.flatMap((key) => {
-      const config = enabledConfigs[key];
+      const config = key === 'api' && schedulerConfigs ? schedulerConfigs.api : enabledConfigs[key];
       return dependencies.replaceOutsideChanges?.includes(String(config.name)) ? [config] : [];
     });
     if (outsideChangeConfigs.length > 0) {
@@ -717,40 +778,12 @@ export async function installPlatform(
         state.manifest = next;
       },
     }));
-    state.workerCutoverGeneration = nextWorkerCutoverGeneration(state.manifest);
-    if (state.workerSecretUpdateIntent) {
-      // Keep this authorized intent resumable on either side of the next
-      // manifest checkpoint before binding it to the new generation.
-      state.workerSecretUpdateIntent = { ...state.workerSecretUpdateIntent, generation: null };
-      writePendingInstallationSecrets(
-        state.manifest,
-        secretCheckpoint(state.secrets, state.workerSecretUpdateIntent),
-      );
-      state.manifest = recordWorkerSecretUpdateState(
-        state.manifest,
-        state.workerCutoverGeneration,
-        'pending',
-        state.workerSecretUpdateIntent.id,
-        now(),
-      );
-      writeInstallationManifest(state.manifest);
-      await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
-      state.workerSecretUpdateIntent = {
-        ...state.workerSecretUpdateIntent,
-        generation: state.workerCutoverGeneration,
-      };
-      writePendingInstallationSecrets(
-        state.manifest,
-        secretCheckpoint(state.secrets, state.workerSecretUpdateIntent),
-      );
-    }
-    await uploadInstallationWorkers({
+    const uploadOptions = {
       state,
       dependencies,
       requiresStagedCommit,
       recoveringUnsafeTraffic,
       workerActions,
-      workerKeys,
       workerDeploymentSecrets,
       zoneId,
       now,
@@ -764,7 +797,60 @@ export async function installPlatform(
       ids,
       runParallelPinnedPlatformWrangler,
       runPinnedPlatformWrangler,
-    });
+    };
+    const beginWorkerCutover = async () => {
+      state.workerCutoverGeneration = nextWorkerCutoverGeneration(state.manifest);
+      if (state.workerSecretUpdateIntent) {
+        // Keep this authorized intent resumable on either side of the next
+        // manifest checkpoint before binding it to the new generation.
+        state.workerSecretUpdateIntent = { ...state.workerSecretUpdateIntent, generation: null };
+        writePendingInstallationSecrets(
+          state.manifest,
+          secretCheckpoint(state.secrets, state.workerSecretUpdateIntent),
+        );
+        state.manifest = recordWorkerSecretUpdateState(
+          state.manifest,
+          state.workerCutoverGeneration,
+          'pending',
+          state.workerSecretUpdateIntent.id,
+          now(),
+        );
+        writeInstallationManifest(state.manifest);
+        await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
+        state.workerSecretUpdateIntent = {
+          ...state.workerSecretUpdateIntent,
+          generation: state.workerCutoverGeneration,
+        };
+        writePendingInstallationSecrets(
+          state.manifest,
+          secretCheckpoint(state.secrets, state.workerSecretUpdateIntent),
+        );
+      }
+    };
+    await beginWorkerCutover();
+    if (schedulerConfigs) {
+      const generation = state.workerCutoverGeneration;
+      await uploadInstallationWorkers({
+        ...uploadOptions,
+        workerKeys: ['api'],
+        configs: schedulerConfigs,
+        requiresStagedCommit: true,
+        provisionsDurableObject: true,
+      });
+      state.manifest = recordWorkerCutoverResolution(
+        state.manifest,
+        generation,
+        'committed',
+        now(),
+      );
+      state.manifest = recordWorkerTrafficState(state.manifest, generation, false, now());
+      // A later rollback can restore only this maintenance version.
+      restoredPublicEndpoints = false;
+      writeInstallationManifest(state.manifest);
+      await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
+      await beginWorkerCutover();
+    }
+    await uploadInstallationWorkers({ ...uploadOptions, workerKeys });
     // Second pass: the old API may have saved settings to the database only while
     // the Workers were uploading.
     await publishInstallationAiLogging({
@@ -1090,7 +1176,7 @@ export async function installPlatform(
       dependencies,
       workerTrafficGuarded,
       authenticationProtocolTransition,
-      previousPublicEndpoints,
+      previousPublicEndpoints: restoredPublicEndpoints,
       operationStarted,
       now,
       writeRemoteInstallationCheckpoint,

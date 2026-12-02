@@ -36,6 +36,11 @@ export function securityOn(env: TestEnv, capabilities: Record<string, boolean> =
   };
 }
 
+/** The bindings with the security audits capability off (hosted has it on). */
+export function securityOff(env: TestEnv): TestEnv {
+  return securityOn(env, { securityAudits: false });
+}
+
 /** A scheduler namespace whose stub answers `fetch` with ok, plus the given methods. */
 export function schedulerStub(
   methods: Record<string, unknown> = {},

@@ -174,7 +174,9 @@ function FindingRow({
           <Detail label="Evidence" value={finding.evidence} />
           <Detail label="Conditions" value={finding.conditions} />
           <Detail label="Suggested fix" value={finding.fix} />
-          {finding.state === 'resolved' && <p>Resolved as {text(finding.resolution)}.</p>}
+          {finding.state === 'resolved' && (
+            <p>Resolved as {text(finding.resolution).split('_').join(' ')}.</p>
+          )}
           <FindingForms finding={finding} projectId={projectId} role={role} />
         </div>
       </details>

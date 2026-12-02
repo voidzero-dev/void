@@ -174,18 +174,6 @@ describe('scheduled()', () => {
     await expect(scheduled(mockController, makeBindings(env), mockCtx)).resolves.toBeUndefined();
   });
 
-  it('backfills userId into routing entries', async () => {
-    const { id } = await createTestUser(env.db, 'backfill', 'github', undefined, 'free');
-    const proj = await createTestProject(env.db, id);
-    // Old routing entry without userId
-    await env.ROUTING.put(proj.slug, JSON.stringify({ worker: 'test', projectId: proj.id }));
-
-    await scheduled(mockController, makeBindings(env), mockCtx);
-
-    const routing = JSON.parse((await env.ROUTING.get(proj.slug))!);
-    expect(routing.userId).toBe(id);
-  });
-
   it('does not overwrite existing userId in routing entries', async () => {
     const { id } = await createTestUser(env.db, 'existing', 'github', undefined, 'free');
     const proj = await createTestProject(env.db, id);
@@ -201,14 +189,20 @@ describe('scheduled()', () => {
     expect(routing.userId).toBe('existing-user-id');
   });
 
-  it('processes multiple batches of users', async () => {
+  it('backfills routing entries across multiple batches of users', async () => {
+    const owners = new Map<string, string>();
     for (let i = 0; i < 55; i++) {
       const { id } = await createTestUser(env.db, `batchuser${i}`, 'github', undefined, 'free');
       const proj = await createTestProject(env.db, id);
       await env.ROUTING.put(proj.slug, JSON.stringify({ worker: 'test', projectId: proj.id }));
+      owners.set(proj.slug, id);
     }
 
-    await expect(scheduled(mockController, makeBindings(env), mockCtx)).resolves.toBeUndefined();
+    await scheduled(mockController, makeBindings(env), mockCtx);
+
+    for (const [slug, userId] of owners) {
+      expect(await env.ROUTING.get(slug, 'json'), slug).toMatchObject({ userId });
+    }
   });
 
   // The hourly scheduled fallback best-effort re-pokes BUILD_SCHEDULER whenever

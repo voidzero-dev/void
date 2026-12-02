@@ -1,4 +1,4 @@
-import { defaultSecurityBudgets } from '@void/platform/security-policy';
+import { defaultSecurityBudgets, defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicyBudgets } from '@void/platform/security-policy';
 import { expect, it } from 'vite-plus/test';
 import {
@@ -9,9 +9,12 @@ import {
 } from '../../src/security/budget.ts';
 import {
   admitModelCall,
+  readModelCallFailure,
+  recordModelCallFailure,
   SECURITY_CF_CALLS_PER_MINUTE,
   SECURITY_SESSION_CALL_LIMIT,
 } from '../../src/security/call-ledger.ts';
+import type { ModelCallFailureReason } from '../../src/security/call-ledger.ts';
 import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 
 function budgets(overrides: Partial<SecurityPolicyBudgets> = {}): SecurityPolicyBudgets {
@@ -43,9 +46,22 @@ it.each([
   );
 });
 
-it('reserves the worst case of one scan at list price (spec §16.1)', () => {
-  const limits = { maxInputTokens: 600_000, maxOutputTokens: 60_000 };
-  expect(securityScanReserveNano('anthropic/claude-opus-5.5', limits)).toBe(3_600_000_000);
+it('computes the automatic and explicit scan reserves', () => {
+  const { limits } = defaultSecurityPolicy();
+  const deepseek = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+  for (const [maxInputTokens, expected] of [
+    [600_000, 324_000_000],
+    [1_200_000, 504_000_000],
+    [2_000_000, 504_000_000],
+  ]) {
+    expect(securityScanReserveNano(deepseek, { ...limits, maxInputTokens })).toBe(expected);
+  }
+  expect(securityScanReserveNano(deepseek, limits)).toBe(504_000_000);
+  expect(securityScanReserveNano('@cf/zai-org/glm-5.3', limits)).toBe(2_208_000_000);
+  expect(securityScanReserveNano('anthropic/claude-opus-5.5', limits)).toBe(7_200_000_000);
+  expect(securityScanReserveNano('@cf/zai-org/glm-5.3', { ...limits, maxScanUsd: 2.58 })).toBe(
+    2_580_000_000,
+  );
   expect(securityScanReserveNano('anthropic/claude-sonnet-5.5', limits)).toBeNull();
 });
 
@@ -73,4 +89,29 @@ it('stops the 41st call of a session and rate-limits @cf calls per model', async
     waitMs: 6000,
   });
   await expect(admitModelCall(storage, { ...cf, now: 6000 })).resolves.toMatchObject({ ok: true });
+});
+
+it.each([
+  [['spend', 'upstream'], 'spend', 1],
+  [['tokens', 'rate_wait'], 'tokens', 1],
+  [['upstream', 'spend'], 'spend', 2],
+  [['spend', 'spend'], 'spend', 2],
+  [['spend', 'session_calls'], 'session_calls', 2],
+  [['upstream', 'refused'], 'refused', 2],
+  // A monthly cap or credits can free up, so a later failure replaces those stops.
+  [['budget', 'upstream'], 'upstream', 2],
+  [['credits', 'rate_wait'], 'rate_wait', 2],
+  // A newer stop of any kind still replaces a limit stop.
+  [['spend', 'credits'], 'credits', 2],
+  [['tokens', 'budget'], 'budget', 2],
+] as const)('the ledger keeps a stop over later failures: %j', async (reasons, reason, at) => {
+  const { storage } = memoryDurableStorage();
+  for (const [index, failure] of (reasons as ReadonlyArray<ModelCallFailureReason>).entries()) {
+    await recordModelCallFailure(storage, 'ss_1', 1, {
+      reason: failure,
+      httpStatus: 429,
+      at: index + 1,
+    });
+  }
+  expect(await readModelCallFailure(storage, 'ss_1', 1)).toMatchObject({ reason, at });
 });

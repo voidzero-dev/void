@@ -28,22 +28,29 @@ vp test run
 
 The normal Void Cloud deployment script deploys the proxy first, then the email gateway, then applies PostgreSQL migrations and deploys the API, followed by the tail, dispatch, and dashboard Workers. The email gateway goes first so it can already relay requests from pages the new API serves, such as the email confirmation form. The first email rollout uses the separate order in [Configure the shared mail zone](#configure-the-shared-mail-zone). The API hosts the build scheduler and build-container Durable Objects. The optional dashboard uses the API for authentication and is deployed after the API it depends on.
 
-The `deploy` and `deploy:staging` scripts in `platform/package.json` target these existing hosted environments. Forks should use `void platform upgrade --runtime` as described in [source deployment](../../docs/guide/platform/development/runtime.md#deploying-source-builds-from-ci).
+The `deploy` and `deploy:staging` scripts in `platform/package.json` target these existing hosted environments. Forks should use `void platform upgrade --runtime` as described in [source deployment](development/runtime.md#deploying-source-builds-from-ci).
 
 ### GitHub Actions
 
-| Workflow                      | Purpose                                                      |
-| ----------------------------- | ------------------------------------------------------------ |
-| `platform-ci.yml`             | Source validation and database schema compatibility checks   |
-| `platform-deploy.yml`         | Production deployment from `prod`                            |
-| `platform-deploy-staging.yml` | Staging deployment from `main`                               |
-| `platform-smoke-test.yml`     | Deploy and exercise a disposable kitchen-sink app in staging |
+| Workflow                               | Purpose                                                           |
+| -------------------------------------- | ----------------------------------------------------------------- |
+| `platform-ci.yml`                      | Source validation and database schema compatibility checks        |
+| `platform-deploy.yml`                  | Production deployment from `prod`                                 |
+| `platform-deploy-staging.yml`          | Staging deployment from `main`                                    |
+| `platform-smoke-test.yml`              | Deploy and exercise a disposable kitchen-sink app in staging      |
+| `platform-security-scanner-images.yml` | Publish the Engine A / C security scanner images to ghcr (manual) |
 
 These deployment and smoke-test workflows target Void Cloud, from `prod` for production or `main` for staging, with `VOID_PLATFORM_DEPLOY_ENABLED=true`. They use the `Prod` and `Staging` GitHub environments. Restrict those environments to the same refs and appropriate reviewers, and keep deployment credentials in environment secrets. Forks use their own source-runtime release workflow.
 
 Both deploy workflows serialize deployments without cancelling an active rollout. Advancing `prod` requests a production deployment. A failed or interrupted deployment needs inspection before another rollout, particularly when database migrations already ran.
 
 Hosted API and email gateway deploys report the release version from `packages/platform/package.json` as `PLATFORM_VERSION`. The `void` CLI refuses platforms older than its minimum platform version, so release in this order: advance `prod` and wait for the production deployment to succeed, then push the release tag that publishes the npm packages.
+
+When `platform/packages/security-scanner` changes, also before advancing `prod`:
+
+1. Run "Publish Security Scanner Images" with `gh workflow run platform-security-scanner-images.yml --ref main`.
+2. Commit the two digests from the run summary to `platform/packages/api/src/security/scanner-images.json`.
+3. After staging deploys that commit, run the security smoke test against staging: `node platform/scripts/security-smoke-test.ts` (see [its README](../scripts/security-smoke-test.md)).
 
 Consult the workflow files for their current inputs. Store credentials in the
 selected GitHub environment and the deployment owner's secret manager. Keep
@@ -138,7 +145,7 @@ The API and proxy share their JWT signing configuration. Change it as a coordina
 
 The GitHub App used to build connected repositories is separate from the OAuth application used for platform sign-in. Its repository permissions are Contents read, Metadata read, Pull requests read, and Checks write. With security audits on, the API also publishes a `Void Security Audit` check run (always `neutral`, counts only). Its pull request comment needs Pull requests write; with read only, the API skips the comment and still publishes the check.
 
-Subscribe to `push`, `installation`, `installation_repositories`, `pull_request`, `workflow_run`, `check_run`, and `check_suite`. The last two subscriptions deliver requests from GitHub's rerun buttons; granting Checks write alone does not enable those events. An API hostname protected by Access cannot receive these deliveries. Deploy the optional ingress described in [Platform Development](../../docs/guide/platform/development/runtime.md#optional-github-webhook-ingress-for-access-protected-apis) and set the App webhook URL to that environment's isolated `/github` endpoint. Keep `/webhooks/github` only for an API origin that is not Access-protected.
+Subscribe to `push`, `installation`, `installation_repositories`, `pull_request`, `workflow_run`, `check_run`, and `check_suite`. The last two subscriptions deliver requests from GitHub's rerun buttons; granting Checks write alone does not enable those events. An API hostname protected by Access cannot receive these deliveries. Deploy the optional ingress described in [Platform Development](development/runtime.md#optional-github-webhook-ingress-for-access-protected-apis) and set the App webhook URL to that environment's isolated `/github` endpoint. Keep `/webhooks/github` only for an API origin that is not Access-protected.
 
 GitHub issues a PKCS#1 private key. The API expects PKCS#8:
 
@@ -147,6 +154,22 @@ openssl pkcs8 -topk8 -nocrypt -in github-app-pkcs1.pem -out github-app-pkcs8.pem
 ```
 
 Container builds use the configured `BuildManager` or `BuildManagerLarge` class for the project's plan. GitHub Actions builds run in the repository's Actions environment and authenticate through `/auth/github-oidc`. Follow build logs with `void platform build logs <build-id> --follow`.
+
+## Security audits on Void Cloud
+
+Hosted has the `securityAudits` capability on. Scan defaults to Off; an admin sets it on the admin Security page. The first move away from Off runs the probe and creates the scanner (controller Worker, gate, copy namespace, container apps, image copies). This can take a few minutes; the page waits for it.
+
+The runtime `CF_API_TOKEN` needs:
+
+| Permission                                                                | Used for                                                                                |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Account → Containers → Edit, Account → Cloudchamber → Edit                | Container apps, image preparation, registry credentials for the Engine A / C image copy |
+| Account → Workers Scripts → Edit                                          | Controller Worker, copy sandbox, dispatch namespace, gate and runtime copy scripts      |
+| Account → D1 → Edit, Workers KV Storage → Edit, Workers R2 Storage → Edit | Runtime copy stores, the live D1 schema read, and the hourly copy sweep                 |
+| Account → Workers AI → Read                                               | `openai/*` and `anthropic/*` calls through AI Gateway (`/ai/v1`)                        |
+| Account → Account Analytics → Read                                        | Gateway cost of ended scans (GraphQL)                                                   |
+
+`@cf/*` models use the API Worker's `AI` binding. Engines A and C (`anthropic/*`, `openai/*`) also need Unified Billing credits on the account or saved BYOK keys. The pull request comment needs the GitHub App permission described in [GitHub Deployment Integration](#github-deployment-integration).
 
 ## Email
 
@@ -229,7 +252,7 @@ cloudflared access login https://api.staging.void.cloud
 
 Automation uses `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The staging API receives them as `CF_ACCESS_CLIENT_ID_STAGING` and `CF_ACCESS_CLIENT_SECRET_STAGING` so trusted build deployment steps can reach the staging API. Rotate the Access credential, protected-environment secrets, and API Worker secrets together. Update any other automation using the old pair.
 
-These CLI Access helpers recognize Void Cloud staging hosts. They are not a general Access configuration mechanism for a self-hosted platform. The dashboard's source-development helper supports an explicit API origin; see [Platform Development](../../docs/guide/platform-development.md).
+These CLI Access helpers recognize Void Cloud staging hosts. They are not a general Access configuration mechanism for a self-hosted platform. The dashboard's source-development helper supports an explicit API origin; see [Platform Development](development/README.md).
 
 ## Health and Smoke Tests
 

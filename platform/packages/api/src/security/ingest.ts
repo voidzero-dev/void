@@ -633,7 +633,7 @@ export async function ingestSecurityScanResult(
 ): Promise<SecurityIngestResult> {
   const now = options.now ?? Date.now();
   const noModelRun = options.noModelRun ?? null;
-  const status: SecurityParsedStatus = noModelRun
+  let status: SecurityParsedStatus = noModelRun
     ? {
         status: 'succeeded',
         reason: null,
@@ -642,6 +642,16 @@ export async function ingestSecurityScanResult(
         engineVersion: null,
       }
     : parseRunnerStatus(report.status, scanId, attempt);
+  if (status.status === 'incomplete' && status.reason === 'token_cap') {
+    try {
+      const failure = await securityScheduler(env).modelCallFailure(scanId, attempt);
+      if (failure?.reason === 'spend') {
+        status = { ...status, reason: 'spend_cap' };
+      }
+    } catch {
+      // Keep the runner's `token_cap` reason when the ledger is unavailable.
+    }
+  }
 
   // A container or controller failure gets one more attempt (spec §6.2).
   if (

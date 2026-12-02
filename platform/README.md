@@ -12,7 +12,7 @@ across upgrades.
 
 Start with [Self-host a Void Platform](../docs/guide/self-hosted-platform.md) to
 install it, [Platform Administration](../docs/guide/platform-administration.md) to
-operate it, or [Platform Development](../docs/guide/platform-development.md) to
+operate it, or [Platform Development](meta/development/README.md) to
 work on a fork. The dashboard and managed builds are optional source components;
 they are not provisioned by the core installer.
 
@@ -74,7 +74,7 @@ Open `http://localhost:8787/admin/`. To work on the dashboard, start it separate
 vp run --filter @voidcloud/dashboard dev
 ```
 
-The [development guide](../docs/guide/platform-development.md) explains the local
+The [development guide](meta/development/README.md) explains the local
 configuration, fork CI, schema changes, and how to deploy a source-built runtime
 into your own installation.
 

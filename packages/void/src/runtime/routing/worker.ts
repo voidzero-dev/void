@@ -1,12 +1,13 @@
 import { redirectToHttps } from '@void/edge';
 import type { ExecutionContext } from 'hono';
+import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
 
-export type AssetBinding = { fetch: (request: Request) => Promise<Response> };
+export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
 export type AssetFallbackOptions = {
   assetsDir?: string;

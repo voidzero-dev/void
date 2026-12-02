@@ -31,7 +31,12 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { saveSecurityPolicy, securityBindings, seedProtectedProject } from './security-fixtures.ts';
+import {
+  saveSecurityPolicy,
+  securityBindings,
+  securityOff,
+  seedProtectedProject,
+} from './security-fixtures.ts';
 
 let env: TestEnv;
 let onEnv: TestEnv;
@@ -165,7 +170,9 @@ describe('enqueue in the go-live transaction (I1)', () => {
     await savePolicy(kind === 'policy' ? 'disabled' : 'all');
     const { project } = await setup();
     const deployment = await createTestDeployment(env.db, project.id);
-    expect(await enqueue(project.id, deployment.id, kind === 'off' ? env : onEnv)).toBeNull();
+    expect(
+      await enqueue(project.id, deployment.id, kind === 'off' ? securityOff(env) : onEnv),
+    ).toBeNull();
     expect(await scans(project.id)).toEqual([]);
   });
 
@@ -291,7 +298,7 @@ describe('real deploys', () => {
 
   it('nothing changes with the capability off (I13)', async () => {
     await savePolicy('all');
-    const { project, operation } = await deployQueued(env);
+    const { project, operation } = await deployQueued(securityOff(env));
     expect(operation).toMatchObject({ inputs_deleted: true });
     expect(await scans(project.id)).toEqual([]);
     expect(pokes).toBe(0);
