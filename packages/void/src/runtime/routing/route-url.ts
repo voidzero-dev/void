@@ -176,36 +176,37 @@ type NamedRouteQueryKeys<P> = P extends keyof PageQueryMap
 type ClosedRouteQueryPath<P> = P extends keyof PageQueryMap
   ? string extends QueryKeys<PageQueryMap[P]['input']>
     ? never
-    : P
-  : never;
-type QueryFieldValue<T, K> = T extends object ? (K extends keyof T ? T[K] : never) : never;
-type SharedQueryFieldValue<P, K> = (
-  P extends RoutePath
-    ? (value: QueryFieldValue<NonNullable<RouteQueryOptionsForPath<P>['query']>, K>) => void
-    : never
-) extends (value: infer Value) => void
-  ? Value
+    : number extends QueryKeys<PageQueryMap[P]['input']>
+      ? never
+      : P
   : never;
 
-// Keep required fields and unions while removing an index signature if any
-// possible destination uses a closed schema.
-type NarrowRouteQuery<P, Q, Keys = NamedRouteQueryKeys<P>> = Q extends object
-  ? Pick<Q, Keys & keyof Q> & { [K in Keys & keyof Q]?: SharedQueryFieldValue<P, K> }
+// Narrow each branch first so a dictionary's value types stay correlated. A
+// field is only required when the schema names it explicitly.
+type NarrowRouteQuery<Q, Keys extends PropertyKey> = Q extends object
+  ? Pick<Q, Keys & NamedQueryKeys<Q>> & { [K in Keys]?: K extends keyof Q ? Q[K] : never }
   : Q;
-type RouteQueryForPaths<P, Q> = [ClosedRouteQueryPath<P>] extends [never]
-  ? Q
-  : NarrowRouteQuery<P, Q>;
+type NarrowRouteQueryOptions<Options, Keys extends PropertyKey> = {
+  [K in keyof Options]: NarrowRouteQuery<Options[K], Keys>;
+};
+type RouteQueryOptionsForPaths<P, Paths = P> = P extends RoutePath
+  ? [Paths] extends [P]
+    ? RouteQueryOptionsForPath<P>
+    : [ClosedRouteQueryPath<Paths>] extends [never]
+      ? RouteQueryOptionsForPath<P>
+      : NarrowRouteQueryOptions<RouteQueryOptionsForPath<P>, NamedRouteQueryKeys<Paths>>
+  : never;
 
 // The query must work for every possible path. Keep unions within each schema.
-type RouteQueryOptions<P> = (
-  P extends RoutePath ? (options: RouteQueryOptionsForPath<P>) => void : never
+type RouteQueryOptions<P, AllPaths = P> = (
+  P extends RoutePath ? (options: RouteQueryOptionsForPaths<P, AllPaths>) => void : never
 ) extends (options: infer Options) => void
-  ? { [K in keyof Options]: RouteQueryForPaths<P, Options[K]> }
+  ? Options
   : never;
 
 export type RouteOptions<P extends RoutePath> = {
   hash?: string;
-  query?: RouteQueryForPaths<P, RouteQueryOptionsForPath<P>['query']>;
+  query?: RouteQueryOptionsForPaths<P>['query'];
 } & RouteQueryOptions<P> &
   ([RoutePathMap[P]] extends [never]
     ? { params?: never }

@@ -581,6 +581,35 @@ it('uses the closed query shape when another route in the union allows any key',
   expectClean(result, result);
 });
 
+it('preserves dictionary branches when a union destination narrows their keys', () => {
+  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
+    'pages/a.server.ts': pageWithSchema("Record<string, 'on'> | Record<string, 'off'>", '{}'),
+    'pages/b.server.ts': pageWithSchema("{ x: 'on' | 'off'; y: 'on' | 'off' }", '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "declare const path: '/a' | '/b';",
+      "routeUrl(path, { query: { x: 'on', y: 'on' } });",
+      "routeUrl(path, { query: { x: 'off', y: 'off' } });",
+      '// @ts-expect-error no branch of /a accepts mixed values',
+      "routeUrl(path, { query: { x: 'on', y: 'off' } });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('preserves numeric index signatures', () => {
+  const result = typecheck([page('/levels', 'levels.server.ts')], {
+    'pages/levels.server.ts': pageWithSchema("Record<number, 'on' | 'off'>", '{}'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "routeUrl('/levels', { query: { 0: 'on' } });",
+      '// @ts-expect-error invalid is outside the allowed values',
+      "routeUrl('/levels', { query: { 0: 'invalid' } });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
 it('only accepts null for query fields that can be omitted', () => {
   const result = typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema('{ q: string | null; detail?: string | null }', '{}'),
