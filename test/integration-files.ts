@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { integrationTimings } from './integration-timings.ts';
 
@@ -26,13 +26,22 @@ export function listIntegrationTestFiles(workspaceRoot: string): Array<string> {
 // A cached task's inputs include the files it touches while loading the root config, which
 // calls this. A recursive `readdirSync` stats every entry, so each integration test file became
 // an input of every cached test task and one edited file reran them all. Typed directory
-// entries come from the listings alone.
+// entries come from the listings alone. Only a symbolic link needs a stat, to follow a linked
+// directory as Vitest does.
 function listTestFiles(workspaceRoot: string, dir: string): Array<string> {
   return readdirSync(join(workspaceRoot, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) {
+    if (entry.isDirectory() || (entry.isSymbolicLink() && isDirectory(join(workspaceRoot, path)))) {
       return listTestFiles(workspaceRoot, path);
     }
-    return entry.isFile() && entry.name.endsWith('.test.ts') ? [path] : [];
+    return entry.name.endsWith('.test.ts') ? [path] : [];
   });
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }

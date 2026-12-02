@@ -1,12 +1,12 @@
 import { globSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { dirname } from 'node:path/posix';
 import { fileURLToPath } from 'node:url';
 import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { defineConfig } from 'vite-plus';
 import { integrationTestDirs, listIntegrationTestFiles } from './test/integration-files.ts';
 import { SuiteSequencer } from './test/sequencer.ts';
 import { chunkTestFiles } from './test/test-chunks.ts';
+import { otherTestFileExclusions } from './test/test-task-inputs.ts';
 
 const typeScriptTestFiles = [
   '**/*.{test,spec,integration,e2e}.{ts,tsx,mts,cts}',
@@ -120,11 +120,7 @@ const testFiles = {
   platform: globTestFiles(platformTestGlobs),
   integration: listIntegrationTestFiles(import.meta.dirname),
 };
-const testFilesByDirectory = new Map<string, Array<string>>();
-for (const file of Object.values(testFiles).flat()) {
-  const directory = dirname(file);
-  testFilesByDirectory.set(directory, [...(testFilesByDirectory.get(directory) ?? []), file]);
-}
+const excludeOtherTestFiles = otherTestFileExclusions(Object.values(testFiles).flat());
 
 // The files a cached test task reads are its inputs. Two trees are left out: Node's compile
 // cache, which every run rewrites, and the temporary playground copies. A copy is made from
@@ -132,22 +128,13 @@ for (const file of Object.values(testFiles).flat()) {
 //
 // Other tasks' test files are left out too. A Pages build hashes every file of the workspace
 // packages the app links, test files included, so an edit to any test file would rerun each test
-// that builds an app. A test therefore must not depend on the contents of another test file. A
-// negative glob would also drop the task's own files, which no later pattern restores, so a
-// directory that holds them names its other files one by one, and every other directory takes one
-// glob.
+// that builds an app. A test therefore must not depend on the contents of another test file.
 function testTaskInput(files: Array<string>) {
-  const own = new Set(files);
-  const otherTestFiles = [...testFilesByDirectory].flatMap(([directory, directoryFiles]) =>
-    files.some((file) => file.startsWith(`${directory}/`))
-      ? directoryFiles.filter((file) => !own.has(file))
-      : [`${directory}/*.test.ts`],
-  );
   return [
     { auto: true },
     '!node_modules/.cache/**',
     '!playground-local/**',
-    ...otherTestFiles.map((pattern) => `!${pattern}`),
+    ...excludeOtherTestFiles(files),
   ];
 }
 
