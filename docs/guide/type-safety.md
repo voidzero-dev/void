@@ -238,7 +238,7 @@ const { slug } = c.req.param() as PageParams<'/posts/[slug]'>;
 
 ### Page query
 
-A loader can validate its query with `defineHandler.withValidator({ query })`. Exporting the schema as `query` also types the page's links:
+Suppose a payments page can show paid or pending invoices. Export its `query` schema to type links to the page, and pass the schema to the loader to validate incoming requests:
 
 ```ts
 // pages/admin/payments.server.ts
@@ -251,8 +251,6 @@ export const query = z.object({
   page: z.coerce.number().default(1),
 });
 
-// Publish the validated values to the page. Leave this out and the browser
-// only receives the request's raw query strings.
 export const exposeQuery = true;
 
 export const loader = defineHandler.withValidator({ query })(async (c, { query }) => {
@@ -260,7 +258,7 @@ export const loader = defineHandler.withValidator({ query })(async (c, { query }
 });
 ```
 
-`routeUrl()`, `router.visit()`, and `c.redirect()` check query values and required keys against that schema. Inline query objects also catch unknown keys:
+Links to `/admin/payments` now require a `status`. TypeScript checks the query in `routeUrl()`, `router.visit()`, and `c.redirect()`, including misspelled keys in inline objects:
 
 ```ts
 import { routeUrl } from 'void/routes';
@@ -273,11 +271,9 @@ routeUrl('/admin/payments'); // Type error: `status` is required
 
 If the destination can be one of several routes with different query schemas, narrow the path before passing a query to `routeUrl()`.
 
-The loader receives a string for a key that appears once and an array for repeated keys. A link that supplies a value for an array-only key needs at least two values. For filters that accept a single value too, let the schema accept both a string and an array and normalize them to the output you want.
+A URL such as `?tag=books` gives the validator a string; `?tag=books&tag=music` gives it an array. For filters that allow one or more tags, accept both forms in the schema. An array-only query field requires at least two values in a link.
 
-When a route has `.dev` and `.prod` pages, `void prepare` generates types that check links against both schemas. A dev server or production build uses the schema for its environment.
-
-Read the values the loader validated with `usePageQuery()` in a regular page or its layouts, passing the page pattern to type it. Pass values to island components as props.
+With `exposeQuery = true`, the page and its layouts can read the validated values with `usePageQuery()`. Pass the page pattern to get its output type. Pass the values to islands as props.
 
 ```ts
 import { usePageQuery, useRouter } from '@void/react'; // @void/vue, @void/svelte, @void/solid
@@ -294,13 +290,11 @@ function showPending() {
 }
 ```
 
-The result is typed by the schema's output, so a coerced `page` is a number here even though the URL only carries text. Spreading it into a navigation changes one filter and keeps the rest.
+For `?status=paid`, `query.page` is the number `1` from the schema. Without `exposeQuery`, or if the schema doesn't return a plain object, the page sees the raw URL values instead.
 
-To publish validated values to the page, set `export const exposeQuery = true` and pass the exported `query` schema to `defineHandler.withValidator()`. The schema must return a plain object. Without the flag, or if the schema returns an array or a scalar, the page receives the raw query strings from its URL.
+On a prerendered page, `usePageQuery()` reflects the build: an empty query or the exposed schema defaults. Read `useRouter().query` if you need the visitor’s current URL.
 
-A prerendered page is built without a request query, so `usePageQuery()` returns the values its build had: empty, or the schema's defaults with `exposeQuery`. They match the props the page was built with. Read `useRouter().query` for what the address bar carries.
-
-A page without a query schema keeps accepting any `RouteQuery`, and `usePageQuery()` returns the request's query values as strings. Routes served by an HTTP handler are not checked, because one URL can serve several methods with different query schemas.
+Pages without a query schema accept any `RouteQuery`. HTTP handlers don't participate in page query typing. For `.dev` and `.prod` page variants, `void prepare` checks links against both schemas; a dev server or production build checks its own variant.
 
 ### Prerender paths
 

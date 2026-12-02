@@ -57,13 +57,11 @@ A scan starts when a deploy goes live. Rollbacks, failed deploys, and `preview-*
 
 Open a scan to see which files it reviewed. For example, `Changes since dpl_7c20 · source diff · 14 files · complete` means it reviewed 14 changed files since that deployment. For large changes you can also see which files are still waiting.
 
-A scan labeled `partial` did not review everything, and the label says why:
+A `partial` scan keeps its confirmed findings. Check its label to see what remains:
 
-- `backlog N files`: the files did not fit in one scan. The next scans review them first.
-- `dependencies not reviewed`: packages installed from a registry made up much of the code. Scans never review them.
-- `N files too large to read`, `not text`, or `with a path the scan cannot send`: those files stay unreviewed until you change them.
-
-Findings a partial scan confirmed are kept.
+- `backlog N files`: the next scans start with these files.
+- `dependencies not reviewed`: registry packages account for much of the code. The scanner skips them.
+- Files marked too large, non-text, or with an unsupported path need to change before the scanner can read them.
 
 Void reviews changed source when it’s available. Otherwise it reviews the built output mapped back to source. It skips lockfiles, binaries, and files such as private keys, and redacts stored secret values before sending code to the model. Keep your `pnpm-lock.yaml` or `package-lock.json` in the project so Void can identify and skip registry packages. Without a lockfile, the scan includes package code and reports `third-party-unverified`.
 
@@ -160,7 +158,9 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-A full scan names its model and its [spend limit](#scan-spend-limit), then asks first. Add `--client-assets` to also review the client bundles' sources, from the source maps deployed with them. Backfill handles up to 50 projects at a time; run it again for the rest. Only a few sweeps start each hour, so deploy scans keep moving. Fallback scans the same changes once more on the default `@cf` model when a third-party model refuses, times out, or returns unreadable output; it never sends code from a `@cf` scan to a third party. Sweeps and fallback are off by default. A deployment whose code is no longer stored cannot be scanned again until the project deploys. See [Findings and scans](/reference/cli/platform-security#findings-scans).
+Before confirming a full scan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
+
+Scheduled sweeps and fallback scans are off by default. Fallback retries a failed third-party scan once with the default Cloudflare model. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
 ## GitHub checks {#github-checks}
 
@@ -187,28 +187,17 @@ Both caps are off by default. The platform pays for scans separately from a plan
 
 ### Scan spend limit {#scan-spend-limit}
 
-Every scan has a spend limit, including when monthly caps are off. To start a scan, Void reserves that amount against the monthly caps that apply. Commands that start scans show it as the estimated cost.
-
-Before each model call, Void estimates what the call costs. If that is more than what is left of the limit, Void refuses the call. The scan ends as incomplete (spend limit reached) and keeps the findings it has confirmed. A call can cost more than its estimate, so a scan can go over its limit.
-
-Spending counts cached input at the model's cached price. Only DeepSeek and GLM have one. For the other models, cached input counts at full price.
-
-By default, the limit is the model's list price for the smaller of the input-token limit and 1.2 million tokens, plus the output-token limit. For Anthropic models, the limit prices input at 1.25 times the list price, the rate for a 5-minute cache write. With the default token settings this is $0.504 for DeepSeek, $2.208 for GLM and $8.40 for Opus. The input-token limit counts cached input in full and defaults to 10 million. To set one limit for every model, from $0.01 to $12:
+Use `--scan-usd` to set how much one scan can spend, even if you haven't set a monthly cap. For example, set a $2.50 limit across all models:
 
 ```sh
 void platform security limits --scan-usd 2.50
-void platform security limits --scan-usd auto   # back to the default
 ```
 
-Turning scans on saves the token limits, and upgrading doesn't change saved values. An installation that turned scans on when the default was 1.2 million input tokens keeps that limit until you raise it:
+Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete and keeps its findings. The final cost can exceed the limit if a call costs more than estimated.
 
-```sh
-void platform security limits --scan-input-tokens 10000000
-```
+Choose a limit from $0.01 to $12, or pass `--scan-usd auto` to price the configured input and output allowances. The automatic limit counts up to 1.2 million input tokens. For Anthropic models, both the automatic limit and each call estimate use the 5-minute cache-write rate (1.25 times the input list price). With the default token settings, the Opus scan limit is $8.40.
 
-A saved input-token limit above 1.2 million no longer raises the default spend limit. For example, a DeepSeek policy with 2 million input tokens and the default output limit goes from $0.744 to $0.504. Set `--scan-usd` to keep a higher limit.
-
-The same applies to the model-call limit and the scan timeout. An installation that turned scans on when the defaults were 80 calls and 20 minutes keeps them, so a first scan of a whole app can end as incomplete (call limit reached) or time out. Raise both to the current defaults:
+Upgrades preserve your saved scan limits. If scans stop early, check which limit they reached before changing it. For example, to allow up to 500 calls and an hour per scan:
 
 ```sh
 void platform security limits --scan-calls 500 --scan-timeout 60

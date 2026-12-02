@@ -198,7 +198,7 @@ describe('processUsageEventBatch — sandbox events', () => {
           browserMs: 1250,
         },
       ],
-      undefined,
+      [Date.UTC(2026, 11, 1, 0, 0, 1)],
       'proxy-browser',
     );
 
@@ -207,7 +207,15 @@ describe('processUsageEventBatch — sandbox events', () => {
     expect(stubFetch).toHaveBeenCalledTimes(1);
     expect(await fetchCalls(stubFetch)[0][0].json()).toMatchObject({
       userId: 'u1',
-      events: [{ projectId: 'p1', userId: 'u1', slug: 'slug-p1', browserMs: 1250 }],
+      events: [
+        {
+          projectId: 'p1',
+          userId: 'u1',
+          slug: 'slug-p1',
+          browserMs: 1250,
+          enqueuedAt: Date.UTC(2026, 11, 1, 0, 0, 1),
+        },
+      ],
     });
     expect(batch.calls.ackAll).toBe(1);
   });
@@ -360,7 +368,11 @@ describe('processUsageEventBatch — trusted provenance', () => {
 
     expect(getUserMock).toHaveBeenCalledWith(expect.anything(), 'owner');
     const payload = await fetchCalls(stubFetch)[0][0].json<{ events: Array<UsageEvent> }>();
-    expect(payload.events[0]).toMatchObject({ userId: 'owner', slug: 'canonical-slug' });
+    expect(payload.events[0]).toMatchObject({
+      userId: 'owner',
+      slug: 'canonical-slug',
+      enqueuedAt: batch.messages[0].timestamp.getTime(),
+    });
     expect(batch.calls.ackAll).toBe(1);
   });
 
@@ -577,8 +589,9 @@ describe('processUsageEventBatch — 5xx alert window', () => {
       events: Array<UsageEvent>;
     }>();
     expect(counterBody.events).toEqual(
-      platformFailures.map((event) => ({
+      platformFailures.map((event, index) => ({
         ...event,
+        enqueuedAt: batch.messages[index].timestamp.getTime(),
         currentOwner: true,
         ownershipStartedAt: '2020-01-01T00:00:00.000Z',
       })),

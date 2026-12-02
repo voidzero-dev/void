@@ -18,7 +18,7 @@ function plainProject(): string {
 }
 
 function imageProject(voidConfig: Record<string, unknown> = {}): string {
-  return createVoidProject(voidConfig, { 'routes/og.ts': imageRoute });
+  return createVoidProject({ worker: {}, ...voidConfig }, { 'routes/og.ts': imageRoute });
 }
 
 afterEach(() => {
@@ -58,6 +58,20 @@ describe('mergeBindings inferred Browser Run binding', () => {
   ] as const)('adds BROWSER for a void/image import on %s', async (_name, env) => {
     const result = await resolveCloudflareConfig(imageProject(), {}, env);
     expect(result.browser).toEqual({ binding: 'BROWSER' });
+    expect(String(result.compatibility_date) >= '2026-03-24').toBe(true);
+  });
+
+  it('rejects an old pinned date for an image route but preserves it for other apps', async () => {
+    await expect(
+      resolveCloudflareConfig(
+        imageProject({ worker: { compatibility_date: '2026-03-23' } }),
+        {},
+        BUILD,
+      ),
+    ).rejects.toThrow(/compatibility_date.*2026-03-24/);
+    expect((await resolveCloudflareConfig(plainProject(), {}, BUILD)).compatibility_date).toBe(
+      '2026-02-24',
+    );
   });
 
   it('adds no binding to an app that does not import void/image', async () => {

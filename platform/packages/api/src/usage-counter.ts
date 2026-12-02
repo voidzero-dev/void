@@ -3,6 +3,7 @@ import {
   createDb,
   getUser,
   getProjectOwnershipPeriodsByProjectIds,
+  getOpenProjectOwnershipPeriodsByProjectIds,
   getProjectsByIds,
   suspendUser,
   unsuspendUserIfReason,
@@ -44,6 +45,8 @@ export type CounterState = {
   /** Latch for the per-project `browser-block` keys the proxy checks. */
   browserSuspended: boolean;
   projectSlugs: Record<string, string>; // projectId → slug
+  /** Plan whose Browser Run rate was last published for each owned project. */
+  publishedBrowserPlans: Record<string, string>;
   /** Start of the current ownership period for each actively owned project. */
   projectOwnershipStarts: Record<string, string>;
   /** Latest per-project AI readings for actively owned projects. */
@@ -113,6 +116,7 @@ export type UsageEvent = Readonly<{
   browserCallId?: string;
   /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
   browserMs?: number;
+  enqueuedAt?: number;
   /** Set by the API consumer after resolving the event's ownership period. */
   currentOwner?: boolean;
   /** Current ownership-period boundary, when `currentOwner` is true. */
@@ -175,6 +179,7 @@ function defaultState(): CounterState {
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
     projectSlugs: {},
+    publishedBrowserPlans: {},
     projectOwnershipStarts: {},
     projectNeurons: {},
     historicalNeurons: 0,
@@ -213,7 +218,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
   private async getState(): Promise<CounterState> {
     if (!this.state) {
       const stored = await this.ctx.storage.get<CounterState>('state');
-      // Backfill defaults so DOs with pre-sandbox state load cleanly.
+      // Existing counters may predate individual usage policies.
       this.state = stored
         ? {
             ...defaultState(),
@@ -227,6 +232,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     return {
       ...this.state,
       projectSlugs: { ...this.state.projectSlugs },
+      publishedBrowserPlans: { ...this.state.publishedBrowserPlans },
       projectOwnershipStarts: { ...this.state.projectOwnershipStarts },
       projectNeurons: { ...this.state.projectNeurons },
       historicalAiWindows: structuredClone(this.state.historicalAiWindows),
@@ -304,8 +310,8 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     if (request.method === 'POST' && path === '/init') {
       return this.handleInit(request);
     }
-    if (request.method === 'POST' && path === '/attach-project') {
-      return this.handleAttachProject(request);
+    if (request.method === 'POST' && (path === '/attach-project' || path === '/ensure-project')) {
+      return this.handleAttachProject(request, path === '/ensure-project');
     }
     if (request.method === 'POST' && path === '/detach-project') {
       return this.handleDetachProject(request);
@@ -339,22 +345,26 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     // A new counter can first see an interval after that interval has ended.
     // Its construction time is not the account's billing-period boundary.
-    if (!state.billingPeriodInitialized && body.billingPeriodStart) {
+    if (body.billingPeriodStart) {
       if (!Number.isFinite(Date.parse(body.billingPeriodStart))) {
         return Response.json({ error: 'invalid billing period' }, { status: 400 });
       }
-      state.billingPeriodStart = body.billingPeriodStart;
-      state.billingPeriodInitialized = true;
+      await this.syncBillingPeriod(state, body.billingPeriodStart, body.plan ?? state.plan);
     }
 
-    const incomingRequests = body.events.reduce((sum, e) => sum + e.requests, 0);
+    const periodStart = state.billingPeriodInitialized ? Date.parse(state.billingPeriodStart) : 0;
+    const receivedAt = Date.now();
+    const inCurrentPeriod = (event: UsageEvent) => (event.enqueuedAt ?? receivedAt) >= periodStart;
+    const incomingRequests = body.events.reduce(
+      (sum, event) => sum + (inCurrentPeriod(event) ? event.requests : 0),
+      0,
+    );
     state.totalRequests += incomingRequests;
 
     // The API-owned producer sends cumulative intervals with a stable start
     // per lease generation. A high watermark handles retries and out-of-order
     // delivery, while a new generation excludes idle time between leases.
-    const periodStart = state.billingPeriodInitialized ? Date.parse(state.billingPeriodStart) : 0;
-    const watermarkCutoff = Date.now() - SANDBOX_USAGE_RETENTION_MS;
+    const watermarkCutoff = receivedAt - SANDBOX_USAGE_RETENTION_MS;
     const watermarks = new Map<string, number>();
     let incomingSandboxSeconds = 0;
     for (const event of body.events) {
@@ -390,11 +400,16 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.totalSandboxSeconds += incomingSandboxSeconds;
 
     // Each Quick Action is billed once. Its receipt commits with the totals.
-    const receivedAt = Date.now();
     for (const event of body.events) {
       const callId = event.browserCallId;
       const ms = event.browserMs;
-      if (!callId || typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms <= 0) {
+      if (
+        !callId ||
+        typeof ms !== 'number' ||
+        !Number.isSafeInteger(ms) ||
+        ms <= 0 ||
+        !inCurrentPeriod(event)
+      ) {
         continue;
       }
       const key = await browserReceiptKey(callId);
@@ -474,7 +489,13 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       state.sandboxRuntimeSuspended = true;
     }
 
-    if (evaluateBrowserRuntimeLimit(state, limits) && !state.browserSuspended) {
+    if (state.browserSuspended) {
+      await settleWrites(
+        [...approvedAttachments].map((id) =>
+          setProjectUsageBlock(this.env.ROUTING, getDb(), 'browser', id, body.userId, true),
+        ),
+      );
+    } else if (evaluateBrowserRuntimeLimit(state, limits)) {
       const ownedProjects = await this.ownedProjects(getDb(), state.projectSlugs, body.userId);
       await settleWrites(
         ownedProjects.map((project) =>
@@ -552,6 +573,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       billingPeriodStart: string;
       projectSlugs: Record<string, string>;
       projectOwnershipStarts?: Record<string, string>;
+      deferPolicyPublication?: boolean;
       userId?: string;
     }>();
     const incomingPeriodStart = Date.parse(body.billingPeriodStart);
@@ -574,6 +596,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     await this.syncBillingPeriod(state, body.billingPeriodStart, body.plan);
     await this.retainTransferredProjectWindows(db, state, removedProjectIds);
     state.projectSlugs = { ...body.projectSlugs };
+    state.publishedBrowserPlans = {};
     state.projectOwnershipStarts = Object.fromEntries(
       Object.keys(body.projectSlugs).flatMap((projectId) => {
         const startsAt =
@@ -584,7 +607,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.plan = body.plan;
 
     // Re-suspend any newly added project slugs if user is currently suspended
-    if (state.requestsSuspended) {
+    if (!body.deferPolicyPublication && state.requestsSuspended) {
       await this.suspendProjects(
         db,
         state.projectSlugs,
@@ -592,7 +615,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         REASON_REQUESTS_EXCEEDED,
       );
     }
-    if (state.ownerUserId) {
+    if (!body.deferPolicyPublication && state.ownerUserId) {
       const browserRate = (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds;
       for (const projectId of Object.keys(state.projectSlugs)) {
         await setProjectAiBlock(
@@ -610,13 +633,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
           state.ownerUserId,
           state.browserSuspended,
         );
-        await setProjectBrowserRate(
-          this.env.ROUTING,
-          db,
-          projectId,
-          state.ownerUserId,
-          browserRate,
-        );
+        await this.publishBrowserRate(db, state, projectId, state.ownerUserId, browserRate);
       }
     }
 
@@ -627,7 +644,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     return Response.json({ ok: true });
   }
 
-  private async handleAttachProject(request: Request): Promise<Response> {
+  private async handleAttachProject(request: Request, onlyIfMissing: boolean): Promise<Response> {
     const body = await request.json<{
       projectId: string;
       slug: string;
@@ -663,6 +680,17 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     // Ownership transfer requests may have waited behind a concurrent plan
     // change. PostgreSQL is authoritative; never restore the caller's stale
     // pre-transfer snapshot into this counter.
+    const unchangedPeriod =
+      state.billingPeriodInitialized &&
+      Date.parse(state.billingPeriodStart) === Date.parse(body.billingPeriodStart ?? '');
+    if (
+      onlyIfMissing &&
+      unchangedPeriod &&
+      state.plan === owner.plan &&
+      state.publishedBrowserPlans[body.projectId] === owner.plan
+    ) {
+      return Response.json({ ok: true });
+    }
     state.plan = owner.plan;
     if (body.billingPeriodStart !== undefined) {
       await this.syncBillingPeriod(state, body.billingPeriodStart, owner.plan);
@@ -683,18 +711,23 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         state.ownerUserId,
         state.browserSuspended,
       )) ||
-      (await setProjectBrowserRate(
-        this.env.ROUTING,
+      !(await this.publishBrowserRate(
         db,
+        state,
         body.projectId,
         state.ownerUserId,
         (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds,
-      )) === null
+      ))
     ) {
       return Response.json({ error: 'project owner changed' }, { status: 409 });
     }
     state.projectSlugs[body.projectId] = body.slug;
-    state.projectOwnershipStarts[body.projectId] = body.ownershipStartedAt;
+    const ownershipStart = onlyIfMissing
+      ? (await getOpenProjectOwnershipPeriodsByProjectIds(db, [body.projectId])).find(
+          (period) => period.owner_user_id === state.ownerUserId,
+        )?.starts_at
+      : body.ownershipStartedAt;
+    state.projectOwnershipStarts[body.projectId] = ownershipStart ?? body.ownershipStartedAt;
     if (state.requestsSuspended) {
       await this.suspendProjects(
         db,
@@ -811,13 +844,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         setProjectUsageBlock(this.env.ROUTING, db, 'browser', project.id, userId, browserSuspended),
       ),
       ...ownedProjects.map((project) =>
-        setProjectBrowserRate(
-          this.env.ROUTING,
-          db,
-          project.id,
-          userId,
-          limits.browserRequestsPer10Seconds,
-        ),
+        this.publishBrowserRate(db, state, project.id, userId, limits.browserRequestsPer10Seconds),
       ),
     ]);
     state.requestsSuspended = requestsSuspended;
@@ -1031,6 +1058,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
 
   // --- Private helpers ---
 
+  private async publishBrowserRate(
+    db: Db,
+    state: CounterState,
+    projectId: string,
+    userId: string,
+    planRate: number,
+  ): Promise<boolean> {
+    const rate = await setProjectBrowserRate(this.env.ROUTING, db, projectId, userId, planRate);
+    if (rate === null) {
+      delete state.publishedBrowserPlans[projectId];
+      return false;
+    }
+    state.publishedBrowserPlans[projectId] = state.plan;
+    return true;
+  }
+
   private async ensureAiAlarm(): Promise<void> {
     if (!(await this.ctx.storage.getAlarm())) {
       await this.ctx.storage.setAlarm(Date.now() + AI_ALARM_INTERVAL_MS);
@@ -1045,6 +1088,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     delete state.projectNeurons[projectId];
     delete state.projectOwnershipStarts[projectId];
     delete state.projectSlugs[projectId];
+    delete state.publishedBrowserPlans[projectId];
   }
 
   private retainHistoricalAiWindow(
@@ -1095,6 +1139,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     delete state.projectNeurons[projectId];
     delete state.projectOwnershipStarts[projectId];
     delete state.projectSlugs[projectId];
+    delete state.publishedBrowserPlans[projectId];
     return key;
   }
 

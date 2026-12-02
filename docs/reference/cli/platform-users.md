@@ -61,7 +61,7 @@ The project keeps serving traffic with its existing Cloudflare resources. If ver
 
 `owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports active-work blockers and the account plan that will apply. The former owner becomes a project administrator, existing project-scoped CI deploy credentials are revoked, and usage already incurred remains with the former owner.
 
-`browser-rate` sets how many Browser Run requests the project's app may make in 10 seconds, in place of its plan's `browserRequestsPer10Seconds`: `1`, `300`, or `0` for no limit. `inherit` follows the plan again. See [Browser Run Rate](../../guide/platform/administration/projects.md#browser-run-rate).
+Use `browser-rate` to override the owner’s plan for one project: `1` or `300` requests per 10 seconds, `0` for unlimited, or `inherit` to return to the plan rate. See [Browser Run rate](../../guide/platform/administration/projects.md#browser-run-rate).
 
 ### AI Gateway Logging
 

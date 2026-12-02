@@ -1936,6 +1936,32 @@ describe('database URL persistence ordering — CF failure must not overwrite st
 });
 
 describe('POST /projects', () => {
+  it('registers a newly created project with its owner’s usage counter', async () => {
+    const user = await createTestUser(env.db);
+    const ownerCounter = vi.spyOn(env.USAGE_COUNTER, 'idFromName');
+    const fetchPolicy = vi.fn(async (_req: Request) => Response.json({ ok: true }));
+    vi.spyOn(env.USAGE_COUNTER, 'get').mockReturnValue({ fetch: fetchPolicy } as never);
+    const response = await app.fetch(
+      new Request('http://localhost/projects', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: 'new-quota-project' }),
+      }),
+      env,
+    );
+    expect(response.status).toBe(201);
+    const project = await response.json<{ id: string }>();
+    expect(ownerCounter).toHaveBeenCalledWith(user.id);
+    const request = fetchPolicy.mock.calls.find(
+      ([req]) => new URL(req.url).pathname === '/ensure-project',
+    )?.[0];
+    expect(await request?.json()).toMatchObject({
+      projectId: project.id,
+      userId: user.id,
+      slug: 'new-quota-project',
+    });
+  });
+
   it('creates project with valid slug', async () => {
     const user = await createTestUser(env.db);
 

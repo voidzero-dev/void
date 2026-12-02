@@ -11,9 +11,7 @@ Void handlers run on [Hono](https://hono.dev). Add `hono` to your app’s depend
 npm install hono
 ```
 
-For [HTML templates](../reference/api/html.md), use `import { html } from 'void/html'`. This does not require installing Hono separately.
-
-For [JSX route handlers](../guide/server-routing.md#jsx-handlers), use `void/jsx` as your JSX import source.
+Void already exports [HTML templates](../reference/api/html.md) from `void/html` and [JSX for route handlers](../guide/server-routing.md#jsx-handlers) from `void/jsx`. You only need to install Hono for direct `hono/*` imports.
 
 ## Built-in Middleware
 
@@ -27,7 +25,7 @@ import { defineMiddleware } from 'void';
 export default defineMiddleware(cors({ origin: 'https://example.com' }));
 ```
 
-In `vp dev` and `vp preview`, this middleware answers CORS requests, preflights included, as it does in your deployed app. If you turn on Vite's own CORS handling with [`server.cors`](https://vite.dev/config/server-options#server-cors) in `vite.config.ts`, Vite answers preflight requests before your middleware runs. `vp preview` uses [`preview.cors`](https://vite.dev/config/preview-options#preview-cors) when you set it, and `server.cors` otherwise.
+Your middleware handles preflight requests in dev and preview as well as in production. If you enable Vite’s [`server.cors`](https://vite.dev/config/server-options#server-cors), Vite answers preflights first. Preview uses that setting unless you override [`preview.cors`](https://vite.dev/config/preview-options#preview-cors).
 
 ```ts
 // routes/api/products.ts (per-route cache)

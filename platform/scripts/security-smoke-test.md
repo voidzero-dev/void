@@ -1,15 +1,15 @@
 # Security Audits Smoke Test
 
-Maintainer-only. Run it before a release that changes security audits. It deploys a copy of
-`playground/spa` with one planted SQL injection route
-(`fixtures/security-smoke/routes/api/users/search.ts`) to a test platform, waits for the
-deploy scan, and passes only when the scan reports an open finding in that file.
+Before releasing a change to security audits, check that a staging deploy produces a finding.
+The test deploys a fixture to a scratch project and waits for an open finding in
+`fixtures/security-smoke/routes/api/users/search.ts`.
+
+Export `VOID_TOKEN` with an installation admin’s login token, then run:
 
 ```sh
 vp run build
 SECURITY_SMOKE_API_URL=https://api.staging.void.cloud \
 SECURITY_SMOKE_CONFIRM=https://api.staging.void.cloud \
-VOID_TOKEN=<admin login token> \
 node platform/scripts/security-smoke-test.ts
 ```
 
@@ -38,7 +38,7 @@ script stops after reading the operator session and changes nothing.
   response body.
 - The scratch project slug is `security-smoke-<time>`, never `preview-*`.
 
-## What it changes, and how it undoes it
+## Changes and cleanup
 
 | Step                                              | Undo (always runs, each step on its own)         |
 | ------------------------------------------------- | ------------------------------------------------ |
@@ -51,8 +51,7 @@ script stops after reading the operator session and changes nothing.
 If the mode is already `public` or `all`, the policy is not touched. If someone changed any
 policy setting during the run, the script leaves the policy as is and says so. If the call that
 turns scanning on fails, the script cannot tell whether the server applied it, so it leaves the
-policy alone and prints the manual step. If the answer to the project create is lost, cleanup
-looks the project up by its slug.
+policy alone and prints the manual step. If the script loses the response when it creates a project, it looks up the slug during cleanup.
 
 Ctrl-C (or SIGTERM) stops the deploy or the wait and still runs the undo steps. A second signal
 quits at once and prints what may be left.
@@ -77,8 +76,7 @@ ceiling.
 
 ## Manual cleanup
 
-On any cleanup failure the script exits 1 and prints one `Manual cleanup needed` line. Run
-what it names against the same platform:
+If cleanup fails, the script exits with status 1 and prints `Manual cleanup needed`. Run only the steps it names, against the same platform:
 
 ```sh
 void connect <origin>

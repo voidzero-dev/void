@@ -21,7 +21,7 @@ import { createProject, getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { initialPlanDefaultFor } from '../plans.ts';
 import { projectUrl } from '../project-url.ts';
-import { publishNewProjectBrowserRate } from '../routing.ts';
+import { initializeNewProjectUsagePolicy } from '../routing.ts';
 import { oauthRequests, previewTickets, projects, users } from '../schema.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { initializeNewProjectZeroTrust } from '../zero-trust/project.ts';
@@ -145,7 +145,7 @@ app.post('/previews', async (context) => {
     return preview;
   });
   await initializeNewProjectZeroTrust(context.env, context.get('db'), project.id);
-  await publishNewProjectBrowserRate(context.env.ROUTING, context.get('db'), project, user.plan);
+  await initializeNewProjectUsagePolicy(context.env.USAGE_COUNTER, project, user);
   return context.json(
     {
       project_id: project.id,

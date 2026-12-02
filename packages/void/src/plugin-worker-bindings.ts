@@ -30,6 +30,7 @@ import {
   sandboxContainerConfig,
   assertSandboxNamespaceConfig,
 } from './sandbox/config.ts';
+import { assertBrowserCompatibility } from './shared/browser-compat.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, CLOUDFLARE_WORKER_NAME_BUILD_ENV } from './shared/env.ts';
 import {
   CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV,
@@ -247,6 +248,13 @@ export function mergeWorkerBindings(
   // var. Void platforms emit the same var for the binding they provision.
   // An authored `cloudflare.browser` wins; otherwise a `void/image` import adds
   // one, which local Chromium serves in dev, preview and prerendering.
+  if (
+    bindings.needsBrowser &&
+    process.env.VOID_DEPLOY_BUILD !== '1' &&
+    typeof result.compatibility_date === 'string'
+  ) {
+    assertBrowserCompatibility(result.compatibility_date);
+  }
   const resolvedBrowser = (resolved as { browser?: unknown }).browser;
   let browserBindingName =
     typeof resolvedBrowser === 'object' &&

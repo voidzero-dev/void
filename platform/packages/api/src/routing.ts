@@ -4,9 +4,10 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
-import { resolvePlanLimits } from './plans.ts';
+import type { ApiEnv } from './env.ts';
 import type { RoutingEntry } from './routing-records.ts';
-import type { AssetConfig, DeployManifest } from './types.ts';
+import { getCurrentBillingPeriodStart } from './tiers.ts';
+import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
 import {
   assertRouteBelongsToProject,
   resolveProjectZeroTrustRoutingForPublication,
@@ -112,26 +113,44 @@ export async function setProjectBrowserRate(
   return rate;
 }
 
-/**
- * Publishes a new project's rate so its first render is already limited by its
- * plan. Best effort: the hourly usage sync publishes it otherwise.
- */
-export async function publishNewProjectBrowserRate(
-  routing: KVNamespace,
-  db: Db,
-  project: { id: string; user_id: string },
-  plan: string,
+export async function ensureProjectUsagePolicy(
+  namespace: ApiEnv['Bindings']['USAGE_COUNTER'],
+  project: Pick<Project, 'id' | 'user_id' | 'slug' | 'created_at'>,
+  owner: Pick<User, 'billing_cycle_start' | 'created_at'>,
+): Promise<void> {
+  const counter = namespace.get(namespace.idFromName(project.user_id));
+  const response = await counter.fetch(
+    new Request('https://do/ensure-project', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: project.id,
+        userId: project.user_id,
+        slug: project.slug,
+        ownershipStartedAt: project.created_at,
+        billingPeriodStart: getCurrentBillingPeriodStart(
+          owner.billing_cycle_start ?? owner.created_at,
+        ).toISOString(),
+      }),
+    }),
+  );
+  if (!response.ok) {
+    throw new Error('Could not initialize project usage policy: HTTP ' + response.status);
+  }
+}
+
+export async function initializeNewProjectUsagePolicy(
+  namespace: ApiEnv['Bindings']['USAGE_COUNTER'],
+  project: Pick<Project, 'id' | 'user_id' | 'slug' | 'created_at'>,
+  owner: Pick<User, 'billing_cycle_start' | 'created_at'>,
 ): Promise<void> {
   try {
-    await setProjectBrowserRate(
-      routing,
-      db,
-      project.id,
-      project.user_id,
-      (await resolvePlanLimits(db, plan)).browserRequestsPer10Seconds,
-    );
+    await ensureProjectUsagePolicy(namespace, project, owner);
   } catch (error) {
-    console.error('[browser-rate] new project publish failed', { projectId: project.id, error });
+    console.error('[usage-counter] new project initialization failed', {
+      projectId: project.id,
+      error,
+    });
   }
 }
 

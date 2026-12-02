@@ -142,7 +142,7 @@ void project security check
 void project security scan
 ```
 
-Both commands name the model and its estimated cost, the [scan’s spend limit](/guide/platform/administration/security-audits#scan-spend-limit), before you confirm. Pass `--yes` with `--json` or in a non-interactive shell. Monthly caps apply.
+Both commands show the model and [spend limit per scan](/guide/platform/administration/security-audits#scan-spend-limit) before asking for confirmation. Pass `--yes` with `--json` or in a non-interactive shell. Monthly caps still apply.
 
 - **Local changes.** `check` lists the Git-tracked files it will send, including uncommitted edits. Untracked files, secret-like files such as `.env*`, keys and `.npmrc`, lockfiles, binaries, and media stay local. The limit is 10,000 files and 32 MB per check. For a larger repository, run it in the app’s subdirectory.
 - **Live deployment.** Add `--client-assets` to review the original sources of browser bundles. Deploy the source map next to the bundle (for example, `app.js.map`) or reference it with `sourceMappingURL`. Without a map, Void reviews the bundle. Sending the additional code can increase the cost.
@@ -267,7 +267,7 @@ On a Void platform, you can select a retained deployment. On Cloudflare, use a c
 
 Pass `--platform cloudflare` to roll back a one-off Cloudflare deployment.
 
-Rolling back a Worker leaves the database at its current schema. Void asks you to confirm if the earlier code may expect a different schema. For long migration histories, the prompt may show how many migrations each version had. If you also need to restore D1, use the restore point printed during deployment. See [`void db restore`](./database.md#void-db-restore).
+Rolling back a Worker leaves the database at its current schema. Void asks you to confirm if the earlier code may expect a different schema. If you also need to restore D1, use the restore point printed during deployment. See [`void db restore`](./database.md#void-db-restore).
 
 ## `void project preview delete <name>` {#void-project-preview-delete-name}
 
@@ -275,7 +275,7 @@ Rolling back a Worker leaves the database at its current schema. Void asks you t
 void project preview delete <name> [--platform cloudflare]
 ```
 
-Delete a Cloudflare Preview made with [`void deploy --preview`](./deploy.md#void-deploy-preview), and all its deployments. Production is unchanged. It needs the Worker name and a pinned account (`cloudflare.name` and `cloudflare.account_id`, the matching keys in `wrangler.jsonc`, or `CLOUDFLARE_ACCOUNT_ID`), the same ones the preview deploy used.
+Delete a [Cloudflare Preview](./deploy.md#void-deploy-preview) and all its deployments. Use the same Worker name and account you deployed it to. Production stays live.
 
 - Exit code 0: the preview was deleted, or it did not exist. A cleanup job can run more than once.
 - Exit code 1: the Worker was not found in the account, or Cloudflare returned another error.

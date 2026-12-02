@@ -5,14 +5,15 @@ outline: deep
 
 # Workflows
 
-Suppose you want to publish a blog post tomorrow morning. Your route can start a Workflow and return an ID right away. Cloudflare keeps track of when to wake the Workflow and which steps it has already completed.
+A Workflow can keep running after a request ends. For example, a route can schedule a blog post and return an ID immediately. The Workflow waits until publication time, writes the post, and retries the write if it fails.
 
 ## Define a Workflow
 
-Create `workflows/publish-post.ts` and export the definition as the default. The example uses Zod to describe the JSON our callers send. Install it with `vp add zod` to follow along. Callers supply a timestamp as a string, and the Workflow receives a `Date`.
+Default-export `defineWorkflow()` from `workflows/publish-post.ts`. This example uses Zod (`vp add zod`) to accept a timestamp string from the caller and give the Workflow a `Date`:
 
 ```ts
 // workflows/publish-post.ts
+import { kv } from 'void/kv';
 import { defineWorkflow } from 'void/workflows';
 import { z } from 'zod';
 
@@ -22,26 +23,26 @@ export default defineWorkflow({
     title: z.string().min(1),
     publishAt: z.iso.datetime().transform((value) => new Date(value)),
   }),
-  async run({ payload: post }, step, { env }) {
+  async run({ payload: post }, step) {
     await step.sleepUntil('publication time', post.publishAt);
-    await step.do('publish post', () => env.KV.put(`posts:${post.slug}`, post.title));
+    await step.do('publish post', () => kv.put(`posts:${post.slug}`, post.title));
     return { slug: post.slug };
   },
 });
 ```
 
-When the timer expires, the second step writes the title to KV. If the write fails, Cloudflare can retry that step. Keep side effects inside `step.do()` so that resuming the Workflow skips work that already completed. [Cloudflare step API](https://developers.cloudflare.com/workflows/build/workers-api/#workflowstep)
+`sleepUntil()` pauses the instance. When it wakes, `step.do()` writes the title to KV. Cloudflare remembers completed steps, so resuming this Workflow skips a write that already succeeded. See the [Cloudflare step API](https://developers.cloudflare.com/workflows/build/workers-api/#workflowstep) for retry options.
 
-Void gives `env` the same binding types you get in a route. Run `void prepare` to pick up your app's bindings. You can also use `void/kv` and `void/db` inside a step. Each step attempt gets its own D1 session. If it needs a bookmark, call `setSession({ bookmark })` before its first query.
+You can use the same [KV](./kv.md) and [database](./database.md) helpers as in a route. If a step needs a D1 bookmark, call `setSession({ bookmark })` before its first query on each attempt.
 
 ## Start an instance from a route
 
-Import the default export and call `create()`. Let's publish a post ten minutes from now.
+Call `create()` from a route to schedule the post ten minutes from now:
 
 ```ts
 // routes/api/publish.ts
 import { defineHandler } from 'void';
-import PublishPost from '../../workflows/publish-post';
+import PublishPost from '../../workflows/publish-post.ts';
 
 export const POST = defineHandler(async () => {
   const instance = await PublishPost.create({
@@ -55,11 +56,11 @@ export const POST = defineHandler(async () => {
 });
 ```
 
-Save the ID if you want to check on the post later. `await PublishPost.get(id)` gives you the instance. Its `status()` method tells you whether it is waiting, has completed, or has failed.
+`POST /api/publish` returns the instance ID. To check whether the post is still waiting or has been published, get the instance with `await PublishPost.get(id)` and call `await instance.status()`.
 
 ### Validate params
 
-The same JSON works from a route, a raw Worker binding, the Cloudflare dashboard, or the REST API. Void applies the schema at the start of `run`. In the example above, an invalid timestamp fails the instance with a `WorkflowParamsError` before the timer starts. A successful `create()` means Cloudflare created the instance. If your HTTP endpoint needs to respond with a `400`, validate the request in the route too.
+Validation happens when the instance starts, including instances started from the Cloudflare dashboard or REST API. An invalid `publishAt` fails the instance with `WorkflowParamsError` before it sleeps. If you want your endpoint to return HTTP 400 for a bad date, validate the request in the route before calling `create()`.
 
 Use any [Standard Schema](https://standardschema.dev/) validator, including Zod, Valibot, or ArkType. Keep transforms deterministic because Cloudflare can run the entrypoint again when it resumes an instance. For TypeScript-only checks, omit `params` and pass your input type to `defineWorkflow<MyParams>()`.
 
@@ -74,7 +75,7 @@ If you already have a class that extends Cloudflare's `WorkflowEntrypoint`, you 
 ```ts
 // workflows/import-posts.ts
 import { defineWorkflowEntrypoint } from 'void/workflows';
-import { ImportPosts } from '../src/import-posts';
+import { ImportPosts } from '../src/import-posts.ts';
 
 export default defineWorkflowEntrypoint({ class: ImportPosts });
 ```
@@ -85,7 +86,7 @@ The default export has the same `create()`, `createBatch()`, and `get()` methods
 
 Void turns `workflows/publish-post.ts` into the `WORKFLOW_PUBLISH_POST` binding and the `PublishPostWorkflow` class. On Cloudflare the Workflow is named `<worker-name>_publish-post`. Instances belong to that name. Before moving a deployed Workflow, run `void info` and copy the suggested `name` into its definition. New and existing instances will still belong to the same Workflow.
 
-Keep `workflows/` at the project root, including when you set `sourceDir`. A path like `workflows/posts/publish.ts` uses the name `posts-publish`. A filename starting with a digit, such as `2026-report.ts`, generates the class `Workflow2026Report`. Void skips files and directories whose names start with `_`, so you can keep step helpers beside their Workflow. Use ES modules for both. Use `.mts` or `.mjs` in a CommonJS project and `.tsx` or `.jsx` for JSX. If your tsconfig has an explicit `include` list, add `workflows`.
+Keep `workflows/` at the project root, including when you set `sourceDir`. A path like `workflows/posts/publish.ts` uses the name `posts-publish`. Prefix a file or directory with `_` to keep step helpers beside the Workflow without registering them. In a CommonJS project, use `.mts` or `.mjs` for Workflow modules. If your tsconfig has an explicit `include` list, add `workflows`.
 
 The definition's `name` must be a static string containing an ASCII letter or digit. To use an existing account-wide Workflow name or shorten a generated name that exceeds 64 characters, set the name on its binding.
 
@@ -106,10 +107,10 @@ If your config already declares the Workflow in `cloudflare.exports`, use the ge
 
 ## Deploy to Cloudflare
 
-Workflows run locally in native Void apps targeting Cloudflare Workers. Deploy to your Cloudflare account with `void deploy --platform cloudflare`. Workers Free includes Workflows. [Cloudflare Workflows limits](https://developers.cloudflare.com/workflows/reference/limits/)
+Run the Workflow locally in a native Void app, then deploy it to your Cloudflare account with `void deploy --platform cloudflare`. [Workers Free includes Workflows](https://developers.cloudflare.com/workflows/reference/limits/).
 
 Recurring Workflow schedules, more than 1,024 steps, concurrency above 100, or default retention longer than 3 days require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Paid accounts support up to 25,000 steps and 30 days of retention. To keep completed or failed instances longer, set `default_retention.success_retention` or `default_retention.error_retention` to a duration like `"7 days"` or a whole number of milliseconds. For paid settings, your API token needs **Account Settings: Read** to check the account limits and **Workers Scripts: Edit** to publish.
 
 If Cloudflare cannot stage a Workflow addition, rename, or removal, review the change and run `void deploy --platform cloudflare --atomic`. The new version will receive traffic before Void checks readiness.
 
-You can publish the same project's static assets to a Void platform. Build the app, then run `void deploy --platform void --dir dist/client`. You can also set `inference.appType` to `static` or `spa` and run `void deploy --platform void`. Set `inference.outputDir` if you use a different public output directory.
+Void platforms do not host Workflows. To publish just the static site there, build it and run `void deploy --platform void --dir dist/client`.

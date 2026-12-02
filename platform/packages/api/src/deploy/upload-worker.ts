@@ -32,6 +32,7 @@ import {
 } from '../provisioning/sandbox-controller.ts';
 import { issueProjectProxyToken } from '../proxy-token-rotation.ts';
 import { RESERVED_BINDING_NAMES } from '../reserved-bindings.ts';
+import { ensureProjectUsagePolicy } from '../routing.ts';
 import { deployments } from '../schema.ts';
 import type { DeployManifest, DeployEvent, Deployment, Project } from '../types.ts';
 import {
@@ -237,6 +238,9 @@ export async function uploadDeploymentWorker(input: {
     .update(deployments)
     .set({ proxy_token_gen: proxyToken.gen })
     .where(eq(deployments.id, deployment.id));
+  if (manifest.bindings.browser) {
+    await ensureProjectUsagePolicy(context.env.USAGE_COUNTER, project, owner);
+  }
   const workerBindings = await provisionBindings(
     context.get('db'),
     context.env.CF_ACCOUNT_ID,

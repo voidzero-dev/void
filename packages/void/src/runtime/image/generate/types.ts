@@ -56,7 +56,9 @@ type RendererOptions<Renderer extends AnyImageRenderer> = Renderer extends (
   element: ImageInput,
   options: infer Options,
 ) => unknown
-  ? Omit<Options, SharedSettingKey>
+  ? Options extends unknown
+    ? Omit<Options, SharedSettingKey>
+    : never
   : never;
 
 type IsDefaultRenderer<Renderer extends AnyImageRenderer> = [Renderer] extends [

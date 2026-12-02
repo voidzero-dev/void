@@ -118,11 +118,11 @@ Void renders the error inside the layouts at or above the `_error` file, includi
 
 Put an error component in a subdirectory to customize that section. Void uses the closest one and keeps its surrounding layouts. If a layout fails, an error component outside that layout handles it. If an error component fails, Void tries an outer one, then its built-in error page.
 
-Boundary components don't have loaders, actions, or their own `layout` export. A `.server` companion is allowed only for [`head()`](#page-titles). They aren't routes: `/error` and `/not-found` remain available for ordinary pages. `.dev` and `.prod` variants work like other Pages components.
+Boundary components don't define routes, so you can still use `/error` and `/not-found` for ordinary pages. They support `.dev` and `.prod` variants but have no loader, actions, or `layout` export.
 
 ## Page titles
 
-Error pages use the default titles `Not Found` and `Internal Server Error`, with your [`titleTemplate`](./head.md#page-title-templates) applied. To set your own, add an optional `.server.ts` file next to `_not-found` or `_error` and export a [`head()`](./head.md) from it. It receives the Hono context and the same `error` the component renders:
+Export [`head()`](./head.md) from `_error.server.ts` or `_not-found.server.ts` to give the error page its own title. It receives the same `error` as the component:
 
 ```ts
 // pages/_error.server.ts (or pages/_not-found.server.ts)
@@ -134,7 +134,7 @@ export const head = defineHead<ErrorPageProps>((c, { error }) => ({
 }));
 ```
 
-`head()` can return anything a page's head can, and it merges with your config and middleware the same way, so `titleTemplate` still applies. A boundary whose `head()` sets no `title` keeps the default one. The file can only export `head()`; a loader or action is an error. If `head()` throws, Void logs the error and renders the page with the default title.
+The companion file can export only `head()`. If it throws or omits `title`, Void uses `Not Found` or `Internal Server Error`. Your [page title template](./head.md#page-title-templates) applies in either case.
 
 ## Recovery
 

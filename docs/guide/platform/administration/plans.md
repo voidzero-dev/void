@@ -91,9 +91,18 @@ Storage figures shown for D1, R2, and KV are informational and cannot be edited 
 
 The preview shows the affected account count and checks a sample for accounts already above a proposed quota. Lowering a quota can restrict existing apps, including accounts outside that sample. Usage history and billing periods are preserved, so a plan change does not reset usage. Manual administrator suspensions remain in effect.
 
-Browser Run time is what Cloudflare reports for each `void/image` render or other Quick Action. `browserRequestsPer10Seconds` accepts `1` (one request every 10 seconds, Cloudflare's Workers Free rate), `300` (30 per second, its Workers Paid rate), or `0` for no limit. It applies to each app separately and is approximate. All apps share the Browser Run rate limit of the platform's Cloudflare account, so with `0` one busy app can use all of it. A project can have [its own rate](./projects.md#browser-run-rate).
+A `void/image` render counts toward two limits: the owner’s monthly browser time and the app’s Quick Actions per 10 seconds. Set the rate to `1`, `300`, or `0` (unlimited), or [override it for one project](./projects.md#browser-run-rate). Rates are approximate. Even with `0`, all apps share the platform’s Cloudflare account limit.
 
-Plans saved before the platform supported Browser Run gain both limits on upgrade. The built-in plans get their defaults: 3 hours a month and 1 request per 10 seconds for `free`, 10 hours for `solo`, 20 hours for `pro`, and unlimited time for `sponsored` and `custom`. `solo`, `pro` and `sponsored` get 300 requests per 10 seconds, and `custom` has no request limit. Other plans get 3 hours a month and 300 requests per 10 seconds. Review copied plans after upgrading.
+Existing plans gain these defaults on upgrade. If you copied a plan, review its new limits:
+
+| Plan              | Browser time per account per month | Requests per app per 10 seconds |
+| ----------------- | ---------------------------------- | ------------------------------- |
+| `free`            | 3 hours                            | 1                               |
+| `solo`            | 10 hours                           | 300                             |
+| `pro`             | 20 hours                           | 300                             |
+| `sponsored`       | Unlimited                          | 300                             |
+| `custom`          | Unlimited                          | Unlimited                       |
+| Other saved plans | 3 hours                            | 300                             |
 
 ## AI Gateway Logging {#ai-gateway-logging}
 

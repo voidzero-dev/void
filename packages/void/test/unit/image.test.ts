@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { setImmediate } from 'node:timers/promises';
-import { jsx } from 'hono/jsx';
+import { ErrorBoundary, jsx } from 'hono/jsx';
 import { Suspense } from 'hono/jsx/streaming';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { envContext } from '../../src/runtime/env/raw.ts';
@@ -27,6 +27,7 @@ function runInStrictNode(body: string): void {
     import assert from 'node:assert/strict';
     import { setImmediate } from 'node:timers/promises';
     import { Fragment, jsx } from 'hono/jsx/jsx-runtime';
+    import { createElement } from 'hono/jsx';
     import { Suspense } from 'hono/jsx/streaming';
     import { envContext } from ${source('../../src/runtime/env/raw.ts')};
     import { html } from ${source('../../src/runtime/html.ts')};
@@ -88,6 +89,53 @@ describe('void/image', () => {
     });
   });
 
+  it.each(['response', 'bytes'] as const)(
+    'keeps an async error boundary fallback in a template (%s)',
+    async (api) => {
+      const onError = vi.fn();
+      const fail = async () => {
+        throw new Error('card unavailable');
+      };
+      const boundary = jsx(
+        ErrorBoundary,
+        { fallback: jsx('p', {}, 'Fallback card'), onError },
+        jsx(fail, {}),
+      );
+      const input = html`<main>${boundary}</main>`;
+      const quickAction = vi.fn(
+        async (_action: string, _options: { html: string }) => new Response(png),
+      );
+      const size = { width: 32, height: 32 };
+      await envContext.run({ BROWSER: { quickAction } }, () =>
+        api === 'response'
+          ? new ImageResponse(input, size).arrayBuffer()
+          : renderImage(input, size),
+      );
+      expect(quickAction.mock.calls[0][1].html).toContain('<main><p>Fallback card</p></main>');
+      expect(onError).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('preserves a template fallback used as a JSX child', async () => {
+    const onError = vi.fn();
+    const fail = async () => {
+      throw new Error('card unavailable');
+    };
+    const child = html`<main>
+      ${jsx(ErrorBoundary, { fallback: jsx('p', {}, 'Recovered'), onError }, jsx(fail, {}))}
+    </main>`;
+    const quickAction = vi.fn(
+      async (_action: string, _options: { html: string }) => new Response(png),
+    );
+    await envContext.run({ BROWSER: { quickAction } }, () =>
+      new ImageResponse(jsx('section', {}, child), { width: 32, height: 32 }).arrayBuffer(),
+    );
+    expect(quickAction.mock.calls[0][1].html).toMatch(
+      /<section><main>\s*<p>Recovered<\/p>\s*<\/main><\/section>/,
+    );
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it('does not call JSX components of a response that is never read', async () => {
     const component = vi.fn(async () => jsx('p', {}, 'loaded'));
     const response = new ImageResponse(
@@ -119,6 +167,9 @@ describe('void/image', () => {
     'async template': 'html`<div>${promise}</div>`',
     // `<p>{promise}</p>` and a nested `<><div><p>{promise}</p></div></>` in TSX.
     'JSX child': "jsx('p', { children: promise })",
+    'JSX attribute': "jsx('img', { alt: promise })",
+    'component children prop':
+      "createElement(({children}) => createElement('p', null, children), {children: promise})",
     'nested JSX child':
       "jsx(Fragment, { children: [jsx('div', { children: jsx('p', { children: [promise] }) })] })",
   };

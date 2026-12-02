@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -163,6 +164,16 @@ describe('image generation in vp preview', () => {
     fixture = createIsolatedPlayground(repository, 'playground/image-gen');
     writeFileSync(join(fixture.root, 'routes/async-red.tsx'), route(false));
     writeFileSync(join(fixture.root, 'routes/suspense-red.tsx'), route(true));
+    writeFileSync(
+      join(fixture.root, 'routes/styled-red.tsx'),
+      `/** @jsxImportSource void/jsx */
+import { css, Style } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono/css')))};
+import { ImageResponse } from 'void/image';
+const red = css\`width:100%; height:100%; background:red;\`;
+function Box({ color }: { color: typeof red }) { return <div class={color} />; }
+export const GET = (c) => new ImageResponse(<><Style />{c.req.query('prop') ? <Box color={red} /> : <div class={red} />}</>, { width: 64, height: 64 });
+`,
+    );
     execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'preview', port);
@@ -181,6 +192,8 @@ describe('image generation in vp preview', () => {
   it.each([
     ['an async component', '/async-red'],
     ['an async component inside Suspense', '/suspense-red'],
+    ['a card styled with hono/css', '/styled-red'],
+    ['a CSS class passed through a component prop', '/styled-red?prop=1'],
   ])(
     'draws the resolved content of %s',
     async (_name, path) => {

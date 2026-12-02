@@ -35,6 +35,7 @@ vi.mock('../../src/db.ts', () => ({
     ids.map((id) => ({ id, user_id: 'u1', slug: id })),
   ),
   getProjectOwnershipPeriodsByProjectIds: vi.fn(async () => []),
+  getOpenProjectOwnershipPeriodsByProjectIds: vi.fn(async () => []),
   // routing.ts (imported transitively via setProjectsRoutingSuspension) reads a
   // project's active domains here. Default to none so request-suspension tests
   // that don't seed domains keep their slug-only behaviour.
@@ -92,6 +93,7 @@ function makeState(overrides: Partial<CounterState> = {}): CounterState {
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
     projectSlugs: {},
+    publishedBrowserPlans: {},
     projectOwnershipStarts: {},
     projectNeurons: {},
     historicalNeurons: 0,
@@ -2664,6 +2666,58 @@ describe('UsageCounter Browser Run metering', () => {
     expect((storage.data.get('state') as CounterState).browserSuspended).toBe(false);
   });
 
+  it('counts only requests enqueued in the current period when a batch crosses rollover', async () => {
+    const { counter } = makeCounter({
+      billingPeriodStart: '2026-11-01T00:00:00Z',
+      billingPeriodInitialized: true,
+      projectSlugs: { p1: 'p1' },
+      totalRequests: 14,
+    });
+    const period = '2026-12-01T00:00:00Z';
+    const at = Date.parse(period);
+    const event = { projectId: 'p1', userId: 'u1', slug: 'p1', requests: 1, responseBytes: 100 };
+    const record = async (...timestamps: Array<number>) => {
+      const response = await counter.fetch(
+        new Request('https://do/record', {
+          method: 'POST',
+          body: JSON.stringify({
+            events: timestamps.map((enqueuedAt) => ({ ...event, enqueuedAt })),
+            userId: 'u1',
+            plan: 'pro',
+            billingPeriodStart: period,
+          }),
+        }),
+      );
+      return response.json();
+    };
+    expect(await record(at - 1, at, at + 1)).toMatchObject({ totalRequests: 2 });
+    await counter.fetch(rolloverRequest(period, 'pro', 'u1'));
+    expect(await record(at - 1)).toMatchObject({ totalRequests: 2 });
+  });
+
+  it('charges renders to their enqueue period across rollover and redelivery', async () => {
+    const { counter } = makeCounter({
+      billingPeriodStart: '2026-11-01T00:00:00Z',
+      billingPeriodInitialized: true,
+      projectSlugs: { p1: 'p1' },
+      totalBrowserMs: 3000,
+    });
+    const period = '2026-12-01T00:00:00Z';
+    const boundary = Date.parse(period);
+    const current = { ...browserCall('after', 7500), enqueuedAt: boundary };
+    const late = { ...browserCall('before', 3500), enqueuedAt: boundary - 1 };
+    const record = (events: Array<typeof current>) =>
+      counter.fetch(
+        new Request('https://do/record', {
+          method: 'POST',
+          body: JSON.stringify({ events, userId: 'u1', plan: 'pro', billingPeriodStart: period }),
+        }),
+      );
+    expect(await (await record([current])).json()).toMatchObject({ totalBrowserMs: 7500 });
+    await counter.fetch(rolloverRequest(period, 'pro', 'u1'));
+    expect(await (await record([late, current])).json()).toMatchObject({ totalBrowserMs: 7500 });
+  });
+
   it('resets browser time and lifts blocks at billing rollover', async () => {
     const { counter, kv, storage } = makeCounter({
       plan: 'free',
@@ -2680,6 +2734,33 @@ describe('UsageCounter Browser Run metering', () => {
     expect(persisted.totalBrowserMs).toBe(0);
     expect(persisted.browserSuspended).toBe(false);
     expect(kv.store.has('browser-block:p1')).toBe(false);
+  });
+
+  it('publishes a browser rate once across operator plan initialization and reevaluation', async () => {
+    const { counter, kv } = makeCounter({ ownerUserId: 'u1', projectSlugs: { p1: 'p1' } });
+    const post = async (path: string, body: Record<string, unknown>) =>
+      counter.fetch(
+        new Request('https://do/' + path, { method: 'POST', body: JSON.stringify(body) }),
+      );
+    await post('init', {
+      plan: 'pro',
+      userId: 'u1',
+      projectSlugs: { p1: 'p1' },
+      billingPeriodStart: '2026-01-01T00:00:00Z',
+      deferPolicyPublication: true,
+    });
+    await post('reevaluate-limits', { userId: 'u1' });
+    const ensured = await post('ensure-project', {
+      projectId: 'p1',
+      slug: 'p1',
+      userId: 'u1',
+      ownershipStartedAt: '2026-01-01T00:00:00Z',
+      billingPeriodStart: '2026-01-01T00:00:00Z',
+    });
+    expect(ensured.ok).toBe(true);
+    expect(kv.calls.filter(([, key]) => key === 'browser-rate:p1')).toEqual([
+      ['put', 'browser-rate:p1', '300'],
+    ]);
   });
 
   it("publishes the plan's Browser Run rate to each project and follows a plan change", async () => {
@@ -2744,6 +2825,72 @@ describe('UsageCounter Browser Run metering', () => {
 
     expect(res.status).toBe(200);
     expect(kv.store.get('browser-rate:p3')).toBe('1');
+  });
+
+  it('applies an existing monthly block when ordinary usage first discovers a project', async () => {
+    const { counter, kv } = makeCounter({
+      ownerUserId: 'u1',
+      browserSuspended: true,
+      projectSlugs: { p1: 'p1' },
+    });
+    await counter.fetch(
+      recordRequest(
+        [{ projectId: 'p2', userId: 'u1', slug: 'new-project', requests: 1, responseBytes: 0 }],
+        'u1',
+      ),
+    );
+    expect(kv.store.get('browser-block:p2')).toBe('1');
+    expect(kv.calls.filter(([, key]) => key === 'browser-block:p1')).toEqual([]);
+  });
+
+  it('publishes account policy before a new project renders, without republishing on deploy', async () => {
+    const { counter, kv } = makeCounter({ ownerUserId: 'u1', browserSuspended: true });
+    const ensure = () =>
+      counter.fetch(
+        new Request('https://do/ensure-project', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectId: 'p3',
+            slug: 'p3',
+            userId: 'u1',
+            ownershipStartedAt: '2026-01-01T00:00:00Z',
+            billingPeriodStart: '2026-01-01T00:00:00Z',
+          }),
+        }),
+      );
+    expect((await ensure()).status).toBe(200);
+    expect((await ensure()).status).toBe(200);
+    expect(kv.calls.filter(([, key]) => key === 'browser-block:p3')).toEqual([
+      ['put', 'browser-block:p3', '1'],
+    ]);
+    expect(kv.calls.filter(([, key]) => key === 'browser-rate:p3')).toEqual([
+      ['put', 'browser-rate:p3', '300'],
+    ]);
+  });
+
+  it('retries publication for a known project after the counter fails to commit', async () => {
+    const { counter, storage, kv } = makeCounter({ plan: 'pro', projectSlugs: { p1: 'p1' } });
+    const ensure = () =>
+      counter.fetch(
+        new Request('https://do/ensure-project', {
+          method: 'POST',
+          body: JSON.stringify({
+            userId: 'u1',
+            projectId: 'p1',
+            slug: 'p1',
+            ownershipStartedAt: '2026-01-01T00:00:00Z',
+            billingPeriodStart: '2026-01-01T00:00:00Z',
+          }),
+        }),
+      );
+    storage.failNextCommit();
+    await expect(ensure()).rejects.toThrow('transaction commit failed');
+    expect((await ensure()).ok).toBe(true);
+    expect((await ensure()).ok).toBe(true);
+    expect(kv.calls.filter(([, key]) => key === 'browser-rate:p1')).toEqual([
+      ['put', 'browser-rate:p1', '300'],
+      ['put', 'browser-rate:p1', '300'],
+    ]);
   });
 
   it('blocks a project attached while the account is over its allowance', async () => {

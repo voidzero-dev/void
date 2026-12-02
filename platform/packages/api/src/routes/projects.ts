@@ -103,7 +103,7 @@ import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
-import { projectRouteKey, publishNewProjectBrowserRate } from '../routing.ts';
+import { projectRouteKey, initializeNewProjectUsagePolicy } from '../routing.ts';
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
@@ -3439,12 +3439,7 @@ export async function createUserProject(
       });
       return created;
     });
-    await publishNewProjectBrowserRate(
-      context.env.ROUTING,
-      context.get('db'),
-      project,
-      context.get('user').plan,
-    );
+    await initializeNewProjectUsagePolicy(context.env.USAGE_COUNTER, project, context.get('user'));
     let zeroTrust: Awaited<ReturnType<typeof initializeNewProjectZeroTrust>> = null;
     let zeroTrustWarning: string | undefined;
     try {

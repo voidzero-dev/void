@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { observeImageInput } from './input.ts';
+import { prepareImageInput } from './input.ts';
 import { renderImage, resolveOgImageOptions } from './render-image.ts';
 import type { RenderOgImageOptions } from './render-image.ts';
 import type {
@@ -34,13 +34,13 @@ export class ImageResponse<
     }
 
     // The input's async work is already running even while rendering stays lazy.
-    observeImageInput(element);
+    const input = prepareImageInput(element);
 
     // The body is read after the handler returns. Rendering in the constructor's
     // async context keeps the request's env, user and database for components.
     const inRequestScope = AsyncLocalStorage.snapshot();
     super(
-      lazyImageBody(() => inRequestScope(() => renderImage(element, imageOptions))),
+      lazyImageBody(() => inRequestScope(() => renderImage(input, imageOptions))),
       { status, statusText, headers },
     );
   }

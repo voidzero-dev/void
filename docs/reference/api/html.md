@@ -1,15 +1,10 @@
 ---
-description: 'Create HTML templates that escape dynamic text for route responses and generated images.'
-outline: deep
+description: 'Use HTML templates in route handlers and generated images.'
 ---
 
 # HTML Templates
 
-`void/html` modules provides a set of helpers to safely render HTML strings.
-
-## `html` template literal {#html}
-
-Use `html` to write markup with dynamic text. Interpolated strings are escaped automatically, including `&`, `<`, `>`, and quotes:
+Use `html` from `void/html` to put dynamic text in markup. For example, this route displays a greeting:
 
 ```ts
 import { defineHandler } from 'void';
@@ -21,11 +16,9 @@ export const GET = defineHandler(async (c) => {
 });
 ```
 
-For `?name=<b>World</b>`, the response displays `Hello <b>World</b>` as text rather than making it bold. Return templates through `c.html()` for an HTML response.
+## `html` {#html}
 
-### Nested and asynchronous templates
-
-Nest templates to compose markup. Nested templates keep their markup, while dynamic text inside them is escaped. Interpolated promises are resolved before rendering:
+For `?name=<b>World</b>`, the heading displays `Hello <b>World</b>` as text. Strings are escaped, including quotes. Nested templates keep their markup, and you can interpolate promises:
 
 ```ts
 import { html } from 'void/html';
@@ -34,46 +27,19 @@ const heading = html`<h1>${Promise.resolve('Hello <World>')}</h1>`;
 const page = await html`<main>${heading}</main>`;
 ```
 
-`html` returns `HtmlEscapedString | Promise<HtmlEscapedString>`. Use `await` when passing a template to `c.html()` so both synchronous and asynchronous content work.
-
-### Image responses
-
-[`ImageResponse`](../../guide/image-generation.md) and [`OgImageResponse`](../../guide/og-images.md) accept templates directly, including asynchronous templates, without an extra `await`. Plain strings are not accepted:
-
-```ts
-import { defineHandler } from 'void';
-import { html } from 'void/html';
-import { OgImageResponse } from 'void/image';
-
-export const GET = defineHandler((c) => {
-  const title = c.req.query('title') ?? 'Hello World';
-  return new OgImageResponse(html`<div style="display: flex; font-size: 72px">${title}</div>`);
-});
-```
+The tag returns `HtmlEscapedString | Promise<HtmlEscapedString>`. Await it for `c.html()`. [Image responses](../../guide/image-generation.md) accept either form directly.
 
 ## `raw(value)` {#raw}
 
-Use `raw` to insert raw string bypassing the sanitizer:
+Use `raw` for a string you trust and want to render as HTML. For user input, interpolate the string directly into `html` so it stays text.
 
 ```ts
 import { html, raw } from 'void/html';
 
-const showGreeting = true;
-const page = await html`<main>${raw(showGreeting ? '<strong>Hello</strong>' : '')}</main>`;
+const greeting = raw('<strong>Hello</strong>');
+const page = html`<main>${greeting}</main>`;
 ```
-
-::: danger
-Never pass untrusted request input or user-generated content to it. Interpolate that text directly into `html` instead.
-:::
 
 ## `HtmlEscapedString`
 
-Use this type for reusable template results. For helpers that can return asynchronous content, include `Promise<HtmlEscapedString>`:
-
-```ts
-import { html, type HtmlEscapedString } from 'void/html';
-
-function heading(title: string): HtmlEscapedString | Promise<HtmlEscapedString> {
-  return html`<h1>${title}</h1>`;
-}
-```
+Import `HtmlEscapedString` from `void/html` to type a helper that accepts or returns a template. Include `Promise<HtmlEscapedString>` if the template can contain async values.

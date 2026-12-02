@@ -27,6 +27,7 @@ import type { VoidConfig } from '../config.ts';
 import type { DurableObjectModule } from '../durable/scan.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
+import { DEFAULT_WORKER_COMPAT_DATE as LATEST_KNOWN_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { Buffer } from './node-buffer.ts';
 
@@ -196,7 +197,7 @@ type DurableObjectMigration = DurableObjectMigrationStep & {
 };
 
 /** Latest compatibility date the Void test suite is pinned against. */
-export const LATEST_KNOWN_COMPAT_DATE = '2026-02-24';
+export { LATEST_KNOWN_COMPAT_DATE };
 
 /** Subset of wrangler config fields we extract. */
 export type WranglerCompat = {

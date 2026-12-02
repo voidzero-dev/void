@@ -195,6 +195,7 @@ export async function processUsageEventBatch(
           ...event,
           userId: ownerUserId,
           slug: project.slug,
+          enqueuedAt: occurredAt,
           currentOwner:
             project.status !== 'deleting' &&
             (ownershipPeriod ? ownershipPeriod.ends_at === null : true),
