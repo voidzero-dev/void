@@ -45,6 +45,8 @@ export type CounterState = {
   /** Latch for the per-project `browser-block` keys the proxy checks. */
   browserSuspended: boolean;
   projectSlugs: Record<string, string>; // projectId → slug
+  /** Plan whose Browser Run rate was last published for each owned project. */
+  publishedBrowserPlans: Record<string, string>;
   /** Start of the current ownership period for each actively owned project. */
   projectOwnershipStarts: Record<string, string>;
   /** Latest per-project AI readings for actively owned projects. */
@@ -177,6 +179,7 @@ function defaultState(): CounterState {
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
     projectSlugs: {},
+    publishedBrowserPlans: {},
     projectOwnershipStarts: {},
     projectNeurons: {},
     historicalNeurons: 0,
@@ -215,7 +218,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
   private async getState(): Promise<CounterState> {
     if (!this.state) {
       const stored = await this.ctx.storage.get<CounterState>('state');
-      // Backfill defaults so DOs with pre-sandbox state load cleanly.
+      // Existing counters may predate individual usage policies.
       this.state = stored
         ? {
             ...defaultState(),
@@ -229,6 +232,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     return {
       ...this.state,
       projectSlugs: { ...this.state.projectSlugs },
+      publishedBrowserPlans: { ...this.state.publishedBrowserPlans },
       projectOwnershipStarts: { ...this.state.projectOwnershipStarts },
       projectNeurons: { ...this.state.projectNeurons },
       historicalAiWindows: structuredClone(this.state.historicalAiWindows),
@@ -592,6 +596,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     await this.syncBillingPeriod(state, body.billingPeriodStart, body.plan);
     await this.retainTransferredProjectWindows(db, state, removedProjectIds);
     state.projectSlugs = { ...body.projectSlugs };
+    state.publishedBrowserPlans = {};
     state.projectOwnershipStarts = Object.fromEntries(
       Object.keys(body.projectSlugs).flatMap((projectId) => {
         const startsAt =
@@ -628,13 +633,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
           state.ownerUserId,
           state.browserSuspended,
         );
-        await setProjectBrowserRate(
-          this.env.ROUTING,
-          db,
-          projectId,
-          state.ownerUserId,
-          browserRate,
-        );
+        await this.publishBrowserRate(db, state, projectId, state.ownerUserId, browserRate);
       }
     }
 
@@ -688,7 +687,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       onlyIfMissing &&
       unchangedPeriod &&
       state.plan === owner.plan &&
-      Object.hasOwn(state.projectSlugs, body.projectId)
+      state.publishedBrowserPlans[body.projectId] === owner.plan
     ) {
       return Response.json({ ok: true });
     }
@@ -712,13 +711,13 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         state.ownerUserId,
         state.browserSuspended,
       )) ||
-      (await setProjectBrowserRate(
-        this.env.ROUTING,
+      !(await this.publishBrowserRate(
         db,
+        state,
         body.projectId,
         state.ownerUserId,
         (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds,
-      )) === null
+      ))
     ) {
       return Response.json({ error: 'project owner changed' }, { status: 409 });
     }
@@ -845,13 +844,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         setProjectUsageBlock(this.env.ROUTING, db, 'browser', project.id, userId, browserSuspended),
       ),
       ...ownedProjects.map((project) =>
-        setProjectBrowserRate(
-          this.env.ROUTING,
-          db,
-          project.id,
-          userId,
-          limits.browserRequestsPer10Seconds,
-        ),
+        this.publishBrowserRate(db, state, project.id, userId, limits.browserRequestsPer10Seconds),
       ),
     ]);
     state.requestsSuspended = requestsSuspended;
@@ -1065,6 +1058,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
 
   // --- Private helpers ---
 
+  private async publishBrowserRate(
+    db: Db,
+    state: CounterState,
+    projectId: string,
+    userId: string,
+    planRate: number,
+  ): Promise<boolean> {
+    const rate = await setProjectBrowserRate(this.env.ROUTING, db, projectId, userId, planRate);
+    if (rate === null) {
+      delete state.publishedBrowserPlans[projectId];
+      return false;
+    }
+    state.publishedBrowserPlans[projectId] = state.plan;
+    return true;
+  }
+
   private async ensureAiAlarm(): Promise<void> {
     if (!(await this.ctx.storage.getAlarm())) {
       await this.ctx.storage.setAlarm(Date.now() + AI_ALARM_INTERVAL_MS);
@@ -1079,6 +1088,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     delete state.projectNeurons[projectId];
     delete state.projectOwnershipStarts[projectId];
     delete state.projectSlugs[projectId];
+    delete state.publishedBrowserPlans[projectId];
   }
 
   private retainHistoricalAiWindow(
@@ -1129,6 +1139,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     delete state.projectNeurons[projectId];
     delete state.projectOwnershipStarts[projectId];
     delete state.projectSlugs[projectId];
+    delete state.publishedBrowserPlans[projectId];
     return key;
   }
 

@@ -8,7 +8,10 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
+import { getUser } from '../../src/db.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { getCurrentBillingPeriodStart } from '../../src/tiers.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -19,6 +22,7 @@ import {
   mockCfApi,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { createUsageCounterFixture } from './usage-counter-fixture.ts';
 
 let env: TestEnv;
 
@@ -133,6 +137,38 @@ describe('Browser Run binding in managed deployments', () => {
         },
       ]);
     }
+  });
+
+  it('publishes the Free rate on the first browser deployment after a platform upgrade', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id);
+    const owner = (await getUser(env.db, user.id))!;
+    const billingPeriodStart = getCurrentBillingPeriodStart(
+      owner.billing_cycle_start ?? owner.created_at,
+    ).toISOString();
+    const counters = createUsageCounterFixture(env as unknown as ApiEnv['Bindings'], {
+      [user.id]: {
+        ownerUserId: user.id,
+        plan: 'free',
+        billingPeriodStart,
+        projectSlugs: { [project.id]: project.slug },
+        totalRequests: 42,
+      },
+    });
+    mockCfApi();
+    const rateKey = 'browser-rate:' + project.id;
+    expect(await env.ROUTING.get(rateKey)).toBeNull();
+    const response = await app.fetch(
+      buildDeployRequest(project.id, user.jwt, { version: 6, bindings: { browser: 'BROWSER' } }),
+      { ...env, USAGE_COUNTER: counters },
+    );
+    expect(await response.text()).toContain('"event":"done"');
+    expect(await env.ROUTING.get(rateKey)).toBe('1');
+    const counter = counters.get(counters.idFromName(user.id));
+    expect(await (await counter.fetch(new Request('https://do/state'))).json()).toMatchObject({
+      totalRequests: 42,
+      billingPeriodStart,
+    });
   });
 
   it('does not upload a browser binding until the account counter confirms project policy', async () => {

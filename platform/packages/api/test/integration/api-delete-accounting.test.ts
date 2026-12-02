@@ -125,6 +125,7 @@ it.each(['fresh', 'initialized'] as const)(
         sandboxRuntimeSuspended: false,
         browserSuspended: false,
         projectSlugs: { [project.id]: project.slug },
+        publishedBrowserPlans: {},
         projectOwnershipStarts: { [project.id]: ownershipStartedAt },
         projectNeurons: { [project.id]: initialNeurons },
         historicalNeurons: 0,

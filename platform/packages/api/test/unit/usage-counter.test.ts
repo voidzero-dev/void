@@ -93,6 +93,7 @@ function makeState(overrides: Partial<CounterState> = {}): CounterState {
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
     projectSlugs: {},
+    publishedBrowserPlans: {},
     projectOwnershipStarts: {},
     projectNeurons: {},
     historicalNeurons: 0,
@@ -2749,6 +2750,14 @@ describe('UsageCounter Browser Run metering', () => {
       deferPolicyPublication: true,
     });
     await post('reevaluate-limits', { userId: 'u1' });
+    const ensured = await post('ensure-project', {
+      projectId: 'p1',
+      slug: 'p1',
+      userId: 'u1',
+      ownershipStartedAt: '2026-01-01T00:00:00Z',
+      billingPeriodStart: '2026-01-01T00:00:00Z',
+    });
+    expect(ensured.ok).toBe(true);
     expect(kv.calls.filter(([, key]) => key === 'browser-rate:p1')).toEqual([
       ['put', 'browser-rate:p1', '300'],
     ]);
@@ -2856,6 +2865,31 @@ describe('UsageCounter Browser Run metering', () => {
     ]);
     expect(kv.calls.filter(([, key]) => key === 'browser-rate:p3')).toEqual([
       ['put', 'browser-rate:p3', '300'],
+    ]);
+  });
+
+  it('retries publication for a known project after the counter fails to commit', async () => {
+    const { counter, storage, kv } = makeCounter({ plan: 'pro', projectSlugs: { p1: 'p1' } });
+    const ensure = () =>
+      counter.fetch(
+        new Request('https://do/ensure-project', {
+          method: 'POST',
+          body: JSON.stringify({
+            userId: 'u1',
+            projectId: 'p1',
+            slug: 'p1',
+            ownershipStartedAt: '2026-01-01T00:00:00Z',
+            billingPeriodStart: '2026-01-01T00:00:00Z',
+          }),
+        }),
+      );
+    storage.failNextCommit();
+    await expect(ensure()).rejects.toThrow('transaction commit failed');
+    expect((await ensure()).ok).toBe(true);
+    expect((await ensure()).ok).toBe(true);
+    expect(kv.calls.filter(([, key]) => key === 'browser-rate:p1')).toEqual([
+      ['put', 'browser-rate:p1', '300'],
+      ['put', 'browser-rate:p1', '300'],
     ]);
   });
 
