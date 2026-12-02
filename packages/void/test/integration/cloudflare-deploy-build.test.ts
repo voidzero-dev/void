@@ -183,6 +183,8 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     )?.[1];
     expect(queueIndex).toBeDefined();
     expect(worker).toContain(`Object.hasOwn(${queueIndex},`);
+    // No suffix fallback, in any quoting the minifier may print: "-" + name, `-` + name or `-${name}`.
+    expect(worker).not.toMatch(/\.endsWith\(\s*(?:(["'`])-\1\s*\+|`-\$\{)/);
   });
 
   it('the real emitted config passes verifyGeneratedDeployConfig unmodified', () => {
