@@ -461,7 +461,7 @@ describe('generateRouteTypes', () => {
     expect(dts).not.toContain('["loader"]');
     // RouteOptions reads the map, so a page's link query is checked against its schema.
     expect(dts).toContain('  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap');
-    expect(dts).toContain("        : { query: PageQueryMap[P]['input'] }");
+    expect(dts).toContain("      : { query: PageQueryMap[P]['input'] }");
     // One declaration only, or projects without skipLibCheck get TS2300.
     expect(dts.match(/export type RouteUrlArgs/g)).toHaveLength(1);
   });
@@ -531,7 +531,8 @@ describe('generateRouteTypes', () => {
     const map = dts.split('  export interface PageQueryMap {')[2];
 
     expect(map).toContain('    "/payments": {');
-    expect(map).toContain('    } | {');
+    expect(map).toContain('>> & PageQueryInputOf<');
+    expect(map).toContain('> | PageQueryOutputForPage<');
     expect(map).toContain('payments.dev.server.ts');
     expect(map).toContain('payments.prod.server.ts');
   });

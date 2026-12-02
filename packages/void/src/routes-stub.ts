@@ -7,6 +7,7 @@ export type {
   RouteQuery,
   RouteQueryValue,
   RouteUrl,
+  RouteUrlArgs,
   RouteUrlInput,
 } from './runtime/routing/route-url.ts';
 
@@ -38,9 +39,7 @@ export interface PageQueryMap {}
 
 /** Query values a link or navigation to `P` accepts. Untyped pages take `RouteQuery`. */
 export type PageQueryInput<P> = P extends keyof PageQueryMap
-  ? [PageQueryMap[P]['input']] extends [never]
-    ? import('./runtime/routing/route-url.ts').RouteQuery
-    : PageQueryMap[P]['input']
+  ? PageQueryMap[P]['input']
   : import('./runtime/routing/route-url.ts').RouteQuery;
 
 /**

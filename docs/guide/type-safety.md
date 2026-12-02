@@ -271,7 +271,11 @@ routeUrl('/admin/payments', { query: { status: 'void' } }); // Type error: not i
 routeUrl('/admin/payments'); // Type error: `status` is required
 ```
 
-Read the values the loader validated with `usePageQuery()`, passing the page pattern to type it.
+The loader receives a string for a key that appears once and an array for repeated keys. A schema that accepts only arrays requires at least two values in a link. For filters that accept a single value too, let the schema accept both a string and an array and normalize them to the output you want.
+
+When a route has both `.dev` and `.prod` pages, the link's query must work with both schemas.
+
+Read the values the loader validated with `usePageQuery()` in a regular page or its layouts, passing the page pattern to type it. Pass values to island components as props.
 
 ```ts
 import { usePageQuery, useRouter } from '@void/react'; // @void/vue, @void/svelte, @void/solid

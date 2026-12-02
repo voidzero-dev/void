@@ -266,22 +266,24 @@ export const loader = defineHandler.withValidator({ query })((c, { query }) => (
   expectClean(result, result);
 });
 
-it('accepts both sides of a .dev + .prod pair when only one exports a schema', () => {
+it('uses the required schema in a .dev + .prod pair when only one exports a schema', () => {
   const result = typecheck(
     [
       page('/payments', 'payments.dev.server.ts', 'dev'),
       page('/payments', 'payments.prod.server.ts', 'prod'),
     ],
     {
-      'pages/payments.dev.server.ts': pageWithSchema(
+      'pages/payments.dev.server.ts': plainLoader,
+      'pages/payments.prod.server.ts': pageWithSchema(
         "{ status: 'paid' | 'pending' }",
         "{ status: 'paid' | 'pending' }",
       ),
-      'pages/payments.prod.server.ts': plainLoader,
       'check.ts': [
         "import { routeUrl } from 'void/routes';",
         "routeUrl('/payments', { query: { status: 'paid' } });",
+        '// @ts-expect-error the production query still requires status',
         "routeUrl('/payments');",
+        '// @ts-expect-error the production query only accepts its schema fields',
         "routeUrl('/payments', { query: { anything: 'goes' } });",
       ].join('\n'),
     },
@@ -317,7 +319,7 @@ it('accepts URL values for an input the schema types as unknown', () => {
   // Zod 4's `z.coerce.number()` and friends take `unknown` as input.
   const result = typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': `${pageWithSchema(
-      '{ q: string; page?: unknown; tags?: Array<unknown> }',
+      '{ q: string; page?: unknown; tags?: unknown }',
       '{ q: string; page: number; tags: Array<number> }',
     )}export const exposeQuery = true;\n`,
     'check.ts': [
@@ -367,7 +369,7 @@ it('keeps query accessible to generic route options and accepts existing router 
   expectClean(result, result);
 });
 
-it('keeps a .dev + .prod side without a loader untyped', () => {
+it('uses the required schema when the other environment has no loader', () => {
   const result = typecheck(
     [
       page('/payments', 'payments.dev.server.ts', 'dev'),
@@ -381,11 +383,51 @@ it('keeps a .dev + .prod side without a loader untyped', () => {
       'check.ts': [
         "import { routeUrl } from 'void/routes';",
         "routeUrl('/payments', { query: { status: 'paid' } });",
+        '// @ts-expect-error the dev loader still requires status',
         "routeUrl('/payments');",
+        '// @ts-expect-error the dev query only accepts its schema fields',
         "routeUrl('/payments', { query: { anything: 'goes' } });",
       ].join('\n'),
     },
   );
+  expectClean(result, result);
+});
+
+it('requires a query that both environments accept', () => {
+  const result = typecheck(
+    [
+      page('/filter', 'filter.dev.server.ts', 'dev'),
+      page('/filter', 'filter.prod.server.ts', 'prod'),
+    ],
+    {
+      'pages/filter.dev.server.ts': pageWithSchema("{ status: 'shared' | 'dev' }", '{}'),
+      'pages/filter.prod.server.ts': pageWithSchema("{ status: 'shared' | 'prod' }", '{}'),
+      'check.ts': [
+        "import { routeUrl } from 'void/routes';",
+        "routeUrl('/filter', { query: { status: 'shared' } });",
+        '// @ts-expect-error the production query rejects dev-only values',
+        "routeUrl('/filter', { query: { status: 'dev' } });",
+      ].join('\n'),
+    },
+  );
+  expectClean(result, result);
+});
+
+it('requires multiple URL values for array inputs', () => {
+  const result = typecheck([page('/search', 'search.server.ts')], {
+    'pages/search.server.ts': pageWithSchema(
+      '{ tag: string[]; aliases?: string | string[] }',
+      '{}',
+    ),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "routeUrl('/search', { query: { tag: ['one', 'two'], aliases: 'single' } });",
+      '// @ts-expect-error one URL occurrence decodes to a string',
+      "routeUrl('/search', { query: { tag: ['one'] } });",
+      '// @ts-expect-error an empty list omits the required key',
+      "routeUrl('/search', { query: { tag: [] } });",
+    ].join('\n'),
+  });
   expectClean(result, result);
 });
 

@@ -18,7 +18,7 @@ declare module 'void/routes' {
       input: { status: 'paid' | 'pending'; page?: number };
       output: { status: 'paid' | 'pending'; page: number };
     };
-    '/typed-query-search': { input: never; output: never };
+    '/typed-query-search': { input: RouteQuery; output: never };
   }
 }
 

@@ -151,11 +151,9 @@ export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQue
  * without one keeps accepting any `RouteQuery`.
  */
 type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
-  ? [PageQueryMap[P]['input']] extends [never]
-    ? { query?: RouteQuery }
-    : Record<never, never> extends PageQueryMap[P]['input']
-      ? { query?: PageQueryMap[P]['input'] }
-      : { query: PageQueryMap[P]['input'] }
+  ? Record<never, never> extends PageQueryMap[P]['input']
+    ? { query?: PageQueryMap[P]['input'] }
+    : { query: PageQueryMap[P]['input'] }
   : { query?: RouteQuery };
 
 // The query must work for every possible path. Keep unions within each schema.

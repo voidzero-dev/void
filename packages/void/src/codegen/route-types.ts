@@ -59,14 +59,15 @@ function encodeRoutePattern(pattern: string): string {
  * TypeScript would infer `any` for the handler. A schema value has no such
  * dependency.
  *
- * A `.dev` + `.prod` pair shares one pattern, so its two pages become a union.
+ * A `.dev` + `.prod` pair accepts inputs valid in both environments and can
+ * return either environment's output.
  */
-function pageQueryEntry(importPath: string): Array<string> {
+function pageQueryEntry(importPath: string) {
   const module = `typeof import(${JSON.stringify(importPath)})`;
-  return [
-    `      input: PageQueryInputFallback<PageQueryInputOf<PageQuerySchema<${module}>>>;`,
-    `      output: PageQueryOutputForPage<${module}>;`,
-  ];
+  return {
+    input: `PageQueryInputOf<PageQuerySchema<${module}>>`,
+    output: `PageQueryOutputForPage<${module}>`,
+  };
 }
 
 function pageQueryLines(
@@ -86,7 +87,7 @@ function pageQueryLines(
     return [];
   }
 
-  const entriesByPattern = new Map<string, Array<Array<string>>>();
+  const entriesByPattern = new Map<string, Array<ReturnType<typeof pageQueryEntry>>>();
   for (const page of pages) {
     if (!typedPatterns.has(page.pattern)) {
       continue;
@@ -95,7 +96,7 @@ function pageQueryLines(
     const entry =
       page.serverPath !== null && page.methods.includes('loader')
         ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`))
-        : ['      input: RouteQuery;', '      output: Record<string, string | Array<string>>;'];
+        : { input: 'unknown', output: 'RawPageQuery' };
     const entries = entriesByPattern.get(page.pattern);
     if (entries) {
       entries.push(entry);
@@ -106,14 +107,12 @@ function pageQueryLines(
 
   const lines: Array<string> = ['  export interface PageQueryMap {'];
   for (const [pattern, entries] of entriesByPattern) {
-    lines.push(`    ${JSON.stringify(publicRoutePattern(pattern))}: {`);
-    entries.forEach((entry, index) => {
-      if (index > 0) {
-        lines.push('    } | {');
-      }
-      lines.push(...entry);
-    });
-    lines.push('    };');
+    lines.push(
+      `    ${JSON.stringify(publicRoutePattern(pattern))}: {`,
+      `      input: PageQueryInputFallback<${entries.map(({ input }) => input).join(' & ')}>;`,
+      `      output: ${entries.map(({ output }) => output).join(' | ')};`,
+      '    };',
+    );
     legacyRouteAlias(lines, 'PageQueryMap', pattern);
   }
   lines.push('  }');
@@ -216,16 +215,22 @@ export function generateRouteTypes(
     // Date, a class instance) is passed as a string. An `unknown` input, such
     // as Zod 4's `z.coerce.number()`, takes any URL value. Arrays map per item.
     '  type RouteQueryItemOf<T> = unknown extends T ? RouteQueryValue : T extends RouteQueryValue ? T : string;',
-    '  type RouteQueryArrayOf<T extends readonly unknown[]> = { readonly [K in keyof T]: RouteQueryItemOf<T[K]> };',
+    // One occurrence decodes to a string and omitted values do not count.
+    '  type RepeatableQueryItem = NonNullable<RouteQueryValue>;',
+    '  type RouteQueryArrayOf<T extends readonly unknown[]> =',
+    '    { readonly [K in keyof T]: NonNullable<RouteQueryItemOf<T[K]>> } &',
+    '    readonly [RepeatableQueryItem, RepeatableQueryItem, ...Array<RepeatableQueryItem>];',
     '  type RouteQueryValueOf<T> = unknown extends T',
     '    ? RouteQueryValue | ReadonlyArray<RouteQueryValue>',
     '    : T extends readonly unknown[] ? RouteQueryArrayOf<T> : RouteQueryItemOf<T>;',
     // Map each branch of a union input on its own, so a branch keeps its own keys.
-    '  type RouteQueryFieldsOf<I> = I extends unknown ? { [K in keyof I]: RouteQueryValueOf<I[K]> } : never;',
+    '  type RouteQueryFieldsOf<I> = I extends readonly unknown[] ? never',
+    '    : I extends object ? { [K in keyof I]: RouteQueryValueOf<I[K]> } : never;',
     // An `unknown` input (a preprocessed schema) names no keys, so any URL query fits.
-    '  type PageQueryInputOf<S> = S extends StandardSchemaV1',
-    '    ? unknown extends StandardSchemaV1.InferInput<S> ? RouteQuery : RouteQueryFieldsOf<StandardSchemaV1.InferInput<S>>',
-    '    : never;',
+    '  type PageQueryInputOf<S> = [S] extends [never] ? unknown',
+    '    : S extends StandardSchemaV1',
+    '      ? unknown extends StandardSchemaV1.InferInput<S> ? unknown : RouteQueryFieldsOf<StandardSchemaV1.InferInput<S>>',
+    '      : unknown;',
     // Apply the fallback to each output branch the page cannot read as a record.
     '  type RawPageQuery = Record<string, string | Array<string>>;',
     '  type PageQueryRecordOf<T> = unknown extends T ? Record<string, unknown>',
@@ -237,16 +242,12 @@ export function generateRouteTypes(
     '      ? PageQueryOutputFallback<PageQueryOutputOf<PageQuerySchema<M>>> | ([Expose] extends [true] ? never : RawPageQuery)',
     '      : RawPageQuery',
     '    : RawPageQuery;',
-    // A `.dev` + `.prod` pair shares one key, so a side without a schema has to
-    // keep accepting anything instead of vanishing into the union.
-    '  type PageQueryInputFallback<T> = [T] extends [never] ? RouteQuery : T;',
+    '  type PageQueryInputFallback<T> = unknown extends T ? RouteQuery : T;',
     '  type PageQueryOutputFallback<T> = [T] extends [never] ? RawPageQuery : T;',
     '  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap',
-    "    ? [PageQueryMap[P]['input']] extends [never]",
-    '      ? { query?: RouteQuery }',
-    "      : {} extends PageQueryMap[P]['input']",
-    "        ? { query?: PageQueryMap[P]['input'] }",
-    "        : { query: PageQueryMap[P]['input'] }",
+    "    ? {} extends PageQueryMap[P]['input']",
+    "      ? { query?: PageQueryMap[P]['input'] }",
+    "      : { query: PageQueryMap[P]['input'] }",
     '    : { query?: RouteQuery };',
     // Intersect options across possible paths, preserving unions within each schema.
     '  type RouteQueryOptions<P> = (',
@@ -347,9 +348,7 @@ export function generateRouteTypes(
     '',
     '  export interface PageQueryMap {}',
     '  export type PageQueryInput<P> = P extends keyof PageQueryMap',
-    "    ? [PageQueryMap[P]['input']] extends [never]",
-    '      ? RouteQuery',
-    "      : PageQueryMap[P]['input']",
+    "    ? PageQueryMap[P]['input']",
     '    : RouteQuery;',
     '  export type PageQuery<P> = P extends keyof PageQueryMap',
     "    ? [PageQueryMap[P]['output']] extends [never]",
