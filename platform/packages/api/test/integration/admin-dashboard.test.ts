@@ -2735,6 +2735,89 @@ describe('GET /admin/projects/:id', () => {
     ).rejects.toMatchObject({ reason: 'invitation-not-pending' });
   });
 
+  test('keeps a user picked from the team and owner search boxes', async () => {
+    const admin = await createTestUser(env.db, 'pick-admin', 'github', undefined, 'free', 'admin');
+    const owner = await createTestUser(env.db, 'pick-owner');
+    const teammate = await createTestUser(env.db, 'pick-teammate');
+    const project = await createTestProject(env.db, owner.id, 'pick-project');
+    const client = await readFile(
+      new URL('../../dist/admin-assets/admin/client.js', import.meta.url),
+    );
+    const css = await readFile(new URL('../../dist/admin-assets/admin/style.css', import.meta.url));
+    const browser = await chromium.launch();
+    try {
+      const context = await browser.newContext();
+      await context.addCookies([
+        { name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' },
+      ]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      const errors: Array<string> = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.route('**/*', async (route) => {
+        const incoming = route.request();
+        const url = new URL(incoming.url());
+        if (url.origin !== 'http://localhost') {
+          return route.abort();
+        }
+        if (url.pathname === '/admin/client.js' || url.pathname === '/admin/style.css') {
+          return route.fulfill({
+            contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css',
+            body: url.pathname.endsWith('.js') ? client : css,
+          });
+        }
+        const response = await app.fetch(
+          new Request(incoming.url(), {
+            method: incoming.method(),
+            headers: await incoming.allHeaders(),
+            ...(incoming.method() === 'POST' ? { body: incoming.postData() ?? '' } : {}),
+          }),
+          { ...env, DEV_AUTH_BYPASS: 'true' },
+        );
+        await route.fulfill({
+          status: response.status,
+          headers: Object.fromEntries(response.headers),
+          body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
+        });
+      });
+      await page.goto(`http://localhost/admin/projects/${project.id}`);
+      await page.locator('[data-hydrated="true"]').waitFor();
+
+      // The owner box: the pick stays and Preview Transfer turns on.
+      const ownerBox = page.locator('#owner-transfer');
+      await ownerBox.getByRole('combobox', { name: 'New owner' }).fill('pick-team');
+      await page.getByRole('option', { name: /pick-teammate/ }).click();
+      // The field shows the pick and focuses it a frame later; typing in the
+      // next field before that would lose focus to it.
+      await ownerBox.locator('button:focus', { hasText: 'pick-teammate' }).waitFor();
+      expect(await ownerBox.locator('input[name="userId"]').inputValue()).toBe(teammate.id);
+      expect(await ownerBox.getByRole('button', { name: 'Preview Transfer' }).isEnabled()).toBe(
+        true,
+      );
+
+      // The team box: the pick stays, Add member turns on, and submitting adds the user.
+      const teamBox = page.locator('#team');
+      const addMember = teamBox.getByRole('button', { name: 'Add member' });
+      expect(await addMember.isEnabled()).toBe(false);
+      await teamBox.getByRole('combobox', { name: 'Search registered users' }).fill('pick-team');
+      await page.getByRole('option', { name: /pick-teammate/ }).click();
+      await teamBox.locator('button:focus', { hasText: 'pick-teammate' }).waitFor();
+      expect(await teamBox.locator('input[name="userId"]').inputValue()).toBe(teammate.id);
+      expect(await addMember.isEnabled()).toBe(true);
+      await addMember.click();
+      await page.waitForURL(`http://localhost/admin/projects/${project.id}**`);
+      await expect
+        .poll(async () =>
+          (await env.db.select().from(projectMembers)).map((member) => member.user_id),
+        )
+        .toContain(teammate.id);
+      expect(errors).toEqual([]);
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
   test('admin can revoke a pending team invitation', async () => {
     const admin = await createTestUser(
       env.db,
