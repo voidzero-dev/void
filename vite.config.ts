@@ -1,5 +1,6 @@
 import { globSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
+import { dirname } from 'node:path/posix';
 import { fileURLToPath } from 'node:url';
 import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { defineConfig } from 'vite-plus';
@@ -107,10 +108,48 @@ const testGroups = {
   integration: ['parallel-integration'],
 };
 
+const unitTestGlobs = ['docs/test/unit/**/*.test.ts', 'packages/*/test/unit/**/*.test.ts'];
+const platformTestGlobs = ['platform/packages/*/test/**/*.test.ts'];
+
+function globTestFiles(globs: Array<string>): Array<string> {
+  return globSync(globs, { cwd: import.meta.dirname }).map((file) => file.replaceAll('\\', '/'));
+}
+
+const testFiles = {
+  unit: globTestFiles(unitTestGlobs),
+  platform: globTestFiles(platformTestGlobs),
+  integration: listIntegrationTestFiles(import.meta.dirname),
+};
+const testFilesByDirectory = new Map<string, Array<string>>();
+for (const file of Object.values(testFiles).flat()) {
+  const directory = dirname(file);
+  testFilesByDirectory.set(directory, [...(testFilesByDirectory.get(directory) ?? []), file]);
+}
+
 // The files a cached test task reads are its inputs. Two trees are left out: Node's compile
 // cache, which every run rewrites, and the temporary playground copies. A copy is made from
 // tracked files, and some frameworks list the directory that holds the copies of other tests.
-const testGroupInput = [{ auto: true }, '!node_modules/.cache/**', '!playground-local/**'];
+//
+// Other tasks' test files are left out too. A Pages build hashes every file of the workspace
+// packages the app links, test files included, so an edit to any test file would rerun each test
+// that builds an app. A test therefore must not depend on the contents of another test file. A
+// negative glob would also drop the task's own files, which no later pattern restores, so a
+// directory that holds them names its other files one by one, and every other directory takes one
+// glob.
+function testTaskInput(files: Array<string>) {
+  const own = new Set(files);
+  const otherTestFiles = [...testFilesByDirectory].flatMap(([directory, directoryFiles]) =>
+    files.some((file) => file.startsWith(`${directory}/`))
+      ? directoryFiles.filter((file) => !own.has(file))
+      : [`${directory}/*.test.ts`],
+  );
+  return [
+    { auto: true },
+    '!node_modules/.cache/**',
+    '!playground-local/**',
+    ...otherTestFiles.map((pattern) => `!${pattern}`),
+  ];
+}
 
 function testGroupCommand(group: keyof typeof testGroups): string {
   return `vp test run ${testGroups[group].map((name) => `--project ${name}`).join(' ')}`;
@@ -120,11 +159,11 @@ function testGroupCommand(group: keyof typeof testGroups): string {
 // reads, so a change reruns only the files that depend on it and the others are replayed.
 const e2eEnvNames = ['VOID_E2E_CF_TOKEN', 'VOID_E2E_CF_ACCOUNT_ID', 'VOID_E2E_NAMESPACE'];
 const integrationFileTasks = Object.fromEntries(
-  listIntegrationTestFiles(import.meta.dirname).map((file) => [
+  testFiles.integration.map((file) => [
     `test:integration:${file}`,
     {
       command: `vp test run --project parallel-integration ${file}`,
-      cache: { input: testGroupInput, output: [], untrackedEnv: e2eEnvNames },
+      cache: { input: testTaskInput([file]), output: [], untrackedEnv: e2eEnvNames },
     },
   ]),
 );
@@ -137,14 +176,10 @@ const integrationFileTasks = Object.fromEntries(
 // test loads the whole API and an API change reruns all of them anyway.
 //
 // Chunks run side by side. A chunk gets workers for its size, and at least two: most are small.
-const unitTestGlobs = ['docs/test/unit/**/*.test.ts', 'packages/*/test/unit/**/*.test.ts'];
-const platformTestGlobs = ['platform/packages/*/test/**/*.test.ts'];
 const chunkConcurrency = Math.max(2, maxWorkers - 1);
 
-function chunkTasks(group: 'unit' | 'platform', globs: Array<string>) {
-  const files = globSync(globs, { cwd: import.meta.dirname }).map((file) =>
-    file.replaceAll('\\', '/'),
-  );
+function chunkTasks(group: 'unit' | 'platform') {
+  const files = testFiles[group];
   const divideLargeDirectories = group === 'unit';
   return Object.fromEntries(
     [...chunkTestFiles(files, { divideLargeDirectories })].map(([chunk, chunkFiles]) => {
@@ -155,15 +190,15 @@ function chunkTasks(group: 'unit' | 'platform', globs: Array<string>) {
         `test:${group}:${chunk}`,
         {
           command: `${testGroupCommand(group)} --maxWorkers ${workers} ${chunkFiles.join(' ')}`,
-          cache: { input: testGroupInput, output: [] },
+          cache: { input: testTaskInput(chunkFiles), output: [] },
         },
       ];
     }),
   );
 }
 
-const unitChunkTasks = chunkTasks('unit', unitTestGlobs);
-const platformChunkTasks = chunkTasks('platform', platformTestGlobs);
+const unitChunkTasks = chunkTasks('unit');
+const platformChunkTasks = chunkTasks('platform');
 
 const config = defineConfig({
   run: {
