@@ -17,8 +17,6 @@ const { frontmatter } = useData();
 
   <HomeCli />
 
-  <Spacer class="bg-primary" />
-
   <div class="platform-surface bg-white text-primary">
     <section
       class="wrapper border-t border-stroke px-5 sm:px-10 h-70 sm:h-80 flex flex-col justify-center items-center gap-5 text-center"

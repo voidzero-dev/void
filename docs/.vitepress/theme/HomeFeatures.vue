@@ -19,7 +19,7 @@ const { frontmatter } = useData();
           <Icon
             v-if="feature.iconify"
             :icon="feature.iconify"
-            class="size-5 text-vite"
+            class="size-5 text-(--color-brand)"
             aria-hidden="true"
           />
           <h3 class="text-white text-xl md:text-3xl">{{ feature.title }}</h3>
@@ -67,6 +67,6 @@ const { frontmatter } = useData();
 }
 
 .resources-background {
-  background: var(--color-wine) url('./assets/backgrounds/viteplus.jpg') center / cover;
+  background: var(--color-wine) url('./assets/backgrounds/void.jpg') center / cover;
 }
 </style>
