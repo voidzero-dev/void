@@ -156,8 +156,12 @@ type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
     : { query: PageQueryMap[P]['input'] }
   : { query?: RouteQuery };
 
-// Include the required shape so optional keys still distinguish contracts.
-type QueryContract<Options> = Options extends { query?: infer Q } ? [Options, Required<Q>] : never;
+// Compare each query branch with its required shape and keys. Assignability
+// alone can overlook optional fields and infer index signatures.
+type QueryShape<Q> = Q extends object ? [Q, Required<Q>, keyof Q] : Q;
+type QueryContract<Options> = Options extends { query?: infer Q }
+  ? [Options, QueryShape<Q>]
+  : never;
 type DifferentQueryPaths<P, Contracts> = P extends RoutePath
   ? [Contracts] extends [QueryContract<RouteQueryOptionsForPath<P>>]
     ? never
