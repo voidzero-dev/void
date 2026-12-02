@@ -27,6 +27,7 @@ function runInStrictNode(body: string): void {
     import assert from 'node:assert/strict';
     import { setImmediate } from 'node:timers/promises';
     import { Fragment, jsx } from 'hono/jsx/jsx-runtime';
+    import { createElement } from 'hono/jsx';
     import { Suspense } from 'hono/jsx/streaming';
     import { envContext } from ${source('../../src/runtime/env/raw.ts')};
     import { html } from ${source('../../src/runtime/html.ts')};
@@ -119,6 +120,8 @@ describe('void/image', () => {
     'async template': 'html`<div>${promise}</div>`',
     // `<p>{promise}</p>` and a nested `<><div><p>{promise}</p></div></>` in TSX.
     'JSX child': "jsx('p', { children: promise })",
+    'component children prop':
+      "createElement(({children}) => createElement('p', null, children), {children: promise})",
     'nested JSX child':
       "jsx(Fragment, { children: [jsx('div', { children: jsx('p', { children: [promise] }) })] })",
   };

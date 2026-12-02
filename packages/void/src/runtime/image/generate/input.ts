@@ -35,10 +35,8 @@ function observe(value: unknown, seen: WeakSet<object>): void {
   ) {
     // Checked first: Hono JSX nodes are also marked as escaped.
     observe(value.children, seen);
-    for (const [key, prop] of Object.entries(value.props as object)) {
-      if (key !== 'children') {
-        observe(prop, seen);
-      }
+    for (const prop of Object.values(value.props as Record<string, unknown>)) {
+      observe(prop, seen);
     }
   } else if ((value as Partial<HtmlEscapedString>).isEscaped === true) {
     // Suspense keeps its pending content in callbacks. They only await work that
