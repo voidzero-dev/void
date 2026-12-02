@@ -1300,13 +1300,14 @@ describe('typed Pages and SSR execution', () => {
           headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
-      expect(decodePageData(await response.json())).toMatchObject({
+      const page = decodePageData(await response.json());
+      expect(page).toMatchObject({
         url,
-        query: url.includes('?tab=') ? { tab: '1' } : {},
         head: {
           meta: [{ property: 'og:image', content: 'https://app.test/app/preview.png' }],
         },
       });
+      expect(page).not.toHaveProperty('query');
     },
   );
   it('executes the real page loader and protocol', async () => {
@@ -1355,10 +1356,15 @@ describe('typed Pages and SSR execution', () => {
       const response = await app.request(path + '?page=2', {
         headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
       });
-      return decodePageData<{ query: unknown }>(await response.json()).query;
+      return decodePageData(await response.json());
     };
-    expect(await read('/raw')).toEqual({ page: '2' });
-    expect(await read('/parsed')).toEqual({ page: 2 });
+    const raw = await read('/raw');
+    expect(raw).toMatchObject({ url: '/raw?page=2' });
+    expect(raw).not.toHaveProperty('query');
+    expect(await read('/parsed')).toMatchObject({
+      url: '/parsed?page=2',
+      query: { page: 2 },
+    });
   });
   it('wraps the page title with a titleTemplate from middleware headDefaults', async () => {
     const app = new Hono();
