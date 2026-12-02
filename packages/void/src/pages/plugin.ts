@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'pathslash';
 import { loadEnv, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
+import { isNodeTarget, readConfig } from '../config.ts';
+import { DEFAULT_WORKER_ENVIRONMENT_NAME } from '../shared/worker-environment.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
@@ -15,8 +17,18 @@ import type { PageScanResult } from './types.ts';
 const RENDERER_ID = 'virtual:void-pages-renderer';
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
 
+/** The Vite environment that server-renders pages. */
+type PagesServerEnvironment = 'ssr' | typeof DEFAULT_WORKER_ENVIRONMENT_NAME;
+
 type PagesPluginContext = {
   isDev: boolean;
+  /**
+   * Returns the Vite environment that server-renders pages: `void_worker` on Cloudflare, `ssr`
+   * on Node.js, Bun and Deno. Dev prebundles belong only there; another server environment
+   * would prebundle for nothing. Each call loads the project's Void config, so call it only
+   * when the answer is needed.
+   */
+  serverEnvironment: () => PagesServerEnvironment;
   scan: () => Promise<PageScanResult | null>;
 };
 
@@ -254,6 +266,9 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       }
       const pagesConfig = options.config({
         isDev,
+        serverEnvironment() {
+          return isNodeTarget(readConfig(root).target) ? 'ssr' : DEFAULT_WORKER_ENVIRONMENT_NAME;
+        },
         async scan() {
           await runRescan();
           return pageScan;

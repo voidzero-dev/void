@@ -8,14 +8,15 @@ import { ensureWranglerCompat } from './cli/wrangler.ts';
 import type { WranglerCompat } from './cli/wrangler.ts';
 import { isNodeTarget } from './config.ts';
 import type { DatabaseDialect, readConfig } from './config.ts';
+import { DEFAULT_WORKER_ENVIRONMENT_NAME } from './shared/worker-environment.ts';
+
+export { DEFAULT_WORKER_ENVIRONMENT_NAME };
 
 const CLOUDFLARE_BUILTIN_IMPORT = /^cloudflare:/;
 
 const SANDBOX_SDK_IMPORT = '@cloudflare/sandbox';
 
 const SANDBOX_SDK_IMPORT_FILTER = /^@cloudflare\/sandbox$/;
-
-export const DEFAULT_WORKER_ENVIRONMENT_NAME = 'void_worker';
 
 const DEFAULT_WORKER_OUT_DIR = 'dist/ssr';
 

@@ -270,7 +270,7 @@ export function pagesPlugin(
           options?.scrollRestoration,
         );
       },
-      config({ isDev }): UserConfig | undefined {
+      config({ isDev, serverEnvironment }): UserConfig | undefined {
         if (isDev) {
           return {
             optimizeDeps: {
@@ -279,12 +279,16 @@ export function pagesPlugin(
               // from Vite's dep optimizer.
               include: ['vue'],
             },
-            environments: {
-              void_worker: {
-                // Name the server renderer so the Worker has it before its first request.
-                optimizeDeps: { include: ['vue', 'vue/server-renderer'] },
-              },
-            },
+            ...(serverEnvironment() === 'void_worker'
+              ? {
+                  environments: {
+                    void_worker: {
+                      // Name the server renderer so the Worker has it before its first request.
+                      optimizeDeps: { include: ['vue', 'vue/server-renderer'] },
+                    },
+                  },
+                }
+              : {}),
           };
         }
 

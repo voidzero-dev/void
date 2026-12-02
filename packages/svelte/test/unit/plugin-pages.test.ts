@@ -137,6 +137,17 @@ describe('pagesPlugin dev HMR', () => {
       },
     });
   });
+
+  it('configures no Worker environment for a Node.js target in dev', () => {
+    writePage('index.svelte', '<h1>Home</h1>\n');
+    writeFileSync(join(TMP, 'void.config.ts'), "export default { target: 'node' };\n");
+
+    const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
+    const config = getHookHandler(plugin.config)({}, { command: 'serve' });
+
+    expect(config?.optimizeDeps?.include).toContain('svelte');
+    expect(config?.environments?.void_worker).toBeUndefined();
+  });
 });
 
 describe('pagesPlugin environment suffixes', () => {

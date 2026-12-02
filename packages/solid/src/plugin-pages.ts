@@ -29,20 +29,24 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.scrollRestoration,
       );
     },
-    async config({ isDev, scan }) {
+    async config({ isDev, scan, serverEnvironment }) {
       if (isDev) {
         return {
           optimizeDeps: {
             // Pre-include Solid entries discovered late via dynamic imports
             include: ['solid-js', 'solid-js/web', 'solid-js/store'],
           },
-          environments: {
-            void_worker: {
-              // The Worker renders with the same entries. Name them so it has them before its
-              // first request.
-              optimizeDeps: { include: ['solid-js', 'solid-js/web', 'solid-js/store'] },
-            },
-          },
+          ...(serverEnvironment() === 'void_worker'
+            ? {
+                environments: {
+                  void_worker: {
+                    // The Worker renders with the same entries. Name them so it has them before
+                    // its first request.
+                    optimizeDeps: { include: ['solid-js', 'solid-js/web', 'solid-js/store'] },
+                  },
+                },
+              }
+            : {}),
         };
       }
 

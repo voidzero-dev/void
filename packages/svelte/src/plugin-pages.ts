@@ -61,17 +61,21 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.scrollRestoration,
       );
     },
-    config({ isDev }) {
+    config({ isDev, serverEnvironment }) {
       if (isDev) {
         return {
           optimizeDeps: SVELTE_OPTIMIZE_DEPS,
-          environments: {
-            void_worker: {
-              optimizeDeps: {
-                exclude: ['@void/svelte'],
-              },
-            },
-          },
+          ...(serverEnvironment() === 'void_worker'
+            ? {
+                environments: {
+                  void_worker: {
+                    optimizeDeps: {
+                      exclude: ['@void/svelte'],
+                    },
+                  },
+                },
+              }
+            : {}),
         };
       }
 

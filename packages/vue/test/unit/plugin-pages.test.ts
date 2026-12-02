@@ -335,6 +335,23 @@ describe('pagesPlugin dev HMR', () => {
     });
   });
 
+  it('configures no Worker environment for a Node.js target in dev', async () => {
+    writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    writeFileSync(join(TMP, 'void.config.ts'), "export default { target: 'node' };\n");
+
+    const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
+      | PagesPluginHooks
+      | undefined;
+    if (!plugin) {
+      throw new Error('Expected void-vue:pages plugin.');
+    }
+
+    // oxlint-disable-next-line typescript/await-thenable -- Preserve the fixture's microtask boundary around the synchronous hook.
+    const config = await getHookHandler(plugin.config)({}, { command: 'serve' });
+    expect(config?.optimizeDeps?.include).toEqual(['vue']);
+    expect(config?.environments?.void_worker).toBeUndefined();
+  });
+
   it('rescans dev renderer loads after adding a page file', async () => {
     writePage('index.vue', '<template><h1>Home</h1></template>\n');
 

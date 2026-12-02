@@ -166,6 +166,18 @@ describe('pagesPlugin dev config', () => {
     expect(config.optimizeDeps.include).not.toContain('react-dom/server');
     expect(config.environments.void_worker.optimizeDeps.include).toContain('react-dom/server');
     expect(config.environments.void_worker.optimizeDeps.include).not.toContain('react-dom/client');
+    // The Worker renders pages on Cloudflare, so an ssr prebundle would go unused.
+    expect(config.ssr).toBeUndefined();
+  });
+
+  it('prebundles React for the ssr environment that renders a Node.js target', async () => {
+    mkdirSync(TMP, { recursive: true });
+    writeFileSync(join(TMP, 'void.config.ts'), "export default { target: 'node' };\n");
+    const config = (await loadServeConfig()) as {
+      ssr?: { optimizeDeps?: { include?: Array<string> } };
+      environments?: Record<string, unknown>;
+    };
+
     expect(config.ssr?.optimizeDeps?.include).toEqual([
       'react',
       'react/jsx-runtime',
@@ -174,6 +186,7 @@ describe('pagesPlugin dev config', () => {
       'react-dom/client',
       'react-dom/server',
     ]);
+    expect(config.environments?.void_worker).toBeUndefined();
   });
 });
 

@@ -192,6 +192,24 @@ export function definePagesPluginTests(
     });
   });
 
+  describe('pagesPlugin dev config', () => {
+    afterEach(() => {
+      rmSync(TMP, { recursive: true, force: true });
+    });
+
+    it('configures no Worker environment for a Node.js target', async () => {
+      writePage('index.tsx', 'export default function Home() { return <h1>Home</h1>; }');
+      writeFileSync(join(TMP, 'void.config.ts'), "export default { target: 'node' };\n");
+
+      const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
+      const config = (await getHookHandler(plugin.config)({}, { command: 'serve' })) as {
+        environments?: Record<string, unknown>;
+      };
+
+      expect(config.environments?.void_worker).toBeUndefined();
+    });
+  });
+
   describe('pagesPlugin dev HMR', () => {
     afterEach(() => rmSync(TMP, { recursive: true, force: true }));
     it('rescans dev renderer loads after adding a page file', async () => {

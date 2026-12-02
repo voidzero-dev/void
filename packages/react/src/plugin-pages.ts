@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, relative, resolve } from 'pathslash';
-import type { Plugin } from 'vite';
+import type { Plugin, UserConfig } from 'vite';
 import {
   createPagesPlugin,
   generateComponentManifest,
@@ -57,13 +57,41 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.scrollRestoration,
       );
     },
-    async config({ isDev, scan }) {
+    async config({ isDev, scan, serverEnvironment }) {
       // In dev mode, exclude @void/react from dep optimization so the
       // virtual module and user components share the same React context objects.
       // Without this, Vite pre-bundles @void/react, creating separate
       // context instances that break useContext (React contexts use object identity).
       if (isDev) {
+        const serverOptimizeDeps: UserConfig =
+          serverEnvironment() === WORKER_ENVIRONMENT_NAME
+            ? {
+                environments: {
+                  [WORKER_ENVIRONMENT_NAME]: {
+                    optimizeDeps: {
+                      exclude: ['@void/react'],
+                      // Crawl page/layout modules before the first Worker request.
+                      // If the worker optimizer discovers React component deps while
+                      // SSR is already rendering, the program reload can mix React
+                      // and react-dom/server from different optimized-dep hashes.
+                      entries: [pagesOptimizeEntries],
+                      include: [
+                        ...WORKER_OPTIMIZE_DEPS,
+                        ...installedDependencies(['void/live/client']),
+                      ],
+                    },
+                  },
+                },
+              }
+            : {
+                ssr: {
+                  optimizeDeps: {
+                    include: [...CLIENT_OPTIMIZE_DEPS, 'react-dom/server'],
+                  },
+                },
+              };
         return {
+          ...serverOptimizeDeps,
           resolve: {
             dedupe: REACT_DEDUPE,
           },
@@ -81,24 +109,6 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
               ...CLIENT_OPTIMIZE_DEPS,
               ...installedDependencies(['void/pages-client', 'void/pages-prefetch']),
             ],
-          },
-          ssr: {
-            optimizeDeps: {
-              include: [...CLIENT_OPTIMIZE_DEPS, 'react-dom/server'],
-            },
-          },
-          environments: {
-            [WORKER_ENVIRONMENT_NAME]: {
-              optimizeDeps: {
-                exclude: ['@void/react'],
-                // Crawl page/layout modules before the first Worker request.
-                // If the worker optimizer discovers React component deps while
-                // SSR is already rendering, the program reload can mix React
-                // and react-dom/server from different optimized-dep hashes.
-                entries: [pagesOptimizeEntries],
-                include: [...WORKER_OPTIMIZE_DEPS, ...installedDependencies(['void/live/client'])],
-              },
-            },
           },
         };
       }
