@@ -155,6 +155,9 @@ export function workersBuildsAccountMismatch(
   ].join('\n');
 }
 
+/** A placeholder check that could not finish, so the Worker may still be the placeholder. */
+export class WorkersBuildsReadError extends Error {}
+
 /** The source Cloudflare records for a Worker version the dashboard creates from a template. */
 const DASHBOARD_TEMPLATE_SOURCE = 'dash_template';
 
@@ -163,7 +166,8 @@ const DASHBOARD_TEMPLATE_SOURCE = 'dash_template';
  * the first Workers Builds deploy, or null when the Worker is anything else or cannot be read.
  * The proof: one version has served all traffic in every deployment, the dashboard uploaded it
  * from a template, it has only a fetch handler, no bindings and no Void deploy message, and the
- * Worker has no routes or Custom Domains.
+ * Worker has no routes or Custom Domains. A network error, an unreadable body, HTTP 429 or a
+ * server error throws {@link WorkersBuildsReadError}: the Worker may still be the placeholder.
  */
 export async function readWorkersBuildsPlaceholderVersion(input: {
   workerName: string;
@@ -175,20 +179,29 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
   const account = `${input.apiBaseUrl}/accounts/${encodeURIComponent(input.accountId)}/workers`;
   const script = `${account}/scripts/${encodeURIComponent(input.workerName)}`;
   const read = async <T>(url: string): Promise<T | null> => {
+    let response: Response;
     try {
-      const response = await (input.fetchImpl ?? fetch)(url, {
+      response = await (input.fetchImpl ?? fetch)(url, {
         headers: { Authorization: `Bearer ${input.token}` },
         redirect: 'error',
         signal: AbortSignal.timeout(30_000),
       });
-      if (!response.ok) {
-        return null;
-      }
-      const body = await response.json<{ success?: unknown; result?: T }>();
-      return body.success === true && body.result !== undefined ? body.result : null;
-    } catch {
+    } catch (error) {
+      throw new WorkersBuildsReadError(error instanceof Error ? error.message : String(error));
+    }
+    if (response.status === 429 || response.status >= 500) {
+      throw new WorkersBuildsReadError(`Cloudflare API returned HTTP ${response.status}.`);
+    }
+    if (!response.ok) {
       return null;
     }
+    let body: { success?: unknown; result?: T };
+    try {
+      body = await response.json<{ success?: unknown; result?: T }>();
+    } catch {
+      throw new WorkersBuildsReadError('Cloudflare API returned an unreadable response.');
+    }
+    return body.success === true && body.result !== undefined ? body.result : null;
   };
 
   const deployments = await read<{
@@ -353,16 +366,23 @@ export async function confirmWorkersBuildsWorker(input: {
       ].join('\n'),
     };
   }
-  return {
-    workerTag: tag,
-    placeholderVersionId: await readWorkersBuildsPlaceholderVersion({
-      workerName: input.workerName,
-      accountId: input.accountId,
-      apiBaseUrl: input.apiBaseUrl,
-      token: input.token,
-      fetchImpl: input.fetchImpl,
-    }),
-  };
+  try {
+    return {
+      workerTag: tag,
+      placeholderVersionId: await readWorkersBuildsPlaceholderVersion({
+        workerName: input.workerName,
+        accountId: input.accountId,
+        apiBaseUrl: input.apiBaseUrl,
+        token: input.token,
+        fetchImpl: input.fetchImpl,
+      }),
+    };
+  } catch (error) {
+    if (error instanceof WorkersBuildsReadError) {
+      return retry(`could not check whether it is still the placeholder Worker: ${error.message}`);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -380,15 +400,26 @@ export async function reconfirmWorkersBuildsPlaceholder(input: {
   if (!input.placeholderVersionId) {
     return null;
   }
-  const current = input.token
-    ? await readWorkersBuildsPlaceholderVersion({
+  let current: string | null = null;
+  if (input.token) {
+    try {
+      current = await readWorkersBuildsPlaceholderVersion({
         workerName: input.workerName,
         accountId: input.accountId,
         apiBaseUrl: input.apiBaseUrl,
         token: input.token,
         fetchImpl: input.fetchImpl,
-      })
-    : null;
+      });
+    } catch (error) {
+      if (!(error instanceof WorkersBuildsReadError)) {
+        throw error;
+      }
+      return [
+        `deploy: could not check that the Worker "${input.workerName}" is still the placeholder Worker that Cloudflare created: ${error.message}`,
+        'Retry the build. The Worker was not deployed.',
+      ].join('\n');
+    }
+  }
   if (current === input.placeholderVersionId) {
     return null;
   }

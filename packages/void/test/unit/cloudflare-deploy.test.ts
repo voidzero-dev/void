@@ -14111,6 +14111,9 @@ describe('Workers Builds', () => {
       'fetch',
       vi.fn(async (url: string | URL | Request) => {
         const href = String(url);
+        if (href.includes('/workers/scripts') || href.includes('/workers/domains')) {
+          return Response.json({ success: false }, { status: 404 });
+        }
         if (!href.includes('/workers/services/')) {
           throw new Error(`unexpected fetch ${href}`);
         }

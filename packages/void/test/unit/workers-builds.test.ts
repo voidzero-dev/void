@@ -160,7 +160,7 @@ describe('Workers Builds Worker tag check', () => {
       if (response instanceof Error) {
         throw response;
       }
-      return response;
+      return response.clone();
     });
     const result = confirmWorkersBuildsWorker({
       builds,
@@ -473,17 +473,60 @@ describe('Workers Builds placeholder Worker', () => {
     await expect(read(respond(fixture))).resolves.toBe(STUB_VERSION);
   });
 
-  it('treats a failed read as no placeholder', async () => {
-    await expect(
-      read(
-        vi.fn<typeof fetch>(async () => {
-          throw new Error('network down');
-        }),
-      ),
-    ).resolves.toBeNull();
+  it('treats a rejected read as no placeholder', async () => {
     await expect(
       read(vi.fn<typeof fetch>(async () => Response.json({ success: false }, { status: 403 }))),
     ).resolves.toBeNull();
+  });
+
+  it('asks for a retry when the placeholder check cannot finish', async () => {
+    const transient = (status: number) => {
+      const healthy = respond(placeholder());
+      return vi.fn<typeof fetch>(async (input, init) =>
+        String(input) === `${ACCOUNT}/domains?service=my-app`
+          ? Response.json({ success: false }, { status })
+          : healthy(input, init),
+      );
+    };
+    const offline = vi.fn<typeof fetch>(async () => {
+      throw new Error('network down');
+    });
+    await expect(read(offline)).rejects.toThrow('network down');
+    await expect(read(transient(503))).rejects.toThrow('HTTP 503');
+    await expect(read(transient(429))).rejects.toThrow('HTTP 429');
+
+    const services = (fallback: typeof fetch) =>
+      vi.fn<typeof fetch>(async (input, init) =>
+        String(input) === `${ACCOUNT}/services/my-app`
+          ? Response.json({
+              success: true,
+              result: { default_environment: { script: { tag: 'tag-1' } } },
+            })
+          : fallback(input, init),
+      );
+    const confirmed = await confirmWorkersBuildsWorker({
+      builds: readWorkersBuildsContext(BUILDS_ENV),
+      workerName: 'my-app',
+      accountId: 'account-1',
+      apiBaseUrl: API,
+      token: 'builds-token',
+      fetchImpl: services(transient(502)),
+    });
+    expect(confirmed).toEqual({
+      error: expect.stringContaining('could not check whether it is still the placeholder Worker'),
+    });
+    expect(confirmed).toEqual({ error: expect.stringContaining('Retry the build.') });
+
+    await expect(
+      reconfirmWorkersBuildsPlaceholder({
+        placeholderVersionId: STUB_VERSION,
+        workerName: 'my-app',
+        accountId: 'account-1',
+        apiBaseUrl: API,
+        token: 'builds-token',
+        fetchImpl: offline,
+      }),
+    ).resolves.toContain('could not check that the Worker "my-app" is still the placeholder');
   });
 
   it('reports the placeholder with the confirmed Worker tag', async () => {
