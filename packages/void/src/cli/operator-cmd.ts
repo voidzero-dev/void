@@ -783,6 +783,18 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
         'unsupported',
       );
     }
+    // An older platform ignores protectedProjectsOnly and would leave projects able to go public.
+    if (
+      args.group === 'zero-trust' &&
+      args.action === 'configure' &&
+      args.body.protectedProjectsOnly === true &&
+      preview.protectedProjectsOnly !== true
+    ) {
+      throw new OperatorClientError(
+        'This platform does not support requiring all projects to stay protected. Upgrade it first. No change was requested.',
+        'unsupported',
+      );
+    }
     if (aiLogging && args.plan && !args.json) {
       console.log(aiLoggingPreviewLines(aiLoggingProjectId(args), preview).join('\n'));
       return;

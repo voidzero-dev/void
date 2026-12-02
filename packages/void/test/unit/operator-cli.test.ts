@@ -1439,6 +1439,50 @@ describe('operator transport and execution', () => {
       outboundOnly: true,
     });
   });
+  it('stops a protected-only configure when the platform preview ignores the setting', async () => {
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const preview = (details: Record<string, unknown>) =>
+      Response.json({
+        dryRun: true,
+        action: 'zero-trust.configure',
+        target: 'platform',
+        identityProviderIds: ['idp-1'],
+        policyIds: ['policy-1'],
+        protectNewProjects: true,
+        ...details,
+      });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(preview({}));
+    vi.stubGlobal('fetch', fetcher);
+    const args = {
+      ...parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        '--identity-providers',
+        'idp-1',
+        '--policies',
+        'policy-1',
+        '--protected-projects-only',
+        '--token-stdin',
+        '--yes',
+      ]),
+      tokenStdin: false,
+    };
+    await expect(runOperatorCommand(args)).rejects.toMatchObject({ code: 'unsupported' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    fetcher
+      .mockReset()
+      .mockResolvedValueOnce(preview({ protectedProjectsOnly: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true, configuration: {} }));
+    await runOperatorCommand(args);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetcher.mock.calls[1][1]!.body))).toMatchObject({
+      protectNewProjects: true,
+      protectedProjectsOnly: true,
+    });
+  });
   it('drains runtime cursors and rejects repeated cursors instead of spinning', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const fetcher = vi

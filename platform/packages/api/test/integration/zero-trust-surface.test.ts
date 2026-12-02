@@ -184,6 +184,14 @@ describe('Zero Trust existing-project choice', () => {
       message: expect.stringContaining('Enabling Zero Trust needs a choice for existing projects'),
     });
     expect((await plan({ existingProjects: 'public' })).status).toBe(200);
+    // The CLI applies protected-only only when the preview echoes it.
+    const protectedOnly = await plan({
+      existingProjects: 'protected',
+      protectNewProjects: true,
+      protectedProjectsOnly: true,
+    });
+    expect(protectedOnly.status).toBe(200);
+    expect(await protectedOnly.json()).toMatchObject({ protectedProjectsOnly: true });
 
     await configurePlatformZeroTrust(bindings(), env.db, { ...input, existingProjects: 'public' });
     const extra = await plan({ existingProjects: 'public' });
