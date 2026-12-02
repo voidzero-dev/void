@@ -134,9 +134,9 @@ export function isSameOriginNavigation(req: IncomingMessage): boolean {
 
 /**
  * The toast is the only in-app way to reach `/__void/restarting`, so it is
- * the only place that knows the restart token. Vite's default `server.cors`
- * lets only localhost origins read this module, the same exposure as the
- * HMR token in `/@vite/client`.
+ * the only place that knows the restart token. Vite's default CORS middleware
+ * lets only localhost origins read this module, the same exposure as the HMR
+ * token in `/@vite/client`. Void apps turn that middleware off by default.
  */
 const clientModule = (token: string): string => `if (import.meta.hot) {
   const token = ${JSON.stringify(token)};
