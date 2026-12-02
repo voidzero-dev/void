@@ -196,6 +196,7 @@ describe('platform usage queue bindings', () => {
   it('keeps the account Browser Run binding on the proxy only', () => {
     const configs = workerConfigs();
 
+    expect(String(configs.proxy.compatibility_date) >= '2026-03-24').toBe(true);
     expect(configs.proxy.browser).toEqual({ binding: 'BROWSER' });
     for (const worker of ['api', 'dispatch', 'tail', 'emailGateway'] as const) {
       expect(configs[worker].browser).toBeUndefined();

@@ -259,6 +259,7 @@ export function createPlatformWorkerConfigs(input: {
       (!deployment.authentication.accessProtection ||
         new URL(proxyUrl).hostname.endsWith('.workers.dev')),
     name: names.proxyWorker,
+    compatibility_date: '2026-03-24',
     main: runtimeEntrypoints.proxy,
     no_bundle: true,
     compatibility_flags: ['nodejs_compat'],

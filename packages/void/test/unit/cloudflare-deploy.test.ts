@@ -3209,6 +3209,15 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
       );
     };
 
+    it('rejects an image deploy with an incompatible pinned date before provisioning', async () => {
+      await expect(
+        resourcesFor({
+          'wrangler.jsonc': JSON.stringify({ compatibility_date: '2026-03-23' }),
+          'routes/og.ts': imageRoute,
+        }),
+      ).rejects.toThrow(/compatibility_date.*2026-03-24/);
+    });
+
     it('expects a BROWSER binding for a void/image import', async () => {
       const resources = await resourcesFor({ 'void.json': '{}', 'routes/og.ts': imageRoute });
       expect(resources.inferredBrowserBinding).toBe('BROWSER');

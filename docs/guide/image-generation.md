@@ -12,7 +12,7 @@ For social previews, use [`OgImageResponse`](./og-images.md).
 
 ## Setup
 
-Importing `void/image` adds a Browser Run binding named `BROWSER` to your app. `void dev`, `vp preview` and build-time [prerendering](./edge/prerendering.md) render with local Chromium.
+Importing `void/image` adds a Browser Run binding named `BROWSER` to your app. Direct Cloudflare deployments require `worker.compatibility_date` of `2026-03-24` or later for [Quick Actions](https://developers.cloudflare.com/browser-run/quick-actions/). `void dev`, `vp preview` and build-time [prerendering](./edge/prerendering.md) render with local Chromium.
 
 To use Browser Run in your Cloudflare account during `void dev`, declare the binding in `void.config.ts` and set `remote: true`:
 

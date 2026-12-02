@@ -1,7 +1,7 @@
 {
   "name": "void-proxy",
   "main": "src/index.ts",
-  "compatibility_date": "2026-02-12",
+  "compatibility_date": "2026-03-24",
   "compatibility_flags": ["nodejs_compat"],
   "ai": { "binding": "AI" },
   // Account-level Browser Run binding. Tenant Workers never receive it: their

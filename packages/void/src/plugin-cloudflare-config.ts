@@ -7,6 +7,7 @@ import { migrateBuiltWranglerConfig } from './cli/cf-config-migrate.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { voidWarn } from './log.ts';
 import type { QueueDefinition } from './queues/scan.ts';
+import { DEFAULT_WORKER_COMPAT_DATE } from './shared/browser-compat.ts';
 
 /** Void keeps its Wrangler-shaped public options independently of the upstream plugin. */
 export type WorkerConfig = ReturnType<typeof convertToWranglerConfig>;
@@ -129,7 +130,7 @@ export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): Cloud
   const config = migrateBuiltWranglerConfig(
     {
       name,
-      compatibility_date: '2026-02-24',
+      compatibility_date: DEFAULT_WORKER_COMPAT_DATE,
       ...base,
       ...(environments && process.env.CLOUDFLARE_ENV ? { env: environments } : {}),
     },

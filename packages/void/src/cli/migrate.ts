@@ -30,7 +30,6 @@ import {
 } from './framework-config-migrate.ts';
 import { parseJsoncObject } from './generated-wrangler-config.ts';
 import { printSuccess } from './output.ts';
-import { LATEST_KNOWN_COMPAT_DATE } from './wrangler.ts';
 
 const LEGACY_FILE = 'void.json';
 
@@ -81,7 +80,7 @@ function isOrphanedCompatibilityConfig(
 ): boolean {
   if (
     !isDeepStrictEqual(legacy, {
-      worker: { compatibility_date: LATEST_KNOWN_COMPAT_DATE },
+      worker: { compatibility_date: '2026-02-24' },
     })
   ) {
     return false;

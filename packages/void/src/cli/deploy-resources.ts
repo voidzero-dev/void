@@ -13,6 +13,10 @@ import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
 import { scopedCloudflareQueueName } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
 import type { EmailHandlersScan } from '../router/email.ts';
+import {
+  assertBrowserCompatibility,
+  DEFAULT_WORKER_COMPAT_DATE,
+} from '../shared/browser-compat.ts';
 import { DEFAULT_VOID_AI_BINDING } from './deploy-binding-snapshot.ts';
 import type { CloudflareAuthSecretFailureReason } from './deploy-types.ts';
 import { isRealD1Id, isRealKvId } from './provision.ts';
@@ -213,6 +217,13 @@ export async function computeDesiredCloudflareResources(
   const { paths, bindings, authEnabled, dialect, bindingNames, migrations, needsDatabase } =
     analysis;
   const config = parseRootWranglerConfig(configPath);
+  if (bindings.needsBrowser) {
+    assertBrowserCompatibility(
+      voidConfig.worker?.compatibility_date ??
+        readWranglerTopLevelString(config, 'compatibility_date') ??
+        DEFAULT_WORKER_COMPAT_DATE,
+    );
+  }
   const workerName = readWranglerTopLevelString(config, 'name') ?? deriveWorkerName(root);
 
   // `migrations_dir` is relative to the root config, and sourceDir moves the folder.
