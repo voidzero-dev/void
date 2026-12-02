@@ -862,6 +862,25 @@ describe('handlePageMutation', () => {
     expect(body.url).toBe('/users?page=2');
   });
 
+  it('preserves default parameters on a composed loader', async () => {
+    const c = await createTestContext('GET', '/users', {
+      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    const loader = defineHandler(
+      async (_c, next) => next(),
+      (_c: CloudContext, readUsers = () => ['Ada']) => ({ users: readUsers() }),
+    );
+    const response = await handlePageGet(
+      loader,
+      undefined,
+      c,
+      'users',
+      mockRenderFn,
+      mockGetAssetTags,
+    );
+    expect((await json<PageResponse>(response)).props).toEqual({ users: ['Ada'] });
+  });
+
   it("carries the loader's validated query when the page exposes it", async () => {
     const query = {
       '~standard': {
@@ -895,6 +914,36 @@ describe('handlePageMutation', () => {
     const body = await json<PageResponse>(response);
     // The raw search is `page=2`, so a string here means the page read the URL instead.
     expect(body.query).toEqual({ page: 2, q: 'ada' });
+  });
+
+  it('keeps a successfully validated query when the loader renders a not-found boundary', async () => {
+    const query = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate(value: unknown) {
+          return { value: { page: Number((value as Record<string, string>).page) } };
+        },
+      },
+    } satisfies StandardSchemaV1;
+    const c = await createTestContext('GET', '/users?page=2', {
+      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    const response = await handlePageGet(
+      defineHandler.withValidator({ query })(() => new Response(null, { status: 404 })),
+      undefined,
+      c,
+      'users',
+      mockRenderFn,
+      mockGetAssetTags,
+      undefined,
+      { exposeQuery: true, querySchema: query, boundaries: { notFound: 'missing', errors: [] } },
+    );
+    expect(response.status).toBe(404);
+    expect(await json<PageResponse>(response)).toMatchObject({
+      component: 'missing',
+      query: { page: 2 },
+    });
   });
 
   it('keeps the validated query on the server until the page exposes it', async () => {
@@ -1117,6 +1166,35 @@ describe('handlePageMutation', () => {
     );
     expect(response.status).toBe(200);
     expect((await json<PageResponse>(response)).query).toEqual({ page: 2, term: '%FF' });
+  });
+
+  it('keeps named action inputs for loaders that do not expose their validated query', async () => {
+    const query = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate(value: unknown) {
+          return { value };
+        },
+      },
+    } satisfies StandardSchemaV1;
+    const c = await createTestContext('POST', '/books?delete&page=2', {
+      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    markActionKey(c.req.raw);
+    const response = await handlePageMutation(
+      () => undefined,
+      defineHandler.withValidator({ query })((_c, { query }) => ({ loaderQuery: query })),
+      undefined,
+      c,
+      'books',
+      mockRenderFn,
+      mockGetAssetTags,
+    );
+    expect(await json<PageResponse>(response)).toMatchObject({
+      props: { loaderQuery: { delete: '', page: '2' } },
+      query: { page: '2' },
+    });
   });
 
   it("never hands the page the action's validated query", async () => {

@@ -107,9 +107,12 @@ function pageQueryLines(
 
   const lines: Array<string> = ['  export interface PageQueryMap {'];
   for (const [pattern, entries] of entriesByPattern) {
+    const input = entries
+      .map((entry) => entry.input)
+      .reduce((left, right) => `SharedPageQueryInput<${left}, ${right}>`);
     lines.push(
       `    ${JSON.stringify(publicRoutePattern(pattern))}: {`,
-      `      input: PageQueryInputFallback<${entries.map(({ input }) => input).join(' & ')}>;`,
+      `      input: PageQueryInputFallback<${input}>;`,
       `      output: ${entries.map(({ output }) => output).join(' | ')};`,
       '    };',
     );
@@ -215,14 +218,21 @@ export function generateRouteTypes(
     // Date, a class instance) is passed as a string. An `unknown` input, such
     // as Zod 4's `z.coerce.number()`, takes any URL value. Arrays map per item.
     '  type RouteQueryItemOf<T> = unknown extends T ? RouteQueryValue : T extends RouteQueryValue ? T : string;',
-    // One occurrence decodes to a string and omitted values do not count.
+    // One value decodes to a scalar, zero omit the key, and repeated values
+    // decode to an array. Preserve array positions and length constraints too.
     '  type RepeatableQueryItem = NonNullable<RouteQueryValue>;',
-    '  type RouteQueryArrayOf<T extends readonly unknown[]> =',
+    '  type RouteQueryArrayLength<Item, Input> = [Item] extends [never] ? (undefined extends Input ? readonly [] : never)',
+    '    : [Item] extends [Input]',
+    '      ? undefined extends Input ? ReadonlyArray<RepeatableQueryItem>',
+    '        : readonly [RepeatableQueryItem, ...Array<RepeatableQueryItem>]',
+    '      : readonly [RepeatableQueryItem, RepeatableQueryItem, ...Array<RepeatableQueryItem>] |',
+    '        readonly [Extract<Input, RepeatableQueryItem>] | (undefined extends Input ? readonly [] : never);',
+    '  type RouteQueryArrayOf<T extends readonly unknown[], Input> =',
     '    { readonly [K in keyof T]: NonNullable<RouteQueryItemOf<T[K]>> } &',
-    '    readonly [RepeatableQueryItem, RepeatableQueryItem, ...Array<RepeatableQueryItem>];',
-    '  type RouteQueryValueOf<T> = unknown extends T',
+    '    RouteQueryArrayLength<NonNullable<RouteQueryItemOf<T[number]>>, Input>;',
+    '  type RouteQueryValueOf<T, Input = T> = unknown extends T',
     '    ? RouteQueryValue | ReadonlyArray<RouteQueryValue>',
-    '    : T extends readonly unknown[] ? RouteQueryArrayOf<T> : RouteQueryItemOf<T>;',
+    '    : T extends readonly unknown[] ? RouteQueryArrayOf<T, Input> : RouteQueryItemOf<T>;',
     // Map each branch of a union input on its own, so a branch keeps its own keys.
     '  type RouteQueryFieldsOf<I> = I extends readonly unknown[] ? never',
     '    : I extends object ? keyof I extends never ? Record<string, never>',
@@ -232,6 +242,15 @@ export function generateRouteTypes(
     '    : S extends StandardSchemaV1',
     '      ? unknown extends StandardSchemaV1.InferInput<S> ? unknown : RouteQueryFieldsOf<StandardSchemaV1.InferInput<S>>',
     '      : unknown;',
+    // Links shared by two environments can use only keys accepted by both. A
+    // required key missing from one schema makes the pair incompatible.
+    '  type RequiredQueryKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];',
+    '  type SharedPageQueryFields<A, B, K extends keyof A & keyof B = keyof A & keyof B> =',
+    '    [Exclude<RequiredQueryKeys<A>, keyof B> | Exclude<RequiredQueryKeys<B>, keyof A>] extends [never]',
+    '      ? [K] extends [never] ? Record<string, never> : Pick<A & B, K>',
+    '      : never;',
+    '  type SharedPageQueryInput<A, B> = unknown extends A ? B : unknown extends B ? A',
+    '    : A extends object ? B extends object ? SharedPageQueryFields<A, B> : never : never;',
     // Apply the fallback to each output branch the page cannot read as a record.
     '  type RawPageQuery = Record<string, string | Array<string>>;',
     '  type PageQueryRecordOf<T> = unknown extends T ? Record<string, unknown>',

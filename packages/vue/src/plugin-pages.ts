@@ -397,29 +397,15 @@ import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, re
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
 import { PageErrorBoundary } from "@void/vue/pages-boundary";
-import { pageBoundarySlots, showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
 
 const shared = reactive({});
 const params = reactive({});
-// Vue reserves properties such as hasOwnProperty on reactive records. Keep the
-// query unproxied by Vue and track replacement so existing consumers stay live.
 const queryState = shallowRef({ values: {} });
-const query = new Proxy({}, {
-  get: (_, key) => Reflect.get(queryState.value.values, key),
-  has: (_, key) => Reflect.has(queryState.value.values, key),
-  ownKeys: () => Reflect.ownKeys(queryState.value.values),
-  getOwnPropertyDescriptor(_, key) {
-    const descriptor = Reflect.getOwnPropertyDescriptor(queryState.value.values, key);
-    return descriptor && { ...descriptor, configurable: true };
-  },
-  set: () => false,
-  defineProperty: () => false,
-  deleteProperty: () => false,
-  preventExtensions: () => false,
-});
+const query = createLivePageQuery(() => queryState.value.values);
 const currentComponent = shallowRef(null);
 const currentLayouts = shallowRef([]);
 const currentProps = shallowRef({});

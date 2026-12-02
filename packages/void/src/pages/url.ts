@@ -14,7 +14,7 @@ export type QueryValues = Record<string, string | Array<string>>;
  * A query string's values by key, repeated keys as arrays. Keys are collected in
  * a Map, so `?toString=x` cannot read Object.prototype.
  */
-export function groupQueryValues(params: URLSearchParams): QueryValues {
+function groupQueryValues(params: URLSearchParams): QueryValues {
   const values = new Map<string, string | Array<string>>();
   for (const [key, value] of params) {
     const existing = values.get(key);

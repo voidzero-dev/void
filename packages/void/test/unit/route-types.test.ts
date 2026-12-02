@@ -531,7 +531,7 @@ describe('generateRouteTypes', () => {
     const map = dts.split('  export interface PageQueryMap {')[2];
 
     expect(map).toContain('    "/payments": {');
-    expect(map).toContain('>> & PageQueryInputOf<');
+    expect(map).toContain('input: PageQueryInputFallback<SharedPageQueryInput<PageQueryInputOf<');
     expect(map).toContain('> | PageQueryOutputForPage<');
     expect(map).toContain('payments.dev.server.ts');
     expect(map).toContain('payments.prod.server.ts');

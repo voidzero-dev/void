@@ -2,7 +2,7 @@
   import { setContext, onMount, untrack } from "svelte";
   import PageErrorBoundary from "./PageErrorBoundary.svelte";
   import { pageBoundarySlots } from "void/pages-client";
-  import { createRouterFacade, idleNavigationState } from "void/pages-client";
+  import { createLivePageQuery, createRouterFacade, idleNavigationState } from "void/pages-client";
 
   let props = $props();
 
@@ -38,13 +38,12 @@
   let currentPageProps = $state(init.pageProps);
   let shared = $state(init.shared);
   let params = $state(init.params || {});
-  // Svelte's deep state proxy requires a regular object. Schemas can return
-  // records without a prototype, which still need reactive updates.
-  let query = $state({ ...init.query });
+  let query = $state.raw(init.query || {});
+  const liveQuery = createLivePageQuery(() => query);
   let routeUrl = $state(init.routeUrl || "/");
   let navigation = $state(init.navigation || idleNavigationState());
   const router = init.router
-    ? createRouterFacade(init.router, () => routeUrl, () => params, () => query)
+    ? createRouterFacade(init.router, () => routeUrl, () => params, () => liveQuery)
     : null;
 
   // Pages and layouts keep the objects returned by useShared() and useParams()
@@ -92,7 +91,7 @@
       init.stores.shared.subscribe((v) => replaceInPlace(shared, v)),
       init.stores.params.subscribe((v) => replaceInPlace(params, v)),
       ...(init.stores.query
-        ? [init.stores.query.subscribe((v) => replaceInPlace(query, v))]
+        ? [init.stores.query.subscribe((v) => { query = v || {}; })]
         : []),
       init.stores.route.subscribe((v) => { routeUrl = v; }),
       init.stores.navigation.subscribe((v) => { navigation = v; }),

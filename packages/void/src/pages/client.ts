@@ -186,6 +186,32 @@ export function readPageQuery(router: VoidRouter): Record<string, unknown> {
   return router._pageQuery ?? pageUrlQuery(router.url.href);
 }
 
+type PageQueryRecord = Record<PropertyKey, unknown>;
+
+/** A stable query view for adapters that read reactive state through a getter. */
+export function createLivePageQuery(getQuery: () => PageQueryRecord): PageQueryRecord {
+  // Keep the query record out of framework proxies that reserve some property names.
+  // oxlint-disable-next-line quality/no-known-value-widening -- The proxy exposes the dynamic keys of the current query.
+  return new Proxy<PageQueryRecord>(
+    {},
+    {
+      get: (_, key) => getQuery()[key],
+      has: (_, key) => Reflect.has(getQuery(), key),
+      ownKeys: () => Reflect.ownKeys(getQuery()),
+      getPrototypeOf: () => Reflect.getPrototypeOf(getQuery()),
+      getOwnPropertyDescriptor(_, key) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(getQuery(), key);
+        return descriptor && { ...descriptor, configurable: true };
+      },
+      set: () => false,
+      defineProperty: () => false,
+      deleteProperty: () => false,
+      preventExtensions: () => false,
+      setPrototypeOf: () => false,
+    },
+  );
+}
+
 export function createRouterFacade(
   router: VoidRouter,
   getCurrentUrl: () => string,

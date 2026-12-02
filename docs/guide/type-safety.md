@@ -271,9 +271,9 @@ routeUrl('/admin/payments', { query: { status: 'void' } }); // Type error: not i
 routeUrl('/admin/payments'); // Type error: `status` is required
 ```
 
-The loader receives a string for a key that appears once and an array for repeated keys. A schema that accepts only arrays requires at least two values in a link. For filters that accept a single value too, let the schema accept both a string and an array and normalize them to the output you want.
+The loader receives a string for a key that appears once and an array for repeated keys. A link that supplies a value for an array-only key needs at least two values. For filters that accept a single value too, let the schema accept both a string and an array and normalize them to the output you want.
 
-When a route has both `.dev` and `.prod` pages, the link's query must work with both schemas.
+When a route has `.dev` and `.prod` pages, `void prepare` generates types that check links against both schemas. A dev server or production build uses the schema for its environment.
 
 Read the values the loader validated with `usePageQuery()` in a regular page or its layouts, passing the page pattern to type it. Pass values to island components as props.
 

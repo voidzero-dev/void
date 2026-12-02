@@ -344,6 +344,7 @@ export namespace defineHandler {
         async (c: CloudContext) => convertReturnValue(await leaf(c)),
         [],
         leaf,
+        { withValidation: true },
       ) as TypedHandler<V, Exclude<Awaited<R>, Response>>;
     };
   }

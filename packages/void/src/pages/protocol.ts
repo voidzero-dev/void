@@ -448,7 +448,11 @@ async function runLoader(
     props: Record<string, unknown>,
     validatedQuery?: ValidatedPageQuery,
   ) => Promise<Response>,
-  recover?: (error: unknown, response?: Response) => Promise<Response | undefined>,
+  recover?: (
+    error: unknown,
+    response?: Response,
+    validatedQuery?: ValidatedPageQuery,
+  ) => Promise<Response | undefined>,
   options?: { ownsNotFoundBoundary?: boolean; exposeQuery?: boolean; withoutActionKey?: boolean },
 ): Promise<Response> {
   if (!handler) {
@@ -480,7 +484,7 @@ async function runLoader(
         leaf(c, validation),
       );
     } catch (error) {
-      const recovered = await recover?.(error);
+      const recovered = await recover?.(error, undefined, validatedQuery);
       if (recovered) {
         return recovered;
       }
@@ -491,7 +495,7 @@ async function runLoader(
         result.status === 404 &&
         !result.headers.get('Content-Disposition')?.includes('attachment')
       ) {
-        const recovered = await recover?.(undefined, result);
+        const recovered = await recover?.(undefined, result, validatedQuery);
         if (recovered) {
           return recovered;
         }
@@ -505,7 +509,7 @@ async function runLoader(
     try {
       props = await extractProps(result);
     } catch (error) {
-      const recovered = await recover?.(error);
+      const recovered = await recover?.(error, undefined, validatedQuery);
       if (recovered) {
         return recovered;
       }
@@ -605,6 +609,7 @@ async function renderPageFailure(
   getAssetTags: GetAssetTags,
   configHead: HeadConfig | undefined,
   options: PageRenderOptions | undefined,
+  validatedQuery?: ValidatedPageQuery,
 ): Promise<Response | undefined> {
   const httpError = isPageResponseError(error);
   const explicit = httpError ? error.getResponse() : original;
@@ -653,6 +658,17 @@ async function renderPageFailure(
   } catch (cause) {
     throw new Error('Unable to render Pages error boundary', { cause });
   }
+  const url = requestPathWithSearch(c);
+  let query: Record<string, unknown> = pageUrlQuery(url);
+  if (validatedQuery) {
+    try {
+      const capturedQuery = pageQuery(url, validatedQuery, options?.querySchema);
+      serializePageData({ query: capturedQuery });
+      query = capturedQuery;
+    } catch {
+      // The recovery page can use raw values when the captured query cannot be published.
+    }
+  }
   const attempted = new Set<string>();
   for (const component of candidates) {
     if (!component || attempted.has(component)) {
@@ -660,13 +676,12 @@ async function renderPageFailure(
     }
     attempted.add(component);
     const props = { error: { status, message } };
-    const url = requestPathWithSearch(c);
     const page: PageObject = {
       component,
       props,
       shared,
       params: requestParams(c),
-      query: pageUrlQuery(url),
+      query,
       url,
       errors: null,
       head: await boundaryPageHead(
@@ -951,8 +966,17 @@ async function runPageGet(
     return legacyPageResponse(c);
   }
 
-  const recover = (error: unknown, response?: Response) =>
-    renderPageFailure(c, error, response, renderFn, getAssetTags, configHead, options);
+  const recover = (error: unknown, response?: Response, validatedQuery?: ValidatedPageQuery) =>
+    renderPageFailure(
+      c,
+      error,
+      response,
+      renderFn,
+      getAssetTags,
+      configHead,
+      options,
+      validatedQuery,
+    );
   // Recovery runs within the loader leaf, leaving composed middleware in control.
   return runLoader(
     handler,
@@ -1090,7 +1114,7 @@ async function runPageGet(
           assetTags,
         );
       } catch (error) {
-        const recovered = await recover(error);
+        const recovered = await recover(error, undefined, validatedQuery);
         if (recovered) {
           return recovered;
         }
@@ -1223,7 +1247,10 @@ async function runPageMutation(
           return renderedResponse(c, html, 'text/html; charset=utf-8', assetTags);
         },
         undefined,
-        { exposeQuery: options?.exposeQuery, withoutActionKey: hasActionKey(c.req.raw) },
+        {
+          exposeQuery: options?.exposeQuery,
+          withoutActionKey: options?.exposeQuery && hasActionKey(c.req.raw),
+        },
       );
     } catch (e) {
       if (e instanceof Error) {

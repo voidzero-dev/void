@@ -400,13 +400,18 @@ it('requires a query that both environments accept', () => {
       page('/filter', 'filter.prod.server.ts', 'prod'),
     ],
     {
-      'pages/filter.dev.server.ts': pageWithSchema("{ status: 'shared' | 'dev' }", '{}'),
+      'pages/filter.dev.server.ts': pageWithSchema(
+        "{ status: 'shared' | 'dev'; debug?: string }",
+        '{}',
+      ),
       'pages/filter.prod.server.ts': pageWithSchema("{ status: 'shared' | 'prod' }", '{}'),
       'check.ts': [
         "import { routeUrl } from 'void/routes';",
         "routeUrl('/filter', { query: { status: 'shared' } });",
         '// @ts-expect-error the production query rejects dev-only values',
         "routeUrl('/filter', { query: { status: 'dev' } });",
+        '// @ts-expect-error the production schema has no debug key',
+        "routeUrl('/filter', { query: { status: 'shared', debug: '1' } });",
       ].join('\n'),
     },
   );
@@ -520,6 +525,23 @@ it('requires the query when any page of a union path requires it', () => {
       ].join('\n'),
     },
   );
+  expectClean(result, result);
+});
+
+it('accepts arrays whose zero and one value encodings are accepted by the same schema', () => {
+  const fields = "{ tag?: string | string[]; all?: string[]; color?: 'red' | string[] }";
+  const result = typecheck([page('/filters', 'filters.server.ts')], {
+    'pages/filters.server.ts': pageWithSchema(fields, fields),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      'declare const selected: string[];',
+      "routeUrl('/filters', { query: { tag: selected, all: [], color: ['red'] } });",
+      '// @ts-expect-error the only allowed scalar color is red',
+      "routeUrl('/filters', { query: { color: ['blue'] } });",
+      '// @ts-expect-error all does not accept a scalar',
+      "routeUrl('/filters', { query: { all: ['one'] } });",
+    ].join('\n'),
+  });
   expectClean(result, result);
 });
 

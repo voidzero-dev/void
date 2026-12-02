@@ -24,11 +24,12 @@ export function setHandlerComposition<T extends object>(
   handler: T,
   middlewares: Array<Middleware>,
   leaf: HandlerLeaf,
+  options?: { withValidation: true },
 ): T {
   const nested = getHandlerComposition(leaf);
   const composition = nested
     ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf }
-    : { middlewares, leaf };
+    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c) };
   Object.defineProperty(handler, compositionKey, { value: composition });
   return handler;
 }
