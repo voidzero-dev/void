@@ -76,14 +76,11 @@ export function createBareVoidRedirectPlugin(): Plugin {
 }
 
 /**
- * Replace Hono's compress() in server code. In workerd it does nothing: the runtime compresses
- * each response by its Content-Encoding header, so a body that compress() already compressed
- * would be compressed twice, and Cloudflare compresses responses for clients that accept it.
- * Elsewhere it keeps route-miss identity across compress()'s bodyless HEAD copy.
+ * Make Hono's compress() do nothing in workerd. The runtime compresses each response by its
+ * Content-Encoding header, so a body that compress() already compressed would be compressed
+ * twice, and Cloudflare compresses responses for clients that accept it.
  */
-export function createHonoCompressionPlugin(
-  routingRuntime: string = fileURLToPath(import.meta.resolve('#self/runtime/routing')),
-): Plugin {
+export function createHonoCompressionPlugin(): Plugin {
   const prefix = '\0void:hono-compress:';
   return {
     name: 'void:hono-compression',
@@ -99,7 +96,7 @@ export function createHonoCompressionPlugin(
       order: 'pre',
       filter: { id: /^hono\/compress$/ },
       async handler(id, importer, options) {
-        if (this.environment.config.consumer === 'client') {
+        if (!this.environment.config.resolve.conditions.includes('workerd')) {
           return;
         }
         const original = await this.resolve(id, importer, { ...options, skipSelf: true });
@@ -110,18 +107,9 @@ export function createHonoCompressionPlugin(
     },
     load(id) {
       if (id.startsWith(prefix)) {
-        const original = JSON.stringify(id.slice(prefix.length));
-        if (this.environment.config.resolve.conditions.includes('workerd')) {
-          return `
-            export * from ${original};
-            export const compress = () => (c, next) => next();
-          `;
-        }
         return `
-          export * from ${original};
-          import { compress as honoCompress } from ${original};
-          import { trackCompression } from ${JSON.stringify(routingRuntime)};
-          export const compress = (...args) => trackCompression(honoCompress(...args));
+          export * from ${JSON.stringify(id.slice(prefix.length))};
+          export const compress = () => (c, next) => next();
         `;
       }
     },

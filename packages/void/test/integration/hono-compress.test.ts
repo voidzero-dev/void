@@ -86,8 +86,7 @@ function config(root: string): InlineConfig {
   return { root, configFile: false, logLevel: 'silent', plugins: [voidPlugin()] };
 }
 
-// Workers compress each response by its Content-Encoding header, so compress() does nothing
-// there. Without the `workerd` condition it still compresses (native-asset-cache-policy.test.ts).
+// Workers compress each response by its Content-Encoding header, so compress() does nothing there.
 describe('Hono compress()', () => {
   it('leaves responses to the Workers runtime in dev and in preview', async () => {
     const root = createApp();
