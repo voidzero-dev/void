@@ -118,7 +118,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
       shared: pageObj.shared || {},
       params: pageObj.params || {},
       query: pageObj.query || {},
-      router: createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query || {}),
+      router: createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query),
       routeUrl: pageObj.url || "/",
       navigation: idleNavigationState(),
       stores: null,

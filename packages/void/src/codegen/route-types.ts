@@ -65,7 +65,7 @@ function pageQueryEntry(importPath: string): Array<string> {
   const module = `typeof import(${JSON.stringify(importPath)})`;
   return [
     `      input: PageQueryInputFallback<PageQueryInputOf<PageQuerySchema<${module}>>>;`,
-    `      output: PageQueryOutputFallback<PageQueryOutputOf<PageQuerySchema<PageQueryPublished<${module}>>>>;`,
+    `      output: PageQueryOutputForPage<${module}>;`,
   ];
 }
 
@@ -231,9 +231,12 @@ export function generateRouteTypes(
     '  type PageQueryRecordOf<T> = unknown extends T ? Record<string, unknown>',
     '    : T extends readonly unknown[] ? RawPageQuery : T extends object ? T : RawPageQuery;',
     '  type PageQueryOutputOf<S> = S extends StandardSchemaV1 ? PageQueryRecordOf<StandardSchemaV1.InferOutput<S>> : never;',
-    // A page publishes its validated query only when it sets the flag, so the
-    // read type follows the same opt-in the payload does.
-    '  type PageQueryPublished<M> = M extends { exposeQuery: true } ? M : never;',
+    // A boolean flag can select either raw or validated values at runtime.
+    '  type PageQueryOutputForPage<M> = M extends { exposeQuery: infer Expose }',
+    '    ? true extends Expose',
+    '      ? PageQueryOutputFallback<PageQueryOutputOf<PageQuerySchema<M>>> | ([Expose] extends [true] ? never : RawPageQuery)',
+    '      : RawPageQuery',
+    '    : RawPageQuery;',
     // A `.dev` + `.prod` pair shares one key, so a side without a schema has to
     // keep accepting anything instead of vanishing into the union.
     '  type PageQueryInputFallback<T> = [T] extends [never] ? RouteQuery : T;',

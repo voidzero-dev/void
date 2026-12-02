@@ -96,7 +96,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
           value: pageObj.errors || {},
           get children() {
             return createComponent(RouterContext.Provider, {
-              value: createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query || {}),
+              value: createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query),
               get children() {
                 return createComponent(NavigationContext.Provider, {
                   value: () => idleNavigationState(),
@@ -182,7 +182,6 @@ const query = createMutable({});
 const [errors, setErrors] = createSignal({});
 const [routeUrl, setRouteUrl] = createSignal(window.location.pathname + window.location.search + window.location.hash);
 const [routeParams, setRouteParams] = createSignal({});
-const [routeQuery, setRouteQuery] = createSignal({});
 const [navigation, setNavigation] = createSignal(idleNavigationState());
 
 // Pages and layouts keep the objects returned by useShared() and useParams()
@@ -224,7 +223,6 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
           replaceInPlace(params, nextParams);
           setRouteParams(nextParams);
           replaceInPlace(query, pageData.query);
-          setRouteQuery(pageData.query || {});
         });
       },
       onDeferredUpdate(props) {
@@ -260,7 +258,6 @@ batch(() => {
   replaceInPlace(params, initialPageData.params);
   setRouteParams(initialPageData.params || {});
   replaceInPlace(query, initialPageData.query);
-  setRouteQuery(initialPageData.query || {});
 });
 
 function renderSlot(depth) {

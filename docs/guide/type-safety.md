@@ -290,7 +290,7 @@ function showPending() {
 
 The result is typed by the schema's output, so a coerced `page` is a number here even though the URL only carries text. Spreading it into a navigation changes one filter and keeps the rest.
 
-To publish validated values to the page, set `export const exposeQuery = true` and return a plain object from the query schema. Without the flag, or if the schema returns an array or a scalar, the page receives the request's raw query strings.
+To publish validated values to the page, set `export const exposeQuery = true` and pass the exported `query` schema to `defineHandler.withValidator()`. The schema must return a plain object. Without the flag, or if the schema returns an array or a scalar, the page receives the raw query strings from its URL.
 
 A prerendered page is built without a request query, so `usePageQuery()` returns the values its build had: empty, or the schema's defaults with `exposeQuery`. They match the props the page was built with. Read `useRouter().query` for what the address bar carries.
 

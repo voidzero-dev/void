@@ -12,15 +12,11 @@ export type QueryValues = Record<string, string | Array<string>>;
 
 /**
  * A query string's values by key, repeated keys as arrays. Keys are collected in
- * a Map, so `?toString=x` cannot read Object.prototype. `__proto__` is left
- * out: page data cannot carry it, and the URL still does.
+ * a Map, so `?toString=x` cannot read Object.prototype.
  */
 export function groupQueryValues(params: URLSearchParams): QueryValues {
   const values = new Map<string, string | Array<string>>();
   for (const [key, value] of params) {
-    if (key === '__proto__') {
-      continue;
-    }
     const existing = values.get(key);
     if (existing === undefined) {
       values.set(key, value);
@@ -31,6 +27,16 @@ export function groupQueryValues(params: URLSearchParams): QueryValues {
     }
   }
   return Object.fromEntries(values);
+}
+
+/** Query data associated with a page's public URL. */
+export function pageUrlQuery(url: string): QueryValues {
+  const search = url.split('#', 1)[0];
+  const index = search.indexOf('?');
+  const query = index === -1 ? {} : groupQueryValues(new URLSearchParams(search.slice(index)));
+  // Page data cannot serialize this key. It remains available in the URL.
+  delete query['__proto__'];
+  return query;
 }
 
 function isHexDigit(char: string | undefined): boolean {

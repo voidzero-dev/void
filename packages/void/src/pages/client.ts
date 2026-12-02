@@ -22,7 +22,7 @@ import type {
 } from './navigation-engine.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
-import { groupQueryValues, isSameOrigin } from './url.ts';
+import { isSameOrigin, pageUrlQuery } from './url.ts';
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 export {
@@ -143,14 +143,6 @@ function toUrl(value: string | URL): URL {
   return value instanceof URL ? new URL(value.href) : new URL(value || '/', getUrlBase());
 }
 
-/**
- * Query values from a URL, for page data that names no query (a server from
- * before page queries).
- */
-function queryFromUrl(url: string) {
-  return groupQueryValues(toUrl(url).searchParams);
-}
-
 function normalizeUrl(value: RouteUrlInput): string {
   const urlString = toUrlString(value);
   if (urlString.startsWith('#')) {
@@ -251,7 +243,7 @@ export function createSsrRouter(
   url = '/',
   params: Record<string, string> = {},
   requestUrl?: string,
-  pageQuery: Record<string, unknown> = {},
+  pageQuery: Record<string, unknown> = pageUrlQuery(url),
 ): VoidRouter {
   const router = {
     _hoverDelay: 75,
@@ -423,7 +415,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   const engine = await createPageNavigationEngine(config);
   let routeUrl = currentUrl();
   let routeParams = engine.initialPageData.params ?? {};
-  let routeQuery = engine.initialPageData.query ?? queryFromUrl(currentUrl());
+  let routeQuery = engine.initialPageData.query ?? {};
   let activeNavigationId: number | null = null;
   // The page in the address bar, and the page on screen. They differ while a visit has
   // rendered but not committed, and after its commit fails.
@@ -461,11 +453,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
       }
 
       const commitUrl = result.pageData.url || resource.fetchUrl + resource.hash;
-      setRouteState(
-        commitUrl,
-        result.pageData.params ?? {},
-        result.pageData.query ?? queryFromUrl(commitUrl),
-      );
+      setRouteState(commitUrl, result.pageData.params ?? {}, result.pageData.query);
 
       const preserveState = resource.options.preserveState ?? resource.method !== 'GET';
       const applyUpdate = () => {
@@ -512,11 +500,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
         failedRender = null;
       }
       if (activeNavigationId === resource.id) {
-        setRouteState(
-          currentUrl(),
-          result.pageData.params ?? {},
-          result.pageData.query ?? queryFromUrl(currentUrl()),
-        );
+        setRouteState(currentUrl(), result.pageData.params ?? {}, result.pageData.query);
       }
       return result.pageData;
     } catch (error) {

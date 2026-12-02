@@ -447,20 +447,20 @@ describe('generateRouteTypes', () => {
         '  export interface PageQueryMap {',
         '    "/admin/payments": {',
         `      input: PageQueryInputFallback<PageQueryInputOf<PageQuerySchema<${schema}>>>;`,
-        `      output: PageQueryOutputFallback<PageQueryOutputOf<PageQuerySchema<PageQueryPublished<${schema}>>>>;`,
+        `      output: PageQueryOutputForPage<${schema}>;`,
         '    };',
         '  }',
       ].join('\n'),
     );
     // The read type follows the same opt-in the payload does.
     expect(dts).toContain(
-      '  type PageQueryPublished<M> = M extends { exposeQuery: true } ? M : never;',
+      '  type PageQueryOutputForPage<M> = M extends { exposeQuery: infer Expose }',
     );
     // The schema comes from the page's exported value, never from the loader's
     // inferred type, which would reference this file back through `void`.
     expect(dts).not.toContain('["loader"]');
     // RouteOptions reads the map, so a page's link query is checked against its schema.
-    expect(dts).toContain('  type RouteQueryOptions<P> = P extends keyof PageQueryMap');
+    expect(dts).toContain('  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap');
     expect(dts).toContain("        : { query: PageQueryMap[P]['input'] }");
     // One declaration only, or projects without skipLibCheck get TS2300.
     expect(dts.match(/export type RouteUrlArgs/g)).toHaveLength(1);

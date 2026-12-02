@@ -15,7 +15,7 @@ import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
-import { decodePagePath, isSameOrigin } from './url.ts';
+import { decodePagePath, isSameOrigin, pageUrlQuery } from './url.ts';
 
 /**
  * The server leaves a named action's key out of the page URL. When the page URL
@@ -209,6 +209,13 @@ export function objectToFormData(
 function clonePageData(pageData: PageData): PageData {
   // structuredClone does not preserve all supported values, such as URL.
   return deserializePageData<PageData>(serializePageData(pageData));
+}
+
+/** Older and manually rendered page payloads can omit query. Normalize before rendering. */
+function withPageQuery(pageData: PageData, requestUrl: string): PageData {
+  return pageData.query === undefined
+    ? { ...pageData, query: pageUrlQuery(pageData.url || requestUrl) }
+    : pageData;
 }
 
 function readInitialPageData(): PageData {
@@ -1075,6 +1082,7 @@ export async function createPageNavigationEngine<Component>(
     if (!pageData) {
       throw new Error('pages: Missing page payload.');
     }
+    pageData = withPageQuery(pageData, commitTarget.fetchUrl);
 
     if (method !== 'GET') {
       deferredRegistry.preserveValuesFrom(_committedDeferredRegistry, pageData);
@@ -1233,7 +1241,7 @@ export async function createPageNavigationEngine<Component>(
     };
   }
 
-  let initialPageData = readInitialPageData();
+  let initialPageData = withPageQuery(readInitialPageData(), _currentFetchUrl);
   let initialComponent: Component;
   let initialLayouts: Array<Component>;
   try {

@@ -929,6 +929,43 @@ describe('handlePageMutation', () => {
     expect(await read({ exposeQuery: true })).toEqual({ page: 2 });
   });
 
+  it('uses the composed loader query even when the loader calls another validated handler', async () => {
+    const query = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: () => ({ value: { page: 2 } }),
+      },
+    } satisfies StandardSchemaV1;
+    const lookup = defineHandler.withValidator({
+      query: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: () => ({ value: { lookup: 'separate query' } }),
+        },
+      },
+    })(() => ({}));
+    const loader = defineHandler.withValidator({ query })(async (c) => {
+      await lookup(c);
+      return { users: [] };
+    });
+    const c = await createTestContext('GET', '/users?page=2', {
+      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    const response = await handlePageGet(
+      defineHandler(async (_c, next) => next(), loader),
+      undefined,
+      c,
+      'users',
+      mockRenderFn,
+      mockGetAssetTags,
+      undefined,
+      { exposeQuery: true },
+    );
+    expect((await json<PageResponse>(response)).query).toEqual({ page: 2 });
+  });
+
   it('names exposeQuery when a published query cannot be serialized', async () => {
     class Money {
       constructor(readonly cents: number) {}
@@ -1048,6 +1085,38 @@ describe('handlePageMutation', () => {
     // The page URL leaves the action key out, so the page query must too.
     expect(body.url).toBe('/books?page=2');
     expect(body.query).toEqual({ page: '2' });
+  });
+
+  it('validates the page query without the named action selector on re-render', async () => {
+    const query = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate(value: unknown) {
+          const params = value as Record<string, string>;
+          return Object.keys(params).length === 1 && params.page === '2'
+            ? { value: { page: 2 } }
+            : { issues: [{ message: 'Expected only the page parameter' }] };
+        },
+      },
+    } satisfies StandardSchemaV1;
+    const c = await createTestContext('POST', '/books?delete&page=2', {
+      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    markActionKey(c.req.raw);
+    const response = await handlePageMutation(
+      () => undefined,
+      defineHandler.withValidator({ query })(() => ({ books: [] })),
+      undefined,
+      c,
+      'books',
+      mockRenderFn,
+      mockGetAssetTags,
+      undefined,
+      { exposeQuery: true },
+    );
+    expect(response.status).toBe(200);
+    expect((await json<PageResponse>(response)).query).toEqual({ page: 2 });
   });
 
   it("never hands the page the action's validated query", async () => {

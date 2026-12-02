@@ -1056,13 +1056,22 @@ describe('createVoidRouter', () => {
     expect(facade._pageQuery).toEqual({ page: 3 });
   });
 
-  it('reads the address bar for a page whose data carries no query', async () => {
+  it('passes raw query values to adapters for page data that predates the query field', async () => {
     stubClientGlobals();
-    // A prerendered page has no request behind its data, so the payload has no query.
     window.location.search = '?tab=api&tab=usage';
-    const { router } = await createTestRouter();
+    const applyUpdate = vi.fn();
+    const { router, initialPageData } = await createTestRouter({ adapter: { applyUpdate } });
 
+    expect(initialPageData.query).toEqual({ tab: ['api', 'usage'] });
     expect(router._pageQuery).toEqual({ tab: ['api', 'usage'] });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/next?tag=a&tag=b' })),
+    );
+    await router.visit('/next?tag=a&tag=b');
+    expect(applyUpdate.mock.calls[0][0].query).toEqual({ tag: ['a', 'b'] });
+    expect(router._pageQuery).toEqual({ tag: ['a', 'b'] });
   });
 
   it('reads address bar keys that name Object.prototype members as plain values', async () => {
@@ -1079,6 +1088,7 @@ describe('createVoidRouter', () => {
       createSsrRouter('/payments', {}, 'http://localhost/payments', { page: 2 })._pageQuery,
     ).toEqual({ page: 2 });
     expect(createSsrRouter('/payments')._pageQuery).toEqual({});
+    expect(createSsrRouter('/payments?page=2#results')._pageQuery).toEqual({ page: '2' });
   });
 
   it('returns stable route values from the SSR proxy', () => {
@@ -1113,7 +1123,7 @@ describe('createVoidRouter', () => {
     expect(layoutLoader).toHaveBeenCalledOnce();
     expect(applyUpdate).not.toHaveBeenCalled();
 
-    const pageData = { component: 'users', props: { count: 3 } };
+    const pageData = { component: 'users', props: { count: 3 }, query: { tab: 'all' } };
     response.resolve(pageJson(pageData));
     const component = {};
     page.resolve({ default: component });
@@ -1160,7 +1170,7 @@ describe('createVoidRouter', () => {
       });
       expect(pageLoader).toHaveBeenCalledOnce();
       expect(destinationLoader).not.toHaveBeenCalled();
-      const pageData = { component: 'destination', props: {}, url: '/destination' };
+      const pageData = { component: 'destination', props: {}, url: '/destination', query: {} };
       const result = pageJson(pageData);
       if (kind === 'redirect') {
         Object.defineProperties(result, {
@@ -1876,6 +1886,7 @@ describe('createVoidRouter', () => {
       component: 'home',
       props: { page: 2 },
       url: '/books?page=2',
+      query: { page: '2' },
       errors: null,
     };
     const redirect = pageJson(pageData);

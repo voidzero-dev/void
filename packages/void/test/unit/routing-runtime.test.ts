@@ -1302,6 +1302,7 @@ describe('typed Pages and SSR execution', () => {
       );
       expect(decodePageData(await response.json())).toMatchObject({
         url,
+        query: url.includes('?tab=') ? { tab: '1' } : {},
         head: {
           meta: [{ property: 'og:image', content: 'https://app.test/app/preview.png' }],
         },
@@ -1325,6 +1326,39 @@ describe('typed Pages and SSR execution', () => {
     expect(decodePageData<{ props: unknown }>(await response.json()).props).toEqual({
       title: 'loaded',
     });
+  });
+  it('publishes a validated query only when the page exports its loader schema', async () => {
+    const app = new Hono();
+    const query = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: () => ({ value: { page: 2 } }),
+      },
+    } satisfies StandardSchemaV1;
+    const loader = defineHandler.withValidator({ query })(() => ({}));
+    app.get(
+      '/raw',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({ exposeQuery: true, loader }),
+      }),
+    );
+    app.get(
+      '/parsed',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({ exposeQuery: true, query, loader }),
+      }),
+    );
+    const read = async (path: string) => {
+      const response = await app.request(path + '?page=2', {
+        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+      return decodePageData<{ query: unknown }>(await response.json()).query;
+    };
+    expect(await read('/raw')).toEqual({ page: '2' });
+    expect(await read('/parsed')).toEqual({ page: 2 });
   });
   it('wraps the page title with a titleTemplate from middleware headDefaults', async () => {
     const app = new Hono();

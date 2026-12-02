@@ -334,6 +334,21 @@ it('accepts URL values for an input the schema types as unknown', () => {
   expectClean(result, result);
 });
 
+it('includes both parsed and raw query types for a conditional opt-in', () => {
+  const result = typecheck([page('/count', 'count.server.ts')], {
+    'pages/count.server.ts': `${pageWithSchema('{ page?: string }', '{ page: number }')}
+export declare const exposeQuery: boolean;
+`,
+    'check.ts': [
+      "import type { PageQuery } from 'void/routes';",
+      "const parsed: PageQuery<'/count'> = { page: 2 };",
+      "const raw: PageQuery<'/count'> = { page: '2' };",
+      'void [parsed, raw];',
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
 it('keeps a .dev + .prod side without a loader untyped', () => {
   const result = typecheck(
     [
