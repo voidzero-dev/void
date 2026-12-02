@@ -1,10 +1,14 @@
 # @voidcloud/proxy
 
-Shared proxy worker for platform-owned capabilities: AI metering, ISR revalidation, remote D1/KV/R2 access, and platform email submission. The dedicated email gateway owns inbound routing and reuses the proxy's admission and provider helpers.
+Shared proxy worker for platform-owned capabilities: AI metering, Browser Run Quick Actions, ISR revalidation, remote D1/KV/R2 access, and platform email submission. The dedicated email gateway owns inbound routing and reuses the proxy's admission and provider helpers.
 
 ## Architecture
 
 - **AI traffic** goes through AI Gateway so usage cannot bypass platform metering.
+- **Browser Run** reaches tenants only as a service binding to the `BrowserRun` entrypoint (`src/browser.ts`). The API fixes the project ID in the binding props at upload, so tenant code cannot claim another project. The entrypoint runs Quick Actions on the default browser with the account `BROWSER` binding and refuses Browser Sessions, the `json` action and alternate browser backends.
+  - **Monthly allowance:** each call sends its `X-Browser-Ms-Used` time as a signed `proxy-browser` event to the usage queue. `UsageCounter` in the API totals it per account and writes `browser-block:<projectId>` to `ROUTING` when the plan allowance is reached. The same time goes to the requests dataset for usage pages.
+  - **Rate limit:** each project gets one of the Quick Action rates Cloudflare gives an account. `BROWSER_RATE_LIMIT` allows 300 calls per 10 seconds (Workers Paid, 30 per second) and `BROWSER_RATE_LIMIT_FREE` allows 1 call per 10 seconds (Workers Free). The API publishes the project's rate to `browser-rate:<projectId>` in `ROUTING`: `1` selects the Free binding, `0` skips the limit, and `300` or a missing key selects the Paid binding. The rate is the project's own override (`void platform project browser-rate`) or its plan's `browserRequestsPer10Seconds`. It is published when a project is created, by `UsageCounter` on each scheduled `/init`, on a plan change and on a transfer, and when an operator sets the override. The bindings count per Cloudflare location and are approximate. Because their limits are fixed in `wrangler.jsonc` and `packages/platform/src/worker-config.ts`, a plan accepts only these rates; keep the period equal to `BROWSER_RATE_LIMIT_PERIOD_SECONDS`.
+  - **Rollback:** roll the proxy and the API back together. An API that predates `proxy-browser` events acknowledges them without counting, and a proxy without the entrypoint breaks the tenant binding.
 - **ISR revalidation** forwards to the API worker over a service binding.
 - **Remote bindings** resolve the active deployment on every operation, then try its user worker via `DISPATCH` and `/__void/*`. Read operations can fall back to Cloudflare REST APIs when native dispatch is unavailable.
 - **Resource resolution** happens through internal API endpoints, not direct DB reads inside the proxy.
@@ -14,6 +18,7 @@ Shared proxy worker for platform-owned capabilities: AI metering, ISR revalidati
 Deployed user worker            Proxy                       Downstream
 ┌────────────────────┐         ┌────────────────────┐      ┌────────────────────┐
 │ ai.run()           │────────▶│ /ai/*              │─────▶│ AI Gateway / AI    │
+│ quickAction()      │────────▶│ BrowserRun (RPC)   │─────▶│ Browser Run        │
 │ revalidate()       │────────▶│ /revalidate        │─────▶│ void-api           │
 │ remote D1/KV/R2    │────────▶│ /d1/* /kv/* /r2/*  │─────▶│ user worker / CF   │
 │ sendEmail()        │────────▶│ /email/send        │─────▶│ CF email service  │

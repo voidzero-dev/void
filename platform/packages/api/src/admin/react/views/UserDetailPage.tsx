@@ -132,6 +132,10 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               <TableCell>{formatLimit(limits.aiNeuronsPerMonth)}</TableCell>
             </TableRow>
             <TableRow>
+              <TableCell>Browser Run seconds / month</TableCell>
+              <TableCell>{formatLimit(limits.browserRuntimeSecondsPerMonth)}</TableCell>
+            </TableRow>
+            <TableRow>
               <TableCell>Retained deployments</TableCell>
               <TableCell>{formatLimit(limits.retainedDeployments)}</TableCell>
             </TableRow>
@@ -157,6 +161,10 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
           Deploys today: {formatNumber(deploysToday)} / {formatLimit(limits.deploysPerDay)}
         </p>
         <p>Bandwidth: {formatBytes(usage.totalBandwidth)}</p>
+        <p>
+          Browser Run: {formatNumber(usage.totalBrowserRuntimeSeconds)} s /{' '}
+          {formatLimit(limits.browserRuntimeSecondsPerMonth)}
+        </p>
         {usage.projects.length > 1 && (
           <SectionStack>
             <h3>Per Project</h3>
@@ -166,6 +174,7 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
                   <TableHeaderCell>Project</TableHeaderCell>
                   <TableHeaderCell>Requests</TableHeaderCell>
                   <TableHeaderCell>Bandwidth</TableHeaderCell>
+                  <TableHeaderCell>Browser Run</TableHeaderCell>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -181,6 +190,7 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
                     </TableCell>
                     <TableCell>{formatNumber(p.requests)}</TableCell>
                     <TableCell>{formatBytes(p.bandwidthBytes)}</TableCell>
+                    <TableCell>{formatNumber(p.browserRuntimeSeconds)} s</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

@@ -290,6 +290,10 @@
             "email": {
               "type": "boolean",
               "description": "Enable email support (used by void/email)."
+            },
+            "browser": {
+              "oneOf": [{ "type": "boolean" }, { "type": "string" }],
+              "description": "Enable the Browser Run binding used by void/image. `true` uses default name \"BROWSER\", a string sets a custom binding name, `false` disables it for apps that use only a third-party renderer."
             }
           },
           "additionalProperties": false

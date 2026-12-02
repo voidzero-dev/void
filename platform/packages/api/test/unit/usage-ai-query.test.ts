@@ -212,7 +212,9 @@ describe('account usage query bounds', () => {
     const queries: Array<string> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       queries.push(String(init?.body));
-      return Response.json({ data: [{ blob1: 'one', requests: 3, bandwidth_bytes: 7 }] });
+      return Response.json({
+        data: [{ blob1: 'one', requests: 3, bandwidth_bytes: 7, browser_ms: 1500 }],
+      });
     });
     const windows = [
       {
@@ -222,8 +224,12 @@ describe('account usage query bounds', () => {
     ] as never;
     await expect(
       queryBatchProjectUsageWindows('account-1', apiToken, 'void_requests', windows, true),
-    ).resolves.toEqual(new Map([['one', { requests: 6, bandwidthBytes: 14 }]]));
+    ).resolves.toEqual(
+      new Map([['one', { requests: 6, bandwidthBytes: 14, browserRuntimeSeconds: 4 }]]),
+    );
     expect(queries).toHaveLength(2);
+    // Browser Run time comes from the same rows, in double4.
+    expect(queries[0]).toContain('SUM(_sample_interval * double4) as browser_ms');
     expect(queries[0].match(/blob1 =/g)).toHaveLength(50);
     expect(queries[1].match(/blob1 =/g)).toHaveLength(1);
   });

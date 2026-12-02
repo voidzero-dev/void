@@ -498,7 +498,15 @@ export function voidPlugin(options?: {
         assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, '/**'];
       }
 
-      const watchConfig = { server: { watch: { ignored } } };
+      // A Void app answers CORS, preflights included, from its own middleware.
+      // Vite adds its CORS middleware ahead of every plugin's and ends each
+      // OPTIONS request there, so with it on no preflight reaches the app in
+      // dev or preview. `preview.cors` falls back to `server.cors`, so preview
+      // follows this unless the config sets it. Framework apps keep Vite's default.
+      const turnOffViteCors = !framework && userConfig.server?.cors === undefined;
+      const serverConfig = {
+        server: { watch: { ignored }, ...(turnOffViteCors && { cors: false }) },
+      };
 
       // Minify worker bundles for smaller deploys (skip when output: "static"
       // because prerendering runs the SSR bundle in Miniflare, which cannot
@@ -506,12 +514,12 @@ export function voidPlugin(options?: {
       if (!isNodeTarget(config.target) && config.output !== 'static') {
         const envNames = framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr'];
         return {
-          ...watchConfig,
+          ...serverConfig,
           environments: Object.fromEntries(envNames.map((n) => [n, { build: { minify: true } }])),
         };
       }
 
-      return watchConfig;
+      return serverConfig;
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy
@@ -623,6 +631,9 @@ export function voidPlugin(options?: {
           }
           if (fileBindings.needsEmail && !bindings.needsEmail) {
             newBindings.push('Email (void/email)');
+          }
+          if (fileBindings.needsBrowser && !bindings.needsBrowser) {
+            newBindings.push('Browser Run (void/image)');
           }
           if (autoDetectAuth && fileBindings.needsAuth) {
             newBindings.push('Auth (void/auth)');

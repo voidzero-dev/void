@@ -1,6 +1,7 @@
 import { createDb, getProjectUsageOwnershipSnapshot, getUser } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
+import type { UsageEventSource } from './usage-auth.ts';
 import {
   ensureUsageSigningKey,
   SANDBOX_USAGE_RETENTION_MS,
@@ -16,10 +17,20 @@ function nonnegativeSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
-function validSignedEvent(
-  source: 'dispatch' | 'sandbox-counter',
-  value: unknown,
-): UsageEvent | null {
+function hasNoSandboxFields(event: Record<string, unknown>): boolean {
+  return (
+    event.sandboxRuntimeSeconds === undefined &&
+    event.sandboxInstanceId === undefined &&
+    event.sandboxMeteredFrom === undefined &&
+    event.sandboxMeteredThrough === undefined
+  );
+}
+
+function hasNoBrowserFields(event: Record<string, unknown>): boolean {
+  return event.browserCallId === undefined && event.browserMs === undefined;
+}
+
+function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent | null {
   if (typeof value !== 'object' || value === null) {
     return null;
   }
@@ -41,14 +52,28 @@ function validSignedEvent(
         !PLATFORM_STATIC_ASSET_FAILURES.has(
           event.failureKind as NonNullable<UsageEvent['failureKind']>,
         )) ||
-      event.sandboxRuntimeSeconds !== undefined ||
-      event.sandboxInstanceId !== undefined ||
-      event.sandboxMeteredFrom !== undefined ||
-      event.sandboxMeteredThrough !== undefined
+      !hasNoSandboxFields(event) ||
+      !hasNoBrowserFields(event)
+    ) {
+      return null;
+    }
+  } else if (source === 'proxy-browser') {
+    if (
+      event.requests !== 0 ||
+      event.responseBytes !== 0 ||
+      event.status !== undefined ||
+      event.failureKind !== undefined ||
+      typeof event.browserCallId !== 'string' ||
+      event.browserCallId.length === 0 ||
+      event.browserCallId.length > 128 ||
+      !nonnegativeSafeInteger(event.browserMs) ||
+      event.browserMs === 0 ||
+      !hasNoSandboxFields(event)
     ) {
       return null;
     }
   } else if (
+    !hasNoBrowserFields(event) ||
     event.requests !== 0 ||
     event.responseBytes !== 0 ||
     typeof event.sandboxInstanceId !== 'string' ||

@@ -1,4 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
+import { writeProjectBrowserRateOverride } from '../browser-rate.ts';
 import { generateId } from '../id.ts';
 import { getProjectQueueName } from '../naming.ts';
 import {
@@ -173,6 +174,7 @@ export async function deleteProjectCascade(
     // build->deployment FK aborts the teardown transaction).
     await tx.delete(builds).where(eq(builds.project_id, projectId));
     await tx.delete(deployments).where(eq(deployments.project_id, projectId));
+    await writeProjectBrowserRateOverride(tx, projectId, null);
     await tx.delete(projects).where(eq(projects.id, projectId));
     return { cancelledBuilds: cancelled, deletedResources };
   });

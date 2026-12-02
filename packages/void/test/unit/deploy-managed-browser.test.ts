@@ -1,0 +1,155 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { PlatformClient } from '../../src/cli/client.ts';
+import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
+import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
+import type { VoidConfig } from '../../src/config.ts';
+
+const { upload } = vi.hoisted(() => ({
+  upload: vi.fn(
+    async (
+      _input: Parameters<
+        typeof import('../../src/cli/deploy-managed-events.ts').streamDirectR2Deploy
+      >[0],
+    ) => ({
+      event: 'done' as const,
+      deployment: 'dep_test',
+      url: 'https://app.test',
+      workers: 1,
+      assets: 0,
+    }),
+  ),
+}));
+vi.mock('../../src/cli/deploy-managed-events.ts', async (original) => ({
+  ...(await original<typeof import('../../src/cli/deploy-managed-events.ts')>()),
+  streamDirectR2Deploy: upload,
+}));
+
+const browserConfig: VoidConfig = { cloudflare: { browser: { binding: 'BROWSER' } } };
+const imageRoute =
+  'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
+const requireBrowserRunSupport = vi.fn(async () => {});
+let root: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
+  upload.mockClear();
+  requireBrowserRunSupport.mockReset();
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** Deploys a built app to a mocked platform and returns the uploaded manifest. */
+async function deployedManifest(
+  kind: 'void' | 'framework',
+  config: VoidConfig,
+  route = 'export const GET = () => "ok";',
+) {
+  for (const [path, content] of Object.entries({
+    'package.json': '{"name":"managed-browser"}',
+    'void.json': JSON.stringify(config),
+    'routes/index.ts': route,
+    'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+    'dist/client/index.html': '<h1>Image</h1>',
+  })) {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  const client = {
+    preflight: async () => ({ needed: [], skipped: 0 }),
+    requireBrowserRunSupport,
+  } as unknown as PlatformClient;
+  const project = { projectId: 'proj_test', slug: 'managed-browser' };
+  if (kind === 'void') {
+    await runFullDeploy(root, project, client, config, undefined, true);
+  } else {
+    await runFrameworkDeploy(
+      root,
+      project,
+      client,
+      { name: 'astro', class: 'c' },
+      {
+        cloudflareArtifact: 'worker-output',
+        buildCommand: 'vite build',
+        workerDir: 'dist/ssr',
+        workerMain: 'index.js',
+        assetsDir: 'dist/client',
+      },
+      config,
+      true,
+    );
+  }
+  expect(upload).toHaveBeenCalledOnce();
+  return upload.mock.calls[0][0].manifest;
+}
+
+// Browser Run requires manifest v6, so platforms that support only v3–v5 refuse the app.
+describe.each(['void', 'framework'] as const)('managed deployment of a %s app', (kind) => {
+  it('sends the configured Browser Run binding in manifest v6', async () => {
+    const manifest = await deployedManifest(kind, browserConfig);
+    expect(manifest.version).toBe(6);
+    expect(manifest.bindings).toMatchObject({ browser: 'BROWSER' });
+  });
+
+  it('keeps the manifest version and sends no binding without Browser Run', async () => {
+    const manifest = await deployedManifest(kind, {});
+    expect(manifest.version).toBe(3);
+    expect(manifest.bindings).not.toHaveProperty('browser');
+  });
+
+  it('infers the Browser Run binding from a void/image import', async () => {
+    const manifest = await deployedManifest(kind, {}, imageRoute);
+    expect(manifest.version).toBe(6);
+    expect(manifest.bindings).toMatchObject({ browser: 'BROWSER' });
+  });
+
+  it('uses the inference.bindings.browser name for an inferred binding', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { inference: { bindings: { browser: 'RENDERER' } } },
+      imageRoute,
+    );
+    expect(manifest.bindings).toMatchObject({ browser: 'RENDERER' });
+  });
+
+  it('sends no binding when inference.bindings.browser is false', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { inference: { bindings: { browser: false } } },
+      imageRoute,
+    );
+    expect(manifest.version).toBe(3);
+    expect(manifest.bindings).not.toHaveProperty('browser');
+  });
+
+  it('stops before uploading when the platform does not support Browser Run', async () => {
+    requireBrowserRunSupport.mockRejectedValue(new Error('does not support Browser Run'));
+    await expect(deployedManifest(kind, {}, imageRoute)).rejects.toThrow(
+      'does not support Browser Run',
+    );
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('does not ask the platform about Browser Run for an app that does not use it', async () => {
+    await deployedManifest(kind, {});
+    upload.mockClear();
+    await deployedManifest(kind, { inference: { bindings: { browser: false } } }, imageRoute);
+    expect(requireBrowserRunSupport).not.toHaveBeenCalled();
+  });
+
+  it('keeps an R2 location hint alongside Browser Run', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { ...browserConfig, storage: { locationHint: 'apac' } },
+      'import { storage } from "void/storage";\nexport const GET = async () => String(await storage.get("x"));',
+    );
+    expect(manifest.version).toBe(6);
+    expect(manifest.bindings).toMatchObject({ browser: 'BROWSER', r2: ['STORAGE'] });
+    expect(manifest.storage).toEqual({ locationHint: 'apac' });
+  });
+});

@@ -43,6 +43,19 @@ let browser: Browser;
 
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/vue-pages');
+  writeFileSync(
+    join(fixture.root, 'pages/query-keys.vue'),
+    `<script setup>
+import { usePageQuery, useRouter } from '@void/vue';
+
+const query = usePageQuery();
+const router = useRouter();
+</script>
+<template>
+  <p id="query-keys">{{ typeof query.hasOwnProperty }}:{{ query.hasOwnProperty }}:{{ Object.keys(query).join(',') }}</p>
+  <button @click="router.visit('/query-keys?hasOwnProperty=next&added=1', { preserveState: true })">Update query</button>
+</template>`,
+  );
   browser = await launchPagesBrowser();
 });
 
@@ -225,6 +238,24 @@ describe('vue-pages client (dev)', () => {
     () => browser,
     { coverage: 'smoke' },
   );
+
+  it('preserves query values shadowed by Vue proxies across hydration and updates', async () => {
+    const url = `${DEV_BASE}/query-keys?hasOwnProperty=initial`;
+    expect(await (await fetch(url)).text()).toContain('string:initial:hasOwnProperty');
+    const page = await browser.newPage();
+    try {
+      await page.goto(url);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      expect(await page.textContent('#query-keys')).toBe('string:initial:hasOwnProperty');
+      await page.getByRole('button', { name: 'Update query' }).click();
+      await page.waitForFunction(
+        () =>
+          document.querySelector('#query-keys')?.textContent === 'string:next:hasOwnProperty,added',
+      );
+    } finally {
+      await page.context().close();
+    }
+  });
 
   it(
     'page component HMR updates when defineProps<Props>() comes from companion server types',

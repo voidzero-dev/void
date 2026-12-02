@@ -237,6 +237,16 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       'export default function Page() { return null; }',
     );
     writeFileSync(join(root, 'pages/only.prod.server.ts'), 'export const loader = () => ({});');
+    writeFileSync(
+      join(root, 'pages/_error.tsx'),
+      'export default function Error() { return null; }',
+    );
+    writeFileSync(join(root, 'pages/_error.server.ts'), 'export const head = () => ({});');
+    writeFileSync(
+      join(root, 'pages/_not-found.prod.tsx'),
+      'export default function NotFound() { return null; }',
+    );
+    writeFileSync(join(root, 'pages/_not-found.prod.server.ts'), 'export const head = () => ({});');
     const config = await resolveConfig(
       { root, configFile: false, plugins: [reactPagesPlugin(join(root, 'pages')), voidPlugin()] },
       'serve',
@@ -250,11 +260,14 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         normalizePath(join(root, 'routes/api.ts')),
         normalizePath(join(root, 'auth.ts')),
         normalizePath(join(root, 'pages/index.server.ts')),
+        normalizePath(join(root, 'pages/_error.server.ts')),
       ]),
     );
-    expect(config.environments.void_worker.optimizeDeps.entries).not.toContain(
-      normalizePath(join(root, 'pages/only.prod.server.ts')),
-    );
+    for (const file of ['pages/only.prod.server.ts', 'pages/_not-found.prod.server.ts']) {
+      expect(config.environments.void_worker.optimizeDeps.entries).not.toContain(
+        normalizePath(join(root, file)),
+      );
+    }
   });
 
   it('preserves an explicitly configured scalar Worker optimizer entry', async () => {

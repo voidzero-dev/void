@@ -87,6 +87,7 @@ describe('scanPages', () => {
   });
 
   beforeEach(() => {
+    rmSync(TMP, { recursive: true, force: true });
     mkdirSync(join(TMP, 'pages'), { recursive: true });
   });
 
@@ -1635,6 +1636,15 @@ describe('pageFileEnvironment', () => {
     ['utils.dev.ts', null],
     ['layout.dev.tsx', 'dev'],
     ['_layouts/x.dev.vue', null],
+    ['_error.tsx', null],
+    ['_error.dev.tsx', 'dev'],
+    ['docs/_not-found.prod.server.ts', 'prod'],
+    ['_error.dev.server.ts', 'dev'],
+    ['_lib/_error.dev.tsx', null],
+    ['_errors.dev.tsx', null],
+    ['_error.data.dev.server.ts', null],
+    ['_error.dev.md', null],
+    ['_lib.dev.server.ts', null],
   ])('%s -> %s', (file, env) => {
     expect(pageFileEnvironment(file)).toBe(env);
   });

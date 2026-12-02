@@ -1,6 +1,38 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { validateManifestShape } from '../../src/index.ts';
+import { SUPPORTED_MANIFEST_VERSIONS, validateManifestShape } from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
+
+describe('manifest version', () => {
+  const newer = Math.max(...SUPPORTED_MANIFEST_VERSIONS) + 1;
+
+  it.each(SUPPORTED_MANIFEST_VERSIONS)('accepts version %i', (version) => {
+    expect(validateManifestShape({ version, bindings: {} })).toBeNull();
+  });
+  it('asks for a platform upgrade when the client is ahead of the platform', () => {
+    expect(validateManifestShape({ version: newer, bindings: {} })).toBe(
+      `This Void platform does not support deploy manifest version ${newer}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
+    );
+  });
+  it('reports a newer version before any field that depends on the version', () => {
+    expect(
+      validateManifestShape({
+        version: newer,
+        bindings: { r2: ['STORAGE'], browser: 'BROWSER' },
+        storage: { locationHint: 'apac' },
+        durableObjects: {
+          bindings: [
+            { bindingName: 'WORKSPACE', className: 'WorkspaceDurableObject', storage: 'sqlite' },
+          ],
+        },
+      }),
+    ).toContain('void platform upgrade');
+  });
+  it.each([undefined, null, 2, 3.5, '3'])('asks for a void update for version %j', (version) => {
+    expect(validateManifestShape({ version, bindings: {} })).toBe(
+      'Unsupported deploy manifest version. Please update void.',
+    );
+  });
+});
 
 describe('D1 read replication', () => {
   it.each([undefined, false, true])('accepts readReplication %s', (readReplication) => {
@@ -165,6 +197,64 @@ describe('custom Durable Object declarations', () => {
     expect(validateManifestShape({ ...manifest(), vars: { WORKSPACE: 'value' } })).toContain(
       'unique',
     );
+  });
+});
+
+// Browser Run requires manifest v6: platforms that support only v3–v5 reject
+// the deployment instead of uploading a Worker without the binding.
+describe('Browser Run binding', () => {
+  it('is supported by this platform', () => {
+    expect(SUPPORTED_MANIFEST_VERSIONS).toContain(6);
+  });
+  it.each([3, 4, 5])('requires manifest v6 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { browser: 'BROWSER' } })).toContain(
+      'version 6',
+    );
+  });
+  it('accepts a binding name with R2 location hints and Durable Objects in v6', () => {
+    expect(
+      validateManifestShape({
+        version: 6,
+        bindings: { r2: ['STORAGE'], browser: 'BROWSER' },
+        storage: { locationHint: 'apac' },
+        durableObjects: {
+          bindings: [
+            { bindingName: 'WORKSPACE', className: 'WorkspaceDurableObject', storage: 'sqlite' },
+          ],
+        },
+      }),
+    ).toBeNull();
+  });
+  it.each([42, '', true, ['BROWSER'], '__VOID_PROXY', 'ASSETS', 'NOT-AN-IDENTIFIER'])(
+    'rejects the binding name %j',
+    (browser) => {
+      expect(validateManifestShape({ version: 6, bindings: { browser } })).toContain(
+        'bindings.browser',
+      );
+    },
+  );
+  it.each([
+    ['a var', { bindings: { browser: 'BROWSER' }, vars: { BROWSER: 'x' } }],
+    ['a KV binding', { bindings: { kv: ['BROWSER'], browser: 'BROWSER' } }],
+    [
+      'a Durable Object',
+      {
+        bindings: { browser: 'BROWSER' },
+        durableObjects: {
+          bindings: [{ bindingName: 'BROWSER', className: 'Browser', storage: 'sqlite' }],
+        },
+      },
+    ],
+  ])('rejects a binding name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 6, ...fields })).toContain('unique');
+  });
+  it.each([
+    ['queue', { queues: [null] }, 'queues'],
+    ['WebSocket route', { websocket: { routes: [null] } }, 'websocket'],
+  ])('reports a malformed %s instead of throwing', (_entry, fields, message) => {
+    expect(
+      validateManifestShape({ version: 6, bindings: { browser: 'BROWSER' }, ...fields }),
+    ).toContain(message);
   });
 });
 

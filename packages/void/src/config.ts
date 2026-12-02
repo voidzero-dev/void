@@ -88,6 +88,8 @@ export type InferenceConfig = {
     storage?: boolean | string;
     ai?: boolean | string;
     email?: boolean;
+    /** `false` to force disable Browser Run even when the app renders `void/image`. */
+    browser?: boolean | string;
   };
   scanDirs?: ReadonlyArray<string>;
   build?: string;
@@ -775,9 +777,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
       }
       const b = inf.bindings;
       for (const key of Object.keys(b)) {
-        if (!['db', 'kv', 'storage', 'ai', 'email'].includes(key)) {
+        if (!['db', 'kv', 'storage', 'ai', 'email', 'browser'].includes(key)) {
           throw new Error(
-            `config: Unknown binding '${key}' in ${CONFIG_FILE}. Valid: db, kv, storage, ai, email.`,
+            `config: Unknown binding '${key}' in ${CONFIG_FILE}. Valid: db, kv, storage, ai, email, browser.`,
           );
         }
         if (key === 'email') {
@@ -1101,7 +1103,7 @@ export function isNodeTarget(target: VoidConfig['target']): boolean {
   return target === 'node' || target === 'bun' || target === 'deno';
 }
 
-type BindingNames = { d1?: string; kv?: string; r2?: string; ai?: string };
+type BindingNames = { d1?: string; kv?: string; r2?: string; ai?: string; browser?: string };
 
 /**
  * Extract custom binding names from config. Returns only entries where
@@ -1129,6 +1131,10 @@ export function resolveBindingNames(
   }
   if (typeof bindings.ai === 'string') {
     names.ai = bindings.ai;
+    hasCustom = true;
+  }
+  if (typeof bindings.browser === 'string') {
+    names.browser = bindings.browser;
     hasCustom = true;
   }
   return hasCustom ? names : undefined;

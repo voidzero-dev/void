@@ -125,6 +125,36 @@ describe('Cloudflare framework deployment', () => {
     },
   );
 
+  it.each([
+    [undefined, { binding: 'BROWSER' }, undefined],
+    [undefined, { binding: 'RENDERER' }, 'RENDERER'],
+    [{ binding: 'BROWSER', remote: true }, { binding: 'BROWSER' }, undefined],
+  ])(
+    'adds the inferred Browser Run binding only when none is declared (%j)',
+    (authored, browser, runtimeVar) => {
+      const root = mkdtempSync(join(tmpdir(), 'void-framework-browser-'));
+      const configPath = join(root, 'wrangler.jsonc');
+      writeFileSync(configPath, JSON.stringify(authored ? { browser: authored } : {}));
+      const input = {
+        configPath,
+        deployPointerPath: join(root, '.wrangler/deploy/config.json'),
+        name: 'framework-app',
+        accountId: 'account-id',
+        main: 'dist/worker.js',
+        assetsDirectory: 'dist/assets',
+        compatibilityDate: '2026-09-11',
+        browser,
+      };
+      writeCloudflareFrameworkDeployConfig(input);
+      const config = parseRootWranglerConfig(configPath);
+      expect(config.browser).toEqual(authored ?? browser);
+      expect((config.vars as Record<string, unknown> | undefined)?.__VOID_BROWSER_BINDING).toBe(
+        runtimeVar,
+      );
+      expect(writeCloudflareFrameworkDeployConfig(input)).toBe(false);
+    },
+  );
+
   it('removes stale cron schedules when the current source has none', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-framework-config-'));
     const configPath = join(root, 'wrangler.jsonc');

@@ -90,7 +90,11 @@ describe('playground/kitchen-sink build', () => {
     const vars = (wranglerConfig.vars ?? {}) as Record<string, unknown>;
     // These are legitimate, non-credential runtime routing vars for a custom Workers AI
     // binding / AI Gateway. Exclude them from the credential leak filter.
-    const allowedRuntimeMarkers = new Set(['__VOID_AI_BINDING', '__VOID_AI_GATEWAY']);
+    const allowedRuntimeMarkers = new Set([
+      '__VOID_AI_BINDING',
+      '__VOID_AI_GATEWAY',
+      '__VOID_BROWSER_BINDING',
+    ]);
     const leakedKeys = Object.keys(vars).filter(
       (key) => key.startsWith('__VOID_') && !allowedRuntimeMarkers.has(key),
     );

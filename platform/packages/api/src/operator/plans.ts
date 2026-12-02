@@ -611,6 +611,7 @@ async function previewQuotaOverages(
           totalRequests?: unknown;
           totalNeurons?: unknown;
           totalSandboxSeconds?: unknown;
+          totalBrowserMs?: unknown;
         }>();
         if (
           state.ownerUserId !== account.id ||
@@ -624,6 +625,10 @@ async function previewQuotaOverages(
           ['requestsPerMonth', state.totalRequests],
           ['aiNeuronsPerMonth', state.totalNeurons],
           ['sandboxRuntimeSecondsPerMonth', state.totalSandboxSeconds],
+          [
+            'browserRuntimeSecondsPerMonth',
+            typeof state.totalBrowserMs === 'number' ? state.totalBrowserMs / 1000 : undefined,
+          ],
         ] as const;
         const reasons = quotas.flatMap(([key, total]) => {
           const limit = plan.limits[key];

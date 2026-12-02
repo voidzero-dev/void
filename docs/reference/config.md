@@ -582,9 +582,12 @@ Each binding accepts `true` (use default name), `false` (disable), or a string (
 | `kv`      | `KV`            | `KVNamespace` | `"kv": "MY_KV"`          |
 | `storage` | `STORAGE`       | `R2Bucket`    | `"storage": "MY_BUCKET"` |
 | `ai`      | `AI`            | `Ai`          | `"ai": "MY_AI"`          |
+| `browser` | `BROWSER`       | `BrowserRun`  | `"browser": "RENDERER"`  |
 | `email`   | —               | —             | Boolean only             |
 
 Custom binding names work with `void/db`, `void/kv`, and `void/storage` during development and deployment. Custom AI names also work with `void/ai` on direct Cloudflare deploys; managed Workers AI uses the platform's proxy.
+
+`browser` controls the Browser Run binding that [`void/image`](../guide/image-generation.md) renders with. Importing `void/image` enables it. Set it to `false` if your app renders images only with a [third-party renderer](../guide/image-generation.md#third-party-renderer). A `cloudflare.browser` binding takes precedence.
 
 `email` is a boolean feature switch. Set it to `true` to enable [email](../guide/email.md) and the local email inbox without an import from `void/email`, or `false` to disable them. On a Void platform, sending uses the platform proxy. Direct Cloudflare setup records a `SEND_EMAIL` binding in `void.lock.json`; see [`email.from`](#email).
 

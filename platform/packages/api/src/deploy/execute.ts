@@ -53,7 +53,6 @@ import { deploymentOperations } from '../schema.ts';
 import { enqueueSecurityScanInTx, finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
-import { SUPPORTED_MANIFEST_VERSIONS } from '../types.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
 import { blobWorkerModule } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
@@ -450,16 +449,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         403,
       );
     }
-  }
-  if (
-    incomingManifest.version === null ||
-    incomingManifest.version === undefined ||
-    !SUPPORTED_MANIFEST_VERSIONS.includes(incomingManifest.version)
-  ) {
-    return context.json(
-      { event: 'error', message: 'Unsupported deploy manifest version. Please update void.' },
-      400,
-    );
   }
   if (incomingManifest.assetManifestVersion !== 2) {
     return context.json(

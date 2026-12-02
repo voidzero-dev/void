@@ -141,6 +141,16 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'project',
+    action: 'browser-rate',
+    description:
+      'Set the Browser Run requests an app may make in 10 seconds (inherit, 0 for unlimited, 1, or 300); applies within 2 minutes',
+    path: '/projects/:id/browser-rate',
+    positional: ['id', 'rate'],
+    usage: ['void platform project browser-rate <project-id> <inherit|0|1|300> [options]'],
+    method: 'POST',
+  },
+  {
+    group: 'project',
     action: 'owner',
     description: 'Transfer project ownership to another registered user',
     path: '/projects/:id/owner',

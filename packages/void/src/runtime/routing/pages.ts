@@ -16,6 +16,7 @@ import {
   recoverPageHttpException,
 } from '../../pages/protocol.ts';
 import { decodePagePath } from '../../pages/url.ts';
+import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
@@ -29,6 +30,9 @@ type PageModule = {
   head?: PageGetArguments[1];
   action?: Parameters<typeof handlePageMutation>[0];
   actions?: Record<string, Parameters<typeof handlePageMutation>[0]>;
+  /** The page publishes its loader's validated query to the browser. */
+  exposeQuery?: boolean;
+  query?: StandardSchemaV1;
 };
 export type PageRouteOptions = {
   load?: () => Promise<PageModule>;
@@ -39,10 +43,26 @@ export type PageRouteOptions = {
   headConfig: PageGetArguments[6] | null;
   renderOptions: PageGetArguments[7];
   middlewareBoundaries?: NonNullable<PageGetArguments[7]>['boundaries'];
+  /** Loads the `.server` companion of a boundary component, by plan id. */
+  boundaryHeads?: NonNullable<NonNullable<PageGetArguments[7]>['boundaries']>['loadHeads'];
   namedActions?: boolean;
   trailingSlash?: boolean;
   catchAllParam?: string;
 };
+/** Render options with the boundary head loaders, which the JSON-serialized options cannot carry. */
+function withBoundaryHeads(
+  options: PageRouteOptions,
+  boundaries = options.renderOptions?.boundaries,
+): PageGetArguments[7] {
+  return {
+    ...options.renderOptions,
+    ...(boundaries && {
+      boundaries: options.boundaryHeads
+        ? { ...boundaries, loadHeads: options.boundaryHeads }
+        : boundaries,
+    }),
+  };
+}
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
 // Register that route without the slash, then enforce the public URL and exclude
 // the final separator from the parameter before invoking application code.
@@ -113,7 +133,7 @@ export function createPageErrorHandler(
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        { ...options.renderOptions, boundaries: options.middlewareBoundaries ?? { errors: [] } },
+        withBoundaryHeads(options, options.middlewareBoundaries ?? { errors: [] }),
       );
       // oxlint-disable-next-line typescript/return-await -- Keep failures from the fallback outside boundary recovery and restore the route index immediately.
       return response ?? fallback(error, c);
@@ -149,6 +169,13 @@ export function createNamedActionMarker(matchedRoutes: MatchedRoutes): Middlewar
     await next();
   };
 }
+function exposedPageQuery(mod: PageModule) {
+  const query = mod.query;
+  const exposeQuery =
+    mod.exposeQuery === true && typeof query?.['~standard']?.validate === 'function';
+  return { exposeQuery, querySchema: exposeQuery ? query : undefined };
+}
+
 export function createPageGetHandler(options: PageRouteOptions): (c: Context) => Promise<Response> {
   const handler = markRouteHandler(async (context: Context) => {
     if (!preparePageRequest(context, options)) {
@@ -173,7 +200,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        options.renderOptions,
+        { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
       );
     } catch (error) {
       const response = await recoverPageHttpException(
@@ -182,7 +209,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         options.render,
         options.assets,
         options.headConfig ?? undefined,
-        options.renderOptions,
+        withBoundaryHeads(options),
       );
       if (response) {
         return response;
@@ -247,7 +274,7 @@ export function createPageMutationHandler(
       options.render,
       options.assets,
       options.headConfig ?? undefined,
-      options.renderOptions,
+      { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
     );
   };
   if (options.namedActions) {

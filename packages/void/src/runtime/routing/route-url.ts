@@ -1,4 +1,9 @@
-import type { EncodedRoutePathMap, RoutePathMap, RouteTypesConfig } from 'void/routes';
+import type {
+  EncodedRoutePathMap,
+  PageQueryMap,
+  RoutePathMap,
+  RouteTypesConfig,
+} from 'void/routes';
 
 /**
  * Encode one path segment of a route param. `encodeURIComponent` keeps dots, and
@@ -141,12 +146,51 @@ export type RequestUrl = TypedRoutes extends true
 export type RouteQueryValue = string | number | boolean | null | undefined;
 export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;
 
+/**
+ * The page's own query, read from the schema its server file exports. A page
+ * without one keeps accepting any `RouteQuery`.
+ */
+type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
+  ? Record<never, never> extends PageQueryMap[P]['input']
+    ? { query?: PageQueryMap[P]['input'] }
+    : { query: PageQueryMap[P]['input'] }
+  : { query?: RouteQuery };
+
+// Compare each query branch with its required shape and keys. Assignability
+// alone can overlook optional fields and infer index signatures.
+type QueryShape<Q> = Q extends object ? [Q, Required<Q>, keyof Q] : Q;
+type QueryContract<Options> = Options extends { query?: infer Q }
+  ? [Options, QueryShape<Q>]
+  : never;
+type DifferentQueryPaths<P, Contracts> = P extends RoutePath
+  ? [Contracts] extends [QueryContract<RouteQueryOptionsForPath<P>>]
+    ? never
+    : P
+  : never;
+type RouteQueryOptions<P, Options = RouteQueryOptionsForPath<P>> = [
+  DifferentQueryPaths<P, QueryContract<Options>>,
+] extends [never]
+  ? Options
+  : [Extract<Options, { query: unknown }>] extends [never]
+    ? { query?: never }
+    : { query: never };
+
 export type RouteOptions<P extends RoutePath> = {
-  query?: RouteQuery;
   hash?: string;
-} & ([RoutePathMap[P]] extends [never]
-  ? { params?: never }
-  : { params: { [K in RoutePathMap[P] & string]: string | number } });
+  query?: RouteQueryOptionsForPath<P>['query'];
+} & RouteQueryOptions<P> &
+  ([RoutePathMap[P]] extends [never]
+    ? { params?: never }
+    : { params: { [K in RoutePathMap[P] & string]: string | number } });
+
+/**
+ * The options `routeUrl()` requires for `P`. Required as soon as a route param
+ * or the page's query schema has a required key.
+ */
+export type RouteUrlArgs<P extends RoutePath> =
+  Record<never, never> extends RouteOptions<P>
+    ? [options?: RouteOptions<P>]
+    : [options: RouteOptions<P>];
 
 export type RouteDestination<P extends RoutePath = RoutePath> = P extends RoutePath
   ? { pathname: P } & RouteOptions<P>
@@ -161,13 +205,9 @@ type UrlOptions = {
 };
 
 /** Build a relative URL from a known route pattern. */
-export function routeUrl<P extends RoutePath>(
-  path: P,
-  ...args: [RoutePathMap[NoInfer<P>]] extends [never]
-    ? [options?: RouteOptions<P>]
-    : [options: RouteOptions<P>]
-): RouteUrl {
-  return buildRouteUrl(path, args[0]);
+export function routeUrl<P extends RoutePath>(path: P, ...args: RouteUrlArgs<P>): RouteUrl;
+export function routeUrl(path: string, options?: UrlOptions): RouteUrl {
+  return buildRouteUrl(path, options);
 }
 
 /** @internal Convert navigation inputs to URL strings without requiring an origin. */
@@ -193,6 +233,9 @@ function buildRouteUrl(path: string, options?: UrlOptions): BuiltRouteUrl {
       return [name, String(value)];
     }),
   );
+  // The base is a fixed literal, so this cannot throw. Only its pathname and
+  // query are read back below.
+  // pi-lens-ignore: unchecked-throwing-call
   const url = new URL('https://void.invalid');
   url.pathname = interpolateRouteParams(path, params, true);
 

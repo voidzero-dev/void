@@ -29,7 +29,10 @@ export function inspectPackage(tarball) {
   assert(isHttpsUrl(manifest.homepage), `${manifest.name}: homepage must be an HTTPS URL`);
   assert(isHttpsUrl(manifest.bugs?.url), `${manifest.name}: bugs.url must be an HTTPS URL`);
   assert(files.has('package/LICENSE'), `${manifest.name}: missing packaged LICENSE`);
+
   if (manifest.name === 'void') {
+    assert(manifest.exports['./image'], 'void: missing image export');
+    assert.equal(manifest.exports['./og'], undefined);
     for (const file of [
       'docs/guide/quickstart.md',
       'docs/reference/cli.md',
@@ -44,6 +47,7 @@ export function inspectPackage(tarball) {
       'void: docs must be bundled at the package root',
     );
   }
+
   for (const field of [
     'dependencies',
     'optionalDependencies',

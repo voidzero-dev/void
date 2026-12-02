@@ -29,6 +29,10 @@ export type WorkerBinding = Readonly<{
   queue_name?: string;
   queue_id?: string;
   service?: string;
+  /** Named `WorkerEntrypoint` export of `service`. */
+  entrypoint?: string;
+  /** Identity Cloudflare fixes on a service binding; the callee reads it as `ctx.props`. */
+  props?: Readonly<Record<string, string>>;
   text?: string;
 }>;
 
@@ -192,6 +196,26 @@ export async function provisionBindings(
       name: '__VOID_EMAIL_DOMAIN',
       text: platform.emailSenderDomain,
     });
+  }
+
+  // The app's Browser Run binding is the proxy's metered BrowserRun entrypoint.
+  // The platform account's native binding, whose session APIs and concurrency
+  // span every tenant, never reaches tenant code.
+  if (manifest.bindings.browser) {
+    bindings.push({
+      type: 'service',
+      name: manifest.bindings.browser,
+      service: aiProxyService,
+      entrypoint: 'BrowserRun',
+      props: { projectId },
+    });
+    if (manifest.bindings.browser !== 'BROWSER') {
+      bindings.push({
+        type: 'plain_text',
+        name: '__VOID_BROWSER_BINDING',
+        text: manifest.bindings.browser,
+      });
+    }
   }
 
   return bindings;

@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -167,6 +168,28 @@ describe('buildVoidManifest', () => {
     });
     expect(withStorage.version).toBe(5);
     expect(withStorage.durableObjects).toEqual(durable.durableObjects);
+  });
+  it('raises the manifest version to the newest feature the app uses', () => {
+    const browser = buildVoidManifest({ bindings: makeBindings(), browser: 'BROWSER' });
+    expect(browser.version).toBe(6);
+    expect(browser.bindings.browser).toBe('BROWSER');
+    const everything = buildVoidManifest({
+      bindings: makeBindings({ needsR2: true }),
+      durableObjects: [{ bindingName: 'WORKSPACE', className: 'WorkspaceDurableObject' }],
+      storage: { locationHint: 'apac' },
+      browser: 'BROWSER',
+    });
+    expect(everything.version).toBe(6);
+    expect(validateManifestShape(everything)).toBeNull();
+    expect(
+      buildFrameworkManifest({
+        frameworkName: 'nuxt',
+        workerMain: 'index.mjs',
+        bindings: makeBindings({ needsR2: true }),
+        storage: { locationHint: 'apac' },
+        browser: 'BROWSER',
+      }).version,
+    ).toBe(6);
   });
   it('advertises authenticated email protocol only for a managed inbound handler', () => {
     expect(

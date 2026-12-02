@@ -5,9 +5,11 @@ import type { RouteDestination } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import {
   createRouterFacade,
+  createSsrRouter,
   createVoidRouter,
   initIslands,
   mergeDataIntoHref,
+  readPageQuery,
   ssrProxy,
   submitAction,
 } from '../../src/pages/client.ts';
@@ -1031,6 +1033,65 @@ describe('createVoidRouter', () => {
     expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState });
   });
 
+  it('exposes the rendered page query to usePageQuery()', async () => {
+    stubClientGlobals();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        pageJson({ component: 'home', props: {}, query: { status: 'paid', page: 2 } }),
+      ),
+    );
+    const { router } = await createTestRouter();
+    expect(router._pageQuery).toEqual({});
+
+    await router.visit('/payments');
+
+    expect(router._pageQuery).toEqual({ status: 'paid', page: 2 });
+    // A page-level facade reads the page it rendered, not the committed one.
+    const facade = createRouterFacade(
+      router,
+      () => '/payments',
+      () => ({}),
+      () => ({ page: 3 }),
+    );
+    expect(facade._pageQuery).toEqual({ page: 3 });
+  });
+
+  it('passes raw query values to adapters when the payload only carries the page URL', async () => {
+    stubClientGlobals();
+    window.location.search = '?tab=api&tab=usage';
+    const applyUpdate = vi.fn();
+    const { router, initialPageData } = await createTestRouter({ adapter: { applyUpdate } });
+
+    expect(initialPageData.query).toEqual({ tab: ['api', 'usage'] });
+    expect(router._pageQuery).toEqual({ tab: ['api', 'usage'] });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/next?tag=a&tag=b' })),
+    );
+    await router.visit('/next?tag=a&tag=b');
+    expect(applyUpdate.mock.calls[0][0].query).toEqual({ tag: ['a', 'b'] });
+    expect(router._pageQuery).toEqual({ tag: ['a', 'b'] });
+  });
+
+  it('reads address bar keys that name Object.prototype members as plain values', async () => {
+    stubClientGlobals();
+    window.location.search = '?toString=x&constructor=y&__proto__=z';
+    const { router } = await createTestRouter();
+
+    expect(router._pageQuery).toEqual({ toString: 'x', constructor: 'y' });
+    expect(Object.keys(readPageQuery(router))).toEqual(['toString', 'constructor']);
+  });
+
+  it('carries the SSR page query', () => {
+    expect(
+      createSsrRouter('/payments', {}, 'http://localhost/payments', { page: 2 })._pageQuery,
+    ).toEqual({ page: 2 });
+    expect(createSsrRouter('/payments')._pageQuery).toEqual({});
+    expect(createSsrRouter('/payments?page=2#results')._pageQuery).toEqual({ page: '2' });
+  });
+
   it('returns stable route values from the SSR proxy', () => {
     expect(ssrProxy.path).toBe('/');
     expect(ssrProxy.url.pathname).toBe('/');
@@ -1063,7 +1124,7 @@ describe('createVoidRouter', () => {
     expect(layoutLoader).toHaveBeenCalledOnce();
     expect(applyUpdate).not.toHaveBeenCalled();
 
-    const pageData = { component: 'users', props: { count: 3 } };
+    const pageData = { component: 'users', props: { count: 3 }, query: { tab: 'all' } };
     response.resolve(pageJson(pageData));
     const component = {};
     page.resolve({ default: component });
@@ -1110,7 +1171,7 @@ describe('createVoidRouter', () => {
       });
       expect(pageLoader).toHaveBeenCalledOnce();
       expect(destinationLoader).not.toHaveBeenCalled();
-      const pageData = { component: 'destination', props: {}, url: '/destination' };
+      const pageData = { component: 'destination', props: {}, url: '/destination', query: {} };
       const result = pageJson(pageData);
       if (kind === 'redirect') {
         Object.defineProperties(result, {
@@ -1826,6 +1887,7 @@ describe('createVoidRouter', () => {
       component: 'home',
       props: { page: 2 },
       url: '/books?page=2',
+      query: { page: '2' },
       errors: null,
     };
     const redirect = pageJson(pageData);

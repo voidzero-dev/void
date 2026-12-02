@@ -92,10 +92,12 @@ export async function prepareCloudflareFrameworkArtifact(options: {
   preset: FrameworkPreset;
   requiredSecretNames?: ReadonlyArray<string>;
   ai?: { binding: string };
+  browser?: { binding: string };
   preserveBindings?: boolean;
   cloudflareQueueNames?: CloudflareQueueNames;
 }): Promise<void> {
-  const { root, configPath, accountId, workerName, voidConfig, framework, preset, ai } = options;
+  const { root, configPath, accountId, workerName, voidConfig, framework, preset, ai, browser } =
+    options;
   const { requiredSecretNames = [], preserveBindings = false } = options;
   const workerMain = join(root, preset.workerDir, preset.workerMain);
   const assetsDirectory = join(root, preset.assetsDir);
@@ -159,6 +161,7 @@ export async function prepareCloudflareFrameworkArtifact(options: {
     requiredSecrets: requiredSecretNames,
     versionMetadataBinding,
     ...(ai ? { ai: { ...ai, gateway: voidConfig.ai?.gateway } } : {}),
+    ...(browser ? { browser } : {}),
     // Like the framework's own Cloudflare config, let Cloudflare serve built files and
     // prerendered pages without starting the Worker. Paths without a file still reach it through
     // `not_found_handling: 'none'`; the rule also keeps Void's internal paths on it. Read the

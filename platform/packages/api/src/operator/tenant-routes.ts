@@ -1,3 +1,4 @@
+import { isBrowserRequestRate } from '@void/platform/plans';
 import { Hono } from 'hono';
 import { isAiLoggingMode } from '../ai-logging-policy.ts';
 import { readProjectAiLoggingStatus, setProjectAiLogging } from '../ai-logging.ts';
@@ -23,6 +24,7 @@ import {
   listOperatorProjects,
   listOperatorUsers,
   restoreOperatorUser,
+  setOperatorProjectBrowserRate,
   suspendOperatorUser,
   transferOperatorProjectOwner,
 } from './tenant-service.ts';
@@ -131,6 +133,27 @@ tenantRoutes.post('/projects/:id/ai-logging', async (context) => {
         initialPlanDefault: initialPlanDefaultFor(context.env),
         dryRun: dryRun(body),
       },
+    ),
+  );
+});
+tenantRoutes.post('/projects/:id/browser-rate', async (context) => {
+  const body = await readBody(context);
+  // The CLI sends its positional argument as text.
+  const rate =
+    typeof body.rate === 'string' && /^\d+$/.test(body.rate) ? Number(body.rate) : body.rate;
+  if (rate !== 'inherit' && !isBrowserRequestRate(rate)) {
+    throw new OperatorError(
+      400,
+      'rate must be inherit, 0 (unlimited), 1, or 300.',
+      'invalid_argument',
+    );
+  }
+  return context.json(
+    await setOperatorProjectBrowserRate(
+      context,
+      context.req.param('id'),
+      rate === 'inherit' ? null : rate,
+      dryRun(body),
     ),
   );
 });

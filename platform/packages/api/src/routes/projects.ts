@@ -103,7 +103,7 @@ import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
-import { projectRouteKey } from '../routing.ts';
+import { projectRouteKey, publishNewProjectBrowserRate } from '../routing.ts';
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
@@ -2682,6 +2682,7 @@ const app = new Hono<ApiEnv>()
         timestamp
       FROM ${dataset}
       WHERE blob1 = '${project.id}'
+        AND blob2 != 'browser'
         AND timestamp >= toDateTime('${sinceStr}')${statusFilter}
       ORDER BY timestamp DESC
       LIMIT ${limit}
@@ -3438,6 +3439,12 @@ export async function createUserProject(
       });
       return created;
     });
+    await publishNewProjectBrowserRate(
+      context.env.ROUTING,
+      context.get('db'),
+      project,
+      context.get('user').plan,
+    );
     let zeroTrust: Awaited<ReturnType<typeof initializeNewProjectZeroTrust>> = null;
     let zeroTrustWarning: string | undefined;
     try {

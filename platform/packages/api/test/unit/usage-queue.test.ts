@@ -182,6 +182,67 @@ describe('processUsageEventBatch — sandbox events', () => {
     expect(batch.calls.ackAll).toBe(1);
   });
 
+  it('forwards a proxy Browser Run event to the owner resolved from PostgreSQL', async () => {
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    getUserMock.mockResolvedValue({ id: 'u1', plan: 'free' });
+    const batch = await makeSignedBatch(
+      [
+        {
+          projectId: 'p1',
+          // Producer hints are replaced by the PostgreSQL owner and slug.
+          userId: '',
+          slug: '',
+          requests: 0,
+          responseBytes: 0,
+          browserCallId: 'call-1',
+          browserMs: 1250,
+        },
+      ],
+      undefined,
+      'proxy-browser',
+    );
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
+
+    expect(stubFetch).toHaveBeenCalledTimes(1);
+    expect(await fetchCalls(stubFetch)[0][0].json()).toMatchObject({
+      userId: 'u1',
+      events: [{ projectId: 'p1', userId: 'u1', slug: 'slug-p1', browserMs: 1250 }],
+    });
+    expect(batch.calls.ackAll).toBe(1);
+  });
+
+  it.each([
+    ['proxy-browser', { requests: 1, browserCallId: 'c', browserMs: 10 }],
+    ['proxy-browser', { browserCallId: 'c', browserMs: 0 }],
+    ['proxy-browser', { browserCallId: 'c', browserMs: 1.5 }],
+    ['proxy-browser', { browserMs: 10 }],
+    ['proxy-browser', { browserCallId: 'c', browserMs: 10, sandboxInstanceId: 'x' }],
+    ['dispatch', { requests: 1, browserCallId: 'c', browserMs: 10 }],
+  ] as const)('drops a malformed %s Browser Run frame', async (source, fields) => {
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    getUserMock.mockResolvedValue({ id: 'u1', plan: 'free' });
+    const batch = await makeSignedBatch(
+      [
+        {
+          projectId: 'p1',
+          userId: 'u1',
+          slug: 's1',
+          requests: 0,
+          responseBytes: 0,
+          ...fields,
+        },
+      ],
+      undefined,
+      source,
+    );
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
+
+    expect(stubFetch).not.toHaveBeenCalled();
+    expect(batch.calls.ackAll).toBe(1);
+  });
+
   it('forwards a sandbox event with userId to the DO', async () => {
     const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
     getUserMock.mockResolvedValue({ id: 'u1', plan: 'solo' });

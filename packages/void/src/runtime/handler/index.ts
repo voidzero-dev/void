@@ -7,6 +7,7 @@ import type { AuthSession, AuthUser } from '../auth/index.ts';
 import type { CloudBindings } from '../env/bindings.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
 import { executeComposedHandler, setHandlerComposition } from './composition.ts';
+import type { HandlerLeaf } from './composition.ts';
 import { convertReturnValue } from './response.ts';
 import { runValidation } from './validator.ts';
 import type { ValidatorSlots, HandlerInput } from './validator.ts';
@@ -329,10 +330,13 @@ export namespace defineHandler {
     return <R>(
       handler: (c: CloudContext, input: HandlerInput<V>) => R,
     ): TypedHandler<V, Exclude<Awaited<R>, Response>> => {
-      const leaf = async (c: CloudContext) => {
-        const result = await runValidation(validators, c);
+      const leaf: HandlerLeaf = async (c, validation) => {
+        const result = await runValidation(validators, c, validation?.queryUrl);
         if (!result.ok) {
           return result.response;
+        }
+        if (validators.query && validation?.onQuery) {
+          validation.onQuery(validators.query, (result.input as { query?: unknown }).query);
         }
         return handler(c, result.input);
       };
@@ -340,6 +344,7 @@ export namespace defineHandler {
         async (c: CloudContext) => convertReturnValue(await leaf(c)),
         [],
         leaf,
+        { withValidation: true },
       ) as TypedHandler<V, Exclude<Awaited<R>, Response>>;
     };
   }

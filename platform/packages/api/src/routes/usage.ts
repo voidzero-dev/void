@@ -28,12 +28,13 @@ const projectUsage = new Hono<ApiEnv>()
         requests: 0,
         bandwidthBytes: 0,
         aiNeurons: 0,
+        browserRuntimeSeconds: 0,
       });
     }
 
     const since = getCurrentBillingPeriodStart(access.owner.billing_cycle_start);
     const requestsDataset = getRequestsDataset(context.env);
-    let usage: { requests: number; bandwidthBytes: number };
+    let usage: UsageEntry;
     let aiUsage: { neurons: number };
     try {
       [usage, aiUsage] = await Promise.all([
@@ -80,7 +81,13 @@ const accountUsage = new Hono<ApiEnv>()
       until,
     );
     if (projectWindows.length === 0) {
-      return context.json({ requests: 0, bandwidthBytes: 0, aiNeurons: 0, projects: [] });
+      return context.json({
+        requests: 0,
+        bandwidthBytes: 0,
+        aiNeurons: 0,
+        browserRuntimeSeconds: 0,
+        projects: [],
+      });
     }
 
     // Dev bypass — skip slow CF Analytics Engine API calls
@@ -90,12 +97,14 @@ const accountUsage = new Hono<ApiEnv>()
         requests: 0,
         bandwidthBytes: 0,
         aiNeurons: 0,
+        browserRuntimeSeconds: 0,
         projects: projectWindows.map(({ project }) => ({
           projectId: project.id,
           slug: project.slug,
           requests: 0,
           bandwidthBytes: 0,
           aiNeurons: 0,
+          browserRuntimeSeconds: 0,
         })),
       });
     }
@@ -136,8 +145,9 @@ const accountUsage = new Hono<ApiEnv>()
         requests: acc.requests + u.requests,
         bandwidthBytes: acc.bandwidthBytes + u.bandwidthBytes,
         aiNeurons: acc.aiNeurons + u.aiNeurons,
+        browserRuntimeSeconds: acc.browserRuntimeSeconds + u.browserRuntimeSeconds,
       }),
-      { requests: 0, bandwidthBytes: 0, aiNeurons: 0 },
+      { requests: 0, bandwidthBytes: 0, aiNeurons: 0, browserRuntimeSeconds: 0 },
     );
 
     return context.json({
@@ -150,6 +160,7 @@ const accountUsage = new Hono<ApiEnv>()
 type AnalyticsRow = Readonly<{
   requests: number;
   bandwidth_bytes: number;
+  browser_ms?: number;
 }>;
 
 type BatchAnalyticsRow = AnalyticsRow & {
@@ -210,12 +221,13 @@ async function queryProjectUsage(
   requestsDataset: string,
   projectId: string,
   since: Date,
-): Promise<{ requests: number; bandwidthBytes: number }> {
+): Promise<UsageEntry> {
   const sinceStr = formatAnalyticsDate(since);
   const query = `
     SELECT
       SUM(_sample_interval * double1) as requests,
-      SUM(_sample_interval * double2) as bandwidth_bytes
+      SUM(_sample_interval * double2) as bandwidth_bytes,
+      SUM(_sample_interval * double4) as browser_ms
     FROM ${requestsDataset}
     WHERE blob1 = '${projectId}'
       AND timestamp >= toDateTime('${sinceStr}')
@@ -232,11 +244,26 @@ async function queryProjectUsage(
   return {
     requests: Math.round(row?.requests ?? 0),
     bandwidthBytes: Math.round(row?.bandwidth_bytes ?? 0),
+    browserRuntimeSeconds: browserSeconds(row?.browser_ms),
   };
 }
 
-type UsageEntry = Readonly<{ requests: number; bandwidthBytes: number }>;
-const ZERO_USAGE: UsageEntry = { requests: 0, bandwidthBytes: 0 };
+/**
+ * Usage read from the requests dataset. Dispatch writes one row per request;
+ * the proxy writes one per Browser Run Quick Action with no request or bytes
+ * and the browser time in `double4`. Limits are enforced by UsageCounter, not
+ * from these totals.
+ */
+type UsageEntry = Readonly<{
+  requests: number;
+  bandwidthBytes: number;
+  browserRuntimeSeconds: number;
+}>;
+const ZERO_USAGE: UsageEntry = { requests: 0, bandwidthBytes: 0, browserRuntimeSeconds: 0 };
+
+function browserSeconds(ms: number | undefined): number {
+  return Math.round((ms ?? 0) / 1000);
+}
 
 type AccountUsageInterval = Readonly<{ start: Date; end: Date }>;
 type AccountUsageProjectWindow = Readonly<{
@@ -323,7 +350,8 @@ async function queryBatchProjectUsageWindows(
     SELECT
       blob1,
       SUM(_sample_interval * double1) as requests,
-      SUM(_sample_interval * double2) as bandwidth_bytes
+      SUM(_sample_interval * double2) as bandwidth_bytes,
+      SUM(_sample_interval * double4) as browser_ms
     FROM ${requestsDataset}
     WHERE ${predicates.slice(offset, offset + 50).join('\n      OR ')}
     GROUP BY blob1
@@ -342,6 +370,7 @@ async function queryBatchProjectUsageWindows(
       usage.set(row.blob1, {
         requests: previous.requests + Math.round(row.requests ?? 0),
         bandwidthBytes: previous.bandwidthBytes + Math.round(row.bandwidth_bytes ?? 0),
+        browserRuntimeSeconds: previous.browserRuntimeSeconds + browserSeconds(row.browser_ms),
       });
     }
   }
@@ -480,6 +509,7 @@ async function queryProjectRequestOverview(
     FROM ${requestsDataset}
     WHERE blob1 IN (${inList})
       AND timestamp >= toDateTime('${sinceStr}')
+      AND blob2 != 'browser'
     GROUP BY blob1, bucket
     ORDER BY bucket ASC
   `;

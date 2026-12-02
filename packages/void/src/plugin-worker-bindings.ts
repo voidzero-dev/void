@@ -243,6 +243,28 @@ export function mergeWorkerBindings(
     result.vars = vars;
   }
 
+  // void/image reads a custom Browser Run binding name from a private runtime
+  // var. Void platforms emit the same var for the binding they provision.
+  // An authored `cloudflare.browser` wins; otherwise a `void/image` import adds
+  // one, which local Chromium serves in dev, preview and prerendering.
+  const resolvedBrowser = (resolved as { browser?: unknown }).browser;
+  let browserBindingName =
+    typeof resolvedBrowser === 'object' &&
+    resolvedBrowser !== null &&
+    'binding' in resolvedBrowser &&
+    typeof resolvedBrowser.binding === 'string'
+      ? resolvedBrowser.binding
+      : undefined;
+  if (browserBindingName === undefined && bindings.needsBrowser) {
+    browserBindingName = bindingNames?.browser ?? 'BROWSER';
+    result.browser = { binding: browserBindingName };
+  }
+  if (browserBindingName !== undefined && browserBindingName !== 'BROWSER') {
+    const vars = (result.vars as Record<string, string>) ?? {};
+    vars.__VOID_BROWSER_BINDING = browserBindingName;
+    result.vars = vars;
+  }
+
   // This patch never adds a send binding. In dev, the inbox buffer lives in the
   // Vite process, so `sendEmail` loops back through the assets binding and
   // sends the dev-trigger token the inbox requires.

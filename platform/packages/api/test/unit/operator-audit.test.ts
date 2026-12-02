@@ -44,6 +44,11 @@ describe('operator audit intent normalization', () => {
         target: { projectId: 'proj_1', mode: 'off' },
       },
       {
+        action: 'projects/proj_1/browser-rate',
+        body: { rate: '300' },
+        target: { projectId: 'proj_1', rate: '300' },
+      },
+      {
         action: 'config/plans/add',
         body: { id: 'team', name: 'Team', copyFrom: 'free', expectedRevision: 7 },
         target: {

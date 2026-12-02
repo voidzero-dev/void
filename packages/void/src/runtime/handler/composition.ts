@@ -1,12 +1,17 @@
+import type { StandardSchemaV1 } from '../../standard-schema.ts';
 // Internal: not part of the package exports. `defineHandler(middleware..., leaf)`
 // records its middleware and leaf here so page loaders and actions can build the
 // page response inside the middleware chain, as route handlers do.
 import type { CloudContext } from './index.ts';
 
 type Middleware = (c: CloudContext, next: () => Promise<void>) => unknown;
-type Leaf = (c: CloudContext) => unknown;
+export type LoaderValidationOptions = {
+  queryUrl?: string;
+  onQuery?: (schema: StandardSchemaV1, value: unknown) => void;
+};
+export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions) => unknown;
 
-export type HandlerComposition = { middlewares: Array<Middleware>; leaf: Leaf };
+export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
 
 const compositionKey = '__voidHandlerComposition';
 
@@ -18,12 +23,13 @@ export function getHandlerComposition(handler: unknown): HandlerComposition | un
 export function setHandlerComposition<T extends object>(
   handler: T,
   middlewares: Array<Middleware>,
-  leaf: Leaf,
+  leaf: HandlerLeaf,
+  options?: { withValidation: true },
 ): T {
   const nested = getHandlerComposition(leaf);
   const composition = nested
     ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf }
-    : { middlewares, leaf };
+    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c) };
   Object.defineProperty(handler, compositionKey, { value: composition });
   return handler;
 }

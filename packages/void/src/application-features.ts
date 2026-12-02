@@ -14,6 +14,7 @@ export function applyBindingOverrides(
       storage: 'needsR2',
       ai: 'needsAI',
       email: 'needsEmail',
+      browser: 'needsBrowser',
     } as const;
     for (const [key, inferredKey] of Object.entries(keys)) {
       const value = overrides[key as keyof typeof keys];

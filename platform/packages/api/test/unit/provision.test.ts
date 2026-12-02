@@ -540,6 +540,67 @@ describe('provisionBindings', () => {
     });
   });
 
+  it('binds the app to the metered proxy entrypoint, never the account binding', async () => {
+    const manifest: DeployManifest = { version: 6, bindings: { browser: 'BROWSER' } };
+
+    const bindings = await provisionBindings(
+      mockDb,
+      ACCOUNT_ID,
+      API_TOKEN,
+      PROJECT_ID,
+      manifest,
+      'void-proxy',
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+    );
+
+    expect(bindings).toContainEqual({
+      type: 'service',
+      name: 'BROWSER',
+      service: 'void-proxy',
+      entrypoint: 'BrowserRun',
+      props: { projectId: PROJECT_ID },
+    });
+    expect(bindings.some((binding) => (binding.type as string) === 'browser')).toBe(false);
+    // The default name needs no runtime hint.
+    expect(bindings.some((binding) => binding.name === '__VOID_BROWSER_BINDING')).toBe(false);
+  });
+
+  it('tells the runtime a custom Browser Run binding name', async () => {
+    const bindings = await provisionBindings(
+      mockDb,
+      ACCOUNT_ID,
+      API_TOKEN,
+      PROJECT_ID,
+      { version: 6, bindings: { browser: 'RENDERER' } },
+      'void-proxy',
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+    );
+
+    expect(bindings).toContainEqual(
+      expect.objectContaining({ type: 'service', name: 'RENDERER', entrypoint: 'BrowserRun' }),
+    );
+    expect(bindings).toContainEqual({
+      type: 'plain_text',
+      name: '__VOID_BROWSER_BINDING',
+      text: 'RENDERER',
+    });
+  });
+
+  it('emits no Browser Run binding for an app that does not configure one', async () => {
+    const bindings = await provisionBindings(
+      mockDb,
+      ACCOUNT_ID,
+      API_TOKEN,
+      PROJECT_ID,
+      { version: 6, bindings: {} },
+      'void-proxy',
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+    );
+
+    expect(bindings.some((binding) => binding.entrypoint === 'BrowserRun')).toBe(false);
+    expect(bindings.some((binding) => binding.name === '__VOID_BROWSER_BINDING')).toBe(false);
+  });
+
   it('provisions only missing resources when some already exist', async () => {
     const existingResources: Array<Resource> = [
       {

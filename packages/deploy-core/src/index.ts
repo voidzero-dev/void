@@ -6,7 +6,12 @@ export {
   type StorageConfig,
 } from './storage.ts';
 
-export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5];
+export {
+  BROWSER_MANIFEST_VERSION,
+  DURABLE_OBJECTS_MANIFEST_VERSION,
+  STORAGE_MANIFEST_VERSION,
+  SUPPORTED_MANIFEST_VERSIONS,
+} from './manifest-version.ts';
 
 export type MigrationMeta = {
   name: string;
@@ -263,7 +268,7 @@ export type DeployManifest = {
   version: number;
   /** D1 provisioning preferences. Omitted preserves existing replication; false disables it. */
   database?: { readReplication?: boolean };
-  /** R2 creation preferences. Requires manifest version 5. */
+  /** R2 creation preferences. Requires manifest version 5 or later. */
   storage?: StorageConfig;
   assetManifestVersion?: 1 | 2;
   /** Authenticated framed HTTP delivery for managed inbound email. */
@@ -277,6 +282,8 @@ export type DeployManifest = {
     r2?: Array<string>;
     ai?: boolean;
     hyperdrive?: Array<string>;
+    /** Browser Run binding name. Requires manifest version 6 or later. */
+    browser?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

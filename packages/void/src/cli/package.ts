@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  BROWSER_MANIFEST_VERSION,
+  DURABLE_OBJECTS_MANIFEST_VERSION,
+  STORAGE_MANIFEST_VERSION,
+  isRecord,
+} from '@void/deploy-core';
 import type { StorageConfig } from '@void/deploy-core';
 import { hash as blake3hash } from 'blake3-jit';
 import ignore from 'ignore';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
-import type { NotFoundHandling } from '../config.ts';
+import type { NotFoundHandling, VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
@@ -402,6 +408,40 @@ function applyResourceBindings(
   }
 }
 
+/**
+ * The Browser Run binding name: `cloudflare.browser` when configured, otherwise the
+ * `inference.bindings.browser` name or `BROWSER` for an app that imports `void/image`.
+ */
+export function resolveBrowserBinding(
+  config: VoidConfig,
+  bindings: Pick<InferredBindings, 'needsBrowser'>,
+): string | undefined {
+  const browser = config.cloudflare?.browser;
+  if (isRecord(browser) && typeof browser.binding === 'string') {
+    return browser.binding;
+  }
+  if (!bindings.needsBrowser) {
+    return undefined;
+  }
+  const name = config.inference?.bindings?.browser;
+  return typeof name === 'string' ? name : 'BROWSER';
+}
+
+/**
+ * Raise the manifest version to the one a feature needs, so platforms without
+ * the feature refuse the deployment. Never lowers it: features apply in any order.
+ */
+function requireManifestVersion(manifest: DeployManifest, version: number): void {
+  manifest.version = Math.max(manifest.version, version);
+}
+
+function applyBrowserBinding(manifest: DeployManifest, browser: string | undefined): void {
+  if (browser) {
+    manifest.bindings.browser = browser;
+    requireManifestVersion(manifest, BROWSER_MANIFEST_VERSION);
+  }
+}
+
 /** Describe bundled migrations; SQLite migrations also carry their plan bundle. */
 function toMigrationsManifest(
   migrations: Array<MigrationFile>,
@@ -457,6 +497,8 @@ export function buildVoidManifest(opts: {
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   webSockets?: Array<WebSocketRouteDefinition>;
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
+  /** Browser Run binding name from `cloudflare.browser`. */
+  browser?: string;
 }): DeployManifest {
   const {
     bindings,
@@ -486,7 +528,7 @@ export function buildVoidManifest(opts: {
     manifest.alwaysUseHttps = opts.alwaysUseHttps;
   }
   if (opts.durableObjects?.length) {
-    manifest.version = 4;
+    requireManifestVersion(manifest, DURABLE_OBJECTS_MANIFEST_VERSION);
     manifest.durableObjects = {
       bindings: opts.durableObjects.map(({ bindingName, className }) => ({
         bindingName,
@@ -503,7 +545,7 @@ export function buildVoidManifest(opts: {
   }
   if (opts.bindings.needsR2 && opts.storage?.locationHint) {
     manifest.storage = opts.storage;
-    manifest.version = 5;
+    requireManifestVersion(manifest, STORAGE_MANIFEST_VERSION);
   }
   applyResourceBindings(
     manifest,
@@ -513,6 +555,7 @@ export function buildVoidManifest(opts: {
     options?.bindingNames,
     opts.database,
   );
+  applyBrowserBinding(manifest, opts.browser);
   if (bindings.needsSandbox) {
     if (!options?.sandbox) {
       throw new Error('deploy: Sandbox bindings require sandbox package options.');
@@ -757,6 +800,8 @@ export function buildFrameworkManifest(opts: {
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
+  /** Browser Run binding name from `cloudflare.browser`. */
+  browser?: string;
 }): DeployManifest {
   const po = opts.packageOptions;
   const dialect = opts.dialect ?? 'sqlite';
@@ -767,7 +812,7 @@ export function buildFrameworkManifest(opts: {
   }
   if (opts.bindings.needsR2 && opts.storage?.locationHint) {
     manifest.storage = opts.storage;
-    manifest.version = 5;
+    requireManifestVersion(manifest, STORAGE_MANIFEST_VERSION);
   }
   applyResourceBindings(
     manifest,
@@ -777,6 +822,7 @@ export function buildFrameworkManifest(opts: {
     po?.bindingNames,
     opts.database,
   );
+  applyBrowserBinding(manifest, opts.browser);
 
   if (opts.migrations && opts.migrations.length > 0) {
     manifest.migrations = toMigrationsManifest(opts.migrations, dialect);
