@@ -88,9 +88,10 @@ function findRouteChunk(modules: ReturnType<typeof collectPrerenderWorkerModules
 }
 
 function expectMinifiedChunk(code: string | undefined) {
-  expect(code?.split('\n').filter((line) => line.trim() && !line.startsWith('//#'))).toHaveLength(
-    1,
-  );
+  const lines = code
+    ?.split('\n')
+    .filter((line) => line.trim() && !line.startsWith('//#') && !line.includes('@license'));
+  expect(lines).toHaveLength(1);
 }
 
 function laterWorkerBuild(build: BuildEnvironmentOptions): Plugin {
@@ -109,7 +110,12 @@ function laterWorkerBuild(build: BuildEnvironmentOptions): Plugin {
 
 it('keeps the license when a later configEnvironment hook sets output.minify to false', async () => {
   const { builder, output, outputs } = await createWorker({
-    plugins: [laterWorkerBuild({ rolldownOptions: { output: { minify: false } } })],
+    plugins: [
+      {
+        ...laterWorkerBuild({ rolldownOptions: { output: { minify: false } } }),
+        enforce: 'post',
+      },
+    ],
   });
   await builder.buildApp();
   expect(findRouteChunk(collectPrerenderWorkerModules(output, 'index.js'))).toContain(
@@ -251,9 +257,10 @@ it('ignores the Worker minify flag in the ssr environment', async () => {
   expect(outputs.map(({ minify }) => minify)).toEqual([true]);
 });
 
-it('uses dce-only for the Worker with static output', async () => {
+it('uses dce-only for the Worker with static output even with a copied minify marker', async () => {
+  const build = { minify: false as const, voidDefaultWorkerMinify: true };
   const { builder, output, outputs } = await createWorker(
-    {},
+    { environments: { [worker]: { build } } },
     { voidConfigSource: "export default { output: 'static' };" },
   );
   await builder.buildApp();
@@ -271,7 +278,9 @@ it('shortens the class name when a later hook sets minify to true', async () => 
     { setting: 'output.minify', build: { rolldownOptions: { output: { minify: true } } } },
   ];
   for (const { setting, build } of settings) {
-    const { builder, output, outputs } = await createWorker({ plugins: [laterWorkerBuild(build)] });
+    const { builder, output, outputs } = await createWorker({
+      plugins: [{ ...laterWorkerBuild(build), enforce: 'post' }],
+    });
     await builder.buildApp();
     expect
       .soft(findRouteChunk(collectPrerenderWorkerModules(output, 'index.js')), setting)
@@ -302,7 +311,9 @@ it('minifies the native Worker while keeping function and error names', async ()
       functionName: 'readableWorkerFunction',
       name: 'ReadableWorkerError',
     });
-    expectMinifiedChunk(findRouteChunk(modules));
+    const routeChunk = findRouteChunk(modules);
+    expectMinifiedChunk(routeChunk);
+    expect(routeChunk).toContain('@license Worker minify fixture');
   } finally {
     await miniflare.dispose();
   }
@@ -402,18 +413,48 @@ it.each<{
     minifiers: [{ compress: { keepNames }, mangle: { keepNames } }, true],
   },
   {
-    setting: 'a configResolved hook setting build.minify to false',
+    setting: 'a configResolved hook setting output.minify to false',
     config: {
       plugins: [
         {
           name: 'test:resolved-minify-off',
           configResolved(config) {
-            config.environments[worker].build.minify = false;
+            config.environments[worker].build.rolldownOptions.output = { minify: false };
           },
         },
       ],
     },
+    minifiers: [false],
+    comments: defaultComments,
+  },
+  {
+    setting: 'a post-enforced configEnvironment hook setting output.minify to dce-only',
+    config: {
+      plugins: [
+        {
+          ...laterWorkerBuild({ rolldownOptions: { output: { minify: 'dce-only' } } }),
+          enforce: 'post',
+        },
+      ],
+    },
     minifiers: ['dce-only'],
+    comments: defaultComments,
+  },
+  {
+    setting: 'an outputOptions hook setting minify to false',
+    config: {
+      plugins: [
+        {
+          name: 'test:output-minify-off',
+          outputOptions(options) {
+            if (this.environment.name === worker) {
+              return { ...options, minify: false };
+            }
+          },
+        },
+      ],
+    },
+    minifiers: [false],
     comments: defaultComments,
   },
 ])('honors $setting', async ({ config, minifiers, comments }) => {

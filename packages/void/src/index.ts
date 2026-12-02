@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
-import type { Plugin } from 'vite';
+import type { BuildEnvironmentOptions, Plugin } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
@@ -432,23 +432,55 @@ export function voidPlugin(options?: {
     envSchemaFacts = facts;
   }
 
-  // Wait for normal plugins' post-order configEnvironment hooks.
   const workerMinifyPlugin: Plugin = {
     name: 'void:worker-minify',
     enforce: 'post',
+    apply: 'build',
     configEnvironment: {
       order: 'post',
       handler(name, { build }) {
-        if (minifyWorkers && name === DEFAULT_WORKER_ENVIRONMENT_NAME) {
-          const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
-          if (
-            build?.minify === undefined &&
-            !outputs.some((output) => output?.minify !== undefined)
-          ) {
-            return { build: { minify: true, voidDefaultWorkerMinify: true } };
-          }
+        // Vite normalizes the server default to false. Record whether the app
+        // selected a minifier before resolution, without changing Vite's defaults.
+        if (
+          minifyWorkers &&
+          name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
+          build?.minify === undefined
+        ) {
+          const defaults: BuildEnvironmentOptions & { voidDefaultWorkerMinify: true } = {
+            voidDefaultWorkerMinify: true,
+          };
+          return { build: defaults };
         }
       },
+    },
+    outputOptions(output) {
+      if (!minifyWorkers || this.environment.name !== DEFAULT_WORKER_ENVIRONMENT_NAME) {
+        return;
+      }
+      const { build } = this.environment.config;
+      if (
+        build.minify !== false ||
+        build.lib ||
+        !('voidDefaultWorkerMinify' in build) ||
+        build.voidDefaultWorkerMinify !== true ||
+        (output.minify !== 'dce-only' && output.minify !== undefined)
+      ) {
+        return;
+      }
+      // Late overrides belong on the output. Even an explicit dce-only
+      // setting must take precedence over the default.
+      const outputs = [build.rolldownOptions?.output, build.rollupOptions?.output].flat();
+      if (outputs.some((options) => options?.minify !== undefined)) {
+        return;
+      }
+      const keepNames = { function: true, class: true };
+      return {
+        ...output,
+        minify:
+          output.keepNames === undefined
+            ? { compress: { keepNames }, mangle: { keepNames } }
+            : true,
+      };
     },
   };
 
@@ -541,18 +573,6 @@ export function voidPlugin(options?: {
       }
 
       return serverConfig;
-    },
-    outputOptions(output) {
-      if (
-        output.minify === true &&
-        output.keepNames === undefined &&
-        this.environment.name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
-        'voidDefaultWorkerMinify' in this.environment.config.build &&
-        this.environment.config.build.voidDefaultWorkerMinify === true
-      ) {
-        const keepNames = { function: true, class: true };
-        return { ...output, minify: { compress: { keepNames }, mangle: { keepNames } } };
-      }
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy

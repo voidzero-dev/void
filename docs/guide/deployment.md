@@ -52,6 +52,24 @@ Declare values in `env.ts` and set production server secrets with `void secret p
 
 Keep the CLI and framework adapters on matching versions, and commit `void.config.ts` and `void.lock.json` when generated.
 
+### Worker minification
+
+Void minifies production Worker bundles for non-static apps built directly by Void. The default keeps legal comments and preserves most function and class names. If your app depends on exact names, disable minification in `vite.config.ts`:
+
+```ts
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin()],
+  environments: {
+    void_worker: { build: { minify: false } },
+  },
+});
+```
+
+If a Vite plugin overrides minification late, set `build.rolldownOptions.output.minify` for `void_worker` or set `minify` in the plugin's `outputOptions` hook. Use `false` to disable minification or `true` for standard minification.
+
 ## Deploy from GitHub {#github}
 
 Generate a workflow for your saved target and package manager:
