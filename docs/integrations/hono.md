@@ -58,10 +58,7 @@ import { env } from 'void/env';
 
 export const POST = defineHandler(
   bearerAuth({ verifyToken: (token) => timingSafeEqual(token, env.DEPLOY_HOOK_TOKEN) }),
-  async (c) => {
-    const event = await c.req.json<{ type: string }>();
-    return { received: event.type };
-  },
+  () => ({ received: true }),
 );
 ```
 
