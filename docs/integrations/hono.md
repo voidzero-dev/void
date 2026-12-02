@@ -50,15 +50,22 @@ export const GET = defineHandler(
 :::
 
 ```ts
-// routes/api/webhooks/stripe.ts (per-route usage)
+// routes/api/webhooks/deploy.ts (per-route usage)
 import { bearerAuth } from 'hono/bearer-auth';
+import { timingSafeEqual } from 'hono/utils/buffer';
 import { defineHandler } from 'void';
+import { env } from 'void/env';
 
-export const POST = defineHandler(bearerAuth({ token: 'webhook-secret' }), async (c) => {
-  const body = await c.req.json();
-  return { received: true };
-});
+export const POST = defineHandler(
+  bearerAuth({ verifyToken: (token) => timingSafeEqual(token, env.DEPLOY_HOOK_TOKEN) }),
+  async (c) => {
+    const event = await c.req.json<{ type: string }>();
+    return { received: event.type };
+  },
+);
 ```
+
+Declare `DEPLOY_HOOK_TOKEN` in [`env.ts`](../guide/env-vars.md) and set it with `void secret put`. Services that sign their webhook requests instead, such as Stripe, need a signature check on the raw body from `c.req.text()`.
 
 ## Response Helpers
 
