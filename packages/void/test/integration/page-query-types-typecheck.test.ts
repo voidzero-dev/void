@@ -590,6 +590,45 @@ it('preserves numeric index signatures for a known destination', () => {
   expectClean(result, result);
 });
 
+it('distinguishes the query contracts of unions and dictionaries', () => {
+  const result = typecheck(
+    [
+      page('/a', 'a.server.ts'),
+      page('/b', 'b.server.ts'),
+      page('/c', 'c.server.ts'),
+      page('/d', 'd.server.ts'),
+    ],
+    {
+      'pages/a.server.ts': pageWithSchema(
+        "{ view: 'list'; sort?: string } | { view: 'grid' }",
+        '{}',
+      ),
+      'pages/b.server.ts': pageWithSchema(
+        "{ view: 'list' } | { view: 'grid'; sort?: string }",
+        '{}',
+      ),
+      'pages/c.server.ts': pageWithSchema(
+        "{ [key: string]: string | undefined; mode?: 'exact' }",
+        '{}',
+      ),
+      'pages/d.server.ts': pageWithSchema('{ [key: string]: string | undefined }', '{}'),
+      'check.ts': [
+        "import { routeUrl } from 'void/routes';",
+        "declare const views: '/a' | '/b';",
+        "declare const dictionaries: '/c' | '/d';",
+        '// @ts-expect-error only /a accepts sort in list view',
+        "routeUrl(views, { query: { view: 'list', sort: 'asc' } });",
+        '// @ts-expect-error /c only accepts exact mode',
+        "routeUrl(dictionaries, { query: { mode: 'typo' } });",
+        "routeUrl('/a', { query: { view: 'list', sort: 'asc' } });",
+        "routeUrl('/d', { query: { mode: 'typo' } });",
+        'routeUrl(dictionaries);',
+      ].join('\n'),
+    },
+  );
+  expectClean(result, result);
+});
+
 it('only accepts null for query fields that can be omitted', () => {
   const result = typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema('{ q: string | null; detail?: string | null }', '{}'),

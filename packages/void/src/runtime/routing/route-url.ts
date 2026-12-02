@@ -156,10 +156,8 @@ type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
     : { query: PageQueryMap[P]['input'] }
   : { query?: RouteQuery };
 
-// Compare each path with the full union so even differences in optional keys
-// require callers to narrow the destination.
-type QueryKeys<Q> = Q extends object ? keyof Q : never;
-type QueryContract<Options> = Options extends { query?: infer Q } ? [Options, QueryKeys<Q>] : never;
+// Include the required shape so optional keys still distinguish contracts.
+type QueryContract<Options> = Options extends { query?: infer Q } ? [Options, Required<Q>] : never;
 type DifferentQueryPaths<P, Contracts> = P extends RoutePath
   ? [Contracts] extends [QueryContract<RouteQueryOptionsForPath<P>>]
     ? never
