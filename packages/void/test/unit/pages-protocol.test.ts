@@ -960,6 +960,35 @@ describe('handlePageMutation', () => {
     ).rejects.toThrow(/exposeQuery/);
   });
 
+  it.each([{ value: false }, { value: ['ADA', 'BEA'] }])(
+    'uses raw query values for a non-record result $value',
+    async ({ value }) => {
+      const query = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: () => ({ value }),
+        },
+      } satisfies StandardSchemaV1;
+      const c = await createTestContext('GET', '/users?tag=ada&tag=bea', {
+        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+
+      const response = await handlePageGet(
+        defineHandler.withValidator({ query })(() => ({ users: [] })),
+        undefined,
+        c,
+        'users',
+        mockRenderFn,
+        mockGetAssetTags,
+        undefined,
+        { exposeQuery: true },
+      );
+
+      expect((await json<PageResponse>(response)).query).toEqual({ tag: ['ada', 'bea'] });
+    },
+  );
+
   it('falls back to the raw request query when the loader has no schema', async () => {
     const c = await createTestContext('GET', '/users?tag=a&tag=b&q=ada', {
       headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },

@@ -8,6 +8,7 @@ import { hasActionKey, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
+import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
   resolveHead,
@@ -41,8 +42,8 @@ export type PageObject = {
   params: Record<string, string>;
   /**
    * Query the page reads. The loader's validated result when the page exposes
-   * it, otherwise the request's raw query values. Absent from a prerendered
-   * page's static data, which has no request.
+   * it, otherwise the request's raw query values. A prerendered page keeps the
+   * query from its build.
    */
   query?: Record<string, unknown>;
   shared: Record<string, unknown>;
@@ -380,11 +381,9 @@ function requestSearch(c: CloudContext): string {
 }
 
 /** The loader's validated query, when the request ran one. */
-function validatedQuery(c: CloudContext): Record<string, unknown> | undefined {
+function validatedQuery(c: CloudContext): unknown {
   const input = c.get('__voidValidatedInput') as { query?: unknown } | undefined;
-  return input && typeof input.query === 'object' && input.query !== null
-    ? (input.query as Record<string, unknown>)
-    : undefined;
+  return input?.query;
 }
 
 /**
@@ -398,8 +397,11 @@ function requestQuery(
 ): Record<string, unknown> {
   if (options.exposeQuery) {
     const validated = validatedQuery(c);
-    if (validated) {
+    if (isPlainObject(validated)) {
       return validated;
+    }
+    if (validated !== null && typeof validated === 'object' && !Array.isArray(validated)) {
+      throw new TypeError('pages: exposeQuery requires the query schema to return a plain object.');
     }
   }
   return rawQuery(c, options.withoutActionKey === true);

@@ -216,39 +216,45 @@ export function generateRouteTypes(
     // Date, a class instance) is passed as a string. An `unknown` input, such
     // as Zod 4's `z.coerce.number()`, takes any URL value. Arrays map per item.
     '  type RouteQueryItemOf<T> = unknown extends T ? RouteQueryValue : T extends RouteQueryValue ? T : string;',
+    '  type RouteQueryArrayOf<T extends readonly unknown[]> = { readonly [K in keyof T]: RouteQueryItemOf<T[K]> };',
     '  type RouteQueryValueOf<T> = unknown extends T',
     '    ? RouteQueryValue | ReadonlyArray<RouteQueryValue>',
-    '    : T extends ReadonlyArray<infer E> ? ReadonlyArray<RouteQueryItemOf<E>> : RouteQueryItemOf<T>;',
+    '    : T extends readonly unknown[] ? RouteQueryArrayOf<T> : RouteQueryItemOf<T>;',
     // Map each branch of a union input on its own, so a branch keeps its own keys.
     '  type RouteQueryFieldsOf<I> = I extends unknown ? { [K in keyof I]: RouteQueryValueOf<I[K]> } : never;',
     // An `unknown` input (a preprocessed schema) names no keys, so any URL query fits.
     '  type PageQueryInputOf<S> = S extends StandardSchemaV1',
     '    ? unknown extends StandardSchemaV1.InferInput<S> ? RouteQuery : RouteQueryFieldsOf<StandardSchemaV1.InferInput<S>>',
     '    : never;',
-    // The page only receives a validated query that is an object; otherwise it reads the raw strings.
-    '  type PageQueryOutputOf<S> = S extends StandardSchemaV1 ? Extract<StandardSchemaV1.InferOutput<S>, object> : never;',
+    // Apply the fallback to each output branch the page cannot read as a record.
+    '  type RawPageQuery = Record<string, string | Array<string>>;',
+    '  type PageQueryRecordOf<T> = unknown extends T ? Record<string, unknown>',
+    '    : T extends readonly unknown[] ? RawPageQuery : T extends object ? T : RawPageQuery;',
+    '  type PageQueryOutputOf<S> = S extends StandardSchemaV1 ? PageQueryRecordOf<StandardSchemaV1.InferOutput<S>> : never;',
     // A page publishes its validated query only when it sets the flag, so the
     // read type follows the same opt-in the payload does.
     '  type PageQueryPublished<M> = M extends { exposeQuery: true } ? M : never;',
     // A `.dev` + `.prod` pair shares one key, so a side without a schema has to
     // keep accepting anything instead of vanishing into the union.
     '  type PageQueryInputFallback<T> = [T] extends [never] ? RouteQuery : T;',
-    '  type PageQueryOutputFallback<T> = [T] extends [never] ? Record<string, string | Array<string>> : T;',
-    '  type RouteQueryOptions<P> = P extends keyof PageQueryMap',
+    '  type PageQueryOutputFallback<T> = [T] extends [never] ? RawPageQuery : T;',
+    '  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap',
     "    ? [PageQueryMap[P]['input']] extends [never]",
     '      ? { query?: RouteQuery }',
     "      : {} extends PageQueryMap[P]['input']",
     "        ? { query?: PageQueryMap[P]['input'] }",
     "        : { query: PageQueryMap[P]['input'] }",
     '    : { query?: RouteQuery };',
+    // Intersect options across possible paths, preserving unions within each schema.
+    '  type RouteQueryOptions<P> = (',
+    '    P extends RoutePath ? (options: RouteQueryOptionsForPath<P>) => void : never',
+    '  ) extends (options: infer Options) => void ? Options : never;',
     '  export type RouteOptions<P extends RoutePath> = {',
     '    hash?: string;',
     '  } & RouteQueryOptions<P> & ([RoutePathMap[P]] extends [never]',
     '    ? { params?: never }',
     '    : { params: { [K in RoutePathMap[P] & string]: string | number } });',
-    // A union path needs the options as soon as one of its pages does.
-    '  type RouteOptionsRequired<P> = P extends RoutePath ? ({} extends RouteOptions<P> ? never : true) : never;',
-    '  export type RouteUrlArgs<P extends RoutePath> = [RouteOptionsRequired<P>] extends [never]',
+    '  export type RouteUrlArgs<P extends RoutePath> = {} extends RouteOptions<P>',
     '    ? [options?: RouteOptions<P>]',
     '    : [options: RouteOptions<P>];',
     '  export type RouteDestination<P extends RoutePath = RoutePath> = P extends RoutePath',

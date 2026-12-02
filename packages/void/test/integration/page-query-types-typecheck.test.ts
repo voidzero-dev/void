@@ -371,17 +371,34 @@ it('keeps each branch of a union schema input', () => {
   expectClean(result, result);
 });
 
-it('reads raw strings when an exposed schema returns a scalar', () => {
-  // The page only receives a validated query that is an object.
+it.each(['number', '[string, string]'])(
+  'reads raw strings when an exposed schema returns %s',
+  (output) => {
+    const result = typecheck([page('/count', 'count.server.ts')], {
+      'pages/count.server.ts': `${pageWithSchema('{ page: string }', output)}export const exposeQuery = true;\n`,
+      'check.ts': [
+        "import type { PageQuery } from 'void/routes';",
+        "declare const query: PageQuery<'/count'>;",
+        'const raw: string | Array<string> | undefined = query.page;',
+        '// @ts-expect-error neither a scalar nor an array is published',
+        `const unsupported: ${output} = query;`,
+        'void [raw, unsupported];',
+      ].join('\n'),
+    });
+    expectClean(result, result);
+  },
+);
+
+it('includes the raw fallback when only one output branch is publishable', () => {
   const result = typecheck([page('/count', 'count.server.ts')], {
-    'pages/count.server.ts': `${pageWithSchema('{ page: string }', 'number')}export const exposeQuery = true;\n`,
+    'pages/count.server.ts': `${pageWithSchema('{ page: string }', '{ page: number } | false')}export const exposeQuery = true;\n`,
     'check.ts': [
       "import type { PageQuery } from 'void/routes';",
       "declare const query: PageQuery<'/count'>;",
-      'const raw: string | Array<string> | undefined = query.page;',
-      '// @ts-expect-error the scalar output never reaches the page',
-      'const scalar: number = query;',
-      'void [raw, scalar];',
+      'const both: number | string | Array<string> | undefined = query.page;',
+      '// @ts-expect-error the raw fallback may leave a string',
+      'const numeric: number = query.page;',
+      'void [both, numeric];',
     ].join('\n'),
   });
   expectClean(result, result);
@@ -401,10 +418,32 @@ it('requires the query when any page of a union path requires it', () => {
         "declare const path: '/payments' | '/search';",
         '// @ts-expect-error /payments requires `status`',
         'routeUrl(path);',
+        '// @ts-expect-error /search cannot make /payments options optional',
+        'routeUrl(path, {});',
+        '// @ts-expect-error /payments requires a status',
+        'routeUrl(path, { query: {} });',
+        '// @ts-expect-error /payments checks the status value',
+        "routeUrl(path, { query: { status: 'invalid' } });",
+        "routeUrl(path, { query: { status: 'paid' } });",
         "routeUrl('/search');",
       ].join('\n'),
     },
   );
+  expectClean(result, result);
+});
+
+it('keeps tuple length and positional values when converting query inputs', () => {
+  const result = typecheck([page('/range', 'range.server.ts')], {
+    'pages/range.server.ts': pageWithSchema("{ bounds: ['min', 'max'] }", '{ bounds: string[] }'),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "routeUrl('/range', { query: { bounds: ['min', 'max'] } });",
+      '// @ts-expect-error tuple positions are checked',
+      "routeUrl('/range', { query: { bounds: ['max', 'min'] } });",
+      '// @ts-expect-error tuple length is checked',
+      "routeUrl('/range', { query: { bounds: ['min'] } });",
+    ].join('\n'),
+  });
   expectClean(result, result);
 });
 

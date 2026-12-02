@@ -150,13 +150,20 @@ export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQue
  * The page's own query, read from the schema its server file exports. A page
  * without one keeps accepting any `RouteQuery`.
  */
-type RouteQueryOptions<P> = P extends keyof PageQueryMap
+type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap
   ? [PageQueryMap[P]['input']] extends [never]
     ? { query?: RouteQuery }
     : Record<never, never> extends PageQueryMap[P]['input']
       ? { query?: PageQueryMap[P]['input'] }
       : { query: PageQueryMap[P]['input'] }
   : { query?: RouteQuery };
+
+// The query must work for every possible path. Keep unions within each schema.
+type RouteQueryOptions<P> = (
+  P extends RoutePath ? (options: RouteQueryOptionsForPath<P>) => void : never
+) extends (options: infer Options) => void
+  ? Options
+  : never;
 
 export type RouteOptions<P extends RoutePath> = {
   hash?: string;
@@ -169,16 +176,10 @@ export type RouteOptions<P extends RoutePath> = {
  * The options `routeUrl()` requires for `P`. Required as soon as a route param
  * or the page's query schema has a required key.
  */
-export type RouteUrlArgs<P extends RoutePath> = [RouteOptionsRequired<P>] extends [never]
-  ? [options?: RouteOptions<P>]
-  : [options: RouteOptions<P>];
-
-/** `true` for each page of `P` that needs options. A union path needs them if one page does. */
-type RouteOptionsRequired<P> = P extends RoutePath
-  ? Record<never, never> extends RouteOptions<P>
-    ? never
-    : true
-  : never;
+export type RouteUrlArgs<P extends RoutePath> =
+  Record<never, never> extends RouteOptions<P>
+    ? [options?: RouteOptions<P>]
+    : [options: RouteOptions<P>];
 
 export type RouteDestination<P extends RoutePath = RoutePath> = P extends RoutePath
   ? { pathname: P } & RouteOptions<P>
@@ -193,8 +194,9 @@ type UrlOptions = {
 };
 
 /** Build a relative URL from a known route pattern. */
-export function routeUrl<P extends RoutePath>(path: P, ...args: RouteUrlArgs<P>): RouteUrl {
-  return buildRouteUrl(path, args[0]);
+export function routeUrl<P extends RoutePath>(path: P, ...args: RouteUrlArgs<P>): RouteUrl;
+export function routeUrl(path: string, options?: UrlOptions): RouteUrl {
+  return buildRouteUrl(path, options);
 }
 
 /** @internal Convert navigation inputs to URL strings without requiring an origin. */
