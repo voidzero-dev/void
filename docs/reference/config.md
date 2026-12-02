@@ -148,14 +148,13 @@ Use an object to set database options:
 
 ```json
 {
-  "database": { "dialect": "pg", "casing": "snake_case" }
+  "database": { "dialect": "mysql", "authDateType": "datetime" }
 }
 ```
 
 | Key               | Values                                  | Description                                                                                                                                                                                |
 | ----------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `dialect`         | `"sqlite"` (default), `"pg"`, `"mysql"` | Database backend. `"sqlite"` is D1                                                                                                                                                         |
-| `casing`          | `"snake_case"`, `"camelCase"`           | [Drizzle casing](https://orm.drizzle.team/docs/sql-schema-declaration#camel-and-snake-casing) for `void/db` queries and `void db` commands. Omit to use each key as its column name        |
 | `readReplication` | `boolean` (optional)                    | D1 only. Enable (`true`) or disable (`false`) [read replication](../guide/database/d1.md#read-replication) on deployment. Omit to preserve existing settings; new databases default to off |
 | `authDateType`    | `"timestamp"`, `"datetime"`             | MySQL only. Type used for generated [auth date columns](../guide/database/mysql.md#auth-date-columns). Omit to use `TIMESTAMP(3)`. New MySQL starters set `"datetime"`.                    |
 

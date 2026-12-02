@@ -43,8 +43,9 @@ framework apps keep their framework's routing conventions.
 Preserve configured bindings and resource IDs. Use `void.config.ts` for authored
 settings and `void.lock.json` for provisioned state. Let Void migrate supported
 root Cloudflare configuration rather than deleting it before the handoff.
-Database migrations live in `db/migrations/`; preserve their journal, ordering,
-and deployed history instead of recreating them.
+Database migrations live in `db/migrations/`; preserve their ordering and
+deployed history instead of recreating them. Run `void db upgrade` once if they
+still use the drizzle-kit 0.x layout (`meta/_journal.json`).
 
 Verify the app's development server, representative routes, and production build.
 When deployment is part of the user's request, follow the existing Worker

@@ -182,13 +182,13 @@ export async function generateWrapper(
   }
 
   // Collect migrations and copy handler if needed
-  let migrations: Array<{ name: string; sql: string }> | undefined;
+  let migrations: Array<{ name: string; sql: string; previousName?: string }> | undefined;
   let migrationPlanBundle: MigrationPlanBundle | undefined;
   if (features.hasMigrations) {
-    const { collectMigrations } = await import('../migrations/collect.ts');
+    const { collectMigrations, withPreviousNames } = await import('../migrations/collect.ts');
     const { buildMigrationPlanBundle } = await import('../migrations/plan.ts');
     const migrationsDir = readProjectPaths(root).migrationsDir;
-    migrations = collectMigrations(migrationsDir);
+    migrations = withPreviousNames(migrationsDir, collectMigrations(migrationsDir));
     migrationPlanBundle =
       features.migrationDialect === 'sqlite' ? buildMigrationPlanBundle(migrations) : undefined;
     const handlerName =

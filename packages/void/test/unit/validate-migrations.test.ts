@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, expect } from 'vite-plus/test';
 import { classifyMigration } from '../../src/migrations/plan.ts';
 import {
-  assertJournalCoherence,
+  assertMigrationLayout,
   isDestructive,
   validateMigrations,
 } from '../../src/migrations/validate.ts';
@@ -166,299 +166,86 @@ describe('classifyMigration', () => {
   });
 });
 
-describe('assertJournalCoherence', () => {
+describe('assertMigrationLayout', () => {
   let root: string;
   let migrationsDir: string;
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-journal-'));
+    root = mkdtempSync(join(tmpdir(), 'void-layout-'));
     migrationsDir = join(root, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+    mkdirSync(migrationsDir, { recursive: true });
   });
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function writeJournal(tags: Array<string>): void {
-    const entries = tags.map((tag, idx) => ({
-      idx,
-      version: '7',
-      when: Date.now(),
-      tag,
-      breakpoints: true,
-    }));
-    writeFileSync(join(migrationsDir, 'meta', '_journal.json'), journalWith(entries));
+  function migration(folder: string, files: { sql?: string; snapshot?: boolean }): void {
+    mkdirSync(join(migrationsDir, folder), { recursive: true });
+    if (files.sql !== undefined) {
+      writeFileSync(join(migrationsDir, folder, 'migration.sql'), files.sql);
+    }
+    if (files.snapshot) {
+      writeFileSync(join(migrationsDir, folder, 'snapshot.json'), '{}');
+    }
   }
 
-  function journalWith(entries: unknown): string {
-    return JSON.stringify({ version: '7', dialect: 'sqlite', entries });
-  }
-
-  it('passes when disk and journal match', () => {
-    writeJournal(['0000_silent_the_anarchist']);
-    expect(() =>
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_silent_the_anarchist.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-      ]),
-    ).not.toThrow();
+  it('passes on an empty folder and on hand-written migrations without snapshots', () => {
+    expect(() => assertMigrationLayout(migrationsDir)).not.toThrow();
+    migration('20260101000000_init', { sql: 'CREATE TABLE a (id integer);' });
+    migration('20260102000000_more', { sql: 'CREATE TABLE b (id integer);' });
+    expect(() => assertMigrationLayout(migrationsDir)).not.toThrow();
   });
 
-  it('passes on an empty project with no journal and no files', () => {
-    rmSync(migrationsDir, { recursive: true, force: true });
-    expect(() => assertJournalCoherence(migrationsDir, [])).not.toThrow();
+  it('passes when every migration has its drizzle-kit snapshot', () => {
+    migration('20260101000000_init', { sql: 'CREATE TABLE a (id integer);', snapshot: true });
+    migration('20260102000000_more', { sql: 'CREATE TABLE b (id integer);', snapshot: true });
+    expect(() => assertMigrationLayout(migrationsDir)).not.toThrow();
   });
 
-  it('throws when a .sql file has no matching journal entry', () => {
-    writeJournal(['0000_silent_the_anarchist']);
-    expect(() =>
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_silent_the_anarchist.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-        { name: '0000_create_posts.sql', sql: 'CREATE TABLE IF NOT EXISTS posts (id TEXT);' },
-      ]),
-    ).toThrow(/0000_create_posts\.sql/);
-  });
-
-  it('throws when a journal entry has no matching .sql file', () => {
-    writeJournal(['0000_silent_the_anarchist', '0001_add_author']);
-    expect(() =>
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_silent_the_anarchist.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-      ]),
-    ).toThrow(/0001_add_author\.sql/);
-  });
-
-  it('passes in legacy mode: files on disk but no journal at all', () => {
-    rmSync(join(migrationsDir, 'meta', '_journal.json'), { force: true });
-    expect(() =>
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_create_posts.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-        { name: '0001_add_author.sql', sql: 'ALTER TABLE posts ADD COLUMN author TEXT;' },
-      ]),
-    ).not.toThrow();
-  });
-
-  it('passes on a placeholder journal: empty entries, disk files, no snapshots (kitchen-sink shape)', () => {
-    writeJournal([]);
-    expect(() =>
-      assertJournalCoherence(migrationsDir, [
-        { name: '001_create_notes.sql', sql: 'CREATE TABLE notes (id TEXT);' },
-        { name: '002_create_queue_results.sql', sql: 'CREATE TABLE queue_results (id TEXT);' },
-      ]),
-    ).not.toThrow();
-  });
-
-  it('throws on an empty-entries journal when a snapshot is also present', () => {
-    writeJournal([]);
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
-
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_create_posts.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-      ]);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('has no entries');
-    expect(message).toContain('db/migrations/meta/0000_snapshot.json');
-    expect(message).toContain('partial drizzle-kit state');
-    expect(message).toContain('void db generate');
-  });
-
-  it('throws on an empty-entries journal with a snapshot even when no .sql files remain', () => {
-    writeJournal([]);
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
-
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, []);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('has no entries');
-    expect(message).toContain('db/migrations/meta/0000_snapshot.json');
-    expect(message).toContain('partial drizzle-kit state');
-  });
-
-  it('throws on an empty-entries journal when the bundled migrations.js is still present', () => {
-    writeJournal([]);
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
-
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, []);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('has no entries');
-    expect(message).toContain('db/migrations/migrations.js');
-    expect(message).toContain('partial drizzle-kit state');
-  });
-
-  it('throws when _journal.json is missing but a meta/*_snapshot.json is present', () => {
-    rmSync(join(migrationsDir, 'meta', '_journal.json'), { force: true });
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
-
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_create_posts.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-      ]);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('db/migrations/meta/_journal.json is missing');
-    expect(message).toContain('db/migrations/meta/0000_snapshot.json');
-    expect(message).toContain('partial drizzle-kit state');
-  });
-
-  it('throws when _journal.json is missing but migrations.js (bundled mode) is present', () => {
-    rmSync(join(migrationsDir, 'meta', '_journal.json'), { force: true });
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
-
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_create_posts.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-      ]);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('db/migrations/meta/_journal.json is missing');
-    expect(message).toContain('db/migrations/migrations.js');
-    expect(message).toContain('partial drizzle-kit state');
-  });
-
-  it.each([
-    ['journal.entries is null', journalWith(null), '`entries` array'],
-    ['journal.entries is an object', journalWith({ '0': 'foo' }), '`entries` array'],
-    ['the journal file is JSON null', 'null', '`entries` array'],
-    ['the journal file is a JSON number', '0', '`entries` array'],
-    ['the journal file is a JSON array', '[]', '`entries` array'],
-    [
-      'top-level `version` is missing',
-      JSON.stringify({ dialect: 'sqlite', entries: [] }),
-      'string `version`',
-    ],
-    [
-      'top-level `dialect` is missing',
-      JSON.stringify({ version: '7', entries: [] }),
-      'string `dialect`',
-    ],
-    [
-      'top-level `version` is a number',
-      JSON.stringify({ version: 7, dialect: 'sqlite', entries: [] }),
-      'string `version`',
-    ],
-    ['a journal entry is null', journalWith([null]), 'entry at index 0 is missing required fields'],
-    [
-      'a journal entry is missing `tag`',
-      journalWith([{ idx: 0, version: '7', when: 0, tag: '0000_ok', breakpoints: true }, {}]),
-      'entry at index 1 is missing required fields',
-    ],
-    [
-      'a journal entry has a non-string `tag`',
-      journalWith([{ idx: 0, version: '7', when: 0, tag: 42, breakpoints: true }]),
-      'entry at index 0 is missing required fields',
-    ],
-    [
-      'a journal entry is missing `idx`',
-      journalWith([{ version: '7', when: 0, tag: '0000_no_idx', breakpoints: true }]),
-      'entry at index 0 is missing required fields',
-    ],
-    [
-      'a journal entry has a non-number `idx`',
-      journalWith([{ idx: '0', version: '7', when: 0, tag: '0000_str_idx', breakpoints: true }]),
-      'entry at index 0 is missing required fields',
-    ],
-    [
-      'a journal entry is missing `breakpoints`',
-      journalWith([{ idx: 0, version: '7', when: 0, tag: '0000_no_breakpoints' }]),
-      'entry at index 0 is missing required fields',
-    ],
-    [
-      'a journal entry is missing `version`',
-      journalWith([{ idx: 0, when: 0, tag: '0000_no_version', breakpoints: true }]),
-      'entry at index 0 is missing required fields',
-    ],
-  ])('throws an actionable error when %s', (_case, journal, fragment) => {
-    writeFileSync(join(migrationsDir, 'meta', '_journal.json'), journal);
-    expect(() => assertJournalCoherence(migrationsDir, [])).toThrow(
-      new RegExp(`db/migrations/meta/_journal\\.json is malformed: [\\s\\S]*${fragment}`),
+  it('names a migration drizzle-kit does not know about once snapshots are used', () => {
+    migration('20260101000000_init', { sql: 'CREATE TABLE a (id integer);', snapshot: true });
+    migration('20260102000000_orphan', { sql: 'CREATE TABLE b (id integer);' });
+    expect(() => assertMigrationLayout(migrationsDir)).toThrow(
+      '  - db/migrations/20260102000000_orphan/migration.sql',
     );
   });
 
-  it('mentions both orphans and missing entries together', () => {
-    writeJournal(['0000_first', '0001_second']);
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_first.sql', sql: 'SELECT 1;' },
-        { name: '0002_orphan.sql', sql: 'SELECT 1;' },
-      ]);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('0002_orphan.sql');
-    expect(message).toContain('0001_second.sql');
+  // A drizzle-kit 0.x project that adopted hand-written SQL had a snapshot for its newest
+  // migration only, and `drizzle-kit up` keeps it that way.
+  it('passes hand-written migrations before the first snapshot', () => {
+    migration('20260101000000_users', { sql: 'CREATE TABLE a (id integer);' });
+    migration('20260102000000_posts', { sql: 'CREATE TABLE b (id integer);', snapshot: true });
+    expect(() => assertMigrationLayout(migrationsDir)).not.toThrow();
   });
 
-  it('throws when _journal.json contains duplicate tag entries', () => {
-    writeFileSync(
-      join(migrationsDir, 'meta', '_journal.json'),
-      JSON.stringify({
-        version: '7',
-        dialect: 'sqlite',
-        entries: [
-          {
-            idx: 0,
-            version: '7',
-            when: 1_700_000_000_000,
-            tag: '0000_initial',
-            breakpoints: true,
-          },
-          {
-            idx: 1,
-            version: '7',
-            when: 1_700_000_000_001,
-            tag: '0000_initial',
-            breakpoints: true,
-          },
-        ],
-      }),
+  it('names a migration between snapshots that has none', () => {
+    migration('20260101000000_users', { sql: 'CREATE TABLE a (id integer);' });
+    migration('20260102000000_posts', { sql: 'CREATE TABLE b (id integer);', snapshot: true });
+    migration('20260103000000_orphan', { sql: 'CREATE TABLE c (id integer);' });
+    migration('20260104000000_tags', { sql: 'CREATE TABLE d (id integer);', snapshot: true });
+    expect(() => assertMigrationLayout(migrationsDir)).toThrow(
+      'so drizzle-kit does not know about them:\n  - db/migrations/20260103000000_orphan/migration.sql\n\n',
     );
-    let message = '';
-    try {
-      assertJournalCoherence(migrationsDir, [
-        { name: '0000_initial.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-      ]);
-    } catch (err) {
-      message = (err as Error).message;
-    }
-    expect(message).toContain('duplicate');
-    expect(message).toContain('0000_initial');
+  });
+
+  it('names a folder with a snapshot but no migration.sql', () => {
+    migration('20260101000000_init', { snapshot: true });
+    expect(() => assertMigrationLayout(migrationsDir)).toThrow(
+      'have a snapshot.json but no migration.sql:\n  - db/migrations/20260101000000_init',
+    );
+  });
+
+  it('refuses the drizzle-kit 0.x layout and points to void db upgrade', () => {
+    writeFileSync(join(migrationsDir, '0000_init.sql'), 'CREATE TABLE a (id integer);');
+    expect(() => assertMigrationLayout(migrationsDir)).toThrow('Run `void db upgrade` once');
   });
 
   it('names files under the source directory', () => {
-    const sourceRelative = (path: string) => `src/${path}`;
-
-    writeJournal(['0000_initial']);
-    expect(() =>
-      assertJournalCoherence(
-        migrationsDir,
-        [
-          { name: '0000_initial.sql', sql: 'CREATE TABLE posts (id TEXT);' },
-          { name: '0001_orphan.sql', sql: 'SELECT 1;' },
-        ],
-        sourceRelative,
-      ),
-    ).toThrow('  - src/db/migrations/0001_orphan.sql');
-
-    rmSync(join(migrationsDir, 'meta', '_journal.json'));
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
-    expect(() => assertJournalCoherence(migrationsDir, [], sourceRelative)).toThrow(
-      'src/db/migrations/meta/0000_snapshot.json',
+    migration('20260101000000_init', { sql: 'CREATE TABLE a (id integer);', snapshot: true });
+    migration('20260102000000_orphan', { sql: 'CREATE TABLE b (id integer);' });
+    expect(() => assertMigrationLayout(migrationsDir, (path) => `src/${path}`)).toThrow(
+      '  - src/db/migrations/20260102000000_orphan/migration.sql',
     );
   });
 });

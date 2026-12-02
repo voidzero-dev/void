@@ -72,9 +72,9 @@ type ConfigureServerHook =
 function createProjectRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'void-migrations-'));
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(migrationsDir, { recursive: true });
+  mkdirSync(join(migrationsDir, '001_create_users'), { recursive: true });
   writeFileSync(
-    join(migrationsDir, '001_create_users.sql'),
+    join(migrationsDir, '001_create_users/migration.sql'),
     'CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);',
   );
   roots.push(root);
@@ -249,7 +249,7 @@ describe('migrationPlugin with MySQL and Better Auth', () => {
       if (files === 'none') {
         rmSync(join(root, 'db'), { recursive: true });
       } else if (files === 'empty') {
-        rmSync(join(root, 'db', 'migrations', '001_create_users.sql'));
+        rmSync(join(root, 'db', 'migrations', '001_create_users/migration.sql'));
       }
       if (env) {
         writeFileSync(join(root, '.env'), `DATABASE_URL=mysql://root@127.0.0.1:3306/${env}\n`);
@@ -292,7 +292,7 @@ describe('migrationPlugin with MySQL and Better Auth', () => {
     }
 
     const applied = lines.findIndex((line) =>
-      line.includes('Applied 1 migration(s): 001_create_users.sql'),
+      line.includes('Applied 1 migration(s): 001_create_users/migration.sql'),
     );
     const failed = lines.findIndex((line) => line.includes('Better Auth migration failed'));
     expect(applied).toBeGreaterThanOrEqual(0);
@@ -321,8 +321,13 @@ describe('migrationPlugin with destructive migrations', () => {
     seed.exec("INSERT INTO users (name) VALUES ('a'), ('b'), ('c');");
     seed.close();
     const migrationsDir = join(root, 'db', 'migrations');
-    writeFileSync(join(migrationsDir, '002_create_posts.sql'), 'CREATE TABLE posts (id INTEGER);');
-    writeFileSync(join(migrationsDir, '003_wipe_users.sql'), 'DELETE FROM users;');
+    mkdirSync(join(migrationsDir, '002_create_posts'), { recursive: true });
+    writeFileSync(
+      join(migrationsDir, '002_create_posts', 'migration.sql'),
+      'CREATE TABLE posts (id INTEGER);',
+    );
+    mkdirSync(join(migrationsDir, '003_wipe_users'), { recursive: true });
+    writeFileSync(join(migrationsDir, '003_wipe_users', 'migration.sql'), 'DELETE FROM users;');
 
     const lines = await captureConsoleLog(() =>
       runConfigureServer(migrationPlugin(root, 'sqlite')),
@@ -336,7 +341,7 @@ describe('migrationPlugin with destructive migrations', () => {
           .prepare('SELECT name FROM _void_migrations ORDER BY name')
           .all()
           .map((row) => row.name),
-      ).toEqual(['001_create_users.sql']);
+      ).toEqual(['001_create_users/migration.sql']);
     } finally {
       db.close();
     }
@@ -351,7 +356,11 @@ describe('migrationPlugin with destructive migrations', () => {
 
   it('runs no MySQL migration or Better Auth step when a pending file is destructive without the pragma', async () => {
     const root = createProjectRoot();
-    writeFileSync(join(root, 'db', 'migrations', '001_create_users.sql'), 'DELETE FROM users;');
+    mkdirSync(join(root, 'db', 'migrations', '001_create_users'), { recursive: true });
+    writeFileSync(
+      join(root, 'db', 'migrations', '001_create_users', 'migration.sql'),
+      'DELETE FROM users;',
+    );
     writeFileSync(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
     mysqlQueries.length = 0;
 

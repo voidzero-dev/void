@@ -6,10 +6,13 @@ import {
   splitSqlStatements,
 } from '@void/deploy-core';
 import type { MigrationExecutionPlan, MigrationPlanBundle } from '../../../migrations/plan.ts';
+import { findUnrenamedEntries, unrenamedEntriesError } from './renames.ts';
 
 export type MigrationEntry = {
   name: string;
   sql: string;
+  /** The drizzle-kit 0.x name `void db upgrade` renamed this migration from. */
+  previousName?: string;
 };
 
 export type MigrationResult = {
@@ -274,6 +277,10 @@ async function runD1AppMigrations(
     await createTrackingTable(db);
     await upgradeTrackingTable(db, fenced ? attempt.attemptId : undefined);
     const applied = await readAppliedSet(db);
+    const unrenamed = findUnrenamedEntries(migrations, applied);
+    if (unrenamed.length > 0) {
+      throw new Error(unrenamedEntriesError(unrenamed));
+    }
     // A migration applied earlier never runs again, so its warning cannot be acted on.
     warnings = verified.plans.flatMap((plan, index) =>
       applied.has(migrations[index].name) ? [] : (plan.warnings ?? []),
@@ -657,6 +664,10 @@ async function runD1LegacyMigrations(
   await upgradeTrackingTable(db);
 
   const applied = await readAppliedSet(db);
+  const unrenamed = findUnrenamedEntries(migrations, applied);
+  if (unrenamed.length > 0) {
+    throw new Error(unrenamedEntriesError(unrenamed));
+  }
   const migrationResults: Array<MigrationResult> = [];
 
   for (const migration of migrations) {

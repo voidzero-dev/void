@@ -20,7 +20,6 @@ import {
   resolveBindingNames,
   isNodeTarget,
   databaseConfigValue,
-  getDatabaseCasing,
   getDatabaseDialect,
   VALID_REDIRECT_STATUSES,
   countSplats,
@@ -1595,30 +1594,35 @@ describe('database config', () => {
     cleanup();
   });
 
-  it('has no casing in the string form', () => {
-    setup(JSON.stringify({ database: 'pg' }));
-    expect(getDatabaseCasing(readConfig(tmpDir))).toBeUndefined();
-    cleanup();
-  });
-
   it.each([
-    [{ dialect: 'pg', casing: 'snake_case' }, 'postgresql', 'snake_case'],
-    [{ dialect: 'mysql', casing: 'camelCase' }, 'mysql', 'camelCase'],
-    [{ dialect: 'mysql', authDateType: 'datetime' }, 'mysql', undefined],
-    [{ dialect: 'mysql', authDateType: 'timestamp' }, 'mysql', undefined],
-    [{ dialect: 'sqlite', casing: 'snake_case' }, 'sqlite', 'snake_case'],
-    [{ casing: 'snake_case' }, 'sqlite', 'snake_case'],
-    [{ dialect: 'pg' }, 'postgresql', undefined],
-    [{}, 'sqlite', undefined],
-    [{ readReplication: true }, 'sqlite', undefined],
-    [{ readReplication: false }, 'sqlite', undefined],
-    [{ dialect: 'sqlite', readReplication: true }, 'sqlite', undefined],
-  ])('accepts the object form %j', (database, dialect, casing) => {
+    [{ dialect: 'mysql', authDateType: 'datetime' }, 'mysql'],
+    [{ dialect: 'mysql', authDateType: 'timestamp' }, 'mysql'],
+    [{ dialect: 'pg' }, 'postgresql'],
+    [{}, 'sqlite'],
+    [{ readReplication: true }, 'sqlite'],
+    [{ readReplication: false }, 'sqlite'],
+    [{ dialect: 'sqlite', readReplication: true }, 'sqlite'],
+  ])('accepts the object form %j', (database, dialect) => {
     setup(JSON.stringify({ database }));
     const config = readConfig(tmpDir);
     expect(config.database).toEqual(database);
     expect(getDatabaseDialect(config)).toBe(dialect);
-    expect(getDatabaseCasing(config)).toBe(casing);
+    cleanup();
+  });
+
+  // drizzle-orm 1.0 removed `casing`: the option now fails with the replacement to use.
+  it.each([
+    { casing: 'snake_case' },
+    { dialect: 'pg', casing: 'snake_case' },
+    { dialect: 'mysql', casing: 'camelCase' },
+    { casing: 'preserve' },
+  ])('rejects the removed database.casing in %j', (database) => {
+    setup(JSON.stringify({ database }));
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"database.casing" in void.json is no longer supported: drizzle-orm 1.0 removed the `casing` option.',
+    );
+    expect(() => readConfig(tmpDir)).toThrow('snakeCase.table');
+    expect(() => readConfig(tmpDir)).toThrow('camelCase.table');
     cleanup();
   });
 
@@ -1631,8 +1635,6 @@ describe('database config', () => {
       { dialect: 'postgresql' },
       '"database.dialect" in void.json must be "sqlite", "pg" or "mysql"',
     ],
-    [{ casing: 'snake' }, '"database.casing" in void.json must be "snake_case" or "camelCase"'],
-    [{ casing: 'preserve' }, '"database.casing" in void.json must be "snake_case" or "camelCase"'],
     [{ readReplication: 'true' }, '"database.readReplication" in void.json must be a boolean'],
     [{ readReplication: null }, '"database.readReplication" in void.json must be a boolean'],
     [{ dialect: 'pg', readReplication: true }, 'only supported for D1 (sqlite)'],
@@ -1642,7 +1644,7 @@ describe('database config', () => {
     [{ authDateType: 'datetime' }, 'only supported for MySQL'],
     [
       { dialect: 'pg', url: 'x' },
-      "Unknown key 'database.url' in void.json. Valid: dialect, casing, readReplication, authDateType.",
+      "Unknown key 'database.url' in void.json. Valid: dialect, readReplication, authDateType.",
     ],
   ])('rejects %j', (database, message) => {
     setup(JSON.stringify({ database }));
@@ -1650,27 +1652,17 @@ describe('database config', () => {
     cleanup();
   });
 
-  it('writes the string form unless a casing is set', () => {
-    expect(databaseConfigValue('sqlite', undefined)).toBeUndefined();
-    expect(databaseConfigValue('postgresql', undefined)).toBe('pg');
-    expect(databaseConfigValue('mysql', undefined)).toBe('mysql');
-    expect(databaseConfigValue('sqlite', 'snake_case')).toEqual({ casing: 'snake_case' });
-    expect(databaseConfigValue('postgresql', 'snake_case')).toEqual({
-      dialect: 'pg',
-      casing: 'snake_case',
-    });
+  it('writes the string form', () => {
+    expect(databaseConfigValue('sqlite')).toBeUndefined();
+    expect(databaseConfigValue('postgresql')).toBe('pg');
+    expect(databaseConfigValue('mysql')).toBe('mysql');
   });
 
   it('schema.json database matches runtime validation', () => {
     const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
     const [shorthand, object] = schema.properties.database.oneOf;
     expect(shorthand.enum).toEqual(['pg', 'mysql']);
-    expect(Object.keys(object.properties)).toEqual([
-      'dialect',
-      'casing',
-      'readReplication',
-      'authDateType',
-    ]);
+    expect(Object.keys(object.properties)).toEqual(['dialect', 'readReplication', 'authDateType']);
     expect(object.properties.readReplication).toMatchObject({ type: 'boolean' });
     expect(object.properties.readReplication).not.toHaveProperty('default');
     expect(object.if).toEqual({ required: ['readReplication'] });
@@ -1683,7 +1675,6 @@ describe('database config', () => {
       },
     ]);
     expect(object.properties.dialect.enum).toEqual(['sqlite', 'pg', 'mysql']);
-    expect(object.properties.casing.enum).toEqual(['snake_case', 'camelCase']);
     expect(object.additionalProperties).toBe(false);
   });
 });

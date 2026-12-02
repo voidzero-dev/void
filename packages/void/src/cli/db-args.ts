@@ -68,7 +68,11 @@ export const dbSubcommands: Array<SubcommandDef> = [
       { name: '--yes', description: 'Skip the confirmation prompt' },
     ],
   },
-  { name: 'rename-migrations', description: 'Rename migrations to timestamp-based format' },
+  {
+    name: 'upgrade',
+    description:
+      'Move drizzle-kit 0.x migrations to the 1.0 folder layout and rename their records',
+  },
   {
     name: 'export',
     description: 'Export local database as SQL',
@@ -119,7 +123,7 @@ export type DbArgs =
       platform?: 'cloudflare';
       yes?: boolean;
     }
-  | { action: 'rename-migrations' };
+  | { action: 'upgrade' };
 
 // Positional arguments each action accepts after its name.
 const MAX_POSITIONALS: Record<DbArgs['action'], number> = {
@@ -134,7 +138,7 @@ const MAX_POSITIONALS: Record<DbArgs['action'], number> = {
   'set-url': 0,
   connect: 1,
   restore: 0,
-  'rename-migrations': 0,
+  upgrade: 0,
   export: 0,
 };
 
@@ -152,7 +156,7 @@ const ACTION_FLAGS: Record<DbArgs['action'], Array<string>> = {
   'set-url': [],
   connect: ['provider', 'name', 'region', 'local-only'],
   restore: ['bookmark', 'timestamp', 'platform', 'yes'],
-  'rename-migrations': [],
+  upgrade: [],
   export: ['output', 'no-data', 'no-schema', 'table'],
 };
 
@@ -216,9 +220,14 @@ export function parseDbArgs(args: Array<string>): DbArgs {
   });
 
   const [action, ...rest] = positionals;
+  if (action === 'rename-migrations') {
+    throw new Error(
+      'db: `void db rename-migrations` was replaced by `void db upgrade`, which moves the migrations to the drizzle-kit 1.0 layout with timestamped folder names and renames their records.',
+    );
+  }
   if (!isDbAction(action)) {
     throw new Error(
-      'db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore|rename-migrations>.',
+      'db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore|upgrade>.',
     );
   }
   if (action === 'export' && values.remote) {

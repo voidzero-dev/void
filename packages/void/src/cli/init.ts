@@ -15,12 +15,7 @@ import {
 import { createProjectTsconfig, ensureProjectTsconfig } from '../codegen/project-tsconfig.ts';
 import { TYPED_CONFIG_FILE } from '../config-loader.ts';
 import { canRewriteVoidProjectConfig, writeVoidProjectConfig } from '../config-write.ts';
-import {
-  databaseConfigValue,
-  getDatabaseCasing,
-  getDatabaseDialect,
-  readConfig,
-} from '../config.ts';
+import { databaseConfigValue, getDatabaseDialect, readConfig } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
@@ -75,7 +70,7 @@ import {
 import { LATEST_KNOWN_COMPAT_DATE, writeProvisionedWranglerConfig } from './wrangler.ts';
 import {
   buildDrizzleKitSpawnEnv,
-  drizzleKitBin,
+  drizzleKitArgs,
   findInstalledYarnPnpRuntime,
   hasLocalLockfile,
 } from './yarn-pnp.ts';
@@ -219,9 +214,7 @@ const EMPTY_PROJECT_ALLOWED_ENTRIES = new Set([
   '.zencoder',
 ]);
 
-// better-sqlite3 13 already ships its Node-API binaries; no native build is needed.
 const PNPM_BUILD_DEFAULTS = [
-  ['better-sqlite3', false],
   ['esbuild', true],
   ['sharp', true],
   ['workerd', true],
@@ -1200,7 +1193,7 @@ const DATABASE_LABELS: Record<DatabaseDialect, string> = {
   mysql: 'MySQL',
 };
 
-/** Remove `database` entirely: its casing alone still makes Void serve `void/db`. */
+/** Remove `database` entirely. */
 function removeDatabaseConfig(root: string, report: InitReport): void {
   const config = readConfig(root);
   if (config.database === undefined) {
@@ -1211,7 +1204,7 @@ function removeDatabaseConfig(root: string, report: InitReport): void {
   writeConfigFile(root, next, report, 'removed database');
 }
 
-/** Write `dialect` to the config's `database`, keeping its casing. */
+/** Write `dialect` to the config's `database`. */
 function applyDatabaseDialect(root: string, dialect: DatabaseDialect, report: InitReport): void {
   const config = readConfig(root);
   if (getDatabaseDialect(config) === dialect) {
@@ -1219,7 +1212,7 @@ function applyDatabaseDialect(root: string, dialect: DatabaseDialect, report: In
   }
 
   const next: VoidConfig = { ...config };
-  const database = databaseConfigValue(dialect, getDatabaseCasing(config));
+  const database = databaseConfigValue(dialect);
   if (database === undefined) {
     delete next.database;
   } else {
@@ -2075,7 +2068,7 @@ export async function generateStarterMigration(
   const result = await runBehindSpinner(
     'Generating the initial database migration',
     process.execPath,
-    [drizzleKitBin, 'generate', '--config', configPath],
+    drizzleKitArgs(root, ['generate', '--config', configPath]),
     {
       cwd: root,
       // Adds the Yarn PnP loaders drizzle-kit needs to resolve `void/schema-d1`.

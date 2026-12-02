@@ -36,6 +36,7 @@ import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
 import { readConfig } from '../../src/config.ts';
+import { readDrizzleConfigFile } from '../../src/drizzle/config.ts';
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
 type PromptAnswer<T> = T | symbol | undefined | Promise<T | symbol | undefined>;
@@ -689,14 +690,14 @@ describe('init summary', () => {
         if (!generateCwd) {
           return { status: 0, stdout: '', stderr: '' };
         }
-        // drizzle-kit has written the journal entry, and not the SQL file yet.
+        // drizzle-kit has written the snapshot, and not the SQL file yet.
         writeMockGeneratedMigration(generateCwd);
-        rmSync(join(migrations, '0000_generated.sql'));
+        rmSync(join(migrations, GENERATED_MIGRATION));
         return { status: null, hang: true };
       });
       run = runInitCommand(root, parseInitArgs(STARTER_FLAGS));
       await vi.waitFor(() => expect(hangingCommands).toHaveLength(1));
-      expect(existsSync(join(migrations, 'meta', '_journal.json'))).toBe(true);
+      expect(existsSync(join(migrations, GENERATED_FOLDER, 'snapshot.json'))).toBe(true);
 
       for (const listener of process.listeners('exit')) {
         if (!exitListeners.includes(listener)) {
@@ -704,9 +705,9 @@ describe('init summary', () => {
         }
       }
 
-      // With the journal entry left behind, `void db generate` would find no
+      // With the snapshot left behind, `void db generate` would find no
       // schema changes and never write the SQL file.
-      expect(existsSync(join(migrations, 'meta'))).toBe(false);
+      expect(existsSync(join(migrations, GENERATED_FOLDER))).toBe(false);
       expect(listMigrationSqlFiles(root)).toEqual([]);
       if (process.platform !== 'win32') {
         expect(kill.mock.calls).toEqual([[-HANGING_COMMAND_PID, 'SIGTERM']]);
@@ -1217,7 +1218,7 @@ describe('GitHub Actions deployment workflows', () => {
 function expectPnpmAllowBuilds(root: string): void {
   const yaml = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
   expect(yaml.match(/^allowBuilds:\n(?: {2}.*\n)*/m)?.[0]).toBe(
-    'allowBuilds:\n  better-sqlite3: false\n  esbuild: true\n  sharp: true\n  workerd: true\n',
+    'allowBuilds:\n  esbuild: true\n  sharp: true\n  workerd: true\n',
   );
   expect(yaml).not.toContain('onlyBuiltDependencies:');
 }
@@ -1340,15 +1341,19 @@ async function withTempDirAsync(run: (root: string) => Promise<void>): Promise<v
   }
 }
 
+/** The folder that the mocked `drizzle-kit generate` writes. */
+const GENERATED_FOLDER = '20260101000000_generated';
+const GENERATED_MIGRATION = `${GENERATED_FOLDER}/migration.sql`;
+
+/** Writes what `drizzle-kit generate` writes: one migration folder with its SQL and snapshot. */
 function writeMockGeneratedMigration(root: string): void {
   const schema = readFileSync(join(root, 'db', 'schema.ts'), 'utf8');
   const isPostgres = schema.includes('from "void/schema-pg"');
-  const migrationsDir = join(root, 'db', 'migrations');
-  const metaDir = join(migrationsDir, 'meta');
-  mkdirSync(metaDir, { recursive: true });
+  const folder = join(root, 'db', 'migrations', GENERATED_FOLDER);
+  mkdirSync(folder, { recursive: true });
 
   writeFileSync(
-    join(migrationsDir, '0000_generated.sql'),
+    join(folder, 'migration.sql'),
     isPostgres
       ? `CREATE TABLE "messages" (
   "id" serial PRIMARY KEY NOT NULL,
@@ -1364,36 +1369,39 @@ function writeMockGeneratedMigration(root: string): void {
 `,
   );
   writeFileSync(
-    join(metaDir, '_journal.json'),
+    join(folder, 'snapshot.json'),
     JSON.stringify(
       {
         version: '7',
         dialect: isPostgres ? 'postgresql' : 'sqlite',
-        entries: [{ idx: 0, version: '6', when: 0, tag: '0000_generated', breakpoints: true }],
+        id: '11111111-1111-1111-1111-111111111111',
+        prevIds: ['00000000-0000-0000-0000-000000000000'],
+        ddl: [],
       },
       null,
       2,
     ) + '\n',
   );
-  writeFileSync(
-    join(metaDir, '0000_snapshot.json'),
-    JSON.stringify({ version: '6', dialect: isPostgres ? 'postgresql' : 'sqlite' }, null, 2) + '\n',
-  );
 }
 
+/** Each migration as `<folder>/migration.sql`, sorted. */
 function listMigrationSqlFiles(root: string): Array<string> {
   const migrationsDir = join(root, 'db', 'migrations');
   if (!existsSync(migrationsDir)) {
     return [];
   }
-  return readdirSync(migrationsDir)
-    .filter((entry) => entry.endsWith('.sql'))
+  return readdirSync(migrationsDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() && existsSync(join(migrationsDir, entry.name, 'migration.sql')),
+    )
+    .map((entry) => `${entry.name}/migration.sql`)
     .sort();
 }
 
 /** The cwd of a mocked `drizzle-kit generate` spawn, or undefined for any other spawn. */
 function drizzleGenerateCwd(command: unknown, args: unknown, options: unknown): string | undefined {
-  if (command !== process.execPath || !Array.isArray(args) || args[1] !== 'generate') {
+  if (command !== process.execPath || !Array.isArray(args) || !args.includes('generate')) {
     return undefined;
   }
   const cwd = (options as { cwd?: unknown } | null | undefined)?.cwd;
@@ -1429,7 +1437,7 @@ function installCalls() {
 
 function drizzleGenerateCalls() {
   return mockSpawnSync.mock.calls.filter(
-    (call) => Array.isArray(call[1]) && call[1][1] === 'generate',
+    (call) => Array.isArray(call[1]) && call[1].includes('generate'),
   );
 }
 
@@ -2157,7 +2165,6 @@ describe('isScaffoldableEmptyProject', () => {
         join(root, 'pnpm-workspace.yaml'),
         [
           'allowBuilds:',
-          '  better-sqlite3: set this to true or false',
           '  esbuild: set this to true or false',
           '  sharp: set this to true or false',
           '  workerd: set this to true or false',
@@ -2452,13 +2459,13 @@ describe('isScaffoldableEmptyProject', () => {
         'from "void/schema-d1"',
       );
       expect(readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toContain('defineSeed');
-      expect(listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
-      expect(readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8')).toContain(
+      expect(listMigrationSqlFiles(root)).toEqual([GENERATED_MIGRATION]);
+      expect(readFileSync(join(root, 'db', 'migrations', GENERATED_MIGRATION), 'utf8')).toContain(
         'CREATE TABLE',
       );
       expect(
-        readFileSync(join(root, 'db', 'migrations', 'meta', '_journal.json'), 'utf8'),
-      ).toContain('"entries"');
+        readFileSync(join(root, 'db', 'migrations', GENERATED_FOLDER, 'snapshot.json'), 'utf8'),
+      ).toContain('"dialect"');
 
       expect(() => readFileSync(join(root, 'routes', 'api', 'hello.get.ts'), 'utf8')).toThrow(
         /ENOENT/,
@@ -2472,7 +2479,7 @@ describe('isScaffoldableEmptyProject', () => {
         },
       });
       expect(() =>
-        readFileSync(join(root, 'db', 'migrations', '0000_initial.sql'), 'utf8'),
+        readFileSync(join(root, 'db', 'migrations', '0000_initial/migration.sql'), 'utf8'),
       ).toThrow(/ENOENT/);
 
       const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
@@ -2527,8 +2534,8 @@ describe('isScaffoldableEmptyProject', () => {
         'from "void/schema-pg"',
       );
       expect(readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toContain('defineSeed');
-      expect(listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
-      expect(readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8')).toContain(
+      expect(listMigrationSqlFiles(root)).toEqual([GENERATED_MIGRATION]);
+      expect(readFileSync(join(root, 'db', 'migrations', GENERATED_MIGRATION), 'utf8')).toContain(
         'CREATE TABLE "messages"',
       );
       expect(summaryMessages('✓')).toEqual([
@@ -2676,7 +2683,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(() => readFileSync(join(root, 'db', 'schema.ts'), 'utf8')).toThrow();
       expect(() => readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toThrow();
       expect(() =>
-        readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
+        readFileSync(join(root, 'db', 'migrations', GENERATED_MIGRATION), 'utf8'),
       ).toThrow();
       expect(readConfig(root)).toEqual({
         routing: { typedRoutes: true },
@@ -2910,7 +2917,6 @@ describe('isScaffoldableEmptyProject', () => {
         join(root, 'pnpm-workspace.yaml'),
         [
           'allowBuilds:',
-          '  better-sqlite3: set this to true or false',
           '  esbuild: set this to true or false',
           '  sharp: set this to true or false',
           '  workerd: set this to true or false',
@@ -4174,38 +4180,32 @@ export default config;
       rmSync(root, { recursive: true, force: true });
     }
   });
-  it('keeps database.casing when switching from pg to sqlite', async () => {
+  // drizzle-orm 1.0 removed `casing`, so config validation refuses it before init changes anything.
+  it('refuses a database.casing config before changing the project', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
-        join(root, 'void.json'),
-        JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }, null, 2) + '\n',
-      );
+      const voidJson =
+        JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }, null, 2) + '\n';
+      writeFileSync(join(root, 'void.json'), voidJson);
       mockSelect.mockResolvedValueOnce('sqlite');
-      mockConfirm
-        .mockResolvedValueOnce(false)
-        .mockResolvedValueOnce(false)
-        .mockResolvedValueOnce(false);
+      mockConfirm.mockResolvedValue(false);
 
-      await runInitCommand(root);
-
-      expect(readConfig(root)).toEqual({
-        database: { casing: 'snake_case' },
-        worker: {
-          compatibility_date: LATEST_KNOWN_COMPAT_DATE,
-        },
-      });
+      await expect(runInitCommand(root)).rejects.toThrow(
+        '"database.casing" in void.json is no longer supported',
+      );
+      expect(readFileSync(join(root, 'void.json'), 'utf8')).toBe(voidJson);
     } finally {
+      mockConfirm.mockReset();
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('keeps a pg database object with casing when choosing pg', async () => {
+  it('keeps a pg database object when choosing pg', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
       writeFileSync(
         join(root, 'void.json'),
-        JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }, null, 2) + '\n',
+        JSON.stringify({ database: { dialect: 'pg' } }, null, 2) + '\n',
       );
       mockSelect.mockResolvedValueOnce('postgresql');
       mockConfirm
@@ -4216,7 +4216,7 @@ export default config;
       await runInitCommand(root);
 
       expect(JSON.stringify(summaryMessages('✓'))).not.toContain('database:');
-      expect(readConfig(root).database).toEqual({ dialect: 'pg', casing: 'snake_case' });
+      expect(readConfig(root).database).toEqual({ dialect: 'pg' });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -4226,28 +4226,6 @@ export default config;
     const root = mkdtempSync(join(tmpdir(), 'void-init-'));
     try {
       writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }, null, 2) + '\n');
-      mockSelect.mockResolvedValueOnce('none');
-      mockConfirm.mockResolvedValueOnce(false);
-
-      await runInitCommand(root);
-
-      expect(readConfig(root)).toEqual({
-        worker: {
-          compatibility_date: LATEST_KNOWN_COMPAT_DATE,
-        },
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('removes a casing-only database config when choosing no database yet', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
-    try {
-      writeFileSync(
-        join(root, 'void.json'),
-        JSON.stringify({ database: { casing: 'snake_case' } }, null, 2) + '\n',
-      );
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false);
 
@@ -4323,7 +4301,7 @@ export default config;
       expect(installCalls.length).toBeGreaterThan(0);
 
       const drizzleCalls = mockSpawnSync.mock.calls.filter(
-        (call) => Array.isArray(call[1]) && call[1][1] === 'generate',
+        (call) => Array.isArray(call[1]) && call[1].includes('generate'),
       );
       expect(drizzleCalls.length).toBeGreaterThan(0);
     } finally {
@@ -4874,9 +4852,9 @@ export default config;
         expect(schema).toContain(`from "${schemaModule}"`);
         expect(schema).not.toContain('void/schema-d1');
         expect(drizzleGenerateCalls()).toHaveLength(1);
-        const drizzleConfig = JSON.parse(
-          readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'),
-        );
+        const drizzleConfig = readDrizzleConfigFile(join(root, '.void', 'drizzle.config.mjs')) as {
+          dialect?: string;
+        };
         expect(drizzleConfig.dialect).toBe(dialect);
       } finally {
         rmSync(root, { recursive: true, force: true });
@@ -4970,7 +4948,7 @@ export default config;
       expect(spawnOptions.env!.NODE_OPTIONS).toContain(
         JSON.stringify(toSlash(join(root, '.pnp.cjs'))),
       );
-      expect(existsSync(join(root, 'db', 'migrations', '0000_generated.sql'))).toBe(true);
+      expect(existsSync(join(root, 'db', 'migrations', GENERATED_MIGRATION))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -5250,7 +5228,7 @@ export default config;
       expect(installCalls().length).toBeGreaterThan(0);
       expect(drizzleGenerateCalls().length).toBeGreaterThan(0);
       expect(workspaceNotes()).toHaveLength(0);
-      expect(listMigrationSqlFiles(appRoot)).toEqual(['0000_generated.sql']);
+      expect(listMigrationSqlFiles(appRoot)).toEqual([GENERATED_MIGRATION]);
     } finally {
       rmSync(parent, { recursive: true, force: true });
     }
@@ -5334,7 +5312,7 @@ export default config;
         'allowBuilds:\n  "@parcel/watcher": true\n  better-sqlite3: true\n  bcrypt: true\n  esbuild: true\n  sharp: true\n  workerd: true\n',
       );
       expect(await initWithWorkspaceYaml('onlyBuiltDependencies:\n- bcrypt\n')).toBe(
-        'allowBuilds:\n  bcrypt: true\n  better-sqlite3: false\n  esbuild: true\n  sharp: true\n  workerd: true\n',
+        'allowBuilds:\n  bcrypt: true\n  esbuild: true\n  sharp: true\n  workerd: true\n',
       );
 
       const flow = 'allowBuilds: {"@parcel/watcher": true}\n';
@@ -5490,7 +5468,7 @@ describe('detectProjectState', () => {
 });
 
 describe('generateStarterMigration', () => {
-  // Partial drizzle-kit output would make the next journal coherence check refuse.
+  // Partial drizzle-kit output would make the next migration layout check refuse.
   function seedStarterSchema(root: string): void {
     mkdirSync(join(root, 'db'), { recursive: true });
     writeFileSync(
@@ -5505,15 +5483,10 @@ describe('generateStarterMigration', () => {
       mockSpawnSync.mockImplementationOnce((command, args, options) => {
         const cwd = drizzleGenerateCwd(command, args, options);
         if (cwd) {
-          const migrationsDir = join(cwd, 'db', 'migrations');
-          const metaDir = join(migrationsDir, 'meta');
-          mkdirSync(metaDir, { recursive: true });
-          writeFileSync(
-            join(metaDir, '_journal.json'),
-            '{"version":"7","dialect":"sqlite","entries":[',
-          );
-          writeFileSync(join(metaDir, '0000_snapshot.json'), '{"partial":true');
-          writeFileSync(join(migrationsDir, '0000_generated.sql'), '-- partially written sql\n');
+          const folder = join(cwd, 'db', 'migrations', GENERATED_FOLDER);
+          mkdirSync(folder, { recursive: true });
+          writeFileSync(join(folder, 'snapshot.json'), '{"partial":true');
+          writeFileSync(join(folder, 'migration.sql'), '-- partially written sql\n');
         }
         return {
           status: 1,
@@ -5526,42 +5499,21 @@ describe('generateStarterMigration', () => {
         /Failed to generate the initial database migration/,
       );
 
-      expect(existsSync(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(false);
-      expect(existsSync(join(root, 'db', 'migrations', 'meta', '0000_snapshot.json'))).toBe(false);
-      if (existsSync(join(root, 'db', 'migrations', 'meta'))) {
-        expect(readdirSync(join(root, 'db', 'migrations', 'meta'))).toEqual([]);
-      }
-      const sqlFiles = existsSync(join(root, 'db', 'migrations'))
-        ? readdirSync(join(root, 'db', 'migrations')).filter((f) => f.endsWith('.sql'))
-        : [];
-      expect(sqlFiles).toEqual([]);
+      expect(existsSync(join(root, 'db', 'migrations', GENERATED_FOLDER))).toBe(false);
+      expect(listMigrationSqlFiles(root)).toEqual([]);
     });
   });
 
-  it('restores the journal and keeps prior entries when drizzle-kit fails and a journal existed before', async () => {
+  it('keeps prior migrations and removes the new folder when drizzle-kit fails', async () => {
     await withTempDirAsync(async (root) => {
       seedStarterSchema(root);
       const migrationsDir = join(root, 'db', 'migrations');
-      const metaDir = join(migrationsDir, 'meta');
-      mkdirSync(metaDir, { recursive: true });
-
-      const originalJournal =
-        JSON.stringify(
-          {
-            version: '7',
-            dialect: 'sqlite',
-            entries: [{ idx: 0, version: '6', when: 0, tag: '0000_prev', breakpoints: true }],
-          },
-          null,
-          2,
-        ) + '\n';
-      writeFileSync(join(metaDir, '_journal.json'), originalJournal);
+      const prevDir = join(migrationsDir, '20250101000000_prev');
+      mkdirSync(prevDir, { recursive: true });
+      const originalSnapshot = JSON.stringify({ version: '7', dialect: 'sqlite' }, null, 2) + '\n';
+      writeFileSync(join(prevDir, 'snapshot.json'), originalSnapshot);
       writeFileSync(
-        join(metaDir, '0000_snapshot.json'),
-        JSON.stringify({ version: '6', dialect: 'sqlite' }, null, 2) + '\n',
-      );
-      writeFileSync(
-        join(migrationsDir, '0000_prev.sql'),
+        join(prevDir, 'migration.sql'),
         'CREATE TABLE existing (id INTEGER PRIMARY KEY);\n',
       );
 
@@ -5569,10 +5521,14 @@ describe('generateStarterMigration', () => {
         const cwd = drizzleGenerateCwd(command, args, options);
         if (cwd) {
           const cwdMigrationsDir = join(cwd, 'db', 'migrations');
-          const cwdMetaDir = join(cwdMigrationsDir, 'meta');
-          writeFileSync(join(cwdMetaDir, '_journal.json'), '{"truncated":true');
-          writeFileSync(join(cwdMetaDir, '0001_snapshot.json'), '{"new":"partial"');
-          writeFileSync(join(cwdMigrationsDir, '0001_new.sql'), '-- half-written new migration\n');
+          writeFileSync(
+            join(cwdMigrationsDir, '20250101000000_prev', 'snapshot.json'),
+            '{"truncated":true',
+          );
+          const newDir = join(cwdMigrationsDir, '20260101000000_new');
+          mkdirSync(newDir, { recursive: true });
+          writeFileSync(join(newDir, 'snapshot.json'), '{"new":"partial"');
+          writeFileSync(join(newDir, 'migration.sql'), '-- half-written new migration\n');
         }
         return {
           status: 1,
@@ -5585,11 +5541,9 @@ describe('generateStarterMigration', () => {
         /Failed to generate the initial database migration/,
       );
 
-      expect(readFileSync(join(metaDir, '_journal.json'), 'utf8')).toBe(originalJournal);
-      expect(existsSync(join(metaDir, '0000_snapshot.json'))).toBe(true);
-      expect(existsSync(join(migrationsDir, '0000_prev.sql'))).toBe(true);
-      expect(existsSync(join(metaDir, '0001_snapshot.json'))).toBe(false);
-      expect(existsSync(join(migrationsDir, '0001_new.sql'))).toBe(false);
+      expect(readFileSync(join(prevDir, 'snapshot.json'), 'utf8')).toBe(originalSnapshot);
+      expect(listMigrationSqlFiles(root)).toEqual(['20250101000000_prev/migration.sql']);
+      expect(existsSync(join(migrationsDir, '20260101000000_new'))).toBe(false);
     });
   });
 

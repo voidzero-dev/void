@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,8 +9,6 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createServer } from 'pglite-server';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
-import { prepareProject } from '../../src/codegen/prepare.ts';
-import type { DatabaseCasing } from '../../src/config.ts';
 import { drizzlePlugin, voidDbBundlerPlugin } from '../../src/plugin-drizzle.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
@@ -25,7 +23,7 @@ type Db = {
   $client: { end(): Promise<void> };
 };
 type DbModule = {
-  db: Db;
+  db: Db & { query: Record<string, { findMany(): Query }> };
   createDb(client: unknown, options?: { session?: D1SessionConstraint }): Db;
 };
 
@@ -40,23 +38,25 @@ afterEach(() => {
   }
 });
 
+// drizzle-orm 1.0 moved casing into the schema: `snakeCase.table` names the columns that a
+// table declares without a name. It replaces Void's removed `database.casing`.
 const SCHEMAS: Record<Dialect, (core: string) => string> = {
-  sqlite: (core) => `import { integer, sqliteTable, text } from ${core};
-export const users = sqliteTable('users', {
+  sqlite: (core) => `import { integer, snakeCase, text } from ${core};
+export const users = snakeCase.table('users', {
   id: integer().primaryKey(),
   firstName: text().notNull(),
   createdAt: integer().notNull(),
 });
 `,
-  postgresql: (core) => `import { integer, pgTable, text } from ${core};
-export const users = pgTable('users', {
+  postgresql: (core) => `import { integer, snakeCase, text } from ${core};
+export const users = snakeCase.table('users', {
   id: integer().primaryKey(),
   firstName: text().notNull(),
   createdAt: integer().notNull(),
 });
 `,
-  mysql: (core) => `import { int, mysqlTable, varchar } from ${core};
-export const users = mysqlTable('users', {
+  mysql: (core) => `import { int, snakeCase, varchar } from ${core};
+export const users = snakeCase.table('users', {
   id: int().primaryKey(),
   firstName: varchar({ length: 255 }).notNull(),
   createdAt: int().notNull(),
@@ -70,7 +70,7 @@ const CORES: Record<Dialect, string> = {
   mysql: 'drizzle-orm/mysql-core',
 };
 
-/** A project whose schema declares its columns without names, for drizzle's casing to name. */
+/** A project whose schema declares its columns without names, for `snakeCase.table` to name. */
 function createRoot(dialect: Dialect): string {
   const root = mkdtempSync(join(tmpdir(), 'void-db-casing-'));
   roots.push(root);
@@ -82,14 +82,14 @@ function createRoot(dialect: Dialect): string {
   return root;
 }
 
-function loadSource(root: string, dialect: Dialect, casing?: DatabaseCasing): string {
-  const plugin = drizzlePlugin(root, false, dialect, casing ? { casing } : {});
+function loadSource(root: string, dialect: Dialect): string {
+  const plugin = drizzlePlugin(root, false, dialect);
   return loadVirtualModule(plugin.load, '\0virtual:void-db');
 }
 
 /** Load the app's generated `void/db` with drizzle's real drivers. */
-async function loadDb(root: string, dialect: Dialect, casing?: DatabaseCasing) {
-  const code = loadSource(root, dialect, casing);
+async function loadDb(root: string, dialect: Dialect) {
+  const code = loadSource(root, dialect);
   expect(code).toContain(builtEnv);
   writeFileSync(join(root, 'virtual-db.mjs'), code.replace(builtEnv, sourceEnv));
   const module = (await import(
@@ -103,10 +103,10 @@ async function loadDb(root: string, dialect: Dialect, casing?: DatabaseCasing) {
 
 const ADA = { id: 1, firstName: 'Ada', createdAt: 1815 };
 
-describe('void/db with database.casing', () => {
+describe('void/db with snakeCase.table schemas', () => {
   it('queries snake_case columns on D1', async () => {
     const root = createRoot('sqlite');
-    const { db, createDb, users } = await loadDb(root, 'sqlite', 'snake_case');
+    const { db, createDb, users } = await loadDb(root, 'sqlite');
     const miniflare = new Miniflare(
       convertV4MiniflareOptions({
         modules: true,
@@ -128,6 +128,10 @@ describe('void/db with database.casing', () => {
       });
 
       expect(rows).toEqual([ADA]);
+      // `db.query` lists every table of the schema, built with `defineRelations`.
+      expect(
+        await withRuntimeEnv({ DB: binding }, async () => await db.query.users.findMany()),
+      ).toEqual([ADA]);
       // Outside a request, such as in a cron job or at startup, `db` reads from the primary.
       expect(await envContext.run({ DB: binding }, () => db.select().from(users))).toEqual([ADA]);
       expect(await createDb(binding).select().from(users)).toEqual([ADA]);
@@ -144,7 +148,7 @@ describe('void/db with database.casing', () => {
 
   it('queries snake_case columns on PostgreSQL', async () => {
     const root = createRoot('postgresql');
-    const { db, createDb, users } = await loadDb(root, 'postgresql', 'snake_case');
+    const { db, createDb, users } = await loadDb(root, 'postgresql');
     const pglite = new PGlite();
     await pglite.waitReady;
     await pglite.exec(
@@ -182,7 +186,7 @@ describe('void/db with database.casing', () => {
 
   it('queries snake_case columns on MySQL', async () => {
     const root = createRoot('mysql');
-    const { db, createDb, users } = await loadDb(root, 'mysql', 'snake_case');
+    const { db, createDb, users } = await loadDb(root, 'mysql');
     const queries: Array<string> = [];
     const mysql = await startFakeMySqlServer((sql) => {
       queries.push(sql);
@@ -205,10 +209,10 @@ describe('void/db with database.casing', () => {
     }
   });
 
-  // Better Auth's adapter queries through the app's `db`, so its tables get the same casing.
+  // Better Auth's adapter queries through the app's `db`: its tables keep their own names.
   it('keeps the column names that the Better Auth tables declare', async () => {
     const root = createRoot('sqlite');
-    const { createDb, users } = await loadDb(root, 'sqlite', 'snake_case');
+    const { createDb, users } = await loadDb(root, 'sqlite');
     writeFileSync(
       join(root, 'db', 'auth.ts'),
       generateVoidAuthDrizzleSchema({ dialect: 'sqlite', providers: ['email'] }).replace(
@@ -228,50 +232,49 @@ describe('void/db with database.casing', () => {
   });
 
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
-    'passes no casing to the %s client without database.casing',
+    'passes the schema relations and no casing to the %s client',
     (dialect) => {
       const code = loadSource(createRoot(dialect), dialect);
       expect(code).not.toContain('casing:');
-      expect(loadSource(createRoot(dialect), dialect, 'camelCase')).toContain(
-        'casing: "camelCase"',
-      );
+      expect(code).not.toContain('schema,');
+      expect(code).toContain('(__voidRelations ??= __voidSchemaRelations(schema))');
+      expect(code).toContain('relations');
     },
   );
 
-  it('reads the casing from the config in bundles outside the Vite plugins', () => {
+  it('passes the relations in bundles outside the Vite plugins', () => {
     const root = createRoot('postgresql');
-    const plugin = voidDbBundlerPlugin(root, {
-      config: { database: { dialect: 'pg', casing: 'snake_case' } },
-    });
+    const plugin = voidDbBundlerPlugin(root, { config: { database: { dialect: 'pg' } } });
     const load = plugin.load as (id: string) => string;
     const code = load('\0virtual:void-db');
     expect(code).toContain(
       `import { drizzle } from ${JSON.stringify(fileURLToPath(import.meta.resolve('drizzle-orm/node-postgres')))};`,
     );
     expect(code).toContain(
-      'drizzle({ client: requestPool(getPool), schema, casing: "snake_case" })',
+      'drizzle({ client: requestPool(getPool), relations: __voidGetRelations() })',
     );
-    expect(code).toContain('drizzle(connectionString, { schema, casing: "snake_case" })');
+    expect(code).toContain('drizzle(connectionString, { relations: __voidGetRelations() })');
   });
 
-  it('serves its own void/db for casing without a schema', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-casing-'));
-    roots.push(root);
-    const plugin = voidDbBundlerPlugin(root, { config: { database: { casing: 'snake_case' } } });
-    const resolveId = plugin.resolveId as (id: string, importer?: string) => Promise<unknown>;
-    return expect(resolveId.call({}, 'void/db')).resolves.toBe('\0virtual:void-db');
-  });
-
-  it('keeps db.d.ts in void prepare for casing without a schema', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-casing-'));
-    roots.push(root);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { casing: 'snake_case' } }));
-    drizzlePlugin(root, false, 'sqlite', { casing: 'snake_case' });
-    expect(existsSync(join(root, '.void', 'db.d.ts'))).toBe(true);
-
-    const { removed } = await prepareProject(root);
-
-    expect(removed).not.toContain('.void/db.d.ts');
-    expect(existsSync(join(root, '.void', 'db.d.ts'))).toBe(true);
+  it('uses the relations that the schema exports', async () => {
+    const root = createRoot('sqlite');
+    const core = JSON.stringify(import.meta.resolve(CORES.sqlite));
+    const orm = JSON.stringify(import.meta.resolve('drizzle-orm'));
+    writeFileSync(
+      join(root, 'db', 'schema.ts'),
+      `import { defineRelations } from ${orm};
+import { integer, snakeCase, text } from ${core};
+export const users = snakeCase.table('users', { id: integer().primaryKey(), firstName: text().notNull() });
+export const posts = snakeCase.table('posts', { id: integer().primaryKey(), authorId: integer().notNull() });
+export const relations = defineRelations({ users, posts }, (r) => ({
+  users: { posts: r.many.posts({ from: r.users.id, to: r.posts.authorId }) },
+}));
+`,
+    );
+    const { createDb } = await loadDb(root, 'sqlite');
+    const db = createDb({ withSession: () => ({}) }) as unknown as {
+      query: { users: { findMany(config: unknown): { toSQL(): { sql: string } } } };
+    };
+    expect(db.query.users.findMany({ with: { posts: true } }).toSQL().sql).toContain('"posts"');
   });
 });

@@ -73,8 +73,16 @@ describe('shared application analysis', () => {
       'appsrc/auth.ts',
       'import { defineAuth } from "void/auth"; export default defineAuth({});',
     );
-    source(applicationRoot, 'appsrc/db/migrations/002.sql', 'CREATE TABLE second (id TEXT);');
-    source(applicationRoot, 'appsrc/db/migrations/001.sql', 'CREATE TABLE first (id TEXT);');
+    source(
+      applicationRoot,
+      'appsrc/db/migrations/002/migration.sql',
+      'CREATE TABLE second (id TEXT);',
+    );
+    source(
+      applicationRoot,
+      'appsrc/db/migrations/001/migration.sql',
+      'CREATE TABLE first (id TEXT);',
+    );
     source(applicationRoot, 'appsrc/db/migrations/seed.sql', 'INSERT INTO first VALUES ("seed");');
     source(
       applicationRoot,
@@ -108,7 +116,10 @@ describe('shared application analysis', () => {
       join(applicationRoot, 'appsrc/auth.ts').replaceAll('\\', '/'),
     );
     expect(analysis.needsDatabase).toBe(true);
-    expect(analysis.migrations.map((migration) => migration.name)).toEqual(['001.sql', '002.sql']);
+    expect(analysis.migrations.map((migration) => migration.name)).toEqual([
+      '001/migration.sql',
+      '002/migration.sql',
+    ]);
     expect(analysis.jobs).toMatchObject([{ name: 'cleanup', crons: ['0 * * * *'] }]);
     expect(analysis.queues).toMatchObject([
       { name: 'events', bindingName: 'QUEUE_EVENTS', maxBatchSize: 7 },
@@ -147,7 +158,7 @@ describe('shared application analysis', () => {
     ).toBe(false);
   });
 
-  it('ignores nested migrations managed by external tools', () => {
+  it('reads drizzle-kit 1.0 migration folders', () => {
     const applicationRoot = root();
     source(
       applicationRoot,
@@ -157,13 +168,15 @@ describe('shared application analysis', () => {
 
     const analysis = analyzeApplicationSync(applicationRoot, { config: {} });
 
-    expect(analysis.needsDatabase).toBe(false);
-    expect(analysis.migrations).toEqual([]);
+    expect(analysis.needsDatabase).toBe(true);
+    expect(analysis.migrations).toEqual([
+      { name: '20261127010000_init/migration.sql', sql: 'CREATE TABLE events (id TEXT);' },
+    ]);
   });
 
   it('includes migration-only database requirements without inventing source inference', () => {
     const applicationRoot = root();
-    source(applicationRoot, 'db/migrations/001.sql', 'CREATE TABLE events (id TEXT);');
+    source(applicationRoot, 'db/migrations/001/migration.sql', 'CREATE TABLE events (id TEXT);');
     const analysis = analyzeApplicationSync(applicationRoot, { config: { database: 'pg' } });
     expect(analysis.dialect).toBe('postgresql');
     expect(analysis.bindings.needsD1).toBe(false);

@@ -1,12 +1,34 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'pathslash';
+import { drizzleKitNodeFlags } from '../drizzle/kit-hooks.ts';
 
-export const drizzleKitBin: string = join(
-  fileURLToPath(import.meta.resolve('drizzle-kit')),
-  '..',
-  'bin.cjs',
-);
+/** drizzle-kit's CLI entry, read from its package `bin` (`bin.js` in drizzle-kit 1.0). */
+export const drizzleKitBin: string = resolveDrizzleKitBin();
+
+/**
+ * The Node.js arguments that run drizzle-kit in `root` with `args`: on `node:sqlite` with a busy
+ * timeout for SQLite (see `drizzleKitNodeFlags`).
+ */
+export function drizzleKitArgs(root: string, args: Array<string>): Array<string> {
+  return [...drizzleKitNodeFlags(root), drizzleKitBin, ...args];
+}
+
+function resolveDrizzleKitBin(): string {
+  const packageDir = dirname(fileURLToPath(import.meta.resolve('drizzle-kit')));
+  try {
+    const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
+      bin?: string | Record<string, string>;
+    };
+    const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.['drizzle-kit'];
+    if (bin) {
+      return join(packageDir, bin);
+    }
+  } catch {
+    // Fall back to the documented entry below.
+  }
+  return join(packageDir, 'bin.js');
+}
 
 /** Read the PnP runtime files in `dir` only, or `undefined` when neither exists. */
 function readPnpRuntimeAt(dir: string): { pnpCjs?: string; pnpLoader?: string } | undefined {

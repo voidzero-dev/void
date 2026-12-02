@@ -49,6 +49,10 @@ describe('dev server with the dev-trigger secret guard', () => {
       join(root, '.void', 'drizzle.config.json'),
       JSON.stringify({ dialect: 'postgresql', dbCredentials: { url: DATABASE_URL } }),
     );
+    writeFileSync(
+      join(root, '.void', 'drizzle.config.mjs'),
+      `export default ${JSON.stringify({ dialect: 'postgresql', dbCredentials: { url: DATABASE_URL } })};\n`,
+    );
 
     server = await createServer({
       root,
@@ -84,8 +88,12 @@ describe('dev server with the dev-trigger secret guard', () => {
     expect(response.body).not.toContain(TOKEN);
   });
 
-  it('does not serve a database URL left in .void/drizzle.config.json', async () => {
-    const response = await get(port, '/.void/drizzle.config.json');
+  it.each([
+    '/.void/drizzle.config.json',
+    '/.void/drizzle.config.mjs',
+    '/.void/drizzle.config.mjs?import',
+  ])('does not serve the drizzle-kit config at %s', async (path) => {
+    const response = await get(port, path);
     expect(response.status).toBe(404);
     expect(response.body).not.toContain('db-secret-7e21b4');
   });

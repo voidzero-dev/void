@@ -62,8 +62,16 @@ describe('Better Auth Drizzle codegen', () => {
       providers: null,
     });
 
-    expect(code).toContain('import { index, integer, sqliteTable, text } from "void/schema-d1"');
+    expect(code).toContain(
+      'import { index, integer, sqliteTable, text, uniqueIndex } from "void/schema-d1"',
+    );
     expect(code).toContain('export const userTable = sqliteTable("user"');
+    // A named unique index, the DDL drizzle-kit 0.x gave `.unique()`: drizzle-kit 1.0 rebuilds
+    // a table to change an inline UNIQUE, and D1 runs that rebuild with foreign keys on.
+    expect(code).toContain('"email": text("email").notNull(),');
+    expect(code).not.toContain('.unique()');
+    expect(code).toContain('uniqueIndex("user_email_unique").on(table["email"])');
+    expect(code).toContain('uniqueIndex("session_token_unique").on(table["token"])');
     expect(code).toContain('"id": text("id").primaryKey().notNull()');
     expect(code).toContain(
       '"emailVerified": integer("emailVerified", { mode: "boolean" }).notNull()',

@@ -3,6 +3,7 @@ import type { MigrationEntry, MigrationResponse, MigrationResult } from './d1-ha
 import { acquireMySqlMigrationLease, holdMySqlMigrationLease } from './mysql-lock.ts';
 import type { MySqlMigrationLease } from './mysql-lock.ts';
 import { splitMySqlMigrationStatements } from './mysql-sql.ts';
+import { findUnrenamedEntries } from './renames.ts';
 
 export function createMigrationHandler(
   env: Record<string, unknown>,
@@ -69,6 +70,26 @@ async function runMySqlMigrations(
     );
     const [rows] = await connection.query('SELECT `name` FROM `_void_migrations`');
     const applied = new Set((rows as Array<{ name: string }>).map((row) => String(row.name)));
+    // The CLI cannot reach a Hyperdrive database, so the deploy renames the records that
+    // `void db upgrade` moved to drizzle-kit 1.0 names. Otherwise they would run again.
+    const unrenamed = findUnrenamedEntries(migrations, applied);
+    if (unrenamed.length > 0) {
+      await connection.query('START TRANSACTION');
+      try {
+        for (const [from, to] of unrenamed) {
+          await connection.query('UPDATE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
+            to,
+            from,
+          ]);
+          applied.delete(from);
+          applied.add(to);
+        }
+        await connection.query('COMMIT');
+      } catch (err) {
+        await connection.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    }
 
     for (const migration of migrations) {
       if (applied.has(migration.name)) {

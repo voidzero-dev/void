@@ -1,3 +1,9 @@
+import type {
+  AnyRelations,
+  EmptyRelations,
+  ExtractTablesFromSchema,
+  ExtractTablesWithRelations,
+} from 'drizzle-orm';
 /**
  * void/db — Drizzle-powered database access.
  *
@@ -46,12 +52,24 @@ export {
   avg,
   min,
   max,
+  // Builds the `relations` export that `db.query` uses.
+  defineRelations,
 } from 'drizzle-orm';
-export type { AnyColumn, SQL, SQLWrapper } from 'drizzle-orm';
+export type { AnyColumn, AnyRelations, SQL, SQLWrapper } from 'drizzle-orm';
 export type { BatchItem } from 'drizzle-orm/batch';
 export type { DrizzleD1Database } from 'drizzle-orm/d1';
 
 export type { DbSessionStart };
+
+/**
+ * The relations `db.query` is built from for a schema module: its exported `relations` (from
+ * `defineRelations`) when it has one, otherwise every table with no relations between them.
+ */
+export type SchemaRelations<TSchema extends Record<string, unknown>> = string extends keyof TSchema
+  ? EmptyRelations
+  : TSchema extends { relations: infer TRelations extends AnyRelations }
+    ? TRelations
+    : ExtractTablesWithRelations<EmptyRelations, ExtractTablesFromSchema<TSchema>>;
 
 const DEFAULT_BINDING = 'DB';
 
@@ -82,8 +100,8 @@ export function setSession(start: DbSessionStart): void {
 }
 
 /** Read the default request session's bookmark, or that of an explicit D1 client. */
-export function getBookmark<TSchema extends Record<string, unknown>>(
-  client?: DrizzleD1Database<TSchema>,
+export function getBookmark<TRelations extends AnyRelations>(
+  client?: DrizzleD1Database<TRelations>,
 ): D1SessionBookmark | null {
   return sessions.getBookmark((client as object | undefined) === db ? undefined : client);
 }

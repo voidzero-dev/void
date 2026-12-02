@@ -65,10 +65,11 @@ function createProjectRoot(options: {
   config?: Record<string, unknown>;
 }): string {
   const root = mkdtempSync(packageFixturePath(import.meta.dirname, '.tmp-db-seed-'));
-  const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+  // One drizzle-kit 1.0 migration folder.
+  const migrationDir = join(root, 'db', 'migrations', '20241027033320_messages');
+  mkdirSync(migrationDir, { recursive: true });
   writeFileSync(
-    join(migrationsDir, '0000_messages.sql'),
+    join(migrationDir, 'migration.sql'),
     options.migration ??
       `CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,27 +80,6 @@ function createProjectRoot(options: {
   if (options.config) {
     writeFileSync(join(root, 'void.json'), JSON.stringify(options.config));
   }
-  // Keep the journal coherent with the migration file above.
-  writeFileSync(
-    join(migrationsDir, 'meta', '_journal.json'),
-    JSON.stringify(
-      {
-        version: '7',
-        dialect: 'sqlite',
-        entries: [
-          {
-            idx: 0,
-            version: '7',
-            when: 1_730_000_000_000,
-            tag: '0000_messages',
-            breakpoints: true,
-          },
-        ],
-      },
-      null,
-      2,
-    ) + '\n',
-  );
   writeFileSync(join(root, 'db', options.seedFile.name), options.seedFile.content);
   if (options.extraSeedFile) {
     writeFileSync(join(root, 'db', options.extraSeedFile.name), options.extraSeedFile.content);
@@ -113,8 +93,8 @@ function createProjectRoot(options: {
 
 async function readMessages(root: string): Promise<Array<{ id: number; text: string }>> {
   const dbPath = getMiniflareDatabasePath(join(root, '.void'), 'local');
-  const Database = (await import('better-sqlite3')).default;
-  const db = new Database(dbPath, { readonly: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     return db.prepare('SELECT id, text FROM messages ORDER BY id').all() as Array<{
       id: number;
@@ -235,18 +215,18 @@ export const messages = sqliteTable("messages", {
     expect(output.printSuccess).toHaveBeenCalledWith('Seeded from db/seed.ts.');
   });
 
-  it('seeds the columns that database.casing names', async () => {
+  // drizzle-orm 1.0 removed `database.casing`; a snakeCase table names its columns instead.
+  it('seeds the columns that a snakeCase table names', async () => {
     const root = createProjectRoot({
-      config: { database: { casing: 'snake_case' } },
       migration: `CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   text TEXT NOT NULL,
   sent_at INTEGER NOT NULL
 );
 `,
-      schema: `import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+      schema: `import { integer, snakeCase, text } from "drizzle-orm/sqlite-core";
 
-export const messages = sqliteTable("messages", {
+export const messages = snakeCase.table("messages", {
   id: integer().primaryKey({ autoIncrement: true }),
   text: text().notNull(),
   sentAt: integer().notNull(),
@@ -263,9 +243,9 @@ export const messages = sqliteTable("messages", {
 
     await runDbCommand(root, { action: 'seed' });
 
-    const Database = (await import('better-sqlite3')).default;
-    const db = new Database(getMiniflareDatabasePath(join(root, '.void'), 'local'), {
-      readonly: true,
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(getMiniflareDatabasePath(join(root, '.void'), 'local'), {
+      readOnly: true,
     });
     try {
       expect(db.prepare('SELECT text, sent_at FROM messages').all()).toEqual([
@@ -468,7 +448,7 @@ export default async function seed({ db }) {
             paths: {
               'seed-fixture': ['./missing', './fixtures/message.mjs'],
               'seed-*': ['./fixtures/*.d.ts', './fixtures/*.js'],
-              'better-sqlite3': ['./fixtures/not-a-driver.js'],
+              'drizzle-orm/node-sqlite': ['./fixtures/not-a-driver.js'],
             },
           },
         }),

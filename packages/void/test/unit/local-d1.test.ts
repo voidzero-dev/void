@@ -19,10 +19,10 @@ function createRoot(): string {
 }
 
 function writeMigration(root: string): void {
-  const migrationsDir = join(root, 'db', 'migrations');
+  const migrationsDir = join(root, 'db', 'migrations', '20260101000000_users');
   mkdirSync(migrationsDir, { recursive: true });
   writeFileSync(
-    join(migrationsDir, '0001_users.sql'),
+    join(migrationsDir, 'migration.sql'),
     'CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);',
   );
 }

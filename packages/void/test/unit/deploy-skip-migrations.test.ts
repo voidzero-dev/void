@@ -47,7 +47,7 @@ describe('explicit deployment migration opt-out', () => {
         for (const [path, content] of Object.entries({
           'package.json': '{"name":"skip-sql"}',
           'routes/index.ts': 'export const GET = () => "ok";',
-          'db/migrations/0000_notes.sql': 'CREATE TABLE notes (id INTEGER PRIMARY KEY);',
+          'db/migrations/0000_notes/migration.sql': 'CREATE TABLE notes (id INTEGER PRIMARY KEY);',
           'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
           'dist/client/index.html': '<h1>Notes</h1>',
         })) {

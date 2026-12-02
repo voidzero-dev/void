@@ -558,6 +558,47 @@ function toBuildSummary(build: Build) {
   };
 }
 
+type MetadataTx = Parameters<typeof renameProjectMigrations>[0];
+
+/**
+ * Rename the applied-migration names of a project without D1 (PostgreSQL or MySQL), which
+ * live only in platform metadata. Same rules as the D1 path: a pair whose `from` is gone and
+ * `to` exists already landed, a pair with neither is an error, and both is a collision.
+ */
+async function renameMetadataOnlyMigrations(
+  tx: MetadataTx,
+  projectId: string,
+  renames: Array<{ from: string; to: string }>,
+): Promise<{ status: 200 | 400; body: Record<string, unknown> }> {
+  const existing = new Set(await getProjectMigrationNames(tx, projectId));
+  const missing = renames.filter(({ from, to }) => !existing.has(from) && !existing.has(to));
+  if (missing.length > 0) {
+    return {
+      status: 400,
+      body: { error: `migration not found: ${missing.map(({ from }) => from).join(', ')}` },
+    };
+  }
+  const colliding = renames.filter(({ from, to }) => existing.has(from) && existing.has(to));
+  if (colliding.length > 0) {
+    return {
+      status: 400,
+      body: {
+        error: `rename target already exists: ${colliding.map(({ to }) => to).join(', ')}`,
+      },
+    };
+  }
+  const effective = renames.filter(({ from }) => existing.has(from));
+  if (effective.length > 0) {
+    await renameProjectMigrations(tx, projectId, effective);
+    await renameAppliedMigrationsForProject(tx, projectId, effective);
+    for (const { from } of effective) {
+      await invalidateMigrationRenamesForOldName(tx, projectId, from);
+    }
+    await recordMigrationRenames(tx, projectId, effective);
+  }
+  return { status: 200, body: { ok: true } };
+}
+
 const app = new Hono<ApiEnv>()
 
   // List all projects for the current user
@@ -2196,6 +2237,11 @@ const app = new Hono<ApiEnv>()
 
         const resources = await getProjectResources(tx, projectId);
         const d1Resource = resources.find((r) => r.type === 'd1');
+        if (!d1Resource && resources.some((r) => r.type === 'hyperdrive')) {
+          // A PostgreSQL or MySQL project records its applied migrations only in platform
+          // metadata here; its deploy renames the rows in the app database itself.
+          return renameMetadataOnlyMigrations(tx, projectId, body.renames);
+        }
         if (!d1Resource) {
           return { status: 400 as const, body: { error: 'no D1 database found for this project' } };
         }

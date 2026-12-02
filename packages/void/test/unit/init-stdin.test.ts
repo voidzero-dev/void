@@ -299,7 +299,7 @@ it.each([
     existingProject(root);
     const configPath = join(root, 'void.config.ts');
     const config =
-      'export default { database: { dialect: "sqlite", casing: "camelCase" }, compatibilityDate: "2026-01-01" };\n';
+      'export default { database: { dialect: "sqlite" }, compatibilityDate: "2026-01-01" };\n';
     writeFileSync(configPath, config);
     mkdirSync(join(root, '.void'));
     writeFileSync(join(root, '.void/project.json'), JSON.stringify({ platform: saved }));

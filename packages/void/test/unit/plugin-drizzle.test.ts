@@ -239,7 +239,7 @@ function drizzle(config) {
 }
 
 type MySqlDb = {
-  $client: { config: unknown; end(callback: () => void): void };
+  $client: { config: unknown; end(): unknown };
   execute(query: unknown): Promise<unknown>;
 };
 
@@ -431,8 +431,9 @@ describe('drizzlePlugin db typing generation', () => {
     expect(dts).toContain('options?: { session?: DbSessionStart }');
     expect(dts).toContain('export type { DbSessionStart } from "void/_db";');
     expect(dts).toContain('export declare function setSession(');
-    expect(dts).toContain('export declare function getBookmark<TSchema');
-    expect(dts).toContain('): DrizzleD1Database<Schema>;');
+    expect(dts).toContain('export declare function getBookmark<TRelations');
+    // drizzle-orm 1.0 types the database by the schema's relations.
+    expect(dts).toContain('): DrizzleD1Database<Relations>;');
     expect(dts).not.toContain('void/_db-pg');
   });
 
@@ -460,7 +461,7 @@ export const profile = sqliteTable('profile', { id: integer('id').primaryKey() }
       fixture,
       `
 import { integer, sqliteTable } from ${sqliteCore};
-import { db, createDb, setSession, getBookmark, type DbSessionStart, type DrizzleD1Database } from 'void/db';
+import { db, createDb, setSession, getBookmark, type DbSessionStart, type DrizzleD1Database, type SchemaRelations } from 'void/db';
 declare const binding: D1Database;
 declare const bookmark: string;
 const start: DbSessionStart = { bookmark };
@@ -473,7 +474,7 @@ createDb(binding, { session: 'first-unconstrained' });
 const returned: string | null = getBookmark(createDb(binding));
 void returned;
 const otherSchema = { audit: sqliteTable('audit', { sequence: integer('sequence').primaryKey() }) };
-declare const otherClient: DrizzleD1Database<typeof otherSchema>;
+declare const otherClient: DrizzleD1Database<SchemaRelations<typeof otherSchema>>;
 declare const schemalessClient: DrizzleD1Database;
 const bookmarks: Array<D1SessionBookmark | null> = [
   getBookmark(),
@@ -538,7 +539,7 @@ createDb(binding, { session: { bookmark: null } });
     expect(dts).toContain('import type { NodePgDatabase } from "void/_db-pg";');
     expect(dts).toContain('export type { NodePgDatabase } from "void/_db-pg";');
     expect(dts).toContain(
-      `export { sql, eq, ne, gt, gte, lt, lte, and, or, not, desc, asc, like, ilike, notLike, inArray, notInArray, isNull, isNotNull, between, notBetween, exists, notExists, count, sum, avg, min, max } from "void/_db";`,
+      `export { sql, eq, ne, gt, gte, lt, lte, and, or, not, desc, asc, like, ilike, notLike, inArray, notInArray, isNull, isNotNull, between, notBetween, exists, notExists, count, sum, avg, min, max, defineRelations } from "void/_db";`,
     );
   });
 
@@ -551,7 +552,7 @@ createDb(binding, { session: { bookmark: null } });
 
       const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
       expect(dts).toContain(
-        'export type { AnyColumn, SQL, SQLWrapper, BatchItem } from "void/_db";',
+        'export type { AnyColumn, AnyRelations, SQL, SQLWrapper, BatchItem, SchemaRelations } from "void/_db";',
       );
     },
   );
@@ -675,17 +676,13 @@ createDb(binding, { session: { bookmark: null } });
           expect(pool.options).not.toHaveProperty('idleTimeout');
         }
       }
-      // Every request shares one drizzle database, which carries the schema.
-      expect(state.instances).toEqual([
-        dialect === 'postgresql'
-          ? { schema: expect.anything() }
-          : { schema: expect.anything(), mode: 'default' },
-      ]);
+      // Every request shares one drizzle database, which carries the schema's relations.
+      expect(state.instances).toEqual([{ relations: expect.anything() }]);
       if (dialect === 'mysql') {
         expect(state.pools).toHaveLength(7);
         const explicitPool = state.pools.find((pool) => pool.options.uri === explicitOwner);
         expect(explicitPool?.options).toEqual({ uri: explicitOwner, disableEval: true });
-        expect(explicitPool?.drizzleConfig).toEqual({ schema: expect.anything(), mode: 'default' });
+        expect(explicitPool?.drizzleConfig).toEqual({ relations: expect.anything() });
         for (const pool of state.pools) {
           expect(pool.options).toMatchObject({ disableEval: true });
         }
@@ -745,15 +742,18 @@ export const requestPoolConfig = (env) =>
       const harness = (await import(
         `${pathToFileURL(join(root, 'harness.mjs')).href}?test=${crypto.randomUUID()}`
       )) as {
-        createDb(url: string): { $client: { config: MySqlPoolConfig; end(): void } };
+        // drizzle-orm 1.0 builds a mysql2/promise pool; its callback pool holds the config.
+        createDb(url: string): {
+          $client: { pool: { config: MySqlPoolConfig }; end(): Promise<void> };
+        };
         requestPoolConfig(env: Record<string, unknown>): MySqlPoolConfig;
       };
 
       const explicit = harness.createDb('mysql://void@127.0.0.1:9/app').$client;
       try {
-        expect(explicit.config.connectionConfig.disableEval).toBe(true);
+        expect(explicit.pool.config.connectionConfig.disableEval).toBe(true);
       } finally {
-        explicit.end();
+        await explicit.end();
       }
       const request = harness.requestPoolConfig({ DATABASE_URL: 'mysql://void@127.0.0.1:9/app' });
       expect(request.connectionConfig.disableEval).toBe(true);
@@ -803,9 +803,8 @@ export const requestPoolConfig = (env) =>
         await own.execute(sql`select 1`);
         expect(server.openConnections()).toBe(1);
       } finally {
-        await new Promise<void>((resolve) => {
-          own.$client.end(() => resolve());
-        });
+        // drizzle-orm 1.0 gives createDb() a mysql2/promise pool.
+        await own.$client.end();
       }
     } finally {
       vi.useRealTimers();
@@ -876,7 +875,8 @@ export const requestPoolOptions = (env) =>
     const code = loadVirtualModule(plugin.load, '\0virtual:void-db-schema');
     expect(code).toContain('export const db = {};');
     expect(code).toContain(
-      'export { sql, eq, ne, gt, gte, lt, lte, and, or, not, desc, asc, like, ilike, notLike, inArray, notInArray, isNull, isNotNull, between, notBetween, exists, notExists, count, sum, avg, min, max }',
+      // A schema file builds its `relations` export with defineRelations from void/db.
+      'export { sql, eq, ne, gt, gte, lt, lte, and, or, not, desc, asc, like, ilike, notLike, inArray, notInArray, isNull, isNotNull, between, notBetween, exists, notExists, count, sum, avg, min, max, defineRelations }',
     );
     expect(code).not.toContain('requireRuntimeBinding');
   });
@@ -930,7 +930,8 @@ export const requestPoolOptions = (env) =>
     expect(resolved).toBe('\0virtual:void-db');
 
     const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
-    expect(dts).toContain('NodePgDatabase<Record<string, never>>');
+    // Without a schema, the database has drizzle's default: no relations.
+    expect(dts).toContain('export declare const db: NodePgDatabase;');
     expect(dts).not.toContain('@schema');
 
     const tsconfig = JSON.parse(readFileSync(join(root, '.void', 'tsconfig.json'), 'utf8'));
@@ -956,7 +957,11 @@ export const requestPoolOptions = (env) =>
     expect(
       resolveId.call({ environment: { name: 'ssr' } }, 'void/db', undefined, { isEntry: false }),
     ).toBe('\0virtual:void-db');
-    expect(readFileSync(join(root, '.void', 'db.d.ts'), 'utf8')).toContain('Record<string, never>');
+    const dts = readFileSync(join(root, '.void', 'db.d.ts'), 'utf8');
+    expect(dts).toContain(
+      `export declare const db: ${dialect === 'postgresql' ? 'NodePgDatabase' : 'MySql2Database'};`,
+    );
+    expect(dts).not.toContain('@schema');
   });
 
   // Nitro bundles a Nuxt or Analog server build's output with the server routes, and serves

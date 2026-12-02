@@ -190,7 +190,8 @@ export const load = () => ({ storage, kv });`,
         {
           [framework ? 'src/routes/+page.server.ts' : 'app/routes/api/health.ts']:
             'export const GET = () => new Response("ok");',
-          'app/db/migrations/0001_users.sql': 'CREATE TABLE users (id INTEGER PRIMARY KEY);',
+          'app/db/migrations/0001_users/migration.sql':
+            'CREATE TABLE users (id INTEGER PRIMARY KEY);',
         },
         framework,
       );

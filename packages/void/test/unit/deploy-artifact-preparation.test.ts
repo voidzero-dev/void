@@ -120,7 +120,7 @@ it.each([undefined, false, true])(
   async (readReplication) => {
     writeFileSync(
       join(root, 'void.config.ts'),
-      `export default { database: { readReplication: ${readReplication}, casing: 'snake_case' }, inference: { bindings: { db: true } } };`,
+      `export default { database: { readReplication: ${readReplication} }, inference: { bindings: { db: true } } };`,
     );
     const { artifact } = await prepareDeployArtifact(root);
     expect(artifact.manifest.bindings.d1).toEqual(['DB']);

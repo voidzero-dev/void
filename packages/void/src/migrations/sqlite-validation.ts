@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { loadNodeSqlite } from './sqlite.ts';
 
 export class SqliteMigrationError extends Error {
   constructor(name: string, cause: unknown) {
@@ -14,7 +15,7 @@ export class SqliteMigrationError extends Error {
 export async function openMigrationValidationDatabase(
   migrations: Array<{ name: string; sql: string }>,
 ): Promise<DatabaseSync> {
-  const { DatabaseSync } = await import('node:sqlite');
+  const { DatabaseSync } = await loadNodeSqlite();
   // Reject double-quoted missing columns rather than silently copying string literals.
   const db = new DatabaseSync(':memory:', { enableDoubleQuotedStringLiterals: false });
   try {

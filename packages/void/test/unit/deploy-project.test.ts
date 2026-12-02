@@ -566,7 +566,11 @@ describe('generateDeployWrapperIfNeeded', () => {
       'export default { fetch() { return Response.json({ status: 500, unhandled: true, message: "HTTPError" }, { status: 500 }); } };',
     );
     mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-    writeFileSync(join(root, 'db', 'migrations', '001_init.sql'), 'CREATE TABLE users (id INT);');
+    mkdirSync(join(root, 'db', 'migrations', '001_init'), { recursive: true });
+    writeFileSync(
+      join(root, 'db', 'migrations', '001_init', 'migration.sql'),
+      'CREATE TABLE users (id INT);',
+    );
 
     const wrapped = await generateDeployWrapperIfNeeded(root, workerDir, 'index.js', {
       crons: [],

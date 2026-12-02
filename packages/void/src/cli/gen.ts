@@ -5,14 +5,19 @@ import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
-import { collectMigrations, readJournal } from '../migrations/collect.ts';
-import { assertJournalCoherence } from '../migrations/validate.ts';
+import {
+  listMigrationFolders,
+  MIGRATION_FILE,
+  MIGRATION_SNAPSHOT_FILE,
+  migrationName,
+} from '../migrations/collect.ts';
+import { assertMigrationLayout } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { GenArgs } from './gen-args.ts';
 import { log, select, isCancel, cancel } from './interactive-prompts.ts';
 import { printSuccess } from './output.ts';
-import { buildDrizzleKitSpawnEnv, drizzleKitBin } from './yarn-pnp.ts';
+import { buildDrizzleKitSpawnEnv, drizzleKitArgs } from './yarn-pnp.ts';
 
 export async function runGenCommand(root: string, args: GenArgs): Promise<void> {
   console.log();
@@ -62,15 +67,39 @@ export function formatTimestamp(date: Date): string {
   );
 }
 
+/**
+ * A timestamp for a new migration folder: now, but after the newest existing folder, so the
+ * new migration sorts and runs last (as drizzle-kit 1.0 names its folders).
+ */
 function getMigrationTimestamp(migrationsDir: string): string {
   const now = new Date();
+  const newest = listMigrationFolders(migrationsDir).at(-1)?.folder;
+  const newestTime = newest ? parseMigrationTimestamp(newest) : undefined;
+  if (newestTime !== undefined && newestTime >= now.getTime()) {
+    now.setTime(newestTime + 1000);
+  }
   let ts = formatTimestamp(now);
-  // If a file with this timestamp already exists, increment seconds until unique
+  // If a folder with this timestamp already exists, increment seconds until unique
   while (readdirSync(migrationsDir).some((f) => f.startsWith(ts + '_'))) {
     now.setSeconds(now.getSeconds() + 1);
     ts = formatTimestamp(now);
   }
   return ts;
+}
+
+/** The UTC time in a `YYYYMMDDHHMMSS_` folder name, or undefined when it has none. */
+function parseMigrationTimestamp(folder: string): number | undefined {
+  if (folder.length < 15 || folder[14] !== '_') {
+    return undefined;
+  }
+  for (let index = 0; index < 14; index++) {
+    const char = folder[index];
+    if (char < '0' || char > '9') {
+      return undefined;
+    }
+  }
+  const part = (start: number, end: number) => Number(folder.slice(start, end));
+  return Date.UTC(part(0, 4), part(4, 6) - 1, part(6, 8), part(8, 10), part(10, 12), part(12, 14));
 }
 
 function getNextMiddlewareNumber(middlewareDir: string): string {
@@ -493,19 +522,16 @@ function runMigration(root: string, name: string): void {
   const dir = paths.sourceRelative('db/migrations');
   mkdirSync(migrationsDir, { recursive: true });
 
-  // The same preflight as the other db commands, before any write. It runs
-  // before the bundle check so a leftover migrations.js without a journal
-  // gets the partial-state recovery advice.
-  const currentMigrations = collectMigrations(migrationsDir);
+  // The same preflight as the other db commands, before any write.
   try {
-    assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
+    assertMigrationLayout(migrationsDir, paths.sourceRelative);
   } catch (err: unknown) {
     log.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 
-  // Bundled mode needs a matching `m000N` import in migrations.js for every
-  // journal entry, and only drizzle-kit can regenerate that file.
+  // Bundled mode imports every migration from migrations.js, and only drizzle-kit can
+  // regenerate that file.
   const bundlePath = join(migrationsDir, 'migrations.js');
   if (existsSync(bundlePath)) {
     log.error(
@@ -518,70 +544,64 @@ function runMigration(root: string, name: string): void {
     process.exit(1);
   }
 
-  // With journal entries, delegate to `drizzle-kit generate --custom`: it also
-  // snapshots the current schema, so the next `void db generate` does not
-  // re-emit DDL that the custom migration already applies.
-  const existingJournal = readJournal(migrationsDir, paths.sourceRelative);
-  const lastEntry = existingJournal?.entries.at(-1);
-  if (existingJournal && lastEntry) {
-    const metaDir = join(migrationsDir, 'meta');
-    // Use the snapshot named by the last journal tag, not the newest file in
-    // meta/, which may be a stale leftover.
-    const lastSnapshotPrefix = lastEntry.tag.split('_')[0];
-    const prevSnapshotPath = join(metaDir, `${lastSnapshotPrefix}_snapshot.json`);
-    if (!existsSync(prevSnapshotPath)) {
+  // When drizzle-kit manages the migrations, delegate to `drizzle-kit generate --custom`: it
+  // also snapshots the current schema, so the next `void db generate` does not re-emit DDL
+  // that the custom migration already applies.
+  const folders = listMigrationFolders(migrationsDir);
+  const lastSnapshotFolder = folders.filter((entry) => entry.hasSnapshot).at(-1)?.folder;
+  if (lastSnapshotFolder !== undefined) {
+    // The snapshot chain was built for one dialect. Refuse rather than append a snapshot in
+    // another one.
+    const snapshotPath = join(migrationsDir, lastSnapshotFolder, MIGRATION_SNAPSHOT_FILE);
+    let snapshotDialect: unknown;
+    try {
+      snapshotDialect = (JSON.parse(readFileSync(snapshotPath, 'utf8')) as { dialect?: unknown })
+        .dialect;
+    } catch (err) {
       log.error(
-        `${dir}/meta/_journal.json's last entry is \`${lastEntry.tag}\` but the matching snapshot \`${lastSnapshotPrefix}_snapshot.json\` is missing under meta/.`,
+        `${dir}/${lastSnapshotFolder}/${MIGRATION_SNAPSHOT_FILE} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      log.error('Restore it from version control before running `void gen migration`.');
+      process.exit(1);
+    }
+    if (
+      snapshotDialect !== 'sqlite' &&
+      snapshotDialect !== 'postgresql' &&
+      snapshotDialect !== 'mysql'
+    ) {
+      log.error(
+        `${dir}/${lastSnapshotFolder}/${MIGRATION_SNAPSHOT_FILE} has an unsupported dialect: \`${String(snapshotDialect)}\`.`,
       );
       log.error(
-        'Restore the snapshot from version control, or regenerate migrations with `void db generate` before running `void gen migration`.',
+        `void supports \`sqlite\`, \`postgresql\`, and \`mysql\` only. Restore the snapshot from version control, or drop ${dir}/ and regenerate from scratch.`,
+      );
+      process.exit(1);
+    }
+    const configDialect = getDatabaseDialect(readConfig(root));
+    if (configDialect !== snapshotDialect) {
+      log.error(
+        `${dir}/ was generated for ${snapshotDialect}, but void.config.ts is configured for ${configDialect}.`,
+      );
+      log.error(
+        `Generating a new custom migration now would append a snapshot in the wrong dialect. Revert void.config.ts's \`database\` field to ${snapshotDialect}, or drop ${dir}/ and regenerate from scratch.`,
       );
       process.exit(1);
     }
 
     const rollBack = snapshotDrizzleOutputs(migrationsDir);
-    const sqlFilesBefore = new Set(readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')));
-
-    // The existing snapshot chain was built for the journal's dialect. Refuse
-    // rather than append a snapshot in a different dialect.
-    let journalDialect: 'sqlite' | 'postgresql' | 'mysql';
-    if (existingJournal.dialect === 'sqlite') {
-      journalDialect = 'sqlite';
-    } else if (existingJournal.dialect === 'postgresql') {
-      journalDialect = 'postgresql';
-    } else if (existingJournal.dialect === 'mysql') {
-      journalDialect = 'mysql';
-    } else {
-      log.error(
-        `${dir}/meta/_journal.json has an unsupported dialect: \`${existingJournal.dialect}\`.`,
-      );
-      log.error(
-        `void supports \`sqlite\`, \`postgresql\`, and \`mysql\` only. Restore the journal from version control, or drop ${dir}/ and regenerate from scratch.`,
-      );
-      process.exit(1);
-    }
-    const configDialect = getDatabaseDialect(readConfig(root));
-    if (configDialect !== journalDialect) {
-      log.error(
-        `${dir}/meta/_journal.json was generated for ${journalDialect}, but void.config.ts is configured for ${configDialect}.`,
-      );
-      log.error(
-        `Generating a new custom migration now would append a snapshot in the wrong dialect. Revert void.config.ts's \`database\` field to ${journalDialect}, or drop ${dir}/ and regenerate from scratch.`,
-      );
-      process.exit(1);
-    }
+    const foldersBefore = new Set(folders.map((entry) => entry.folder));
     const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
     const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
     const configPath = writeDrizzleConfig(
       root,
-      PLACEHOLDER_DB_URL[journalDialect],
-      journalDialect,
+      PLACEHOLDER_DB_URL[snapshotDialect],
+      snapshotDialect,
       { additionalSchemas },
     );
 
     const result = spawnSync(
       process.execPath,
-      [drizzleKitBin, 'generate', '--config', configPath, '--custom', '--name', name],
+      drizzleKitArgs(root, ['generate', '--config', configPath, '--custom', '--name', name]),
       {
         cwd: root,
         stdio: 'pipe',
@@ -605,20 +625,19 @@ function runMigration(root: string, name: string): void {
       process.exit(1);
     }
 
-    const newSqlFile = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .find((f) => !sqlFilesBefore.has(f));
-    if (newSqlFile) {
-      log.step(`Created ${dir}/${newSqlFile}`);
+    const created = listMigrationFolders(migrationsDir).find(
+      (entry) => !foldersBefore.has(entry.folder),
+    );
+    if (created) {
+      log.step(`Created ${dir}/${migrationName(created.folder)}`);
     }
 
-    printSuccess('Migration created and journal updated.');
+    printSuccess('Migration created with its drizzle-kit snapshot.');
     return;
   }
 
-  const timestamp = getMigrationTimestamp(migrationsDir);
-  const tag = `${timestamp}_${name}`;
-  const filePath = join(migrationsDir, `${tag}.sql`);
+  const folder = `${getMigrationTimestamp(migrationsDir)}_${name}`;
+  const filePath = join(migrationsDir, folder, MIGRATION_FILE);
 
   if (writeIfNotExists(filePath, `-- ${name}\n`)) {
     printSuccess('Migration created.');

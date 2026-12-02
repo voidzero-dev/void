@@ -482,6 +482,7 @@ describe('provisionCloudflareResources — D1', () => {
         database_name: 'myapp-db',
         database_id: uuid('created'),
         migrations_dir: './db/migrations',
+        migrations_pattern: './db/migrations/*/migration.sql',
       },
     ]);
     expect(result.resources).toEqual([
@@ -513,6 +514,7 @@ describe('provisionCloudflareResources — D1', () => {
       database_name: 'myapp-db',
       database_id: uuid('db1'),
       migrations_dir: './db/migrations',
+      migrations_pattern: './db/migrations/*/migration.sql',
     });
     expect(result.resources).toEqual([
       { kind: 'd1', binding: 'DB', name: 'myapp-db', action: 'reused', id: uuid('db1') },
@@ -546,6 +548,7 @@ describe('provisionCloudflareResources — D1', () => {
         database_name: 'myapp-db',
         database_id: uuid('existing'),
         migrations_dir: './db/migrations',
+        migrations_pattern: './db/migrations/*/migration.sql',
       },
     ]);
     expect(result.resources).toEqual([

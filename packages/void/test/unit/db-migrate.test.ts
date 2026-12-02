@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -108,30 +108,11 @@ function infoMessagesWithoutColor(): Array<string> {
 function createProjectRoot(migrations: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'void-db-migrate-'));
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-
-  const entries: Array<{
-    idx: number;
-    version: string;
-    when: number;
-    tag: string;
-    breakpoints: boolean;
-  }> = [];
-  let idx = 0;
+  mkdirSync(migrationsDir, { recursive: true });
   for (const [name, sql] of Object.entries(migrations)) {
+    mkdirSync(dirname(join(migrationsDir, name)), { recursive: true });
     writeFileSync(join(migrationsDir, name), sql);
-    entries.push({
-      idx: idx++,
-      version: '7',
-      when: Date.now(),
-      tag: name.replace(/\.sql$/, ''),
-      breakpoints: true,
-    });
   }
-  writeFileSync(
-    join(migrationsDir, 'meta', '_journal.json'),
-    JSON.stringify({ version: '7', dialect: 'sqlite', entries }),
-  );
 
   roots.push(root);
   return root;
@@ -140,40 +121,12 @@ function createProjectRoot(migrations: Record<string, string>): string {
 function createPgProjectRoot(migrations: Record<string, string>): string {
   const root = createProjectRoot(migrations);
   writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }, null, 2) + '\n');
-  writeFileSync(
-    join(root, 'db', 'migrations', 'meta', '_journal.json'),
-    JSON.stringify({
-      version: '7',
-      dialect: 'postgresql',
-      entries: Object.keys(migrations).map((name, idx) => ({
-        idx,
-        version: '7',
-        when: Date.now(),
-        tag: name.replace(/\.sql$/, ''),
-        breakpoints: true,
-      })),
-    }),
-  );
   return root;
 }
 
 function createMySqlProjectRoot(migrations: Record<string, string>): string {
   const root = createProjectRoot(migrations);
   writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }, null, 2) + '\n');
-  writeFileSync(
-    join(root, 'db', 'migrations', 'meta', '_journal.json'),
-    JSON.stringify({
-      version: '7',
-      dialect: 'mysql',
-      entries: Object.keys(migrations).map((name, idx) => ({
-        idx,
-        version: '7',
-        when: Date.now(),
-        tag: name.replace(/\.sql$/, ''),
-        breakpoints: true,
-      })),
-    }),
-  );
   return root;
 }
 
@@ -243,7 +196,7 @@ describe('void db migrate', () => {
 
   it('fails before applying a pending destructive migration without pragma', async () => {
     const root = createProjectRoot({
-      '001_drop_users.sql': 'DROP TABLE users;',
+      '001_drop_users/migration.sql': 'DROP TABLE users;',
     });
 
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow('process.exit:1');
@@ -251,15 +204,17 @@ describe('void db migrate', () => {
     expect(mockLog.error).toHaveBeenCalledWith(
       expect.stringContaining('Destructive migrations detected without pragma'),
     );
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('001_drop_users.sql'));
+    expect(mockLog.error).toHaveBeenCalledWith(
+      expect.stringContaining('001_drop_users/migration.sql'),
+    );
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
   it("allows a pragma'd destructive migration to apply locally", async () => {
     const root = createProjectRoot({
-      '001_drop_users.sql': '-- void:allow-destructive\nDROP TABLE users;',
+      '001_drop_users/migration.sql': '-- void:allow-destructive\nDROP TABLE users;',
     });
-    mockRunMigrations.mockResolvedValue(['001_drop_users.sql']);
+    mockRunMigrations.mockResolvedValue(['001_drop_users/migration.sql']);
 
     await runDbCommand(root, { action: 'migrate' });
 
@@ -273,10 +228,10 @@ describe('void db migrate', () => {
 
   it('does not block reruns because of already applied destructive history', async () => {
     const root = createProjectRoot({
-      '001_drop_users.sql': 'DROP TABLE users;',
+      '001_drop_users/migration.sql': 'DROP TABLE users;',
     });
     mockGetAppliedMigrations.mockResolvedValue([
-      { name: '001_drop_users.sql', applied_at: '2026-03-10T00:00:00.000Z' },
+      { name: '001_drop_users/migration.sql', applied_at: '2026-03-10T00:00:00.000Z' },
     ]);
 
     await runDbCommand(root, { action: 'migrate' });
@@ -286,17 +241,15 @@ describe('void db migrate', () => {
     expect(mockLog.error).not.toHaveBeenCalled();
   });
 
-  it('rejects Drizzle Kit 1.0 folders for D1', async () => {
+  it('refuses the drizzle-kit 0.x layout and points to void db upgrade', async () => {
     const root = createProjectRoot({});
-    const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
-    mkdirSync(folder);
-    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
-    writeFileSync(join(folder, 'snapshot.json'), '{}');
+    writeFileSync(
+      join(root, 'db', 'migrations', '0000_create_users.sql'),
+      'CREATE TABLE users (id integer PRIMARY KEY);',
+    );
 
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
-      "db: Unsupported nested migration folder '" +
-        toSlash(folder) +
-        "'. Void migrations use flat .sql files from drizzle-kit 0.x.",
+      'db: db/migrations/ uses the drizzle-kit 0.x migration layout (a flat file such as db/migrations/0000_create_users.sql). Run `void db upgrade`',
     );
     expect(mockGetAppliedMigrations).not.toHaveBeenCalled();
     expect(mockRunMigrations).not.toHaveBeenCalled();
@@ -304,7 +257,7 @@ describe('void db migrate', () => {
 
   it('rejects remote migrate for PostgreSQL before falling through to the D1 endpoint', async () => {
     const root = createPgProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id text primary key);',
     });
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
@@ -320,7 +273,7 @@ describe('void db migrate', () => {
 
   it('refuses remote D1 migrate when the binding has no migrations_dir', async () => {
     const root = createProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id integer primary key);',
     });
     writeFileSync(
       join(root, 'wrangler.jsonc'),
@@ -338,7 +291,8 @@ describe('void db migrate', () => {
     );
     // Cloudflare's default folder holds SQL that Void never checked.
     mkdirSync(join(root, 'migrations'));
-    writeFileSync(join(root, 'migrations', '0001_legacy.sql'), 'DROP TABLE users;');
+    mkdirSync(join(root, 'migrations', '0001_legacy'), { recursive: true });
+    writeFileSync(join(root, 'migrations', '0001_legacy', 'migration.sql'), 'DROP TABLE users;');
     selectCloudflare(root);
     mockReadCloudflareD1Migrations.mockResolvedValue([]);
 
@@ -352,11 +306,11 @@ describe('void db migrate', () => {
 
   it('applies pending PostgreSQL migrations directly for a Cloudflare target', async () => {
     const root = createPgProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id text primary key);',
     });
     selectCloudflare(root);
     process.env.DATABASE_URL = 'postgresql://example.test/app';
-    mockRunPgMigrations.mockResolvedValue(['001_create_users.sql']);
+    mockRunPgMigrations.mockResolvedValue(['001_create_users/migration.sql']);
 
     await runDbCommand(root, { action: 'migrate', remote: true });
 
@@ -370,11 +324,11 @@ describe('void db migrate', () => {
 
   it('applies pending MySQL migrations directly for a Cloudflare target', async () => {
     const root = createMySqlProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id varchar(255) primary key);',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id varchar(255) primary key);',
     });
     selectCloudflare(root);
     process.env.DATABASE_URL = 'mysql://example.test/app';
-    mockRunMySqlMigrations.mockResolvedValue(['001_create_users.sql']);
+    mockRunMySqlMigrations.mockResolvedValue(['001_create_users/migration.sql']);
 
     await runDbCommand(root, { action: 'migrate', remote: true });
 
@@ -388,11 +342,11 @@ describe('void db migrate', () => {
 
   it('reads direct Cloudflare PostgreSQL migration status from DATABASE_URL', async () => {
     const root = createPgProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id text primary key);',
     });
     selectCloudflare(root);
     process.env.DATABASE_URL = 'postgresql://example.test/app';
-    mockGetPgAppliedMigrations.mockResolvedValue(['001_create_users.sql']);
+    mockGetPgAppliedMigrations.mockResolvedValue(['001_create_users/migration.sql']);
 
     await runDbCommand(root, { action: 'status' });
 
@@ -401,17 +355,17 @@ describe('void db migrate', () => {
       expect.stringContaining('DATABASE_URL not found in .env'),
     );
     expect(infoMessagesWithoutColor()).toContain(
-      '  001_create_users.sql  local: unknown  remote: applied',
+      '  001_create_users/migration.sql  local: unknown  remote: applied',
     );
   });
 
   it('reads direct Cloudflare MySQL migration status from DATABASE_URL', async () => {
     const root = createMySqlProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id varchar(255) primary key);',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id varchar(255) primary key);',
     });
     selectCloudflare(root);
     process.env.DATABASE_URL = 'mysql://example.test/app';
-    mockGetMySqlAppliedMigrations.mockResolvedValue(['001_create_users.sql']);
+    mockGetMySqlAppliedMigrations.mockResolvedValue(['001_create_users/migration.sql']);
 
     await runDbCommand(root, { action: 'status' });
 
@@ -420,18 +374,21 @@ describe('void db migrate', () => {
       expect.stringContaining('DATABASE_URL not found in .env'),
     );
     expect(infoMessagesWithoutColor()).toContain(
-      '  001_create_users.sql  local: unknown  remote: applied',
+      '  001_create_users/migration.sql  local: unknown  remote: applied',
     );
   });
 
   it('counts pending files, not tracked names, in the status summary', async () => {
     // Another branch applied 002 and 003, which are not on disk here.
     const root = createProjectRoot({
-      '001_a.sql': 'CREATE TABLE a (id integer);',
-      '004_d.sql': 'CREATE TABLE d (id integer);',
+      '001_a/migration.sql': 'CREATE TABLE a (id integer);',
+      '004_d/migration.sql': 'CREATE TABLE d (id integer);',
     });
     mockGetAppliedMigrations.mockResolvedValue(
-      ['001_a.sql', '002_b.sql', '003_c.sql'].map((name) => ({ name, applied_at: '' })),
+      ['001_a/migration.sql', '002_b/migration.sql', '003_c/migration.sql'].map((name) => ({
+        name,
+        applied_at: '',
+      })),
     );
 
     await runDbCommand(root, { action: 'status' });
@@ -439,27 +396,27 @@ describe('void db migrate', () => {
     expect(mockOutro).toHaveBeenCalledWith('2 migrations, 1 pending locally');
   });
 
-  it('names journal drift under sourceDir', async () => {
+  it('names a migration without a drizzle-kit snapshot under sourceDir', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-db-migrate-'));
     roots.push(root);
     writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }, null, 2) + '\n');
     const migrationsDir = join(root, 'src', 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    writeFileSync(join(migrationsDir, '0000_init.sql'), 'CREATE TABLE a (id integer);');
-    writeFileSync(join(migrationsDir, '0001_orphan.sql'), 'CREATE TABLE b (id integer);');
+    mkdirSync(join(migrationsDir, '0000_init'), { recursive: true });
     writeFileSync(
-      join(migrationsDir, 'meta', '_journal.json'),
-      JSON.stringify({
-        version: '7',
-        dialect: 'sqlite',
-        entries: [{ idx: 0, version: '7', when: 0, tag: '0000_init', breakpoints: true }],
-      }),
+      join(migrationsDir, '0000_init', 'migration.sql'),
+      'CREATE TABLE a (id integer);',
+    );
+    writeFileSync(join(migrationsDir, '0000_init', 'snapshot.json'), '{}');
+    mkdirSync(join(migrationsDir, '0001_orphan'), { recursive: true });
+    writeFileSync(
+      join(migrationsDir, '0001_orphan', 'migration.sql'),
+      'CREATE TABLE b (id integer);',
     );
 
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow('process.exit:1');
 
     expect(mockLog.error).toHaveBeenCalledWith(
-      expect.stringContaining('  - src/db/migrations/0001_orphan.sql'),
+      expect.stringContaining('  - src/db/migrations/0001_orphan/migration.sql'),
     );
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
@@ -472,8 +429,8 @@ describe('void db restore', () => {
 
   function d1Project(select = true): string {
     const root = createProjectRoot({
-      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
-      '002_add_email.sql': 'ALTER TABLE users ADD email text;',
+      '001_create_users/migration.sql': 'CREATE TABLE users (id integer primary key);',
+      '002_add_email/migration.sql': 'ALTER TABLE users ADD email text;',
     });
     writeFileSync(
       join(root, 'wrangler.jsonc'),
@@ -516,7 +473,7 @@ describe('void db restore', () => {
   it('restores the configured D1 database and names the migrations the next deploy reapplies', async () => {
     const root = d1Project();
     mockRestoreCloudflareD1Database.mockResolvedValue(previous);
-    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql']);
+    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users/migration.sql']);
 
     await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
 
@@ -529,7 +486,7 @@ describe('void db restore', () => {
     );
     expect(mockLog.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        'The remote database does not have these migrations applied: 002_add_email.sql. ' +
+        'The remote database does not have these migrations applied: 002_add_email/migration.sql. ' +
           'The next `void deploy` applies them.',
       ),
     );
@@ -614,7 +571,10 @@ describe('void db restore', () => {
   it('restores from a fresh checkout whose Cloudflare config names the D1 database', async () => {
     const root = d1Project(false);
     mockRestoreCloudflareD1Database.mockResolvedValue(undefined);
-    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql', '002_add_email.sql']);
+    mockReadCloudflareD1Migrations.mockResolvedValue([
+      '001_create_users/migration.sql',
+      '002_add_email/migration.sql',
+    ]);
 
     await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
 
@@ -633,7 +593,7 @@ describe('void db restore', () => {
   it('restores after a one-off Cloudflare deploy when --platform cloudflare is passed', async () => {
     const root = savedOnVoid();
     mockRestoreCloudflareD1Database.mockResolvedValue(previous);
-    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql']);
+    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users/migration.sql']);
 
     await runDbCommand(root, {
       action: 'restore',

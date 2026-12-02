@@ -44,8 +44,8 @@ const dbItems = [
       {
         name: "migrations/",
         children: [
-          { name: "20260410161500_*.sql" },
-          { name: "20260410161501_*.sql" },
+          { name: "20260410161500_*/", description: "migration.sql and snapshot.json" },
+          { name: "20260410161501_*/", description: "migration.sql and snapshot.json" },
         ],
       },
     ],

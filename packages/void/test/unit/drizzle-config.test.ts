@@ -16,8 +16,24 @@ import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { validateAuthMigrationSchema } from '../../src/cli/deploy-migrations.ts';
-import { withPrivateDrizzleConfig, writeDrizzleConfig } from '../../src/drizzle/config.ts';
+import { drizzleKitArgs } from '../../src/cli/yarn-pnp.ts';
+import {
+  readDrizzleConfigFile,
+  withPrivateDrizzleConfig,
+  writeDrizzleConfig,
+} from '../../src/drizzle/config.ts';
 import { collectMigrations } from '../../src/migrations/collect.ts';
+
+type WrittenConfig = {
+  dialect: string;
+  schema: unknown;
+  out: string;
+  dbCredentials: { url: string };
+};
+
+function readWrittenConfig(path: string): WrittenConfig {
+  return readDrizzleConfigFile(path) as WrittenConfig;
+}
 
 describe('writeDrizzleConfig', () => {
   let root: string;
@@ -33,27 +49,23 @@ describe('writeDrizzleConfig', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('writes a valid JSON config to .void/', () => {
+  it('writes an ES module config to .void/', () => {
     const configPath = writeDrizzleConfig(root, '/tmp/test.sqlite');
-    expect(configPath).toBe(toSlash(join(root, '.void', 'drizzle.config.json')));
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect(configPath).toBe(toSlash(join(root, '.void', 'drizzle.config.mjs')));
+    expect(readFileSync(configPath, 'utf8').startsWith('export default {')).toBe(true);
+    const config = readWrittenConfig(configPath);
     expect(config.dialect).toBe('sqlite');
     expect(config.schema).toBe('./db/schema.ts');
     expect(config.out).toBe('./db/migrations');
     expect(config.dbCredentials.url).toBe('/tmp/test.sqlite');
-    expect(config.migrations).toEqual({ prefix: 'timestamp' });
+    // drizzle-kit 1.0 names each migration folder by timestamp, and has no casing option.
+    expect(config).not.toHaveProperty('migrations');
     expect(config).not.toHaveProperty('casing');
-  });
-
-  it.each(['snake_case', 'camelCase'])('passes database.casing %s to drizzle-kit', (casing) => {
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { dialect: 'pg', casing } }));
-    const configPath = writeDrizzleConfig(root, 'postgresql://dummy', 'postgresql');
-    expect(JSON.parse(readFileSync(configPath, 'utf8')).casing).toBe(casing);
   });
 
   it('generates PostgreSQL config', () => {
     const configPath = writeDrizzleConfig(root, 'postgresql://localhost/test', 'postgresql');
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = readWrittenConfig(configPath);
     expect(config.dialect).toBe('postgresql');
     expect(config.schema).toBe('./db/schema.ts');
     expect(config.out).toBe('./db/migrations');
@@ -62,7 +74,7 @@ describe('writeDrizzleConfig', () => {
 
   it('generates MySQL config', () => {
     const configPath = writeDrizzleConfig(root, 'mysql://localhost/test', 'mysql');
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = readWrittenConfig(configPath);
     expect(config.dialect).toBe('mysql');
     expect(config.schema).toBe('./db/schema.ts');
     expect(config.dbCredentials.url).toBe('mysql://localhost/test');
@@ -76,7 +88,7 @@ describe('writeDrizzleConfig', () => {
       additionalSchemas: [authSchema],
     });
 
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = readWrittenConfig(configPath);
     expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
   });
 
@@ -89,7 +101,7 @@ describe('writeDrizzleConfig', () => {
       additionalSchemas: [authSchema],
     });
 
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = readWrittenConfig(configPath);
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
   });
 });
@@ -111,7 +123,7 @@ describe('withPrivateDrizzleConfig', () => {
   it('passes a config outside the project that holds the database URL', () => {
     const result = withPrivateDrizzleConfig(root, dbUrl, 'postgresql', (configPath) => {
       expect(relative(root, configPath).startsWith('..')).toBe(true);
-      const config = JSON.parse(readFileSync(configPath, 'utf8'));
+      const config = readWrittenConfig(configPath);
       expect(config.dbCredentials.url).toBe(dbUrl);
       expect(config.dialect).toBe('postgresql');
       expect(config.schema).toBe('./db/schema.ts');
@@ -120,6 +132,7 @@ describe('withPrivateDrizzleConfig', () => {
     });
     expect(result).toBe('ran');
     expect(existsSync(join(root, '.void', 'drizzle.config.json'))).toBe(false);
+    expect(existsSync(join(root, '.void', 'drizzle.config.mjs'))).toBe(false);
   });
 
   it.skipIf(process.platform === 'win32')('writes the config readable by the owner only', () => {
@@ -191,11 +204,10 @@ describe('withPrivateDrizzleConfig', () => {
 });
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
-const drizzleKitBin = join(fileURLToPath(import.meta.resolve('drizzle-kit')), '..', 'bin.cjs');
 
 // Real drizzle-kit processes; Windows CI can take over five seconds for one.
 describe(
-  'drizzle-kit generate with database.casing',
+  'drizzle-kit generate with snakeCase.table',
   {
     timeout: process.platform === 'win32' ? 30_000 : 10_000,
   },
@@ -221,7 +233,7 @@ describe(
         dialect,
         { additionalSchemas },
       );
-      execFileSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
+      execFileSync(process.execPath, drizzleKitArgs(root, ['generate', '--config', configPath]), {
         cwd: root,
         stdio: 'pipe',
       });
@@ -229,15 +241,12 @@ describe(
     }
 
     it('names PostgreSQL columns without a name in snake_case', () => {
-      writeFileSync(
-        join(root, 'void.json'),
-        JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }),
-      );
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { dialect: 'pg' } }));
       writeFileSync(
         join(root, 'db', 'schema.ts'),
         [
-          'import { pgTable, serial, timestamp } from "drizzle-orm/pg-core";',
-          'export const posts = pgTable("posts", {',
+          'import { serial, snakeCase, timestamp } from "drizzle-orm/pg-core";',
+          'export const posts = snakeCase.table("posts", {',
           '  id: serial().primaryKey(),',
           '  createdAt: timestamp().notNull(),',
           '});',
@@ -252,15 +261,12 @@ describe(
     });
 
     it('keeps the Better Auth column names that the auth schema declares', async () => {
-      writeFileSync(
-        join(root, 'void.json'),
-        JSON.stringify({ database: { casing: 'snake_case' } }),
-      );
+      writeFileSync(join(root, 'void.json'), JSON.stringify({}));
       writeFileSync(
         join(root, 'db', 'schema.ts'),
         [
-          'import { integer, sqliteTable } from "drizzle-orm/sqlite-core";',
-          'export const posts = sqliteTable("posts", {',
+          'import { integer, snakeCase } from "drizzle-orm/sqlite-core";',
+          'export const posts = snakeCase.table("posts", {',
           '  id: integer().primaryKey(),',
           '  createdAt: integer().notNull(),',
           '});',

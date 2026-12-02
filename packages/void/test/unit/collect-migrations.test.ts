@@ -1,9 +1,12 @@
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { toSlash } from 'pathslash';
+import { dirname, join } from 'node:path';
 import { describe, it, expect } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
-import { assertFlatMigrationLayout, collectMigrations } from '../../src/migrations/collect.ts';
+import {
+  collectMigrations,
+  findLegacyMigrationLayout,
+  listStrayMigrationFiles,
+} from '../../src/migrations/collect.ts';
 
 const TMP_DIR = packageFixturePath(import.meta.dirname, '.tmp-collect-test');
 
@@ -11,6 +14,7 @@ function setup(files: Record<string, string>) {
   rmSync(TMP_DIR, { recursive: true, force: true });
   mkdirSync(TMP_DIR, { recursive: true });
   for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(TMP_DIR, name)), { recursive: true });
     writeFileSync(join(TMP_DIR, name), content);
   }
 }
@@ -25,49 +29,54 @@ describe('collectMigrations', () => {
     expect(result).toEqual([]);
   });
 
-  it('collects and sorts .sql files', () => {
+  it('collects the migration folders sorted by name, each named <folder>/migration.sql', () => {
     setup({
-      '002_second.sql': 'CREATE TABLE b;',
-      '001_first.sql': 'CREATE TABLE a;',
-      '003_third.sql': 'CREATE TABLE c;',
+      '20260102000000_second/migration.sql': 'CREATE TABLE b;',
+      '20260101000000_first/migration.sql': 'CREATE TABLE a;',
+      '20260101000000_first/snapshot.json': '{}',
+      '20260103000000_third/migration.sql': 'CREATE TABLE c;',
     });
 
     const result = collectMigrations(TMP_DIR);
-    expect(result).toHaveLength(3);
-    expect(result[0].name).toBe('001_first.sql');
-    expect(result[1].name).toBe('002_second.sql');
-    expect(result[2].name).toBe('003_third.sql');
+    expect(result.map(({ name }) => name)).toEqual([
+      '20260101000000_first/migration.sql',
+      '20260102000000_second/migration.sql',
+      '20260103000000_third/migration.sql',
+    ]);
     expect(result[0].sql).toBe('CREATE TABLE a;');
 
     cleanup();
   });
 
-  it('ignores non-.sql files and unrelated subdirectories', () => {
+  it('ignores other files, seed.sql and folders without migration.sql', () => {
     setup({
-      '001_create.sql': 'CREATE TABLE a;',
+      '20260101000000_create/migration.sql': 'CREATE TABLE a;',
       'README.md': '# Migrations',
-      'notes.txt': 'some notes',
+      'seed.sql': 'INSERT INTO a VALUES (1);',
+      'notes/readme.txt': 'some notes',
     });
-    mkdirSync(join(TMP_DIR, 'meta'));
-    writeFileSync(join(TMP_DIR, 'meta', '_journal.json'), '{}');
 
     const result = collectMigrations(TMP_DIR);
-    expect(result).toHaveLength(1);
-    expect(result[0].name).toBe('001_create.sql');
+    expect(result.map(({ name }) => name)).toEqual(['20260101000000_create/migration.sql']);
+    expect(listStrayMigrationFiles(TMP_DIR)).toEqual([]);
 
     cleanup();
   });
 
-  it('checks for nested folders separately from collecting flat migrations', () => {
-    setup({ '001_create.sql': 'CREATE TABLE a;' });
+  it('refuses the drizzle-kit 0.x layout and points to void db upgrade', () => {
+    setup({
+      '001_create.sql': 'CREATE TABLE a;',
+      'meta/_journal.json': '{}',
+      'meta/0000_snapshot.json': '{}',
+    });
     try {
-      const folder = join(TMP_DIR, '20261127010000_nested');
-      mkdirSync(folder);
-      writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE b;');
-
-      expect(collectMigrations(TMP_DIR).map(({ name }) => name)).toEqual(['001_create.sql']);
-      expect(() => assertFlatMigrationLayout(TMP_DIR)).toThrow(
-        "Unsupported nested migration folder '" + toSlash(folder) + "'",
+      expect(findLegacyMigrationLayout(TMP_DIR)).toEqual({
+        sqlFiles: ['001_create.sql'],
+        journal: true,
+        snapshots: ['0000_snapshot.json'],
+      });
+      expect(() => collectMigrations(TMP_DIR)).toThrow(
+        'db: db/migrations/ uses the drizzle-kit 0.x migration layout (a flat file such as db/migrations/001_create.sql, db/migrations/meta/_journal.json). Run `void db upgrade` once',
       );
     } finally {
       cleanup();
@@ -81,16 +90,10 @@ describe('collectMigrations', () => {
     cleanup();
   });
 
-  it('excludes seed.sql', () => {
-    setup({
-      '001_create.sql': 'CREATE TABLE a;',
-      'seed.sql': 'INSERT INTO a VALUES (1);',
-    });
-
-    const result = collectMigrations(TMP_DIR);
-    expect(result).toHaveLength(1);
-    expect(result[0].name).toBe('001_create.sql');
-
+  it('treats seed.sql alone as no legacy layout', () => {
+    setup({ 'seed.sql': 'INSERT INTO a VALUES (1);' });
+    expect(findLegacyMigrationLayout(TMP_DIR)).toBeUndefined();
+    expect(collectMigrations(TMP_DIR)).toEqual([]);
     cleanup();
   });
 });

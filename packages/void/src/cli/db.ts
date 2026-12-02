@@ -1,38 +1,28 @@
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { basename, dirname, extname, join, relative, resolve } from 'pathslash';
 import type { QueryResult } from 'pg';
-import {
-  readConfig,
-  getDatabaseCasing,
-  getDatabaseDialect,
-  resolveBindingNames,
-} from '../config.ts';
-import type { DatabaseCasing, DatabaseDialect } from '../config.ts';
+import { readConfig, getDatabaseDialect, resolveBindingNames } from '../config.ts';
+import type { DatabaseDialect } from '../config.ts';
 import type { DatabaseProviderAdapter } from '../database-provider.ts';
 import { resolveLocalD1Target } from '../local-d1.ts';
 import type { LocalD1Target } from '../local-d1.ts';
 import {
-  assertFlatMigrationLayout,
+  assertCurrentMigrationLayout,
+  assertNoUnrenamedMigrations,
   collectMigrations,
-  readJournal,
-  stripSqlExt,
-  writeJournal,
+  findUnrenamedMigrations,
 } from '../migrations/collect.ts';
 import type { MySqlClient } from '../migrations/runner-mysql.ts';
-import type { SqliteDatabase, SqliteStatement } from '../migrations/runner.ts';
-import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
+import {
+  formatSqliteBlob,
+  prepareSingleSqliteStatement,
+  sqliteStatementReturnsRows,
+} from '../migrations/sqlite.ts';
+import { assertMigrationLayout, validateMigrations } from '../migrations/validate.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import type { SeedFn } from '../runtime/db/seed.ts';
@@ -68,12 +58,11 @@ import {
   quoteSqlString,
 } from './db-export-sequences.ts';
 import type { SeedModuleImporter } from './db-seed-loader.ts';
-import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
 import { Buffer } from './node-buffer.ts';
 import { printSuccess, dim, formatCount, formatUrl, getErrorMessage, pc } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
-import { drizzleKitBin } from './yarn-pnp.ts';
+import { drizzleKitArgs } from './yarn-pnp.ts';
 
 const DEFAULT_SEED_FILES = [
   'db/seed.ts',
@@ -97,12 +86,12 @@ export function getLocalD1Target(root: string): LocalD1Target {
   });
 }
 
-function configuredD1Binding(root: string): string {
+export function configuredD1Binding(root: string): string {
   return resolveBindingNames(readConfig(root).inference?.bindings)?.d1 ?? 'DB';
 }
 
-function runDrizzleKit(root: string, args: Array<string>): void {
-  execFileSync(process.execPath, [drizzleKitBin, ...args], {
+export function runDrizzleKit(root: string, args: Array<string>): void {
+  execFileSync(process.execPath, drizzleKitArgs(root, args), {
     cwd: root,
     stdio: 'inherit',
   });
@@ -140,7 +129,7 @@ type SeedTarget = {
   path: string;
 };
 
-type PgClient = {
+export type PgClient = {
   end(): Promise<void>;
   query<T extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
@@ -158,7 +147,10 @@ function getLocalDatabaseUrl(root: string, dialect: 'postgresql' | 'mysql'): str
   return url;
 }
 
-async function withPgClient<T>(root: string, fn: (client: PgClient) => Promise<T>): Promise<T> {
+export async function withPgClient<T>(
+  root: string,
+  fn: (client: PgClient) => Promise<T>,
+): Promise<T> {
   const url = getLocalDatabaseUrl(root, 'postgresql');
   const { Client } = await import('pg');
   const client = new Client({ connectionString: url });
@@ -170,7 +162,7 @@ async function withPgClient<T>(root: string, fn: (client: PgClient) => Promise<T
   }
 }
 
-async function withMySqlClient<T>(
+export async function withMySqlClient<T>(
   root: string,
   fn: (client: MySqlClient) => Promise<T>,
   options: { textValues?: boolean } = {},
@@ -223,13 +215,10 @@ export async function runDbCommand(
 
   const config = readConfig(root);
   const dialect = getDatabaseDialect(config);
-  if (
-    args.action === 'migrate' ||
-    args.action === 'status' ||
-    args.action === 'reset' ||
-    args.action === 'seed'
-  ) {
-    assertFlatMigrationLayout(resolveProjectPaths(root, config).migrationsDir);
+  // Every command but the upgrade itself needs the drizzle-kit 1.0 layout.
+  if (args.action !== 'upgrade') {
+    const paths = resolveProjectPaths(root, config);
+    assertCurrentMigrationLayout(paths.migrationsDir, paths.sourceRelative('db/migrations'));
   }
 
   if (args.action === 'push') {
@@ -254,8 +243,9 @@ export async function runDbCommand(
     await runConnect(root, dialect, args);
   } else if (args.action === 'restore') {
     await runRestore(root, dialect, args);
-  } else if (args.action === 'rename-migrations') {
-    await runRenameMigrations(root, dialect);
+  } else if (args.action === 'upgrade') {
+    const { runDbUpgrade } = await import('./db-upgrade.ts');
+    await runDbUpgrade(root, dialect);
   } else {
     await runExport(root, args, dialect);
   }
@@ -459,13 +449,20 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   printSuccess('Migration generation complete.');
 }
 
+function migrationStatus(applied: Set<string>, oldNames: Set<string>, name: string): string {
+  if (applied.has(name)) {
+    return pc.green('applied');
+  }
+  return pc.yellow(oldNames.has(name) ? 'applied under its 0.x name' : 'pending');
+}
+
 async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> {
   const paths = readProjectPaths(root);
   const migrationsDir = paths.migrationsDir;
   const allMigrations = collectMigrations(migrationsDir);
 
   try {
-    assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
+    assertMigrationLayout(migrationsDir, paths.sourceRelative);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);
@@ -545,6 +542,14 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
 
   const remoteSet = remoteApplied ? new Set(remoteApplied.map((m) => m.name)) : null;
 
+  // A database that still records drizzle-kit 0.x names has these migrations applied, not
+  // pending: `void db upgrade` renames the records.
+  const localOldNames = new Set(
+    localApplied ? findUnrenamedMigrations(migrationsDir, localApplied).map((r) => r.to) : [],
+  );
+  const remoteOldNames = new Set(
+    remoteSet ? findUnrenamedMigrations(migrationsDir, remoteSet).map((r) => r.to) : [],
+  );
   if (localSet === null) {
     const message = `Local migration status is unavailable: ${getErrorMessage(localError)}`;
     if (remoteSet === null) {
@@ -557,18 +562,11 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   const lines: Array<string> = [];
   for (const migration of allMigrations) {
     const localStatus =
-      localSet === null
-        ? dim('unknown')
-        : localSet.has(migration.name)
-          ? pc.green('applied')
-          : pc.yellow('pending');
+      localSet === null ? dim('unknown') : migrationStatus(localSet, localOldNames, migration.name);
 
     let remotePart = '';
     if (remoteSet !== null) {
-      const remoteStatus = remoteSet.has(migration.name)
-        ? pc.green('applied')
-        : pc.yellow('pending');
-      remotePart = `  remote: ${remoteStatus}`;
+      remotePart = `  remote: ${migrationStatus(remoteSet, remoteOldNames, migration.name)}`;
     }
 
     lines.push(`  ${migration.name}  ${dim('local:')} ${localStatus}${remotePart}`);
@@ -576,16 +574,30 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
 
   log.info(lines.join('\n'));
 
+  const oldNameStores = [
+    ...(localOldNames.size > 0 ? ['the local database'] : []),
+    ...(remoteOldNames.size > 0 ? ['the deployed database'] : []),
+  ];
+  if (oldNameStores.length > 0) {
+    log.warn(
+      `Some migrations are recorded in ${oldNameStores.join(' and ')} under their drizzle-kit 0.x names. Run \`void db upgrade\` to rename the records; \`void db migrate\` and \`void deploy\` stop until then, so these migrations do not run again.`,
+    );
+  }
+
   // Count files that are not applied; the database may record names that have no file here.
   const parts = [formatCount(allMigrations.length, 'migration')];
   if (localSet !== null) {
-    const localPending = allMigrations.filter((m) => !localSet.has(m.name)).length;
+    const localPending = allMigrations.filter(
+      (m) => !localSet.has(m.name) && !localOldNames.has(m.name),
+    ).length;
     if (localPending > 0) {
       parts.push(`${localPending} pending locally`);
     }
   }
   if (remoteSet !== null) {
-    const remotePending = allMigrations.filter((m) => !remoteSet.has(m.name)).length;
+    const remotePending = allMigrations.filter(
+      (m) => !remoteSet.has(m.name) && !remoteOldNames.has(m.name),
+    ).length;
     if (remotePending > 0) {
       parts.push(`${remotePending} pending remotely`);
     }
@@ -717,7 +729,7 @@ async function resetDatabase(
   const migrationsDir = paths.migrationsDir;
   const migrations = collectMigrations(migrationsDir);
   try {
-    assertJournalCoherence(migrationsDir, migrations, paths.sourceRelative);
+    assertMigrationLayout(migrationsDir, paths.sourceRelative);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);
@@ -829,6 +841,7 @@ async function runSeed(
   const loader = createSeedModuleLoader(root, seed.path);
   try {
     const run = await loadSeedFunction(seed.path, loader.importModule);
+    await loadSeedDriver(dialect);
     await resetBeforeSeed(root, dialect);
     await runSeedModule(root, run, dialect, loader.importModule);
   } finally {
@@ -897,27 +910,6 @@ function isSafeStatement(sql: string): boolean {
     return true;
   }
   return false;
-}
-
-/**
- * Prepare one statement. better-sqlite3 refuses SQL that holds no statement or more than one
- * with a `RangeError`, before it runs anything (`src/objects/statement.cpp`). Those are the
- * only errors this call can raise that way, so the caller runs the same text through
- * `exec()`, which handles a script and reports no rows. Execution errors never come back
- * here, so nothing is replayed.
- */
-function prepareSingleStatement(
-  db: SqliteDatabase,
-  sql: string,
-): SqliteStatement<Record<string, unknown>> | undefined {
-  try {
-    return db.prepare<Record<string, unknown>>(sql);
-  } catch (error) {
-    if (error instanceof RangeError) {
-      return undefined;
-    }
-    throw error;
-  }
 }
 
 /**
@@ -1318,12 +1310,13 @@ async function runExecute(
     if (json) {
       printResults(runSqliteStatements(db, sql));
     } else {
-      const statement = prepareSingleStatement(db, sql);
-      if (statement?.reader) {
-        // `reader` is the statement's own answer to "returns rows": SELECT, WITH ... SELECT,
-        // PRAGMA reads, EXPLAIN and RETURNING. Writes and DDL run silently, like every other
-        // target.
-        const rows = statement.all();
+      // SQL with no statement or several runs through `exec()`, which reports no rows. A single
+      // statement that returns rows (SELECT, WITH ... SELECT, PRAGMA reads, EXPLAIN, RETURNING)
+      // prints them; writes and DDL run silently, like every other target. Integers are read
+      // exactly, as BigInt. Compiling runs nothing, so no statement runs twice.
+      const statement = prepareSingleSqliteStatement(db, sql, { readBigInts: true });
+      if (statement && sqliteStatementReturnsRows(statement)) {
+        const rows = statement.all() as Array<Record<string, unknown>>;
         if (rows.length > 0) {
           printTable(rows);
         }
@@ -1337,12 +1330,23 @@ async function runExecute(
   finish();
 }
 
+/** A table cell: NULL for SQL NULL, and a BLOB as a hex literal such as `X'00ff'`. */
+function formatTableCell(value: unknown): string {
+  if (value === null || value === undefined) {
+    return 'NULL';
+  }
+  if (value instanceof Uint8Array) {
+    return formatSqliteBlob(value);
+  }
+  return String(value);
+}
+
 function printTable(rows: Array<Record<string, unknown>>): void {
   const cols = Object.keys(rows[0]);
   const widths = cols.map((col) => {
     let max = col.length;
     for (const row of rows) {
-      const len = String(row[col] ?? 'NULL').length;
+      const len = formatTableCell(row[col]).length;
       if (len > max) {
         max = len;
       }
@@ -1356,7 +1360,7 @@ function printTable(rows: Array<Record<string, unknown>>): void {
   for (const row of rows) {
     lines.push(
       cols
-        .map((col, columnIndex) => String(row[col] ?? 'NULL').padEnd(widths[columnIndex]))
+        .map((col, columnIndex) => formatTableCell(row[col]).padEnd(widths[columnIndex]))
         .join('  '),
     );
   }
@@ -1369,7 +1373,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   const rawMigrations = collectMigrations(migrationsDir);
 
   try {
-    assertJournalCoherence(migrationsDir, rawMigrations, paths.sourceRelative);
+    assertMigrationLayout(migrationsDir, paths.sourceRelative);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);
@@ -1447,6 +1451,12 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       const binding = configuredD1Binding(root);
       const context = resolveCloudflareD1Context(root, binding);
       const remoteBefore = new Set(await readCloudflareD1Migrations(context));
+      try {
+        assertNoUnrenamedMigrations(migrationsDir, remoteBefore, 'The deployed D1 database');
+      } catch (error) {
+        log.error(getErrorMessage(error));
+        process.exit(1);
+      }
       const pending = rawMigrations.filter((migration) => !remoteBefore.has(migration.name));
       if (pending.length === 0) {
         log.info('Remote database is up to date.');
@@ -1530,6 +1540,12 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       log.error(
         `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
       );
+      process.exit(1);
+    }
+    try {
+      assertNoUnrenamedMigrations(migrationsDir, remoteApplied, 'The deployed database');
+    } catch (error) {
+      log.error(getErrorMessage(error));
       process.exit(1);
     }
 
@@ -1803,7 +1819,7 @@ async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolea
 }
 
 /** A direct Cloudflare deploy records its D1 or Hyperdrive id in the checked-in Cloudflare config. */
-async function hasDeployedCloudflareDatabase(root: string): Promise<boolean> {
+export async function hasDeployedCloudflareDatabase(root: string): Promise<boolean> {
   const { readRootWranglerConfig } = await import('./wrangler.ts');
   const { isRealD1Id, isRealHyperdriveId } = await import('./provision.ts');
   const config = readRootWranglerConfig(root)?.config;
@@ -1819,362 +1835,6 @@ async function hasDeployedCloudflareDatabase(root: string): Promise<boolean> {
     entries('d1_databases').some((entry) => isRealD1Id(entry.database_id)) ||
     entries('hyperdrive').some((entry) => isRealHyperdriveId(entry.id))
   );
-}
-
-// Drizzle-kit finds a snapshot by the part of the journal tag before the first underscore.
-const snapshotPrefix = (tag: string): string => tag.split('_')[0];
-
-async function runRenameMigrations(root: string, dialect: DatabaseDialect): Promise<void> {
-  const paths = readProjectPaths(root);
-  const migrationsDir = paths.migrationsDir;
-  const dir = paths.sourceRelative('db/migrations');
-  if (!existsSync(migrationsDir)) {
-    log.info('No migrations directory found.');
-
-    return;
-  }
-
-  // Refuse drift or a partial drizzle-kit state before changing anything, local or remote.
-  const currentMigrations = collectMigrations(migrationsDir);
-  try {
-    assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
-
-  // The bundled `migrations.js` imports each `.sql` file by name, so renaming would break it.
-  if (existsSync(join(migrationsDir, 'migrations.js'))) {
-    log.error(
-      `This project uses Drizzle's bundled migration format (${dir}/migrations.js).\n` +
-        '`void db rename-migrations` cannot rename migrations in bundled mode because\n' +
-        '`migrations.js` contains static imports of the SQL files by filename.\n\n' +
-        `Delete ${dir}/migrations.js and re-run \`void db generate\` to migrate away\n` +
-        'from bundled mode, then retry `void db rename-migrations`.',
-    );
-    process.exit(1);
-  }
-
-  const files = readdirSync(migrationsDir)
-    .filter((f) => f.endsWith('.sql') && f !== 'seed.sql')
-    .sort();
-
-  const oldStyleFiles = files.filter((f) => /^\d{1,4}_/.test(f));
-  if (oldStyleFiles.length === 0) {
-    log.info('No migrations with numeric prefixes found. Nothing to rename.');
-
-    return;
-  }
-
-  // Void cannot rename the records in a direct Cloudflare database, and `void deploy` decides
-  // what is pending by file name, so a renamed applied migration would run again. `.void` is not
-  // checked in, so a fresh checkout shows a direct deploy only through its Cloudflare config.
-  const platform = readDeploymentPlatform(root);
-  const config = readProjectConfig(root);
-  if (
-    platform === 'cloudflare' ||
-    (!config && platform !== 'void' && (await hasDeployedCloudflareDatabase(root)))
-  ) {
-    log.error(
-      '`void db rename-migrations` does not support direct Cloudflare deploys.\n' +
-        'Void cannot rename the migration records in your deployed database, so the next deploy would run the renamed migrations again.\n' +
-        'Keep the current file names. New migrations use timestamps and run after them.',
-    );
-    process.exit(1);
-  }
-  // A hosted project renames its deployed records only through its link.
-  if (platform === 'void' && !config) {
-    log.error(
-      'This project deploys to Void but is not linked, so Void cannot rename the migration records in its deployed database.\n' +
-        'Run `void project link`, then run `void db rename-migrations` again.',
-    );
-    process.exit(1);
-  }
-
-  // Renamed files sort just before the earliest existing timestamped migration.
-  const timestampFiles = files.filter((f) => /^\d{14}_/.test(f));
-
-  let baseTime: Date;
-  if (timestampFiles.length > 0) {
-    const earliest = timestampFiles[0].slice(0, 14);
-    const year = +earliest.slice(0, 4);
-    const monthIndex = +earliest.slice(4, 6) - 1;
-    const day = +earliest.slice(6, 8);
-    const hour = +earliest.slice(8, 10);
-    const minute = +earliest.slice(10, 12);
-    const second = +earliest.slice(12, 14);
-    baseTime = new Date(
-      Date.UTC(year, monthIndex, day, hour, minute, second - oldStyleFiles.length),
-    );
-  } else {
-    baseTime = new Date(Date.now() - oldStyleFiles.length * 1000);
-  }
-
-  const renames: Array<{ from: string; to: string }> = [];
-  for (let fileIndex = 0; fileIndex < oldStyleFiles.length; fileIndex++) {
-    const oldName = oldStyleFiles[fileIndex];
-    const description = oldName.replace(/^\d+_/, '');
-    const ts = new Date(baseTime.getTime() + fileIndex * 1000);
-    const newName = `${formatTimestamp(ts)}_${description}`;
-    renames.push({ from: oldName, to: newName });
-  }
-
-  const metaDir = join(migrationsDir, 'meta');
-  const journalPath = join(metaDir, '_journal.json');
-  const originalJournalBytes: Buffer | null = existsSync(journalPath)
-    ? readFileSync(journalPath)
-    : null;
-  const journal = readJournal(migrationsDir, paths.sourceRelative);
-  const snapshotPathFor = (tag: string): string =>
-    join(metaDir, `${snapshotPrefix(tag)}_snapshot.json`);
-
-  // Without its snapshot, drizzle-kit cannot find a renamed entry. Check before the remote
-  // rename, so a failure leaves nothing to undo.
-  if (journal && journal.entries.length > 0) {
-    const missingSnapshots: Array<string> = [];
-    for (const { from } of renames) {
-      const fromTag = stripSqlExt(from);
-      const snapshotFrom = snapshotPathFor(fromTag);
-      if (!existsSync(snapshotFrom)) {
-        missingSnapshots.push(`meta/${snapshotPrefix(fromTag)}_snapshot.json`);
-      }
-    }
-    if (missingSnapshots.length > 0) {
-      log.error(
-        'db: Cannot rename migrations because one or more Drizzle snapshot files are missing:',
-      );
-      for (const p of missingSnapshots) {
-        log.error(`  - ${dir}/${p}`);
-      }
-      log.error(
-        '\nRestore the missing snapshot(s) from version control, or reset the migration directory with `void db generate`, then retry.',
-      );
-      process.exit(1);
-    }
-  }
-
-  // Update remote tracking first. If this fails, nothing local has changed yet.
-  const token = getToken(root);
-  let remoteRenamed = false;
-  if (config && !token) {
-    log.error(
-      'Project is linked but you are not logged in.\n' +
-        'Run `void account login` first so remote migration records can be updated.',
-    );
-    process.exit(1);
-  }
-  if (token && config) {
-    try {
-      const client = new PlatformClient(token, { root });
-      await client.renameMigrations(config.projectId, renames);
-      remoteRenamed = true;
-      log.info('Remote migration records updated.');
-    } catch (err) {
-      log.error(
-        'db: Failed to update remote migration records. No local changes were made.\n' +
-          'Fix the connection and run `void db rename-migrations` again.',
-      );
-      log.error(String(err));
-      process.exit(1);
-    }
-  }
-
-  let journalRewritten = false;
-  const renamed: Array<{ from: string; to: string }> = [];
-  const renamedSnapshots: Array<{ from: string; to: string }> = [];
-
-  // Best-effort undo of every completed step, then exit.
-  const rollback = async (message: string, err: unknown): Promise<never> => {
-    for (const { from, to } of renamedSnapshots) {
-      try {
-        renameSync(to, from);
-      } catch (error) {
-        log.warn(
-          `db: Could not reverse snapshot rename for '${from}'. ` +
-            'The meta/ directory may be in a partial state.',
-        );
-        log.warn(String(error));
-      }
-    }
-    for (const { from, to } of renamed) {
-      try {
-        renameSync(join(migrationsDir, to), join(migrationsDir, from));
-      } catch {
-        // Keep reverting the remaining files.
-      }
-    }
-    if (journalRewritten && originalJournalBytes !== null) {
-      try {
-        writeFileSync(journalPath, originalJournalBytes);
-      } catch (error) {
-        log.warn(
-          `Could not restore ${dir}/meta/_journal.json after rollback. ` +
-            'The journal may be in a partial state.\n' +
-            'Regenerate it with `void db generate`, or restore it from version control.',
-        );
-        log.warn(String(error));
-      }
-    }
-    if (remoteRenamed && token && config) {
-      try {
-        const client = new PlatformClient(token, { root });
-        const reversed = renames.map(({ from, to }) => ({ from: to, to: from }));
-        await client.renameMigrations(config.projectId, reversed);
-      } catch {
-        log.warn('db: Could not reverse remote rename. Run `void deploy` to sync remote records.');
-      }
-    }
-    log.error(message);
-    log.error(String(err));
-    process.exit(1);
-  };
-
-  try {
-    for (const { from, to } of renames) {
-      renameSync(join(migrationsDir, from), join(migrationsDir, to));
-      renamed.push({ from, to });
-      log.step(`${from} → ${to}`);
-
-      const snapshotFrom = snapshotPathFor(stripSqlExt(from));
-      const snapshotTo = snapshotPathFor(stripSqlExt(to));
-      if (existsSync(snapshotFrom)) {
-        renameSync(snapshotFrom, snapshotTo);
-        renamedSnapshots.push({ from: snapshotFrom, to: snapshotTo });
-      }
-    }
-  } catch (err) {
-    await rollback('db: Failed to rename migration files. All changes have been reverted.', err);
-  }
-
-  // Rewrite journal tags before the tracking tables, so a tracking failure also restores it.
-  if (journal) {
-    try {
-      const current = readJournal(migrationsDir, paths.sourceRelative);
-      if (!current) {
-        throw new Error(
-          `db: ${dir}/meta/_journal.json disappeared mid-run. File renames will be reverted.`,
-        );
-      }
-      const renameMap = new Map<string, string>();
-      for (const { from, to } of renames) {
-        renameMap.set(stripSqlExt(from), stripSqlExt(to));
-      }
-      const updatedEntries = current.entries.map((entry) => {
-        const next = renameMap.get(entry.tag);
-        return next ? { ...entry, tag: next } : entry;
-      });
-      // Set before writing, so a partial write is still restored.
-      journalRewritten = true;
-      writeJournal(migrationsDir, {
-        version: current.version,
-        dialect: current.dialect,
-        entries: updatedEntries,
-      });
-    } catch (err) {
-      await rollback(
-        `db: Failed to update ${dir}/meta/_journal.json. File renames have been reverted.`,
-        err,
-      );
-    }
-  }
-
-  if (dialect === 'postgresql') {
-    try {
-      await withPgClient(root, async (client) => {
-        const tableCheck = await client.query(
-          `SELECT 1 FROM information_schema.tables WHERE table_name = '_void_migrations' LIMIT 1`,
-        );
-        if (tableCheck.rows.length === 0) {
-          return;
-        }
-        await client.query('BEGIN');
-        try {
-          for (const { from, to } of renames) {
-            await client.query('UPDATE _void_migrations SET name = $1 WHERE name = $2', [to, from]);
-          }
-          await client.query('COMMIT');
-        } catch (err) {
-          await client.query('ROLLBACK');
-          throw err;
-        }
-      });
-    } catch (err) {
-      await rollback(
-        'db: Failed to update PostgreSQL tracking table. File renames have been reverted.\n' +
-          'Fix the database connection and run `void db rename-migrations` again.',
-        err,
-      );
-    }
-  } else if (dialect === 'mysql') {
-    try {
-      await withMySqlClient(root, async (client) => {
-        const rows = await client.query<Array<{ table_name: string }>>(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_void_migrations' LIMIT 1",
-        );
-        if (rows.length === 0) {
-          return;
-        }
-        await client.query('START TRANSACTION');
-        try {
-          for (const { from, to } of renames) {
-            await client.query('UPDATE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
-              to,
-              from,
-            ]);
-          }
-          await client.query('COMMIT');
-        } catch (err) {
-          // A lost connection also rolls back on the server, so report the first error.
-          await client.query('ROLLBACK').catch(() => {});
-          throw err;
-        }
-      });
-    } catch (err) {
-      await rollback(
-        'db: Failed to update MySQL tracking table. File renames have been reverted.\n' +
-          'Fix the database connection and run `void db rename-migrations` again.',
-        err,
-      );
-    }
-  } else {
-    const { openSqliteDatabase } = await import('../migrations/runner.ts');
-    const { databasePath: dbPath } = getLocalD1Target(root);
-    if (existsSync(dbPath)) {
-      try {
-        const db = await openSqliteDatabase(dbPath);
-        try {
-          const hasNew = db
-            .prepare(
-              "SELECT name FROM sqlite_master WHERE type='table' AND name='_void_migrations'",
-            )
-            .get();
-          const hasLegacy = db
-            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_migrations'")
-            .get();
-          const tableName = hasNew ? '_void_migrations' : hasLegacy ? '_migrations' : null;
-          if (tableName) {
-            const updateStmt = db.prepare(`UPDATE ${tableName} SET name = ? WHERE name = ?`);
-            const applyRenames = db.transaction(() => {
-              for (const { from, to } of renames) {
-                updateStmt.run(to, from);
-              }
-            });
-            applyRenames();
-          }
-        } finally {
-          db.close();
-        }
-      } catch (err) {
-        await rollback(
-          'db: Failed to update SQLite tracking table. File renames have been reverted.\n' +
-            'Fix the database issue and run `void db rename-migrations` again.',
-          err,
-        );
-      }
-    }
-  }
-
-  printSuccess(`Renamed ${formatCount(renames.length, 'migration')} to timestamp format.`);
 }
 
 // Void and Cloudflare bookkeeping tables. A full export skips them; app tables starting with `_` stay.
@@ -2207,7 +1867,7 @@ function formatMySqlExportValue(value: unknown): string {
     return value ? '1' : '0';
   }
   if (value instanceof Uint8Array) {
-    return `X'${Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('')}'`;
+    return formatSqliteBlob(value);
   }
   return `'${String(value)
     .replaceAll('\\', String.raw`\\`)
@@ -2219,7 +1879,7 @@ function formatSqliteExportValue(value: unknown): string {
     return 'NULL';
   }
   if (value instanceof Uint8Array) {
-    return `X'${Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('')}'`;
+    return formatSqliteBlob(value);
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
     return String(value);
@@ -2420,7 +2080,7 @@ async function runExport(
     process.exit(1);
   }
 
-  const db = await openSqliteDatabase(dbPath, { readonly: true });
+  const db = await openSqliteDatabase(dbPath, { readOnly: true });
   try {
     let tables: Array<string>;
     if (args.table) {
@@ -2434,9 +2094,7 @@ async function runExport(
       tables = [args.table];
     } else {
       tables = db
-        .prepare<{ name: unknown }>(
-          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
-        )
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         .all()
         .map((row) => String(row.name))
         .filter((name) => !isInternalTable(name, dialect));
@@ -2453,18 +2111,16 @@ async function runExport(
       }
 
       if (!args.noData) {
+        const columns = db
+          .prepare(`PRAGMA table_xinfo(${quoteSqlIdentifier(table)})`)
+          .all() as Array<{ name: string; hidden: number }>;
         const insertableColumns = new Set(
-          db
-            .prepare<{ name: string; hidden: number }>(
-              `PRAGMA table_xinfo(${quoteSqlIdentifier(table)})`,
-            )
-            .all()
-            .filter((column) => column.hidden === 0)
-            .map((column) => column.name),
+          columns.filter((column) => column.hidden === 0).map((column) => column.name),
         );
-        const rows = db.prepare(`SELECT * FROM ${quoteSqlIdentifier(table)}`).all() as Array<
-          Record<string, unknown>
-        >;
+        // Integers are read as BigInt, so values past 2^53 keep every digit.
+        const rows = db
+          .prepare(`SELECT * FROM ${quoteSqlIdentifier(table)}`, { readBigInts: true })
+          .all();
         for (const row of rows) {
           const cols = Object.keys(row).filter((column) => insertableColumns.has(column));
           const vals = cols.map((column) => formatSqliteExportValue(row[column]));
@@ -2485,8 +2141,8 @@ async function runExport(
       db.prepare("SELECT name FROM sqlite_master WHERE name='sqlite_sequence'").get()
     ) {
       const sequences = db
-        .prepare<{ name: string; seq: number }>('SELECT name, seq FROM sqlite_sequence')
-        .all();
+        .prepare('SELECT name, seq FROM sqlite_sequence', { readBigInts: true })
+        .all() as Array<{ name: string; seq: bigint }>;
       for (const sequence of sequences) {
         if (tables.includes(sequence.name)) {
           const name = quoteSqlString(sequence.name);
@@ -2500,10 +2156,10 @@ async function runExport(
 
     if (!args.noSchema) {
       const schemaObjects = db
-        .prepare<{ type: string; name: string; tbl_name: string; sql: string }>(
+        .prepare(
           "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index','trigger','view') AND sql IS NOT NULL ORDER BY rowid",
         )
-        .all();
+        .all() as Array<{ type: string; name: string; tbl_name: string; sql: string }>;
       for (const type of ['index', 'view', 'trigger']) {
         for (const object of schemaObjects) {
           if (object.type !== type) {
@@ -2636,14 +2292,13 @@ async function runSeedModule(
   importModule: SeedModuleImporter,
 ): Promise<void> {
   const schema = await loadSeedSchema(root, importModule);
-  const casing = getDatabaseCasing(readConfig(root));
+  const { schemaRelations } = await import('../drizzle/relations.ts');
+  const relations = schemaRelations(schema);
 
   if (dialect === 'postgresql') {
     const { drizzle } = await import('drizzle-orm/node-postgres');
     await withPgClient(root, async (client) => {
-      const options = getDrizzleSchemaOptions(schema, casing);
-      const drizzleClient = client as never;
-      const db = options ? drizzle(drizzleClient, options) : drizzle(drizzleClient);
+      const db = drizzle({ client: client as never, relations });
       await seed({ dialect, db, schema });
     });
     return;
@@ -2654,10 +2309,7 @@ async function runSeedModule(
     const { createConnection } = await import('mysql2/promise');
     const connection = await createConnection(getLocalDatabaseUrl(root, 'mysql'));
     try {
-      const options = getDrizzleSchemaOptions(schema, casing);
-      const db = options
-        ? drizzle(connection, { ...options, mode: 'default' })
-        : drizzle(connection);
+      const db = drizzle({ client: connection, relations });
       await seed({ dialect, db, schema });
     } finally {
       await connection.end();
@@ -2665,16 +2317,32 @@ async function runSeedModule(
     return;
   }
 
-  const { drizzle } = await import('drizzle-orm/better-sqlite3');
-  const { openSqliteDatabase } = await import('../migrations/runner.ts');
+  const { drizzle } = await import('drizzle-orm/node-sqlite');
+  const { openSqliteDatabase } = await import('../migrations/sqlite.ts');
+  const { createSeedSqliteClient, guardSeedTransactions } = await import('./db-seed-sqlite.ts');
   const { databasePath: dbPath } = getLocalD1Target(root);
   const sqlite = await openSqliteDatabase(dbPath);
   try {
-    const options = getDrizzleSchemaOptions(schema, casing);
-    const db = options ? drizzle(sqlite as never, options) : drizzle(sqlite as never);
+    // drizzle's node:sqlite driver keeps the handle only in the `{ client }` form: a handle
+    // passed first would be ignored and the seed would write to a new in-memory database.
+    const { client, refuse } = createSeedSqliteClient(sqlite);
+    const db = guardSeedTransactions(drizzle({ client, relations }), refuse);
     await seed({ dialect, db, schema });
   } finally {
     sqlite.close();
+  }
+}
+
+/** Load the drizzle driver a module seed uses, so a missing one stops the seed before the reset. */
+async function loadSeedDriver(dialect: DatabaseDialect): Promise<void> {
+  if (dialect === 'postgresql') {
+    await import('drizzle-orm/node-postgres');
+  } else if (dialect === 'mysql') {
+    await import('drizzle-orm/mysql2');
+  } else {
+    const { loadNodeSqlite } = await import('../migrations/sqlite.ts');
+    await loadNodeSqlite();
+    await import('drizzle-orm/node-sqlite');
   }
 }
 
@@ -2744,16 +2412,4 @@ function collectSchemaModuleFiles(dir: string): Array<string> {
     }
   }
   return files.sort();
-}
-
-/** The schema and casing that `void/db` gives drizzle, or undefined when neither is set. */
-function getDrizzleSchemaOptions(
-  schema: Record<string, unknown>,
-  casing: DatabaseCasing | undefined,
-): { schema?: Record<string, unknown>; casing?: DatabaseCasing } | undefined {
-  const options = {
-    ...(Object.keys(schema).length > 0 ? { schema } : {}),
-    ...(casing ? { casing } : {}),
-  };
-  return Object.keys(options).length > 0 ? options : undefined;
 }

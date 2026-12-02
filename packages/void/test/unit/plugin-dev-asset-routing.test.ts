@@ -279,9 +279,9 @@ describe('voidPlugin dev asset routing', () => {
 
   it('prebundles the void/db driver wherever workerd runs it', async () => {
     const cases = [
-      [createApiOnlyProjectRoot, 'mysql', workerd, ['void > mysql2']],
+      [createApiOnlyProjectRoot, 'mysql', workerd, ['void > mysql2', 'void > mysql2/promise']],
       [createApiOnlyProjectRoot, 'pg', workerd, ['void > pg']],
-      [createAstroProjectRoot, 'mysql', workerd, ['void > mysql2']],
+      [createAstroProjectRoot, 'mysql', workerd, ['void > mysql2', 'void > mysql2/promise']],
       [createAstroProjectRoot, 'pg', workerd, ['void > pg']],
       [createFrameworkOwnedRuntimeProjectRoot, 'mysql', node, undefined],
       [createNodeProjectRoot, 'pg', {}, undefined],

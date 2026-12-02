@@ -4,7 +4,7 @@ import { join } from 'pathslash';
 import { analyzeApplication } from '../application-routing.ts';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
 import { generateVoidAuthDatabaseModule, generateVoidAuthDrizzleSchema } from '../auth/drizzle.ts';
-import { getDatabaseAuthDateType, getDatabaseCasing, readConfig } from '../config.ts';
+import { getDatabaseAuthDateType, readConfig } from '../config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { loadLocalEnv } from '../shared/env.ts';
 import { generateAuthTypes } from './auth-types.ts';
@@ -92,11 +92,8 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   }
 
   const schema = discoverSchema(root, paths);
-  // Matches the Vite plugin, which serves its own `void/db` for `database.casing`.
-  const hasDbRuntime =
-    (schema !== null && schema !== undefined) ||
-    authEnabled ||
-    getDatabaseCasing(config) !== undefined;
+  // Matches the Vite plugin, which serves its own `void/db` for a schema or auth.
+  const hasDbRuntime = (schema !== null && schema !== undefined) || authEnabled;
   if (hasDbRuntime) {
     if (generateDbDts(outDir, schema, dialect)) {
       written.push(join('.void', 'db.d.ts'));

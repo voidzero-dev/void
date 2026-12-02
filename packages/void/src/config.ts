@@ -16,17 +16,18 @@ export type RedirectDestination = string | { to: string; status?: 301 | 302 | 30
 /** Supported database dialects (internal representation). */
 export type DatabaseDialect = 'sqlite' | 'postgresql' | 'mysql';
 
-/** Drizzle's `casing`: how a column declared without a name is named in the database. */
-export type DatabaseCasing = 'snake_case' | 'camelCase';
-
 export type MySqlAuthDateType = 'timestamp' | 'datetime';
 
 /** Object form of `database`, for options next to the dialect. */
 export type DatabaseConfig = {
   /** Database backend. Defaults to `"sqlite"` (D1). */
   dialect?: 'sqlite' | 'pg' | 'mysql';
-  /** Column naming for keys without an explicit column name, as in Drizzle's `casing` option. */
-  casing?: DatabaseCasing;
+  /**
+   * @deprecated Removed: drizzle-orm 1.0 has no `casing` option. Declare tables with
+   * `snakeCase.table` or `camelCase.table` from `void/schema-d1` (or `-pg`, `-mysql`), or name
+   * each column. Setting it fails config validation.
+   */
+  casing?: never;
   /** Enable or disable D1 read replication during deployment. Omit to preserve existing settings. */
   readReplication?: boolean;
   /** MySQL column type for generated auth dates. Defaults to "timestamp" for existing projects. */
@@ -226,7 +227,6 @@ const VALID_NOT_FOUND_HANDLING: Set<string> = new Set([
 export const VALID_REDIRECT_STATUSES: Set<number> = new Set([301, 302, 303, 307, 308]);
 const VALID_DATABASE_VALUES = new Set(['pg', 'mysql']);
 const VALID_DATABASE_DIALECTS = new Set(['sqlite', 'pg', 'mysql']);
-const VALID_DATABASE_CASINGS = new Set(['snake_case', 'camelCase']);
 /** Cloudflare's hard maximum for Workers CPU time per request (5 minutes). */
 const MAX_WORKER_CPU_MS = 300_000;
 const VALID_SANDBOX_INSTANCE_TYPES = new Set<SandboxInstanceType>([
@@ -970,15 +970,15 @@ function validateConfigObject(obj: unknown): VoidConfig {
   if (obj.database !== undefined) {
     if (isRecord(obj.database)) {
       const databaseCfg = obj.database;
+      if (databaseCfg.casing !== undefined) {
+        throw new Error(
+          `config: "database.casing" in ${CONFIG_FILE} is no longer supported: drizzle-orm 1.0 removed the \`casing\` option. Remove it, and declare tables with \`snakeCase.table\` or \`camelCase.table\` from \`void/schema-d1\` (or \`void/schema-pg\`, \`void/schema-mysql\`), or give each column its database name, such as \`text('created_at')\`.`,
+        );
+      }
       for (const key of Object.keys(databaseCfg)) {
-        if (
-          key !== 'dialect' &&
-          key !== 'casing' &&
-          key !== 'readReplication' &&
-          key !== 'authDateType'
-        ) {
+        if (key !== 'dialect' && key !== 'readReplication' && key !== 'authDateType') {
           throw new Error(
-            `config: Unknown key 'database.${key}' in ${CONFIG_FILE}. Valid: dialect, casing, readReplication, authDateType.`,
+            `config: Unknown key 'database.${key}' in ${CONFIG_FILE}. Valid: dialect, readReplication, authDateType.`,
           );
         }
       }
@@ -989,14 +989,6 @@ function validateConfigObject(obj: unknown): VoidConfig {
       ) {
         throw new Error(
           `config: "database.dialect" in ${CONFIG_FILE} must be "sqlite", "pg" or "mysql".`,
-        );
-      }
-      if (
-        databaseCfg.casing !== undefined &&
-        (typeof databaseCfg.casing !== 'string' || !VALID_DATABASE_CASINGS.has(databaseCfg.casing))
-      ) {
-        throw new Error(
-          `config: "database.casing" in ${CONFIG_FILE} must be "snake_case" or "camelCase".`,
         );
       }
       if (databaseCfg.readReplication !== undefined) {
@@ -1025,7 +1017,7 @@ function validateConfigObject(obj: unknown): VoidConfig {
       }
     } else if (typeof obj.database !== 'string' || !VALID_DATABASE_VALUES.has(obj.database)) {
       throw new Error(
-        `config: "database" in ${CONFIG_FILE} must be "pg", "mysql" or an object with "dialect", "casing", "readReplication" or "authDateType".`,
+        `config: "database" in ${CONFIG_FILE} must be "pg", "mysql" or an object with "dialect", "readReplication" or "authDateType".`,
       );
     }
   }
@@ -1155,33 +1147,14 @@ export function getDatabaseDialect(config: VoidConfig): DatabaseDialect {
   return 'sqlite';
 }
 
-/**
- * Get Drizzle's `casing` from config. Undefined when unset: callers then pass no casing,
- * so Drizzle keeps its default of naming a column after its key.
- */
-export function getDatabaseCasing(config: VoidConfig): DatabaseCasing | undefined {
-  const database = config.database;
-  return typeof database === 'object' && database !== null ? database.casing : undefined;
-}
-
 export function getDatabaseAuthDateType(config: VoidConfig): MySqlAuthDateType | undefined {
   const database = config.database;
   return typeof database === 'object' && database !== null ? database.authDateType : undefined;
 }
 
-/**
- * The `database` value for a dialect that keeps the configured casing. Without casing it is
- * the string shorthand, or undefined for the default D1 (SQLite).
- */
-export function databaseConfigValue(
-  dialect: DatabaseDialect,
-  casing: DatabaseCasing | undefined,
-): VoidConfig['database'] {
-  const shorthand = dialect === 'postgresql' ? 'pg' : dialect === 'mysql' ? 'mysql' : undefined;
-  if (casing === undefined) {
-    return shorthand;
-  }
-  return shorthand ? { dialect: shorthand, casing } : { casing };
+/** The `database` value for a dialect: the string shorthand, or undefined for the default D1 (SQLite). */
+export function databaseConfigValue(dialect: DatabaseDialect): VoidConfig['database'] {
+  return dialect === 'postgresql' ? 'pg' : dialect === 'mysql' ? 'mysql' : undefined;
 }
 
 /**

@@ -49,7 +49,7 @@ describe('starter migration generation', { timeout: 30_000 }, () => {
     await generateStarterMigration(root, 'sqlite');
 
     expect(readSqlMigrations(root)).toHaveLength(1);
-    expect(existsSync(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(true);
+    expect(existsSync(join(root, 'db', 'migrations', 'meta'))).toBe(false);
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
@@ -59,7 +59,7 @@ describe('starter migration generation', { timeout: 30_000 }, () => {
     await generateStarterMigration(root, 'postgresql');
 
     expect(readSqlMigrations(root)).toHaveLength(1);
-    expect(existsSync(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(true);
+    expect(existsSync(join(root, 'db', 'migrations', 'meta'))).toBe(false);
     expect(hasDeploySchemaDrift(root, 'postgresql')).toBe(false);
   });
 });
@@ -96,7 +96,14 @@ function readSqlMigrations(root: string): Array<string> {
     return [];
   }
 
-  return readdirSync(migrationsDir)
-    .filter((entry) => entry.endsWith('.sql'))
+  // drizzle-kit 1.0 writes one <timestamp>_<name>/ folder per migration, with its snapshot.
+  return readdirSync(migrationsDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        existsSync(join(migrationsDir, entry.name, 'migration.sql')) &&
+        existsSync(join(migrationsDir, entry.name, 'snapshot.json')),
+    )
+    .map((entry) => entry.name)
     .sort();
 }

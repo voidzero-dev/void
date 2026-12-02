@@ -9,6 +9,7 @@ import {
   acknowledgeWranglerManagedQueueRemovals,
   bindingEntriesForField,
   bindingNamesForField,
+  d1MigrationsPattern,
   ensureWranglerCompat,
   ensureWranglerCompatibilityDate,
   ensureWranglerNodejsAlsFlag,
@@ -1624,7 +1625,7 @@ describe('writeProvisionedWranglerConfig', () => {
     expect(readRaw('wrangler.jsonc')).toBe(before);
   });
 
-  it('keeps an equivalent migrations_dir spelling as written', () => {
+  it('keeps an equivalent migrations_dir spelling as written and adds a matching migrations_pattern', () => {
     for (const existing of ['db/migrations', './db/migrations', 'db/migrations/']) {
       setup(
         'wrangler.jsonc',
@@ -1634,12 +1635,32 @@ describe('writeProvisionedWranglerConfig', () => {
   ]
 }`,
       );
+      const result = writeProvisionedWranglerConfig(tmpDir, {
+        d1MigrationsDir: { binding: 'DB', dir: './db/migrations' },
+      });
+      expect(result.modified).toBe(true);
+      expect(result.d1MigrationsDirSkipped).toBe(false);
+      const entry = (parseRaw('wrangler.jsonc').d1_databases as Array<Record<string, unknown>>)[0];
+      expect(entry.migrations_dir).toBe(existing);
+      expect(entry.migrations_pattern).toBe(d1MigrationsPattern(existing));
+    }
+  });
+
+  it('leaves the file alone when migrations_dir and migrations_pattern are already set', () => {
+    for (const existing of ['db/migrations', './db/migrations', 'db/migrations/']) {
+      setup(
+        'wrangler.jsonc',
+        `{
+  "d1_databases": [
+    { "binding": "DB", "database_name": "app", "database_id": "id", "migrations_dir": ${JSON.stringify(existing)}, "migrations_pattern": ${JSON.stringify(d1MigrationsPattern(existing))} }
+  ]
+}`,
+      );
       const before = readRaw('wrangler.jsonc');
       const result = writeProvisionedWranglerConfig(tmpDir, {
         d1MigrationsDir: { binding: 'DB', dir: './db/migrations' },
       });
       expect(result.modified).toBe(false);
-      expect(result.d1MigrationsDirSkipped).toBe(false);
       expect(readRaw('wrangler.jsonc')).toBe(before);
     }
   });
@@ -1654,12 +1675,12 @@ describe('writeProvisionedWranglerConfig', () => {
   ]
 }`,
     );
-    const before = readRaw('wrangler.jsonc');
-    const result = writeProvisionedWranglerConfig(tmpDir, {
+    writeProvisionedWranglerConfig(tmpDir, {
       d1MigrationsDir: { binding: 'DB', dir: './db/migrations' },
     });
-    expect(result.modified).toBe(false);
-    expect(readRaw('wrangler.jsonc')).toBe(before);
+    const entry = (parseRaw('wrangler.jsonc').d1_databases as Array<Record<string, unknown>>)[0];
+    expect(entry.migrations_dir).toBe(existing);
+    expect(entry.migrations_pattern).toBe(d1MigrationsPattern(existing));
   });
 
   it('refuses to fill migrations_dir when migrations_pattern is outside it — throws without writing', () => {

@@ -2,35 +2,18 @@ import { createHash, createHmac } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { Buffer } from '../cli/node-buffer.ts';
-import { hasPackageDependency, readNearestPackageJson } from '../shared/package-json.ts';
-import { collectMigrations } from './collect.ts';
+import { assertNoUnrenamedMigrations, collectMigrations } from './collect.ts';
 import { classifyMigration } from './plan.ts';
+import { openSqliteDatabase, sqliteTransaction } from './sqlite.ts';
+import type { SqliteDatabase } from './sqlite.ts';
 
-export type SqliteStatement<T = unknown> = {
-  /** True when the statement returns rows (SELECT, PRAGMA reads, EXPLAIN, RETURNING). */
-  readonly reader: boolean;
-  get(...params: Array<unknown>): T | undefined;
-  all(...params: Array<unknown>): Array<T>;
-  run(...params: Array<unknown>): void;
-  /** Read INTEGER columns as BigInt, so values past 2^53 keep every digit. */
-  safeIntegers(toggle?: boolean): SqliteStatement<T>;
-  /** Read each row as an array of its values, in column order. */
-  raw(toggle?: boolean): SqliteStatement<T>;
-  /** The columns of the rows the statement returns. */
-  columns(): Array<{ name: string }>;
-};
-
-type SqliteTransaction<T = unknown> = {
-  (): T;
-  immediate(): T;
-};
-
-export type SqliteDatabase = {
-  prepare<T = unknown>(sql: string): SqliteStatement<T>;
-  exec(sql: string): void;
-  close(): void;
-  transaction<T>(fn: () => T): SqliteTransaction<T>;
-};
+export {
+  openSqliteDatabase,
+  sqliteTransaction,
+  type SqliteDatabase,
+  type SqliteOpenOptions,
+  type SqliteStatement,
+} from './sqlite.ts';
 
 export type AppliedMigration = {
   name: string;
@@ -44,48 +27,6 @@ const SQLITE_INTERNAL_TABLES = new Set([
   '__drizzle_migrations',
 ]);
 
-function projectUsesVitePlus(startDir: string = process.cwd()): boolean {
-  const nearest = readNearestPackageJson(startDir);
-  return nearest ? hasPackageDependency(nearest.packageJson, 'vite-plus') : false;
-}
-
-export function toBetterSqlite3Error(error: unknown, cwd: string = process.cwd()): Error {
-  const message = error instanceof Error ? error.message : String(error);
-  const isMissingBinding = message.includes('Could not locate the bindings file');
-  const isNodeVersionMismatch =
-    message.includes('was compiled against a different Node.js version') ||
-    message.includes('NODE_MODULE_VERSION');
-
-  if (!isMissingBinding && !isNodeVersionMismatch) {
-    return error instanceof Error ? error : new Error(message);
-  }
-
-  const usesVitePlus = projectUsesVitePlus(cwd);
-  const rebuildCommand = usesVitePlus ? 'vp rebuild' : 'pnpm rebuild better-sqlite3';
-  const commandReason = usesVitePlus
-    ? 'Vite+ uses its managed Node.js runtime for `vp dev`; rebuild native modules with `vp rebuild` and run Void CLI commands through Vite+ as `vp exec void <command>`.'
-    : 'Plain Vite projects use your system Node.js runtime, so `pnpm rebuild better-sqlite3` rebuilds the matching native module.';
-
-  return new Error(
-    'db: better-sqlite3 is installed but its native binding was not built. ' +
-      `Set \`allowBuilds.better-sqlite3\` to \`true\` in pnpm-workspace.yaml and run \`${rebuildCommand}\`. ` +
-      `${commandReason} ` +
-      'See https://pnpm.io/settings#allowbuilds',
-  );
-}
-
-export async function openSqliteDatabase(
-  dbPath: string,
-  options?: Record<string, unknown>,
-): Promise<SqliteDatabase> {
-  try {
-    const Database = (await import('better-sqlite3')).default;
-    return new Database(dbPath, options);
-  } catch (error) {
-    throw toBetterSqlite3Error(error);
-  }
-}
-
 /**
  * Read the list of applied migrations from the local SQLite database.
  * Returns [] if the DB file or tracking table doesn't exist.
@@ -95,7 +36,7 @@ export async function getAppliedMigrations(dbPath: string): Promise<Array<Applie
     return [];
   }
 
-  const db = await openSqliteDatabase(dbPath, { readonly: true });
+  const db = await openSqliteDatabase(dbPath, { readOnly: true });
 
   try {
     // Check for current table name, fall back to legacy `_migrations` for
@@ -143,25 +84,28 @@ export function getMiniflareDatabasePath(persistRoot: string, databaseId: string
  * IMMEDIATE transaction so two local runners cannot both copy and drop the old table.
  */
 function upgradeTrackingTable(db: SqliteDatabase): void {
-  const tx = db.transaction(() => {
-    const legacy = db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_migrations'")
-      .get();
-    if (!legacy) {
-      return;
-    }
-    db.exec(`
+  sqliteTransaction(
+    db,
+    () => {
+      const legacy = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_migrations'")
+        .get();
+      if (!legacy) {
+        return;
+      }
+      db.exec(`
       CREATE TABLE IF NOT EXISTS _void_migrations (
         name TEXT PRIMARY KEY,
         applied_at TEXT DEFAULT (datetime('now'))
       )
     `);
-    db.exec(
-      `INSERT OR IGNORE INTO _void_migrations (name, applied_at) SELECT name, applied_at FROM _migrations`,
-    );
-    db.exec(`DROP TABLE IF EXISTS _migrations`);
-  });
-  tx.immediate();
+      db.exec(
+        `INSERT OR IGNORE INTO _void_migrations (name, applied_at) SELECT name, applied_at FROM _migrations`,
+      );
+      db.exec(`DROP TABLE IF EXISTS _migrations`);
+    },
+    'immediate',
+  );
 }
 
 function getApplicationTableNames(db: SqliteDatabase): Array<string> {
@@ -179,7 +123,7 @@ export async function getApplicationTables(dbPath: string): Promise<Array<string
     return [];
   }
 
-  const db = await openSqliteDatabase(dbPath, { readonly: true });
+  const db = await openSqliteDatabase(dbPath, { readOnly: true });
   try {
     return getApplicationTableNames(db);
   } finally {
@@ -235,7 +179,7 @@ export async function runMigrations(
   dbPath: string,
   sourceRelative: (path: string) => string = (path) => path,
 ): Promise<Array<string>> {
-  const allMigrations = collectMigrations(migrationsDir);
+  const allMigrations = collectMigrations(migrationsDir, sourceRelative('db/migrations'));
   if (allMigrations.length === 0) {
     return [];
   }
@@ -261,6 +205,7 @@ export async function runMigrations(
     );
     const applicationTables = getApplicationTableNames(db);
 
+    assertNoUnrenamedMigrations(migrationsDir, appliedSet, 'The local database');
     assertLocalMigrationState(
       allMigrations,
       appliedSet,
@@ -281,20 +226,22 @@ export async function runMigrations(
     const appliedNames: Array<string> = [];
 
     for (const migration of pending) {
-      const tx = db.transaction(() => {
-        // Re-check under the write lock: a concurrent local runner may have applied it already.
-        if (checkStmt.get(migration.name)) {
-          return false;
-        }
-        db.exec(migration.sql);
-        insertStmt.run(migration.name);
-        return true;
-      });
-
       // A throw inside the transaction rolls the whole file back.
       let applied: boolean;
       try {
-        applied = tx.immediate();
+        applied = sqliteTransaction(
+          db,
+          () => {
+            // Re-check under the write lock: a concurrent local runner may have applied it already.
+            if (checkStmt.get(migration.name)) {
+              return false;
+            }
+            db.exec(migration.sql);
+            insertStmt.run(migration.name);
+            return true;
+          },
+          'immediate',
+        );
       } catch (err) {
         throw new Error(
           `migration ${migration.name} failed: ${err instanceof Error ? err.message : String(err)}`,

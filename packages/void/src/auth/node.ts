@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { getMiniflareDatabasePath } from '../migrations/runner.ts';
+import { openSqliteDatabase } from '../migrations/sqlite.ts';
 import type { VoidAuthDialect, VoidAuthEnv } from '../runtime/auth/better-auth-shared.ts';
 import {
   applyMySqlAuthMigrations,
@@ -50,11 +51,11 @@ export async function runLocalVoidAuthMigrations(
   const migrationSchema = resolveVoidAuthMigrationSchema(runtime, env);
 
   if (dialect === 'sqlite') {
-    const { DatabaseSync } = await import('node:sqlite');
     const dbPath = getMiniflareDatabasePath(persistRoot, databaseId);
     // The first dev run gets here before Miniflare creates its D1 directory.
     mkdirSync(dirname(dbPath), { recursive: true });
-    const db = new DatabaseSync(dbPath);
+    // The running Miniflare writes this file too, so wait for its lock instead of failing.
+    const db = await openSqliteDatabase(dbPath);
     try {
       await applySqliteAuthMigrations(
         {

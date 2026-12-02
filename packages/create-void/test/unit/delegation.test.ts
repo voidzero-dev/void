@@ -126,7 +126,7 @@ describe('create-void delegation', () => {
       expect(updatedWorkspaceConfig).toContain('# Keep this workspace comment');
       expect(updatedWorkspaceConfig).toContain('esbuild: false # Keep this approval decision');
       expect(updatedWorkspaceConfig).toContain('custom-build: true');
-      expect(updatedWorkspaceConfig).toContain('better-sqlite3: false');
+      expect(updatedWorkspaceConfig).not.toContain('better-sqlite3');
       expect(updatedWorkspaceConfig).toContain('sharp: true');
       expect(updatedWorkspaceConfig).toContain('workerd: true');
       expect(existsSync(join(root, 'pnpm-lock.yaml'))).toBe(false);

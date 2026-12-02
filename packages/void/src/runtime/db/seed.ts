@@ -1,30 +1,63 @@
-import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import type {
+  AnyRelations,
+  EmptyRelations,
+  ExtractTablesFromSchema,
+  ExtractTablesWithRelations,
+} from 'drizzle-orm';
 import type { MySql2Database } from 'drizzle-orm/mysql2';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
+
+/**
+ * The relations a seed's `db.query` is built from: the schema's exported `relations` (from
+ * `defineRelations`) when it has one, otherwise every table with no relations between them.
+ * The same rule as `SchemaRelations` in `void/db`, kept here so `void/seed` loads no D1 types.
+ */
+export type SeedSchemaRelations<TSchema extends Record<string, unknown>> =
+  string extends keyof TSchema
+    ? EmptyRelations
+    : TSchema extends { relations: infer TRelations extends AnyRelations }
+      ? TRelations
+      : ExtractTablesWithRelations<EmptyRelations, ExtractTablesFromSchema<TSchema>>;
+
+/**
+ * The database a SQLite seed gets: drizzle on the local D1 file, through Node's built-in
+ * `node:sqlite`. Await its queries. A transaction callback must be synchronous: call `.run()`,
+ * `.all()` or `.get()` on its queries instead of awaiting them.
+ */
+export type SqliteSeedDatabase<TRelations extends AnyRelations = EmptyRelations> =
+  NodeSQLiteDatabase<TRelations>;
+
+/** The database a PostgreSQL seed gets: drizzle on the local `DATABASE_URL`. */
+export type PostgresSeedDatabase<TRelations extends AnyRelations = EmptyRelations> =
+  NodePgDatabase<TRelations>;
+
+/** The database a MySQL seed gets: drizzle on the local `DATABASE_URL`. */
+export type MySqlSeedDatabase<TRelations extends AnyRelations = EmptyRelations> =
+  MySql2Database<TRelations>;
 
 export type SqliteSeedContext<TSchema extends Record<string, unknown> = Record<string, never>> = {
   dialect: 'sqlite';
-  db: BetterSQLite3Database<TSchema>;
+  db: SqliteSeedDatabase<SeedSchemaRelations<TSchema>>;
   schema: TSchema;
 };
 
 export type PostgresSeedContext<TSchema extends Record<string, unknown> = Record<string, never>> = {
   dialect: 'postgresql';
-  db: NodePgDatabase<TSchema>;
+  db: PostgresSeedDatabase<SeedSchemaRelations<TSchema>>;
   schema: TSchema;
 };
 
 export type MySqlSeedContext<TSchema extends Record<string, unknown> = Record<string, never>> = {
   dialect: 'mysql';
-  db: MySql2Database<TSchema>;
+  db: MySqlSeedDatabase<SeedSchemaRelations<TSchema>>;
   schema: TSchema;
 };
 
+// drizzle-orm 1.0 tables carry their dialect at `_.dialect`.
 type DrizzleTableForDialect<TDialect extends string> = {
   readonly _: {
-    readonly config: {
-      readonly dialect: TDialect;
-    };
+    readonly dialect: TDialect;
   };
 };
 

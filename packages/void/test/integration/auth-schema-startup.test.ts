@@ -134,7 +134,8 @@ it('starts a fresh Cloudflare app with auth table imports without running prepar
   expect(await response.json()).toMatchObject({
     fields: expect.arrayContaining(['nickname']),
     author: 'author_id',
-    indexes: ['user_created_idx', 'user_name_created_uidx'],
+    // The generated SQLite auth schema declares email's unique index by name (drizzle-kit 1.0).
+    indexes: ['user_email_unique', 'user_created_idx', 'user_name_created_uidx'],
     databaseIndexes: expect.arrayContaining([
       'user_created_idx',
       'user_name_created_uidx',

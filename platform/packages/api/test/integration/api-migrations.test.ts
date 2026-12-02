@@ -3085,6 +3085,66 @@ describe('POST /projects/:id/migrations/rename', () => {
     expect(await res.json()).toEqual({ error: 'no D1 database found for this project' });
   });
 
+  // `void db upgrade` renames a PostgreSQL or MySQL project's records, which the platform keeps
+  // only in its metadata. The app database's own rows are renamed by the next deploy.
+  it('renames the metadata records of a project without D1', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'rn-hyperdrive');
+    await insertHyperdriveResource(env.db, project.id);
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({ applied_migrations: JSON.stringify(['001_init.sql', '002_alter.sql']) })
+      .where(eq(deployments.id, deployment.id));
+    await env.db.insert(projectMigrations).values([
+      { project_id: project.id, name: '001_init.sql' },
+      { project_id: project.id, name: '20240102000000_alter/migration.sql' },
+    ]);
+    const queryD1 = vi.fn();
+    mockCfApi({ queryD1 });
+
+    const rename = (renames: Array<{ from: string; to: string }>) =>
+      app.fetch(
+        authedReq(`/projects/${project.id}/migrations/rename`, user.jwt, {
+          method: 'POST',
+          body: JSON.stringify({ renames }),
+        }),
+        env,
+      );
+    const renames = [
+      { from: '001_init.sql', to: '20240101000000_init/migration.sql' },
+      // Already renamed by an earlier run.
+      { from: '002_alter.sql', to: '20240102000000_alter/migration.sql' },
+    ];
+    const res = await rename(renames);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(queryD1).not.toHaveBeenCalled();
+    const names = await env.db
+      .select({ name: projectMigrations.name })
+      .from(projectMigrations)
+      .where(eq(projectMigrations.project_id, project.id));
+    expect(names.map(({ name }) => name).sort()).toEqual([
+      '20240101000000_init/migration.sql',
+      '20240102000000_alter/migration.sql',
+    ]);
+    const [updated] = await env.db
+      .select()
+      .from(deployments)
+      .where(eq(deployments.id, deployment.id));
+    expect(JSON.parse(updated.applied_migrations!)).toEqual([
+      '20240101000000_init/migration.sql',
+      '002_alter.sql',
+    ]);
+
+    // Running it again changes nothing; a name the project never recorded is refused.
+    expect((await rename(renames)).status).toBe(200);
+    const unknown = await rename([{ from: 'missing.sql', to: 'missing/migration.sql' }]);
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toEqual({ error: 'migration not found: missing.sql' });
+  });
+
   it('returns 400 for an empty renames array', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'rn-empty');

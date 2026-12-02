@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
-import { toSlash } from 'pathslash';
 import {
   afterAll,
   afterEach,
@@ -70,19 +69,24 @@ function project(statements: Array<string>): string {
   mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
   writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
   writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://unused:unused@localhost/isolated');
-  writeFileSync(join(root, 'db', 'migrations', '0000_init.sql'), statements.join(BREAKPOINT));
+  mkdirSync(join(root, 'db', 'migrations', '0000_init'), { recursive: true });
+  writeFileSync(
+    join(root, 'db', 'migrations', '0000_init', 'migration.sql'),
+    statements.join(BREAKPOINT),
+  );
   return root;
 }
 
 describe('void db reset on PostgreSQL', () => {
-  it('refuses a nested migration folder before migrating or resetting PostgreSQL', async () => {
-    const root = project(['CREATE TABLE new_flat (id integer PRIMARY KEY);']);
-    const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
-    mkdirSync(folder);
-    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
+  it('refuses the drizzle-kit 0.x layout before migrating or resetting PostgreSQL', async () => {
+    const root = project(['CREATE TABLE new_folder (id integer PRIMARY KEY);']);
+    writeFileSync(
+      join(root, 'db', 'migrations', '0001_create_users.sql'),
+      'CREATE TABLE users (id integer PRIMARY KEY);',
+    );
     await state.pg!.exec('CREATE TABLE keep_on_refusal (id integer PRIMARY KEY)');
 
-    const message = "Unsupported nested migration folder '" + toSlash(folder) + "'";
+    const message = 'uses the drizzle-kit 0.x migration layout';
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(message);
     await expect(runDbCommand(root, { action: 'reset', yes: true })).rejects.toThrow(message);
     expect(
@@ -115,7 +119,7 @@ describe('void db reset on PostgreSQL', () => {
       { next: 1000 },
     ]);
     expect((await pg.query('SELECT name FROM _void_migrations')).rows).toEqual([
-      { name: '0000_init.sql' },
+      { name: '0000_init/migration.sql' },
     ]);
     expect(
       (await pg.query("SELECT extname FROM pg_extension WHERE extname = 'citext'")).rows,

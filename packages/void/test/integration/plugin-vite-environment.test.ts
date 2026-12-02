@@ -11,7 +11,7 @@ import {
 import module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getWorkerBundleDir } from '@cloudflare/build-output-utils';
 import type { Plugin, PluginOption } from 'vite';
 import { createBuilder, createServer, normalizePath, resolveConfig } from 'vite';
@@ -395,13 +395,13 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     ['a Pages app', {}],
     ['a class A framework', { '@tanstack/react-start': '*' }],
     ['a class B framework', { '@sveltejs/kit': '*' }],
-  ])('passes database.casing to the void/db client of %s', async (_, dependencies) => {
+  ])('passes the schema relations to the void/db client of %s', async (_, dependencies) => {
     const root = createProjectRoot();
     writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
     writeFileSync(
       join(root, 'void.json'),
       JSON.stringify({
-        database: { dialect: 'pg', casing: 'snake_case' },
+        database: { dialect: 'pg' },
         worker: { compatibility_date: '2026-02-24' },
       }),
     );
@@ -413,7 +413,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     const plugin = config.plugins.find((candidate) => candidate.name === 'void:drizzle');
 
     expect(loadVirtualModule(plugin?.load, '\0virtual:void-db')).toContain(
-      'drizzle(connectionString, { schema, casing: "snake_case" })',
+      'drizzle(connectionString, { relations: __voidGetRelations() })',
     );
   });
 
@@ -673,54 +673,11 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     }
   });
 
-  it('serves the app void/db to installed packages that depend on void in SvelteKit D1 dev with casing', async () => {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
-      join(root, 'package.json'),
-      JSON.stringify({
-        type: 'module',
-        dependencies: { 'db-lib': '*' },
-        devDependencies: { '@sveltejs/kit': '*', void: '*' },
-      }),
-    );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { casing: 'snake_case' } }));
-    installPackage(root, 'void', { type: 'module', exports: { './db': './db.mjs' } }, '');
-    writeFileSync(join(root, 'node_modules/void/db.mjs'), 'export {};\n');
-    installPackage(
-      root,
-      'db-lib',
-      { type: 'module', peerDependencies: { void: '*' } },
-      "export { db } from 'void/db';\n",
-    );
-    mkdirSync(join(root, 'src'));
-    writeFileSync(join(root, 'src/server.ts'), "export { db } from 'db-lib';\n");
-    vi.spyOn(process, 'cwd').mockReturnValue(root);
-
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      plugins: [voidPlugin()],
-      optimizeDeps: { noDiscovery: true },
-      server: { middlewareMode: true, ws: false, preTransformRequests: false },
-    });
-    try {
-      const app = await server.environments.ssr.transformRequest('/src/server.ts');
-      const lib = await server.environments.ssr.transformRequest('/node_modules/db-lib/index.js');
-
-      expect(app?.code).not.toContain('__vite_ssr_import__("db-lib"');
-      expect(lib?.code).toContain('virtual:void-db');
-    } finally {
-      await server.close();
-    }
-  });
-
-  it.each<[string, { casing?: string }]>([
-    ['bundles', { casing: 'snake_case' }],
-    ['leaves out', {}],
-  ])(
-    '%s installed packages that depend on void in a SvelteKit D1 build with database %j',
-    async (_, database) => {
+  // In a D1 app a package's own void/db reads the same D1 binding. Only `database.casing`, which
+  // drizzle-orm 1.0 removed, used to need the app's virtual module there.
+  it.each([true, false])(
+    'leaves out installed packages that depend on void in a SvelteKit D1 build (schema: %s)',
+    async (schema) => {
       const root = createProjectRoot();
       writeFileSync(
         join(root, 'package.json'),
@@ -730,7 +687,11 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
           devDependencies: { '@sveltejs/kit': '*' },
         }),
       );
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ database }));
+      writeFileSync(join(root, 'void.json'), JSON.stringify({}));
+      if (schema) {
+        mkdirSync(join(root, 'db'));
+        writeFileSync(join(root, 'db/schema.ts'), 'export {};\n');
+      }
       installPackage(root, 'db-lib', { type: 'module', peerDependencies: { void: '*' } }, '');
       vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -748,9 +709,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       );
 
       expect(config.environments.ssr.resolve.noExternal).toEqual(
-        database.casing
-          ? expect.arrayContaining(['db-lib'])
-          : expect.not.arrayContaining(['db-lib']),
+        expect.not.arrayContaining(['db-lib']),
       );
     },
   );
@@ -1141,6 +1100,57 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       const response = (route.GET as () => Response)();
 
       await expect(response.json()).resolves.toEqual({ db: 'object', projects: 'object' });
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
+
+  it('keeps db.query when a route imports @schema before void/db in the #472 layout', async () => {
+    // Import sorters put '@schema' before 'void/db'. The table file then loads void/db while
+    // db/schema.ts is still loading, so void/db must not read the schema until first use.
+    const root = realpathSync.native(createProjectRoot());
+    mkdirSync(join(root, 'db'));
+    writeFileSync(
+      join(root, 'db/schema.ts'),
+      'export * from "../src/resources/projects/projects.schema";\n',
+    );
+    mkdirSync(join(root, 'src/resources/projects'), { recursive: true });
+    writeFileSync(
+      join(root, 'src/resources/projects/projects.schema.ts'),
+      [
+        "import { sql } from 'void/db';",
+        `import { integer, sqliteTable, text } from ${JSON.stringify(normalizePath(fileURLToPath(import.meta.resolve('drizzle-orm/sqlite-core'))))};`,
+        "export const projects = sqliteTable('projects', { id: integer().primaryKey(), createdAt: text().default(sql`(datetime('now'))`) });",
+        '',
+      ].join('\n'),
+    );
+    mkdirSync(join(root, 'routes/api'), { recursive: true });
+    writeFileSync(
+      join(root, 'routes/api/projects.ts'),
+      [
+        "import { projects } from '@schema';",
+        "import { createDb } from 'void/db';",
+        'const db = createDb({ withSession: () => ({}) });',
+        'export const GET = () =>',
+        '  Response.json({ projects: typeof projects, query: Object.keys(db.query) });',
+        '',
+      ].join('\n'),
+    );
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [voidPlugin()],
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false, watch: null, preTransformRequests: false },
+    });
+    try {
+      const route = await server.ssrLoadModule('/routes/api/projects.ts');
+      const response = (route.GET as () => Response)();
+
+      await expect(response.json()).resolves.toEqual({ projects: 'object', query: ['projects'] });
     } finally {
       await server.close();
     }

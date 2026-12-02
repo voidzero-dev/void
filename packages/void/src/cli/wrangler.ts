@@ -897,7 +897,10 @@ export type ProvisionedWranglerPatch = {
   compatibilityDate?: string;
   /** Compatibility flags to add without removing existing flags. */
   compatibilityFlags?: Array<string>;
-  /** Fills `migrations_dir` on the existing `d1_databases[]` entry with this binding. */
+  /**
+   * Fills `migrations_dir` on the existing `d1_databases[]` entry with this binding, and
+   * `migrations_pattern` (see `d1MigrationsPattern`) when unset.
+   */
   d1MigrationsDir?: { binding: string; dir: string };
   /**
    * Adopt an existing resource: upsert its id/name into the entry keyed by `binding`,
@@ -1354,6 +1357,9 @@ export function writeProvisionedWranglerConfig(
         }
         // An equivalent spelling (`./db/migrations`, a trailing slash, an absolute path) is
         // kept as written.
+        if (existingPattern === undefined) {
+          set(['d1_databases', index, 'migrations_pattern'], d1MigrationsPattern(existingDir));
+        }
       } else {
         if (
           existingPattern !== undefined &&
@@ -1369,6 +1375,12 @@ export function writeProvisionedWranglerConfig(
           );
         }
         set(['d1_databases', index, 'migrations_dir'], d1MigrationsDir.dir);
+        if (existingPattern === undefined) {
+          set(
+            ['d1_databases', index, 'migrations_pattern'],
+            d1MigrationsPattern(d1MigrationsDir.dir),
+          );
+        }
       }
     } else {
       d1MigrationsDirSkipped = true;
@@ -2587,6 +2599,20 @@ function bindingSetError(problem: string, hidden: string): Error {
 export function sameMigrationsDir(configPath: string, a: string, b: string): boolean {
   const base = dirname(configPath);
   return resolve(base, a.replaceAll('\\', '/')) === resolve(base, b.replaceAll('\\', '/'));
+}
+
+/**
+ * The `migrations_pattern` for Void's drizzle-kit 1.0 layout under `dir`: each migration is
+ * `<timestamp>_<name>/migration.sql`, so wrangler records it in `d1_migrations` under the same
+ * `<folder>/migration.sql` name Void uses. `dir` keeps its spelling: wrangler checks that the
+ * pattern starts with it.
+ */
+export function d1MigrationsPattern(dir: string): string {
+  let base = dir.replaceAll('\\', '/');
+  while (base.length > 1 && base.endsWith('/')) {
+    base = base.slice(0, -1);
+  }
+  return `${base}/*/migration.sql`;
 }
 
 /** Wrangler's rule: the normalized pattern starts with `<dir>/`, unless the dir is ".". */

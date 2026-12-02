@@ -1,7 +1,7 @@
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
 import { expectTypeOf } from 'vite-plus/test';
 import { createDb, getBookmark, setSession } from '../../src/runtime/db/index.ts';
-import type { DrizzleD1Database } from '../../src/runtime/db/index.ts';
+import type { DrizzleD1Database, SchemaRelations } from '../../src/runtime/db/index.ts';
 
 declare const binding: D1Database;
 
@@ -21,7 +21,7 @@ expectTypeOf(getBookmark()).toEqualTypeOf<D1SessionBookmark | null>();
 expectTypeOf(getBookmark(createDb(binding))).toEqualTypeOf<D1SessionBookmark | null>();
 
 const schema = { profile: sqliteTable('profile', { id: integer('id').primaryKey() }) };
-declare const schemaClient: DrizzleD1Database<typeof schema>;
+declare const schemaClient: DrizzleD1Database<SchemaRelations<typeof schema>>;
 expectTypeOf(getBookmark(schemaClient)).toEqualTypeOf<D1SessionBookmark | null>();
 
 // @ts-expect-error Session starts must be constraints or bookmark objects.

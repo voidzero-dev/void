@@ -179,7 +179,6 @@ export default defineConfig({
         'void/routes',
         'vite',
         '@cloudflare/vite-plugin',
-        'better-sqlite3',
         'cloudflare:workers',
         'cloudflare:email',
         '@void/vue',
