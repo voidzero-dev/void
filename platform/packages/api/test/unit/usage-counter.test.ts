@@ -2664,6 +2664,29 @@ describe('UsageCounter Browser Run metering', () => {
     expect((storage.data.get('state') as CounterState).browserSuspended).toBe(false);
   });
 
+  it('charges renders to their enqueue period across rollover and redelivery', async () => {
+    const { counter } = makeCounter({
+      billingPeriodStart: '2026-11-01T00:00:00Z',
+      billingPeriodInitialized: true,
+      projectSlugs: { p1: 'p1' },
+      totalBrowserMs: 3000,
+    });
+    const period = '2026-12-01T00:00:00Z';
+    const boundary = Date.parse(period);
+    const current = { ...browserCall('after', 7500), browserEnqueuedAt: boundary };
+    const late = { ...browserCall('before', 3500), browserEnqueuedAt: boundary - 1 };
+    const record = (events: Array<typeof current>) =>
+      counter.fetch(
+        new Request('https://do/record', {
+          method: 'POST',
+          body: JSON.stringify({ events, userId: 'u1', plan: 'pro', billingPeriodStart: period }),
+        }),
+      );
+    expect(await (await record([current])).json()).toMatchObject({ totalBrowserMs: 7500 });
+    await counter.fetch(rolloverRequest(period, 'pro', 'u1'));
+    expect(await (await record([late, current])).json()).toMatchObject({ totalBrowserMs: 7500 });
+  });
+
   it('resets browser time and lifts blocks at billing rollover', async () => {
     const { counter, kv, storage } = makeCounter({
       plan: 'free',

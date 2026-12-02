@@ -198,7 +198,7 @@ describe('processUsageEventBatch — sandbox events', () => {
           browserMs: 1250,
         },
       ],
-      undefined,
+      [Date.UTC(2026, 11, 1, 0, 0, 1)],
       'proxy-browser',
     );
 
@@ -207,7 +207,15 @@ describe('processUsageEventBatch — sandbox events', () => {
     expect(stubFetch).toHaveBeenCalledTimes(1);
     expect(await fetchCalls(stubFetch)[0][0].json()).toMatchObject({
       userId: 'u1',
-      events: [{ projectId: 'p1', userId: 'u1', slug: 'slug-p1', browserMs: 1250 }],
+      events: [
+        {
+          projectId: 'p1',
+          userId: 'u1',
+          slug: 'slug-p1',
+          browserMs: 1250,
+          browserEnqueuedAt: Date.UTC(2026, 11, 1, 0, 0, 1),
+        },
+      ],
     });
     expect(batch.calls.ackAll).toBe(1);
   });

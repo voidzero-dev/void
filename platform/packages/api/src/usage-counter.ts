@@ -113,6 +113,7 @@ export type UsageEvent = Readonly<{
   browserCallId?: string;
   /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
   browserMs?: number;
+  browserEnqueuedAt?: number;
   /** Set by the API consumer after resolving the event's ownership period. */
   currentOwner?: boolean;
   /** Current ownership-period boundary, when `currentOwner` is true. */
@@ -339,12 +340,11 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     // A new counter can first see an interval after that interval has ended.
     // Its construction time is not the account's billing-period boundary.
-    if (!state.billingPeriodInitialized && body.billingPeriodStart) {
+    if (body.billingPeriodStart) {
       if (!Number.isFinite(Date.parse(body.billingPeriodStart))) {
         return Response.json({ error: 'invalid billing period' }, { status: 400 });
       }
-      state.billingPeriodStart = body.billingPeriodStart;
-      state.billingPeriodInitialized = true;
+      await this.syncBillingPeriod(state, body.billingPeriodStart, body.plan ?? state.plan);
     }
 
     const incomingRequests = body.events.reduce((sum, e) => sum + e.requests, 0);
@@ -394,7 +394,13 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     for (const event of body.events) {
       const callId = event.browserCallId;
       const ms = event.browserMs;
-      if (!callId || typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms <= 0) {
+      if (
+        !callId ||
+        typeof ms !== 'number' ||
+        !Number.isSafeInteger(ms) ||
+        ms <= 0 ||
+        (event.browserEnqueuedAt ?? receivedAt) < periodStart
+      ) {
         continue;
       }
       const key = await browserReceiptKey(callId);
