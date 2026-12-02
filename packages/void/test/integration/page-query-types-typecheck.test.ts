@@ -520,96 +520,71 @@ it('includes the raw fallback when only one output branch is publishable', () =>
   expectClean(result, result);
 });
 
-it('requires the query when any page of a union path requires it', () => {
+it('asks callers to narrow destinations with different query contracts', () => {
   const result = typecheck(
-    [page('/payments', 'payments.server.ts'), page('/search', 'search.server.ts')],
+    [page('/a', 'a.server.ts'), page('/b', 'b.server.ts'), page('/search', 'search.server.ts')],
     {
-      'pages/payments.server.ts': pageWithSchema(
-        "{ status: 'paid' | 'pending' }",
-        "{ status: 'paid' | 'pending' }",
-      ),
+      'pages/a.server.ts': pageWithSchema('{ q: string; debug?: string }', '{}'),
+      'pages/b.server.ts': pageWithSchema('{ q: string }', '{}'),
       'pages/search.server.ts': plainLoader,
       'check.ts': [
         "import { routeUrl } from 'void/routes';",
-        "declare const path: '/payments' | '/search';",
-        '// @ts-expect-error /payments requires `status`',
+        "declare const path: '/a' | '/b';",
+        "declare const mixed: '/a' | '/search';",
+        '// @ts-expect-error narrow the destination before passing a query',
+        "routeUrl(path, { query: { q: 'word' } });",
+        '// @ts-expect-error either possible page requires a query',
         'routeUrl(path);',
-        '// @ts-expect-error /search cannot make /payments options optional',
-        'routeUrl(path, {});',
-        '// @ts-expect-error /payments requires a status',
-        'routeUrl(path, { query: {} });',
-        '// @ts-expect-error /payments checks the status value',
-        "routeUrl(path, { query: { status: 'invalid' } });",
-        "routeUrl(path, { query: { status: 'paid' } });",
-        "routeUrl('/search');",
+        '// @ts-expect-error one possible page requires a query',
+        'routeUrl(mixed);',
+        "if (path === '/a') routeUrl(path, { query: { q: 'word', debug: '1' } });",
+        "else routeUrl(path, { query: { q: 'word' } });",
       ].join('\n'),
     },
   );
   expectClean(result, result);
 });
 
-it('only permits keys shared by both typed paths in a union', () => {
-  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
-    'pages/a.server.ts': pageWithSchema('{ q: string; debug?: string }', '{}'),
-    'pages/b.server.ts': pageWithSchema('{ q: string }', '{}'),
-    'check.ts': [
-      "import { routeUrl } from 'void/routes';",
-      "declare const path: '/a' | '/b';",
-      "routeUrl(path, { query: { q: 'word' } });",
-      "routeUrl('/a', { query: { q: 'word', debug: '1' } });",
-      '// @ts-expect-error the strict schema for /b rejects debug',
-      "routeUrl(path, { query: { q: 'word', debug: '1' } });",
-    ].join('\n'),
-  });
+it('permits a union destination with matching query contracts or an omitted optional query', () => {
+  const result = typecheck(
+    [
+      page('/a', 'a.server.ts'),
+      page('/b', 'b.server.ts'),
+      page('/c', 'c.server.ts'),
+      page('/free', 'free.server.ts'),
+      page('/search', 'search.server.ts'),
+    ],
+    {
+      'pages/a.server.ts': pageWithSchema('{ q?: string }', '{}'),
+      'pages/b.server.ts': pageWithSchema('{ q?: string }', '{}'),
+      'pages/c.server.ts': pageWithSchema('{ q?: string; debug?: string }', '{}'),
+      'pages/free.server.ts': plainLoader,
+      'pages/search.server.ts': plainLoader,
+      'check.ts': [
+        "import { routeUrl } from 'void/routes';",
+        "declare const same: '/a' | '/b';",
+        "declare const different: '/a' | '/c';",
+        "declare const untyped: '/free' | '/search';",
+        "routeUrl(same, { query: { q: 'word' } });",
+        "routeUrl(untyped, { query: { q: 'word' } });",
+        'routeUrl(different);',
+        "routeUrl(different, { hash: 'results' });",
+        '// @ts-expect-error optional query contracts still differ',
+        "routeUrl(different, { query: { q: 'word' } });",
+      ].join('\n'),
+    },
+  );
   expectClean(result, result);
 });
 
-it('uses the closed query shape when another route in the union allows any key', () => {
-  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
-    'pages/a.server.ts': pageWithSchema("Record<string, 'on' | 'off'>", '{}'),
-    'pages/b.server.ts': pageWithSchema("{ q: 'on' | 'auto' }", '{}'),
-    'check.ts': [
-      "import { routeUrl } from 'void/routes';",
-      "declare const path: '/a' | '/b';",
-      "routeUrl(path, { query: { q: 'on' } });",
-      '// @ts-expect-error /b has no debug key',
-      "routeUrl(path, { query: { q: 'on', debug: 'off' } });",
-      '// @ts-expect-error /a rejects the auto value',
-      "routeUrl(path, { query: { q: 'auto' } });",
-    ].join('\n'),
-  });
-  expectClean(result, result);
-});
-
-it('preserves dictionary branches when a union destination narrows their keys', () => {
-  const result = typecheck([page('/a', 'a.server.ts'), page('/b', 'b.server.ts')], {
-    'pages/a.server.ts': pageWithSchema("Record<string, 'on'> | Record<string, 'off'>", '{}'),
-    'pages/b.server.ts': pageWithSchema("{ x: 'on' | 'off'; y: 'on' | 'off' }", '{}'),
-    'check.ts': [
-      "import { routeUrl } from 'void/routes';",
-      "declare const path: '/a' | '/b';",
-      "routeUrl(path, { query: { x: 'on', y: 'on' } });",
-      "routeUrl(path, { query: { x: 'off', y: 'off' } });",
-      '// @ts-expect-error no branch of /a accepts mixed values',
-      "routeUrl(path, { query: { x: 'on', y: 'off' } });",
-    ].join('\n'),
-  });
-  expectClean(result, result);
-});
-
-it('preserves numeric index signatures', () => {
-  const result = typecheck([page('/levels', 'levels.server.ts'), page('/free', 'free.server.ts')], {
+it('preserves numeric index signatures for a known destination', () => {
+  const result = typecheck([page('/levels', 'levels.server.ts')], {
     'pages/levels.server.ts': pageWithSchema("{ [key: number]: 'on' | 'off'; q?: string }", '{}'),
-    'pages/free.server.ts': plainLoader,
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
-      "declare const path: '/levels' | '/free';",
-      "routeUrl('/levels', { query: { 0: 'on' } });",
-      "routeUrl(path, { query: { 0: 'on', q: 'word' } });",
+      "routeUrl('/levels', { query: { 0: 'on', q: 'word' } });",
       '// @ts-expect-error invalid is outside the allowed values',
       "routeUrl('/levels', { query: { 0: 'invalid' } });",
-      '// @ts-expect-error only q is a named query key',
-      "routeUrl(path, { query: { q: 'word', typo: 'off' } });",
     ].join('\n'),
   });
   expectClean(result, result);
