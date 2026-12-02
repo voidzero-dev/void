@@ -1006,6 +1006,7 @@ export async function reconcileOperatorUserPlan(context: Context<ApiEnv>, id: st
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        deferPolicyPublication: true,
         userId: id,
         plan: user.plan,
         billingPeriodStart: getCurrentBillingPeriodStart(

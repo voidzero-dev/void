@@ -268,6 +268,7 @@ describe('operator installation plans', () => {
     expect(calls.map((call) => call.path)).toEqual(['/init', '/reevaluate-limits']);
     expect(calls[0].body).toMatchObject({
       userId: owner.id,
+      deferPolicyPublication: true,
       plan: 'free',
       billingPeriodStart: expect.any(String),
     });

@@ -2705,6 +2705,25 @@ describe('UsageCounter Browser Run metering', () => {
     expect(kv.store.has('browser-block:p1')).toBe(false);
   });
 
+  it('publishes a browser rate once across operator plan initialization and reevaluation', async () => {
+    const { counter, kv } = makeCounter({ ownerUserId: 'u1', projectSlugs: { p1: 'p1' } });
+    const post = async (path: string, body: Record<string, unknown>) =>
+      counter.fetch(
+        new Request('https://do/' + path, { method: 'POST', body: JSON.stringify(body) }),
+      );
+    await post('init', {
+      plan: 'pro',
+      userId: 'u1',
+      projectSlugs: { p1: 'p1' },
+      billingPeriodStart: '2026-01-01T00:00:00Z',
+      deferPolicyPublication: true,
+    });
+    await post('reevaluate-limits', { userId: 'u1' });
+    expect(kv.calls.filter(([, key]) => key === 'browser-rate:p1')).toEqual([
+      ['put', 'browser-rate:p1', '300'],
+    ]);
+  });
+
   it("publishes the plan's Browser Run rate to each project and follows a plan change", async () => {
     vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'free' } as never);
     const { counter, kv } = makeCounter({ ownerUserId: 'u1', projectSlugs: { p1: 'p1' } });

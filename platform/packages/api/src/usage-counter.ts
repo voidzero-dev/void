@@ -558,6 +558,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       billingPeriodStart: string;
       projectSlugs: Record<string, string>;
       projectOwnershipStarts?: Record<string, string>;
+      deferPolicyPublication?: boolean;
       userId?: string;
     }>();
     const incomingPeriodStart = Date.parse(body.billingPeriodStart);
@@ -590,7 +591,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.plan = body.plan;
 
     // Re-suspend any newly added project slugs if user is currently suspended
-    if (state.requestsSuspended) {
+    if (!body.deferPolicyPublication && state.requestsSuspended) {
       await this.suspendProjects(
         db,
         state.projectSlugs,
@@ -598,7 +599,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         REASON_REQUESTS_EXCEEDED,
       );
     }
-    if (state.ownerUserId) {
+    if (!body.deferPolicyPublication && state.ownerUserId) {
       const browserRate = (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds;
       for (const projectId of Object.keys(state.projectSlugs)) {
         await setProjectAiBlock(
