@@ -1042,7 +1042,7 @@ export function voidPlugin(options?: {
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
-    workerMinifyPlugin(minifyWorkers && !framework),
+    ...workerMinifyPlugin(minifyWorkers && !framework),
     createHonoCompressionPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),

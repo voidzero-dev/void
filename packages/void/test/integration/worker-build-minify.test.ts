@@ -20,7 +20,9 @@ async function createWorker({ plugins, ...config }: InlineConfig = {}) {
   mkdirSync(join(root, 'routes', 'api'), { recursive: true });
   writeFileSync(
     join(root, 'routes', 'api', 'minify.ts'),
-    `const workerFunction = function readableWorkerFunction() { return 'ok'; };
+    `/*! @license fixture-license */
+/** fixture jsdoc */
+const workerFunction = function readableWorkerFunction() { return 'ok'; };
 const WorkerError = class ReadableWorkerError extends Error {
   constructor() {
     super('worker fixture error');
@@ -36,8 +38,10 @@ export function GET() {
   vi.spyOn(process, 'cwd').mockReturnValue(root);
 
   const outputs: Array<{ minify: unknown; comments: unknown }> = [];
+  // Listed after Void with enforce: 'post', so it sees the options Rolldown gets.
   const probe: Plugin = {
     name: 'test:worker-output-minify',
+    enforce: 'post',
     outputOptions: {
       order: 'post',
       handler(options) {
@@ -87,6 +91,9 @@ it('minifies the native Worker while keeping function and error names', async ()
     expect(
       routeChunk?.split('\n').filter((line) => line.trim() && !line.startsWith('//#')),
     ).toHaveLength(1);
+    const code = modules.map(({ contents }) => String(contents)).join('\n');
+    expect(code).not.toContain('fixture-license');
+    expect(code).not.toContain('fixture jsdoc');
   } finally {
     await miniflare.dispose();
   }
@@ -179,6 +186,61 @@ it.each<{
     },
     minifiers: [false],
     comments: true,
+  },
+  {
+    setting: 'output.comments with the default minifier',
+    config: { build: { rolldownOptions: { output: { comments: { legal: true } } } } },
+    minifiers: [
+      {
+        compress: { keepNames: { function: true, class: true } },
+        mangle: { keepNames: { function: true, class: true } },
+      },
+    ],
+    comments: { legal: true, jsdoc: false },
+  },
+  {
+    setting: 'an outputOptions hook keeping legal comments',
+    config: {
+      plugins: [
+        {
+          name: 'test:keep-legal',
+          outputOptions(options) {
+            const comments = typeof options.comments === 'object' ? options.comments : {};
+            return { ...options, comments: { ...comments, legal: true } };
+          },
+        },
+      ],
+    },
+    minifiers: [
+      {
+        compress: { keepNames: { function: true, class: true } },
+        mangle: { keepNames: { function: true, class: true } },
+      },
+    ],
+    comments: { legal: true, jsdoc: true },
+  },
+  {
+    setting: 'a post outputOptions hook setting minify to false',
+    config: {
+      plugins: [
+        {
+          name: 'test:post-output-minify',
+          outputOptions: {
+            order: 'post',
+            handler(options) {
+              return { ...options, minify: false };
+            },
+          },
+        },
+      ],
+    },
+    minifiers: [false],
+    comments: { legal: true, jsdoc: true },
+  },
+  {
+    setting: 'an output array without a minifier',
+    config: { build: { rolldownOptions: { output: [{}, { comments: true }] } } },
+    minifiers: ['dce-only', 'dce-only'],
   },
   {
     setting: 'aliased output.minify',
