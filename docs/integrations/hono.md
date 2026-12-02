@@ -107,7 +107,7 @@ import { HTTPException } from 'hono/http-exception';
 throw new HTTPException(404, { message: 'User not found' });
 ```
 
-For the full list of built-in middleware, see the [Hono documentation](https://hono.dev/docs/middleware/builtin).
+For more built-in middleware and helpers, see the [Hono documentation](https://hono.dev/docs#middleware-helpers).
 
 ### Redirects
 
