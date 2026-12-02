@@ -83,6 +83,7 @@ import {
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
+import { workerMinifyPlugin } from './plugin-worker-minify.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
@@ -120,7 +121,6 @@ export function voidPlugin(options?: {
   // because prerendering runs the SSR bundle in Miniflare, which cannot
   // resolve template-literal dynamic imports produced by the minifier)
   const minifyWorkers = !isNodeTarget(config.target) && config.output !== 'static';
-  let defaultWorkerMinify = false;
   syncBindingTypes(root, config);
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
@@ -507,30 +507,6 @@ export function voidPlugin(options?: {
       }
 
       return watchConfig;
-    },
-    configEnvironment: {
-      order: 'post',
-      handler(name, { build }) {
-        if (minifyWorkers && !framework && name === DEFAULT_WORKER_ENVIRONMENT_NAME) {
-          const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
-          defaultWorkerMinify =
-            build?.minify === undefined && !outputs.some((output) => output?.minify !== undefined);
-          if (defaultWorkerMinify) {
-            return { build: { minify: true } };
-          }
-        }
-      },
-    },
-    outputOptions(output) {
-      if (
-        defaultWorkerMinify &&
-        this.environment.name === DEFAULT_WORKER_ENVIRONMENT_NAME &&
-        output.minify === true &&
-        output.keepNames === undefined
-      ) {
-        const keepNames = { function: true, class: true };
-        return { ...output, minify: { compress: { keepNames }, mangle: { keepNames } } };
-      }
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy
@@ -1066,6 +1042,7 @@ export function voidPlugin(options?: {
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
+    workerMinifyPlugin(minifyWorkers && !framework),
     createHonoCompressionPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),

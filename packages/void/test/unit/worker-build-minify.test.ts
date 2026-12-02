@@ -124,6 +124,48 @@ it.each<{
     minifiers: ['dce-only'],
   },
   {
+    setting: 'a post hook after Void setting output.minify to false',
+    config: {
+      plugins: [
+        {
+          name: 'test:post-hook-after-void',
+          enforce: 'post',
+          configEnvironment: {
+            order: 'post',
+            handler(name) {
+              if (name === worker) {
+                return { build: { rolldownOptions: { output: { minify: false } } } };
+              }
+            },
+          },
+        },
+      ],
+    },
+    minifiers: [false],
+    comments: { legal: true, jsdoc: true },
+  },
+  {
+    setting: 'a post hook after Void setting build.minify to true',
+    config: {
+      plugins: [
+        {
+          name: 'test:post-hook-after-void',
+          enforce: 'post',
+          configEnvironment: {
+            order: 'post',
+            handler(name) {
+              if (name === worker) {
+                return { build: { minify: true } };
+              }
+            },
+          },
+        },
+      ],
+    },
+    minifiers: [true],
+    comments: { legal: false, jsdoc: false },
+  },
+  {
     setting: 'aliased output.minify',
     config: { build: { rollupOptions: { output: { minify: true } } } },
     minifiers: [true],
