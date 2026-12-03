@@ -228,6 +228,19 @@ describe('voidPlugin dev asset routing', () => {
   // The Cloudflare plugin gives each environment it runs in workerd these conditions.
   const workerd = { resolve: { conditions: ['workerd', 'worker', 'module', 'browser'] } };
   const node = { resolve: { conditions: ['module', 'node'] } };
+  const runtimeIncludes = [
+    'void > devalue',
+    'void > email-validator',
+    'void > hono',
+    'void > hono/html',
+    'void > hono/http-exception',
+    'void > hono/jsx',
+    'void > hono/jsx/jsx-dev-runtime',
+    'void > hono/jsx/jsx-runtime',
+    'void > hono/route',
+    'void > hono/utils/html',
+    'void > hono/utils/url',
+  ];
 
   async function resolveRuntimeOptimizerConfig(
     root: string,
@@ -254,7 +267,7 @@ describe('voidPlugin dev asset routing', () => {
     const workerdOptimizer = {
       optimizeDeps: {
         exclude: ['void', 'better-auth'],
-        include: ['void > devalue', 'void > email-validator', 'void > hono', 'void > hono/route'],
+        include: runtimeIncludes,
       },
     };
     const nodeOptimizer = { optimizeDeps: { exclude: ['void'] } };
@@ -295,13 +308,7 @@ describe('voidPlugin dev asset routing', () => {
         optimizeDeps: drivers
           ? {
               exclude: ['void', 'better-auth'],
-              include: [
-                'void > devalue',
-                'void > email-validator',
-                'void > hono',
-                'void > hono/route',
-                ...drivers,
-              ],
+              include: [...runtimeIncludes, ...drivers],
             }
           : { exclude: ['void'] },
       });

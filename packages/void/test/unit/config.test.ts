@@ -27,12 +27,12 @@ import {
   countSplats,
 } from '../../src/config.ts';
 import { IMAGE_CONFIG_LIMITS } from '../../src/image-config.ts';
+import { voidWarn } from '../../src/log.ts';
 import {
   IMAGE_CONFIG_KEYS,
   VALID_IMAGE_FORMATS,
   VALID_IMAGE_LOADERS,
-} from '../../src/image/config.ts';
-import { voidWarn } from '../../src/log.ts';
+} from '../../src/runtime/image/optimize/config.ts';
 import { resolveSandboxConfig } from '../../src/sandbox/config.ts';
 
 const warnMock = vi.mocked(voidWarn);

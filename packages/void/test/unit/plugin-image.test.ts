@@ -20,9 +20,6 @@ import {
 } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { resolveImageConfig, toClientImageConfig } from '../../src/image-config.ts';
-import { IMAGE_REGISTRY_KEY, type ResolvedImageConfig } from '../../src/image/config.ts';
-import { getImageConfig, getImageProps } from '../../src/image/index.ts';
-import { validateImageParams } from '../../src/image/optimizer/validate.ts';
 import {
   generateImageConfigModule,
   imagePlugin,
@@ -30,11 +27,17 @@ import {
   shouldMountImageOptimizer,
   type ImagePluginOptions,
 } from '../../src/plugin-image.ts';
+import {
+  IMAGE_REGISTRY_KEY,
+  type ResolvedImageConfig,
+} from '../../src/runtime/image/optimize/config.ts';
+import { getImageConfig, getImageProps } from '../../src/runtime/image/optimize/index.ts';
+import { validateImageParams } from '../../src/runtime/image/optimize/optimizer/validate.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const tempDirs: Array<string> = [];
 const PNG_FIXTURE = fileURLToPath(new URL('../fixtures/images/test.png', import.meta.url));
-const IMAGE_ENTRY = fileURLToPath(import.meta.resolve('#self/image'));
+const IMAGE_ENTRY = fileURLToPath(import.meta.resolve('#self/runtime/image/optimize'));
 const SERVER_IMAGE_ENTRY = fileURLToPath(import.meta.resolve('#self/runtime/image'));
 
 const SERVE: ConfigEnv = { command: 'serve', mode: 'development' };
@@ -339,11 +342,11 @@ describe('imagePlugin void/image injection', () => {
   it('matches the entry through a symlinked package directory', () => {
     const root = createRoot();
     const linked = join(root, 'node_modules-void');
-    symlinkSync(join(IMAGE_ENTRY, '..', '..', '..'), linked, 'dir');
+    symlinkSync(fileURLToPath(new URL('../../', import.meta.url)), linked, 'dir');
     const plugin = createPlugin(root);
-    expect(transform(plugin, code, join(linked, 'dist', 'image', 'index.mjs'))?.code).toBe(
-      injected,
-    );
+    expect(
+      transform(plugin, code, join(linked, 'dist/runtime/image/optimize/index.mjs'))?.code,
+    ).toBe(injected);
   });
 
   it('leaves other modules alone', () => {
@@ -356,6 +359,7 @@ describe('imagePlugin void/image injection', () => {
     // The filter spares every other `index.mjs` the real path lookup.
     const filter = (plugin.transform as { filter: { id: RegExp } }).filter.id;
     expect(filter.test(IMAGE_ENTRY.replaceAll('\\', '/'))).toBe(true);
+    expect(filter.test(SERVER_IMAGE_ENTRY.replaceAll('\\', '/'))).toBe(true);
     expect(filter.test(`${IMAGE_ENTRY.replaceAll('\\', '/')}?v=1a2b3c`)).toBe(true);
     expect(filter.test(runtimeEntry.replaceAll('\\', '/'))).toBe(false);
   });

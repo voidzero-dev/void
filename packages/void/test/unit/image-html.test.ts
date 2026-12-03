@@ -11,7 +11,7 @@ import {
   toHtmlImgAttributes,
   type ImageElementLike,
   type ImgPropsResult,
-} from '../../src/image/index.ts';
+} from '../../src/runtime/image/optimize/index.ts';
 
 function props(input: Record<string, unknown> & { src: string; alt: string }): ImgPropsResult {
   return getImgProps(input, { defaultLoader, imgConf: getImageConfig() });

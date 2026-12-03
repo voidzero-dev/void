@@ -24,10 +24,11 @@ describe('client package exports', () => {
 
     expect(packageJson.exports['./image']).toEqual({
       types: './dist/runtime/image/index.d.mts',
-      browser: './dist/image/index.mjs',
       import: './dist/runtime/image/index.mjs',
       require: './dist/runtime/image/index.mjs',
     });
-    expect(packageJson.imports['#self/image']).toBe('./dist/image/index.mjs');
+    expect(packageJson.imports['#self/runtime/image/optimize']).toBe(
+      './dist/runtime/image/optimize/index.mjs',
+    );
   });
 });

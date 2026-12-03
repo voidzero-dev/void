@@ -1,4 +1,4 @@
-import { intentionalNotFoundRequests } from '../../shared/intentional-not-found.ts';
+import { intentionalNotFoundRequests } from '../../../../shared/intentional-not-found.ts';
 import { extractEtag } from './headers.ts';
 import {
   ImageError,

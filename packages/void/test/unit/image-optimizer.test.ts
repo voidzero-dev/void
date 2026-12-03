@@ -14,7 +14,7 @@ import {
   isFreshRequest,
   isPrivateIpLiteral,
   validateImageParams,
-} from '../../src/image/optimizer/index.ts';
+} from '../../src/runtime/image/optimize/optimizer/index.ts';
 
 const fixture = (name: string): Uint8Array<ArrayBuffer> =>
   new Uint8Array(readFileSync(join(import.meta.dirname, '../fixtures/images', name)));

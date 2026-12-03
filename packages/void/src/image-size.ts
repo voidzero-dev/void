@@ -3,7 +3,7 @@
  * `image-size` package (used by Next.js static image imports) reads them.
  * Pure: takes the file's bytes, has no dependencies, and never decodes pixels.
  */
-import { SVG_ROOT } from './image/optimizer/content-type.ts';
+import { SVG_ROOT } from './runtime/image/optimize/optimizer/content-type.ts';
 
 /** Formats `readImageSize` recognizes. */
 export type ImageSizeType =

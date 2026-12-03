@@ -303,13 +303,20 @@ export function createServerRuntimeOptimizerPlugin(
           // Excluding void also skips converting its CommonJS dependencies, which workerd cannot
           // evaluate: an installed void/email fails with "exports is not defined".
           //
-          // Void's routing runtime imports Hono for itself and for the generated routes. Naming
-          // it here prebundles it before the Worker starts, not on its first request.
+          // The scan skips Void's own imports. Include Hono's runtime subpaths as well as its
+          // root so loading routing, HTML or image generation doesn't trigger a reload during SSR.
           include: [
             'void > devalue',
             'void > email-validator',
             'void > hono',
+            'void > hono/html',
+            'void > hono/http-exception',
+            'void > hono/jsx',
+            'void > hono/jsx/jsx-dev-runtime',
+            'void > hono/jsx/jsx-runtime',
             'void > hono/route',
+            'void > hono/utils/html',
+            'void > hono/utils/url',
             ...DATABASE_DRIVER_DEPS[dialect],
           ],
         },

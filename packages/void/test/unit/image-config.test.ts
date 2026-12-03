@@ -18,7 +18,7 @@ import {
   imageConfigDefault,
   type ImageConfig,
   type ResolvedImageConfig,
-} from '../../src/image/index.ts';
+} from '../../src/runtime/image/optimize/index.ts';
 
 const root = join(import.meta.dirname, '.tmp-image-config-test');
 

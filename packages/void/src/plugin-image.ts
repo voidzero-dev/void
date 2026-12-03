@@ -19,7 +19,11 @@ import {
   toMountedImageConfig,
 } from './image-config.ts';
 import { readImageSize, type ImageSize } from './image-size.ts';
-import { IMAGE_REGISTRY_KEY, type ImageConfig, type ResolvedImageConfig } from './image/config.ts';
+import {
+  IMAGE_REGISTRY_KEY,
+  type ImageConfig,
+  type ResolvedImageConfig,
+} from './runtime/image/optimize/config.ts';
 
 /** Registers the `images` config and `images.loaderFile` for `void/image` in each environment. */
 export const IMAGE_CONFIG_MODULE_ID = 'virtual:void/image-config';
@@ -217,9 +221,13 @@ export function imagePlugin(
   options: ImagePluginOptions,
 ): Plugin & { api: ImagePluginApi } {
   const nodeTarget = isNodeTarget(options.target);
-  const clientEntry = normalizePath(fileURLToPath(import.meta.resolve('#self/image')));
+  const clientEntry = normalizePath(
+    fileURLToPath(import.meta.resolve('#self/runtime/image/optimize')),
+  );
   const serverEntry = normalizePath(fileURLToPath(import.meta.resolve('#self/runtime/image')));
-  const imageEntryFilter = new RegExp(`/image/${escapeRegExp(basename(clientEntry))}(?:[?#].*)?$`);
+  const imageEntryFilter = new RegExp(
+    `/image/(?:optimize/)?${escapeRegExp(basename(clientEntry))}(?:[?#].*)?$`,
+  );
   let imageEntryRealPaths: Set<string> | undefined;
   let viteRoot = root;
   let viteConfig: ResolvedConfig | undefined;

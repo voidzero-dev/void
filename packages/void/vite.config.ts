@@ -59,7 +59,7 @@ function injectWorkersTypesReferencePlugin() {
   };
 }
 
-const STATIC_IMAGE_TYPES_FILE = 'image/static-import.d.ts';
+const STATIC_IMAGE_TYPES_FILE = 'runtime/image/optimize/static-import.d.ts';
 
 /**
  * Ship the script-style `declare module '*?image'` declaration and reference
@@ -69,9 +69,9 @@ const STATIC_IMAGE_TYPES_FILE = 'image/static-import.d.ts';
  */
 function staticImageImportTypesPlugin() {
   const referencingFiles: Record<string, string> = {
-    'runtime/env/public.d.mts': '../../image/static-import.d.ts',
-    'runtime/image/index.d.mts': '../../image/static-import.d.ts',
-    'image/index.d.mts': './static-import.d.ts',
+    'runtime/env/public.d.mts': '../image/optimize/static-import.d.ts',
+    'runtime/image/index.d.mts': './optimize/static-import.d.ts',
+    'runtime/image/optimize/index.d.mts': './static-import.d.ts',
   };
   return {
     name: 'void:static-image-import-types',
@@ -98,7 +98,7 @@ function staticImageImportTypesPlugin() {
         return;
       }
       const source = readFileSync(
-        new URL('./src/image/static-import.d.ts', import.meta.url),
+        new URL('./src/runtime/image/optimize/static-import.d.ts', import.meta.url),
         'utf8',
       );
       this.emitFile({
@@ -180,6 +180,7 @@ export default defineConfig({
       'src/runtime/jsx/jsx-runtime.ts',
       'src/runtime/jsx/jsx-dev-runtime.ts',
       'src/runtime/image/index.ts',
+      'src/runtime/image/optimize/index.ts',
       'src/runtime/email/testing.ts',
       'src/runtime/sandbox/index.ts',
       'src/runtime/sandbox/container.ts',
@@ -190,7 +191,6 @@ export default defineConfig({
       'src/runtime/db/migrations/mysql-handler.ts',
       'src/runtime/ws/server.ts',
       'src/runtime/live/server.ts',
-      'src/image/index.ts',
       'src/sveltekit.ts',
       'src/nitro.ts',
       'src/pages/index.ts',
