@@ -37,6 +37,7 @@ export const LinkNavigationContext: Context<NavigationStore | null> =
   createContext<NavigationStore | null>(null);
 
 const subscribeNever = () => () => {};
+const getServerNotPending = () => false;
 
 /** Whether a visit is loading the link's destination. */
 export function useLinkPending(status: LinkStatusMatch): boolean {
@@ -47,5 +48,10 @@ export function useLinkPending(status: LinkStatusMatch): boolean {
     () => status.pending(store ? store.getSnapshot() : navigation),
     [navigation, status, store],
   );
-  return useSyncExternalStore(store ? store.subscribe : subscribeNever, getSnapshot, getSnapshot);
+  // The server renders with no visit in progress, so hydration starts from not pending.
+  return useSyncExternalStore(
+    store ? store.subscribe : subscribeNever,
+    getSnapshot,
+    store ? getServerNotPending : getSnapshot,
+  );
 }

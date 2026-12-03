@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { expect, it } from 'vite-plus/test';
+import { createRoot, hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
+import { expect, it, vi } from 'vite-plus/test';
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import type { LinkStatus, NavigationState } from 'void/pages-client';
 import { NavigationContext, RouterContext } from '../../src/runtime/context.ts';
@@ -117,5 +118,45 @@ it('re-renders only the Links whose pending state a visit changes', () => {
     expect(hookStatuses.map((status) => status.pending)).toEqual([false, true, false]);
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it('hydrates Links as the server rendered them while a visit is loading', () => {
+  const router = createSsrRouter('/posts');
+  const props: LinkProps = { href: '/posts/2', children: 'Post 2' };
+  const container = document.createElement('div');
+  container.innerHTML = renderToString(
+    createElement(RouterContext.Provider, { value: router }, createElement(Link, props)),
+  );
+  const store = createNavigationStore({
+    state: 'loading',
+    location: new URL('/posts/2', router.url),
+    method: 'GET',
+  });
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recoverableErrors: Array<unknown> = [];
+  let root: ReturnType<typeof hydrateRoot> | undefined;
+  try {
+    act(() => {
+      root = hydrateRoot(
+        container,
+        createElement(
+          RouterContext.Provider,
+          { value: router },
+          createElement(
+            LinkNavigationContext.Provider,
+            { value: store },
+            createElement(Link, props),
+          ),
+        ),
+        { onRecoverableError: (error) => recoverableErrors.push(error) },
+      );
+    });
+    expect(recoverableErrors).toEqual([]);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(container.querySelector('a')?.hasAttribute('data-void-pending')).toBe(true);
+  } finally {
+    consoleError.mockRestore();
+    act(() => root?.unmount());
   }
 });
