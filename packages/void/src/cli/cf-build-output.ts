@@ -39,6 +39,7 @@ export interface CfBuildOutput {
   directory: string;
   assetsDirectory?: string;
   forwardAssetRedirects?: boolean;
+  verifySettings?: () => Promise<void>;
   activeSecrets?: {
     versionId: string;
     bindings: ReadonlyArray<{ name: string; type: 'secret_text' | 'secret_key' }>;
@@ -298,34 +299,7 @@ export async function prepareCfBuildOutput(
       config: config.worker,
       manifest: { type: 'complete', mainModule: main, modules },
     });
-    for (const container of config.containers ?? []) {
-      let preparedImages:
-        | Record<string, { localReference: string } | { reference: string }>
-        | undefined;
-      if ('images' in container && container.images) {
-        preparedImages = {};
-        for (const [name, image] of Object.entries(container.images)) {
-          if ('dockerfile' in image) {
-            const built = await buildContainerImage(
-              resolve(source, image.dockerfile),
-              image.buildContext ? resolve(source, image.buildContext) : undefined,
-            );
-            images.push(built);
-            preparedImages[name] = { localReference: built.localReference };
-          } else {
-            preparedImages[name] = image;
-          }
-        }
-      }
-      await writeContainerConfig({
-        root: directory,
-        config: BuildOutputContainerConfigSchema.parse({
-          ...container,
-          ...(preparedImages ? { images: preparedImages } : {}),
-        }),
-        directoryName: normalizeDirectoryName(container.name),
-      });
-    }
+    await stageContainerImages(config.containers, source, directory, images);
     if (typeof assetsDirectory === 'string') {
       const assetPath = resolve(source, assetsDirectory);
       if (!existsSync(assetPath)) {
@@ -349,6 +323,42 @@ export async function prepareCfBuildOutput(
   }
 }
 
+export async function stageContainerImages(
+  containers: ReturnType<typeof migrateBuiltWranglerConfig>['containers'],
+  source: string,
+  directory: string,
+  images: Array<{ dispose(): Promise<void> }>,
+): Promise<void> {
+  for (const container of containers ?? []) {
+    let preparedImages:
+      | Record<string, { localReference: string } | { reference: string }>
+      | undefined;
+    if ('images' in container && container.images) {
+      preparedImages = {};
+      for (const [name, image] of Object.entries(container.images)) {
+        if ('dockerfile' in image) {
+          const built = await buildContainerImage(
+            resolve(source, image.dockerfile),
+            image.buildContext ? resolve(source, image.buildContext) : undefined,
+          );
+          images.push(built);
+          preparedImages[name] = { localReference: built.localReference };
+        } else {
+          preparedImages[name] = image;
+        }
+      }
+    }
+    await writeContainerConfig({
+      root: directory,
+      config: BuildOutputContainerConfigSchema.parse({
+        ...container,
+        ...(preparedImages ? { images: preparedImages } : {}),
+      }),
+      directoryName: normalizeDirectoryName(container.name),
+    });
+  }
+}
+
 /** Copy and complete the native artifact without changing the Vite build's inputs or metadata. */
 async function prepareNativeBuildOutput(
   source: string,
@@ -365,6 +375,14 @@ async function prepareNativeBuildOutput(
   ) {
     return null;
   }
+  return stageNativeBuildOutput(built, projectRoot, accountId);
+}
+
+export async function stageNativeBuildOutput(
+  built: Awaited<ReturnType<typeof readBuildOutput>>,
+  projectRoot: string,
+  accountId?: string,
+): Promise<CfBuildOutput> {
   const directory = mkdtempSync(join(tmpdir(), 'void-cf-native-'));
   const dispose = async () => {
     rmSync(directory, { recursive: true, force: true });

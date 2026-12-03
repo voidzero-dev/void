@@ -714,6 +714,7 @@ export function createCfVersionRunner(options: {
         );
       }
       try {
+        await output.verifySettings?.();
         return await withCloudflareVersionMessage(
           output.directory,
           output.activeSecrets ? { message: operation.message } : operation,

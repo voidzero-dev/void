@@ -41,6 +41,8 @@ import {
   prepareCfStaticBuildOutput,
 } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
+import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
+import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
 import { resolveGeneratedDeployConfigPathDefault } from '../../src/cli/deploy-artifact-validation.ts';
 import { deployPointerPath } from '../../src/cli/deploy-binding-snapshot.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -145,12 +147,22 @@ it('requires a rebuild of old native artifacts without changing their files', as
   }
 });
 
-async function nativeBuild() {
+const nativeDeployConfig = {
+  account_id: 'account-id',
+  compliance_region: 'public',
+  name: 'void-native-test',
+  compatibility_date: '2026-10-12',
+  main: 'index.js',
+  r2_buckets: [{ binding: 'DATA', bucket_name: 'native-bucket' }],
+  secrets: { required: ['TOKEN'] },
+};
+
+async function nativeBuild(complianceRegion: 'public' | 'fedramp-high' = 'public') {
   const root = mkdtempSync(join(tmpdir(), 'void-native-cf-output-'));
   roots.push(root);
   await writeRootConfig({
     root,
-    settings: { accountId: 'account-id', complianceRegion: 'public' },
+    settings: { accountId: 'account-id', complianceRegion },
     buildContext: { isPreview: false, mode: 'staging' },
     producer: { name: 'test-builder', version: '1.0.0' },
   });
@@ -185,6 +197,128 @@ async function nativeBuild() {
   writeFileSync(join(getWorkerAssetsDir(root), 'index.html'), '<h1>native</h1>');
   return root;
 }
+
+it(
+  'validates and dry-runs the native Worker with its original mode, assets and module types',
+  async () => {
+    const root = await nativeBuild();
+    const metadata = nativeDeployConfig;
+    const path = join(root, 'wrangler.json');
+    writeFileSync(path, JSON.stringify(metadata));
+    const staged = await prepareNativeWorkerDeploy(root, path, 'account-id');
+    try {
+      const built = await readBuildOutput(staged.output.directory);
+      expect(built.rootConfig.buildContext.mode).toBe('staging');
+      expect(built.workers.default.config.manifest?.modules['assets/runtime.wasm']).toEqual({
+        type: 'wasm',
+      });
+      expect(
+        readFileSync(join(getWorkerAssetsDir(staged.output.directory), 'index.html'), 'utf8'),
+      ).toBe('<h1>native</h1>');
+      expectCfDryRun(staged.output.directory);
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...metadata,
+          r2_buckets: [{ binding: 'DATA', bucket_name: 'different-bucket' }],
+        }),
+      );
+      expect(readFileSync(staged.configPath, 'utf8')).toBe(JSON.stringify(metadata));
+      await expect(prepareNativeWorkerDeploy(root, path, 'account-id')).rejects.toThrow(
+        /configuration \(env\)/,
+      );
+      writeFileSync(path, JSON.stringify(metadata));
+      await writeRootConfig({
+        root,
+        settings: { accountId: 'another-account', complianceRegion: 'public' },
+        buildContext: { isPreview: false, mode: 'staging' },
+      });
+      await expect(prepareNativeWorkerDeploy(root, path, 'account-id')).rejects.toThrow(
+        /deployment target/,
+      );
+    } finally {
+      await staged.output.dispose();
+    }
+  },
+  CF_BUILD_TIMEOUT_MS,
+);
+
+it.each([{}, { binding: 'ASSETS' }])(
+  'requires the native assets directory when assets are declared (%j)',
+  async (assets) => {
+    const root = await nativeBuild();
+    const path = join(root, 'wrangler.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...nativeDeployConfig,
+        assets: { directory: '../client', ...assets },
+      }),
+    );
+    const workerPath = getWorkerConfigPath(root);
+    const config = JSON.parse(readFileSync(workerPath, 'utf8'));
+    if ('binding' in assets) {
+      config.env.ASSETS = { type: 'assets' };
+    }
+    writeFileSync(workerPath, JSON.stringify(config));
+    rmSync(getWorkerAssetsDir(root), { recursive: true });
+
+    await expect(
+      prepareNativeWorkerDeploy(root, path, 'account-id').then((staged) => staged.output.dispose()),
+    ).rejects.toThrow(/missing its assets directory/);
+  },
+);
+
+it('rechecks the staged native settings on each upload attempt', async () => {
+  const root = await nativeBuild();
+  const configPath = join(root, 'wrangler.json');
+  writeFileSync(configPath, JSON.stringify(nativeDeployConfig));
+  const staged = await prepareNativeWorkerDeploy(root, configPath, 'account-id');
+  let uploads = 0;
+  const runner = createCfVersionRunner({
+    output: staged.output,
+    workerName: nativeDeployConfig.name,
+    verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
+    runCf: () => {
+      uploads++;
+      return { status: 0, stdout: '', stderr: '', data: { versionId: 'first' } };
+    },
+  });
+  try {
+    const target = { workerName: nativeDeployConfig.name };
+    const command = { capture: true };
+    expect((await runner({ type: 'versions.upload', ...target }, command)).status).toBe(0);
+    const workerPath = getWorkerConfigPath(staged.output.directory);
+    const config = JSON.parse(readFileSync(workerPath, 'utf8'));
+    writeFileSync(workerPath, JSON.stringify({ ...config, compatibilityDate: '2026-01-01' }));
+    for (const type of ['worker.deploy', 'versions.upload'] as const) {
+      expect(await runner({ type, ...target }, command)).toMatchObject({
+        status: 1,
+        stderr: expect.stringContaining('staged Cloudflare deployment settings changed'),
+      });
+    }
+    expect(uploads).toBe(1);
+  } finally {
+    await staged.output.dispose();
+  }
+});
+
+it('matches the pinned FedRAMP High deployment region', async () => {
+  const root = await nativeBuild('fedramp-high');
+  const path = join(root, 'wrangler.json');
+  writeFileSync(path, JSON.stringify({ ...nativeDeployConfig, compliance_region: 'fedramp_high' }));
+  const staged = await prepareNativeWorkerDeploy(root, path, 'account-id', 'fedramp_high');
+  try {
+    expect(
+      (await readBuildOutput(staged.output.directory)).rootConfig.settings?.complianceRegion,
+    ).toBe('fedramp-high');
+    await expect(prepareNativeWorkerDeploy(root, path, 'account-id', 'public')).rejects.toThrow(
+      /deployment target/,
+    );
+  } finally {
+    await staged.output.dispose();
+  }
+});
 
 it('prepares native artifacts whose build context omits the optional mode', async () => {
   const root = await nativeBuild();

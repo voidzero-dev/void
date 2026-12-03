@@ -19,6 +19,7 @@ import {
 import { createBuilder, createServer, normalizePath, preview, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
 import {
@@ -95,6 +96,20 @@ describe('Cloudflare v2 compatibility', () => {
     }
   });
 
+  it.each(['CACHE', 'TOKEN'])('rejects a Worker var that would replace the %s binding', (name) => {
+    const root = project();
+    expect(() =>
+      toNativeCloudflareConfig(
+        {
+          vars: { [name]: 'enabled' },
+          kv_namespaces: [{ binding: 'CACHE', id: 'existing-cache' }],
+          secrets: { required: ['TOKEN'] },
+        },
+        root,
+      ),
+    ).toThrow(`Worker var ${name} conflicts with a Cloudflare binding of the same name.`);
+  });
+
   it('selects named environments explicitly without letting production mode select one', () => {
     const root = project();
     expect(toNativeCloudflareConfig({}, root).worker?.name).toBe('void-cf-v2');
@@ -134,6 +149,7 @@ describe('Cloudflare v2 compatibility', () => {
       plugins: cloudflare({
         config: () => ({
           name: 'container-app',
+          account_id: 'account-id',
           main: 'worker.js',
           compatibility_date: '2026-02-24',
           durable_objects: { bindings: [{ name: 'BOX', class_name: 'Box' }] },
@@ -172,6 +188,20 @@ describe('Cloudflare v2 compatibility', () => {
       });
     } finally {
       await artifact?.dispose();
+    }
+    const deploy = await prepareNativeWorkerDeploy(
+      root,
+      join(root, 'dist/ssr/wrangler.json'),
+      'account-id',
+    );
+    try {
+      await deploy.output.verifySettings?.();
+      const staged = await readBuildOutput(deploy.output.directory);
+      expect(Object.keys(staged.workers)).toEqual(['default']);
+      expect(staged.workers.default.config.exports?.Box).toMatchObject({ container: 'box' });
+      expect(staged.containers.map((container) => container.config.name)).toEqual(['box']);
+    } finally {
+      await deploy.output.dispose();
     }
     const metadataPath = join(dirname(getRootConfigPath(root)), 'void-containers.json');
     writeFileSync(metadataPath, JSON.stringify({ workerDirectory: '../outside' }));

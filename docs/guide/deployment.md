@@ -22,6 +22,10 @@ Void opens your browser to sign in and asks which account to use. Later deploys 
 
 Native apps work on Workers Free within its quotas. [Sandboxes](./sandboxes.md#requirements) require Workers Paid and Containers access. See the [Cloudflare guide](../integrations/cloudflare.md) for configuration, token permissions, and features with additional requirements.
 
+When your app needs a Worker at runtime and uses the Cloudflare Vite plugin, direct deploys upload its modules and assets from `.cloudflare/output/v1`. Run custom asset processing during the Vite build so preview and deployment include the result. Set Worker bindings and other deployment settings in `void.config.ts`.
+
+Static deploys upload files from the site's output directory. For fully static Void Pages apps, that directory is `dist/client`.
+
 If you already have a Worker and a root `wrangler.jsonc` or `wrangler.json`, `void deploy` can link it and preserve its resources. See [Deploy an existing Worker](../integrations/cloudflare.md#deploy-an-existing-worker).
 
 ## Prepare your app

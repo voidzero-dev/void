@@ -177,7 +177,7 @@ export interface CloudflareDeployDeps {
    * `dist/ssr/wrangler.json` — the ground truth the plaintext-server-key + secret gate
    * validate.
    */
-  readEmittedWorkerVars?: (root: string) => EmittedWorkerVarsResult;
+  readEmittedWorkerVars?: (root: string, configPath?: string) => EmittedWorkerVarsResult;
   /**
    * Override CI / non-interactive detection for the email step prompt (default: wrangler's
    * own {@link isWranglerNonInteractiveOrCI}, so Void and wrangler call the same run

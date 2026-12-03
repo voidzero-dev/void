@@ -60,10 +60,10 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   // before the first remote migration or upload.
   if (authEnabled) {
     // Without `secrets.required`, the next upload could drop a newly written secret.
-    const inheritance = (deps.verifyDeployConfig ?? verifyGeneratedDeployConfig)(
-      root,
-      verification,
-    );
+    const inheritance = (deps.verifyDeployConfig ?? verifyGeneratedDeployConfig)(root, {
+      ...verification,
+      preparedConfigPath: input.build.preparedConfigPath,
+    });
     if (!inheritance.ok) {
       log.error(
         [
@@ -117,11 +117,12 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   };
 }
 
-function verifyMigrationArtifact({ root, preflight, deps, exit }: MigrationInput): void {
+function verifyMigrationArtifact({ root, preflight, build, deps, exit }: MigrationInput): void {
   if (
     !verifyCloudflareDeployArtifact(root, deps, {
       ...preflight.verification,
       requiredSecretNames: preflight.schemaFacts.requiredKeys,
+      preparedConfigPath: build.preparedConfigPath,
     })
   ) {
     exit(1);

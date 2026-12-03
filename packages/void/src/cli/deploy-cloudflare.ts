@@ -1,6 +1,7 @@
 import { readConfig, isNodeTarget } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
+import type { CfBuildOutput } from './cf-build-output.ts';
 import { readCloudflareCandidate } from './cloudflare-candidate.ts';
 import { createCloudflareChildReporter } from './cloudflare-child-report.ts';
 import { hasDeployConfigSource } from './cloudflare-deploy/classify.ts';
@@ -185,27 +186,38 @@ export async function runCloudflareDeploy(
 
   // Only a deploy pointer this build writes may pass the post-build checks.
   removeDeployPointer(root);
-  const build = await buildCloudflareWorker({
-    root,
-    voidConfig,
-    deps,
-    exit,
-    atomic,
-    skipMigrations: options.skipMigrations,
-    frameworkPreset,
-    detectedFramework,
-    source,
-    preflight,
-  });
-  const deployment = { root, deps, exit, cliLog, source, preflight, build };
-  const migration = await prepareCloudflareWorkerMigrations({
-    ...deployment,
-    skipMigrations: options.skipMigrations,
-    onD1Restore: (command) => {
-      d1RestoreCommand = command;
-    },
-  });
+  let stagedOutput: CfBuildOutput | undefined;
+  // Release the staged build and its Docker tags before process.exit().
+  const stop = new Error('Cloudflare deploy stopped.');
+  let exitCode: number | undefined;
+  const stagedExit = (code: number): never => {
+    exitCode = code;
+    throw stop;
+  };
   try {
+    const build = await buildCloudflareWorker({
+      root,
+      voidConfig,
+      deps,
+      exit: stagedExit,
+      retainOutput: (output) => {
+        stagedOutput = output;
+      },
+      atomic,
+      skipMigrations: options.skipMigrations,
+      frameworkPreset,
+      detectedFramework,
+      source,
+      preflight,
+    });
+    const deployment = { root, deps, exit: stagedExit, cliLog, source, preflight, build };
+    const migration = await prepareCloudflareWorkerMigrations({
+      ...deployment,
+      skipMigrations: options.skipMigrations,
+      onD1Restore: (command) => {
+        d1RestoreCommand = command;
+      },
+    });
     await publishCloudflareWorker({
       ...deployment,
       reporter,
@@ -215,8 +227,15 @@ export async function runCloudflareDeploy(
       migration,
     });
   } catch (error) {
-    reportRestore();
-    throw error;
+    if (error !== stop) {
+      reportRestore();
+      throw error;
+    }
+  } finally {
+    await stagedOutput?.dispose();
+  }
+  if (exitCode !== undefined) {
+    return exit(exitCode);
   }
   // A deploy without email setup already said so during preflight.
   if (preflight.emailMap) {

@@ -362,9 +362,13 @@ export type EmittedWorkerVarsResult =
  * Follow the CF plugin's deploy pointer (`.wrangler/deploy/config.json`) to the
  * generated config. Returns a fail-closed reason instead of throwing.
  */
-function readGeneratedWranglerConfig(
+export function readGeneratedWranglerConfig(
   root: string,
-): { ok: true; config: Record<string, unknown> } | { ok: false; reason: string } {
+  configPath?: string,
+): { ok: true; path: string; config: Record<string, unknown> } | { ok: false; reason: string } {
+  if (configPath) {
+    return readWorkerConfigAt(configPath);
+  }
   const deployConfigPath = join(root, '.wrangler', 'deploy', 'config.json');
   if (!existsSync(deployConfigPath)) {
     return {
@@ -382,12 +386,18 @@ function readGeneratedWranglerConfig(
   } catch {
     return { ok: false, reason: `${deployConfigPath} is not valid JSON.` };
   }
+  return readWorkerConfigAt(redirectedPath);
+}
+
+function readWorkerConfigAt(
+  redirectedPath: string,
+): ReturnType<typeof readGeneratedWranglerConfig> {
   if (!existsSync(redirectedPath)) {
     return { ok: false, reason: `generated wrangler config ${redirectedPath} does not exist.` };
   }
   try {
     const config = readGeneratedWranglerConfigFile(redirectedPath);
-    return { ok: true, config };
+    return { ok: true, path: redirectedPath, config };
   } catch {
     return {
       ok: false,
@@ -397,8 +407,8 @@ function readGeneratedWranglerConfig(
 }
 
 /** Read the `vars` the build emitted into the generated Worker config. */
-export function readEmittedWorkerVars(root: string): EmittedWorkerVarsResult {
-  const resolved = readGeneratedWranglerConfig(root);
+export function readEmittedWorkerVars(root: string, configPath?: string): EmittedWorkerVarsResult {
+  const resolved = readGeneratedWranglerConfig(root, configPath);
   if (!resolved.ok) {
     return resolved;
   }

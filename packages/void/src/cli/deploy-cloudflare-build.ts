@@ -1,11 +1,13 @@
 import { execSync } from 'node:child_process';
+import { existsSync, lstatSync } from 'node:fs';
+import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
 import {
   parseRootWranglerConfig,
   readStoredResourceName,
   resolveD1MigrateTarget,
   assertCloudflareDurableObjectLifecycleSupported,
 } from '@void/deploy-cloudflare';
-import { dirname, relative } from 'pathslash';
+import { dirname, join, relative } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
@@ -17,8 +19,11 @@ import {
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
+import type { CfBuildOutput } from './cf-build-output.ts';
+import { prepareNativeWorkerDeploy } from './cf-worker-deploy-output.ts';
 import {
   readGeneratedDeployConfig,
+  verifyCloudflareDeployArtifact,
   deduplicateGeneratedCompatibilityFlags,
   validateCloudflarePostBuildEnv,
   resolveGeneratedDeployConfigPathDefault,
@@ -52,6 +57,7 @@ export async function buildCloudflareWorker(input: {
   readonly deps: CloudflareDeployDeps;
   readonly exit: (code: number) => never;
   readonly atomic: boolean;
+  readonly retainOutput: (output: CfBuildOutput) => void;
   readonly skipMigrations?: boolean;
   readonly frameworkPreset: FrameworkPreset | undefined;
   readonly detectedFramework: ReturnType<typeof detectFramework>;
@@ -62,6 +68,7 @@ export async function buildCloudflareWorker(input: {
   d1MigrateToken: string | undefined;
   generatedConfigPath: string;
   previousWorkflowVersionId?: string;
+  preparedConfigPath?: string;
   prepareBuildOutput: () => ReturnType<typeof prepareCfBuildOutput>;
 }> {
   const { root, voidConfig, deps, exit, atomic, frameworkPreset, detectedFramework } = input;
@@ -122,13 +129,40 @@ export async function buildCloudflareWorker(input: {
     });
   // The build runs project code without credentials, but it can edit files, including the
   // pinned uploader. The uploader is re-checked after it and before every credentialed run.
+  const nativeBuild = usesCf && frameworkPreset?.cloudflareArtifact !== 'worker-output';
   try {
+    if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
+      if (lstatSync(join(root, '.cloudflare')).isSymbolicLink()) {
+        throw new Error('Cloudflare Build Output must be inside the project.');
+      }
+      await cleanBuildOutputDir(root);
+    }
     runBuild(buildChildEnv);
   } catch (err) {
     log.error(`deploy: build failed — ${getErrorMessage(err)}`);
     return exit(getExitCode(err));
   }
   log.step('Preparing deployment...');
+  let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;
+  if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
+    const path = (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+    if (
+      !verifyCloudflareDeployArtifact(root, deps, {
+        ...input.preflight.verification,
+        preparedConfigPath: path,
+        requiredSecretNames: schemaFacts.requiredKeys,
+      })
+    ) {
+      return exit(1);
+    }
+    native = await prepareNativeWorkerDeploy(
+      root,
+      path,
+      accountId,
+      input.preflight.complianceRegion,
+    );
+    input.retainOutput(native.output);
+  }
   if (detectedFramework && frameworkPreset) {
     try {
       await (deps.prepareFrameworkArtifact ?? prepareCloudflareFrameworkArtifact)({
@@ -139,6 +173,7 @@ export async function buildCloudflareWorker(input: {
         voidConfig,
         framework: detectedFramework,
         preset: frameworkPreset,
+        nativeOutput: native?.output.directory,
         requiredSecretNames: schemaFacts.requiredKeys,
         ai: needsAI ? { binding: aiBindingName } : undefined,
         browser: inferredBrowserBinding ? { binding: inferredBrowserBinding } : undefined,
@@ -151,6 +186,7 @@ export async function buildCloudflareWorker(input: {
       );
       return exit(1);
     }
+    await native?.verifyFrameworkWrapper();
   }
   if (!assertUploaderStillPinned()) {
     return exit(1);
@@ -182,10 +218,12 @@ export async function buildCloudflareWorker(input: {
 
   // Worker Versions cannot apply a new Durable Object class migration to an existing Worker.
   // Check the active migration tag before any remote database or secret change.
-  const lifecycleConfigPath = (
-    deps.resolveGeneratedConfigPath ??
-    ((projectRoot) => readGeneratedDeployConfig(projectRoot).path)
-  )(root);
+  const lifecycleConfigPath =
+    native?.configPath ??
+    (
+      deps.resolveGeneratedConfigPath ??
+      ((projectRoot) => readGeneratedDeployConfig(projectRoot).path)
+    )(root);
   let previousWorkflowVersionId: string | undefined;
   try {
     if (
@@ -214,6 +252,7 @@ export async function buildCloudflareWorker(input: {
 
   if (
     !(await validateCloudflarePostBuildEnv({
+      preparedConfigPath: native?.configPath,
       root,
       configPath,
       accountId,
@@ -356,18 +395,19 @@ export async function buildCloudflareWorker(input: {
     }
   }
 
-  const generatedConfigPath = (
-    deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault
-  )(root);
+  const generatedConfigPath =
+    native?.configPath ??
+    (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
   const prepareBuildOutput = async () => {
     const output =
-      frameworkPreset?.cloudflareArtifact === 'worker-output'
+      native?.output ??
+      (frameworkPreset?.cloudflareArtifact === 'worker-output'
         ? await prepareCfFrameworkBuildOutput({
             projectRoot: root,
             configPath: generatedConfigPath,
             accountId,
           })
-        : await prepareCfBuildOutput(dirname(generatedConfigPath), accountId, undefined, root);
+        : await prepareCfBuildOutput(dirname(generatedConfigPath), accountId, undefined, root));
     if (
       output &&
       frameworkPreset !== undefined &&
@@ -377,7 +417,8 @@ export async function buildCloudflareWorker(input: {
     }
     return output;
   };
-  if (usesCf) {
+  await native?.output.verifySettings?.();
+  if (usesCf && !native) {
     // Validate the exact upload format before changing a remote database or secret.
     const preflight = await prepareBuildOutput();
     if (!preflight) {
@@ -391,6 +432,13 @@ export async function buildCloudflareWorker(input: {
     d1MigrateToken,
     generatedConfigPath,
     previousWorkflowVersionId,
-    prepareBuildOutput,
+    preparedConfigPath: native?.configPath,
+    async prepareBuildOutput() {
+      const output = await prepareBuildOutput();
+      if (output) {
+        input.retainOutput(output);
+      }
+      return output;
+    },
   };
 }

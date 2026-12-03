@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readBuildOutput } from '@cloudflare/build-output-utils';
 import {
   activateCloudflareVersion,
   encodeCloudflareVersionMessage,
@@ -13,7 +14,7 @@ import {
   assertExistingCloudflareConfig,
   previewStaticWorkerConfig,
 } from '@void/deploy-cloudflare';
-import { dirname, join, relative } from 'pathslash';
+import { basename, dirname, join, relative } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { edgeRulesNeedWorker, VOID_INTERNAL_WORKER_FIRST } from '../asset-routing.ts';
@@ -84,6 +85,7 @@ const DEFAULT_COMPATIBILITY_DATE = '2026-09-11';
 /** Build the trusted Wrangler pointer for a framework that emits Worker files directly. */
 export async function prepareCloudflareFrameworkArtifact(options: {
   root: string;
+  nativeOutput?: string;
   configPath: string;
   accountId: string;
   workerName: string;
@@ -99,14 +101,19 @@ export async function prepareCloudflareFrameworkArtifact(options: {
   const { root, configPath, accountId, workerName, voidConfig, framework, preset, ai, browser } =
     options;
   const { requiredSecretNames = [], preserveBindings = false } = options;
-  const workerMain = join(root, preset.workerDir, preset.workerMain);
+  const native = options.nativeOutput
+    ? (await readBuildOutput(options.nativeOutput)).workers.default
+    : undefined;
+  const workerDir = native?.bundleDir ?? join(root, preset.workerDir);
+  const mainModule = native?.config.manifest?.mainModule ?? preset.workerMain;
+  const workerMain = join(workerDir, mainModule);
   const assetsDirectory = join(root, preset.assetsDir);
   if (!existsSync(workerMain)) {
     throw new Error(
       `framework ${framework.name} did not emit its Worker entry at ${preset.workerDir}/${preset.workerMain}`,
     );
   }
-  if (!existsSync(assetsDirectory)) {
+  if (!native && !existsSync(assetsDirectory)) {
     throw new Error(
       `framework ${framework.name} did not emit its asset directory at ${preset.assetsDir}`,
     );
@@ -120,7 +127,7 @@ export async function prepareCloudflareFrameworkArtifact(options: {
     nativeBuild: true,
     preserveBindings,
   });
-  await generateDeployWrapperIfNeeded(root, join(root, preset.workerDir), preset.workerMain, {
+  await generateDeployWrapperIfNeeded(root, dirname(workerMain), basename(workerMain), {
     crons,
     queues,
     cloudflareQueueNames: options.cloudflareQueueNames,
@@ -138,6 +145,21 @@ export async function prepareCloudflareFrameworkArtifact(options: {
         },
       }),
   });
+  if (options.nativeOutput && native?.config.manifest) {
+    // The wrapper adds JS modules. Let the native reader discover those and
+    // keep the build's explicit types for Wasm, text and binary modules.
+    const { mainModule, modules } = native.config.manifest;
+    const { [mainModule]: _entry, ...additionalModules } = modules;
+    writeFileSync(
+      native.configPath,
+      JSON.stringify({
+        ...native.config,
+        manifest: { type: 'partial', mainModule, modules: additionalModules },
+      }),
+    );
+    const wrapped = (await readBuildOutput(options.nativeOutput)).workers.default;
+    writeFileSync(wrapped.configPath, JSON.stringify(wrapped.config));
+  }
   if (preset.cloudflareArtifact === 'vite-plugin') {
     return;
   }

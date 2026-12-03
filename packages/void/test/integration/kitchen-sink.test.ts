@@ -461,7 +461,7 @@ function preparePreviewWranglerConfig(pg: string): string {
   };
   delete wranglerConfig.ai;
   writeFileSync(wranglerPath, `${JSON.stringify(wranglerConfig, null, 2)}\n`);
-  // v2 preview reads the native artifact, while the CLI still uses the validated dist build.
+  // Preview needs the same fixture bindings in the native Worker config.
   const nativePath = getWorkerConfigPath(pg);
   const native = JSON.parse(readFileSync(nativePath, 'utf8'));
   native.env.BETTER_AUTH_SECRET = { type: 'text', value: 'void-preview-test-secret-1234567890' };

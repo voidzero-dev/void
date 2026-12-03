@@ -14,6 +14,12 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  getRootConfigPath,
+  getWorkerBundleDir,
+  getWorkerConfigPath,
+  readBuildOutput,
+} from '@cloudflare/build-output-utils';
+import {
   cloudflareCommandDiagnostic,
   encodeCloudflareVersionMessage,
   CloudflareWorkerInspectionError,
@@ -1448,10 +1454,16 @@ it('reaches the native Worker build for VitePress with a configured Void backend
   }
 });
 
-it.each([undefined, 'void'] as const)(
-  'selects Versions API asset redirects with a vinext dependency and appType %s',
-  async (appType) => {
+it.each([
+  { appType: undefined, native: true },
+  { appType: 'void', native: true },
+  { appType: undefined, native: false },
+  { appType: undefined, native: true, changeSettings: true },
+])(
+  'uploads the fresh vinext build only while its deployment settings match (%j)',
+  async ({ appType, native, changeSettings }) => {
     const config = { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' };
+    const distEntry = 'export default { fetch: () => new Response("dist") };';
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*', vinext: '*' } }),
       'void.config.ts': `export default ${JSON.stringify({
@@ -1459,7 +1471,9 @@ it.each([undefined, 'void'] as const)(
         cloudflare: config,
       })};`,
       'dist/ssr/wrangler.json': JSON.stringify({ ...config, main: 'index.js' }),
-      'dist/ssr/index.js': 'export default { fetch: () => new Response("hello") };',
+      'dist/ssr/index.js': distEntry,
+      'dist/client/index.html': 'asset',
+      '.cloudflare/output/v1/config.json': 'stale output from the previous build',
     });
     const [cloudflareDeployHelpers, cfVersionRunner] = await Promise.all([
       import('../../src/cli/deploy-cloudflare-helpers.ts'),
@@ -1473,16 +1487,70 @@ it.each([undefined, 'void'] as const)(
         return connection && { ...connection, usesCf: true, cfUploaderIsPinned: () => true };
       });
     const pinSecrets = vi.spyOn(cfVersionRunner, 'createActiveSecretPinner');
+    const nativeEntry = 'export default { fetch: () => new Response("native") };';
     const { deps } = harness({
-      activateVersion: async () => ({
-        ok: true,
-        versionId: '22222222-2222-4222-8222-222222222222',
-        previewUrl: 'https://site.example.com',
-        previousVersionId: null,
-      }),
+      prepareFrameworkArtifact: async (options) => {
+        await prepareCloudflareFrameworkArtifact(options);
+        if (changeSettings) {
+          const path = getWorkerConfigPath(options.nativeOutput!);
+          const config = JSON.parse(readFileSync(path, 'utf8'));
+          config.compatibilityDate = '2026-01-01';
+          writeFileSync(path, JSON.stringify(config));
+        }
+      },
+      runBuild: () => {
+        if (!native) {
+          return;
+        }
+        mkdirSync(getWorkerBundleDir(root), { recursive: true });
+        writeFileSync(
+          getRootConfigPath(root),
+          JSON.stringify({
+            settings: { accountId: 'personal' },
+            buildContext: { mode: 'production', isPreview: false },
+          }),
+        );
+        writeFileSync(
+          getWorkerConfigPath(root),
+          JSON.stringify({
+            name: 'site',
+            compatibilityDate: config.compatibility_date,
+            manifest: { type: 'partial', mainModule: 'index.js', modules: {} },
+          }),
+        );
+        writeFileSync(join(getWorkerBundleDir(root), 'index.js'), nativeEntry);
+      },
+      activateVersion: async () => {
+        const output = pinSecrets.mock.calls[0][0].output!;
+        const staged = (await readBuildOutput(output.directory)).workers.default;
+        expect(staged.config.manifest?.modules['__original.js']).toEqual({ type: 'esm' });
+        expect(
+          readFileSync(join(getWorkerBundleDir(output.directory), '__original.js'), 'utf8'),
+        ).toBe(native ? nativeEntry : distEntry);
+        expect(
+          readFileSync(join(getWorkerBundleDir(output.directory), 'index.js'), 'utf8'),
+        ).toContain('/__void/ready');
+        if (native) {
+          expect(readFileSync(join(getWorkerBundleDir(root), 'index.js'), 'utf8')).toBe(
+            nativeEntry,
+          );
+        }
+        return {
+          ok: true,
+          versionId: '22222222-2222-4222-8222-222222222222',
+          previewUrl: 'https://site.example.com',
+          previousVersionId: null,
+        };
+      },
     });
     try {
-      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+      const deploy = runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+      if (changeSettings) {
+        await expect(deploy).rejects.toThrow(/staged Cloudflare deployment settings changed/);
+        expect(pinSecrets).not.toHaveBeenCalled();
+        return;
+      }
+      await deploy;
       expect(pinSecrets).toHaveBeenCalledOnce();
       expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
         appType === undefined ? true : undefined,
@@ -11434,6 +11502,13 @@ describe('env-schema probe (real subprocess)', () => {
     if (r.kind === 'invalid-keys') {
       expect(r.invalidKeys).toEqual(['PORT']);
     }
+    // The staged upload is authoritative even if a build hook later edits dist.
+    await expect(
+      validateEmittedVarsViaSubprocess(
+        { root, emittedVars: { PORT: '8080', API_URL: 'https://example.com' } },
+        { ...process.env },
+      ),
+    ).resolves.toEqual({ kind: 'invalid-keys', invalidKeys: [] });
   });
 
   it('validate-emitted: no invalid keys when every emitted value validates', async () => {

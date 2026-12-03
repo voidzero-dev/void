@@ -45,6 +45,7 @@ import {
   deriveSelfHostEnvContextFromVars,
   dischargeSelfHostEnvContext,
   readEmittedWorkerVars,
+  readGeneratedWranglerConfig,
   selfHostSchemaFailureMessage,
   SelfHostEnvValidationError,
   SelfHostFirstDeployError,
@@ -181,37 +182,14 @@ export function verifyGeneratedDeployConfig(
     expectedMigrations?: Array<Record<string, unknown>>;
     /** Cron schedules the build should emit, derived from the source before the build. */
     expectedCrons?: Array<string>;
+    preparedConfigPath?: string;
   },
 ): DeployVerification {
-  const deployConfigPath = deployPointerPath(root);
-  if (!existsSync(deployConfigPath)) {
-    return {
-      ok: false,
-      reason: `expected the CF plugin's deploy config at ${deployConfigPath}, but it was not written by the build (a stale pointer is removed before building, so only a fresh one from this build is trusted).`,
-    };
+  const resolved = readGeneratedWranglerConfig(root, expected.preparedConfigPath);
+  if (!resolved.ok) {
+    return resolved;
   }
-  let redirectedPath: string;
-  try {
-    const parsed = JSON.parse(readFileSync(deployConfigPath, 'utf8')) as { configPath?: unknown };
-    if (typeof parsed.configPath !== 'string' || parsed.configPath.length === 0) {
-      return { ok: false, reason: `${deployConfigPath} has no "configPath" pointer.` };
-    }
-    redirectedPath = resolve(dirname(deployConfigPath), parsed.configPath);
-  } catch {
-    return { ok: false, reason: `${deployConfigPath} is not valid JSON.` };
-  }
-  if (!existsSync(redirectedPath)) {
-    return { ok: false, reason: `generated wrangler config ${redirectedPath} does not exist.` };
-  }
-  let generated: Record<string, unknown>;
-  try {
-    generated = readGeneratedWranglerConfigFile(redirectedPath);
-  } catch {
-    return {
-      ok: false,
-      reason: `generated wrangler config ${redirectedPath} is not valid JSON/JSONC.`,
-    };
-  }
+  const { path: redirectedPath, config: generated } = resolved;
   if (generated.account_id !== expected.accountId) {
     return {
       ok: false,
@@ -648,6 +626,7 @@ export function verifyCloudflareDeployArtifact(
 
 /** Validate emitted Worker vars and required secrets against post-build ground truth. */
 export async function validateCloudflarePostBuildEnv(options: {
+  preparedConfigPath?: string;
   root: string;
   configPath: string;
   accountId: string;
@@ -673,10 +652,15 @@ export async function validateCloudflarePostBuildEnv(options: {
     deps,
     assertUploaderStillPinned,
   } = options;
-  const emitted = (deps.readEmittedWorkerVars ?? readEmittedWorkerVars)(root);
+  const emitted = (deps.readEmittedWorkerVars ?? readEmittedWorkerVars)(
+    root,
+    options.preparedConfigPath,
+  );
   if (existingWorker) {
-    const generated = readGeneratedDeployConfig(root);
-    assertExistingCloudflareConfig(existingWorker, generated.config, true, approvedHandoffKv);
+    const config = options.preparedConfigPath
+      ? readGeneratedWranglerConfigFile(options.preparedConfigPath)
+      : readGeneratedDeployConfig(root).config;
+    assertExistingCloudflareConfig(existingWorker, config, true, approvedHandoffKv);
   }
   if (!emitted.ok) {
     log.error(
@@ -721,7 +705,7 @@ export async function validateCloudflarePostBuildEnv(options: {
     let validateResult: EnvSchemaValidateResult;
     try {
       validateResult = await (deps.validateEmittedVars ?? validateEmittedVarsDefault)(
-        { root },
+        { root, emittedVars },
         buildSchemaProbeEnv(accountId, apiBaseUrl),
       );
     } catch (err) {

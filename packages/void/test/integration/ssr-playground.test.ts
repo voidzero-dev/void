@@ -126,7 +126,7 @@ describe('playground/ssr build + preview', () => {
     expect(headers).toContain(
       `/${clientEntryFile()}\n  Cache-Control: public, max-age=31536000, immutable\n`,
     );
-    // v2 preview consumes the native artifact; CLI validation consumes dist.
+    // Preview and direct deploy use the native asset routing and headers.
     const nativeRoot = fixture.root;
     const native = JSON.parse(readFileSync(getWorkerConfigPath(nativeRoot), 'utf8'));
     expect(native.assets.runWorkerFirst).toEqual(runWorkerFirst);

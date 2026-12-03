@@ -144,6 +144,9 @@ export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): Cloud
   // `vars` was left out of the translation above; add the values here.
   for (const [name, value] of Object.entries(values ?? {})) {
     config.worker.env ??= {};
+    if (Object.hasOwn(config.worker.env, name)) {
+      throw new Error(`Worker var ${name} conflicts with a Cloudflare binding of the same name.`);
+    }
     config.worker.env[name] =
       typeof value === 'string' ? { type: 'text', value } : { type: 'json', value };
   }

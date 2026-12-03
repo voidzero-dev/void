@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { writeSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 import { findEnvFile } from '../codegen/env-types.ts';
 import type { SelfHostSchemaFacts, SelfHostSchemaFailureReason } from './env-validation.ts';
 
@@ -19,9 +19,9 @@ const RESULT_FD = 3;
 
 type EnvSchemaProbeOp = 'facts' | 'validate-emitted';
 
-export type EnvSchemaProbeInput = { root: string };
+export type EnvSchemaProbeInput = { root: string; emittedVars?: Record<string, unknown> };
 
-type ChildInput = { op: EnvSchemaProbeOp; root: string };
+type ChildInput = { op: EnvSchemaProbeOp; root: string; varsOnStdin: boolean };
 
 export type EnvSchemaProbeResult =
   | { kind: 'ok'; facts: SelfHostSchemaFacts }
@@ -43,14 +43,15 @@ export type EnvSchemaProbeSpawnResult = {
 export type EnvSchemaProbeSpawn = (
   command: string,
   args: Array<string>,
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: { cwd: string; env: NodeJS.ProcessEnv; input?: string },
 ) => EnvSchemaProbeSpawnResult;
 
 const defaultSpawn: EnvSchemaProbeSpawn = (command, args, options) => {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
     env: options.env,
-    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    input: options.input,
+    stdio: [options.input === undefined ? 'ignore' : 'pipe', 'ignore', 'ignore', 'pipe'],
     encoding: 'utf8',
   });
   const fd3 = result.output?.[RESULT_FD];
@@ -69,11 +70,18 @@ async function spawnEnvSchemaProbe(
   env: NodeJS.ProcessEnv,
   spawn: EnvSchemaProbeSpawn,
 ): Promise<EnvSchemaProbeRawResult> {
-  const childInput: ChildInput = { op, root: input.root };
+  // Project validators need only the values. Keep both the private upload
+  // directory and the values themselves out of the child's arguments.
+  const childInput: ChildInput = {
+    op,
+    root: input.root,
+    varsOnStdin: input.emittedVars !== undefined,
+  };
   const self = import.meta.filename;
   const result = spawn(process.execPath, [self, PROBE_MARKER, JSON.stringify(childInput)], {
     cwd: input.root,
     env,
+    input: JSON.stringify(input.emittedVars),
   });
   if (result.error) {
     throw new Error(`could not spawn the env-schema probe: ${result.error.message}`);
@@ -198,10 +206,12 @@ async function runFactsChild(root: string): Promise<void> {
 }
 
 /** The parent already found the emitted config, so a read failure here fails closed. */
-async function runValidateEmittedChild(root: string): Promise<void> {
+async function runValidateEmittedChild({ root, varsOnStdin }: ChildInput): Promise<void> {
   const { computeInvalidEmittedKeys, readEmittedWorkerVars, SelfHostSchemaError } =
     await import('./env-validation.ts');
-  const emitted = readEmittedWorkerVars(root);
+  const emitted = varsOnStdin
+    ? { ok: true as const, vars: JSON.parse(readFileSync(0, 'utf8')) as Record<string, unknown> }
+    : readEmittedWorkerVars(root);
   if (!emitted.ok) {
     emitResult({ kind: 'schema-error', reason: 'schema-load-failed' });
     return;
@@ -221,7 +231,7 @@ async function runValidateEmittedChild(root: string): Promise<void> {
 async function runEnvSchemaProbeChild(rawInput: string): Promise<void> {
   const input = JSON.parse(rawInput) as ChildInput;
   if (input.op === 'validate-emitted') {
-    await runValidateEmittedChild(input.root);
+    await runValidateEmittedChild(input);
     return;
   }
   await runFactsChild(input.root);

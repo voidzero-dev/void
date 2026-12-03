@@ -133,6 +133,7 @@ export async function publishCloudflareWorker(input: {
       beforeUpload:
         applyMigrations &&
         (async () => {
+          await cfOutput?.verifySettings?.();
           appliedMigrations = await applyMigrations();
           verifyTarget();
         }),
@@ -143,7 +144,7 @@ export async function publishCloudflareWorker(input: {
         ? { candidateSecrets: { [BETTER_AUTH_SECRET_NAME]: initialAuthSecret } }
         : {}),
     },
-  ).finally(() => cfOutput?.dispose());
+  );
   if (!execution.ok) {
     if (
       execution.reason === 'atomic-readiness-failed' ||
