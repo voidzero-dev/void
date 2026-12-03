@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { betterAuth } from 'better-auth';
-import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import type { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { twoFactor } from 'better-auth/plugins/two-factor';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
@@ -357,48 +357,72 @@ describe('Better Auth Drizzle codegen', () => {
     expect(code).not.toContain('first-primary');
   });
 
-  it('exports custom modelName keys in schema so Better Auth drizzleAdapter resolves custom plugin and core table names', async () => {
-    const userConfig = {
-      user: { modelName: 'members' },
-      plugins: [twoFactor({ twoFactorTable: 'two_factor' })],
-    };
-    const code = generateVoidAuthDrizzleSchema({
-      dialect: 'postgresql',
-      providers: null,
-      userConfig,
-    });
-
-    const tempRoot = mkdtempSync(join(tmpdir(), 'void-auth-drizzle-modelname-'));
-    try {
-      const schemaPath = join(tempRoot, 'schema.mjs');
-      writeFileSync(
-        schemaPath,
-        stripTypeScriptTypes(
-          code.replace(
-            '"void/schema-pg"',
-            JSON.stringify(import.meta.resolve('drizzle-orm/pg-core')),
-          ),
-        ),
-      );
-      const { schema } = (await import(pathToFileURL(schemaPath).href)) as {
-        schema: Record<string, unknown>;
+  it.each([
+    ['members', 'user'],
+    ['session', 'saved_sessions'],
+  ])(
+    'supports user table %s and session table %s without changing public schema keys',
+    async (userName, sessionName) => {
+      const userConfig = {
+        user: { modelName: userName },
+        session: { modelName: sessionName },
+        plugins: [twoFactor({ twoFactorTable: 'two_factor' })],
       };
-
-      expect(schema).toHaveProperty('user');
-      expect(schema).toHaveProperty('members', schema.user);
-      expect(schema).toHaveProperty('twoFactor');
-      expect(schema).toHaveProperty('two_factor', schema.twoFactor);
-
-      const auth = betterAuth({
-        baseURL: 'https://example.invalid',
-        secret: 'test-only-secret-test-only-secret-0123456789',
-        database: drizzleAdapter({}, { provider: 'pg', schema }),
-        rateLimit: { enabled: false },
-        ...userConfig,
+      const code = generateVoidAuthDrizzleSchema({
+        dialect: 'postgresql',
+        providers: null,
+        userConfig,
       });
-      await expect(auth.api.getSession({ headers: new Headers() })).resolves.toBeNull();
-    } finally {
-      rmSync(tempRoot, { recursive: true, force: true });
-    }
-  });
+
+      const tempRoot = mkdtempSync(join(tmpdir(), 'void-auth-drizzle-modelname-'));
+      try {
+        const schemaPath = join(tempRoot, 'schema.mjs');
+        writeFileSync(
+          schemaPath,
+          stripTypeScriptTypes(
+            code.replace(
+              '"void/schema-pg"',
+              JSON.stringify(import.meta.resolve('drizzle-orm/pg-core')),
+            ),
+          ),
+        );
+        const schemaUrl = pathToFileURL(schemaPath).href;
+        const { schema, userTable, sessionTable, twoFactorTable } = (await import(schemaUrl)) as {
+          schema: Record<string, unknown>;
+          userTable: unknown;
+          sessionTable: unknown;
+          twoFactorTable: unknown;
+        };
+        expect(schema.user).toBe(userTable);
+        expect(schema.session).toBe(sessionTable);
+        expect(schema.twoFactor).toBe(twoFactorTable);
+
+        const dbModulePath = join(tempRoot, 'auth-db.mjs');
+        const dbModule = generateVoidAuthDatabaseModule({
+          dialect: 'postgresql',
+          schemaImportPath: schemaUrl,
+          drizzleAdapterPath: import.meta.resolve('better-auth/adapters/drizzle'),
+        });
+        writeFileSync(
+          dbModulePath,
+          stripTypeScriptTypes(
+            dbModule.replace('"void/db"', '"data:text/javascript,export const db = {}"'),
+          ),
+        );
+        const { __voidAuthDatabase } = (await import(pathToFileURL(dbModulePath).href)) as {
+          __voidAuthDatabase: ReturnType<typeof drizzleAdapter>;
+        };
+        const auth = betterAuth({
+          baseURL: 'https://example.invalid',
+          secret: 'test-only-secret-test-only-secret-0123456789',
+          database: __voidAuthDatabase,
+          rateLimit: { enabled: false },
+          ...userConfig,
+        });
+        await expect(auth.api.getSession({ headers: new Headers() })).resolves.toBeNull();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
 });
