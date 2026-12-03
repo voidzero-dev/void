@@ -46,6 +46,7 @@ import {
   SharedContext,
 } from './context.ts';
 import { DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
+import { createNavigationStore, LinkNavigationContext } from './navigation-store.ts';
 import { PageErrorBoundary } from './PageErrorBoundary.tsx';
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
@@ -340,7 +341,8 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
   return router;
 }
 
-function RouteResource({
+// Memoized so a navigation state update re-renders only the components that read it.
+const RouteResource = React.memo(function RouteResource({
   resource,
   onCommit,
   config,
@@ -445,7 +447,7 @@ function RouteResource({
       ),
     ),
   );
-}
+});
 
 function startViewTransition(
   resource: ReactPageResource,
@@ -526,23 +528,8 @@ function App({
     navigation: idleNavigationState(),
   });
   const [isTransitionPending, startTransition] = useTransition();
-  const [navigationStore] = useState(() => {
-    let snapshot = idleNavigationState();
-    const listeners = new Set<() => void>();
-    return {
-      getSnapshot: () => snapshot,
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      set(navigation: NavigationState) {
-        snapshot = navigation;
-        for (const listener of listeners) {
-          listener();
-        }
-      },
-    };
-  });
+  const [navigationStore] = useState(() => createNavigationStore(idleNavigationState()));
+  const [linkNavigationStore] = useState(() => createNavigationStore(idleNavigationState()));
   const lastNavigation = useSyncExternalStore(
     navigationStore.subscribe,
     navigationStore.getSnapshot,
@@ -789,6 +776,12 @@ function App({
     };
   }, [isTransitionPending, lastNavigation, state.navigation]);
 
+  useLayoutEffect(() => {
+    linkNavigationStore.set(navigationValue);
+  }, [linkNavigationStore, navigationValue]);
+
+  const onRouteFailure = useCallback((url: string) => engine.flush(url), [engine]);
+
   const routerValue = useMemo(
     () =>
       createRouterFacade(router, () =>
@@ -804,19 +797,23 @@ function App({
       NavigationContext.Provider,
       { value: navigationValue },
       React.createElement(
-        Suspense,
-        {
-          fallback:
-            NavigationFallback && state.pendingId !== null
-              ? React.createElement(NavigationFallback, { initialPageData })
-              : null,
-        },
-        React.createElement(RouteResource, {
-          resource: state.resource,
-          onCommit: finishNavigation,
-          config,
-          onFailure: (url: string) => engine.flush(url),
-        }),
+        LinkNavigationContext.Provider,
+        { value: linkNavigationStore },
+        React.createElement(
+          Suspense,
+          {
+            fallback:
+              NavigationFallback && state.pendingId !== null
+                ? React.createElement(NavigationFallback, { initialPageData })
+                : null,
+          },
+          React.createElement(RouteResource, {
+            resource: state.resource,
+            onCommit: finishNavigation,
+            config,
+            onFailure: onRouteFailure,
+          }),
+        ),
       ),
     ),
   );

@@ -201,16 +201,36 @@ export function getResolvedLinkStatus(
   link: ResolvedLink,
   match: LinkActiveMatch = 'exact',
 ): LinkStatus {
+  const status = matchResolvedLink(router, link, match);
+  return { current: status.current, active: status.active, pending: status.pending(navigation) };
+}
+
+/** The current and active state of a resolved link, and a check for its pending state. */
+export type LinkStatusMatch = {
+  readonly current: boolean;
+  readonly active: boolean;
+  /** Matches without parsing URLs, so adapters can call it for every navigation update. */
+  pending(navigation: NavigationState | null | undefined): boolean;
+};
+
+const NEVER_PENDING = () => false;
+
+/** Resolves the link against the current page once, for adapters that track pending separately. */
+export function matchResolvedLink(
+  router: VoidRouter | null | undefined,
+  link: ResolvedLink,
+  match: LinkActiveMatch = 'exact',
+): LinkStatusMatch {
   const current = router?.url;
   const target = current && resolveSameOrigin(link.href, current);
   if (!current || !target) {
-    return { current: false, active: false, pending: false };
+    return { current: false, active: false, pending: NEVER_PENDING };
   }
   const active = link.isGet ? matchActive(current, target, match) : undefined;
   return {
     current: active === 'current',
     active: active !== undefined,
-    pending: matchPending(navigation, link.method, target),
+    pending: (navigation) => matchPending(navigation, link.method, target),
   };
 }
 

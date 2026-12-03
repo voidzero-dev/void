@@ -13,16 +13,21 @@ import type {
 } from 'react';
 import {
   handleLinkClick,
-  getLinkStatus,
   linkStatusAttributes,
-  getResolvedLinkStatus,
+  matchResolvedLink,
   linkPrefetchStrategies,
   observeLinkVisible,
   prefetchLink,
   resolveLink,
 } from 'void/pages-client';
-import type { BaseLinkProps, LinkStatus, LinkStatusOptions } from 'void/pages-client';
-import { NavigationContext, RouterContext } from './context.ts';
+import type {
+  BaseLinkProps,
+  LinkStatus,
+  LinkStatusMatch,
+  LinkStatusOptions,
+} from 'void/pages-client';
+import { RouterContext } from './context.ts';
+import { useLinkPending } from './navigation-store.ts';
 
 type CommonProps = BaseLinkProps & {
   children?: ReactNode | ((status: LinkStatus) => ReactNode);
@@ -42,17 +47,15 @@ export function useLinkStatus(
   { method, data, activeMatch }: LinkStatusOptions = {},
 ): LinkStatus {
   const router = useContext(RouterContext);
-  const navigation = useContext(NavigationContext);
-  return useStableLinkStatus(
-    useMemo(
-      () => getLinkStatus(router, navigation, href, { method, data, activeMatch }),
-      [activeMatch, data, href, method, navigation, router],
-    ),
+  const status = useMemo(
+    () => matchResolvedLink(router, resolveLink({ href, method, data }), activeMatch),
+    [activeMatch, data, href, method, router],
   );
+  return useStableLinkStatus(status, useLinkPending(status));
 }
 
 /** Keeps one object per status value so memoized children and effects skip unchanged updates. */
-function useStableLinkStatus({ current, active, pending }: LinkStatus): LinkStatus {
+function useStableLinkStatus({ current, active }: LinkStatusMatch, pending: boolean): LinkStatus {
   return useMemo(() => ({ current, active, pending }), [active, current, pending]);
 }
 
@@ -80,7 +83,6 @@ export function Link({
   ...rest
 }: LinkProps): JSX.Element {
   const router = useContext(RouterContext);
-  const navigation = useContext(NavigationContext);
   const elementRef = useRef<HTMLElement | null>(null);
   const setElementRef = useCallback((element: HTMLElement | null) => {
     elementRef.current = element;
@@ -96,12 +98,11 @@ export function Link({
     () => linkPrefetchStrategies({ prefetch, reloadDocument }, { isGet }, defaultStrategy),
     [defaultStrategy, isGet, prefetch, reloadDocument],
   );
-  const status = useStableLinkStatus(
-    useMemo(
-      () => getResolvedLinkStatus(router, navigation, link, activeMatch),
-      [activeMatch, link, navigation, router],
-    ),
+  const statusMatch = useMemo(
+    () => matchResolvedLink(router, link, activeMatch),
+    [activeMatch, link, router],
   );
+  const status = useStableLinkStatus(statusMatch, useLinkPending(statusMatch));
   const attributes = linkStatusAttributes(status);
   const hoverDelay = router?._hoverDelay ?? 75;
 
