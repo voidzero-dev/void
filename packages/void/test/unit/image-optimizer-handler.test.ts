@@ -140,7 +140,6 @@ describe('handleImageRequest', () => {
   const run = (req: Request, overrides: Partial<ImageRequestOptions> = {}): Promise<Response> =>
     handleImageRequest(req, {
       config: config(),
-      deploymentId: 'deployment-1',
       assets: fakeAssets(png).assets,
       binding: fakeBinding().binding,
       ...overrides,
@@ -428,7 +427,7 @@ describe('handleImageRequest', () => {
     await tasks.settled();
     expect(first.headers.get('x-void-image-cache')).toBe('MISS');
     expect([...entries.keys()]).toEqual([
-      'https://app.test/_void/image?url=%2Ftest.png&w=64&q=75&__void_img_fmt=image%2Fwebp&__void_img_v=2&__void_img_dpl=deployment-1',
+      'https://app.test/_void/image?url=%2Ftest.png&w=64&q=75&__void_img_fmt=image%2Fwebp&__void_img_v=2',
     ]);
     const second = await run(request('url=/test.png&w=64&q=75', { accept: 'image/webp' }), options);
     expect(second.headers.get('x-void-image-cache')).toBe('HIT');
@@ -448,11 +447,14 @@ describe('handleImageRequest', () => {
     ).toEqual(['image/webp', 'auto']);
   });
 
-  it('scopes cached local sources to the deployment but not remote sources', async () => {
+  it('keeps cached images across deployments until a public file changes', async () => {
     const { cache, entries } = fakeCache();
+    const { binding, calls } = fakeBinding();
+    const { assets, requests } = fakeAssets(png);
     const tasks = background();
     const remote = vi.fn(async () => new Response(fixture('test.png')));
     const options = {
+      binding,
       cache,
       waitUntil: tasks.waitUntil,
       fetch: remote,
@@ -460,21 +462,59 @@ describe('handleImageRequest', () => {
     };
     const local = 'url=/test.png&w=64&q=75';
     const external = `url=${encodeURIComponent('https://images.test/a.png')}&w=64&q=75`;
+    const sourceDigest = vi.fn(() => 'digest-one');
     for (const query of [local, external]) {
-      await run(request(query), { ...options, deploymentId: 'one' });
+      await run(request(query), { ...options, assets, sourceDigest });
     }
     await tasks.settled();
-    expect(entries.size).toBe(2);
-    const next = await run(request(local), { ...options, deploymentId: 'two' });
-    expect(next.headers.get('x-void-image-cache')).toBe('MISS');
-    const reused = await run(request(external), { ...options, deploymentId: 'two' });
-    expect(reused.headers.get('x-void-image-cache')).toBe('HIT');
-    expect(remote).toHaveBeenCalledTimes(1);
-    expect(
-      [...entries.keys()].filter((key) => !new URL(key).searchParams.has('__void_img_dpl')),
-    ).toEqual([
+    expect([...entries.keys()]).toEqual([
+      'https://app.test/_void/image?url=%2Ftest.png&w=64&q=75&__void_img_fmt=auto&__void_img_v=2&__void_img_src=digest-one',
       'https://app.test/_void/image?url=https%3A%2F%2Fimages.test%2Fa.png&w=64&q=75&__void_img_fmt=auto&__void_img_v=2',
     ]);
+    expect(sourceDigest.mock.calls).toEqual([['/test.png']]);
+
+    // A later deployment that ships the same file reads nothing and resizes nothing.
+    for (const query of [local, external]) {
+      const reused = await run(request(query), {
+        ...options,
+        assets,
+        sourceDigest: () => 'digest-one',
+      });
+      expect(reused.headers.get('x-void-image-cache')).toBe('HIT');
+    }
+    expect(requests).toHaveLength(1);
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(2);
+
+    // A deployment that replaced the file serves the new bytes on its first request.
+    const replaced = await run(request(local), {
+      ...options,
+      assets: fakeAssets({ '/test.png': { body: fixture('test.jpg') } }).assets,
+      sourceDigest: () => 'digest-two',
+    });
+    expect(replaced.headers.get('x-void-image-cache')).toBe('MISS');
+    expect(replaced.headers.get('content-type')).toBe('image/jpeg');
+    expect(calls).toHaveLength(3);
+  });
+
+  it('keys a local source without a digest by its URL', async () => {
+    const { cache, entries } = fakeCache();
+    const tasks = background();
+    const sourceDigest = vi.fn(() => undefined);
+    const options = {
+      cache,
+      waitUntil: tasks.waitUntil,
+      sourceDigest,
+      config: config({ localPatterns: [{ pathname: '/**' }] }),
+    };
+    const query = `url=${encodeURIComponent('/test.png?v=1')}&w=64&q=75`;
+    await run(request(query), options);
+    await tasks.settled();
+    expect([...entries.keys()]).toEqual([
+      'https://app.test/_void/image?url=%2Ftest.png%3Fv%3D1&w=64&q=75&__void_img_fmt=auto&__void_img_v=2',
+    ]);
+    expect((await run(request(query), options)).headers.get('x-void-image-cache')).toBe('HIT');
+    expect(sourceDigest).toHaveBeenLastCalledWith('/test.png');
   });
 
   it('fails open when the cache throws and skips it in development or without waitUntil', async () => {
@@ -683,10 +723,7 @@ describe('createImageHandler', () => {
       });
       hono.get(
         '/_void/image',
-        createImageHandler(
-          { config: config(), deploymentId: 'd1', loadManifest: async () => null },
-          hono,
-        ),
+        createImageHandler({ config: config(), loadManifest: async () => null }, hono),
       );
       hono.get('/route.png', () => new Response(fixture('test.jpg')));
       const files = {
@@ -722,7 +759,7 @@ describe('createImageHandler', () => {
       hono.all(
         '/_void/image',
         createImageHandler(
-          { config: config(), deploymentId: 'd1' },
+          { config: config() },
           {
             fetch(source) {
               intentionalNotFoundRequests.add(source);
@@ -766,7 +803,7 @@ describe('createImageHandler', () => {
     const tasks = background();
     const ctx = { waitUntil: tasks.waitUntil, passThroughOnException() {}, props: {} };
     const env = { ASSETS: fakeAssets(png).assets, IMAGES: binding };
-    const hono = app({ config: config(), deploymentId: 'd1', loadManifest: async () => null });
+    const hono = app({ config: config(), loadManifest: async () => null });
     const first = await hono.fetch(
       request('url=/test.png&w=64&q=75', { accept: 'image/webp' }),
       env,
@@ -790,7 +827,7 @@ describe('createImageHandler', () => {
   it('reads a custom binding name from the private runtime var', async () => {
     const { binding, calls } = fakeBinding();
     const raw = { __VOID_IMAGES_BINDING: 'MEDIA', MEDIA: binding, ASSETS: fakeAssets(png).assets };
-    const hono = app({ config: config(), deploymentId: 'd1', loadManifest: async () => null });
+    const hono = app({ config: config(), loadManifest: async () => null });
     // Application handlers see the filtered env; the binding name comes from the raw env.
     const filtered = { MEDIA: binding, ASSETS: raw.ASSETS };
     const response = await withRuntimeEnv(raw, () =>
@@ -802,7 +839,7 @@ describe('createImageHandler', () => {
 
   it('runs without an execution context or cache, as on Node targets', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const hono = app({ config: config(), deploymentId: 'd1', loadManifest: async () => null });
+    const hono = app({ config: config(), loadManifest: async () => null });
     const response = await hono.fetch(
       request('url=/test.png&w=64&q=75', { accept: 'image/webp' }),
       {
@@ -829,7 +866,7 @@ describe('createImageHandler', () => {
       '/other/logo-abc123.png': { body: fixture('test.png') },
       '/static/plain-abc123.png': { body: fixture('test.png') },
     };
-    const hono = app({ config: config(), deploymentId: 'd1', assetsDir: 'static', loadManifest });
+    const hono = app({ config: config(), assetsDir: 'static', loadManifest });
     const env = { ASSETS: fakeAssets(files).assets, IMAGES: fakeBinding().binding };
     const policy = async (path: string): Promise<string | null> =>
       (await hono.fetch(request(`url=${path}&w=64&q=75`), env)).headers.get('cache-control');
@@ -846,14 +883,13 @@ describe('createImageHandler', () => {
     const query = 'url=/assets/hero-abc123.png&w=64&q=75';
     const production = app({
       config: config(),
-      deploymentId: 'd1',
       immutableFiles: ['assets/hero-abc123.png'],
       loadManifest,
     });
     expect((await production.fetch(request(query), env)).headers.get('cache-control')).toBe(
       'public, max-age=315360000, immutable',
     );
-    const development = app({ config: config(undefined, true), deploymentId: 'd1', loadManifest });
+    const development = app({ config: config(undefined, true), loadManifest });
     expect((await development.fetch(request(query), env)).headers.get('cache-control')).toBe(
       'public, max-age=0, must-revalidate',
     );
@@ -868,18 +904,75 @@ describe('createImageHandler', () => {
       },
     };
     const loadManifest = vi
-      .fn<() => Promise<typeof manifest>>()
+      .fn<() => Promise<typeof manifest | null>>()
       .mockRejectedValueOnce(new Error('manifest unavailable'))
+      .mockResolvedValueOnce(null)
       .mockResolvedValue(manifest);
-    const hono = app({ config: config(), deploymentId: 'd1', loadManifest });
+    const hono = app({ config: config(), loadManifest });
     const files = { '/assets/hero-abc123.png': { body: fixture('test.png') } };
     const env = { ASSETS: fakeAssets(files).assets, IMAGES: fakeBinding().binding };
     const query = 'url=/assets/hero-abc123.png&w=64&q=75';
-    const first = await hono.fetch(request(query), env);
-    expect(first.status).toBe(200);
-    expect(first.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
-    const second = await hono.fetch(request(query), env);
-    expect(second.headers.get('cache-control')).toBe('public, max-age=315360000, immutable');
-    expect(loadManifest).toHaveBeenCalledTimes(2);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const unproven = await hono.fetch(request(query), env);
+      expect(unproven.status).toBe(200);
+      expect(unproven.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const proven = await hono.fetch(request(query), env);
+      expect(proven.headers.get('cache-control')).toBe('public, max-age=315360000, immutable');
+    }
+    expect(loadManifest).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes the image facts of the build and reads only sources from ASSETS', async () => {
+    const { cache, entries } = fakeCache();
+    vi.stubGlobal('caches', { default: cache });
+    const tasks = background();
+    const ctx = { waitUntil: tasks.waitUntil, passThroughOnException() {}, props: {} };
+    const { assets, requests } = fakeAssets({
+      ...png,
+      '/my%20photo.png': { body: fixture('test.png') },
+      '/route.png': { body: fixture('test.png') },
+      '/assets/hero-abc123.png': { body: fixture('test.png') },
+    });
+    const env = { ASSETS: assets, IMAGES: fakeBinding().binding };
+    // No manifest loader is replaced: a manifest read would show up in `requests`.
+    const hono = app({
+      config: config(),
+      immutableFiles: ['assets/hero-abc123.png'],
+      digests: { '/test.png': 'aaa', '/my photo.png': 'bbb' },
+    });
+    const fetch = async (query: string): Promise<Response> => {
+      const response = await hono.fetch(request(query), env, ctx);
+      await tasks.settled();
+      return response;
+    };
+    const queries = [
+      'url=/test.png',
+      'url=%2Fmy%2520photo.png',
+      'url=/route.png',
+      'url=/assets/hero-abc123.png',
+    ].map((query) => `${query}&w=64&q=75`);
+    for (const query of queries) {
+      await fetch(query);
+    }
+    expect(
+      [...entries.keys()].map((key) => new URL(key).searchParams.get('__void_img_src')),
+    ).toEqual(['aaa', 'bbb', null, null]);
+    expect(requests.map((source) => new URL(source.url).pathname)).toEqual([
+      '/test.png',
+      '/my%20photo.png',
+      '/route.png',
+      '/assets/hero-abc123.png',
+    ]);
+    // A hit reads nothing from ASSETS, for a public file or an imported one.
+    for (const query of [queries[0], queries[3]]) {
+      const hit = await fetch(query);
+      expect(hit.headers.get('x-void-image-cache')).toBe('HIT');
+    }
+    expect((await fetch(queries[3])).headers.get('cache-control')).toBe(
+      'public, max-age=315360000, immutable',
+    );
+    expect(requests).toHaveLength(4);
   });
 });

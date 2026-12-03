@@ -580,7 +580,9 @@ Optimized images are cached in the Cloudflare data center that served them. Resp
 - `X-Void-Image-Cache: HIT` or `MISS`.
 - `Content-Disposition` (`attachment` by default; see `images.contentDispositionType`), `Content-Security-Policy` from `images.contentSecurityPolicy`, and `X-Content-Type-Options: nosniff`.
 
-Cached local images belong to the deployment that served them, so a new deployment optimizes them again. Cached remote images stay until their cache time expires.
+Deploying keeps this cache. Files in `public/` and [imported files](#imported-files) are cached by their content: an unchanged file keeps its optimized images across deployments, and a file you replace is optimized again on its next request. Remote images and images that your routes serve are cached by URL, so a change behind the same URL appears once the cache time has passed. To show it sooner, give the image a new URL.
+
+A cached image is served without loading its source again. New middleware on the source path, or a stricter source setting such as `dangerouslyAllowSVG` or `maximumResponseBody`, applies to that image once its cache time has passed. Browsers also keep the responses they have cached until those expire.
 
 ### Images served unchanged
 

@@ -1096,6 +1096,57 @@ describe('routingPlugin', () => {
     expect(stamped['src/other.png']!.immutableFiles).toBeUndefined();
   });
 
+  it('imports the assets module in a built route table and emits it beside the bundle', async () => {
+    const root = createTempRoot();
+    const mount = async (command: 'build' | 'serve'): Promise<RoutingPlugin> => {
+      const plugin = createRoutingPlugin(root, {
+        isAuthEnabled: () => false,
+        images: {
+          getMountedConfig: () => resolveImageConfig(undefined, { root, dev: command === 'serve' }),
+          imageSources: new Set(),
+        },
+      });
+      runConfig(plugin, {
+        command,
+        mode: command === 'build' ? 'production' : 'development',
+      });
+      resolveConfig(plugin, command);
+      await runBuildStart(plugin);
+      return plugin;
+    };
+    const load = (plugin: RoutingPlugin): Promise<string> =>
+      (getHookHandler(plugin.load) as (id: string) => Promise<string>)('virtual:void-routes');
+
+    // The dev server has no client output and skips the optimizer cache.
+    expect(await load(await mount('serve'))).not.toContain('__voidAssets');
+
+    const plugin = await mount('build');
+    const code = await load(plugin);
+    expect(code).toContain('import __voidAssets from "virtual:void-assets";');
+    expect(code).toContain(', ...__voidAssets.images }, app));');
+
+    // The module stays outside the bundle: the client build that decides its
+    // content runs after the Worker build.
+    const resolved = (
+      getHookHandler(plugin.resolveId) as (id: string) => { id: string; external: boolean }
+    )('virtual:void-assets');
+    expect(resolved.external).toBe(true);
+    const emitFile = vi.fn();
+    const render = (fileName: string): string =>
+      (
+        getHookHandler(plugin.renderChunk) as (
+          this: unknown,
+          code: string,
+          chunk: { fileName: string },
+        ) => { code: string; map: unknown }
+      ).call({ emitFile }, `import facts from "${resolved.id}";`, { fileName }).code;
+    expect(render('index.js')).toBe('import facts from "./__void_assets.mjs";');
+    expect(render('assets/routes-abc.js')).toBe('import facts from "../__void_assets.mjs";');
+    expect(emitFile.mock.calls).toEqual([
+      [{ type: 'asset', fileName: '__void_assets.mjs', source: 'export default {};\n' }],
+    ]);
+  });
+
   it('rescans sourceDir route changes during dev', async () => {
     const root = createBareTempRoot();
     writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));

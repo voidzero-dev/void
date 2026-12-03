@@ -63,6 +63,11 @@ export function cloudflare(options: {
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
+  /**
+   * Completes the built Worker bundle from the client output it deploys with
+   * (absent for a Worker without assets), before the bundle is copied.
+   */
+  finalizeWorker?: (bundleDir: string, assetsDir: string | undefined) => void;
 }): Array<Plugin> {
   const root = process.cwd();
   let workerConfig: WorkerConfig;
@@ -181,6 +186,7 @@ export function cloudflare(options: {
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
         }
+        options.finalizeWorker?.(worker.bundleDir, worker.assetsDir);
         for (const directory of [destination, client]) {
           // Match Vite's default cleanup for output inside the project. Never erase the
           // project itself, an external directory, or the native output being copied.

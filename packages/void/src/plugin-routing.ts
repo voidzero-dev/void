@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import MagicString from 'magic-string';
 import { dirname, join, relative, resolve } from 'pathslash';
 import {
   createRunnableDevEnvironment,
@@ -19,6 +21,7 @@ import {
   isGeneratedAssetHeaders,
   resolveAssetWorkerBypass,
 } from './asset-worker-bypass.ts';
+import { ASSETS_MODULE_FILE, ASSETS_MODULE_PLACEHOLDER } from './assets-module.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   loadVoidAuthConfig,
@@ -67,6 +70,7 @@ import {
 import { scanWorkflowModules } from './workflows/scan.ts';
 
 const VIRTUAL_ROUTES_ID = 'virtual:void-routes';
+const VIRTUAL_ASSETS_ID = 'virtual:void-assets';
 const VIRTUAL_CLIENT_WORKER_ID = 'virtual:void-client-worker';
 const VIRTUAL_CLIENT_BROWSER_ID = 'virtual:void-client-browser';
 const AUTH_CLIENT_FRAMEWORKS = ['react', 'vue', 'svelte', 'solid'] as const;
@@ -81,7 +85,7 @@ const PAGE_VIRTUAL_MODULE_IDS = [
 ];
 // Rolldown resolveId hook filters currently require RegExp for `id`.
 const RESOLVE_ID_FILTER =
-  /^(virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/queues)?)$/;
+  /^(virtual:void-(routes|assets|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/queues)?)$/;
 const LOAD_ID_FILTER =
   /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
@@ -318,6 +322,22 @@ export function routingPlugin(
 
   // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.
   let publicDir: string | null = join(root, 'public');
+  // The assets module stays outside the Worker bundle, like an additional
+  // module: the client build that decides its content runs after this one. The
+  // external id is a key because Rolldown escapes ids in the output.
+  const assetsModuleMarker = `__VOID_ASSETS_${randomBytes(8).toString('hex')}__`;
+  let assetsModuleEmitted = false;
+  /**
+   * A built Worker's route table imports the assets module, which the build
+   * fills in after the client build. Only the image optimizer reads it. The
+   * dev server has no client output and skips the optimizer cache.
+   */
+  function withAssetsModule(): CompileOptions {
+    if (!compileOptions.images || compileOptions.dev || options.target) {
+      return compileOptions;
+    }
+    return { ...compileOptions, assetsModule: VIRTUAL_ASSETS_ID };
+  }
   function reloadFileRules(): void {
     // Config rules still apply without a public dir, and stale preload rules are cleared.
     const merged = mergeRoutingRules({ dir: publicDir, routing: options.routing });
@@ -854,6 +874,31 @@ export function routingPlugin(
       };
     },
 
+    renderChunk: {
+      filter: { code: assetsModuleMarker },
+      handler(code, chunk) {
+        if (!assetsModuleEmitted) {
+          assetsModuleEmitted = true;
+          this.emitFile({
+            type: 'asset',
+            fileName: ASSETS_MODULE_FILE,
+            source: ASSETS_MODULE_PLACEHOLDER,
+          });
+        }
+        const relativePath = relative(dirname(chunk.fileName), ASSETS_MODULE_FILE);
+        const importPath = relativePath.startsWith('.') ? relativePath : `./${relativePath}`;
+        const ms = new MagicString(code);
+        for (
+          let start = code.indexOf(assetsModuleMarker);
+          start !== -1;
+          start = code.indexOf(assetsModuleMarker, start + assetsModuleMarker.length)
+        ) {
+          ms.overwrite(start, start + assetsModuleMarker.length, importPath);
+        }
+        return { code: ms.toString(), map: ms.generateMap({ hires: 'boundary' }) };
+      },
+    },
+
     generateBundle: {
       order: 'post',
       handler(_output, bundle) {
@@ -879,6 +924,7 @@ export function routingPlugin(
     },
 
     buildStart() {
+      assetsModuleEmitted = false;
       return regenerateInOrder(async () => {
         generatedRouteInputs = undefined;
         await rescan();
@@ -981,6 +1027,9 @@ export function routingPlugin(
         if (id === VIRTUAL_ROUTES_ID) {
           return VIRTUAL_ROUTES_ID;
         }
+        if (id === VIRTUAL_ASSETS_ID) {
+          return { id: assetsModuleMarker, external: true };
+        }
         if (id === VIRTUAL_CLIENT_WORKER_ID) {
           return VIRTUAL_CLIENT_WORKER_ID;
         }
@@ -1033,7 +1082,7 @@ export function routingPlugin(
           jobsDir,
           queuesDir,
           ssr,
-          compileOptions,
+          withAssetsModule(),
           getPagesCompileOptions(),
           isrRevalidate,
           isrPages,

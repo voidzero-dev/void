@@ -16,6 +16,7 @@ import {
   resolveAssetRoutingPolicy,
 } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
+import { writeAssetsModule } from './assets-module.ts';
 import { mergeRoutingRules } from './cli/headers.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
@@ -1207,6 +1208,7 @@ export function voidPlugin(options?: {
       auxiliaryWorkers: options?.auxiliaryWorkers,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
+      finalizeWorker: writeAssetsModule,
       finalizeAssets(clientDir, environment) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.

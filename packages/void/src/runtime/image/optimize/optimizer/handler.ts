@@ -54,8 +54,6 @@ export type ImageCacheLike = {
 
 export type ImageRequestOptions = {
   config: ResolvedImageConfig;
-  /** Compile-time deployment id; scopes cached local sources to one deployment. */
-  deploymentId: string;
   /** Static assets binding local sources load from. */
   assets?: AssetFetcher;
   /**
@@ -74,6 +72,12 @@ export type ImageRequestOptions = {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** Whether a local source path is a fingerprinted build asset. */
   isImmutable?: (pathname: string) => boolean | Promise<boolean>;
+  /**
+   * Content digest of the deployed file at a local source path, or
+   * `undefined` when the path has none: a fingerprinted file, whose URL
+   * already contains a content hash, or a path that a route answers.
+   */
+  sourceDigest?: (pathname: string) => string | undefined;
   /** `fetch` for remote sources. */
   fetch?: ImageFetch;
   /** Source read timeout in milliseconds (default 7000, per remote redirect hop). */
@@ -138,21 +142,23 @@ const text = (status: number, message: string): Response => new Response(message
 
 function cacheKey(
   requestUrl: URL,
+  path: string,
   params: ImageParams,
   format: ImageFormat | '',
-  options: ImageRequestOptions,
+  digest: string | undefined,
 ): Request {
   // Built only from validated values. The Cache API ignores `Vary`, so the
-  // negotiated format is part of the key; local sources change with each
-  // deployment, remote ones do not.
-  const key = new URL(options.config.path, requestUrl.origin);
+  // negotiated format is part of the key. A deployment never changes the key:
+  // a file with a digest is keyed by its content, so only replacing it starts a new
+  // entry, and every other source is keyed by its URL until the entry expires.
+  const key = new URL(path, requestUrl.origin);
   key.searchParams.set('url', params.href);
   key.searchParams.set('w', String(params.width));
   key.searchParams.set('q', String(params.quality));
   key.searchParams.set('__void_img_fmt', format || 'auto');
   key.searchParams.set('__void_img_v', CACHE_VERSION);
-  if (!params.isAbsolute) {
-    key.searchParams.set('__void_img_dpl', options.deploymentId);
+  if (digest) {
+    key.searchParams.set('__void_img_src', digest);
   }
   return new Request(key);
 }
@@ -358,16 +364,20 @@ export async function handleImageRequest(
     params.width,
   );
   try {
+    const pathname = params.isAbsolute ? undefined : new URL(params.href, 'http://n').pathname;
     let isStatic = false;
-    if (!params.isAbsolute && options.isImmutable) {
+    if (pathname !== undefined && options.isImmutable) {
       try {
-        isStatic = await options.isImmutable(new URL(params.href, 'http://n').pathname);
+        isStatic = await options.isImmutable(pathname);
       } catch {
         isStatic = false;
       }
     }
+    const digest = pathname === undefined ? undefined : options.sourceDigest?.(pathname);
     const key =
-      options.cache && !config.dev ? cacheKey(requestUrl, params, format, options) : undefined;
+      options.cache && !config.dev
+        ? cacheKey(requestUrl, config.path, params, format, digest)
+        : undefined;
     const cached = key ? await readCache(options.cache!, key) : undefined;
     if (cached) {
       return respond(request, params.href, cached, isStatic, 'HIT', config);

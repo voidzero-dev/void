@@ -10,7 +10,8 @@ import {
   type Response as MiniflareResponse,
 } from 'miniflare';
 import { build, type Rolldown } from 'vite';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { collectImageFacts } from '../../src/assets-module.ts';
 import {
   hasHashedAssetFileNames,
   stampClientAssetCachePolicy,
@@ -27,6 +28,10 @@ let runtime: Miniflare | undefined;
 let upstream: Server;
 let upstreamOrigin: string;
 let heroFile: string;
+type Deployment = { assets: string; output: string };
+/** Builds the client and the Worker with `fixture` as `public/swap.png`. */
+let buildDeployment: (name: string, fixture: string) => Promise<Deployment>;
+let createRuntime: (deployment: Deployment, cache?: string) => Miniflare;
 
 /** Width from a PNG's IHDR chunk. */
 const pngWidth = (bytes: Uint8Array): number =>
@@ -38,8 +43,9 @@ async function image(
   query: string,
   headers: Record<string, string> = {},
   method = 'GET',
+  target: Miniflare = runtime!,
 ): Promise<{ response: MiniflareResponse; bytes: Uint8Array }> {
-  const response = await runtime!.dispatchFetch(`https://app.test/_void/image?${query}`, {
+  const response = await target.dispatchFetch(`https://app.test/_void/image?${query}`, {
     headers,
     method,
   });
@@ -52,51 +58,110 @@ const CHROME = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), 'void-image-endpoint-'));
   const clientRoot = join(directory, 'app');
-  const assets = join(directory, 'client');
-  const output = join(directory, 'output');
   mkdirSync(clientRoot);
   writeFileSync(join(clientRoot, 'package.json'), '{"type":"module"}');
   copyFileSync(join(fixtures, 'test.png'), join(clientRoot, 'hero.png'));
   writeFileSync(join(clientRoot, 'main.js'), 'import hero from "./hero.png"; window.hero = hero;');
-  // A real client build proves the manifest key and file the stamping relies on.
-  await build({
-    root: clientRoot,
-    configFile: false,
-    logLevel: 'silent',
-    plugins: [
-      {
-        name: 'stamp-image-cache-policy',
-        generateBundle: {
-          order: 'post',
-          handler(_options, bundle: Rolldown.OutputBundle) {
-            stampClientAssetCachePolicy(bundle, '.vite/manifest.json', [], {
-              imageSources: ['hero.png'],
-              hashedAssetFileNames: hasHashedAssetFileNames(
-                this.environment.config.build.rollupOptions.output,
-              ),
-            });
+  const publicDir = join(clientRoot, 'public');
+  mkdirSync(publicDir);
+  for (const file of ['test.png', 'test.jpg', 'test.webp', 'test.gif', 'animated.gif']) {
+    copyFileSync(join(fixtures, file), join(publicDir, file));
+  }
+  const images = {
+    formats: ['image/avif', 'image/webp'] as Array<'image/avif' | 'image/webp'>,
+    remotePatterns: [{ protocol: 'http' as const, hostname: '127.0.0.1' }],
+    dangerouslyAllowLocalIP: true,
+  };
+  const production = resolveImageConfig(images, { root: directory, dev: false });
+  const development = resolveImageConfig(images, { root: directory, dev: true });
+  buildDeployment = async (name, fixture) => {
+    const assets = join(directory, `client-${name}`);
+    const output = join(directory, `output-${name}`);
+    copyFileSync(join(fixtures, fixture), join(publicDir, 'swap.png'));
+    // A real client build proves the manifest key and file the stamping relies on.
+    await build({
+      root: clientRoot,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'stamp-image-cache-policy',
+          generateBundle: {
+            order: 'post',
+            handler(_options, bundle: Rolldown.OutputBundle) {
+              stampClientAssetCachePolicy(bundle, '.vite/manifest.json', [], {
+                imageSources: ['hero.png'],
+                hashedAssetFileNames: hasHashedAssetFileNames(
+                  this.environment.config.build.rollupOptions.output,
+                ),
+              });
+            },
           },
         },
+      ],
+      build: {
+        outDir: assets,
+        emptyOutDir: true,
+        manifest: true,
+        assetsInlineLimit: 0,
+        rollupOptions: { input: join(clientRoot, 'main.js') },
       },
-    ],
-    build: {
-      outDir: assets,
-      emptyOutDir: true,
-      manifest: true,
-      assetsInlineLimit: 0,
-      rollupOptions: { input: join(clientRoot, 'main.js') },
-    },
-  });
+    });
+    writeFileSync(join(assets, 'index.html'), '<!doctype html><html><body>spa</body></html>');
+    // The build fills these in from the client output for the generated route table.
+    const facts = collectImageFacts(assets);
+    const entry = join(directory, `worker-${name}.ts`);
+    writeFileSync(
+      entry,
+      `
+    import { Hono } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono')))};
+    import { createImageHandler } from ${JSON.stringify(runtimeSource('routing/index.ts'))};
+    import { withRuntimeEnv } from ${JSON.stringify(runtimeSource('env/runtime.ts'))};
+    const app = new Hono();
+    app.get('/_void/image', createImageHandler(${JSON.stringify({ config: production, ...facts })}));
+    const dev = new Hono();
+    dev.get('/_void/image', createImageHandler(${JSON.stringify({ config: development })}));
+    export default { fetch(request, env, ctx) {
+      const target = request.headers.get('x-dev') ? dev : app;
+      return withRuntimeEnv(env, () => target.fetch(request, env, ctx));
+    }};
+  `,
+    );
+    await build({
+      configFile: false,
+      logLevel: 'silent',
+      ssr: { noExternal: true },
+      build: {
+        outDir: output,
+        emptyOutDir: true,
+        ssr: entry,
+        target: 'esnext',
+        rollupOptions: {
+          external: [/^cloudflare:/, /^node:/],
+          output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+        },
+      },
+    });
+    return { assets, output };
+  };
+  const deployment = await buildDeployment('one', 'test.png');
   const manifest = JSON.parse(
-    readFileSync(join(assets, '.vite/manifest.json'), 'utf8'),
+    readFileSync(join(deployment.assets, '.vite/manifest.json'), 'utf8'),
   ) as ClientManifest;
   heroFile = manifest['hero.png'].file!;
   expect(heroFile).toMatch(/^assets\/hero-[\w-]+\.png$/);
   expect(manifest['hero.png'].immutableFiles).toEqual([heroFile]);
-  for (const file of ['test.png', 'test.jpg', 'test.webp', 'test.gif', 'animated.gif']) {
-    copyFileSync(join(fixtures, file), join(assets, file));
-  }
-  writeFileSync(join(assets, 'index.html'), '<!doctype html><html><body>spa</body></html>');
+  // The imported file is fingerprinted; its URL already names its content.
+  const facts = collectImageFacts(deployment.assets);
+  expect(facts.immutableFiles).toEqual([heroFile]);
+  expect(Object.keys(facts.digests)).toEqual([
+    '/animated.gif',
+    '/swap.png',
+    '/test.gif',
+    '/test.jpg',
+    '/test.png',
+    '/test.webp',
+  ]);
 
   upstream = createServer((request, response) => {
     if (request.url === '/redirect.png') {
@@ -119,62 +184,26 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   upstreamOrigin = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
 
-  const images = {
-    formats: ['image/avif', 'image/webp'] as Array<'image/avif' | 'image/webp'>,
-    remotePatterns: [{ protocol: 'http' as const, hostname: '127.0.0.1' }],
-    dangerouslyAllowLocalIP: true,
-  };
-  const production = resolveImageConfig(images, { root: directory, dev: false });
-  const development = resolveImageConfig(images, { root: directory, dev: true });
-  const entry = join(directory, 'worker.ts');
-  writeFileSync(
-    entry,
-    `
-    import { Hono } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono')))};
-    import { createImageHandler } from ${JSON.stringify(runtimeSource('routing/index.ts'))};
-    import { withRuntimeEnv } from ${JSON.stringify(runtimeSource('env/runtime.ts'))};
-    const app = new Hono();
-    app.get('/_void/image', createImageHandler({ config: ${JSON.stringify(production)}, deploymentId: 'deployment-1' }));
-    const dev = new Hono();
-    dev.get('/_void/image', createImageHandler({ config: ${JSON.stringify(development)}, deploymentId: 'deployment-1' }));
-    export default { fetch(request, env, ctx) {
-      const target = request.headers.get('x-dev') ? dev : app;
-      return withRuntimeEnv(env, () => target.fetch(request, env, ctx));
-    }};
-  `,
-  );
-  await build({
-    configFile: false,
-    logLevel: 'silent',
-    ssr: { noExternal: true },
-    build: {
-      outDir: output,
-      emptyOutDir: true,
-      ssr: entry,
-      target: 'esnext',
-      rollupOptions: {
-        external: [/^cloudflare:/, /^node:/],
-        output: { entryFileNames: 'worker.mjs', codeSplitting: false },
-      },
-    },
-  });
-  runtime = new Miniflare(
-    convertV4MiniflareOptions({
-      compatibilityDate: '2026-07-01',
-      compatibilityFlags: ['nodejs_compat'],
-      modules: true,
-      modulesRoot: output,
-      scriptPath: join(output, 'worker.mjs'),
-      images: { binding: 'IMAGES' },
-      assets: {
-        directory: assets,
-        binding: 'ASSETS',
-        run_worker_first: true,
-        routerConfig: { has_user_worker: true },
-        assetConfig: { html_handling: 'none', not_found_handling: 'single-page-application' },
-      },
-    }),
-  );
+  createRuntime = ({ assets, output }, cache) =>
+    new Miniflare(
+      convertV4MiniflareOptions({
+        compatibilityDate: '2026-07-01',
+        compatibilityFlags: ['nodejs_compat'],
+        modules: true,
+        modulesRoot: output,
+        scriptPath: join(output, 'worker.mjs'),
+        images: { binding: 'IMAGES' },
+        resourcePersistencePath: cache,
+        assets: {
+          directory: assets,
+          binding: 'ASSETS',
+          run_worker_first: true,
+          routerConfig: { has_user_worker: true },
+          assetConfig: { html_handling: 'none', not_found_handling: 'single-page-application' },
+        },
+      }),
+    );
+  runtime = createRuntime(deployment);
 });
 
 afterAll(async () => {
@@ -253,6 +282,39 @@ describe('/_void/image with a local Images binding', () => {
     expect(plain.response.headers.get('cache-control')).toBe(
       'public, max-age=14400, must-revalidate',
     );
+  });
+
+  it('keeps optimized images across deployments until their file changes', async () => {
+    const cache = join(directory, 'cache');
+    const unchanged = 'url=/test.png&w=256&q=75';
+    const swapped = 'url=/swap.png&w=256&q=75';
+    const first = createRuntime(await buildDeployment('first', 'test.png'), cache);
+    try {
+      for (const query of [unchanged, swapped]) {
+        const miss = await image(query, { accept: SAFARI }, 'GET', first);
+        expect(miss.response.headers.get('x-void-image-cache')).toBe('MISS');
+        expect(miss.response.headers.get('content-type')).toBe('image/png');
+        // The cache write finishes after the response, through waitUntil.
+        await vi.waitFor(async () => {
+          const hit = await image(query, { accept: SAFARI }, 'GET', first);
+          expect(hit.response.headers.get('x-void-image-cache')).toBe('HIT');
+        });
+      }
+    } finally {
+      await first.dispose();
+    }
+
+    // A new build of the app, the Worker included, with one public file replaced.
+    const second = createRuntime(await buildDeployment('second', 'test.jpg'), cache);
+    try {
+      const reused = await image(unchanged, { accept: SAFARI }, 'GET', second);
+      expect(reused.response.headers.get('x-void-image-cache')).toBe('HIT');
+      const replaced = await image(swapped, { accept: SAFARI }, 'GET', second);
+      expect(replaced.response.headers.get('x-void-image-cache')).toBe('MISS');
+      expect(replaced.response.headers.get('content-type')).toBe('image/jpeg');
+    } finally {
+      await second.dispose();
+    }
   });
 
   it('answers 304 for a matching ETag and HEAD without a body', async () => {

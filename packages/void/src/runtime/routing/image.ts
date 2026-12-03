@@ -13,10 +13,15 @@ import type { RuntimeEnvironment } from './worker.ts';
 export type ImageHandlerOptions = {
   /** The resolved `images` configuration, baked into the generated route table. */
   config: ResolvedImageConfig;
-  /** Compile-time deployment id (the route table's `__VOID_ISR_DEPLOYMENT_ID` literal). */
-  deploymentId: string;
   /** Vite `build.assetsDir`. Only files below it can be fingerprinted build assets. */
   assetsDir?: string;
+  /**
+   * Content digests of deployed image files, keyed by URL path. A listed file
+   * is cached by its content, so its cached images outlive deployments until
+   * the file changes. The build supplies them, with `immutableFiles`, through
+   * the image facts module.
+   */
+  digests?: Readonly<Record<string, string>>;
   /**
    * Fingerprinted client files (no leading `/`). Defaults to every
    * `immutableFiles` entry of the client manifest the asset cache policy reads.
@@ -100,8 +105,9 @@ export function createImageHandler(
   const { config } = options;
   const assetsPrefix = '/' + (options.assetsDir ?? 'assets').replace(/^\/+|\/+$/g, '') + '/';
   const loadManifest = options.loadManifest ?? createManifestLoader();
-  let immutableFiles: Promise<Set<string>> | undefined = options.immutableFiles
-    ? Promise.resolve(new Set(options.immutableFiles))
+  const digests = options.digests ?? {};
+  let immutableFiles: Set<string> | undefined = options.immutableFiles
+    ? new Set(options.immutableFiles)
     : undefined;
   return async (c) => {
     if (loadingSource.getStore()) {
@@ -120,7 +126,6 @@ export function createImageHandler(
     const request = c.req.raw;
     return handleImageRequest(request, {
       config,
-      deploymentId: options.deploymentId,
       assets: env.ASSETS,
       binding:
         binding && typeof binding.input === 'function' ? (binding as ImagesBindingLike) : undefined,
@@ -139,26 +144,37 @@ export function createImageHandler(
             if (!pathname.startsWith(assetsPrefix)) {
               return false;
             }
-            // Same proof as the static asset cache policy: optional metadata
-            // that fails to load only means no image is treated as immutable
-            // for this request; the next request loads it again.
-            const files = await (immutableFiles ??= loadManifest(request, env).then(
-              collectImmutableFiles,
-              () => {
-                immutableFiles = undefined;
-                return new Set<string>();
-              },
-            ));
+            if (!immutableFiles) {
+              // Same proof as the static asset cache policy: optional metadata
+              // that fails to load only means no image is treated as immutable
+              // for this request; the next request loads it again.
+              const manifest = await loadManifest(request, env).catch(() => null);
+              if (!manifest) {
+                return false;
+              }
+              immutableFiles ??= collectImmutableFiles(manifest);
+            }
             const path = pathname.slice(1);
-            if (files.has(path)) {
+            if (immutableFiles.has(path)) {
               return true;
             }
             try {
-              return files.has(decodeURIComponent(path));
+              return immutableFiles.has(decodeURIComponent(path));
             } catch {
               return false;
             }
           },
+      sourceDigest: (pathname) => {
+        if (Object.hasOwn(digests, pathname)) {
+          return digests[pathname];
+        }
+        try {
+          const decoded = decodeURIComponent(pathname);
+          return Object.hasOwn(digests, decoded) ? digests[decoded] : undefined;
+        } catch {
+          return undefined;
+        }
+      },
     });
   };
 }

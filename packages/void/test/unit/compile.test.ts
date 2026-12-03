@@ -1688,18 +1688,28 @@ describe('compileRouteTable — image optimizer mount', () => {
     }
   });
 
-  it('passes the resolved config, assets dir, the route table deployment id and the app', () => {
+  it('passes the resolved config, assets dir and the app, and nothing that changes per build', () => {
     const code = compileWithImages();
     // The app is passed so local sources run through middleware.
-    const options = JSON.parse(
+    const options: unknown = JSON.parse(
       /app\.all\("\/_void\/image", __createImageHandler\((.*), app\)\);/.exec(code)![1]!,
-    ) as { config: unknown; deploymentId: string; assetsDir: string };
-    const deploymentId = /export const __VOID_ISR_DEPLOYMENT_ID = "([^"]+)";/.exec(code)![1];
+    );
 
-    expect(options.config).toEqual(images.config);
-    expect(options.assetsDir).toBe('assets');
-    expect(options.deploymentId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(options.deploymentId).toBe(deploymentId);
+    expect(options).toEqual({ config: images.config, assetsDir: 'assets' });
+    expect(code).not.toContain('__voidAssets');
+  });
+
+  it('adds the image facts of the client build from the assets module', () => {
+    const code = compileWithImages({ assetsModule: 'virtual:assets' });
+
+    expect(code).toContain('import __voidAssets from "virtual:assets";');
+    expect(code).toContain(
+      `app.all("/_void/image", __createImageHandler({ ...${JSON.stringify({ config: images.config, assetsDir: 'assets' })}, ...__voidAssets.images }, app));`,
+    );
+    // Without a mounted endpoint nothing imports the module.
+    expect(compileWithImages({ nodeTarget: true, assetsModule: 'virtual:assets' })).not.toContain(
+      '__voidAssets',
+    );
   });
 
   it('skips the Void auth session lookup for the mounted path only', () => {

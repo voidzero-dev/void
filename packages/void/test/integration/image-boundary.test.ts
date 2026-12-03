@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
@@ -132,6 +133,44 @@ renderImage(node, { width: 320, height: 168, status: 200 });
   expect(files).not.toMatch(/node_modules\/(?:@types\/react)\//);
 });
 
+it('fills in the assets module of a built Worker from the client output', async () => {
+  const root = createApp({
+    'routes/api/props.ts': `import { getImageProps } from 'void/image';
+export const GET = () => Response.json(getImageProps({ src: '/logo.png', alt: '', width: 64, height: 64 }).props);
+`,
+    'public/logo.png': 'logo',
+    'public/robots.txt': 'robots',
+  });
+  build(root);
+  const facts = `export default ${JSON.stringify({
+    images: {
+      immutableFiles: [],
+      digests: { '/logo.png': createHash('sha256').update('logo').digest('hex').slice(0, 32) },
+    },
+  })};\n`;
+  // The copy that deploys and the copy that previews and prerenders.
+  for (const bundle of ['.cloudflare/output/v1/workers/default/bundle', 'dist/ssr']) {
+    expect(readFileSync(join(root, bundle, '__void_assets.mjs'), 'utf8')).toBe(facts);
+  }
+  const output = JSON.parse(
+    readFileSync(join(root, '.cloudflare/output/v1/workers/default/worker.config.json'), 'utf8'),
+  ) as { manifest: { modules: Record<string, { type: string }> } };
+  expect(output.manifest.modules['__void_assets.mjs']).toEqual({ type: 'esm' });
+  expect(readdirSync(join(root, 'dist/client'))).not.toContain('__void_assets.mjs');
+
+  // The prerender runner's module loader resolves the Worker's import of it.
+  const { runtime } = builtRuntime(root);
+  try {
+    const response = await runtime.dispatchFetch('http://localhost/api/props');
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { src: string }).src).toContain(
+      '/_void/image?url=%2Flogo.png',
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 describe.each(['cloudflare', 'node'] as const)(
   'a %s app with void/html but without image generation',
   (target) => {
@@ -148,6 +187,7 @@ export const GET = defineHandler(async (c) => c.html(await html\`<h1>\${Promise.
       build(root);
       const files = builtFiles(root);
       expect(files.filter((file) => file.endsWith('.wasm'))).toEqual([]);
+      expect(files).not.toContain('__void_assets.mjs');
       const code = files
         .filter((file) => file.endsWith('.js'))
         .map((file) => readFileSync(join(root, 'dist/ssr', file), 'utf8'))

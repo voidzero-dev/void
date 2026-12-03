@@ -108,6 +108,12 @@ export type CompileOptions = {
    * `node`/`bun`/`deno` targets and when `isImageOptimizerActive` is false.
    */
   images?: { config: ResolvedImageConfig };
+  /**
+   * Module whose default export holds facts about the client output
+   * (`ClientAssetFacts`). A route table that mounts the image optimizer
+   * imports it and passes its image facts on.
+   */
+  assetsModule?: string;
 };
 
 export type SsrCompileOptions = {
@@ -200,15 +206,10 @@ export function compileRouteTable(
     options.images && options.nodeTarget !== true && isImageOptimizerActive(options.images.config)
       ? options.images.config
       : undefined;
-  // One compile-time id per route table: the image cache key and
-  // `__VOID_ISR_DEPLOYMENT_ID` (exported at the end, so not readable above it)
-  // share the same literal. Generated lazily to keep the UUID order of apps
-  // without images.
-  let deploymentId: string | undefined;
-  const getDeploymentId = (): string => (deploymentId ??= crypto.randomUUID());
-
+  const assetsModule = imageConfig ? options.assetsModule : undefined;
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
+    ...(assetsModule ? [`import __voidAssets from ${JSON.stringify(assetsModule)};`] : []),
     `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath${imageConfig ? ', createImageHandler as __createImageHandler' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
@@ -364,8 +365,12 @@ export function compileRouteTable(
   // catch-all cannot shadow it. It answers 405 for methods other than GET/HEAD.
   // It requests local sources through `app`, so middleware sees their paths.
   if (imageConfig) {
+    const imageHandlerOptions = JSON.stringify({
+      config: imageConfig,
+      assetsDir: options.assetsDir,
+    });
     lines.push(
-      `app.all(${JSON.stringify(imageConfig.path)}, __createImageHandler(${JSON.stringify({ config: imageConfig, deploymentId: getDeploymentId(), assetsDir: options.assetsDir })}, app));`,
+      `app.all(${JSON.stringify(imageConfig.path)}, __createImageHandler(${assetsModule ? `{ ...${imageHandlerOptions}, ...__voidAssets.images }` : imageHandlerOptions}, app));`,
     );
     lines.push('');
   }
@@ -922,7 +927,7 @@ export function compileRouteTable(
     `export const __VOID_ISR_REVALIDATE = ${JSON.stringify(mergedRevalidate)};`,
     `export const __VOID_ISR_PAGES = ${JSON.stringify(isrPages)};`,
     `export const __VOID_ISR_PATH_REVALIDATE = ${JSON.stringify(isrPathRevalidate)};`,
-    `export const __VOID_ISR_DEPLOYMENT_ID = ${JSON.stringify(getDeploymentId())};`,
+    `export const __VOID_ISR_DEPLOYMENT_ID = ${JSON.stringify(crypto.randomUUID())};`,
     '',
     `export default app;`,
   );
