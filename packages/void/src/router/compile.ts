@@ -1523,8 +1523,13 @@ ${entryClass}`;
  */
 export function compileNodeApp(
   target: 'node' | 'bun' | 'deno',
-  envSchemaModule?: { importPath: string; helperPath: string },
+  options: {
+    /** Serve the compressed variants in the Node.js or Bun server output. */
+    precompress: boolean;
+    envSchemaModule?: { importPath: string; helperPath: string };
+  },
 ): string {
+  const { envSchemaModule } = options;
   const staticImport =
     target === 'bun'
       ? `import { serveStatic } from "hono/bun";`
@@ -1544,8 +1549,42 @@ export function compileNodeApp(
     ? `app.use("*", async (c, next) => { if (!(${discoveryRequest})) await _validateEnvOnce(${envSource}); return next(); });\n`
     : '';
 
+  const precompressedImport = options.precompress
+    ? `import { existsSync } from "node:fs";
+import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono/utils/accept')))};
+`
+    : '';
+  const precompressedMiddleware = options.precompress
+    ? `    const variants = new Map();
+    for (const encoding of ["br", "gzip"]) {
+      const root = fileURLToPath(new URL(encoding + "/", import.meta.voidPrecompressedDirectory));
+      if (existsSync(root)) variants.set(encoding, serveStatic({ ...options, root }));
+    }
+    if (variants.size) {
+      assetApp.get("/assets/*", async (c, next) => {
+        c.header("Vary", "Accept-Encoding", { append: true });
+        if (c.req.header("Range")) return next();
+        const accepted = new Map(parseAccept(c.req.header("Accept-Encoding") ?? "")
+          .map(({ type, q }) => [type.toLowerCase(), q]));
+        const preferred = [...variants].map(([encoding, serve]) => ({
+          encoding, serve, q: accepted.get(encoding) ?? accepted.get("*") ?? 0,
+        })).sort((a, b) => b.q - a.q);
+        for (const { encoding, serve, q } of preferred) {
+          if (q <= 0 || q < (accepted.get("identity") ?? 0)) break;
+          const response = await serve(c, async () => {});
+          if (response) {
+            response.headers.set("Content-Encoding", encoding);
+            return response;
+          }
+        }
+        return next();
+      });
+    }
+`
+    : '';
+
   return `${staticImport}
-import { fileURLToPath } from "node:url";
+${precompressedImport}import { fileURLToPath } from "node:url";
 import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes";
 import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
@@ -1556,14 +1595,15 @@ const clientAssets = () => {
   if (!fileAssets) {
     // Resolved by nodeTargetPlugin for this emitted chunk, including shared chunks.
     const clientRoot = fileURLToPath(import.meta.voidClientDirectory);
-    const assetApp = new Hono();
-    assetApp.get("*", serveStatic({
+    const options = {
       root: clientRoot,
       allowPercentInPath: true,
       // Windows permits a trailing separator when opening a regular file.
       // Directory URLs must look up an index so they cannot alias those files.
       rewriteRequestPath: (path) => path.endsWith("/") ? path + "index.html" : path,
-    }));
+    };
+    const assetApp = new Hono();
+${precompressedMiddleware}    assetApp.get("*", serveStatic(options));
     fileAssets = { fetch: (request) => assetApp.fetch(request) };
   }
   return fileAssets;

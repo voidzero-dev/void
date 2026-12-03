@@ -144,6 +144,18 @@ describe('worker packaging', () => {
     expect(workerFiles.has(manifest.workerMain!)).toBe(true);
     expect(workerFiles.has('wrangler.json')).toBe(false);
   });
+
+  it('excludes generated compressed variants when packaging a prebuilt Node target', () => {
+    const variant = '.void-precompressed/br/assets/entry.js';
+    mkdirSync(join(TMP, '.void-precompressed/br/assets'), { recursive: true });
+    writeFileSync(join(TMP, variant), 'compressed bytes');
+    writeFileSync(join(TMP, 'index.js'), 'export default {};');
+
+    expect([...collectWorkerFiles(TMP, { excludePrecompressed: true }).keys()]).toEqual([
+      'index.js',
+    ]);
+    expect(collectWorkerFiles(TMP).has(variant)).toBe(true);
+  });
 });
 
 describe('buildVoidManifest', () => {

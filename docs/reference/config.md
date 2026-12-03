@@ -233,6 +233,16 @@ When omitted or set to `"server"`, pages are server-rendered on request. Individ
 { "output": "static" }
 ```
 
+### `precompress`
+
+Store Brotli and gzip copies of compressible files of at least 1 KiB under `dist/client/assets` in the server build and serve them to clients that accept those encodings. Applies to `target` `"node"` and `"bun"`, where it defaults to `true`. Setting it to `true` with any other target is an error. Cloudflare compresses responses itself, and Deno builds serve assets uncompressed.
+
+The added build time grows with the size of your client JavaScript and CSS. Behind a CDN or reverse proxy that already compresses responses, the copies gain nothing, so you can turn them off:
+
+```json
+{ "target": "node", "precompress": false }
+```
+
 ### `remote`
 
 Use a deployed Void project's D1, KV, and R2 resources during local development. Writes affect real data. See [Remote Development](../guide/remote-dev.md).

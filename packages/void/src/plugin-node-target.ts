@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
+import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
@@ -124,7 +125,11 @@ function honoMiddleware(
  */
 export function nodeTargetPlugin(
   target: NodeTarget,
-  options: { trailingSlash?: boolean } = {},
+  options: {
+    trailingSlash?: boolean;
+    /** Write compressed client asset variants in the server output. */
+    precompress: boolean;
+  },
 ): Array<Plugin> {
   const unavailable = (id: string, root: string, importer: string | undefined) => {
     // The import can come from an installed package, so name the file.
@@ -153,11 +158,17 @@ export function nodeTargetPlugin(
       // app.js may re-export a shared module under assets/. Compute from the
       // actual emitted chunk rather than the source entry or process cwd.
       const clientPath = relative(dirname(chunk.fileName), '../client');
+      const precompressedPath = relative(dirname(chunk.fileName), PRECOMPRESSED_ASSET_DIR);
       return {
-        code: code.replaceAll(
-          'import.meta.voidClientDirectory',
-          `new URL(${JSON.stringify(`${clientPath}/`)}, import.meta.url)`,
-        ),
+        code: code
+          .replaceAll(
+            'import.meta.voidClientDirectory',
+            `new URL(${JSON.stringify(`${clientPath}/`)}, import.meta.url)`,
+          )
+          .replaceAll(
+            'import.meta.voidPrecompressedDirectory',
+            `new URL(${JSON.stringify(`${precompressedPath}/`)}, import.meta.url)`,
+          ),
         map: null,
       };
     },
@@ -218,9 +229,17 @@ export function nodeTargetPlugin(
     async buildApp(builder) {
       // SSR must build first so that dist/ssr/app.js exists when the
       // prerender plugin runs in the client environment's closeBundle hook.
-      await builder.build(builder.environments.ssr);
-      if (builder.environments.client) {
-        await builder.build(builder.environments.client);
+      const ssr = builder.environments.ssr;
+      await builder.build(ssr);
+      const client = builder.environments.client;
+      if (client) {
+        await builder.build(client);
+        if (options.precompress && process.env.VOID_DEPLOY_BUILD !== '1') {
+          await precompressAssets(
+            resolve(client.config.root, client.config.build.outDir, 'assets'),
+            resolve(ssr.config.root, ssr.config.build.outDir, PRECOMPRESSED_ASSET_DIR),
+          );
+        }
       }
     },
 

@@ -319,6 +319,10 @@
       },
       "additionalProperties": false
     },
+    "precompress": {
+      "type": "boolean",
+      "description": "Write Brotli and gzip copies of built client assets and serve them to browsers that accept them. Applies to targets node and bun, where it defaults to true. Set to false to turn it off."
+    },
     "remote": {
       "type": "boolean",
       "description": "Connect to remote D1/KV/R2 bindings during local development. Can also be set via VOID_REMOTE=1 environment variable."
