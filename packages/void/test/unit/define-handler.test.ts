@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
+import { validator } from 'hono/validator';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { objectToFormData } from '../../src/pages/navigation-engine.ts';
 import { defineHandler, defineMiddleware } from '../../src/runtime/handler/index.ts';
@@ -165,6 +166,60 @@ describe('defineHandler', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Route-Mw')).toBe('yes');
     expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it('passes data from a Hono validator to the route handler', async () => {
+    const handler = defineHandler(
+      validator('json', (value: unknown, c) => {
+        if (
+          typeof value !== 'object' ||
+          value === null ||
+          !('name' in value) ||
+          typeof value.name !== 'string'
+        ) {
+          return c.text('name is required', 400);
+        }
+        return { name: value.name };
+      }),
+      (c) => ({ greeting: `Hello ${c.req.valid('json').name}` }),
+    );
+    const app = new Hono();
+    app.post(
+      '/test',
+      createHttpRouteHandler(async () => ({ POST: handler }), 'POST'),
+    );
+    const post = (body: unknown) =>
+      app.request(
+        req({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+      );
+
+    const valid = await post({ name: 'Ada' });
+    expect(valid.status).toBe(200);
+    expect(await valid.json()).toEqual({ greeting: 'Hello Ada' });
+
+    const invalid = await post({ name: 1 });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toBe('name is required');
+  });
+
+  it('keeps the data of the last validator for a target', async () => {
+    const handler = defineHandler(
+      validator('query', () => ({ page: 1 })),
+      defineMiddleware(validator('query', () => ({ sort: 'asc' }))),
+      (c) => c.req.valid('query'),
+    );
+    const app = new Hono();
+    app.get(
+      '/test',
+      createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
+    );
+
+    const res = await app.request(req());
+    expect(await res.json()).toEqual({ sort: 'asc' });
   });
 
   it('middleware error propagates', async () => {
