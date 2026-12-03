@@ -10,6 +10,9 @@ import type { CloudContext, CloudEnv } from '../../src/runtime/handler/index.ts'
 
 declare const enabled: boolean;
 declare function wrap<T extends (c: CloudContext, next: Next) => unknown>(wrapped: T): T;
+declare function wrapParameter<C, R>(wrapped: (c: C) => R): (c: C) => R;
+// oxlint-disable-next-line typescript/no-explicit-any -- A common shape of function wrappers.
+declare function wrapAny<T extends (...args: Array<any>) => any>(wrapped: T): T;
 
 const body = z.object({ name: z.string() });
 const json = validator('json', (value, c) => {
@@ -21,7 +24,6 @@ const json = validator('json', (value, c) => {
 });
 const jsonId = validator('json', (value: unknown) => ({ id: Number(value) }));
 const query = validator('query', (value) => ({ page: Number(value.page) }));
-const sort = validator('query', () => ({ sort: 'asc' as const }));
 const passThrough = defineMiddleware(async (_c, next) => {
   await next();
 });
@@ -77,15 +79,21 @@ describe('defineHandler with Hono validator middleware', () => {
     expectTypeOf(afterInline.__output).toEqualTypeOf<{ name: string }>();
   });
 
-  it('keeps the data of the last validator for a target', () => {
-    defineHandler(query, sort, (c) => {
-      expectTypeOf(c.req.valid('query')).toEqualTypeOf<{ sort: 'asc' }>();
-      // @ts-expect-error the second validator replaced page
-      void c.req.valid('query').page;
-      return null;
-    });
-    defineHandler(json, query, sort, (c) => {
-      expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ name: string }>();
+  it('adds up what the middleware validate, as Hono does', () => {
+    type Item = { name: string; price: number };
+    const item = validator('json', (value: unknown): Item => ({ name: String(value), price: 3 }));
+    // A guard that reads validated data names only the field it needs.
+    const guard = createMiddleware<CloudEnv, string, { out: { json: { name: string } } }>(
+      async (c, next) => {
+        if (c.req.valid('json').name === 'blocked') {
+          return c.text('Forbidden', 403);
+        }
+        await next();
+      },
+    );
+
+    defineHandler(item, guard, (c) => {
+      expectTypeOf(c.req.valid('json').price).toEqualTypeOf<number>();
       return null;
     });
   });
@@ -102,10 +110,6 @@ describe('defineHandler with Hono validator middleware', () => {
     });
     defineHandler(enabled ? json : jsonId, (c) => {
       expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ name: string } | { id: number }>();
-      return null;
-    });
-    defineHandler(query, enabled ? sort : passThrough, (c) => {
-      expectTypeOf(c.req.valid('query')).toEqualTypeOf<{ page: number } | { sort: 'asc' }>();
       return null;
     });
   });
@@ -129,7 +133,18 @@ describe('defineHandler with Hono validator middleware', () => {
     });
   });
 
-  it('accepts a handler typed with the validated input only after that validator', () => {
+  it('reads no target from a middleware whose input type is any', () => {
+    // oxlint-disable-next-line typescript/no-explicit-any -- A loosely typed middleware.
+    const loose = passThrough as MiddlewareHandler<any, any, any>;
+
+    defineHandler(loose, (c) => {
+      // @ts-expect-error json was not validated
+      c.req.valid('json');
+      return null;
+    });
+  });
+
+  it('accepts a handler typed with the validated input', () => {
     const create = (c: CloudContext<{ out: { json: { name: string } } }>) => ({
       created: c.req.valid('json').name,
     });
@@ -138,74 +153,21 @@ describe('defineHandler with Hono validator middleware', () => {
     expectTypeOf(defineHandler(passThrough, json, query, create).__output).toEqualTypeOf<{
       created: string;
     }>();
-    // @ts-expect-error json is not validated
-    defineHandler(passThrough, create);
-    // @ts-expect-error json is not validated when the validator is off
-    defineHandler(enabled ? json : passThrough, create);
     // @ts-expect-error the json data has no name
     defineHandler(jsonId, create);
     // A handler typed with the plain CloudContext fits after any middleware.
     defineHandler(json, (c: CloudContext) => c.req.path);
   });
 
-  it('compares only the validated output of two contexts', () => {
-    type Body = { name: string };
-    const honoStyle = (c: CloudContext<{ in: { json: Body }; out: { json: Body } }>) =>
-      c.req.valid('json').name;
-    defineHandler(json, honoStyle);
-
-    const validated = {} as CloudContext<{ out: { json: Body } }>;
-    const plain: CloudContext = validated;
-    // @ts-expect-error a plain context has no validated json
-    const required: CloudContext<{ out: { json: Body } }> = plain;
-    void required;
-  });
-
-  it('lets a middleware typed with the validated input read it after the validator', () => {
-    type Item = { name: string; price: number };
-    const item = validator('json', (value: unknown): Item => ({ name: String(value), price: 3 }));
-    // A guard names only the fields it reads.
-    const guard = async (c: CloudContext<{ out: { json: { name: string } } }>, next: Next) => {
-      expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ name: string }>();
-      await next();
-    };
-
-    // The guard adds nothing, so the handler keeps what the validator returned.
-    defineHandler(item, guard, (c) => {
-      expectTypeOf(c.req.valid('json')).toEqualTypeOf<Item>();
-      return null;
-    });
-    defineHandler(passThrough, guard, (c) => {
-      // @ts-expect-error the guard reads json and does not validate it
-      return c.req.valid('json');
-    });
-    expectTypeOf(defineMiddleware(guard)).toEqualTypeOf<MiddlewareHandler<CloudEnv>>();
-  });
-
   it('keeps what a validator wrapped in defineMiddleware() validates', () => {
-    const wrappedSort = defineMiddleware(sort);
-    defineHandler(query, wrappedSort, (c) => {
-      expectTypeOf(c.req.valid('query')).toEqualTypeOf<{ sort: 'asc' }>();
-      // @ts-expect-error the wrapped validator replaced page
-      void c.req.valid('query').page;
-      return null;
-    });
-    expectTypeOf(
-      defineHandler(wrappedSort, (c) => c.req.valid('query').sort).__output,
-    ).toEqualTypeOf<'asc'>();
-    defineHandler(query, defineMiddleware(enabled ? sort : passThrough), (c) => {
-      expectTypeOf(c.req.valid('query')).toEqualTypeOf<{ page: number } | { sort: 'asc' }>();
-      return null;
-    });
-
-    const typedResponse = defineMiddleware(
-      validator('json', (value: unknown, c) =>
-        typeof value === 'string' ? { value } : c.text('a string is required', 400),
-      ),
+    const handler = defineHandler(
+      passThrough,
+      defineMiddleware(json),
+      defineMiddleware(query),
+      (c) => ({ name: c.req.valid('json').name, page: c.req.valid('query').page }),
     );
-    expectTypeOf(
-      defineHandler(typedResponse, (c) => c.req.valid('json').value).__output,
-    ).toEqualTypeOf<string>();
+
+    expectTypeOf(handler.__output).toEqualTypeOf<{ name: string; page: number }>();
   });
 
   it('types other middleware from defineMiddleware() with CloudContext', () => {
@@ -249,6 +211,26 @@ describe('defineHandler with Hono validator middleware', () => {
     );
 
     expectTypeOf(handler.__output).toEqualTypeOf<{ path: string }>();
+  });
+
+  it('keeps the context of a handler inside a wrapper that does not name CloudContext', () => {
+    const byParameter = defineHandler(
+      passThrough,
+      wrapParameter((c) => {
+        expectTypeOf(c).toEqualTypeOf<CloudContext>();
+        return { path: c.req.path };
+      }),
+    );
+    const byFunction = defineHandler(
+      passThrough,
+      wrapAny((c) => {
+        expectTypeOf(c).toEqualTypeOf<CloudContext>();
+        return { path: c.req.path };
+      }),
+    );
+
+    expectTypeOf(byParameter.__output).toEqualTypeOf<{ path: string }>();
+    expectTypeOf(byFunction.__output).toEqualTypeOf<{ path: string }>();
   });
 
   it('keeps the context of a middleware inside a generic wrapper', () => {

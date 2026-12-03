@@ -114,9 +114,6 @@ declare module 'hono' {
   }
 }
 
-// Exists only in types. See CloudContext.
-declare const validatedInput: unique symbol;
-
 /**
  * Hono {@link Context} pre-typed with {@link CloudEnv}.
  *
@@ -127,8 +124,6 @@ declare const validatedInput: unique symbol;
  * `I` is Hono's input type, as in `Context<E, P, I>`. After a validator
  * middleware such as `validator()` from `hono/validator`, the handler's `c`
  * is a `CloudContext<{ out: { json: ... } }>`, which types `c.req.valid()`.
- * A middleware after the validator reads the same data when its `c` has that
- * type.
  */
 // `c` must still be assignable to Hono's `Context`, as in `getCookie(c)` and
 // `etag()`. An interface with its own members is compared member by member,
@@ -143,16 +138,8 @@ declare const validatedInput: unique symbol;
 // `(location: string | URL)` signature callable.
 // Keep method variance on both overloads so an unchecked Hono context is
 // assignable back to CloudContext, including in raw Hono middleware.
-// TypeScript relates the `c.req` of two contexts when either validated input
-// is assignable to the other, so a context without a validated target would
-// pass for one that has it. `[validatedInput]` compares the validated input
-// one way. It is optional, so a Hono `Context` is still assignable. As a mapped
-// type, it makes TypeScript compare two CloudContexts with different `I`
-// member by member, so only `out` counts: an input with `in` as well, as Hono
-// writes it, still matches.
 // oxlint-disable-next-line typescript/no-explicit-any -- The path type of `Context<CloudEnv>`.
 export interface CloudContext<I extends Input = BlankInput> extends Context<CloudEnv, any, I> {
-  readonly [validatedInput]?: { [K in keyof I['out']]: I['out'][K] };
   redirect<T extends RedirectStatusCode = 302>(
     this: never,
     location: string | URL,
@@ -170,65 +157,38 @@ export interface CloudContext<I extends Input = BlankInput> extends Context<Clou
 
 type HandlerFn = (c: CloudContext) => unknown | Promise<unknown>;
 // `R` is the loader's data, so `defineHandler<Props>(async (c) => ...)` works.
+// `C` is the handler's context after middleware.
 type LoaderFn<R, C = CloudContext> = (c: C) => R | Response | Promise<R | Response>;
-type LoaderHandler<R> = TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
-// Middleware that defineHandler() runs before the handler. Its context is the
-// plain CloudContext, which keeps `c.redirect()` typed in inline middleware and
-// accepts every Hono validator. A validator may return a `TypedResponse`, as
-// from `c.text()`.
-// As a method, it has its `c` compared in both directions. A middleware typed
-// with `CloudContext<{ out: ... }>`, to read what a validator before it
-// stored, is accepted: as a function type, the one-way check of CloudContext
-// would reject it.
-type RouteMiddleware = {
-  bivariant(c: CloudContext, next: Next): Promise<Response | TypedResponse | void>;
-}['bivariant'];
-// What validators add for `c.req.valid()`, by target, such as
+// For loaders that LoaderFn cannot infer, such as `cond ? loadA() : loadB()`.
+type LoaderOutput<F extends (c: never) => unknown> = Exclude<Awaited<ReturnType<F>>, Response>;
+// A validator may return a `TypedResponse`, as from `c.text()`.
+type MiddlewareFn = (c: CloudContext, next: Next) => Promise<Response | TypedResponse | void>;
+// What validators store for `c.req.valid()`, by target, such as
 // `{ json: { name: string } }`: the `out` of Hono's input type.
 type HonoValidated = NonNullable<Input['out']>;
-// What a middleware validates, read from the `c.req` of its context: `c.req`
-// is the only member of Hono's `Context` that uses the input type. A
+// What a middleware validates, read from the `c.req` of its context. A
 // conditional middleware is a union and gives one result per branch. A context
 // without an input type, or with `any`, validates nothing.
-// A middleware typed with CloudContext only reads validated data. Counting what
-// it reads as validated would replace the validator's data with the fields the
-// middleware names, and would let a handler read a target that no validator
-// checked.
 type MiddlewareValidated<M> = M extends (c: infer C, next: Next) => unknown
-  ? typeof validatedInput extends keyof C
-    ? HonoValidated
-    : // oxlint-disable-next-line typescript/no-explicit-any -- Any route path.
-      C extends { req: HonoRequest<any, infer V extends HonoValidated> }
-      ? 0 extends 1 & V
-        ? HonoValidated
-        : V
-      : HonoValidated
+  ? // oxlint-disable-next-line typescript/no-explicit-any -- Any route path.
+    C extends { req: HonoRequest<any, infer V extends HonoValidated> }
+    ? 0 extends 1 & V
+      ? HonoValidated
+      : V
+    : HonoValidated
   : HonoValidated;
-// Hono keeps one result per target, so a later validator replaces what an
-// earlier one stored for the same target.
-type Overwrite<A, B> = A extends unknown
-  ? B extends unknown
-    ? { [K in keyof A | keyof B]: K extends keyof B ? B[K] : K extends keyof A ? A[K] : never }
-    : never
-  : never;
-type ChainValidated<
+// The handler's context after middleware. What the middleware validate adds
+// up, as in Hono's `app.post(path, ...middleware, handler)`. `keyof` of a union
+// keeps the targets that every branch of a conditional middleware validates.
+// Without a target, it is the plain CloudContext.
+type HandlerContext<
   Middleware extends ReadonlyArray<unknown>,
   V = HonoValidated,
 > = Middleware extends readonly [infer M, ...infer Rest]
-  ? ChainValidated<Rest, Overwrite<V, MiddlewareValidated<M>>>
-  : V;
-// The handler's context after middleware.
-type HandlerContext<Middleware extends ReadonlyArray<unknown>> = ValidatedContext<
-  ChainValidated<Middleware>
->;
-// `keyof` of a union keeps the targets that every branch validates, each with
-// the data of all branches. Without a target, it is the plain CloudContext.
-type ValidatedContext<V> = [keyof V] extends [never]
-  ? CloudContext
-  : CloudContext<{ out: { [K in keyof V & string]: V extends unknown ? V[K] : never } }>;
-// `true` for each branch that validates a target, so a conditional validator
-// counts as one.
-type ValidatesTarget<V> = V extends unknown ? ([keyof V] extends [never] ? false : true) : never;
+  ? HandlerContext<Rest, V & MiddlewareValidated<M>>
+  : [keyof V] extends [never]
+    ? CloudContext
+    : CloudContext<{ out: { [K in keyof V & string]: V[K] } }>;
 type BasicAuthOptionValue = string | (() => string);
 
 export interface BasicAuthOptions {
@@ -310,137 +270,131 @@ export type TypedHandler<V extends ValidatorSlots = NoValidators, R = unknown> =
  * Single argument: identity wrapper.
  * Multiple arguments: middleware chain + final handler, composed at runtime.
  */
-export function defineHandler<R>(handler: LoaderFn<R>): LoaderHandler<R>;
-// This overload matches no call, because no handler is `undefined`. It is here
-// for a middleware factory called in place, such as `createMiddleware()` or a
-// rate limiter with a key function. The overloads below infer each middleware
-// as a type parameter, which gives the factory no expected type, so its
-// callbacks would lose CloudEnv. Here TypeScript resolves the factory call
-// against RouteMiddleware first, and reuses the result in the later overloads.
-// Keep this overload before the generic ones: after one of them has deferred a
-// factory call, TypeScript defers it here as well.
-// The last element is not `never`: `never` fits every constraint, so a wrapper
-// around the handler, such as `<T extends Handler>(handler: T) => T`, would
-// infer it for `T` from the type it is expected to return.
-export function defineHandler(...args: [...Array<RouteMiddleware>, undefined]): never;
+export function defineHandler<R>(
+  handler: LoaderFn<R>,
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 // Middleware keeps a typed leaf's validators and output (e.g. withValidator).
 // Keep this overload before the ones below, which would take the leaf for a
 // loader and lose its output type.
 export function defineHandler<V extends ValidatorSlots, R>(
-  ...args: [RouteMiddleware, ...Array<RouteMiddleware>, TypedHandler<V, R>]
+  ...args: [MiddlewareFn, ...Array<MiddlewareFn>, TypedHandler<V, R>]
 ): TypedHandler<V, R>;
 // The middleware type parameters come after `R` and have defaults, so
 // `defineHandler<Props>(middleware, handler)` names only the loader data. Each
 // middleware is inferred as a whole, so a conditional one keeps its branches.
-// The `F` overloads take loaders that LoaderFn cannot infer, such as
-// `cond ? loadA() : loadB()`.
-export function defineHandler<R, M1 extends RouteMiddleware = RouteMiddleware>(
-  firstMiddleware: M1,
+// A middleware parameter is `M | MiddlewareFn` and not `M`: a type parameter
+// alone gives a middleware factory called in place, such as `createMiddleware()`
+// or a rate limiter with a key function, no expected type, so its callbacks
+// would lose CloudEnv.
+export function defineHandler<R, M1 extends MiddlewareFn = MiddlewareFn>(
+  firstMiddleware: M1 | MiddlewareFn,
   handler: LoaderFn<R, HandlerContext<[M1]>>,
-): LoaderHandler<R>;
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 export function defineHandler<
   F extends (c: HandlerContext<[M1]>) => unknown,
-  M1 extends RouteMiddleware = RouteMiddleware,
->(firstMiddleware: M1, handler: F): LoaderHandler<ReturnType<F>>;
+  M1 extends MiddlewareFn = MiddlewareFn,
+>(firstMiddleware: M1 | MiddlewareFn, handler: F): TypedHandler<NoValidators, LoaderOutput<F>>;
 export function defineHandler<
   R,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
   handler: LoaderFn<R, HandlerContext<[M1, M2]>>,
-): LoaderHandler<R>;
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 export function defineHandler<
   F extends (c: HandlerContext<[M1, M2]>) => unknown,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
->(firstMiddleware: M1, secondMiddleware: M2, handler: F): LoaderHandler<ReturnType<F>>;
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  handler: F,
+): TypedHandler<NoValidators, LoaderOutput<F>>;
 export function defineHandler<
   R,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
-  M3 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
-  thirdMiddleware: M3,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
   handler: LoaderFn<R, HandlerContext<[M1, M2, M3]>>,
-): LoaderHandler<R>;
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 export function defineHandler<
   F extends (c: HandlerContext<[M1, M2, M3]>) => unknown,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
-  M3 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
-  thirdMiddleware: M3,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
   handler: F,
-): LoaderHandler<ReturnType<F>>;
+): TypedHandler<NoValidators, LoaderOutput<F>>;
 export function defineHandler<
   R,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
-  M3 extends RouteMiddleware = RouteMiddleware,
-  M4 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
-  thirdMiddleware: M3,
-  fourthMiddleware: M4,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
   handler: LoaderFn<R, HandlerContext<[M1, M2, M3, M4]>>,
-): LoaderHandler<R>;
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 export function defineHandler<
   F extends (c: HandlerContext<[M1, M2, M3, M4]>) => unknown,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
-  M3 extends RouteMiddleware = RouteMiddleware,
-  M4 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
-  thirdMiddleware: M3,
-  fourthMiddleware: M4,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
   handler: F,
-): LoaderHandler<ReturnType<F>>;
+): TypedHandler<NoValidators, LoaderOutput<F>>;
 export function defineHandler<
   R,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
-  M3 extends RouteMiddleware = RouteMiddleware,
-  M4 extends RouteMiddleware = RouteMiddleware,
-  M5 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
+  M5 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
-  thirdMiddleware: M3,
-  fourthMiddleware: M4,
-  fifthMiddleware: M5,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
+  fifthMiddleware: M5 | MiddlewareFn,
   handler: LoaderFn<R, HandlerContext<[M1, M2, M3, M4, M5]>>,
-): LoaderHandler<R>;
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 export function defineHandler<
   F extends (c: HandlerContext<[M1, M2, M3, M4, M5]>) => unknown,
-  M1 extends RouteMiddleware = RouteMiddleware,
-  M2 extends RouteMiddleware = RouteMiddleware,
-  M3 extends RouteMiddleware = RouteMiddleware,
-  M4 extends RouteMiddleware = RouteMiddleware,
-  M5 extends RouteMiddleware = RouteMiddleware,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
+  M5 extends MiddlewareFn = MiddlewareFn,
 >(
-  firstMiddleware: M1,
-  secondMiddleware: M2,
-  thirdMiddleware: M3,
-  fourthMiddleware: M4,
-  fifthMiddleware: M5,
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
+  fifthMiddleware: M5 | MiddlewareFn,
   handler: F,
-): LoaderHandler<ReturnType<F>>;
-export function defineHandler(
-  ...args: Array<RouteMiddleware | HandlerFn | undefined>
-): TypedHandler {
+): TypedHandler<NoValidators, LoaderOutput<F>>;
+export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHandler {
   if (args.length === 1) {
     return args[0] as TypedHandler;
   }
-  const middlewares = args.slice(0, -1) as Array<RouteMiddleware>;
+  const middlewares = args.slice(0, -1) as Array<MiddlewareFn>;
   const handler = args.at(-1) as HandlerFn;
   // Pages read the recorded composition to render inside the same chain.
   const composed = setHandlerComposition(
@@ -492,41 +446,23 @@ export namespace defineHandler {
   }
 }
 
-// What a middleware factory called in place is expected to return, as in
-// `defineMiddleware(rateLimiter({ keyGenerator: (c) => ... }))`. No middleware
-// returns a promise with `unmatchable`, so the overload that takes this type
-// matches no middleware.
-// The mark is on the returned promise and not on the function. A wrapper such
-// as `<T extends Middleware>(middleware: T) => T` infers `T` from the type it
-// is expected to return, and TypeScript compares an inline middleware with that
-// `T` before it types the parameters: only a plain function type passes.
-type ExpectedMiddleware = (
-  c: CloudContext,
-  next: Next,
-) => ReturnType<RouteMiddleware> & { readonly unmatchable: never };
-
 /**
  * Identity function that provides type inference for middleware.
  * At runtime it simply returns the function passed to it.
  */
-// As in defineHandler(), TypeScript resolves a factory call against this
-// overload first and reuses the result in the next one. The type parameter of
-// that overload gives the factory no expected type, so its callbacks would lose
-// CloudEnv. An argument that does match, such as one of type `any`, gets the
-// type that other middleware get.
-export function defineMiddleware(handler: ExpectedMiddleware): MiddlewareHandler<CloudEnv>;
-// A Hono validator keeps what it validates, so defineHandler() still reads it,
-// including what it replaces for a target an earlier validator checked. Other
-// middleware are typed as `MiddlewareHandler<CloudEnv>`. The return type names
-// `M` only inside MiddlewareValidated, so the type a call is expected to have,
-// as in `app.use(defineMiddleware(...))`, does not infer `M`: inline
-// middleware would get Hono's context instead of CloudContext.
-export function defineMiddleware<M extends RouteMiddleware>(
-  handler: M,
-): true extends ValidatesTarget<MiddlewareValidated<M>>
-  ? MiddlewareHandler<CloudEnv, string, { out: MiddlewareValidated<M> }>
-  : MiddlewareHandler<CloudEnv>;
-export function defineMiddleware(handler: RouteMiddleware): RouteMiddleware {
+// A Hono validator keeps what it validates, so defineHandler() still types
+// `c.req.valid()` after it. Other middleware are typed as
+// `MiddlewareHandler<CloudEnv>`. The return type names `M` only inside
+// MiddlewareValidated, so the type a call is expected to have, as in
+// `app.use(defineMiddleware(...))`, does not infer `M`: inline middleware would
+// get Hono's context instead of CloudContext. The parameter is
+// `M | MiddlewareFn` for the same reason as in defineHandler().
+export function defineMiddleware<M extends MiddlewareFn>(
+  handler: M | MiddlewareFn,
+): [keyof MiddlewareValidated<M>] extends [never]
+  ? MiddlewareHandler<CloudEnv>
+  : MiddlewareHandler<CloudEnv, string, { out: MiddlewareValidated<M> }>;
+export function defineMiddleware(handler: MiddlewareFn): MiddlewareFn {
   return handler;
 }
 

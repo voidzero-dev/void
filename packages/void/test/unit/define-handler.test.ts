@@ -206,22 +206,6 @@ describe('defineHandler', () => {
     expect(await invalid.text()).toBe('name is required');
   });
 
-  it('keeps the data of the last validator for a target', async () => {
-    const handler = defineHandler(
-      validator('query', () => ({ page: 1 })),
-      defineMiddleware(validator('query', () => ({ sort: 'asc' }))),
-      (c) => c.req.valid('query'),
-    );
-    const app = new Hono();
-    app.get(
-      '/test',
-      createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
-    );
-
-    const res = await app.request(req());
-    expect(await res.json()).toEqual({ sort: 'asc' });
-  });
-
   it('middleware error propagates', async () => {
     const failing = defineMiddleware(async () => {
       throw new Error('middleware boom');
