@@ -174,8 +174,7 @@ describe('compileRouteTable auth integration', () => {
     expect(code).toContain(
       'runVoidAuthMigrations(__voidGetMigrationEnv(), __voidAuthOptions, __voidAuthMigrationSchema)',
     );
-    expect(code).toContain('export async function __voidHandleInternalRoute(request)');
-    expect(code).toContain('if (request.method === "POST" && url.pathname === "/__void/migrate")');
+    expect(code).toContain('if (request.method === "POST" && pathname === "/__void/migrate")');
     expect(code).toContain('app.post("/__void/migrate"');
   });
 

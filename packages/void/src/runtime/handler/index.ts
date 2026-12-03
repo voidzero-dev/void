@@ -5,6 +5,7 @@ import type { HeadConfig } from '../../pages/head.ts';
 import { base64ToBytes } from '../../shared/base64.ts';
 import type { AuthSession, AuthUser } from '../auth/index.ts';
 import type { CloudBindings } from '../env/bindings.ts';
+import { isVoidInternalPath } from '../routing/internal-path.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
 import { executeComposedHandler, setHandlerComposition } from './composition.ts';
 import type { HandlerLeaf } from './composition.ts';
@@ -394,10 +395,6 @@ function timingSafeStringEqual(actual: string, expected: string) {
   }
 
   return difference === 0;
-}
-
-function isVoidInternalPath(pathname: string) {
-  return pathname === '/__void' || pathname.startsWith('/__void/');
 }
 
 function basicAuthChallenge(realm: string, message: string) {

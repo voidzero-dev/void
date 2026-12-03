@@ -37,6 +37,8 @@ describe('typed routing in generated Workers', () => {
       }
       mkdirSync(join(assets, 'static'));
       writeFileSync(join(assets, 'static/client-abcdefgh.js'), 'export const value = 1;');
+      mkdirSync(join(assets, '__void'));
+      writeFileSync(join(assets, '__void/download.txt'), 'asset');
       mkdirSync(join(assets, '.vite'));
       writeFileSync(
         join(assets, '.vite/manifest.json'),
@@ -54,6 +56,11 @@ describe('typed routing in generated Workers', () => {
       writeFileSync(
         join(routes, 'move.ts'),
         `export function GET(c) { return c.rewrite('/hello'); }\n`,
+      );
+      mkdirSync(join(routes, '[prefix]', 'kv'), { recursive: true });
+      writeFileSync(
+        join(routes, '[prefix]/kv/put.ts'),
+        "export const POST = () => new Response('app');",
       );
       mkdirSync(join(routes, 'typed'));
       writeFileSync(
@@ -310,9 +317,19 @@ renderPage.preambleScript = ${JSON.stringify(preambleScript)};`;
       expect(await (await runtime.dispatchFetch('https://app.test/__void/ready')).json()).toEqual({
         ready: true,
       });
-      // Path discovery answers only the build-time prerender runner, so the
-      // deployed Worker treats it as an ordinary request, even with the proxy
-      // token. This fixture has no binding handler, so the pages fallback answers.
+      // Missing internal handlers must never acknowledge a write through the
+      // app's dynamic route or serve a static asset under the reserved namespace.
+      for (const path of ['/__void', '/__void/kv/put']) {
+        const response = await runtime.dispatchFetch('https://app.test' + path, { method: 'POST' });
+        expect(response.status, path).toBe(404);
+      }
+      const download = await runtime.dispatchFetch('https://app.test/__void/download.txt');
+      expect(download.status).toBe(404);
+      const ordinary = await runtime.dispatchFetch('https://app.test/__void-other/kv/put', {
+        method: 'POST',
+      });
+      expect(await ordinary.text()).toBe('app');
+      // Path discovery answers only the build-time prerender runner.
       for (const headers of [{}, { 'x-void-internal': 'secret' }]) {
         const discovery = await runtime.dispatchFetch('https://app.test/__void/prerender-paths', {
           method: 'POST',

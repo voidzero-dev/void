@@ -743,7 +743,9 @@ describe('typed Worker fetch execution', () => {
       },
     });
     expect(
-      await (await fetch(new Request('https://app.test/internal'), original, context)).text(),
+      await (
+        await fetch(new Request('https://app.test/__void/internal'), original, context)
+      ).text(),
     ).toBe('internal');
     expect(calls).toEqual(['validate', 'remote', 'raw', 'runtime', 'internal']);
   });

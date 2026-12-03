@@ -1,8 +1,10 @@
 import { redirectToHttps } from '@void/edge';
 import type { ExecutionContext } from 'hono';
+import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
+import { isVoidInternalPath } from './internal-path.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
@@ -189,11 +191,7 @@ export type WorkerFetchOptions = {
   /** Authored/generated version metadata binding used to prove the served native version. */
   versionMetadataBinding?: string;
   remoteEnv?: (env: RuntimeEnvironment) => RuntimeEnvironment;
-  internalRoute: (
-    request: Request,
-    env: RuntimeEnvironment,
-    ctx: ExecutionContext,
-  ) => Promise<Response | null>;
+  internalRoute: (request: Request, pathname: string) => Promise<Response | null>;
   collectPrerenderPaths: (
     request: Request,
     env: RuntimeEnvironment,
@@ -237,8 +235,7 @@ export function createWorkerFetch(
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
   return async (request, originalEnv, ctx) => {
     const url = new URL(request.url);
-    // Only the build-time prerender runner sets this binding. Without it the
-    // request is an ordinary app request, so env validation runs as usual.
+    // Only the build-time prerender runner skips env validation for discovery.
     const discovery =
       request.method === 'POST' &&
       url.pathname === '/__void/prerender-paths' &&
@@ -279,12 +276,14 @@ export function createWorkerFetch(
             ? options.staticNotFound(request, env)
             : new Response(null, { status: 204 });
         }
-        const internal = await options.internalRoute(request, env, ctx);
-        if (internal) {
-          return internal;
-        }
         if (discovery) {
           return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
+        }
+        if (isVoidInternalPath(getPath(request))) {
+          const internal = await options.internalRoute(request, url.pathname);
+          if (internal) {
+            return internal;
+          }
         }
         // After the Void endpoints that tools and the platform call above, and
         // before ISR, so a cached page is never served over HTTP. The

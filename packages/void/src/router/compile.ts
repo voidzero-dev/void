@@ -573,6 +573,12 @@ export function compileRouteTable(
     lines.push('export async function scheduled() {}', '');
   }
 
+  const triggerPaths: Array<string> = [];
+  function registerTrigger(path: string, handler: string): string {
+    triggerPaths.push(path);
+    return `app.post(${JSON.stringify(path)}, __markRouteHandler(${handler}));`;
+  }
+
   if (scan.jobs.length > 0 || scan.queues.length > 0) {
     lines.push(
       'function __voidTriggerUnauthorized(c) {',
@@ -594,7 +600,7 @@ export function compileRouteTable(
       '  await scheduled(controller, c.env, c.executionCtx);',
       '  return c.json({ ok: true });',
       '};',
-      'app.post("/__void/scheduled", __markRouteHandler(__scheduledHandler));',
+      registerTrigger('/__void/scheduled', '__scheduledHandler'),
       '',
     );
   }
@@ -671,7 +677,7 @@ export function compileRouteTable(
       '  const result = await __processQueue(payload, c.env);',
       '  return c.json(result);',
       '};',
-      'app.post("/__void/queue", __markRouteHandler(__queueHandler));',
+      registerTrigger('/__void/queue', '__queueHandler'),
       '',
     );
   }
@@ -754,6 +760,18 @@ export function compileRouteTable(
     lines.push('}', '');
   }
 
+  // The binding handler owns the remaining namespace. Without it, only the
+  // configured POST triggers still need to pass through application middleware.
+  const internalFallback = options.bindingHandlerPath
+    ? ['  return null;']
+    : [
+        ...triggerPaths.map(
+          (path) =>
+            `  if (request.method === "POST" && pathname === ${JSON.stringify(path)}) return null;`,
+        ),
+        '  return new Response(null, { status: 404 });',
+      ];
+
   // /__void/migrate handler — runs bundled DB + auth migrations in-worker
   if (options.migrationHandlerPath && (options.migrations?.length || auth)) {
     const d1BindingName = options.bindingNames?.d1;
@@ -790,30 +808,29 @@ export function compileRouteTable(
       '    includePlanBundle ? __migrationPlanBundle : undefined,',
       '  );',
       '}',
-      'export async function __voidHandleInternalRoute(request) {',
-      '  const url = new URL(request.url);',
-      '  if (request.method === "POST" && url.pathname === "/__void/migrate") {',
+      'export async function __voidHandleInternalRoute(request, pathname) {',
+      '  if (request.method === "POST" && pathname === "/__void/migrate") {',
       `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(request);`,
       '  }',
-      '  if (request.method === "GET" && url.pathname === "/__void/migrate/capabilities") {',
+      '  if (request.method === "GET" && pathname === "/__void/migrate/capabilities") {',
       `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(request);`,
       '  }',
-      '  if (request.method === "POST" && url.pathname === "/__void/migrate/app") {',
+      '  if (request.method === "POST" && pathname === "/__void/migrate/app") {',
       '    return __voidCreateMigrationRequestHandler(false, true)(request);',
       '  }',
-      '  if (request.method === "GET" && url.pathname.startsWith("/__void/migrate/app/attempt/")) {',
+      '  if (request.method === "GET" && pathname.startsWith("/__void/migrate/app/attempt/")) {',
       '    return __voidCreateMigrationRequestHandler(false, true)(request);',
       '  }',
     );
     if (auth) {
       lines.push(
-        '  if (request.method === "POST" && url.pathname === "/__void/migrate/auth") {',
+        '  if (request.method === "POST" && pathname === "/__void/migrate/auth") {',
         '    return __voidCreateMigrationRequestHandler(true, true)(request);',
         '  }',
       );
     }
     lines.push(
-      '  return null;',
+      ...internalFallback,
       '}',
       `app.post("/__void/migrate", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(c.req.raw)));`,
       `app.get("/__void/migrate/capabilities", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(c.req.raw)));`,
@@ -827,7 +844,12 @@ export function compileRouteTable(
     }
     lines.push('');
   } else {
-    lines.push('export async function __voidHandleInternalRoute() { return null; }', '');
+    lines.push(
+      'export async function __voidHandleInternalRoute(request, pathname) {',
+      ...internalFallback,
+      '}',
+      '',
+    );
   }
 
   // /__void/* handler — native binding access via WfP dispatch (platform-deployable builds only)
