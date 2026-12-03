@@ -75,20 +75,19 @@ export function createBareVoidRedirectPlugin(): Plugin {
   };
 }
 
-/** Preserve route-miss identity across Hono's bodyless compression copy. */
-export function createHonoCompressionPlugin(
-  routingRuntime: string = fileURLToPath(import.meta.resolve('#self/runtime/routing')),
-): Plugin {
+/**
+ * Make Hono's compress() do nothing in workerd. The runtime compresses each response by its
+ * Content-Encoding header, so a body that compress() already compressed would be compressed
+ * twice, and Cloudflare compresses responses for clients that accept it.
+ */
+export function createHonoCompressionPlugin(): Plugin {
   const prefix = '\0void:hono-compress:';
-  return {
+  const redirect = {
     name: 'void:hono-compression',
     resolveId: {
       order: 'pre',
       filter: { id: /^hono\/compress$/ },
       async handler(id, importer, options) {
-        if (this.environment.config.consumer === 'client') {
-          return;
-        }
         const original = await this.resolve(id, importer, { ...options, skipSelf: true });
         if (original && !original.external) {
           return prefix + original.id;
@@ -97,13 +96,24 @@ export function createHonoCompressionPlugin(
     },
     load(id) {
       if (id.startsWith(prefix)) {
-        const original = JSON.stringify(id.slice(prefix.length));
         return `
-          export * from ${original};
-          import { compress as honoCompress } from ${original};
-          import { trackCompression } from ${JSON.stringify(routingRuntime)};
-          export const compress = (...args) => trackCompression(honoCompress(...args));
+          export * from ${JSON.stringify(id.slice(prefix.length))};
+          export const compress = () => (c, next) => next();
         `;
+      }
+    },
+  } satisfies Pick<Plugin, 'name' | 'resolveId' | 'load'>;
+
+  return {
+    ...redirect,
+    applyToEnvironment(environment) {
+      return environment.config.resolve.conditions.includes('workerd');
+    },
+    configEnvironment(_name, environment) {
+      if (environment.resolve?.conditions?.includes('workerd')) {
+        // Replace the import while prebundling so CommonJS packages get the same middleware
+        // without leaving behind a require() that workerd cannot execute.
+        return { optimizeDeps: { rolldownOptions: { plugins: [redirect] } } };
       }
     },
   };

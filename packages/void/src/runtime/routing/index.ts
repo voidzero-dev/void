@@ -66,28 +66,6 @@ export type RoutingRuntime = {
   markNoMatch: (request: Request, response: Response) => Response;
 };
 
-const compressionCopyTrackers = new WeakMap<Context, (source: Response, copy: Response) => void>();
-
-/** A compressed HEAD copy has no stream to carry the original response's identity. */
-export function trackCompression(middleware: MiddlewareHandler): MiddlewareHandler {
-  return async (c, next) => {
-    if (c.req.method !== 'HEAD') {
-      return middleware(c, next);
-    }
-    let source: Response | undefined;
-    const result = await middleware(c, async () => {
-      await next();
-      if (compressionCopyTrackers.has(c)) {
-        source = c.res;
-      }
-    });
-    if (source && c.res !== source) {
-      compressionCopyTrackers.get(c)?.(source, c.res);
-    }
-    return result;
-  };
-}
-
 /** One state owner per generated app: recursive dispatch shares rewrite and fallback guards. */
 export function createRoutingRuntime(
   app: Hono,
@@ -175,15 +153,12 @@ export function createRoutingRuntime(
       ?.some((miss) => miss === response || (miss.body !== null && miss.body === response.body)) ===
       true ||
     (response.body !== null && missBodies.get(c)?.has(response.body) === true);
+  const tracksResponseCopies = new WeakSet<Context>();
   const trackResponseCopies = (c: Context): void => {
-    if (compressionCopyTrackers.has(c)) {
+    if (tracksResponseCopies.has(c)) {
       return;
     }
-    compressionCopyTrackers.set(c, (source, copy) => {
-      if (isRouteMiss(c, source)) {
-        recordMiss(c, copy);
-      }
-    });
+    tracksResponseCopies.add(c);
     // Carry provenance to the response Hono exposes after assignment or a header edit.
     const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(c), 'res');
     if (descriptor?.get && descriptor.set) {
