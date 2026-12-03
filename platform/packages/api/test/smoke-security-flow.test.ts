@@ -143,10 +143,11 @@ describe('security smoke flow', () => {
       'GET all scans',
       'GET all scans',
       'GET /projects/p1/security/findings?state=open&limit=100',
-      // Off first, so no other deploy gets a scan while the project goes.
+      // The scans to cancel are picked before Off. Off goes first, so no other deploy gets a
+      // scan while the project goes.
+      'GET all scans',
       'GET /operator/v1/security/policy',
       'POST /operator/v1/security/policy {"mode":"disabled","expectedRevision":8}',
-      'GET all scans',
       'DELETE /projects/p1',
       'logout',
     ]);
@@ -213,6 +214,41 @@ describe('security smoke flow', () => {
     expect(off).toBeGreaterThan(0);
     expect(h.calls.indexOf(cancel('ks'))).toBeGreaterThan(off);
     expect(h.calls.indexOf('DELETE /projects/p1')).toBeGreaterThan(h.calls.indexOf(cancel('ks')));
+  });
+
+  it('leaves alone a scan someone starts after this run turned the policy Off', async () => {
+    let checked = false;
+    let off = false;
+    const h = harness({
+      routes: {
+        [ALL_SCANS]: () => ({
+          scans: off
+            ? [other('ks', 'running'), other('late', 'running')]
+            : checked
+              ? [other('ks', 'running')]
+              : [],
+        }),
+        'GET /projects/p1/security/findings?state=open&limit=100': () => {
+          checked = true;
+          return {
+            findings: [
+              { id: 'F-1', severity: 'critical', verdict: 'confirmed', file: PLANTED_FILE },
+            ],
+          };
+        },
+        'POST /operator/v1/security/policy': (body) => {
+          if (body.dryRun) {
+            return { expectedRevision: h.state.revision };
+          }
+          h.state.mode = String(body.mode);
+          h.state.revision++;
+          off = body.mode === 'disabled';
+          return { ok: true };
+        },
+      },
+    });
+    expect(await h.run()).toBe(0);
+    expect(h.calls.filter((call) => call.includes('/cancel'))).toEqual([cancel('ks')]);
   });
 
   it('leaves other scans alone once someone else changed the policy', async () => {

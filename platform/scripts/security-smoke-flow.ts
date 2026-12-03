@@ -360,18 +360,14 @@ async function listPlatformScans(d: SmokeDeps, signal: AbortSignal | undefined) 
 }
 
 /**
- * Cancels the scans of other projects that exist only because this run turned the policy
- * on (see `POLICY_TRIGGERS`), and names any other running scan once. While the run is
- * still going (`checkPolicy`), it cancels only when the policy still has the settings this
- * run applied: after anyone else changes it, the scans may be wanted. Resolves to the scans
- * it could not cancel.
+ * The waiting or running scans of other projects that exist only because this run turned
+ * the policy on (see `POLICY_TRIGGERS`). Names any other running scan once.
  */
-async function stopWindowScans(
+async function findWindowScans(
   d: SmokeDeps,
   w: Window,
-  checkPolicy: boolean,
-): Promise<Array<string>> {
-  const signal = checkPolicy ? d.signal : undefined;
+  signal: AbortSignal | undefined,
+): Promise<Array<PlatformScan>> {
   const others = (await listPlatformScans(d, signal)).filter(
     (scan) =>
       WAITING.has(scan.status) && scan.projectId !== w.projectId && !w.canceled.has(scan.id),
@@ -385,29 +381,42 @@ async function stopWindowScans(
       d.log(`${describeScan(scan)} is running; this run's scan may wait for it.`);
     }
   }
+  return extra;
+}
+
+/**
+ * While the run's own scan waits: cancels the scans this run caused, only while the policy
+ * still has the settings this run applied. After anyone else changes it, the scans may be
+ * wanted.
+ */
+async function stopWindowScans(d: SmokeDeps, w: Window) {
+  const extra = await findWindowScans(d, w, d.signal);
   if (extra.length === 0) {
-    return [];
+    return;
   }
-  if (checkPolicy) {
-    const { policy } = await d.api.call<{ policy: Policy }>('GET', '/operator/v1/security/policy', {
-      operator: true,
-      signal,
-    });
-    if (policy.mode !== 'public' || adminSettings(policy) !== w.settings) {
-      return [];
-    }
+  const { policy } = await d.api.call<{ policy: Policy }>('GET', '/operator/v1/security/policy', {
+    operator: true,
+    signal: d.signal,
+  });
+  if (policy.mode === 'public' && adminSettings(policy) === w.settings) {
+    await cancelScans(d, w, extra, d.signal);
   }
+}
+
+/** Resolves to the scans it could not cancel. A scan that has ended counts as done. */
+async function cancelScans(
+  d: SmokeDeps,
+  w: Window,
+  scans: ReadonlyArray<PlatformScan>,
+  signal: AbortSignal | undefined,
+): Promise<Array<string>> {
   const failed: Array<string> = [];
-  for (const scan of extra) {
+  for (const scan of scans) {
     try {
       await d.api.call(
         'POST',
         `/operator/v1/security/scans/${encodeURIComponent(scan.id)}/cancel`,
-        {
-          operator: true,
-          signal,
-          body: {},
-        },
+        { operator: true, signal, body: {} },
       );
       d.log(`Canceled ${describeScan(scan)}: it exists only because this run turned scanning on.`);
     } catch (error) {
@@ -479,7 +488,7 @@ async function waitForScan(
     // Until the run's own scan starts, nothing it caused may take its slot.
     if (window && scan?.status !== 'running') {
       try {
-        await stopWindowScans(d, window, true);
+        await stopWindowScans(d, window);
       } catch (error) {
         d.signal?.throwIfAborted();
         d.log(`Could not check other scans: ${describe(error)}`);
@@ -495,8 +504,9 @@ async function waitForScan(
  * it was never tried. Resolves to false when a step failed.
  *
  * The policy goes Off first, so no other deploy gets a scan while the project is deleted.
- * Off cancels queued scans only; the scans this run caused that already run are canceled
- * after it, only when this run set it Off: someone who changed the policy may want them.
+ * Off cancels queued scans only, so the scans this run caused are picked before it and
+ * canceled after it, only when this run set it Off: someone who changed the policy may want
+ * them, and a scan someone starts after Off is not this run's.
  */
 async function cleanUp(
   d: SmokeDeps,
@@ -506,6 +516,14 @@ async function cleanUp(
 ) {
   const manual: Array<string> = [];
   let off = false;
+  let picked: Array<PlatformScan> | null = null;
+  if (window) {
+    try {
+      picked = await findWindowScans(d, window, undefined);
+    } catch (error) {
+      d.log(`Cleanup: ${describe(error)}`);
+    }
+  }
   if (restore.kind !== 'none') {
     try {
       const result = await restorePolicy(d, restore.kind === 'ours' ? restore.settings : undefined);
@@ -522,13 +540,12 @@ async function cleanUp(
     }
   }
   if (window && off) {
-    try {
-      for (const id of await stopWindowScans(d, window, false)) {
+    if (picked === null) {
+      manual.push('cancel the running scans this run caused (void platform security scans)');
+    } else {
+      for (const id of await cancelScans(d, window, picked, undefined)) {
         manual.push(`void platform security cancel ${id}`);
       }
-    } catch (error) {
-      d.log(`Cleanup: ${describe(error)}`);
-      manual.push('cancel the running scans this run caused (void platform security scans)');
     }
   }
   if (projectId !== undefined) {
