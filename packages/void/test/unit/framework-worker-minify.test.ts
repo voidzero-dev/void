@@ -83,6 +83,29 @@ it.each(workers)(
   },
 );
 
+it('uses Oxc for an RSC-only esbuild request even if root minification is disabled', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const result = await buildServer(
+    {
+      build: { minify: false },
+      environments: { rsc: { build: { minify: 'esbuild' } } },
+    },
+    { framework: 'vinext', environment: 'rsc' },
+  );
+  expect(result.minify).toBe('oxc');
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('Using Oxc'));
+});
+
+it('uses esbuild when it is selected at the root and in the server environment', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const result = await buildServer({
+    build: { minify: 'esbuild', target: 'es2022' },
+    environments: { ssr: { build: { minify: 'esbuild' } } },
+  });
+  expect(result.minify).toBe('esbuild');
+  expect(log).not.toHaveBeenCalledWith(expect.stringContaining('Using Oxc'));
+});
+
 it.each([true, 'oxc'] as const)(
   'honors explicit build.minify %s at both levels',
   async (minify) => {

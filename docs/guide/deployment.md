@@ -76,6 +76,8 @@ If a Vite plugin overrides minification late, set `build.rolldownOptions.output.
 
 React Router, TanStack Start, and vinext server builds are minified by default, and you can disable minification with `environments.ssr.build.minify: false` (and `environments.rsc.build.minify: false` for vinext App Router).
 
+If only a server environment selects `minify: 'esbuild'`, Void warns and uses Oxc for that environment. To select Oxc explicitly, set `minify: 'oxc'` there.
+
 ## Deploy from GitHub {#github}
 
 Generate a workflow for your saved target and package manager:
