@@ -16,6 +16,7 @@ import type { NotFoundHandling, VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
+import { PRECOMPRESSED_ASSET_DIR } from '../precompress-assets.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
@@ -679,7 +680,10 @@ export function buildVoidManifest(opts: {
  * file from disk exactly once — buffer threading downstream is the caller's
  * responsibility.
  */
-export function collectWorkerFiles(workerDir: string): Map<string, Buffer> {
+export function collectWorkerFiles(
+  workerDir: string,
+  { excludePrecompressed = false }: { excludePrecompressed?: boolean } = {},
+): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   let workerPaths: Array<string>;
   try {
@@ -692,7 +696,10 @@ export function collectWorkerFiles(workerDir: string): Map<string, Buffer> {
   }
   for (const filePath of workerPaths) {
     const relativePath = relative(workerDir, filePath);
-    if (!isWorkerModule(relativePath)) {
+    if (
+      (excludePrecompressed && relativePath.startsWith(`${PRECOMPRESSED_ASSET_DIR}/`)) ||
+      !isWorkerModule(relativePath)
+    ) {
       continue;
     }
     out.set(relativePath, readFileSync(filePath));

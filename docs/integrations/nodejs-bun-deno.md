@@ -79,6 +79,8 @@ dist/
 - **`app.js`:** exports the Hono app instance. Use it for programmatic embedding, testing, or custom server setups.
 - **`index.js`:** imports `app.js` and starts the server. This is what you run in production.
 
+For Node.js and Bun, the build stores Brotli and gzip copies of client assets in `dist/ssr/.void-precompressed`. Keep that directory when you deploy the server so it can send compressed assets to clients that accept them. If a CDN or reverse proxy already compresses responses, set [`precompress`](../reference/config.md#precompress) to `false` to skip this build step.
+
 `vite preview` also uses `app.js` to serve your built app locally.
 
 Void bundles packages that depend on `void` into `dist/ssr`. If one of those packages loads a native addon or reads files from a dependency at runtime, add that dependency to your app’s `dependencies`. Match the version the package uses and deploy it alongside the server.
@@ -169,6 +171,8 @@ This is useful for testing, embedding in Express/Fastify, or running in serverle
 ### Serving the client build from somewhere else
 
 To embed your app in a [single executable](https://nodejs.org/api/single-executable-applications.html), pass an `ASSETS` object with a `fetch(request)` method to `app.fetch()`. Void uses it for the client manifest, scripts, styles, and public files instead of reading `dist/client`.
+
+Your `ASSETS` object controls how the files are served. Set [`precompress`](../reference/config.md#precompress) to `false` when building an executable that supplies its own assets.
 
 For Node.js, store assets under their URL paths, including `/.vite/manifest.json`, `/assets/…`, and files copied from `public/`:
 

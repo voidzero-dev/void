@@ -493,7 +493,9 @@ export async function runFullDeploy(
       log.info('Wrapper generated');
     }
   }
-  const workerFiles = collectWorkerFiles(workerDir);
+  const workerFiles = collectWorkerFiles(workerDir, {
+    excludePrecompressed: isNodeTarget(voidConfig.target),
+  });
   assertWorkerMainUploaded(workerFiles, workerMain);
   cliLog?.info('package_end', {
     mode: 'full',

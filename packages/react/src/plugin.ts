@@ -4,6 +4,7 @@ import { resolvePagesDir } from 'void/pages';
 import { islandsPlugin } from './plugin-islands.ts';
 import { pagesPlugin } from './plugin-pages.ts';
 import type { PrefetchConfig } from './plugin-pages.ts';
+import { streamingServerRendererPlugin } from './plugin-ssr-renderer.ts';
 
 export type VoidReactOptions = Readonly<{
   react?: Parameters<typeof react>[0];
@@ -21,5 +22,6 @@ export function voidReact(options?: VoidReactOptions): Array<Plugin> {
     // Spread so adapter options the pages plugin owns reach it without per-option glue.
     pagesPlugin(pagesDir, { ...options, root }),
     ...islandsPlugin(pagesDir, { root }),
+    streamingServerRendererPlugin(),
   ];
 }

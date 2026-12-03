@@ -1111,7 +1111,7 @@ describe('compileNodeApp', () => {
         Bindings: { ASSETS: { fetch(request: Request): Promise<Response> } };
       }>();
       innerApp.get('*', (c) => c.env.ASSETS.fetch(c.req.raw));
-      const code = compileNodeApp(target)
+      const code = compileNodeApp(target, { precompress: false })
         .replaceAll(/^import .*;$/gm, '')
         .replace('import.meta.voidClientDirectory', '"client"')
         .replace('export default app;', 'return app;');
@@ -1144,9 +1144,11 @@ describe('compileNodeApp', () => {
   );
 
   it('generates node app with serveStatic and default export', () => {
-    const code = compileNodeApp('node');
+    const code = compileNodeApp('node', { precompress: false });
     const routingRuntimePath = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
     expect(code).toContain('import { serveStatic } from "@hono/node-server/serve-static"');
+    expect(code).not.toContain('precompressed');
+    expect(code).toContain('assetApp.get("*", serveStatic(options));');
     // From Void's routing runtime, so the app and the runtime share one Hono.
     expect(code).toContain(
       `import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(routingRuntimePath)};`,
@@ -1166,29 +1168,42 @@ describe('compileNodeApp', () => {
     expect(code).not.toContain('x-void-internal');
   });
 
+  it.each(['node', 'bun'] as const)(
+    'negotiates private precompressed assets under /assets/ when enabled for %s',
+    (target) => {
+      const code = compileNodeApp(target, { precompress: true });
+      expect(code).toContain('import.meta.voidPrecompressedDirectory');
+      expect(code).toContain('assetApp.get("/assets/*", async (c, next)');
+      expect(code).toContain('assetApp.get("*", serveStatic(options));');
+    },
+  );
+
   it('generates bun app with hono/bun serveStatic', () => {
-    const code = compileNodeApp('bun');
+    const code = compileNodeApp('bun', { precompress: false });
     expect(code).toContain('import { serveStatic } from "hono/bun"');
     expect(code).toContain('export default app');
     expect(code).not.toContain('@hono/node-server');
   });
 
   it('generates deno app with hono/deno serveStatic', () => {
-    const code = compileNodeApp('deno');
+    const code = compileNodeApp('deno', { precompress: false });
     expect(code).toContain('import { serveStatic } from "hono/deno"');
     expect(code).toContain('export default app');
     expect(code).not.toContain('@hono/node-server');
   });
 
   it('omits boot-time env validation when no envSchemaModule is provided', () => {
-    const code = compileNodeApp('node');
+    const code = compileNodeApp('node', { precompress: false });
     expect(code).not.toContain('_validateEnvOnce');
   });
 
   it('splices boot-time env validation when envSchemaModule is provided (node)', () => {
     const code = compileNodeApp('node', {
-      importPath: '/abs/path/to/env.ts',
-      helperPath: '/resolved/env-public.mjs',
+      precompress: false,
+      envSchemaModule: {
+        importPath: '/abs/path/to/env.ts',
+        helperPath: '/resolved/env-public.mjs',
+      },
     });
     expect(code).toContain('import "/abs/path/to/env.ts"');
     expect(code).toContain('import { _validateEnvOnce } from "/resolved/env-public.mjs"');
@@ -1203,8 +1218,11 @@ describe('compileNodeApp', () => {
 
   it('uses Deno.env.toObject() as the env source on the deno target', () => {
     const code = compileNodeApp('deno', {
-      importPath: '/abs/path/to/env.ts',
-      helperPath: '/resolved/env-public.mjs',
+      precompress: false,
+      envSchemaModule: {
+        importPath: '/abs/path/to/env.ts',
+        helperPath: '/resolved/env-public.mjs',
+      },
     });
     expect(code).toContain('await _validateEnvOnce(Deno.env.toObject())');
     expect(code).not.toContain('process.env');
@@ -1212,8 +1230,11 @@ describe('compileNodeApp', () => {
 
   it('splices boot-time env validation on the bun target', () => {
     const code = compileNodeApp('bun', {
-      importPath: '/abs/path/to/env.ts',
-      helperPath: '/resolved/env-public.mjs',
+      precompress: false,
+      envSchemaModule: {
+        importPath: '/abs/path/to/env.ts',
+        helperPath: '/resolved/env-public.mjs',
+      },
     });
     expect(code).toContain('await _validateEnvOnce(process.env)');
   });

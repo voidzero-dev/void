@@ -49,6 +49,11 @@ Each group is itself a set of cached tasks, so a change reruns part of a group:
 
 A check after each group fails when a collected test file has no task.
 
+Each task's inputs leave out the other tasks' test files. A Pages build hashes every file of the
+workspace packages the app links, test files included, so an edit to any test file would otherwise
+rerun every test that builds an app. A test must not depend on the contents of another test file:
+the cache would not rerun it when that file changes.
+
 ```sh
 vp run test                        # Build, then run or replay each test group
 vp run test:group:platform         # One group; also test:group:unit, test:group:integration

@@ -189,6 +189,8 @@ export type VoidConfig = {
   sourceDir?: string;
   target?: 'cloudflare' | 'node' | 'bun' | 'deno';
   output?: 'server' | 'static';
+  /** Write Brotli and gzip copies of built client assets and serve them. Applies to Node.js and Bun targets. Omitted means on; `false` turns it off. */
+  precompress?: boolean;
   auth?: AuthConfig;
   head?: HeadConfig;
   routing?: RoutingConfig;
@@ -474,6 +476,15 @@ function validateConfigObject(obj: unknown): VoidConfig {
   if (obj.output !== undefined) {
     if (typeof obj.output !== 'string' || !VALID_OUTPUTS.has(obj.output)) {
       throw new Error(`config: "output" in ${CONFIG_FILE} must be one of: server, static.`);
+    }
+  }
+
+  if (obj.precompress !== undefined) {
+    if (typeof obj.precompress !== 'boolean') {
+      throw new Error(`config: "precompress" in ${CONFIG_FILE} must be a boolean.`);
+    }
+    if (obj.precompress && obj.target !== 'node' && obj.target !== 'bun') {
+      throw new Error(`config: "precompress" in ${CONFIG_FILE} requires target: "node" or "bun".`);
     }
   }
 
@@ -1096,6 +1107,16 @@ function parseEmailFrom(value: unknown): void {
       { cause: error },
     );
   }
+}
+
+/**
+ * Whether the build writes and the app serves precompressed client assets.
+ * Deno is left out: Hono's Deno `serveStatic` (`hono/deno` 4.13.23, `@hono/deno` 1.0.3)
+ * leaves the uncompressed file open each time it sends a precompressed copy instead,
+ * so file descriptors run out.
+ */
+export function precompressesAssets(config: Pick<VoidConfig, 'target' | 'precompress'>): boolean {
+  return (config.target === 'node' || config.target === 'bun') && config.precompress !== false;
 }
 
 /** Returns true if the target is a non-Cloudflare runtime (Node.js, Bun, Deno). */

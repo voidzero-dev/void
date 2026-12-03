@@ -22,8 +22,14 @@ Use Hono's built-in middleware in your global middleware files or per-route:
 import { cors } from 'hono/cors';
 import { defineMiddleware } from 'void';
 
-export default defineMiddleware(cors({ origin: 'https://example.com' }));
+const apiCors = cors({ origin: 'https://example.com' });
+
+export default defineMiddleware((c, next) =>
+  c.req.path.startsWith('/api/') ? apiCors(c, next) : next(),
+);
 ```
+
+With an `origin` other than `*`, `cors()` adds `Vary: Origin` to every response it handles, and [revalidation](../guide/edge/revalidation.md) does not cache responses that vary by request headers, so this middleware applies it only to paths under `/api/`.
 
 Your middleware handles preflight requests in dev and preview as well as in production. If you enable Vite’s [`server.cors`](https://vite.dev/config/server-options#server-cors), Vite answers preflights first. Preview uses that setting unless you override [`preview.cors`](https://vite.dev/config/preview-options#preview-cors).
 
@@ -44,15 +50,19 @@ export const GET = defineHandler(
 :::
 
 ```ts
-// routes/api/webhooks/stripe.ts (per-route usage)
+// routes/api/webhooks/deploy.ts (per-route usage)
 import { bearerAuth } from 'hono/bearer-auth';
+import { timingSafeEqual } from 'hono/utils/buffer';
 import { defineHandler } from 'void';
+import { env } from 'void/env';
 
-export const POST = defineHandler(bearerAuth({ token: 'webhook-secret' }), async (c) => {
-  const body = await c.req.json();
-  return { received: true };
-});
+export const POST = defineHandler(
+  bearerAuth({ verifyToken: (token) => timingSafeEqual(token, env.DEPLOY_HOOK_TOKEN) }),
+  () => ({ received: true }),
+);
 ```
+
+Declare `DEPLOY_HOOK_TOKEN` in [`env.ts`](../guide/env-vars.md) and set it with `void secret put`. Services that sign their webhook requests instead, such as Stripe, need a signature check on the raw body from `c.req.text()`.
 
 ## Response Helpers
 
@@ -87,12 +97,15 @@ export const GET = defineHandler((c) => {
 Any `hono/*` or `@hono/*` package works. Install the package in your app, then use it directly:
 
 ```ts
-// middleware/01.rate-limit.ts
-import { rateLimiter } from 'hono-rate-limiter';
+// middleware/01.block-ai-bots.ts
+import { uaBlocker } from '@hono/ua-blocker';
+import { aiBots } from '@hono/ua-blocker/ai-bots';
 import { defineMiddleware } from 'void';
 
-export default defineMiddleware(rateLimiter({ windowMs: 60_000, limit: 100 }));
+export default defineMiddleware(uaBlocker({ blocklist: aiBots }));
 ```
+
+Workers do not allow timers, random values, or I/O at the top level of a file. A package that uses them when you create its middleware, such as `hono-rate-limiter` with its default store, works in dev but fails in preview and production. To rate-limit requests, keep the count in [Durable State](../guide/durable-state.md) or, on direct Cloudflare deployments, use a [Workers Rate Limiting binding](../guide/type-safety.md#custom-binding-types).
 
 ## Utilities
 
@@ -104,7 +117,7 @@ import { HTTPException } from 'hono/http-exception';
 throw new HTTPException(404, { message: 'User not found' });
 ```
 
-For the full list of built-in middleware, see the [Hono documentation](https://hono.dev/docs/middleware/builtin).
+For more built-in middleware and helpers, see the [Hono documentation](https://hono.dev/docs#middleware-helpers).
 
 ### Redirects
 
