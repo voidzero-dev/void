@@ -122,94 +122,6 @@ export function Link({
     [cacheFor, link.href, router],
   );
 
-  const onClick = useCallback(
-    (event: MouseEvent) => {
-      const callback: MouseEventHandler | undefined = onClickProp;
-      callback?.(event);
-      handleLinkClick(event, router, link, {
-        data,
-        preserveScroll,
-        preserveState,
-        replace,
-        reloadDocument,
-        viewTransition,
-        onNavigate,
-      });
-    },
-    [
-      data,
-      link,
-      onClickProp,
-      onNavigate,
-      preserveScroll,
-      preserveState,
-      reloadDocument,
-      replace,
-      router,
-      viewTransition,
-    ],
-  );
-
-  const onMouseEnter = useCallback(
-    (event: MouseEvent) => {
-      const callback: MouseEventHandler | undefined = onMouseEnterProp;
-      callback?.(event);
-      if (event.defaultPrevented) {
-        return;
-      }
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-      }
-      hoverTimerRef.current = setTimeout(doPrefetch, hoverDelay);
-    },
-    [doPrefetch, hoverDelay, onMouseEnterProp],
-  );
-
-  const onMouseLeave = useCallback(
-    (event: MouseEvent) => {
-      const callback: MouseEventHandler | undefined = onMouseLeaveProp;
-      callback?.(event);
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
-    },
-    [onMouseLeaveProp],
-  );
-
-  const onFocus = useCallback(
-    (event: FocusEvent) => {
-      const callback: FocusEventHandler | undefined = onFocusProp;
-      callback?.(event);
-      if (!event.defaultPrevented) {
-        doPrefetch();
-      }
-    },
-    [doPrefetch, onFocusProp],
-  );
-
-  const onMouseDown = useCallback(
-    (event: MouseEvent) => {
-      const callback: MouseEventHandler | undefined = onMouseDownProp;
-      callback?.(event);
-      if (!event.defaultPrevented) {
-        doPrefetch();
-      }
-    },
-    [doPrefetch, onMouseDownProp],
-  );
-
-  const onTouchStart = useCallback(
-    (event: TouchEvent) => {
-      const callback: TouchEventHandler | undefined = onTouchStartProp;
-      callback?.(event);
-      if (!event.defaultPrevented) {
-        doPrefetch();
-      }
-    },
-    [doPrefetch, onTouchStartProp],
-  );
-
   useEffect(() => {
     if (strategies.length === 0) {
       return;
@@ -233,9 +145,22 @@ export function Link({
     };
   }, [doPrefetch, strategies]);
 
+  // One memo builds only the handlers the strategies need, as a page can render many Links.
   const eventHandlers = useMemo(() => {
     const handlers: LinkEventHandlers = {
-      onClick,
+      onClick: (event: MouseEvent) => {
+        const callback: MouseEventHandler | undefined = onClickProp;
+        callback?.(event);
+        handleLinkClick(event, router, link, {
+          data,
+          preserveScroll,
+          preserveState,
+          replace,
+          reloadDocument,
+          viewTransition,
+          onNavigate,
+        });
+      },
       onFocus: onFocusProp,
       onMouseDown: onMouseDownProp,
       onMouseEnter: onMouseEnterProp,
@@ -243,32 +168,75 @@ export function Link({
       onTouchStart: onTouchStartProp,
     };
 
-    if (strategies.includes('hover')) {
-      handlers.onMouseEnter = onMouseEnter;
-      handlers.onMouseLeave = onMouseLeave;
-      handlers.onFocus = onFocus;
-      handlers.onTouchStart = onTouchStart;
+    const hover = strategies.includes('hover');
+    const click = strategies.includes('click');
+    if (hover) {
+      handlers.onMouseEnter = (event: MouseEvent) => {
+        const callback: MouseEventHandler | undefined = onMouseEnterProp;
+        callback?.(event);
+        if (event.defaultPrevented) {
+          return;
+        }
+        if (hoverTimerRef.current) {
+          clearTimeout(hoverTimerRef.current);
+        }
+        hoverTimerRef.current = setTimeout(doPrefetch, hoverDelay);
+      };
+      handlers.onMouseLeave = (event: MouseEvent) => {
+        const callback: MouseEventHandler | undefined = onMouseLeaveProp;
+        callback?.(event);
+        if (hoverTimerRef.current) {
+          clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+      };
+      handlers.onFocus = (event: FocusEvent) => {
+        const callback: FocusEventHandler | undefined = onFocusProp;
+        callback?.(event);
+        if (!event.defaultPrevented) {
+          doPrefetch();
+        }
+      };
     }
-
-    if (strategies.includes('click')) {
-      handlers.onMouseDown = onMouseDown;
-      handlers.onTouchStart = onTouchStart;
+    if (click) {
+      handlers.onMouseDown = (event: MouseEvent) => {
+        const callback: MouseEventHandler | undefined = onMouseDownProp;
+        callback?.(event);
+        if (!event.defaultPrevented) {
+          doPrefetch();
+        }
+      };
+    }
+    if (hover || click) {
+      handlers.onTouchStart = (event: TouchEvent) => {
+        const callback: TouchEventHandler | undefined = onTouchStartProp;
+        callback?.(event);
+        if (!event.defaultPrevented) {
+          doPrefetch();
+        }
+      };
     }
 
     return handlers;
   }, [
-    onClick,
-    onFocus,
+    data,
+    doPrefetch,
+    hoverDelay,
+    link,
+    onClickProp,
     onFocusProp,
-    onMouseDown,
     onMouseDownProp,
-    onMouseEnter,
     onMouseEnterProp,
-    onMouseLeave,
     onMouseLeaveProp,
-    onTouchStart,
+    onNavigate,
     onTouchStartProp,
+    preserveScroll,
+    preserveState,
+    reloadDocument,
+    replace,
+    router,
     strategies,
+    viewTransition,
   ]);
 
   const resolvedStyle = useMemo(
