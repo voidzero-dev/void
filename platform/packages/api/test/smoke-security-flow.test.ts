@@ -172,6 +172,8 @@ describe('security smoke flow', () => {
             ? [
                 other('ks', 'running'),
                 other('gate', 'queued', 'gate'),
+                other('backfill', 'queued', 'backfill'),
+                other('fallback', 'running', 'fallback'),
                 other('done', 'succeeded'),
                 other('old', 'running'),
               ]

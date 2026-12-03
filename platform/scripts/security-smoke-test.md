@@ -64,9 +64,9 @@ Known side effects:
 - While the mode is `public`, other projects on that platform that are not behind Zero Trust
   are scanned on deploy too. Only one scan runs at a time per `@cf` model, so such a scan can
   hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep,
-  exposure, backfill, fallback and recovery scans of other projects that start during its run,
-  while its own scan waits and again after it turns the policy Off. Gate, rescan and local scans are
-  left alone, and so is every scan once someone else changes the policy. It also prints any
+  exposure and recovery scans of other projects that start during its run, while its own scan
+  waits and again after it turns the policy Off. Gate, rescan, local, backfill and fallback scans
+  are left alone, and so is every scan once someone else changes the policy. It also prints any
   other running scan its scan may wait for.
 - Turning the mode Off cancels every queued scan on the platform, not only the smoke's.
 - `void connect` saves the platform in your local CLI config.

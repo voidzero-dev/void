@@ -16,19 +16,13 @@ const WAITING = new Set(['pending_input', 'queued', 'running']);
 /** The newest scans of the whole platform. A run makes far fewer than this. */
 const ALL_SCANS = '/operator/v1/security/scans?limit=100';
 /**
- * Scans that exist only while the policy is on. Made while this run had it on, they exist
- * because of the run, and one running on the default `@cf` model holds the only slot for
- * that model, so the run's own scan waits for it. Gate, rescan and local scans are asked for
- * by someone, so they are never canceled.
+ * Scans the platform starts on its own while the policy is on. Made while this run had it
+ * on, they exist because of the run, and one running on the default `@cf` model holds the
+ * only slot for that model, so the run's own scan waits for it. Scans someone asked for are
+ * never canceled: gate, rescan, local and backfill, and fallback, which can follow a gate scan
+ * or a rescan.
  */
-const POLICY_TRIGGERS = new Set([
-  'deploy',
-  'recovery',
-  'exposure',
-  'sweep',
-  'backfill',
-  'fallback',
-]);
+const POLICY_TRIGGERS = new Set(['deploy', 'recovery', 'exposure', 'sweep']);
 // Only these error codes are printed; any other response text stays out of the log.
 const KNOWN_CODES = new Set([
   'revision_conflict',
