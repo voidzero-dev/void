@@ -15,6 +15,7 @@ const tempDirs: Array<string> = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -109,16 +110,21 @@ describe('nodeTargetPlugin request bridge', () => {
 });
 
 describe('nodeTargetPlugin build', () => {
-  it.each([true, false])(
-    'writes precompressed assets only when precompress is %s',
-    async (precompress) => {
+  it.each([
+    { precompress: true, managed: false, expected: true },
+    { precompress: false, managed: false, expected: false },
+    { precompress: true, managed: true, expected: false },
+  ])(
+    'writes server variants for precompress=$precompress and managed=$managed when expected',
+    async ({ precompress, managed, expected }) => {
+      vi.stubEnv('VOID_DEPLOY_BUILD', managed ? '1' : undefined);
       const root = mkdtempSync(join(tmpdir(), 'void-node-target-'));
       tempDirs.push(root);
       const assets = join(root, 'dist', 'client', 'assets');
       const plugin = nodeTargetPlugin('node', { precompress }).find((p) => p.buildApp);
       const client = { config: { root, build: { outDir: 'dist/client' } } };
       const builder = {
-        environments: { ssr: {}, client },
+        environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },
         build: async (environment: unknown) => {
           if (environment === client) {
             mkdirSync(assets, { recursive: true });
@@ -129,8 +135,14 @@ describe('nodeTargetPlugin build', () => {
 
       await getHookHandler(plugin?.buildApp).call({} as never, builder);
 
-      expect(existsSync(join(assets, 'entry.js.br'))).toBe(precompress);
-      expect(existsSync(join(assets, 'entry.js.gz'))).toBe(precompress);
+      expect(existsSync(join(root, 'dist/ssr/.void-precompressed/br/assets/entry.js'))).toBe(
+        expected,
+      );
+      expect(existsSync(join(root, 'dist/ssr/.void-precompressed/gzip/assets/entry.js'))).toBe(
+        expected,
+      );
+      expect(existsSync(join(assets, 'entry.js.br'))).toBe(false);
+      expect(existsSync(join(assets, 'entry.js.gz'))).toBe(false);
     },
   );
 });

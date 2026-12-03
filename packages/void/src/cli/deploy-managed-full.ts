@@ -7,7 +7,7 @@ import {
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetConfig,
 } from '../asset-routing.ts';
-import { isNodeTarget, precompressesAssets } from '../config.ts';
+import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
@@ -376,10 +376,7 @@ export async function runFullDeploy(
   // step so each asset is read from disk exactly once.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  // The platform compresses responses, so it would never serve a Node.js or Bun build's .br/.gz siblings.
-  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress, {
-    skipPrecompressed: precompressesAssets(voidConfig),
-  });
+  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.stop('Checked for changes');
   cliLog?.info('preflight_end', {
@@ -478,7 +475,9 @@ export async function runFullDeploy(
       log.info('Wrapper generated');
     }
   }
-  const workerFiles = collectWorkerFiles(workerDir);
+  const workerFiles = collectWorkerFiles(workerDir, {
+    excludePrecompressed: isNodeTarget(voidConfig.target),
+  });
   assertWorkerMainUploaded(workerFiles, workerMain);
   cliLog?.info('package_end', {
     mode: 'full',

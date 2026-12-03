@@ -1169,13 +1169,12 @@ describe('compileNodeApp', () => {
   });
 
   it.each(['node', 'bun'] as const)(
-    'serves precompressed siblings under /assets/ when enabled for %s',
+    'negotiates private precompressed assets under /assets/ when enabled for %s',
     (target) => {
       const code = compileNodeApp(target, { precompress: true });
-      // Only the hashed build output ships with precompressed siblings.
-      expect(code).toContain(
-        'assetApp.get("/assets/*", serveStatic({ ...options, precompressed: true }));\n    assetApp.get("*", serveStatic(options));',
-      );
+      expect(code).toContain('import.meta.voidPrecompressedDirectory');
+      expect(code).toContain('assetApp.get("/assets/*", async (c, next)');
+      expect(code).toContain('assetApp.get("*", serveStatic(options));');
     },
   );
 

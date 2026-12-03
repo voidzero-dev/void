@@ -143,6 +143,18 @@ describe('worker packaging', () => {
     expect(workerFiles.has(manifest.workerMain!)).toBe(true);
     expect(workerFiles.has('wrangler.json')).toBe(false);
   });
+
+  it('excludes generated compressed variants when packaging a prebuilt Node target', () => {
+    const variant = '.void-precompressed/br/assets/entry.js';
+    mkdirSync(join(TMP, '.void-precompressed/br/assets'), { recursive: true });
+    writeFileSync(join(TMP, variant), 'compressed bytes');
+    writeFileSync(join(TMP, 'index.js'), 'export default {};');
+
+    expect([...collectWorkerFiles(TMP, { excludePrecompressed: true }).keys()]).toEqual([
+      'index.js',
+    ]);
+    expect(collectWorkerFiles(TMP).has(variant)).toBe(true);
+  });
 });
 
 describe('buildVoidManifest', () => {
@@ -429,39 +441,6 @@ describe('collectAndHashAssets', () => {
     expect(assetManifest['/index.html'].hash).toHaveLength(32);
     expect(assetManifest['/index.html'].size).toBe(Buffer.from('<html>hello</html>').length);
     expect(assetFiles.size).toBe(2);
-  });
-
-  it('skips the precompressed siblings of built assets only when asked', async () => {
-    mkdirSync(join(TMP, 'assets'), { recursive: true });
-    mkdirSync(join(TMP, 'downloads'), { recursive: true });
-    for (const file of [
-      'assets/app.js',
-      'assets/app.js.br',
-      'assets/app.js.gz',
-      'assets/archive.tar.gz',
-      'assets/photo.png',
-      'assets/photo.png.gz',
-      'downloads/data.json',
-      'downloads/data.json.gz',
-    ]) {
-      writeFileSync(join(TMP, file), file);
-    }
-
-    const all = await collectAndHashAssets(TMP);
-    const skipped = await collectAndHashAssets(TMP, undefined, { skipPrecompressed: true });
-
-    expect(Object.keys(all.assetManifest)).toHaveLength(8);
-    expect(Object.keys(skipped.assetManifest).sort()).toEqual([
-      '/assets/app.js',
-      '/assets/archive.tar.gz',
-      '/assets/photo.png',
-      '/assets/photo.png.gz',
-      '/downloads/data.json',
-      '/downloads/data.json.gz',
-    ]);
-    expect([...skipped.assetFiles.keys()].sort()).toEqual(
-      Object.keys(skipped.assetManifest).sort(),
-    );
   });
 
   it('emits { blake3, md5, size, hash } per entry', async () => {

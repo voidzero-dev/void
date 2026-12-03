@@ -21,58 +21,59 @@ function tempDir(): string {
 }
 
 describe('precompressAssets', () => {
-  it('writes Brotli and gzip siblings that decode to each compressible file', async () => {
+  it('writes separate Brotli and gzip variants that decode to each compressible file', async () => {
     const dir = tempDir();
+    const output = tempDir();
     mkdirSync(join(dir, 'nested'));
     const script = `export const rows = ${JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ i })))};`;
     const style = '.card { color: red; }\n'.repeat(100);
     writeFileSync(join(dir, 'entry.js'), script);
     writeFileSync(join(dir, 'nested', 'style.css'), style);
 
-    await precompressAssets(dir);
+    await precompressAssets(dir, output);
 
     for (const [file, source] of [
       ['entry.js', script],
       [join('nested', 'style.css'), style],
     ] as const) {
-      expect(brotliDecompressSync(readFileSync(join(dir, `${file}.br`))).toString()).toBe(source);
-      expect(gunzipSync(readFileSync(join(dir, `${file}.gz`))).toString()).toBe(source);
+      expect(brotliDecompressSync(readFileSync(join(output, 'br/assets', file))).toString()).toBe(
+        source,
+      );
+      expect(gunzipSync(readFileSync(join(output, 'gzip/assets', file))).toString()).toBe(source);
+      expect(existsSync(join(dir, `${file}.gz`))).toBe(false);
     }
   });
 
   it('skips small, incompressible, and already encoded files', async () => {
     const dir = tempDir();
+    const output = tempDir();
     writeFileSync(join(dir, 'small.js'), 'export {};');
     writeFileSync(join(dir, 'image.png'), new Uint8Array(4096));
     writeFileSync(join(dir, 'data.json.gz'), new Uint8Array(4096));
 
-    await precompressAssets(dir);
+    await precompressAssets(dir, output);
 
-    for (const file of ['small.js', 'image.png', 'data.json.gz']) {
-      expect(existsSync(join(dir, `${file}.br`)), file).toBe(false);
-      expect(existsSync(join(dir, `${file}.gz`)), file).toBe(false);
-    }
+    expect(existsSync(output)).toBe(false);
+    expect(readFileSync(join(dir, 'data.json.gz')).byteLength).toBe(4096);
   });
 
-  it('removes siblings left by an earlier build when a file no longer gets them', async () => {
+  it('clears obsolete generated variants and keeps authored copies', async () => {
     const dir = tempDir();
+    const output = tempDir();
     writeFileSync(join(dir, 'small.js'), 'export {};');
     // Random bytes do not compress, so neither encoding is smaller than the file.
     writeFileSync(join(dir, 'random.js'), randomBytes(4096));
-    for (const file of ['small.js', 'random.js']) {
-      writeFileSync(join(dir, `${file}.br`), 'stale');
-      writeFileSync(join(dir, `${file}.gz`), 'stale');
-    }
+    writeFileSync(join(dir, 'small.js.gz'), 'authored');
+    mkdirSync(join(output, 'gzip/assets'), { recursive: true });
+    writeFileSync(join(output, 'gzip/assets/removed.js'), 'stale');
 
-    await precompressAssets(dir);
+    await precompressAssets(dir, output);
 
-    for (const file of ['small.js', 'random.js']) {
-      expect(existsSync(join(dir, `${file}.br`)), file).toBe(false);
-      expect(existsSync(join(dir, `${file}.gz`)), file).toBe(false);
-    }
+    expect(existsSync(output)).toBe(false);
+    expect(readFileSync(join(dir, 'small.js.gz'), 'utf8')).toBe('authored');
   });
 
   it('accepts a missing directory', async () => {
-    await expect(precompressAssets(join(tempDir(), 'assets'))).resolves.toBeUndefined();
+    await expect(precompressAssets(join(tempDir(), 'assets'), tempDir())).resolves.toBeUndefined();
   });
 });

@@ -94,7 +94,7 @@ type RoutingPluginOptions = {
   remoteMode?: boolean;
   bindingNames?: { d1?: string; kv?: string; r2?: string };
   target?: 'node' | 'bun' | 'deno';
-  /** Serve the Brotli and gzip copies that the Node.js or Bun target build writes under `assets/`. */
+  /** Serve the compressed asset variants from the Node.js or Bun server build. */
   precompress?: boolean;
   /** Merged with `_redirects` / `_headers` under Vite's `publicDir`; config rules take precedence. */
   routing?: import('./config.ts').RoutingConfig;

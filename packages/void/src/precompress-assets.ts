@@ -1,8 +1,10 @@
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { promisify } from 'node:util';
 import { brotliCompress, constants, gzip } from 'node:zlib';
-import { extname, join } from 'pathslash';
+import { dirname, extname, join, relative } from 'pathslash';
+
+export const PRECOMPRESSED_ASSET_DIR = '.void-precompressed';
 
 const brotli = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
@@ -22,9 +24,9 @@ const COMPRESSIBLE_EXTENSIONS = new Set([
 // Below this size the encoded body saves less than the extra response headers cost.
 const MIN_SIZE = 1024;
 
-const ENCODINGS: Array<{ suffix: string; encode: (source: Buffer) => Promise<Buffer> }> = [
+const ENCODINGS: Array<{ name: string; encode: (source: Buffer) => Promise<Buffer> }> = [
   {
-    suffix: '.br',
+    name: 'br',
     encode: (source) =>
       brotli(source, {
         params: {
@@ -33,15 +35,15 @@ const ENCODINGS: Array<{ suffix: string; encode: (source: Buffer) => Promise<Buf
         },
       }),
   },
-  { suffix: '.gz', encode: (source) => gzipAsync(source, { level: constants.Z_BEST_COMPRESSION }) },
+  { name: 'gzip', encode: (source) => gzipAsync(source, { level: constants.Z_BEST_COMPRESSION }) },
 ];
 
 /**
- * Writes Brotli (`.br`) and gzip (`.gz`) siblings for the compressible files under `dir`,
- * for `serveStatic({ precompressed: true })` to send to clients that accept them.
- * Brotli quality 10 is within about 2% of quality 11's size in roughly a third of the time.
+ * Keeps generated variants in the server output. The originals and the platform's
+ * deployable client assets stay untouched, including any authored .br and .gz files.
  */
-export async function precompressAssets(dir: string): Promise<void> {
+export async function precompressAssets(dir: string, output: string): Promise<void> {
+  await rm(output, { recursive: true, force: true });
   let entries;
   try {
     entries = await readdir(dir, { recursive: true, withFileTypes: true });
@@ -59,40 +61,26 @@ export async function precompressAssets(dir: string): Promise<void> {
     while (next < files.length) {
       const file = files[next++];
       if (file !== undefined) {
-        await precompressFile(file);
+        await precompressFile(file, output, relative(dir, file));
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(files.length, availableParallelism()) }, work));
 }
 
-/**
- * Whether `path` (`/assets/…`, relative to the client directory) is a sibling that
- * `precompressAssets` writes for another of `paths`. A host that compresses responses
- * itself never serves these.
- */
-export function isPrecompressedSibling(path: string, paths: ReadonlySet<string>): boolean {
-  const encoding = ENCODINGS.find(({ suffix }) => path.endsWith(suffix));
-  if (!encoding) {
-    return false;
-  }
-  const source = path.slice(0, -encoding.suffix.length);
-  return (
-    source.startsWith('/assets/') &&
-    COMPRESSIBLE_EXTENSIONS.has(extname(source)) &&
-    paths.has(source)
-  );
-}
-
-async function precompressFile(file: string): Promise<void> {
+async function precompressFile(file: string, output: string, assetPath: string): Promise<void> {
   const source = await readFile(file);
+  if (source.byteLength < MIN_SIZE) {
+    return;
+  }
   await Promise.all(
-    ENCODINGS.map(async ({ suffix, encode }) => {
-      const encoded = source.byteLength >= MIN_SIZE ? await encode(source) : undefined;
-      // A sibling left by an earlier build would be served in place of this file.
-      await (encoded && encoded.byteLength < source.byteLength
-        ? writeFile(file + suffix, encoded)
-        : rm(file + suffix, { force: true }));
+    ENCODINGS.map(async ({ name, encode }) => {
+      const encoded = await encode(source);
+      if (encoded.byteLength < source.byteLength) {
+        const target = join(output, name, 'assets', assetPath);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, encoded);
+      }
     }),
   );
 }

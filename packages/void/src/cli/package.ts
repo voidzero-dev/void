@@ -9,7 +9,7 @@ import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
-import { isPrecompressedSibling } from '../precompress-assets.ts';
+import { PRECOMPRESSED_ASSET_DIR } from '../precompress-assets.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
@@ -239,11 +239,7 @@ function checkWorkerJsAsset(relativePath: string, assetsIgnoreFilePresent: boole
 export async function collectAndHashAssets(
   dir: string,
   onProgress?: ProgressCallback,
-  opts: {
-    ignorePatterns?: Array<string>;
-    /** Leave out the `.br` and `.gz` siblings that a Node target build writes under `assets/`. */
-    skipPrecompressed?: boolean;
-  } = {},
+  opts: { ignorePatterns?: Array<string> } = {},
 ): Promise<{
   assetManifest: Record<string, DeployAssetManifestEntry>;
   assetFiles: Map<string, Buffer>;
@@ -256,19 +252,13 @@ export async function collectAndHashAssets(
       dir,
       opts.ignorePatterns,
     );
-    const collected = collectAssetFiles(dir, isIgnored).map((filePath) => ({
-      filePath,
-      relativePath: '/' + relative(dir, filePath),
-    }));
-    const paths = new Set(collected.map(({ relativePath }) => relativePath));
-    const files = opts.skipPrecompressed
-      ? collected.filter(({ relativePath }) => !isPrecompressedSibling(relativePath, paths))
-      : collected;
+    const files = collectAssetFiles(dir, isIgnored);
     let processed = 0;
-    for (const { filePath, relativePath } of files) {
+    for (const filePath of files) {
       processed++;
       await tickProgress(processed, files.length, onProgress, 'Hashing assets');
       // `collectAssetFiles` already skipped ignored paths.
+      const relativePath = '/' + relative(dir, filePath);
       checkWorkerJsAsset(relativePath, assetsIgnoreFilePresent);
       const content = readFileSync(filePath);
       const blake3 = computeAssetHash(content, filePath);
@@ -641,7 +631,10 @@ export function buildVoidManifest(opts: {
  * file from disk exactly once — buffer threading downstream is the caller's
  * responsibility.
  */
-export function collectWorkerFiles(workerDir: string): Map<string, Buffer> {
+export function collectWorkerFiles(
+  workerDir: string,
+  { excludePrecompressed = false }: { excludePrecompressed?: boolean } = {},
+): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   let workerPaths: Array<string>;
   try {
@@ -654,7 +647,10 @@ export function collectWorkerFiles(workerDir: string): Map<string, Buffer> {
   }
   for (const filePath of workerPaths) {
     const relativePath = relative(workerDir, filePath);
-    if (!isWorkerModule(relativePath)) {
+    if (
+      (excludePrecompressed && relativePath.startsWith(`${PRECOMPRESSED_ASSET_DIR}/`)) ||
+      !isWorkerModule(relativePath)
+    ) {
       continue;
     }
     out.set(relativePath, readFileSync(filePath));
