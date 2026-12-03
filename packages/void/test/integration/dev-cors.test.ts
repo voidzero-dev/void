@@ -35,7 +35,11 @@ function createApp(target: 'cloudflare' | 'node'): string {
       "import { cors } from 'hono/cors';",
       "import { defineMiddleware } from 'void';",
       '',
-      "export default defineMiddleware(cors({ origin: 'https://example.com' }));",
+      "const apiCors = cors({ origin: 'https://example.com' });",
+      '',
+      'export default defineMiddleware((c, next) =>',
+      "  c.req.path.startsWith('/api/') ? apiCors(c, next) : next(),",
+      ');',
       '',
     ].join('\n'),
   );
