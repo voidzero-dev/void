@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -539,6 +540,7 @@ export const loader = defineHandler(c => {
 
   it('refreshes a failed client page, preserves a common nested layout, and settles terminal navigation', async () => {
     const page = await browser.newPage();
+    const diagnostics = collectBrowserDiagnostics(page);
     page.setDefaultTimeout(8000);
     try {
       await page.goto(base);
@@ -564,12 +566,18 @@ export const loader = defineHandler(c => {
         await page.locator('section[data-layout="nested"]').getAttribute('data-retained'),
       ).toBe('yes');
       await visit('/old-terminal');
-      await expect.poll(() => page.locator('h1').textContent()).toBe('Something went wrong');
+      await page
+        .getByRole('heading', { level: 1, name: 'Something went wrong', exact: true })
+        .waitFor();
       expect(new URL(page.url()).pathname).toBe('/fatal/terminal');
       expect(new URL(page.url()).search).toBe('?from=old');
       expect(
         await page.getByRole('link', { name: 'Try again', exact: true }).getAttribute('href'),
       ).toBe(base + '/fatal/terminal?from=old');
+    } catch (error) {
+      throw new Error(`Terminal navigation failed at ${page.url()}\n${diagnostics()}`, {
+        cause: error,
+      });
     } finally {
       await page.close();
     }

@@ -31,9 +31,11 @@ async function buildServer(
   if (framework === 'vinext') {
     mkdirSync(join(root, 'app'));
   }
-  vi.spyOn(process, 'cwd').mockReturnValue(root);
-
   const outputMinifiers: Array<unknown> = [];
+  // Only Void's plugin factory needs the fixture cwd. esbuild keeps its initial cwd for the service process.
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValueOnce(root);
+  const plugins = voidPlugin();
+  cwd.mockRestore();
   const builder = await createBuilder({
     root,
     configFile: false,
@@ -46,7 +48,7 @@ async function buildServer(
       },
     },
     plugins: [
-      voidPlugin(),
+      ...plugins,
       {
         name: 'test:framework-worker-minify',
         configResolved(resolved) {
