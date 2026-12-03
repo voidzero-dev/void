@@ -8,6 +8,7 @@ import {
   type ImagesBindingLike,
 } from '../image/optimize/optimizer/handler.ts';
 import { collectImmutableFiles, createManifestLoader, type ManifestLoader } from './assets.ts';
+import { markRouteHandler } from './pages.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 export type ImageHandlerOptions = {
@@ -97,6 +98,9 @@ function executionContext(c: Context): ExecutionContext | undefined {
  * middleware applies to it (as Next.js runs `/_next/image` sources through
  * its router), and a route miss falls back to `env.ASSETS`. Without `app`,
  * local sources are read from `env.ASSETS` directly.
+ *
+ * The handler is marked as the route that answers its path, so a catch-all
+ * page registered after it is not taken for the endpoint of an image request.
  */
 export function createImageHandler(
   options: ImageHandlerOptions,
@@ -109,7 +113,7 @@ export function createImageHandler(
   let immutableFiles: Set<string> | undefined = options.immutableFiles
     ? new Set(options.immutableFiles)
     : undefined;
-  return async (c) => {
+  return markRouteHandler(async (c: Context) => {
     if (loadingSource.getStore()) {
       return new Response(RECURSIVE, { status: 400 });
     }
@@ -176,5 +180,5 @@ export function createImageHandler(
         }
       },
     });
-  };
+  });
 }

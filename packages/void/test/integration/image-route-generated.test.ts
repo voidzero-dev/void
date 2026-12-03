@@ -1,11 +1,13 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { resolveImageConfig } from '../../src/image-config.ts';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
+import type { PagesCompileOptions } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 
 const runtimeSource = (file: string) => join(import.meta.dirname, '../../src/runtime', file);
@@ -13,15 +15,98 @@ const fixtures = join(import.meta.dirname, '../fixtures/images');
 
 let directory: string;
 let runtime: Miniflare | undefined;
+let pagesDirectory: string;
+let pagesRuntime: Miniflare | undefined;
 
 const CHROME = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
+
+/** Builds the generated Worker of an app in `directory` and starts it over `directory/client`. */
+async function startWorker(
+  directory: string,
+  scan: ScanResult,
+  pages: PagesCompileOptions | null = null,
+  modules: Record<string, string> = {},
+): Promise<Miniflare> {
+  const assets = join(directory, 'client');
+  const output = join(directory, 'output');
+  const routeTable = join(directory, 'generated-routes.ts');
+  const entry = join(directory, 'generated-worker.ts');
+  writeFileSync(
+    routeTable,
+    compileRouteTable(
+      scan,
+      join(directory, 'routes'),
+      join(directory, 'middleware'),
+      join(directory, 'crons'),
+      join(directory, 'queues'),
+      null,
+      {
+        runtimeEnvPath: runtimeSource('env/runtime.ts'),
+        projectRoot: directory,
+        homeDir: tmpdir(),
+        reactRefresh: false,
+        auth: null,
+        assetsDir: 'assets',
+        images: { config: resolveImageConfig(undefined, { root: directory, dev: false }) },
+      },
+      pages,
+    ),
+  );
+  writeFileSync(entry, compileWorkerEntry({ runtimeEnvPath: runtimeSource('env/runtime.ts') }));
+  await build({
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [
+      {
+        name: 'image-route-fixture',
+        enforce: 'pre',
+        resolveId(id) {
+          if (id.endsWith('/dist/runtime/routing/index.mjs')) {
+            return runtimeSource('routing/index.ts');
+          }
+          if (id === 'virtual:void-routes') {
+            return routeTable;
+          }
+          return modules[id] ?? null;
+        },
+      },
+    ],
+    ssr: { noExternal: true },
+    build: {
+      outDir: output,
+      emptyOutDir: true,
+      ssr: entry,
+      target: 'esnext',
+      rollupOptions: {
+        external: [/^cloudflare:/, /^node:/],
+        output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+      },
+    },
+  });
+  return new Miniflare(
+    convertV4MiniflareOptions({
+      compatibilityDate: '2026-07-01',
+      compatibilityFlags: ['nodejs_compat'],
+      modules: true,
+      modulesRoot: output,
+      scriptPath: join(output, 'worker.mjs'),
+      images: { binding: 'IMAGES' },
+      assets: {
+        directory: assets,
+        binding: 'ASSETS',
+        run_worker_first: true,
+        routerConfig: { has_user_worker: true },
+        assetConfig: { not_found_handling: 'none' },
+      },
+    }),
+  );
+}
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), 'void-image-route-'));
   const routes = join(directory, 'routes');
   const middleware = join(directory, 'middleware');
   const assets = join(directory, 'client');
-  const output = join(directory, 'output');
   for (const path of [routes, middleware, assets, join(assets, 'members')]) {
     mkdirSync(path);
   }
@@ -64,81 +149,76 @@ export function POST() { return new Response('catch-all post'); }
     queues: [],
     pages: { pages: [], layouts: [], namedLayouts: [] },
   };
-  const routeTable = join(directory, 'generated-routes.ts');
-  const entry = join(directory, 'generated-worker.ts');
+  runtime = await startWorker(directory, scan);
+
+  // A Pages app: a catch-all page with a root error boundary behind a guard.
+  pagesDirectory = mkdtempSync(join(tmpdir(), 'void-image-route-pages-'));
+  for (const path of ['routes', 'middleware', 'client']) {
+    mkdirSync(join(pagesDirectory, path));
+  }
   writeFileSync(
-    routeTable,
-    compileRouteTable(
-      scan,
-      routes,
-      middleware,
-      join(directory, 'crons'),
-      join(directory, 'queues'),
-      null,
-      {
-        runtimeEnvPath: runtimeSource('env/runtime.ts'),
-        projectRoot: directory,
-        homeDir: tmpdir(),
-        reactRefresh: false,
-        auth: null,
-        assetsDir: 'assets',
-        images: { config: resolveImageConfig(undefined, { root: directory, dev: false }) },
-      },
-    ),
+    join(pagesDirectory, 'middleware', '01.guard.ts'),
+    `import { HTTPException } from 'hono/http-exception';
+export default async (c, next) => {
+  if (c.req.header('x-guard')) throw new HTTPException(403, { message: 'Access denied' });
+  await next();
+};
+`,
   );
-  writeFileSync(entry, compileWorkerEntry({ runtimeEnvPath: runtimeSource('env/runtime.ts') }));
-  await build({
-    configFile: false,
-    logLevel: 'silent',
-    plugins: [
-      {
-        name: 'image-route-fixture',
-        enforce: 'pre',
-        resolveId(id) {
-          if (id.endsWith('/dist/runtime/routing/index.mjs')) {
-            return runtimeSource('routing/index.ts');
-          }
-          if (id === 'virtual:void-routes') {
-            return routeTable;
-          }
-          return null;
-        },
-      },
-    ],
-    ssr: { noExternal: true },
-    build: {
-      outDir: output,
-      emptyOutDir: true,
-      ssr: entry,
-      target: 'esnext',
-      rollupOptions: {
-        external: [/^cloudflare:/, /^node:/],
-        output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+  const renderer = join(pagesDirectory, 'renderer.ts');
+  writeFileSync(
+    renderer,
+    `export const renderPage = async (page) => '<!doctype html><html><head></head><body>page ' + page.component + '</body></html>';\n`,
+  );
+  pagesRuntime = await startWorker(
+    pagesDirectory,
+    {
+      routes: [],
+      middleware: [{ order: 1, filePath: '01.guard.ts' }],
+      jobs: [],
+      queues: [],
+      pages: {
+        pages: [
+          {
+            pattern: '/:slug{.+}',
+            params: ['slug'],
+            catchAll: true,
+            componentPath: '[...slug].tsx',
+            componentId: '[...slug]',
+            serverPath: null,
+            methods: [],
+            ssrMode: 'auto',
+            prerenderMode: 'auto',
+            renderMode: 'server',
+            shouldPrerender: false,
+          },
+        ],
+        layouts: [],
+        namedLayouts: [],
+        boundaries: [
+          { kind: 'error', directory: '', componentId: '_error', filePath: '_error.tsx' },
+        ],
       },
     },
-  });
-  runtime = new Miniflare(
-    convertV4MiniflareOptions({
-      compatibilityDate: '2026-07-01',
-      compatibilityFlags: ['nodejs_compat'],
-      modules: true,
-      modulesRoot: output,
-      scriptPath: join(output, 'worker.mjs'),
-      images: { binding: 'IMAGES' },
-      assets: {
-        directory: assets,
-        binding: 'ASSETS',
-        run_worker_first: true,
-        routerConfig: { has_user_worker: true },
-        assetConfig: { not_found_handling: 'none' },
-      },
-    }),
+    {
+      pagesDir: join(pagesDirectory, 'pages'),
+      pagesDirRelative: 'pages',
+      clientEntryId: 'virtual:void-pages-client',
+    },
+    {
+      'virtual:void-pages-renderer': renderer,
+      'hono/http-exception': fileURLToPath(import.meta.resolve('hono/http-exception')),
+    },
   );
 }, 120_000);
 
 afterAll(async () => {
-  await runtime?.dispose();
-  rmSync(directory, { recursive: true, force: true });
+  await Promise.all([runtime?.dispose(), pagesRuntime?.dispose()]);
+  for (const path of [directory, pagesDirectory]) {
+    if (path) {
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
 });
 
 describe('image optimizer in a generated Worker', () => {
@@ -191,5 +271,21 @@ describe('image optimizer in a generated Worker', () => {
   it('leaves other paths to the app routes', async () => {
     const response = await runtime!.dispatchFetch('https://app.test/_void/other');
     expect(await response.text()).toBe('catch-all /_void/other');
+  });
+
+  it('answers a middleware exception itself instead of the error boundary of a catch-all page', async () => {
+    const headers = { accept: CHROME, 'x-guard': '1' };
+    const page = await pagesRuntime!.dispatchFetch('https://app.test/guide/intro', { headers });
+    expect(page.status).toBe(403);
+    expect(page.headers.get('content-type')).toContain('text/html');
+    expect(await page.text()).toContain('_error');
+
+    const response = await pagesRuntime!.dispatchFetch(
+      'https://app.test/_void/image?url=%2Fhero.png&w=64&q=75',
+      { headers },
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get('content-type')).not.toContain('text/html');
+    expect(await response.text()).toBe('Access denied');
   });
 });

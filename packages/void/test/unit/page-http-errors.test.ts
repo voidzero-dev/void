@@ -4,10 +4,11 @@ import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { resolveImageConfig } from '../../src/image-config.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
 import { defineHandler, defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
-import { createHttpRouteHandler } from '../../src/runtime/routing/index.ts';
+import { createHttpRouteHandler, createImageHandler } from '../../src/runtime/routing/index.ts';
 import {
   createPageErrorHandler,
   createPageGetHandler,
@@ -83,6 +84,12 @@ function fixture({
     createHttpRouteHandler(async () => ({ GET: (c) => failure(c) }), 'GET'),
   );
   app.get('/api/*', createPageGetHandler(options));
+  // Nor the image optimizer, which is registered ahead of a catch-all page.
+  app.all(
+    '/_void/image',
+    createImageHandler({ config: resolveImageConfig(undefined, { root: '/project', dev: false }) }),
+  );
+  app.get('/*', createPageGetHandler(options));
   return { app, loader, moduleLoad, failure };
 }
 
@@ -202,6 +209,17 @@ describe('Pages HTTP error recovery compatibility', () => {
       component: 'nested-error',
       props: { error: { status: 403, message: 'Access denied' } },
     });
+  });
+
+  it('keeps image optimizer requests outside Pages recovery', async () => {
+    const { app } = fixture({ origin: 'application middleware' });
+    const page = await app.request('/guide/intro');
+    expect(await page.text()).toContain('root-error');
+
+    const response = await app.request('/_void/image?url=%2Fhero.png&w=64&q=75');
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Content-Type')).not.toContain('text/html');
+    expect(await response.text()).toBe('Access denied');
   });
 
   it('does not render a nested boundary for application middleware without a root boundary', async () => {

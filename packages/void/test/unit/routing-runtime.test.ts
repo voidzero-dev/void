@@ -6,6 +6,7 @@ import { matchedRoutes } from 'hono/route';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { routeUrl } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { resolveImageConfig } from '../../src/image-config.ts';
 import { defer } from '../../src/pages/defer.ts';
 import { ValidationError } from '../../src/pages/protocol.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
@@ -18,6 +19,7 @@ import type { ClientManifest, ManifestLoader } from '../../src/runtime/routing/a
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
 import {
   createHttpRouteHandler,
+  createImageHandler,
   createModuleLoader,
   createRoutingRuntime,
 } from '../../src/runtime/routing/index.ts';
@@ -1299,25 +1301,37 @@ describe('typed Pages and SSR execution', () => {
       expect(response.headers.get('location')).toBe('/done');
     });
 
-    it('sends the given location when a tagged Void route answers before a catch-all page', async () => {
-      const app = new Hono();
-      const runtime = createRoutingRuntime(app, { nodeTarget: true });
-      app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
-      app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
-      app.all(
+    it.each([
+      [
+        'a tagged Void route',
         '/api/auth/*',
         markRouteHandler(async () => new Response('auth')),
-      );
-      app.post('/*', createPageMutationHandler({ ...pageOptions, namedActions: true }));
-      const response = await app.fetch(
-        new Request('https://app.test/api/auth/callback?code=1&state=2', {
-          method: 'POST',
-          headers: { 'x-anon': '1' },
+        '/api/auth/callback?code=1&state=2',
+      ],
+      [
+        'the image optimizer',
+        '/_void/image',
+        createImageHandler({
+          config: resolveImageConfig(undefined, { root: '/project', dev: false }),
         }),
-      );
-      expect(response.headers.get('location')).toBe('/login');
-    });
+        '/_void/image?url=%2Fhero.png&w=64',
+      ],
+    ])(
+      'sends the given location when %s answers before a catch-all page',
+      async (_name, pattern, handler, url) => {
+        const app = new Hono();
+        const runtime = createRoutingRuntime(app, { nodeTarget: true });
+        app.use(runtime.contextMiddleware);
+        app.use(createNamedActionMarker(matchedRoutes));
+        app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
+        app.all(pattern, handler);
+        app.post('/*', createPageMutationHandler({ ...pageOptions, namedActions: true }));
+        const response = await app.fetch(
+          new Request(`https://app.test${url}`, { method: 'POST', headers: { 'x-anon': '1' } }),
+        );
+        expect(response.headers.get('location')).toBe('/login');
+      },
+    );
 
     it('leaves the key out of the page URL when the action renders the page again', async () => {
       const response = await createNamedActionApp().fetch(
