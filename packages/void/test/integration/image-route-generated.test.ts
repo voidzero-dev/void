@@ -26,6 +26,7 @@ async function startWorker(
   scan: ScanResult,
   pages: PagesCompileOptions | null = null,
   modules: Record<string, string> = {},
+  images?: Parameters<typeof resolveImageConfig>[0],
 ): Promise<Miniflare> {
   const assets = join(directory, 'client');
   const output = join(directory, 'output');
@@ -47,42 +48,50 @@ async function startWorker(
         reactRefresh: false,
         auth: null,
         assetsDir: 'assets',
-        images: { config: resolveImageConfig(undefined, { root: directory, dev: false }) },
+        images: { config: resolveImageConfig(images, { root: directory, dev: false }) },
       },
       pages,
     ),
   );
   writeFileSync(entry, compileWorkerEntry({ runtimeEnvPath: runtimeSource('env/runtime.ts') }));
-  await build({
-    configFile: false,
-    logLevel: 'silent',
-    plugins: [
-      {
-        name: 'image-route-fixture',
-        enforce: 'pre',
-        resolveId(id) {
-          if (id.endsWith('/dist/runtime/routing/index.mjs')) {
-            return runtimeSource('routing/index.ts');
-          }
-          if (id === 'virtual:void-routes') {
-            return routeTable;
-          }
-          return modules[id] ?? null;
+  // Vitest runs with NODE_ENV=test, which Vite builds as development
+  // (`import.meta.env.DEV`). A deployed Worker is a production build.
+  const nodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    await build({
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'image-route-fixture',
+          enforce: 'pre',
+          resolveId(id) {
+            if (id.endsWith('/dist/runtime/routing/index.mjs')) {
+              return runtimeSource('routing/index.ts');
+            }
+            if (id === 'virtual:void-routes') {
+              return routeTable;
+            }
+            return modules[id] ?? null;
+          },
+        },
+      ],
+      ssr: { noExternal: true },
+      build: {
+        outDir: output,
+        emptyOutDir: true,
+        ssr: entry,
+        target: 'esnext',
+        rollupOptions: {
+          external: [/^cloudflare:/, /^node:/],
+          output: { entryFileNames: 'worker.mjs', codeSplitting: false },
         },
       },
-    ],
-    ssr: { noExternal: true },
-    build: {
-      outDir: output,
-      emptyOutDir: true,
-      ssr: entry,
-      target: 'esnext',
-      rollupOptions: {
-        external: [/^cloudflare:/, /^node:/],
-        output: { entryFileNames: 'worker.mjs', codeSplitting: false },
-      },
-    },
-  });
+    });
+  } finally {
+    process.env.NODE_ENV = nodeEnv;
+  }
   return new Miniflare(
     convertV4MiniflareOptions({
       compatibilityDate: '2026-07-01',
@@ -107,11 +116,64 @@ beforeAll(async () => {
   const routes = join(directory, 'routes');
   const middleware = join(directory, 'middleware');
   const assets = join(directory, 'client');
-  for (const path of [routes, middleware, assets, join(assets, 'members')]) {
+  for (const path of [
+    routes,
+    join(routes, 'og'),
+    middleware,
+    assets,
+    join(assets, 'members'),
+    join(assets, 'og'),
+  ]) {
     mkdirSync(path);
   }
   copyFileSync(join(fixtures, 'test.png'), join(assets, 'hero.png'));
   copyFileSync(join(fixtures, 'test.png'), join(assets, 'members', 'premium.png'));
+  // A static file at the path the image route answers 404 for.
+  copyFileSync(join(fixtures, 'test.png'), join(assets, 'og', 'missing'));
+  // Generated images: the renderer counts its calls and records the async
+  // scope it runs in, and returns a PNG without a browser.
+  const state = join(directory, 'state.ts');
+  writeFileSync(
+    state,
+    `import { AsyncLocalStorage } from 'node:async_hooks';
+export { html } from ${JSON.stringify(runtimeSource('html.ts'))};
+export { ImageResponse, OgImageResponse } from ${JSON.stringify(runtimeSource('image/generate/image-response.ts'))};
+export const scope = new AsyncLocalStorage();
+export const renders = { count: 0, scopes: [] };
+export const renderer = (c) => async () => {
+  renders.count++;
+  renders.scopes.push(scope.getStore() ?? null);
+  if (c.req.path === '/og/broken') throw new Error('render failed');
+  const png = await c.env.ASSETS.fetch(new Request(new URL('/hero.png', c.req.url)));
+  return new Uint8Array(await png.arrayBuffer());
+};
+`,
+  );
+  writeFileSync(
+    join(routes, 'og', '[slug].ts'),
+    `import { html, OgImageResponse, renderer, scope } from ${JSON.stringify(state)};
+export function GET(c) {
+  const slug = c.req.param('slug');
+  if (slug === 'missing') return c.notFound();
+  return scope.run(slug, () => new OgImageResponse(html\`<h1>\${slug}</h1>\`, { renderer: renderer(c) }));
+}
+`,
+  );
+  writeFileSync(
+    join(routes, 'badge.png.ts'),
+    `import { html, ImageResponse, renderer, scope } from ${JSON.stringify(state)};
+export function GET(c) {
+  const label = c.req.query('label') ?? 'none';
+  return scope.run(label, () => new ImageResponse(html\`<b>\${label}</b>\`, { width: 320, height: 64, renderer: renderer(c) }));
+}
+`,
+  );
+  writeFileSync(
+    join(routes, 'renders.ts'),
+    `import { renders } from ${JSON.stringify(state)};
+export function GET() { return Response.json(renders); }
+`,
+  );
   // The catch-all owns these paths, so it must serve the assets it accepts.
   writeFileSync(
     join(routes, '[...path].ts'),
@@ -133,6 +195,30 @@ export function POST() { return new Response('catch-all post'); }
   const scan: ScanResult = {
     routes: [
       {
+        pattern: '/og/:slug',
+        filePath: 'og/[slug].ts',
+        params: ['slug'],
+        catchAll: false,
+        env: null,
+        methods: ['GET'],
+      },
+      {
+        pattern: '/badge.png',
+        filePath: 'badge.png.ts',
+        params: [],
+        catchAll: false,
+        env: null,
+        methods: ['GET'],
+      },
+      {
+        pattern: '/renders',
+        filePath: 'renders.ts',
+        params: [],
+        catchAll: false,
+        env: null,
+        methods: ['GET'],
+      },
+      {
         pattern: '/:path{.+}',
         filePath: '[...path].ts',
         params: ['path'],
@@ -149,7 +235,16 @@ export function POST() { return new Response('catch-all post'); }
     queues: [],
     pages: { pages: [], layouts: [], namedLayouts: [] },
   };
-  runtime = await startWorker(directory, scan);
+  // Any query on the badge route, none on other paths.
+  runtime = await startWorker(
+    directory,
+    scan,
+    null,
+    {},
+    {
+      localPatterns: [{ pathname: '/badge.png' }, { pathname: '/**', search: '' }],
+    },
+  );
 
   // A Pages app: a catch-all page with a root error boundary behind a guard.
   pagesDirectory = mkdtempSync(join(tmpdir(), 'void-image-route-pages-'));
@@ -287,5 +382,123 @@ describe('image optimizer in a generated Worker', () => {
     expect(response.status).toBe(403);
     expect(response.headers.get('content-type')).not.toContain('text/html');
     expect(await response.text()).toBe('Access denied');
+  });
+});
+
+describe('generated image through the optimizer', () => {
+  type Renders = { count: number; scopes: Array<string | null> };
+
+  async function renders(): Promise<Renders> {
+    const response = await runtime!.dispatchFetch('https://app.test/renders');
+    return (await response.json()) as Renders;
+  }
+
+  async function optimize(
+    source: string,
+    width = 64,
+  ): Promise<{ status: number; headers: Headers; bytes: Uint8Array }> {
+    const response = await runtime!.dispatchFetch(
+      `https://app.test/_void/image?url=${encodeURIComponent(source)}&w=${width}&q=75`,
+      { headers: { accept: CHROME } },
+    );
+    return {
+      status: response.status,
+      headers: response.headers as unknown as Headers,
+      bytes: new Uint8Array(await response.arrayBuffer()),
+    };
+  }
+
+  /** The cache write finishes after the response, through waitUntil. */
+  async function untilHit(source: string, width = 64): Promise<void> {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const { headers } = await optimize(source, width);
+      if (headers.get('x-void-image-cache') === 'HIT') {
+        return;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+    }
+    throw new Error(`${source} was never served from the cache`);
+  }
+
+  const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
+  it('optimizes a route image, caches it by URL for the route max-age, and renders once per variant', async () => {
+    const before = await renders();
+    const first = await optimize('/og/hello');
+
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-type')).toBe('image/webp');
+    expect(String.fromCharCode(...first.bytes.subarray(8, 12))).toBe('WEBP');
+    expect(first.headers.get('x-void-image-cache')).toBe('MISS');
+    // OgImageResponse's one day is longer than minimumCacheTTL.
+    expect(first.headers.get('cache-control')).toBe('public, max-age=86400, must-revalidate');
+    expect((await renders()).count).toBe(before.count + 1);
+
+    await untilHit('/og/hello');
+    const cached = await renders();
+    const hit = await optimize('/og/hello');
+    expect(hit.headers.get('x-void-image-cache')).toBe('HIT');
+    expect(hit.bytes).toEqual(first.bytes);
+    expect((await renders()).count).toBe(cached.count);
+
+    // Another width is another entry, and the route renders again for it.
+    const wider = await optimize('/og/hello', 128);
+    expect(wider.headers.get('x-void-image-cache')).toBe('MISS');
+    expect((await renders()).count).toBe(cached.count + 1);
+  });
+
+  it('renders in the async scope of the route handler', async () => {
+    await optimize('/og/scoped', 96);
+    expect((await renders()).scopes).toContain('scoped');
+  });
+
+  it('allows a query string only where localPatterns does, with an entry per query', async () => {
+    const refused = await optimize('/og/hello?x=1');
+    expect(refused.status).toBe(400);
+    expect(text(refused.bytes)).toBe('"url" parameter is not allowed');
+
+    const before = await renders();
+    const a = await optimize('/badge.png?label=A');
+    expect(a.status).toBe(200);
+    expect(a.headers.get('x-void-image-cache')).toBe('MISS');
+    // ImageResponse sets no Cache-Control, so minimumCacheTTL applies.
+    expect(a.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+    const b = await optimize('/badge.png?label=B');
+    expect(b.headers.get('x-void-image-cache')).toBe('MISS');
+    const after = await renders();
+    expect(after.count).toBe(before.count + 2);
+    expect(after.scopes.slice(-2)).toEqual(['A', 'B']);
+
+    await untilHit('/badge.png?label=A');
+    const cached = await renders();
+    expect((await optimize('/badge.png?label=A')).headers.get('x-void-image-cache')).toBe('HIT');
+    expect((await renders()).count).toBe(cached.count);
+  });
+
+  it('answers 404 for a path the route refuses, without the static file or a cache entry', async () => {
+    const before = await renders();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await optimize('/og/missing');
+      expect(response.status).toBe(404);
+      expect(text(response.bytes)).toBe(
+        '"url" parameter is valid but internal response is invalid',
+      );
+      expect(response.headers.get('x-void-image-cache')).toBeNull();
+    }
+    expect((await renders()).count).toBe(before.count);
+  });
+
+  it('answers 500 for a failed render and renders again on the next request', async () => {
+    const before = await renders();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await optimize('/og/broken');
+      expect(response.status).toBe(500);
+      expect(text(response.bytes)).toBe(
+        '"url" parameter is valid but upstream response is invalid',
+      );
+    }
+    expect((await renders()).count).toBe(before.count + 2);
   });
 });

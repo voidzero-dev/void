@@ -7,7 +7,7 @@ export default function Home() {
     <>
       <h1>Image Optimization Playground</h1>
       <p>
-        Six examples of <code>Image</code>, <code>getImageProps()</code>, and the Void image
+        Seven examples of <code>Image</code>, <code>getImageProps()</code>, and the Void image
         optimizer. Each demo has a live preview, source links, and something to look for in the
         browser. Start with local images, then open the Network panel to inspect the requests.
       </p>

@@ -14,5 +14,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["pages", "src", "*.config.ts"]
+  "include": ["pages", "routes", "src", "*.config.ts"]
 }

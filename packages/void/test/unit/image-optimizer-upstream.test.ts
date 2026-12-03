@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
+import { html } from '../../src/runtime/html.ts';
+import { ImageResponse } from '../../src/runtime/image/generate/image-response.ts';
 import {
   fetchRemoteImage,
   ImageError,
@@ -493,6 +495,45 @@ describe('loadLocalImage', () => {
           loadLocalImage({ fetch: async () => stalled() }, '/a.png', 'https://app.test/', options),
         ),
       ).toEqual(timedOut);
+    });
+
+    it('applies the timeout to an image that renders while its body is read', async () => {
+      const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+      let renders = 0;
+      const generated = (renderMs: number) => async (): Promise<Response> =>
+        new ImageResponse(html`<b>badge</b>`, {
+          width: 320,
+          height: 64,
+          renderer: async () => {
+            renders++;
+            await new Promise((resolve) => {
+              setTimeout(resolve, renderMs);
+            });
+            return png;
+          },
+        });
+
+      // The route answers at once; only reading the body starts the render.
+      expect(
+        await failure(
+          loadLocalImage(undefined, '/badge.png', 'https://app.test/', {
+            maximumResponseBody: 100,
+            timeoutMs: 20,
+            dispatch: generated(500),
+          }),
+        ),
+      ).toEqual({ status: 504, message: UPSTREAM_TIMED_OUT });
+      expect(renders).toBe(1);
+
+      const result = await loadLocalImage(undefined, '/badge.png', 'https://app.test/', {
+        maximumResponseBody: 100,
+        timeoutMs: 5000,
+        dispatch: generated(5),
+      });
+      expect(result.bytes).toEqual(png);
+      expect(result.contentType).toBe('image/png');
+      expect(result.cacheControl).toBeNull();
+      expect(renders).toBe(2);
     });
 
     it('passes an app 404 through without assets and maps a throw to 500', async () => {

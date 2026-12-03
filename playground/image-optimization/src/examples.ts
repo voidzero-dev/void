@@ -47,6 +47,13 @@ export const examples = {
     expected:
       'Try different qualities and Accept headers. Compare the returned content type and bytes rather than assuming the requested format was used.',
   },
+  'generated-images': {
+    title: 'Generated images',
+    description: 'Optimize a PNG that a route draws with ImageResponse.',
+    code: `// routes/og/[slug].ts\nreturn new OgImageResponse(html\`<h1>\${card.title}</h1>\`, OG_SIZE);\n\n// In a page\n<Image src="/og/lake" alt={alt} {...OG_SIZE} />\n<Image src={\`/badge/\${label}\`} alt={alt} {...BADGE_SIZE} />`,
+    expected:
+      'The optimizer requests the route like a visitor without cookies and converts its PNG. Compare the bytes with the route’s own response. In a build, a repeated request is a cache HIT and the route does not render again; each new width or format renders once more.',
+  },
 } satisfies Record<string, Example>;
 
 export type ExampleId = keyof typeof examples;
