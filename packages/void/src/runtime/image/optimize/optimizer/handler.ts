@@ -99,6 +99,8 @@ const IMMUTABLE_CACHE_CONTROL = 'public, max-age=315360000, immutable';
 const CACHE_VERSION = '2';
 const CACHE_MAX_AGE_HEADER = 'X-Void-Image-Max-Age';
 const CACHE_FALLBACK_HEADER = 'X-Void-Image-Fallback';
+/** When a stored source expires, in epoch milliseconds. */
+const SOURCE_EXPIRES_HEADER = 'X-Void-Image-Source-Expires';
 const IMMUTABLE_CACHE_TTL = 31_536_000;
 
 const warnedSources = new Set<string>();
@@ -158,7 +160,25 @@ function cacheKey(
   return new Request(key);
 }
 
-async function readCache(cache: ImageCacheLike, key: Request): Promise<ImageResult | undefined> {
+/**
+ * The key of a stored source: the bytes a route answered a local source
+ * request with. It has no `w`, so it is never a valid endpoint request.
+ */
+function sourceCacheKey(requestUrl: URL, path: string, href: string): Request {
+  const key = new URL(path, requestUrl.origin);
+  key.searchParams.set('url', href);
+  key.searchParams.set('__void_img_source', CACHE_VERSION);
+  return new Request(key);
+}
+
+type CacheEntry = {
+  bytes: Uint8Array<ArrayBuffer>;
+  contentType: string;
+  etag: string;
+  headers: Headers;
+};
+
+async function readEntry(cache: ImageCacheLike, key: Request): Promise<CacheEntry | undefined> {
   // Fail open: any Cache API problem is a miss.
   try {
     const response = await cache.match(key);
@@ -167,8 +187,7 @@ async function readCache(cache: ImageCacheLike, key: Request): Promise<ImageResu
     }
     const contentType = response.headers.get('content-type');
     const etag = response.headers.get('etag');
-    const maxAge = response.headers.get(CACHE_MAX_AGE_HEADER);
-    if (!response.ok || !contentType || !etag || !maxAge || !/^\d+$/.test(maxAge)) {
+    if (!response.ok || !contentType || !etag) {
       await response.body?.cancel();
       return undefined;
     }
@@ -176,16 +195,50 @@ async function readCache(cache: ImageCacheLike, key: Request): Promise<ImageResu
     if (bytes.byteLength === 0) {
       return undefined;
     }
-    return {
-      bytes,
-      contentType,
-      etag: etag.replaceAll(/^"|"$/g, ''),
-      maxAge: Number(maxAge),
-      fallback: response.headers.get(CACHE_FALLBACK_HEADER) === '1',
-    };
+    return { bytes, contentType, etag: etag.replaceAll(/^"|"$/g, ''), headers: response.headers };
   } catch {
     return undefined;
   }
+}
+
+function writeEntry(
+  options: ImageRequestOptions,
+  key: Request,
+  entry: { bytes: Uint8Array<ArrayBuffer>; contentType: string; etag: string },
+  ttl: number,
+  extra: Record<string, string>,
+): void {
+  if (!options.cache || !options.waitUntil || ttl <= 0) {
+    return;
+  }
+  const headers = new Headers({
+    'Content-Type': entry.contentType,
+    'Cache-Control': `public, max-age=${ttl}`,
+    ETag: `"${entry.etag}"`,
+    ...extra,
+  });
+  let write: Promise<void>;
+  try {
+    write = options.cache.put(key, new Response(entry.bytes, { headers })).catch(() => {});
+  } catch {
+    return;
+  }
+  options.waitUntil(write);
+}
+
+async function readCache(cache: ImageCacheLike, key: Request): Promise<ImageResult | undefined> {
+  const entry = await readEntry(cache, key);
+  const maxAge = entry?.headers.get(CACHE_MAX_AGE_HEADER);
+  if (!entry || !maxAge || !/^\d+$/.test(maxAge)) {
+    return undefined;
+  }
+  return {
+    bytes: entry.bytes,
+    contentType: entry.contentType,
+    etag: entry.etag,
+    maxAge: Number(maxAge),
+    fallback: entry.headers.get(CACHE_FALLBACK_HEADER) === '1',
+  };
 }
 
 function writeCache(
@@ -195,36 +248,66 @@ function writeCache(
   isStatic: boolean,
 ): void {
   const ttl = isStatic && !result.fallback ? IMMUTABLE_CACHE_TTL : result.maxAge;
-  if (!options.cache || !options.waitUntil || ttl <= 0) {
-    return;
-  }
-  const headers = new Headers({
-    'Content-Type': result.contentType,
-    'Cache-Control': `public, max-age=${ttl}`,
-    ETag: `"${result.etag}"`,
+  writeEntry(options, key, result, ttl, {
     [CACHE_MAX_AGE_HEADER]: String(result.maxAge),
+    ...(result.fallback && { [CACHE_FALLBACK_HEADER]: '1' }),
   });
-  if (result.fallback) {
-    headers.set(CACHE_FALLBACK_HEADER, '1');
+}
+
+/** A stored source and the seconds left of the time its route allowed. */
+async function readSource(
+  cache: ImageCacheLike,
+  key: Request,
+): Promise<{ upstream: ImageUpstream; maxAge: number } | undefined> {
+  const entry = await readEntry(cache, key);
+  if (!entry) {
+    return undefined;
   }
-  const entry = new Response(result.bytes, { headers });
-  let write: Promise<void>;
-  try {
-    write = options.cache.put(key, entry).catch(() => {});
-  } catch {
-    return;
+  const expires = Number(entry.headers.get(SOURCE_EXPIRES_HEADER) ?? Number.NaN);
+  const maxAge = Math.floor((expires - Date.now()) / 1000);
+  if (!(maxAge > 0)) {
+    return undefined;
   }
-  options.waitUntil(write);
+  return {
+    upstream: {
+      bytes: entry.bytes,
+      contentType: entry.contentType,
+      cacheControl: null,
+      etag: entry.etag,
+    },
+    maxAge,
+  };
+}
+
+/** Keeps a route's source for exactly the time its own `Cache-Control` allows. */
+function writeSource(
+  options: ImageRequestOptions,
+  key: Request,
+  upstream: ImageUpstream,
+  ttl: number,
+): void {
+  writeEntry(
+    options,
+    key,
+    {
+      bytes: upstream.bytes,
+      contentType: upstream.contentType ?? 'application/octet-stream',
+      etag: upstream.etag,
+    },
+    ttl,
+    { [SOURCE_EXPIRES_HEADER]: String(Date.now() + ttl * 1000) },
+  );
 }
 
 async function optimize(
   upstream: ImageUpstream,
+  sourceMaxAge: number,
   params: ImageParams,
   format: ImageFormat | '',
   options: ImageRequestOptions,
 ): Promise<ImageResult> {
   const { config } = options;
-  const maxAge = Math.max(config.minimumCacheTtl, getMaxAge(upstream.cacheControl));
+  const maxAge = Math.max(config.minimumCacheTtl, sourceMaxAge);
   const type = detectContentType(upstream.bytes);
   if (!type || !type.startsWith('image/') || type.includes(',')) {
     throw new ImageError(400, NOT_AN_IMAGE);
@@ -282,6 +365,38 @@ async function optimize(
     warnTransformFailure(error, config.path);
     return fallback;
   }
+}
+
+function loadSource(
+  request: Request,
+  params: ImageParams,
+  options: ImageRequestOptions,
+): Promise<ImageUpstream> {
+  const { config } = options;
+  if (!params.isAbsolute) {
+    return loadLocalImage(options.assets, params.href, request.url, {
+      maximumResponseBody: config.maximumResponseBody,
+      dispatch: options.fetchLocal,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+  return fetchRemoteImage(params.href, {
+    dangerouslyAllowLocalIP: config.dangerouslyAllowLocalIP,
+    maximumResponseBody: config.maximumResponseBody,
+    maximumRedirects: config.maximumRedirects,
+    isAllowedRedirect: (target) => {
+      if (hasRemoteMatch(config.domains, config.remotePatterns, target)) {
+        return true;
+      }
+      warnSourceOnce(
+        `redirect:${target.origin}`,
+        `[void] An image source redirected to ${target.origin}, which images.remotePatterns doesn't allow, so ${config.path} refused it. Add the redirect target to images.remotePatterns to optimize it.`,
+      );
+      return false;
+    },
+    fetch: options.fetch,
+    timeoutMs: options.timeoutMs,
+  });
 }
 
 function respond(
@@ -375,30 +490,22 @@ export async function handleImageRequest(
     if (cached) {
       return respond(request, params.href, cached, isStatic, 'HIT', config);
     }
-    const upstream = params.isAbsolute
-      ? await fetchRemoteImage(params.href, {
-          dangerouslyAllowLocalIP: config.dangerouslyAllowLocalIP,
-          maximumResponseBody: config.maximumResponseBody,
-          maximumRedirects: config.maximumRedirects,
-          isAllowedRedirect: (target) => {
-            if (hasRemoteMatch(config.domains, config.remotePatterns, target)) {
-              return true;
-            }
-            warnSourceOnce(
-              `redirect:${target.origin}`,
-              `[void] An image source redirected to ${target.origin}, which images.remotePatterns doesn't allow, so ${config.path} refused it. Add the redirect target to images.remotePatterns to optimize it.`,
-            );
-            return false;
-          },
-          fetch: options.fetch,
-          timeoutMs: options.timeoutMs,
-        })
-      : await loadLocalImage(options.assets, params.href, request.url, {
-          maximumResponseBody: config.maximumResponseBody,
-          dispatch: options.fetchLocal,
-          timeoutMs: options.timeoutMs,
-        });
-    const result = await optimize(upstream, params, format, options);
+    // A route's image is expensive to produce again (a generated image renders
+    // once per request), so its bytes are kept while the route's own headers
+    // allow, and every other width and format is made from that copy.
+    const sourceKey =
+      cache && pathname !== undefined && options.fetchLocal && !digest && !isStatic
+        ? sourceCacheKey(requestUrl, config.path, params.href)
+        : undefined;
+    const stored = cache && sourceKey ? await readSource(cache, sourceKey) : undefined;
+    const upstream = stored?.upstream ?? (await loadSource(request, params, options));
+    // An image made from a stored source gets the time that source has left,
+    // so the copy never extends what the route allowed.
+    const sourceMaxAge = stored ? stored.maxAge : getMaxAge(upstream.cacheControl);
+    const result = await optimize(upstream, sourceMaxAge, params, format, options);
+    if (sourceKey && !stored && upstream.sharedMaxAge) {
+      writeSource(options, sourceKey, upstream, upstream.sharedMaxAge);
+    }
     if (key) {
       writeCache(options, key, result, isStatic);
     }

@@ -521,6 +521,116 @@ describe('handleImageRequest', () => {
     expect(sourceDigest).toHaveBeenLastCalledWith('/test.png');
   });
 
+  describe('source of a route image', () => {
+    const SOURCE_KEY = 'https://app.test/_void/image?url=%2Froute.png&__void_img_source=2';
+    const HOUR = 3_600_000;
+
+    function route(headers?: Record<string, string>, body = fixture('test.png')) {
+      const { cache, entries } = fakeCache();
+      const tasks = background();
+      const fetchLocal = vi.fn(async (_source: Request) => new Response(body.slice(), { headers }));
+      const options = { cache, waitUntil: tasks.waitUntil, fetchLocal, assets: undefined };
+      const get = async (width: number, overrides: Partial<ImageRequestOptions> = {}) => {
+        const response = await run(
+          request(`url=%2Froute.png&w=${width}&q=75`, { accept: CHROME }),
+          { ...options, ...overrides },
+        );
+        await tasks.settled();
+        return response;
+      };
+      return { entries, fetchLocal, get };
+    }
+
+    it('keeps it for the time the route allows and gives later images the time left', async () => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const { entries, fetchLocal, get } = route({ 'cache-control': 'public, max-age=86400' });
+
+      const first = await get(64);
+      expect(first.headers.get('x-void-image-cache')).toBe('MISS');
+      expect(first.headers.get('cache-control')).toBe('public, max-age=86400, must-revalidate');
+      expect(fetchLocal).toHaveBeenCalledTimes(1);
+      expect(entries.has(SOURCE_KEY)).toBe(true);
+      expect(entries.get(SOURCE_KEY)!.headers.get('cache-control')).toBe('public, max-age=86400');
+      expect(new Uint8Array(await entries.get(SOURCE_KEY)!.clone().arrayBuffer())).toEqual(
+        fixture('test.png'),
+      );
+
+      // Ten hours left: longer than minimumCacheTtl, so the image gets ten hours.
+      now.mockReturnValue(1_000_000 + 14 * HOUR);
+      const later = await get(128);
+      expect(later.status).toBe(200);
+      expect(later.headers.get('x-void-image-cache')).toBe('MISS');
+      expect(later.headers.get('cache-control')).toBe('public, max-age=36000, must-revalidate');
+      expect(fetchLocal).toHaveBeenCalledTimes(1);
+
+      // One hour left: minimumCacheTtl is the floor, and the source keeps its expiry.
+      now.mockReturnValue(1_000_000 + 23 * HOUR);
+      const late = await get(256);
+      expect(late.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+      expect(fetchLocal).toHaveBeenCalledTimes(1);
+
+      // Past its time the route answers again, and the new bytes are kept.
+      now.mockReturnValue(1_000_000 + 24 * HOUR);
+      const renewed = await get(384);
+      expect(renewed.headers.get('cache-control')).toBe('public, max-age=86400, must-revalidate');
+      expect(fetchLocal).toHaveBeenCalledTimes(2);
+      now.mockReturnValue(1_000_000 + 25 * HOUR);
+      await get(640);
+      expect(fetchLocal).toHaveBeenCalledTimes(2);
+    });
+
+    it.each<[string, Record<string, string> | undefined]>([
+      ['no Cache-Control', undefined],
+      ['max-age without public', { 'cache-control': 'max-age=3600' }],
+      ['public without a time', { 'cache-control': 'public' }],
+      ['max-age=0', { 'cache-control': 'public, max-age=0' }],
+      ['private', { 'cache-control': 'public, private, max-age=3600' }],
+      ['no-store', { 'cache-control': 'public, no-store, max-age=3600' }],
+      ['no-cache', { 'cache-control': 'public, no-cache, max-age=3600' }],
+      ['a cookie', { 'cache-control': 'public, max-age=3600', 'set-cookie': 'a=1' }],
+    ])('asks the route for every image when it sends %s', async (_name, headers) => {
+      const { entries, fetchLocal, get } = route(headers);
+      expect((await get(64)).status).toBe(200);
+      expect((await get(128)).status).toBe(200);
+      expect(fetchLocal).toHaveBeenCalledTimes(2);
+      expect(entries.has(SOURCE_KEY)).toBe(false);
+    });
+
+    it('keeps nothing in development, for a response that is not an image, or for a file', async () => {
+      const marked = { 'cache-control': 'public, max-age=3600' };
+      const dev = route(marked);
+      await dev.get(64, { config: config(undefined, true) });
+      expect(dev.entries.size).toBe(0);
+
+      const page = route(marked, HTML);
+      expect((await page.get(64)).status).toBe(400);
+      expect(page.entries.size).toBe(0);
+
+      // A route miss is answered by the static file.
+      const file = route();
+      file.fetchLocal.mockImplementation(async () => new Response('none', { status: 404 }));
+      const { assets } = fakeAssets({
+        '/route.png': { body: fixture('test.png'), headers: marked },
+      });
+      expect((await file.get(64, { assets })).status).toBe(200);
+      expect(file.entries.has(SOURCE_KEY)).toBe(false);
+      expect(file.entries.size).toBe(1);
+    });
+
+    it('never looks for a stored source of a file with a digest or a fingerprinted file', async () => {
+      for (const overrides of [
+        { sourceDigest: () => 'abc' },
+        { isImmutable: () => true },
+      ] satisfies Array<Partial<ImageRequestOptions>>) {
+        const { entries, fetchLocal, get } = route({ 'cache-control': 'public, max-age=3600' });
+        await get(64, overrides);
+        await get(128, overrides);
+        expect(fetchLocal).toHaveBeenCalledTimes(2);
+        expect(entries.has(SOURCE_KEY)).toBe(false);
+      }
+    });
+  });
+
   it('fails open when the cache throws and skips it in development or without waitUntil', async () => {
     const { cache, entries, failing } = fakeCache();
     failing.match = true;

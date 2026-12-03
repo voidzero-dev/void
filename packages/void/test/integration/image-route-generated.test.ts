@@ -424,7 +424,7 @@ describe('generated image through the optimizer', () => {
 
   const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
-  it('optimizes a route image, caches it by URL for the route max-age, and renders once per variant', async () => {
+  it('optimizes a route image, caches it by URL for the route max-age, and renders once for every variant', async () => {
     const before = await renders();
     const first = await optimize('/og/hello');
 
@@ -443,10 +443,15 @@ describe('generated image through the optimizer', () => {
     expect(hit.bytes).toEqual(first.bytes);
     expect((await renders()).count).toBe(cached.count);
 
-    // Another width is another entry, and the route renders again for it.
+    // Another width is another entry, made from the stored PNG: the route's
+    // one day lets the optimizer keep it, and the image gets the time left.
     const wider = await optimize('/og/hello', 128);
+    expect(wider.status).toBe(200);
     expect(wider.headers.get('x-void-image-cache')).toBe('MISS');
-    expect((await renders()).count).toBe(cached.count + 1);
+    expect((await renders()).count).toBe(cached.count);
+    const left = Number(/max-age=(\d+)/.exec(wider.headers.get('cache-control') ?? '')?.[1]);
+    expect(left).toBeGreaterThan(86_000);
+    expect(left).toBeLessThanOrEqual(86_400);
   });
 
   it('renders in the async scope of the route handler', async () => {
@@ -475,6 +480,11 @@ describe('generated image through the optimizer', () => {
     const cached = await renders();
     expect((await optimize('/badge.png?label=A')).headers.get('x-void-image-cache')).toBe('HIT');
     expect((await renders()).count).toBe(cached.count);
+
+    // Without a Cache-Control from the route nothing keeps its PNG, so
+    // another width renders again.
+    expect((await optimize('/badge.png?label=A', 128)).status).toBe(200);
+    expect((await renders()).count).toBe(cached.count + 1);
   });
 
   it('answers 404 for a path the route refuses, without the static file or a cache entry', async () => {

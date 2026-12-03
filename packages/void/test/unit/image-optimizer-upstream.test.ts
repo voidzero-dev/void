@@ -536,6 +536,33 @@ describe('loadLocalImage', () => {
       expect(renders).toBe(2);
     });
 
+    it('reports the shared cache time only for a source the application answered', async () => {
+      const headers = { 'cache-control': 'public, max-age=3600' };
+      const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+      const load = (
+        assets: { fetch: () => Promise<Response> } | undefined,
+        dispatch: () => Promise<Response>,
+      ): ReturnType<typeof loadLocalImage> =>
+        loadLocalImage(assets, '/a.png', 'https://app.test/', {
+          maximumResponseBody: 100,
+          dispatch,
+        });
+
+      const routed = await load(undefined, async () => new Response(png, { headers }));
+      expect(routed.sharedMaxAge).toBe(3600);
+
+      const unmarked = await load(undefined, async () => new Response(png));
+      expect(unmarked).not.toHaveProperty('sharedMaxAge');
+
+      // A route miss falls back to the static file, which is never stored.
+      const file = await load(
+        { fetch: async () => new Response(png, { headers }) },
+        async () => new Response('none', { status: 404 }),
+      );
+      expect(file.bytes).toEqual(png);
+      expect(file).not.toHaveProperty('sharedMaxAge');
+    });
+
     it('passes an app 404 through without assets and maps a throw to 500', async () => {
       const notFound = async (): Promise<Response> => new Response('none', { status: 404 });
       expect(

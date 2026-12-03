@@ -7,11 +7,40 @@ import { getImageExtension } from './content-type.ts';
  * so the endpoint's `minimumCacheTtl` still applies.
  */
 export function getMaxAge(cacheControl: string | null | undefined): number {
+  return maxAgeOf(parseCacheControl(cacheControl));
+}
+
+/**
+ * Seconds a shared cache may keep a response, or `0` when it may not: only
+ * `Cache-Control: public` with a positive `s-maxage` or `max-age` counts,
+ * without `private`, `no-store`, `no-cache` or a `Set-Cookie` header.
+ */
+export function getSharedMaxAge(headers: Headers): number {
+  const directives = parseCacheControl(headers.get('cache-control'));
+  if (
+    !directives.has('public') ||
+    directives.has('private') ||
+    directives.has('no-store') ||
+    directives.has('no-cache') ||
+    headers.has('set-cookie')
+  ) {
+    return 0;
+  }
+  return Math.max(0, maxAgeOf(directives));
+}
+
+function parseCacheControl(
+  cacheControl: string | null | undefined,
+): Map<string, string | undefined> {
   const directives = new Map<string, string | undefined>();
   for (const directive of cacheControl ? cacheControl.split(',') : []) {
     const [key = '', value] = directive.trim().split('=', 2);
     directives.set(key.toLowerCase(), value?.toLowerCase());
   }
+  return directives;
+}
+
+function maxAgeOf(directives: Map<string, string | undefined>): number {
   let age = directives.get('s-maxage') || directives.get('max-age') || '';
   if (age.startsWith('"') && age.endsWith('"')) {
     age = age.slice(1, -1);

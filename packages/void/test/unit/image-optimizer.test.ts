@@ -9,6 +9,7 @@ import {
   getFileNameWithExtension,
   getImageEtag,
   getMaxAge,
+  getSharedMaxAge,
   getSupportedImageFormat,
   isAnimated,
   isFreshRequest,
@@ -462,6 +463,33 @@ describe('getMaxAge', () => {
     ['private, no-store, max-age=60', 60],
   ])('reads %j as %d seconds', (header, expected) => {
     expect(getMaxAge(header)).toBe(expected);
+  });
+});
+
+describe('getSharedMaxAge', () => {
+  it.each<[string | null, number]>([
+    [null, 0],
+    ['max-age=60', 0],
+    ['s-maxage=60', 0],
+    ['public', 0],
+    ['public, max-age=0', 0],
+    ['public, max-age=foo', 0],
+    ['public, max-age=-5', 0],
+    ['public, max-age=60', 60],
+    ['PUBLIC, MAX-AGE=60', 60],
+    ['public, max-age=60, s-maxage=3600', 3600],
+    ['public, max-age=60, s-maxage=0', 0],
+    ['public, max-age=60, private', 0],
+    ['public, max-age=60, no-store', 0],
+    ['public, max-age=60, no-cache', 0],
+  ])('reads %j as %d seconds', (header, expected) => {
+    const headers = new Headers(header === null ? {} : { 'cache-control': header });
+    expect(getSharedMaxAge(headers)).toBe(expected);
+  });
+
+  it('is 0 for a response that sets a cookie', () => {
+    const headers = new Headers({ 'cache-control': 'public, max-age=60', 'set-cookie': 'a=1' });
+    expect(getSharedMaxAge(headers)).toBe(0);
   });
 });
 

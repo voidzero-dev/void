@@ -582,6 +582,8 @@ Optimized images are cached in the Cloudflare data center that served them. Resp
 
 Deploying keeps this cache. Files in `public/` and [imported files](#imported-files) are cached by their content: an unchanged file keeps its optimized images across deployments, and a file you replace is optimized again on its next request. Remote images and images that your routes serve are cached by URL, so a change behind the same URL appears once the cache time has passed. To show it sooner, give the image a new URL.
 
+Each width and format of an image is optimized separately. When one of your routes serves the image, such as a [generated image](./image-generation.md), the route would run once for each of them. To run it once, send `Cache-Control: public` with a `max-age` or `s-maxage` above zero from the route, as `OgImageResponse` does by default. Void then keeps the route's response for that time and makes the other widths and formats from it. An image made from a kept response is cached for the time that response has left, or for `images.minimumCacheTtl` if that is longer. A response with `private`, `no-store`, `no-cache`, or `Set-Cookie` is not kept.
+
 A cached image is served without loading its source again. New middleware on the source path, or a stricter source setting such as `dangerouslyAllowSVG` or `maximumResponseBody`, applies to that image once its cache time has passed. Browsers also keep the responses they have cached until those expire.
 
 ### Images served unchanged

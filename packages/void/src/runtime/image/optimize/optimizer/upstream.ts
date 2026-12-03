@@ -1,5 +1,5 @@
 import { intentionalNotFoundRequests } from '../../../../shared/intentional-not-found.ts';
-import { extractEtag } from './headers.ts';
+import { extractEtag, getSharedMaxAge } from './headers.ts';
 import {
   ImageError,
   INTERNAL_INVALID,
@@ -17,6 +17,11 @@ export type ImageUpstream = {
   cacheControl: string | null;
   /** Opaque validator: the base64url upstream `ETag`, or the SHA-256 of the bytes. */
   etag: string;
+  /**
+   * Seconds a shared cache may keep these bytes (`getSharedMaxAge`). Set only
+   * for a local source that the application answered, not a static file.
+   */
+  sharedMaxAge?: number;
 };
 
 export type ImageFetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -237,6 +242,7 @@ export async function loadLocalImage(
   const url = new URL(href, requestUrl);
   const signal = AbortSignal.timeout(options.timeoutMs ?? UPSTREAM_TIMEOUT_MS);
   let response: Response | undefined;
+  let routed = false;
   try {
     if (dispatch) {
       const source = new Request(url, { signal });
@@ -245,6 +251,7 @@ export async function loadLocalImage(
         discard(response);
         response = undefined;
       }
+      routed = response !== undefined;
     }
     if (!response) {
       if (!fetcher) {
@@ -278,10 +285,12 @@ export async function loadLocalImage(
   if (bytes.byteLength === 0) {
     throw new ImageError(400, INTERNAL_INVALID);
   }
+  const sharedMaxAge = routed ? getSharedMaxAge(response.headers) : 0;
   return {
     bytes,
     contentType: response.headers.get('content-type'),
     cacheControl: response.headers.get('cache-control'),
     etag: await extractEtag(response.headers.get('etag'), bytes),
+    ...(sharedMaxAge > 0 && { sharedMaxAge }),
   };
 }

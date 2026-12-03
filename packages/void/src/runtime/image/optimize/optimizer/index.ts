@@ -25,6 +25,7 @@ export {
   getFileNameWithExtension,
   getImageEtag,
   getMaxAge,
+  getSharedMaxAge,
   isFreshRequest,
 } from './headers.ts';
 export { ImageError } from './image-error.ts';
