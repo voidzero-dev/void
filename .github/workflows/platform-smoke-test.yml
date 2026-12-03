@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: '0 0 * * *' # daily at 8am SGT (midnight UTC)
   workflow_dispatch:
+    inputs:
+      security_audits:
+        description: Run the security audit release smoke against staging
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -25,7 +30,7 @@ jobs:
         run: test "$GITHUB_REF" = 'refs/heads/main'
 
   smoke-test:
-    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && !inputs.security_audits }}
     needs: check-ref
     runs-on: blacksmith-4vcpu-ubuntu-2404
     # Configure all three credentials in Staging. Reusable callers must declare
@@ -110,6 +115,35 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
       - name: Run smoke tests
         run: node --test-timeout=120000 --test platform/scripts/kitchen-sink-smoke-test.ts
+
+  security-audits:
+    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.security_audits }}
+    needs: check-ref
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: Staging
+    concurrency:
+      group: staging-security-audits-smoke
+      cancel-in-progress: false
+    timeout-minutes: 210
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@1b32467adbe183473499fd9d5d372c3ed9641754 # v1.18.0
+        with:
+          cache: true
+          node-version-file: .node-version
+      - run: vp run build
+      - name: Run security audit smoke test
+        run: node platform/scripts/security-smoke-test.ts
+        env:
+          SECURITY_SMOKE_API_URL: https://api.staging.void.cloud
+          SECURITY_SMOKE_CONFIRM: https://api.staging.void.cloud
+          VOID_TOKEN: ${{ secrets.VOID_TOKEN_STAGING }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
         env:
           SMOKE_URL: https://kitchen-sink.staging.void.app
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}

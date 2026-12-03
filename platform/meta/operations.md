@@ -50,7 +50,7 @@ When `platform/packages/security-scanner` changes, also before advancing `prod`:
 
 1. Run "Publish Security Scanner Images" with `gh workflow run platform-security-scanner-images.yml --ref main`.
 2. Commit the two digests from the run summary to `platform/packages/api/src/security/scanner-images.json`.
-3. After staging deploys that commit, run the security smoke test against staging: `node platform/scripts/security-smoke-test.ts` (see [its README](../scripts/security-smoke-test.md)).
+3. After staging deploys that commit, run `gh workflow run platform-smoke-test.yml --ref main -f security_audits=true` and wait for it to pass. The job needs an installation admin login token in `VOID_TOKEN_STAGING`. To run locally, see the [security smoke test README](../scripts/security-smoke-test.md).
 
 Consult the workflow files for their current inputs. Store credentials in the
 selected GitHub environment and the deployment owner's secret manager. Keep
