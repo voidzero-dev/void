@@ -566,10 +566,17 @@ export function generateVoidAuthDrizzleSchema(
   }
 
   lines.push('export const schema = {');
-  for (const [defaultModelName] of entries) {
-    lines.push(
-      `  ${JSON.stringify(defaultModelName)}: ${defaultToVariable.get(defaultModelName)},`,
-    );
+  const emittedSchemaKeys = new Set<string>();
+  for (const [defaultModelName, table] of entries) {
+    const variableName = defaultToVariable.get(defaultModelName);
+    if (!emittedSchemaKeys.has(defaultModelName)) {
+      emittedSchemaKeys.add(defaultModelName);
+      lines.push(`  ${JSON.stringify(defaultModelName)}: ${variableName},`);
+    }
+    if (table.modelName !== defaultModelName && !emittedSchemaKeys.has(table.modelName)) {
+      emittedSchemaKeys.add(table.modelName);
+      lines.push(`  ${JSON.stringify(table.modelName)}: ${variableName},`);
+    }
   }
   lines.push(
     '} as const;',

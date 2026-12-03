@@ -1,3 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { betterAuth } from 'better-auth';
+import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { twoFactor } from 'better-auth/plugins/two-factor';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   generateVoidAuthDatabaseModule,
@@ -347,5 +355,50 @@ describe('Better Auth Drizzle codegen', () => {
     expect(code).not.toContain('export const __voidAuthDatabase = drizzleAdapter(__voidDb');
     expect(code).not.toContain('import pg from');
     expect(code).not.toContain('first-primary');
+  });
+
+  it('exports custom modelName keys in schema so Better Auth drizzleAdapter resolves custom plugin and core table names', async () => {
+    const userConfig = {
+      user: { modelName: 'members' },
+      plugins: [twoFactor({ twoFactorTable: 'two_factor' })],
+    };
+    const code = generateVoidAuthDrizzleSchema({
+      dialect: 'postgresql',
+      providers: null,
+      userConfig,
+    });
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'void-auth-drizzle-modelname-'));
+    try {
+      const schemaPath = join(tempRoot, 'schema.mjs');
+      writeFileSync(
+        schemaPath,
+        stripTypeScriptTypes(
+          code.replace(
+            '"void/schema-pg"',
+            JSON.stringify(import.meta.resolve('drizzle-orm/pg-core')),
+          ),
+        ),
+      );
+      const { schema } = (await import(pathToFileURL(schemaPath).href)) as {
+        schema: Record<string, unknown>;
+      };
+
+      expect(schema).toHaveProperty('user');
+      expect(schema).toHaveProperty('members', schema.user);
+      expect(schema).toHaveProperty('twoFactor');
+      expect(schema).toHaveProperty('two_factor', schema.twoFactor);
+
+      const auth = betterAuth({
+        baseURL: 'https://example.invalid',
+        secret: 'test-only-secret-test-only-secret-0123456789',
+        database: drizzleAdapter({}, { provider: 'pg', schema }),
+        rateLimit: { enabled: false },
+        ...userConfig,
+      });
+      await expect(auth.api.getSession({ headers: new Headers() })).resolves.toBeNull();
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });
