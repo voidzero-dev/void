@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { drizzleKitBin } from '../../src/cli/yarn-pnp.ts';
 
 const mockGetToken = vi.fn<() => string | null>(() => null);
 const mockReadProjectConfig = vi.fn<() => { projectId: string; slug: string } | null>(() => null);
@@ -56,7 +57,8 @@ vi.mock('../../src/drizzle/config.ts', () => ({
 }));
 
 // Mock execFileSync (used by runDrizzleKit) so no child process is spawned.
-const mockExecFileSync = vi.fn<() => void>(() => undefined);
+const mockExecFileSync =
+  vi.fn<(file: string, args: Array<string>, options: { cwd: string; stdio: string }) => void>();
 
 vi.mock('node:child_process', () => ({
   execFileSync: (...args: Array<unknown>) =>
@@ -81,7 +83,7 @@ const roots: Array<string> = [];
 
 function expectDrizzleKitRunWithPrivateConfig(command: 'push' | 'studio'): void {
   expect(mockExecFileSync).toHaveBeenCalledTimes(1);
-  const cliArgs = (mockExecFileSync.mock.calls[0] as unknown as [string, Array<string>])[1];
+  const [, cliArgs] = mockExecFileSync.mock.calls[0];
   expect(cliArgs.slice(1)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
 }
 
@@ -295,5 +297,75 @@ describe('void db studio and push (local)', () => {
     );
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expectDrizzleKitRunWithPrivateConfig('push');
+  });
+  it('wraps terminal pushes and keeps the direct command for piped stdin', async () => {
+    const root = createProjectRoot();
+    const stdin = { isTTY: false };
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
+    const args = [drizzleKitBin, 'push', '--config', join(root, '.void', 'drizzle.config.json')];
+    const options = { cwd: root, stdio: 'inherit' };
+
+    await runDbCommand(root, { action: 'push' });
+    expect(mockExecFileSync).toHaveBeenLastCalledWith(process.execPath, args, options);
+
+    stdin.isTTY = true;
+    await runDbCommand(root, { action: 'push' });
+    expect(mockExecFileSync).toHaveBeenLastCalledWith(
+      process.execPath,
+      ['--input-type=commonjs', '--eval', expect.any(String), '--', ...args],
+      options,
+    );
+  });
+
+  it.each([
+    { label: 'Escape', key: { name: 'escape', sequence: '\u001b' }, cancels: true },
+    {
+      label: 'Escape then Enter',
+      key: { name: 'return', sequence: '\u001b\r', meta: true },
+      cancels: true,
+    },
+    {
+      label: 'Escape then Down',
+      key: { name: 'down', sequence: '\u001b\u001b[B', code: '[B' },
+      cancels: true,
+    },
+    { label: 'Down', key: { name: 'down', sequence: '\u001b[B', code: '[B' }, cancels: false },
+  ])('handles $label during a terminal prompt', async ({ key, cancels }) => {
+    const root = createProjectRoot();
+    const kit = join(root, 'fake-kit.cjs');
+    writeFileSync(
+      kit,
+      [
+        'const [key, raw] = process.argv.slice(-2);',
+        'const { stdin } = process;',
+        'stdin.setRawMode = (value) => {',
+        '  stdin.isRaw = value;',
+        '  if (!value) console.log("raw mode off");',
+        '};',
+        'if (raw === "true") stdin.setRawMode(true);',
+        'stdin.on("keypress", () => console.log("applied"));',
+        'stdin.emit("keypress", undefined, JSON.parse(key));',
+      ].join('\n'),
+    );
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue({ isTTY: true } as typeof process.stdin);
+    await runDbCommand(root, { action: 'push' });
+
+    const [executable, args] = mockExecFileSync.mock.calls[0];
+    const childArgs = args.map((arg) => (arg === drizzleKitBin ? kit : arg));
+    const { spawnSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const options = { cwd: root, encoding: 'utf8' as const, timeout: 5000 };
+    const keyData = JSON.stringify(key);
+    const inactive = spawnSync(executable, [...childArgs, keyData, 'false'], options);
+    expect(inactive.error).toBeUndefined();
+    expect(inactive.status, inactive.stderr).toBe(0);
+    expect(inactive.stdout).toMatch(/^applied\r?\n$/);
+
+    const active = spawnSync(executable, [...childArgs, keyData, 'true'], options);
+    expect(active.error).toBeUndefined();
+    expect(active.stdout.replaceAll('\r\n', '\n')).toBe(
+      cancels ? 'raw mode off\n\u001b[?25h\nDatabase schema push cancelled.\n' : 'applied\n',
+    );
+    expect(active.status, active.stderr).toBe(cancels ? 1 : 0);
   });
 });
