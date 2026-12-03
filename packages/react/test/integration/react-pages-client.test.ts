@@ -30,6 +30,7 @@ declare global {
   interface Window {
     __SPA_MARKER?: boolean;
     __visitAwaitObserved?: string | null;
+    __visitAwaitRenders?: number;
     __hashNavigationReady?: boolean;
     __headRefs?: {
       font: Element | null;
@@ -537,6 +538,38 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       }
     },
   );
+
+  it('keeps the current page from re-rendering while a visit loads', async () => {
+    const page = await newPage();
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    try {
+      await page.route('**/users', async (route) => {
+        if (route.request().headers().accept === 'application/json') {
+          await released;
+        }
+        await route.continue();
+      });
+      await page.goto(BASE + '/visit-await');
+      await waitForHydration(page);
+      const renders = await page.evaluate(() => window.__visitAwaitRenders);
+
+      await page.click('nav a[href="/users"]');
+      await page.waitForSelector('nav a[href="/users"][data-void-pending]');
+      expect(await page.evaluate(() => window.__visitAwaitRenders)).toBe(renders);
+
+      release();
+      await page.waitForFunction(() =>
+        document.querySelector('h1')?.textContent?.includes('Users'),
+      );
+    } finally {
+      release();
+      await page.context().close();
+    }
+  });
 
   it('router.visit works from an initial layout effect', async () => {
     const page = await newPage();
