@@ -2,7 +2,16 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { html } from '../../src/runtime/html.ts';
 import { ImageResponse } from '../../src/runtime/image/generate/image-response.ts';
@@ -12,6 +21,7 @@ import {
   loadLocalImage,
 } from '../../src/runtime/image/optimize/optimizer/index.ts';
 import type { RemoteImageOptions } from '../../src/runtime/image/optimize/optimizer/index.ts';
+import { UsageLimit } from '../../src/runtime/limits/index.ts';
 
 const UPSTREAM_INVALID = '"url" parameter is valid but upstream response is invalid';
 const UPSTREAM_TIMED_OUT = '"url" parameter is valid but upstream response timed out';
@@ -46,6 +56,10 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', resolve);
   });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -561,6 +575,67 @@ describe('loadLocalImage', () => {
       );
       expect(file.bytes).toEqual(png);
       expect(file).not.toHaveProperty('sharedMaxAge');
+    });
+
+    it('keeps a usage limit as 429 with Retry-After, however the source reports it', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:00:00Z'));
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const limit = (): UsageLimit =>
+        new UsageLimit({
+          resource: 'browser',
+          reason: 'rate_limit',
+          message: 'Browser Run is rate limited.',
+          retryAt: '2026-01-01T00:00:42Z',
+        });
+      const load = (dispatch: () => Promise<Response>): Promise<unknown> =>
+        loadLocalImage(undefined, '/og.png', 'https://app.test/', {
+          maximumResponseBody: 100,
+          dispatch,
+        }).then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+      const limited = { statusCode: 429, message: INTERNAL_INVALID, retryAfter: '42' };
+
+      // The render starts when the body is read and fails with the limit.
+      const lazy = await load(
+        async () =>
+          new ImageResponse(html`<b>og</b>`, {
+            width: 320,
+            height: 64,
+            renderer: async () => {
+              throw limit();
+            },
+          }),
+      );
+      expect(lazy).toBeInstanceOf(ImageError);
+      expect(lazy).toMatchObject(limited);
+
+      // The route awaited the render, and Void answered 429 for the limit.
+      expect(await load(async () => limit().response())).toMatchObject(limited);
+
+      // The application let the limit escape.
+      expect(
+        await load(async () => {
+          throw limit();
+        }),
+      ).toMatchObject(limited);
+
+      // Any 429 keeps its Retry-After; other statuses do not get one.
+      const plain = await load(async () => new Response('slow down', { status: 429 }));
+      expect(plain).toMatchObject({
+        statusCode: 429,
+        message: INTERNAL_INVALID,
+        retryAfter: undefined,
+      });
+      const unavailable = await load(
+        async () => new Response('down', { status: 503, headers: { 'retry-after': '5' } }),
+      );
+      expect(unavailable).toMatchObject({
+        statusCode: 503,
+        message: INTERNAL_INVALID,
+        retryAfter: undefined,
+      });
     });
 
     it('passes an app 404 through without assets and maps a throw to 500', async () => {

@@ -52,7 +52,7 @@ export const examples = {
     description: 'Optimize a PNG that a route draws with ImageResponse.',
     code: `// routes/og/[slug].ts\nreturn new OgImageResponse(html\`<h1>\${card.title}</h1>\`, OG_SIZE);\n\n// In a page\n<Image src="/og/lake" alt={alt} {...OG_SIZE} />\n<Image src={\`/badge/\${label}\`} alt={alt} {...BADGE_SIZE} />`,
     expected:
-      'The optimizer requests the route like a visitor without cookies and converts its PNG. Compare the bytes with the route’s own response. In a build, a repeated request is a cache HIT and the route does not render again; each new width or format renders once more.',
+      'The optimizer requests the route like a visitor without cookies and converts its PNG. Compare the bytes with the route’s own response. In a build, a repeated request is a cache HIT and the route does not render again; a new width or format is a cache MISS that reuses the route’s PNG while the route’s Cache-Control keeps it fresh.',
   },
 } satisfies Record<string, Example>;
 

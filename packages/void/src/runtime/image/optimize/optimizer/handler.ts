@@ -512,7 +512,10 @@ export async function handleImageRequest(
     return respond(request, params.href, result, isStatic, 'MISS', config);
   } catch (error) {
     if (error instanceof ImageError) {
-      return text(error.statusCode, error.message);
+      return new Response(error.message, {
+        status: error.statusCode,
+        headers: error.retryAfter ? { 'Retry-After': error.retryAfter } : undefined,
+      });
     }
     throw error;
   }

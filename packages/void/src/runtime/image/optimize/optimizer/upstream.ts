@@ -1,4 +1,5 @@
 import { intentionalNotFoundRequests } from '../../../../shared/intentional-not-found.ts';
+import { asUsageLimit } from '../../../limits/index.ts';
 import { extractEtag, getSharedMaxAge } from './headers.ts';
 import {
   ImageError,
@@ -218,6 +219,17 @@ function withTimeout<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
+ * `429` with the limit's `Retry-After` when a source failed with a usage
+ * limit, such as a generated image that reached the Browser Run rate limit.
+ */
+function usageLimitError(error: unknown): ImageError | undefined {
+  const limit = asUsageLimit(error);
+  return limit
+    ? new ImageError(429, INTERNAL_INVALID, limit.response().headers.get('retry-after'))
+    : undefined;
+}
+
+/**
  * Load a local source with an empty header set (`GET`, no cookies or
  * conditional headers), like Next.js's internal image request, within the
  * same timeout as a remote source (`504`).
@@ -227,6 +239,10 @@ function withTimeout<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  * route miss falls back to the static assets. Any other non-2xx answer (a
  * middleware `401`, a redirect) fails with its status. Without `dispatch`,
  * the static assets binding is read directly.
+ *
+ * A usage limit stays a `429` with its `Retry-After`, whether the
+ * application answered with it or the body failed with it while it was read
+ * (an `ImageResponse` renders then).
  */
 export async function loadLocalImage(
   assets: AssetFetcher | undefined,
@@ -260,11 +276,17 @@ export async function loadLocalImage(
       response = await withTimeout(fetcher.fetch(new Request(url, { signal })), signal);
     }
   } catch (error) {
-    throw error instanceof ImageError ? error : new ImageError(500, UPSTREAM_INVALID);
+    throw error instanceof ImageError
+      ? error
+      : (usageLimitError(error) ?? new ImageError(500, UPSTREAM_INVALID));
   }
   if (response.status < 200 || response.status > 299) {
     discard(response);
-    throw new ImageError(response.status, INTERNAL_INVALID);
+    throw new ImageError(
+      response.status,
+      INTERNAL_INVALID,
+      response.status === 429 ? response.headers.get('retry-after') : undefined,
+    );
   }
   let bytes: Uint8Array<ArrayBuffer>;
   try {
@@ -272,6 +294,10 @@ export async function loadLocalImage(
   } catch (error) {
     if (error instanceof ImageError) {
       throw error;
+    }
+    const limited = usageLimitError(error);
+    if (limited) {
+      throw limited;
     }
     if (signal.aborted) {
       throw new ImageError(504, UPSTREAM_TIMED_OUT);

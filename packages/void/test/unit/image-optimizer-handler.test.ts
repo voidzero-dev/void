@@ -521,6 +521,30 @@ describe('handleImageRequest', () => {
     expect(sourceDigest).toHaveBeenLastCalledWith('/test.png');
   });
 
+  it('answers 429 with Retry-After for a route that hit a usage limit and caches nothing', async () => {
+    const { cache, entries } = fakeCache();
+    const tasks = background();
+    const fetchLocal = vi.fn(
+      async (_source: Request) =>
+        new Response('{}', { status: 429, headers: { 'retry-after': '42' } }),
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await run(request('url=%2Fog.png&w=64&q=75'), {
+        cache,
+        waitUntil: tasks.waitUntil,
+        fetchLocal,
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('retry-after')).toBe('42');
+      expect(await response.text()).toBe(
+        '"url" parameter is valid but internal response is invalid',
+      );
+    }
+    await tasks.settled();
+    expect(fetchLocal).toHaveBeenCalledTimes(2);
+    expect(entries.size).toBe(0);
+  });
+
   describe('source of a route image', () => {
     const SOURCE_KEY = 'https://app.test/_void/image?url=%2Froute.png&__void_img_source=2';
     const HOUR = 3_600_000;

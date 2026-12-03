@@ -138,12 +138,20 @@ beforeAll(async () => {
     `import { AsyncLocalStorage } from 'node:async_hooks';
 export { html } from ${JSON.stringify(runtimeSource('html.ts'))};
 export { ImageResponse, OgImageResponse } from ${JSON.stringify(runtimeSource('image/generate/image-response.ts'))};
+import { UsageLimit } from ${JSON.stringify(runtimeSource('limits/index.ts'))};
+export const limit = () => new UsageLimit({
+  resource: 'browser',
+  reason: 'rate_limit',
+  message: 'Browser Run is rate limited.',
+  retryAt: new Date(Date.now() + 60_000).toISOString(),
+});
 export const scope = new AsyncLocalStorage();
 export const renders = { count: 0, scopes: [] };
 export const renderer = (c) => async () => {
   renders.count++;
   renders.scopes.push(scope.getStore() ?? null);
   if (c.req.path === '/og/broken') throw new Error('render failed');
+  if (c.req.path === '/og/limited') throw limit();
   const png = await c.env.ASSETS.fetch(new Request(new URL('/hero.png', c.req.url)));
   return new Uint8Array(await png.arrayBuffer());
 };
@@ -151,10 +159,12 @@ export const renderer = (c) => async () => {
   );
   writeFileSync(
     join(routes, 'og', '[slug].ts'),
-    `import { html, OgImageResponse, renderer, scope } from ${JSON.stringify(state)};
+    `import { html, limit, OgImageResponse, renderer, scope } from ${JSON.stringify(state)};
 export function GET(c) {
   const slug = c.req.param('slug');
   if (slug === 'missing') return c.notFound();
+  // As \`await renderOgImage()\` does when the limit is reached.
+  if (slug === 'limited-early') throw limit();
   return scope.run(slug, () => new OgImageResponse(html\`<h1>\${slug}</h1>\`, { renderer: renderer(c) }));
 }
 `,
@@ -510,5 +520,25 @@ describe('generated image through the optimizer', () => {
       );
     }
     expect((await renders()).count).toBe(before.count + 2);
+  });
+
+  it.each([
+    ['fails with a usage limit while it renders', '/og/limited', 1],
+    ['answers 429 for a usage limit', '/og/limited-early', 0],
+  ])('answers 429 with Retry-After when the route %s', async (_name, source, rendersPerRequest) => {
+    const before = await renders();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await optimize(source);
+      expect(response.status).toBe(429);
+      expect(text(response.bytes)).toBe(
+        '"url" parameter is valid but internal response is invalid',
+      );
+      const retryAfter = Number(response.headers.get('retry-after'));
+      expect(retryAfter).toBeGreaterThan(0);
+      expect(retryAfter).toBeLessThanOrEqual(60);
+      expect(response.headers.get('x-void-image-cache')).toBeNull();
+    }
+    // Nothing remembers the failure: each request asks the route again.
+    expect((await renders()).count).toBe(before.count + 2 * rendersPerRequest);
   });
 });

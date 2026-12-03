@@ -4,11 +4,16 @@
  */
 export class ImageError extends Error {
   readonly statusCode: number;
+  /** `Retry-After` for the answer, when a local source hit a usage limit (`429`). */
+  readonly retryAfter?: string;
 
-  constructor(statusCode: number, message: string) {
+  constructor(statusCode: number, message: string, retryAfter?: string | null) {
     super(message);
     this.name = 'ImageError';
     this.statusCode = statusCode >= 400 ? statusCode : 500;
+    if (retryAfter) {
+      this.retryAfter = retryAfter;
+    }
   }
 }
 
