@@ -97,11 +97,14 @@ function usesImageExports(
         if (conservativeNamespace) {
           return true;
         }
-        // `ns.Image`, `<ns.Image />`, `ns.getImageProps(...)`.
-        // Identifiers need only `$` escaped.
+        // `ns.Image`, `<ns.Image />`, `ns.getImageProps(...)`, `{...ns.getImageProps(...)}`,
+        // but not `other.ns.Image`. Identifiers need only `$` escaped.
         const members = [...names].join('|');
         const local = entry.localName.value.replaceAll('$', String.raw`\$`);
-        if (new RegExp(String.raw`(?<![\w$.])${local}\s*\.\s*(?:${members})(?![\w$])`).test(code)) {
+        const use = new RegExp(
+          String.raw`(?<![\w$]|(?<!\.\.)\.)${local}\s*\.\s*(?:${members})(?![\w$])`,
+        );
+        if (use.test(code)) {
           return true;
         }
       }
@@ -148,8 +151,16 @@ function isEnv(node: AstNode | undefined): boolean {
  * Infer which Cloudflare bindings a source file uses.
  *
  * Read Vite's module metadata, then walk the AST for CommonJS imports or env bindings.
+ *
+ * `namespaceScope` is the text in which a namespace import of an image
+ * module can be used: the whole file for a Vue or Svelte script block, whose
+ * imports the template and the other script block also see.
  */
-export function inferBindingsFromSource(code: string, filename: string): InferredBindings {
+export function inferBindingsFromSource(
+  code: string,
+  filename: string,
+  namespaceScope: string = code,
+): InferredBindings {
   const result: InferredBindings = {
     needsD1: false,
     needsKV: false,
@@ -244,7 +255,7 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     }
   }
 
-  if (usesImageExports(parsed, code, imageExportNames)) {
+  if (usesImageExports(parsed, namespaceScope, imageExportNames)) {
     result.usesImageOptimizer = true;
   }
   // Keep Browser Run inference for generation callers that alias or destructure the namespace.

@@ -665,6 +665,92 @@ export const prerender = true;
     }
   });
 
+  it.each([
+    [
+      'a Vue component tag',
+      'index.vue',
+      `<script setup lang="ts">
+import * as UI from '@void/vue';
+</script>
+
+<template>
+  <UI.Image src="/hero.png" alt="" :width="64" :height="64" />
+</template>
+`,
+    ],
+    [
+      'a Svelte component tag',
+      'index.svelte',
+      `<script module lang="ts">
+  import * as UI from '@void/svelte';
+</script>
+
+<UI.Image src="/hero.png" alt="" width={64} height={64} />
+`,
+    ],
+    [
+      'a Vue template expression',
+      'index.vue',
+      `<script setup lang="ts">
+import * as UI from '@void/vue';
+</script>
+
+<template>
+  <img v-bind="UI.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 }).props" />
+</template>
+`,
+    ],
+    [
+      'a Svelte markup expression',
+      'index.svelte',
+      `<script lang="ts">
+  import * as UI from '@void/svelte';
+</script>
+
+<img {...UI.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 }).props} />
+`,
+    ],
+  ])('reads an image export of a namespace import used in %s', (_name, file, code) => {
+    const root = createTempRoot();
+    writePage(root, file, code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it.each([
+    [
+      'index.vue',
+      `<script setup lang="ts">
+import * as UI from '@void/vue';
+</script>
+
+<template>
+  <UI.Link href="/images">Images</UI.Link>
+</template>
+`,
+    ],
+    [
+      'index.svelte',
+      `<script lang="ts">
+  import * as UI from '@void/svelte';
+</script>
+
+<UI.Link href="/images">Images</UI.Link>
+`,
+    ],
+  ])('ignores a namespace import whose image exports %s does not use', (file, code) => {
+    const root = createTempRoot();
+    writePage(root, file, code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: false,
+      usesImageOptimizer: false,
+    });
+  });
+
   it('infers no other bindings from Vue and Svelte files', () => {
     const root = createTempRoot();
     writePage(

@@ -138,7 +138,9 @@ function extractAstroFrontmatter(code: string): string {
 /**
  * Infer one source file. `.astro` files are read from their frontmatter.
  * Vue and Svelte `<script>` blocks are read for image usage only, so other
- * bindings are still inferred from `.ts`/`.js` modules alone.
+ * bindings are still inferred from `.ts`/`.js` modules alone. A namespace
+ * import there counts when the file uses one of its image exports anywhere,
+ * such as `<UI.Image>` in the template.
  */
 export function inferBindingsFromFile(file: string, code: string): InferredBindings {
   const filename = file.split('/').pop() ?? 'unknown.ts';
@@ -148,7 +150,7 @@ export function inferBindingsFromFile(file: string, code: string): InferredBindi
       return mergeBindings([]);
     }
     const blocks = scriptBlocks(code, filename).map((block) =>
-      inferBindingsFromSource(block.source, block.filename),
+      inferBindingsFromSource(block.source, block.filename, code),
     );
     const merged = mergeBindings(blocks);
     return {
