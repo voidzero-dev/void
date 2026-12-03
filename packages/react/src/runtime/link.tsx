@@ -27,7 +27,7 @@ import type {
   LinkStatusOptions,
 } from 'void/pages-client';
 import { RouterContext } from './context.ts';
-import { useLinkPending } from './navigation-store.ts';
+import { useNavigation } from './use-navigation.ts';
 
 type CommonProps = BaseLinkProps & {
   children?: ReactNode | ((status: LinkStatus) => ReactNode);
@@ -51,12 +51,25 @@ export function useLinkStatus(
     () => matchResolvedLink(router, resolveLink({ href, method, data }), activeMatch),
     [activeMatch, data, href, method, router],
   );
-  return useStableLinkStatus(status, useLinkPending(status));
+  return useMatchedLinkStatus(status);
 }
 
 /** Keeps one object per status value so memoized children and effects skip unchanged updates. */
-function useStableLinkStatus({ current, active }: LinkStatusMatch, pending: boolean): LinkStatus {
+function useMatchedLinkStatus(match: LinkStatusMatch): LinkStatus {
+  const { current, active } = match;
+  const pending = match.pending(useNavigation());
   return useMemo(() => ({ current, active, pending }), [active, current, pending]);
+}
+
+function LinkContent({
+  match,
+  render,
+}: {
+  match: LinkStatusMatch;
+  render: (status: LinkStatus) => JSX.Element;
+}): JSX.Element {
+  const status = useMatchedLinkStatus(match);
+  return useMemo(() => render(status), [render, status]);
 }
 
 export function Link({
@@ -102,8 +115,6 @@ export function Link({
     () => matchResolvedLink(router, link, activeMatch),
     [activeMatch, link, router],
   );
-  const status = useStableLinkStatus(statusMatch, useLinkPending(statusMatch));
-  const attributes = linkStatusAttributes(status);
   const hoverDelay = router?._hoverDelay ?? 75;
 
   const doPrefetch = useCallback(
@@ -268,32 +279,40 @@ export function Link({
     [style],
   );
 
-  const content = typeof children === 'function' ? children(status) : children;
-  if (link.isGet) {
-    return (
-      <a
-        ref={setElementRef}
-        href={link.href}
-        style={resolvedStyle}
-        {...attributes}
-        {...rest}
-        {...eventHandlers}
-      >
-        {content}
-      </a>
-    );
-  }
-
   return (
-    <button
-      ref={setElementRef}
-      type="button"
-      style={resolvedStyle}
-      {...attributes}
-      {...rest}
-      {...eventHandlers}
-    >
-      {content}
-    </button>
+    <LinkContent
+      match={statusMatch}
+      render={(status) => {
+        const attributes = linkStatusAttributes(status);
+        const content = typeof children === 'function' ? children(status) : children;
+        if (link.isGet) {
+          return (
+            <a
+              ref={setElementRef}
+              href={link.href}
+              style={resolvedStyle}
+              {...attributes}
+              {...rest}
+              {...eventHandlers}
+            >
+              {content}
+            </a>
+          );
+        }
+
+        return (
+          <button
+            ref={setElementRef}
+            type="button"
+            style={resolvedStyle}
+            {...attributes}
+            {...rest}
+            {...eventHandlers}
+          >
+            {content}
+          </button>
+        );
+      }}
+    />
   );
 }

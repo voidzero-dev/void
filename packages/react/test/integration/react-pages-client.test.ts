@@ -210,6 +210,41 @@ beforeAll(async () => {
   REACT_PAGES_ROOT = fixture.root;
   REACT_PAGES_LAYOUT = join(REACT_PAGES_ROOT, 'pages/layout.tsx');
   LATE_WORKER_DEPS_ROOT = join(REACT_PAGES_ROOT, 'node_modules/@void-repro');
+  const statusFixture = join(REACT_PAGES_ROOT, 'pages/navigation-status');
+  mkdirSync(statusFixture);
+  writeFileSync(
+    join(statusFixture, 'index.tsx'),
+    'export default function Page() { return null; }',
+  );
+  writeFileSync(
+    join(statusFixture, 'next.tsx'),
+    'export default function Page() { return <h1>Arrived</h1>; }',
+  );
+  writeFileSync(
+    join(statusFixture, 'layout.tsx'),
+    `
+import { useLayoutEffect, useRef } from 'react';
+import { Link, NavigationContext, useLinkStatus, useNavigation, useRouter } from '@void/react';
+const href = '/navigation-status/next';
+function Reader({ id }: { id: string }) {
+  const { state } = useNavigation();
+  const { pending } = useLinkStatus(href);
+  const commits = useRef<HTMLOutputElement>(null);
+  useLayoutEffect(() => {
+    commits.current!.textContent += state + '/' + pending + ' ';
+  }, [state, pending]);
+  return <section id={id}><output ref={commits} /><Link href={href} prefetch={false}>
+    {({ pending }) => pending ? 'pending' : 'idle'}
+  </Link></section>;
+}
+export default function Layout({ children }: { children: React.ReactNode }) {
+  const url = useRouter().url;
+  return <><Reader id="outer" /><NavigationContext.Provider
+    value={{ state: 'loading', method: 'GET', location: new URL(href, url) }}>
+    <Reader id="scoped" />
+  </NavigationContext.Provider>{children}</>;
+}`,
+  );
   browser = await launchPagesBrowser();
 });
 
@@ -565,6 +600,39 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       await page.waitForFunction(() =>
         document.querySelector('h1')?.textContent?.includes('Users'),
       );
+    } finally {
+      release();
+      await page.context().close();
+    }
+  });
+
+  it('hydrates scoped Links and commits pending status together with navigation', async () => {
+    const page = await newPage();
+    const errors: Array<string> = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    let release = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await page.route('**/navigation-status/next', async (route) => {
+        await waiting;
+        await route.continue();
+      });
+      await page.goto(BASE + '/navigation-status');
+      await waitForHydration(page);
+      expect(await page.locator('#scoped a').textContent()).toBe('pending');
+      expect(await page.locator('#outer a').textContent()).toBe('idle');
+      expect(errors).toEqual([]);
+      await page.click('#outer a');
+      await page.waitForSelector('#outer a[data-void-pending]');
+      const commits = await page.locator('#outer output').textContent();
+      expect(commits).toContain('loading/true');
+      expect(commits).not.toContain('loading/false');
+      release();
+      await page.waitForURL('**/navigation-status/next');
+      await page.waitForSelector('#outer a:not([data-void-pending])');
+      expect(await page.locator('#outer output').textContent()).not.toContain('idle/true');
     } finally {
       release();
       await page.context().close();

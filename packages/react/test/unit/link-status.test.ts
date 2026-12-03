@@ -1,18 +1,18 @@
 // @vitest-environment happy-dom
 
-import { act, createElement } from 'react';
+import { act, createElement, Fragment, useLayoutEffect } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import type { LinkStatus, NavigationState } from 'void/pages-client';
-import { NavigationContext, RouterContext } from '../../src/runtime/context.ts';
+import {
+  NavigationContext,
+  RouterContext,
+  RouterNavigationContext,
+} from '../../src/runtime/context.ts';
 import { Link, useLinkStatus } from '../../src/runtime/link.tsx';
 import type { LinkProps } from '../../src/runtime/link.tsx';
-import {
-  createNavigationStore,
-  LinkNavigationContext,
-} from '../../src/runtime/navigation-store.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,14 +64,16 @@ it('keeps the status object until current, active or pending changes', () => {
   }
 });
 
-it('re-renders only the Links whose pending state a visit changes', () => {
+it('re-renders only the Link contents whose pending state a visit changes', () => {
   const router = createSsrRouter('/posts');
-  const store = createNavigationStore(idleNavigationState());
   const hrefs = ['/posts/1', '/posts/2', '/posts/3'];
   const renders = new Map<string, number>();
   const hookStatuses: Array<LinkStatus> = [];
   function PendingProbe() {
-    hookStatuses.push(useLinkStatus('/posts/2'));
+    const status = useLinkStatus('/posts/2');
+    useLayoutEffect(() => {
+      hookStatuses.push(status);
+    }, [status]);
     return null;
   }
   const countedLink = (href: string): LinkProps => ({
@@ -85,34 +87,30 @@ it('re-renders only the Links whose pending state a visit changes', () => {
   const root = createRoot(container);
   const pendingHrefs = () =>
     Array.from(container.querySelectorAll('[data-void-pending]'), (el) => el.getAttribute('href'));
-  try {
+  const contents = createElement(
+    Fragment,
+    null,
+    createElement(PendingProbe),
+    hrefs.map((href) => createElement(Link, { key: href, ...countedLink(href) })),
+  );
+  const render = (navigation: NavigationState) =>
     act(() => {
       root.render(
         createElement(
           RouterContext.Provider,
           { value: router },
-          createElement(
-            LinkNavigationContext.Provider,
-            { value: store },
-            createElement(PendingProbe),
-            hrefs.map((href) => createElement(Link, { key: href, ...countedLink(href) })),
-          ),
+          createElement(NavigationContext.Provider, { value: navigation }, contents),
         ),
       );
     });
-
-    act(() => {
-      store.set({ state: 'loading', location: new URL('/posts/2', router.url), method: 'GET' });
-    });
+  try {
+    render(idleNavigationState());
+    render({ state: 'loading', location: new URL('/posts/2', router.url), method: 'GET' });
     expect(pendingHrefs()).toEqual(['/posts/2']);
     expect(Object.fromEntries(renders)).toEqual({ '/posts/1': 1, '/posts/2': 2, '/posts/3': 1 });
 
-    act(() => {
-      store.set({ state: 'loading', location: new URL('/posts/3', router.url), method: 'GET' });
-    });
-    act(() => {
-      store.set(idleNavigationState());
-    });
+    render({ state: 'loading', location: new URL('/posts/3', router.url), method: 'GET' });
+    render(idleNavigationState());
     expect(pendingHrefs()).toEqual([]);
     expect(Object.fromEntries(renders)).toEqual({ '/posts/1': 1, '/posts/2': 3, '/posts/3': 3 });
     expect(hookStatuses.map((status) => status.pending)).toEqual([false, true, false]);
@@ -128,11 +126,11 @@ it('hydrates Links as the server rendered them while a visit is loading', () => 
   container.innerHTML = renderToString(
     createElement(RouterContext.Provider, { value: router }, createElement(Link, props)),
   );
-  const store = createNavigationStore({
+  const navigation: NavigationState = {
     state: 'loading',
     location: new URL('/posts/2', router.url),
     method: 'GET',
-  });
+  };
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
   const recoverableErrors: Array<unknown> = [];
   let root: ReturnType<typeof hydrateRoot> | undefined;
@@ -144,9 +142,13 @@ it('hydrates Links as the server rendered them while a visit is loading', () => 
           RouterContext.Provider,
           { value: router },
           createElement(
-            LinkNavigationContext.Provider,
-            { value: store },
-            createElement(Link, props),
+            RouterNavigationContext.Provider,
+            { value: navigation },
+            createElement(
+              NavigationContext.Provider,
+              { value: navigation },
+              createElement(Link, props),
+            ),
           ),
         ),
         { onRecoverableError: (error) => recoverableErrors.push(error) },

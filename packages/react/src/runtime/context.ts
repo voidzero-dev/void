@@ -18,6 +18,10 @@ export const ParamsContext: Context<Record<string, string> | null> = createConte
 export const RouterContext: Context<VoidRouter | null> = createContext<VoidRouter | null>(null);
 export const NavigationContext: Context<NavigationState> =
   createContext<NavigationState>(idleNavigationState());
+// Identifies the router's own value when a server-rendered subtree hydrates during a visit.
+export const RouterNavigationContext: Context<NavigationState | null> =
+  createContext<NavigationState | null>(null);
+
 // Island renderers provide the page's Markdown frontmatter above its layouts.
 // The `@void/md` runtime re-exports this context for `useFrontmatter()`.
 export const FrontmatterContext: Context<Record<string, unknown>> = createContext<

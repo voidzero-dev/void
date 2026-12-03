@@ -41,12 +41,12 @@ import { setActionRouter } from './action.ts';
 import {
   ErrorsContext,
   NavigationContext,
+  RouterNavigationContext,
   ParamsContext,
   RouterContext,
   SharedContext,
 } from './context.ts';
 import { DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
-import { createNavigationStore, LinkNavigationContext } from './navigation-store.ts';
 import { PageErrorBoundary } from './PageErrorBoundary.tsx';
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
@@ -528,8 +528,23 @@ function App({
     navigation: idleNavigationState(),
   });
   const [isTransitionPending, startTransition] = useTransition();
-  const [navigationStore] = useState(() => createNavigationStore(idleNavigationState()));
-  const [linkNavigationStore] = useState(() => createNavigationStore(idleNavigationState()));
+  const [navigationStore] = useState(() => {
+    let snapshot = idleNavigationState();
+    const listeners = new Set<() => void>();
+    return {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      set(navigation: NavigationState) {
+        snapshot = navigation;
+        for (const listener of listeners) {
+          listener();
+        }
+      },
+    };
+  });
   const lastNavigation = useSyncExternalStore(
     navigationStore.subscribe,
     navigationStore.getSnapshot,
@@ -776,10 +791,6 @@ function App({
     };
   }, [isTransitionPending, lastNavigation, state.navigation]);
 
-  useLayoutEffect(() => {
-    linkNavigationStore.set(navigationValue);
-  }, [linkNavigationStore, navigationValue]);
-
   const onRouteFailure = useCallback((url: string) => engine.flush(url), [engine]);
 
   const routerValue = useMemo(
@@ -797,8 +808,8 @@ function App({
       NavigationContext.Provider,
       { value: navigationValue },
       React.createElement(
-        LinkNavigationContext.Provider,
-        { value: linkNavigationStore },
+        RouterNavigationContext.Provider,
+        { value: navigationValue },
         React.createElement(
           Suspense,
           {
