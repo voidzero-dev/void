@@ -179,7 +179,7 @@ export function createApi(options: {
 type Policy = {
   mode: string;
   revision: number;
-  limits?: { timeoutMinutes?: number };
+  limits?: { modelCallsPerScan?: number; timeoutMinutes?: number };
   [key: string]: unknown;
 };
 
@@ -241,6 +241,9 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
       op,
     );
     d.log(`Policy before: mode ${before.mode}, revision ${before.revision}.`);
+    d.log(
+      `Scan limits: ${before.limits?.modelCallsPerScan ?? 'unknown'} model calls, ${before.limits?.timeoutMinutes ?? 'unknown'} minutes.`,
+    );
 
     createTried = true;
     const project = await d.api.call<{ id: string }>('POST', '/projects', {
@@ -283,6 +286,7 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
     const waitMinutes = (before.limits?.timeoutMinutes ?? 60) * 2 + 15;
     const scan = await waitForScan(d, projectId, d.now() + waitMinutes * 60_000);
     if (scan.status !== 'succeeded') {
+      await logScanFailure(d, projectId, scan);
       throw new SmokeError(
         `Scan ${scan.id} ended ${scan.status}${scan.statusReason ? `:${scan.statusReason}` : ''}.`,
       );
@@ -302,6 +306,33 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
     d.log(`Security smoke failed: ${d.signal?.aborted ? 'stopped by a signal' : describe(error)}`);
   }
   return (await cleanUp(d, createTried ? (projectId ?? null) : undefined, restore)) && ok ? 0 : 1;
+}
+
+async function logScanFailure(d: SmokeDeps, projectId: string, scan: Scan) {
+  try {
+    const project = encodeURIComponent(projectId);
+    const { scans } = await d.api.call<{
+      scans: Array<Scan & { modelCalls: number; filesScanned: number; meteredUsd: number | null }>;
+    }>('GET', `/operator/v1/security/scans?project=${project}&limit=10`, {
+      operator: true,
+      signal: d.signal,
+    });
+    const details = scans?.find((entry) => entry.id === scan.id);
+    if (details) {
+      d.log(
+        `Scan used ${details.modelCalls} model calls across ${details.filesScanned} files, costing $${details.meteredUsd ?? 'unknown'}.`,
+      );
+    }
+    const { findings } = await d.api.call<{ findings: Array<Finding> }>(
+      'GET',
+      `/projects/${project}/security/findings?state=open&limit=100`,
+      { signal: d.signal },
+    );
+    const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
+    d.log(`Expected finding: ${hit?.verdict ?? 'missing'}.`);
+  } catch (error) {
+    d.log(`Could not read scan diagnostics: ${describe(error)}`);
+  }
 }
 
 async function waitForScan(d: SmokeDeps, projectId: string, deadline: number): Promise<Scan> {
