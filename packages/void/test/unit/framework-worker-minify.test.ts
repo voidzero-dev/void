@@ -8,6 +8,9 @@ import { voidPlugin } from '../../src/index.ts';
 
 vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vite-plugin.ts'));
 
+const keepNames = { function: true, class: true };
+const keepBothNames = { compress: { keepNames }, mangle: { keepNames } };
+
 const workers = [
   { framework: 'react-router', environment: 'ssr' },
   { framework: 'vinext', environment: 'ssr' },
@@ -27,11 +30,17 @@ async function buildServer(
     framework === 'react-router' ? { '@react-router/dev': '*' } : { vinext: '*' };
   writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
   const input = join(root, 'entry.ts');
-  writeFileSync(input, 'export function probe() { return new Error("probe"); }');
+  writeFileSync(
+    input,
+    `class ReadableError extends Error {}
+function makeReadableError() { return new ReadableError("probe"); }
+export function probe() { return [makeReadableError().constructor.name, makeReadableError.name]; }`,
+  );
   if (framework === 'vinext') {
     mkdirSync(join(root, 'app'));
   }
   const outputMinifiers: Array<unknown> = [];
+  const chunks: Array<string> = [];
   // Only Void's plugin factory needs the fixture cwd. esbuild keeps its initial cwd for the service process.
   const cwd = vi.spyOn(process, 'cwd').mockReturnValueOnce(root);
   const plugins = voidPlugin();
@@ -54,19 +63,26 @@ async function buildServer(
         configResolved(resolved) {
           resolved.environments[environment].build.rolldownOptions.input = input;
         },
-        generateBundle(output) {
+        generateBundle(output, bundle) {
           outputMinifiers.push(output.minify);
+          for (const file of Object.values(bundle)) {
+            if (file.type === 'chunk') {
+              chunks.push(file.code);
+            }
+          }
         },
       },
     ],
   });
   const server = builder.environments[environment];
   await builder.build(server);
-  return { minify: server.config.build.minify, outputMinifiers };
+  return { minify: server.config.build.minify, outputMinifiers, code: chunks.join('\n') };
 }
 
-it.each(workers)('defaults $framework $environment to Oxc', async (worker) => {
-  expect((await buildServer({}, worker)).minify).toBe('oxc');
+it.each(workers)('preserves names by default in $framework $environment', async (worker) => {
+  const result = await buildServer({}, worker);
+  expect(result.minify).toBe('oxc');
+  expect(result.outputMinifiers).toMatchObject([keepBothNames]);
 });
 
 it.each(workers)('honors root build.minify false for $framework $environment', async (worker) => {
@@ -98,6 +114,17 @@ it('uses Oxc for an RSC-only esbuild request even if root minification is disabl
   expect(log).toHaveBeenCalledWith(expect.stringContaining('Using Oxc'));
 });
 
+it('uses standard Oxc name mangling when only SSR selects esbuild', async () => {
+  const result = await buildServer({
+    environments: { ssr: { build: { minify: 'esbuild' } } },
+  });
+  const keepNames = { function: false, class: false };
+  expect(result.minify).toBe('oxc');
+  expect(result.outputMinifiers).toMatchObject([
+    { compress: { keepNames }, mangle: { keepNames } },
+  ]);
+});
+
 it('uses esbuild when it is selected at the root and in the server environment', async () => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   const result = await buildServer({
@@ -123,4 +150,61 @@ it('honors explicit output minifier options at both levels', async () => {
   };
   expect((await buildServer({ build })).outputMinifiers).toEqual([{}]);
   expect((await buildServer({ environments: { ssr: { build } } })).outputMinifiers).toEqual([{}]);
+});
+
+it('runs a singleton app output hook at each config level', async () => {
+  const rootHook = vi.fn();
+  const environmentHook = vi.fn();
+  await buildServer({
+    build: {
+      rolldownOptions: { plugins: { name: 'test:root-output-hook', outputOptions: rootHook } },
+    },
+  });
+  await buildServer({
+    environments: {
+      ssr: {
+        build: {
+          rolldownOptions: {
+            plugins: { name: 'test:environment-output-hook', outputOptions: environmentHook },
+          },
+        },
+      },
+    },
+  });
+  expect([rootHook.mock.calls.length, environmentHook.mock.calls.length]).toEqual([1, 1]);
+});
+
+it('emits unminified code without name helpers when a post hook disables minification', async () => {
+  const result = await buildServer({
+    build: {
+      rolldownOptions: {
+        plugins: [
+          {
+            name: 'test:disable-minify',
+            outputOptions: {
+              order: 'post',
+              handler: (output) => ({ ...output, minify: false }),
+            },
+          },
+        ],
+      },
+    },
+  });
+  expect(result.outputMinifiers).toEqual([false]);
+  expect(result.code).toContain('function makeReadableError()');
+  expect(result.code).not.toContain('__name');
+});
+
+it('keeps names in the default output of a mixed output array', async () => {
+  const result = await buildServer({
+    build: { rolldownOptions: { output: [{ minify: false }, {}] } },
+  });
+  expect(result.outputMinifiers).toMatchObject([false, keepBothNames]);
+});
+
+it('also preserves names for an explicit output minify true', async () => {
+  const result = await buildServer({
+    build: { rolldownOptions: { output: { minify: true } } },
+  });
+  expect(result.outputMinifiers).toMatchObject([keepBothNames]);
 });

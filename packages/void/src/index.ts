@@ -579,7 +579,33 @@ export function voidPlugin(options?: {
           );
         }
         if (!framework || (minify ?? rootMinify) === undefined || useOxcFallback) {
-          environments[name] = { build: { minify: true } };
+          const build: BuildEnvironmentOptions = { minify: true };
+          if (framework && !useOxcFallback) {
+            build.rolldownOptions = {
+              plugins: [
+                {
+                  name: 'void:framework-keep-names',
+                  outputOptions: {
+                    order: 'post',
+                    handler(output) {
+                      if (output.minify !== true) {
+                        return;
+                      }
+                      const keepNames = { function: true, class: true };
+                      return {
+                        ...output,
+                        minify:
+                          output.keepNames === undefined
+                            ? { compress: { keepNames }, mangle: { keepNames } }
+                            : true,
+                      };
+                    },
+                  },
+                },
+              ],
+            };
+          }
+          environments[name] = { build };
         }
       }
       return { ...serverConfig, environments };
