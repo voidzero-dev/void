@@ -271,9 +271,8 @@ function readIco(bytes: Uint8Array): Omit<ImageSize, 'type'> | undefined {
   return size;
 }
 
-const SVG_WIDTH = /\swidth=(['"])([^%]+?)\1/;
-const SVG_HEIGHT = /\sheight=(['"])([^%]+?)\1/;
-const SVG_VIEW_BOX = /\sviewBox=(['"])(.+?)\1/i;
+/** A quoted attribute of a start tag. XML allows whitespace around the `=`. */
+const SVG_ATTRIBUTE = /\s([^\s=/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const CM_PER_INCH = 2.54;
 const SVG_UNITS: Record<string, number> = {
   in: 96,
@@ -293,19 +292,41 @@ function parseSvgLength(value: string): number | undefined {
   return match ? Math.round(Number(match[1]) * (SVG_UNITS[match[2] ?? 'px'] ?? 1)) : undefined;
 }
 
+type SvgSizeAttributes = { width?: string; height?: string; viewBox?: string };
+
+/**
+ * The size attributes of an SVG root tag. Scanning whole attributes keeps a
+ * name quoted inside another attribute's value from counting. `viewBox` is
+ * matched in any case, as `image-size` matches it.
+ */
+function readSvgAttributes(root: string): SvgSizeAttributes {
+  const attributes: SvgSizeAttributes = {};
+  for (const [, name, double, single] of root.matchAll(SVG_ATTRIBUTE)) {
+    const key =
+      name === 'width' || name === 'height'
+        ? name
+        : name?.toLowerCase() === 'viewbox'
+          ? 'viewBox'
+          : undefined;
+    if (key) {
+      attributes[key] ??= double ?? single;
+    }
+  }
+  return attributes;
+}
+
 function readSvg(bytes: Uint8Array): Omit<ImageSize, 'type'> | undefined {
   const root = SVG_ROOT.exec(textDecoder.decode(bytes))?.[0];
   if (!root) {
     return undefined;
   }
-  const width = parseSvgLength(SVG_WIDTH.exec(root)?.[2] ?? '');
-  const height = parseSvgLength(SVG_HEIGHT.exec(root)?.[2] ?? '');
+  const attributes = readSvgAttributes(root);
+  const width = parseSvgLength(attributes.width ?? '');
+  const height = parseSvgLength(attributes.height ?? '');
   if (width && height) {
     return { width, height };
   }
-  const viewBox = SVG_VIEW_BOX.exec(root)?.[2]
-    ?.trim()
-    .split(/[\s,]+/);
+  const viewBox = attributes.viewBox?.trim().split(/[\s,]+/);
   if (!viewBox || viewBox.length !== 4) {
     return undefined;
   }

@@ -436,6 +436,19 @@ describe('imagePlugin ?image imports', () => {
     );
   });
 
+  it('reads SVG dimensions written with whitespace around the equals sign', () => {
+    const { root, plugin } = setup();
+    const file = join(root, 'src', 'logo.svg');
+    writeFileSync(
+      file,
+      '<svg xmlns="http://www.w3.org/2000/svg" width = "16" height = "8"><rect width="16" height="8"/></svg>',
+    );
+
+    expect(load(plugin, `${file}?image`)).toBe(
+      `import src from ${JSON.stringify(file)};\nexport default { src, width: 16, height: 8 };\n`,
+    );
+  });
+
   it('fails with the file name when the size cannot be read', () => {
     const { root, plugin } = setup();
     writeFileSync(join(root, 'src', 'notes.png'), 'not an image');

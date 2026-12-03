@@ -221,6 +221,21 @@ describe('readImageSize', () => {
       svg('<svg width="100%" height="100%" viewbox="0,0,40,20">'),
       { width: 40, height: 20, type: 'svg' },
     ],
+    [
+      'SVG dimensions with whitespace around the equals sign',
+      svg(`<svg width = "16"\n  height\t=\t'8'>`),
+      { width: 16, height: 8, type: 'svg' },
+    ],
+    [
+      'SVG viewBox with whitespace around the equals sign',
+      svg('<svg viewBox = "0 0 40 20">'),
+      { width: 40, height: 20, type: 'svg' },
+    ],
+    [
+      'SVG with dimensions quoted inside another attribute',
+      svg(`<svg data-note=" width='5' height='5'" stroke-width="2" viewBox="0 0 40 20">`),
+      { width: 40, height: 20, type: 'svg' },
+    ],
   ])('reads %s', (_name, input, expected) => {
     expect(readImageSize(input)).toEqual(expected);
   });
