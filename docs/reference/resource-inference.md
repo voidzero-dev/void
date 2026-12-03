@@ -99,4 +99,4 @@ Use [`inference.bindings`](./config.md#inference-bindings) to enable, disable, o
 
 ## File Types
 
-Inference scans `.ts`, `.tsx`, `.mts`, `.js`, `.jsx`, `.mjs`, Astro frontmatter, and the `<script>` blocks of Vue and Svelte components. Vue and Svelte components are scanned for image optimization only: `Image` and `getImageProps` imports and `env.IMAGES` reads. Put other server resource imports in `.ts` or `.js` files or a page's `.server.ts` companion.
+Inference scans `.ts`, `.tsx`, `.mts`, `.js`, `.jsx`, `.mjs`, Astro frontmatter, and the `<script>` blocks of Vue and Svelte components. Vue and Svelte components are scanned for image optimization only: `Image` and `getImageProps` imports and `env.IMAGES` reads. Put other server resource imports in `.ts` or `.js` files or a page's `.server.ts` companion. The leading `<script>` block of a [Markdown page](../guide/pages-routing/markdown.md) is scanned for `Image` and `getImageProps` imports only.

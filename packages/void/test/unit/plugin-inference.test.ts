@@ -805,6 +805,153 @@ const data = await c.env.KV.get('k');
       usesImageOptimizer: false,
     });
   });
+
+  it.each([
+    [
+      'imports getImageProps from void/image',
+      `<script>
+import { getImageProps } from 'void/image';
+const { props } = getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+</script>
+
+# Title
+`,
+    ],
+    [
+      'uses a namespace import of void/image',
+      `<script>
+import * as img from 'void/image';
+img.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+</script>
+
+# Title
+`,
+    ],
+    [
+      'imports getImageProps from an adapter',
+      `<script>
+import { getImageProps } from '@void/vue';
+getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+</script>
+`,
+    ],
+  ])('reads the leading script of a Markdown page that %s', (_name, code) => {
+    const root = createTempRoot();
+    writePage(root, 'index.md', code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it.each([
+    ['with only Markdown images', '# Title\n\n![Hero](/hero.png)\n'],
+    [
+      'whose script has only an island import',
+      `<script>
+import Gallery from './Gallery.island.tsx' with { island: 'load' };
+</script>
+
+<Gallery />
+
+The Image component and getImageProps are described below.
+`,
+    ],
+    [
+      'that shows an image import in a code sample',
+      `---
+title: Images
+---
+
+\`\`\`ts
+import { Image } from '@void/react';
+\`\`\`
+`,
+    ],
+    [
+      'whose namespace import is used only in the body',
+      `<script>
+import * as img from 'void/image';
+console.log(img);
+</script>
+
+Call \`img.getImageProps\` to build the attributes.
+`,
+    ],
+    [
+      'whose script does not open the file',
+      `# Title
+
+<script>
+import { getImageProps } from 'void/image';
+</script>
+`,
+    ],
+  ])('ignores a Markdown page %s', (_name, code) => {
+    const root = createTempRoot();
+    writePage(root, 'index.md', code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: false,
+      usesImageOptimizer: false,
+    });
+  });
+
+  it('ignores Markdown files outside the pages directory', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(
+      join(root, 'src', 'README.md'),
+      "<script>\nimport { getImageProps } from 'void/image';\n</script>\n",
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: true }).usesImageOptimizer).toBe(false);
+  });
+
+  it('infers no other bindings from a Markdown page script', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'index.md',
+      `<script>
+import { db } from 'void/db';
+import * as img from 'void/image';
+img.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+const images = env.IMAGES;
+</script>
+`,
+    );
+
+    expect(inferProjectBindings(root)).toEqual({
+      needsD1: false,
+      needsKV: false,
+      needsR2: false,
+      needsAuth: false,
+      needsQueues: false,
+      needsAI: false,
+      needsSandbox: false,
+      needsEmail: false,
+      needsLive: false,
+      needsBrowser: false,
+      needsImages: false,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it('reads a .dev Markdown page only for the dev server', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'debug.dev.md',
+      "<script>\nimport { getImageProps } from 'void/image';\n</script>\n",
+    );
+    const uses = (environment: 'dev' | 'prod'): boolean | undefined =>
+      inferProjectBindings(root, { environment, filterPages: true }).usesImageOptimizer;
+
+    expect(uses('dev')).toBe(true);
+    expect(uses('prod')).toBe(false);
+  });
 });
 
 describe('detectFramework', () => {
