@@ -5,7 +5,7 @@ import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import type { JobDefinition } from '../crons/scan.ts';
-import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
+import { assertMigrationLayout, validateMigrations } from '../migrations/validate.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -444,7 +444,7 @@ export function getGitCommit(root: string): string | null {
 }
 
 /**
- * Check journal coherence and validate the checked-in migrations of a managed
+ * Check the migration layout and validate the checked-in migrations of a managed
  * deploy. Logs and exits on failure; returns `undefined` when there are none.
  */
 export function validateDeployMigrations(
@@ -453,7 +453,7 @@ export function validateDeployMigrations(
   sourceRelative?: (path: string) => string,
 ): Array<MigrationFile> | undefined {
   try {
-    assertJournalCoherence(migrationsDir, rawMigrations, sourceRelative);
+    assertMigrationLayout(migrationsDir, sourceRelative);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);

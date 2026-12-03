@@ -383,7 +383,9 @@ function createColumnDefinition(
       );
     }
   }
-  if (field.unique && actualFieldName !== 'id') {
+  // SQLite gets a named unique index instead (see `generateVoidAuthDrizzleSchema`): drizzle-kit 1.0
+  // rebuilds a table to change an inline UNIQUE, and D1 runs that rebuild with foreign keys on.
+  if (field.unique && actualFieldName !== 'id' && dialect !== 'sqlite') {
     parts.push('.unique()');
   }
   // Better Auth applies these on its own writes. Direct Drizzle writes need them on the column,
@@ -436,6 +438,9 @@ function collectCoreImports(
 
       if (field.index) {
         imports.add('index');
+      }
+      if (field.unique && dialect === 'sqlite') {
+        imports.add('uniqueIndex');
       }
 
       if (Array.isArray(field.type) || field.type === 'string') {
@@ -541,15 +546,27 @@ export function generateVoidAuthDrizzleSchema(
       }),
     ];
     const indexedFields = fieldEntries.filter(([, field]) => field.index && !field.unique);
+    // The same name and DDL drizzle-kit 0.x gave `.unique()` on SQLite, so no migration changes.
+    const uniqueFields =
+      runtime.dialect === 'sqlite'
+        ? fieldEntries.filter(
+            ([defaultFieldName, field]) =>
+              field.unique && resolveFieldName(defaultFieldName, field) !== 'id',
+          )
+        : [];
     const tableIndexes =
       migrationSchema.tables.find((entry) => entry.name === table.modelName)?.indexes ?? [];
 
     lines.push(
       `export const ${variableName} = ${tableFactory}(${JSON.stringify(table.modelName)}, {`,
       ...renderedFields,
-      ...(indexedFields.length > 0 || tableIndexes.length > 0
+      ...(indexedFields.length > 0 || uniqueFields.length > 0 || tableIndexes.length > 0
         ? [
             `}, (table) => [`,
+            ...uniqueFields.map(([defaultFieldName, field]) => {
+              const actualFieldName = resolveFieldName(defaultFieldName, field);
+              return `  uniqueIndex(${JSON.stringify(`${table.modelName}_${actualFieldName}_unique`)}).on(table[${JSON.stringify(actualFieldName)}]),`;
+            }),
             ...indexedFields.map(([defaultFieldName, field]) => {
               const actualFieldName = resolveFieldName(defaultFieldName, field);
               return `  index(${JSON.stringify(`${table.modelName}_${actualFieldName}_idx`)}).on(table[${JSON.stringify(actualFieldName)}]),`;

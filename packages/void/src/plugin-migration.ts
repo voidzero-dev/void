@@ -80,7 +80,10 @@ export function migrationPlugin(
       try {
         if (dialect !== 'sqlite') {
           const { collectMigrations } = await import('./migrations/collect.ts');
-          const allMigrations = collectMigrations(migrationsDir);
+          const allMigrations = collectMigrations(
+            migrationsDir,
+            paths.sourceRelative('db/migrations'),
+          );
           // For MySQL an empty migrations folder has nothing to apply.
           const runFiles = dialect === 'mysql' ? allMigrations.length > 0 : hasSqlMigrations;
           // Migration files apply to the database in .env, as `void db migrate` does. Better
@@ -155,7 +158,10 @@ export function migrationPlugin(
           const { validateMigrations } = await import('./migrations/validate.ts');
           const dbPath = getMiniflareDatabasePath(persistRoot, databaseId);
 
-          const allMigrations = collectMigrations(migrationsDir);
+          const allMigrations = collectMigrations(
+            migrationsDir,
+            paths.sourceRelative('db/migrations'),
+          );
           const appliedRows = await getAppliedMigrations(dbPath);
           const appliedSet = new Set(appliedRows.map((r) => r.name));
           const pending = allMigrations.filter((m) => !appliedSet.has(m.name));

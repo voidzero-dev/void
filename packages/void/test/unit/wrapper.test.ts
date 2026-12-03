@@ -704,6 +704,9 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     );
     mkdirSync(join(projectRoot, 'db', 'migrations'), { recursive: true });
     if (migration) {
+      mkdirSync(dirname(join(projectRoot, 'db', 'migrations', migration.name)), {
+        recursive: true,
+      });
       writeFileSync(join(projectRoot, 'db', 'migrations', migration.name), migration.sql);
     }
     return { workerDir, projectRoot };
@@ -711,7 +714,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   it('embeds SQLite migrations, a self-contained handler and the readiness probe', async () => {
     const { workerDir, projectRoot } = createMigrationFixture({
-      name: '001_create_users.sql',
+      name: '001_create_users/migration.sql',
       sql: 'CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);',
     });
 
@@ -723,7 +726,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
     const wrapper = readFileSync(join(workerDir, 'index.mjs'), 'utf8');
     expect(wrapper).toContain('__migrations');
-    expect(wrapper).toContain('001_create_users.sql');
+    expect(wrapper).toContain('001_create_users/migration.sql');
     expect(wrapper).toContain('CREATE TABLE users');
 
     const handler = readFileSync(join(workerDir, '__void_migration_handler.mjs'), 'utf8');
@@ -741,7 +744,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   it('uses PG migration handler when dialect is postgresql', async () => {
     const { workerDir, projectRoot } = createMigrationFixture({
-      name: '001_test.sql',
+      name: '001_test/migration.sql',
       sql: 'CREATE TABLE test (id SERIAL PRIMARY KEY);',
     });
 
@@ -825,7 +828,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
       if (sql.includes('IS_USED_LOCK')) {
         return [{ holder: null }];
       }
-      return [{ name: '000_applied_elsewhere.sql' }];
+      return [{ name: '000_applied_elsewhere/migration.sql' }];
     });
     try {
       return await fetchWrappedWorker(
@@ -891,7 +894,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   it('runs MySQL migrations from the wrapped Worker in workerd', async () => {
     const { workerDir, projectRoot } = createMigrationFixture({
-      name: '001_test.sql',
+      name: '001_test/migration.sql',
       sql: 'CREATE TABLE test (id INT);',
     });
     await generateWrapper(workerDir, 'index.mjs', projectRoot, {
@@ -902,7 +905,9 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
     expect(await migrateMySqlInWorkerd(workerDir)).toEqual({
       ok: true,
-      migrations: [{ name: '001_test.sql', applied: true, durationMs: expect.any(Number) }],
+      migrations: [
+        { name: '001_test/migration.sql', applied: true, durationMs: expect.any(Number) },
+      ],
     });
   });
 
@@ -910,7 +915,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
   // them there, so anything it does not bundle stays a require that workerd cannot load.
   it('bundles the mysql2 dependencies that sit in the app node_modules', async () => {
     const { workerDir, projectRoot } = createMigrationFixture({
-      name: '001_test.sql',
+      name: '001_test/migration.sql',
       sql: 'CREATE TABLE test (id INT);',
     });
     hoistIntoApp(projectRoot, dependencyDirs('mysql2'));
@@ -922,7 +927,9 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
     expect(await migrateMySqlInWorkerd(workerDir)).toEqual({
       ok: true,
-      migrations: [{ name: '001_test.sql', applied: true, durationMs: expect.any(Number) }],
+      migrations: [
+        { name: '001_test/migration.sql', applied: true, durationMs: expect.any(Number) },
+      ],
     });
     // mysql2 requires its optional `cardinal` inside try/catch.
     expectSelfContainedHandler(workerDir, ['cardinal']);
@@ -930,7 +937,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   it('bundles the pg dependencies that sit in the app node_modules', async () => {
     const { workerDir, projectRoot } = createMigrationFixture({
-      name: '001_test.sql',
+      name: '001_test/migration.sql',
       sql: 'CREATE TABLE test (id SERIAL PRIMARY KEY);',
     });
     hoistIntoApp(projectRoot, dependencyDirs('pg'));
@@ -960,7 +967,9 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
         ),
       ).toEqual({
         ok: true,
-        migrations: [{ name: '001_test.sql', applied: true, durationMs: expect.any(Number) }],
+        migrations: [
+          { name: '001_test/migration.sql', applied: true, durationMs: expect.any(Number) },
+        ],
       });
     } finally {
       server.close();
@@ -971,7 +980,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   it('bundles @void/deploy-core when it sits in the app node_modules', async () => {
     const { workerDir, projectRoot } = createMigrationFixture({
-      name: '001_users.sql',
+      name: '001_users/migration.sql',
       sql: 'CREATE TABLE users (id INTEGER PRIMARY KEY);',
     });
     hoistIntoApp(projectRoot, {
@@ -989,7 +998,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
         { path: '/__void/migrate/app', body: { attemptId: 'attempt-1', deploymentId: 'dep-1' } },
         { d1Databases: ['DB'] },
       ),
-    ).toMatchObject({ ok: true, confirmedApplied: ['001_users.sql'] });
+    ).toMatchObject({ ok: true, confirmedApplied: ['001_users/migration.sql'] });
     expectSelfContainedHandler(workerDir);
   });
 

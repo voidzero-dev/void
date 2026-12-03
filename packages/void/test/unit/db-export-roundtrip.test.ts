@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync as Database } from 'node:sqlite';
 import { PGlite } from '@electric-sql/pglite';
-import Database from 'better-sqlite3';
 import {
   afterAll,
   afterEach,
@@ -220,7 +220,7 @@ describe('SQL export restore', () => {
     try {
       restored.exec(readFileSync(join(root, 'dump.sql'), 'utf8'));
       expect(restored.prepare('SELECT id, payload, label FROM files').all()).toEqual([
-        { id: 1, payload: Buffer.from([0, 255, 39]), label: '00FF27' },
+        { id: 1, payload: new Uint8Array([0, 255, 39]), label: '00FF27' },
       ]);
       expect(() =>
         restored.prepare("INSERT INTO files (id, payload, label) VALUES (2, X'01', 'bad')").run(),

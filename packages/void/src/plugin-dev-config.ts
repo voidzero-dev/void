@@ -160,12 +160,13 @@ export function getOrCreateDevTriggerToken(root: string): string {
 // Nuxt, `dist/.nitro/dev/` for Analog), which inlines that module, and Astro's
 // `.astro/dev.log`, which records the startup hint when `astro dev` runs in the
 // background (`--background`, or started by a coding agent). Also
-// `.void/drizzle.config.json`, where older CLI versions wrote database URLs.
+// the `.void` drizzle-kit config (`drizzle.config.mjs`, or `drizzle.config.json`
+// from older CLI versions, which wrote database URLs there).
 // Matched anywhere in the decoded, lower-cased path so `/@fs/<abs>/`, `/@id/`,
 // a base such as `/_nuxt/`, case-insensitive file systems, dot segments, `//`,
 // `%2e`, `\` and Windows trailing dots/spaces all hit.
 const DEV_TRIGGER_SECRET_PATH_RE =
-  /(?:^|\/)\.void[. ]*\/(?:.*\/)?(?:dev-trigger|drizzle\.config\.json)|(?:^|\/)\.(?:nuxt|nitro)[. ]*\/(?:.*\/)?dev\/|(?:^|\/)\.astro[. ]*\/(?:.*\/)?dev\.log/;
+  /(?:^|\/)\.void[. ]*\/(?:.*\/)?(?:dev-trigger|drizzle\.config\.(?:json|mjs))|(?:^|\/)\.(?:nuxt|nitro)[. ]*\/(?:.*\/)?dev\/|(?:^|\/)\.astro[. ]*\/(?:.*\/)?dev\.log/;
 
 export function isDevTriggerSecretRequest(url: string | undefined): boolean {
   if (!url) {

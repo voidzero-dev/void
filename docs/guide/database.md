@@ -19,10 +19,19 @@ const dbFileItems = [
       },
       {
         name: "migrations/",
-        description: "Generated SQL migration files",
+        description: "One folder per migration",
         children: [
-          { name: "20260410161500_create_users.sql" },
-          { name: "20260410161501_add_posts.sql" },
+          {
+            name: "20260410161500_create_users/",
+            children: [
+              { name: "migration.sql", description: "SQL that runs" },
+              { name: "snapshot.json", description: "Schema after this migration" },
+            ],
+          },
+          {
+            name: "20260410161501_add_posts/",
+            children: [{ name: "migration.sql" }, { name: "snapshot.json" }],
+          },
         ],
       },
       { name: "seed.ts", description: "Programmatic seed script (optional)" },
@@ -59,17 +68,21 @@ Define your tables in `db/schema.ts` using column helpers from `void/schema-d1`,
 ```ts [SQLite (D1)]
 // db/schema.ts
 import { sql } from 'void/db';
-import { sqliteTable, text, integer } from 'void/schema-d1';
+import { sqliteTable, text, integer, uniqueIndex } from 'void/schema-d1';
 
-export const users = sqliteTable('users', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  name: text('name').notNull(),
-  email: text('email').notNull().unique(),
-  role: text('role').notNull().default('user'),
-  createdAt: text('created_at')
-    .notNull()
-    .default(sql`(datetime('now'))`),
-});
+export const users = sqliteTable(
+  'users',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    name: text('name').notNull(),
+    email: text('email').notNull(),
+    role: text('role').notNull().default('user'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [uniqueIndex('users_email_unique').on(table.email)],
+);
 ```
 
 ```ts [PostgreSQL]
@@ -99,6 +112,8 @@ export const users = mysqlTable('users', {
 
 :::
 
+For a unique SQLite column, use `uniqueIndex()` rather than `.unique()`. With `.unique()`, a later `void db generate` can rebuild the whole table, and D1 does not let that rebuild turn off foreign key checks. PostgreSQL and MySQL do not rebuild tables, so `.unique()` is fine there. When you upgrade from drizzle-kit 0.x, [`void db upgrade`](../reference/cli/database.md#void-db-upgrade) lists the SQLite calls to replace.
+
 The schema helpers are included in `void`. You can write tables yourself or generate a starting point with `void gen model`.
 
 You can also split your schema across multiple files under `db/schema/` and re-export from a barrel file:
@@ -117,29 +132,20 @@ export * from "./schema/posts";
 
 ### Column casing
 
-By default, a column declared without a name, such as `createdAt: timestamp()`, uses its key as the column name. Set `database.casing` to `'snake_case'` to store these columns as `created_at` instead. It applies to `void/db` queries and to `void db` commands such as `generate`, `push`, and `seed`. Columns with an explicit name, such as `text('created_at')`, keep that name.
-
-```ts
-// void.config.ts
-import { defineConfig } from 'void/config';
-
-export default defineConfig({
-  database: { dialect: 'pg', casing: 'snake_case' },
-});
-```
+By default, a column declared without a name, such as `createdAt: timestamp()`, uses its key as the column name. To store these columns as `created_at`, define the table with `snakeCase.table()`. Columns with an explicit name, such as `text('created_at')`, keep that name. `camelCase.table()` works the same way.
 
 ```ts
 // db/schema.ts
-import { pgTable, serial, text, timestamp } from 'void/schema-pg';
+import { serial, snakeCase, text, timestamp } from 'void/schema-pg';
 
-export const posts = pgTable('posts', {
+export const posts = snakeCase.table('posts', {
   id: serial().primaryKey(),
   title: text().notNull(),
   createdAt: timestamp().notNull().defaultNow(), // created_at
 });
 ```
 
-Omit `dialect` for D1. If your database already has tables, run `void db generate` after you change `casing` and review the migration before you apply it.
+`snakeCase` and `camelCase` are also exported from `void/schema-d1` and `void/schema-mysql`. If your database already has tables, run `void db generate` after you change a table's casing and review the migration before you apply it.
 
 ## Querying
 
@@ -246,7 +252,25 @@ const results = await db
 
 ### Relational queries
 
-If your schema defines [relations](https://orm.drizzle.team/docs/relations), you can use Drizzle's relational query API:
+Drizzle's relational query API reads the [relations](https://orm.drizzle.team/docs/relations) your schema exports as `relations`. Build them with `defineRelations` from `void/db`:
+
+```ts
+// db/schema.ts
+import { defineRelations } from 'void/db';
+
+// ... users and posts tables
+
+export const relations = defineRelations({ users, posts }, (r) => ({
+  users: {
+    posts: r.many.posts(),
+  },
+  posts: {
+    author: r.one.users({ from: r.posts.userId, to: r.users.id }),
+  },
+}));
+```
+
+Without a `relations` export, `db.query` still works for single tables. Then query related rows with `with`:
 
 ```ts
 const usersWithPosts = await db.query.users.findMany({
@@ -284,6 +308,8 @@ The seed context includes:
 - `dialect`: `"sqlite"`, `"postgresql"`, or `"mysql"`
 - `db`: a Drizzle instance for the local database
 - `schema`: the exports from your `db/schema.ts` or `db/schema/` modules
+
+On SQLite, `db` is an async Drizzle database on Node's built-in `node:sqlite`, so `await` your queries. Its `transaction()` callback must be synchronous: run statements inside it with `.run()`, `.all()`, `.get()` or `.values()`, without `await`. To type a helper that takes this database, use `SqliteSeedDatabase` from `void/seed`.
 
 ### SQL seeding
 
@@ -386,16 +412,19 @@ See the [CLI reference](../reference/cli/database.md#database) for connection se
 To use Void with a PostgreSQL database that Drizzle has already migrated, record its applied migrations before your first deployment:
 
 1. Back up the database and pause deployments. Try the procedure on a restored copy first.
-2. Set `database: 'pg'` in `void.config.ts`. Keep your existing schema, SQL filenames, and `db/migrations/meta/` directory. Do not regenerate or rename migrations during adoption.
+2. Set `database: 'pg'` in `void.config.ts`. Keep your existing schema and `db/migrations/` folders. Do not regenerate or rename migrations during adoption. If `db/migrations/` still has a `meta/_journal.json` from drizzle-kit 0.x, run `void db upgrade` once to move it to one `<timestamp>_<name>/migration.sql` folder per migration, named after the time of each journal entry.
 3. Read Drizzle's migration history. The default table is `drizzle.__drizzle_migrations`; use your configured schema and table if different.
 
    ```sql
-   SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at;
+   SELECT hash, created_at,
+     to_char(to_timestamp(created_at / 1000.0) AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') AS folder_time
+   FROM drizzle.__drizzle_migrations
+   ORDER BY created_at;
    ```
 
-   Match each row's `created_at` to `when` in `meta/_journal.json`, and its `hash` to the SQL file's SHA-256. Resolve any differences before continuing.
+   `created_at` is the time drizzle-kit gave the migration, in milliseconds. Match each row's `folder_time` to the timestamp at the start of a migration folder name, such as `20231114221320` in `20231114221320_create_users`, and its `hash` to the SHA-256 of that folder's `migration.sql`. Resolve any differences before continuing. If drizzle-orm 1.0 already migrates this database, the table also has a `name` column that holds the folder name.
 
-4. Save this as `adopt-void.sql`. Replace the example filenames with **only the migrations you verified as applied**, including `.sql`. Leave pending migrations out.
+4. Save this as `adopt-void.sql`. Replace the example names with **only the migrations you verified as applied**, each written as `<folder>/migration.sql`. Leave pending migrations out.
 
    ```sql [adopt-void.sql]
    BEGIN;
@@ -405,29 +434,29 @@ To use Void with a PostgreSQL database that Drizzle has already migrated, record
    );
    INSERT INTO _void_migrations (name, applied_at)
    VALUES
-     ('0000_create_users.sql', CURRENT_TIMESTAMP::text),
-     ('0001_add_email.sql', CURRENT_TIMESTAMP::text)
+     ('20231114221320_create_users/migration.sql', CURRENT_TIMESTAMP::text),
+     ('20231114221321_add_email/migration.sql', CURRENT_TIMESTAMP::text)
    ON CONFLICT (name) DO NOTHING;
    COMMIT;
    ```
 
-5. Run the file with your PostgreSQL client, stopping on errors. Use the database and search path Void will use. This records the filenames without running their SQL or changing Drizzle's history.
+5. Run the file with your PostgreSQL client, stopping on errors. Use the database and search path Void will use. This records the migrations without running their SQL or changing Drizzle's history.
 6. Connect Void to the database and run `void db status`. Only new migrations should be pending. For direct Cloudflare deployments, set `DATABASE_URL` in the shell or CI environment that runs `void deploy`.
 
 Repeat these steps for each database; development and production may have different migration histories. Keep Drizzle's history table, and use Void for future migrations.
 
 ## Hand-written migrations {#hand-written-migrations}
 
-Deploy compares your Drizzle schema with the snapshots in `db/migrations/meta/`. If you have SQL migrations without this metadata, running `void db generate` would create another migration for the same tables.
+Deploy compares your Drizzle schema with the newest `snapshot.json` in `db/migrations/`. If your SQL migrations have no snapshot, running `void db generate` would create another migration for the same tables.
 
 To keep an existing migration history:
 
 1. Make your Drizzle schema match the tables your SQL migrations create.
-2. In a scratch copy of the project, remove `db/migrations/` and run `void db generate`.
-3. Copy the generated `meta/` folder into your original migration directory. In `_journal.json`, replace `entries` with an entry for each existing SQL file in order. Use consecutive `idx` values starting at `0`, the file name without `.sql` as `tag`, increasing timestamps as `when`, and the generated entry's `version`. Set `breakpoints` to whether the file uses `--> statement-breakpoint` lines.
-4. Rename the generated snapshot to `<prefix>_snapshot.json`, where `<prefix>` is the part of the last migration tag before its first `_`. For `001_create_users.sql`, use `001_snapshot.json`.
+2. Put each SQL file in its own folder as `migration.sql`, with folder names that sort in the order the files run, such as `20260101000000_create_users/migration.sql`. For flat `.sql` files, `void db upgrade` does this and keeps each file name as its folder name.
+3. In a scratch copy of the project, remove `db/migrations/` and run `void db generate`.
+4. Copy the generated `snapshot.json` into the folder of your newest migration.
 
-Review and commit the metadata, then run `void deploy` again. If no database has applied the SQL yet, you can instead replace it with migrations from `void db generate`.
+Review and commit the folders, then run `void deploy` again. If no database has applied the SQL yet, you can instead replace it with migrations from `void db generate`.
 
 For D1 migrations containing triggers, and MySQL migrations containing triggers, procedures, functions or events, add a `--> statement-breakpoint` line after each complete SQL statement, including the trigger's closing `END;`. Keep the trigger body together.
 

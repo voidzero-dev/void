@@ -17,7 +17,7 @@ Generate SQL migration files from schema changes.
 
 Compares your schema with the last Drizzle snapshot and writes migrations under `db/migrations/`. It includes Void-managed auth tables and configured auth plugins, even without an application schema. Review and commit the generated files before deploying.
 
-For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous SQL, snapshots, and journal are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. This check does not verify that a migration preserves existing data; review table rebuilds and foreign-key actions carefully.
+For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous migration folders are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. This check does not verify that a migration preserves existing data; review table rebuilds and foreign-key actions carefully.
 
 ## `void db status` {#void-db-status}
 
@@ -162,11 +162,21 @@ To recover from a bad migration:
 
 For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rollback, and deploy commands.
 
-## `void db rename-migrations` {#void-db-rename-migrations}
+## `void db upgrade` {#void-db-upgrade}
 
-For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps (`20260410161500_name.sql`) and update local and remote migration records. Sign in and run `void project link` first.
+Move migrations written by drizzle-kit 0.x (flat `.sql` files and `meta/_journal.json`) to one folder per migration. A migration listed in `meta/_journal.json` moves to `<timestamp>_<name>/migration.sql`, with the time of its journal entry. A flat file without a journal keeps its name: `0001_create_notes.sql` moves to `0001_create_notes/migration.sql`. Other `void db` commands, `void gen migration` and `void deploy` stop with a hint until you run it once.
 
-For direct Cloudflare deployments, keep existing filenames. New migrations use timestamps and run after them.
+The command also renames the applied-migration records of the local database and the deployed database, so nothing runs twice:
+
+- Linked Void platform projects: sign in first.
+- Direct Cloudflare deploys on D1: uses your Cloudflare login.
+- Direct Cloudflare deploys on PostgreSQL or MySQL: set `DATABASE_URL` in the shell to the production database.
+
+If the command stops, for example because a database cannot be reached or `drizzle-kit up` fails, fix the problem and run it again. It continues from where it stopped and only renames the records that still use old names. Commit `db/migrations/`, including `void-upgrade.json`. Teammates then run `void db upgrade` to rename the records of their own local database. Until then, `void db status` shows those migrations as applied under their 0.x name.
+
+On SQLite and D1, the command also lists the `.unique()` and `unique().on()` calls that drizzle-kit 0.x created as unique indexes, with the replacement for each. Replace each one with a `uniqueIndex` of the same name in the table's index callback, such as `(table) => [uniqueIndex('users_email_unique').on(table.email)]`, before the next `void db generate`. Otherwise drizzle-kit 1.0 rebuilds the table. PostgreSQL and MySQL keep their unique constraints, so keep `.unique()` there.
+
+The drizzle-orm 0.x `relations()` helper is gone in drizzle-orm 1.0, and the command warns when the schema still imports it from `drizzle-orm`. Replace all `relations(table, ...)` exports with one `relations` export built by `defineRelations` from `void/db`. Each table becomes a key, `many(posts)` becomes `r.many.posts()`, and `one(users, { fields: [posts.userId], references: [users.id] })` becomes `r.one.users({ from: r.posts.userId, to: r.users.id })`. See [Relational queries](../../guide/database.md#relational-queries) for a full example.
 
 ## `void db connect` {#void-db-connect}
 

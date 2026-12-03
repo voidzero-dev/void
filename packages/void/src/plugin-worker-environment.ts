@@ -205,7 +205,8 @@ export function createWranglerCompatPersistPlugin(
 const DATABASE_DRIVER_DEPS: Record<DatabaseDialect, Array<string>> = {
   sqlite: [],
   postgresql: ['void > pg'],
-  mysql: ['void > mysql2'],
+  // drizzle-orm 1.0 builds its MySQL pool with `mysql2/promise`.
+  mysql: ['void > mysql2', 'void > mysql2/promise'],
 };
 
 const NODE_BUILTIN = new RegExp(`^(?:node:)?(?:${builtinModules.join('|')})$`);

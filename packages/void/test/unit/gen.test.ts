@@ -7,10 +7,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vite-plus/test'
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import type { GenArgs } from '../../src/cli/gen-args.ts';
 import { runGenCommand, formatTimestamp, detectValidator } from '../../src/cli/gen.ts';
-import { Buffer } from '../../src/cli/node-buffer.ts';
 import { createPagesStarterTemplate } from '../../src/cli/template.ts';
-import { collectMigrations } from '../../src/migrations/collect.ts';
-import { assertJournalCoherence } from '../../src/migrations/validate.ts';
 
 const mockSelect =
   vi.fn<
@@ -63,7 +60,11 @@ vi.mock('node:child_process', async () => {
       if (spawnMockState.handler !== null) {
         return spawnMockState.handler(command, args, options);
       }
-      if (args[1] === 'generate' && args.includes('--custom') && typeof options?.cwd === 'string') {
+      if (
+        args.includes('generate') &&
+        args.includes('--custom') &&
+        typeof options?.cwd === 'string'
+      ) {
         const nameIdx = args.indexOf('--name');
         const name = nameIdx !== -1 ? args[nameIdx + 1] : 'custom';
         simulateDrizzleCustom(options.cwd, name, nodeFs, nodePath);
@@ -74,8 +75,9 @@ vi.mock('node:child_process', async () => {
 });
 
 /**
- * Writes what `drizzle-kit generate --custom --name <name>` writes: an empty
- * `.sql` file, a new journal entry and a snapshot chained to the previous one.
+ * Writes what `drizzle-kit generate --custom --name <name>` writes: a new
+ * `<timestamp>_<name>/` folder with an empty migration.sql and a snapshot
+ * chained to the previous one.
  */
 function simulateDrizzleCustom(
   cwd: string,
@@ -84,63 +86,32 @@ function simulateDrizzleCustom(
   nodePath: typeof import('node:path'),
 ): void {
   const migrationsDir = nodePath.join(cwd, 'db', 'migrations');
-  const metaDir = nodePath.join(migrationsDir, 'meta');
-  if (!nodeFs.existsSync(metaDir)) {
+  const folders = nodeFs
+    .readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const previous = folders.at(-1);
+  if (previous === undefined) {
     return;
   }
 
   const now = new Date();
   let ts = formatTimestamp(now);
-  while (nodeFs.readdirSync(migrationsDir).some((f) => f.startsWith(ts + '_'))) {
+  while (folders.some((f) => f.startsWith(ts + '_'))) {
     now.setSeconds(now.getSeconds() + 1);
     ts = formatTimestamp(now);
   }
-  const tag = `${ts}_${name}`;
-
-  nodeFs.writeFileSync(nodePath.join(migrationsDir, `${tag}.sql`), '');
-
-  const journalPath = nodePath.join(metaDir, '_journal.json');
-  const journal = JSON.parse(nodeFs.readFileSync(journalPath, 'utf8')) as {
-    version: string;
-    dialect: string;
-    entries: Array<{
-      idx: number;
-      version: string;
-      when: number;
-      tag: string;
-      breakpoints: boolean;
-    }>;
-  };
-  const lastEntry = journal.entries.at(-1);
-  const nextIdx =
-    journal.entries.length > 0 ? Math.max(...journal.entries.map((e) => e.idx)) + 1 : 0;
-  journal.entries.push({
-    idx: nextIdx,
-    version: lastEntry?.version ?? journal.version,
-    when: Date.now(),
-    tag,
-    breakpoints: lastEntry?.breakpoints ?? true,
-  });
-  nodeFs.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + '\n');
-
-  if (lastEntry) {
-    const prevPrefix = lastEntry.tag.split('_')[0];
-    const prevSnapshotPath = nodePath.join(metaDir, `${prevPrefix}_snapshot.json`);
-    if (nodeFs.existsSync(prevSnapshotPath)) {
-      const prevSnapshot = JSON.parse(nodeFs.readFileSync(prevSnapshotPath, 'utf8')) as Record<
-        string,
-        unknown
-      >;
-      const nextSnapshot = {
-        ...prevSnapshot,
-        id: `sim-${ts}`,
-        prevId: prevSnapshot.id,
-        tables: { fresh: { name: 'fresh' } },
-      };
-      const newSnapshotPath = nodePath.join(metaDir, `${ts}_snapshot.json`);
-      nodeFs.writeFileSync(newSnapshotPath, JSON.stringify(nextSnapshot, null, 2));
-    }
-  }
+  const folder = nodePath.join(migrationsDir, `${ts}_${name}`);
+  nodeFs.mkdirSync(folder);
+  nodeFs.writeFileSync(nodePath.join(folder, 'migration.sql'), '');
+  const prevSnapshot = JSON.parse(
+    nodeFs.readFileSync(nodePath.join(migrationsDir, previous, 'snapshot.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  nodeFs.writeFileSync(
+    nodePath.join(folder, 'snapshot.json'),
+    JSON.stringify({ ...prevSnapshot, id: `sim-${ts}`, prevIds: [prevSnapshot.id] }, null, 2),
+  );
 }
 
 const TMP = packageFixturePath(import.meta.dirname, '.tmp-gen-test');
@@ -479,7 +450,7 @@ describe('gen model', () => {
 
     const dbTypes = read('.void/db.d.ts');
     expect(dbTypes).toContain('import type * as schema from "@schema";');
-    expect(dbTypes).toContain('DrizzleD1Database<Schema>');
+    expect(dbTypes).toContain('DrizzleD1Database<Relations>');
   });
 
   it('writes a PostgreSQL .void/db.d.ts for pg projects', async () => {
@@ -491,7 +462,7 @@ describe('gen model', () => {
       columns: [{ name: 'title', type: 'string', nullable: false }],
     });
 
-    expect(read('.void/db.d.ts')).toContain('NodePgDatabase<Schema>');
+    expect(read('.void/db.d.ts')).toContain('NodePgDatabase<Relations>');
   });
 
   it('writes every file .void/tsconfig.json lists in a project with routes and queues', async () => {
@@ -652,307 +623,208 @@ describe('formatTimestamp', () => {
   });
 });
 
-/** Writes a one-entry journal, its `.sql` file and, by default, its snapshot. */
-function seedJournalBackedProject({
+/** A drizzle-kit 1.0 project: one migration folder with its migration.sql and snapshot.json. */
+function seedSnapshotProject({
   dialect = 'sqlite',
-  tag = '20200101000000_initial',
-  snapshot = true,
-}: { dialect?: string; tag?: string; snapshot?: boolean } = {}) {
+  folder = '20200101000000_initial',
+}: { dialect?: string; folder?: string } = {}) {
   seedSchema();
   const migrationsDir = join(TMP, 'db', 'migrations');
-  const metaDir = join(migrationsDir, 'meta');
-  mkdirSync(metaDir, { recursive: true });
-  const journal = {
-    version: '7',
-    dialect,
-    entries: [{ idx: 0, version: '6', when: 1_700_000_000_000, tag, breakpoints: true }],
-  };
-  const journalPath = join(metaDir, '_journal.json');
-  writeFileSync(journalPath, JSON.stringify(journal, null, 2) + '\n');
-  writeFileSync(join(migrationsDir, `${tag}.sql`), '-- initial\n');
-  const snapshotPath = join(metaDir, `${tag.split('_')[0]}_snapshot.json`);
-  if (snapshot) {
-    writeFileSync(
-      snapshotPath,
-      JSON.stringify(
-        {
-          version: '6',
-          dialect,
-          id: '11111111-1111-1111-1111-111111111111',
-          prevId: '00000000-0000-0000-0000-000000000000',
-          tables: { stale: { name: 'stale' } },
-        },
-        null,
-        2,
-      ),
-    );
-  }
-  return { migrationsDir, journalPath, journal, snapshotPath };
+  mkdirSync(join(migrationsDir, folder), { recursive: true });
+  writeFileSync(join(migrationsDir, folder, 'migration.sql'), '-- initial\n');
+  const snapshotPath = join(migrationsDir, folder, 'snapshot.json');
+  writeFileSync(
+    snapshotPath,
+    JSON.stringify(
+      {
+        version: '7',
+        dialect,
+        id: '11111111-1111-1111-1111-111111111111',
+        prevIds: ['00000000-0000-0000-0000-000000000000'],
+        ddl: [],
+      },
+      null,
+      2,
+    ),
+  );
+  return { migrationsDir, snapshotPath };
 }
 
 function findGenerateCall() {
-  return spawnMockState.calls.find((c) => c.args[1] === 'generate');
+  return spawnMockState.calls.find((c) => c.args.includes('generate'));
 }
 
-function listSql(dir: string): Array<string> {
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.sql'))
+/** The migration folders, sorted. */
+function listFolders(dir: string): Array<string> {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
     .sort();
 }
 
 describe('gen migration', () => {
-  it('generates timestamp-prefixed migration file (bare-legacy)', async () => {
+  it('creates a <timestamp>_<name>/migration.sql folder for hand-written migrations', async () => {
     await runGenCommand(TMP, { subcommand: 'migration', name: 'add_avatar_to_users' });
 
-    const files = listSql(join(TMP, 'db', 'migrations'));
-    expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d{14}_add_avatar_to_users\.sql$/);
-
-    const sql = readFileSync(join(TMP, 'db', 'migrations', files[0]), 'utf8');
-    expect(sql).toBe('-- add_avatar_to_users\n');
+    const folders = listFolders(join(TMP, 'db', 'migrations'));
+    expect(folders).toHaveLength(1);
+    expect(folders[0]).toMatch(/^\d{14}_add_avatar_to_users$/);
+    expect(readFileSync(join(TMP, 'db', 'migrations', folders[0], 'migration.sql'), 'utf8')).toBe(
+      '-- add_avatar_to_users\n',
+    );
   });
 
-  it('avoids same-second timestamp collisions (bare-legacy)', async () => {
-    mkdirSync(join(TMP, 'db', 'migrations'), { recursive: true });
+  it('avoids same-second timestamp collisions', async () => {
     const currentTs = formatTimestamp(new Date());
-    writeFileSync(join(TMP, `db/migrations/${currentTs}_existing.sql`), '');
+    mkdirSync(join(TMP, 'db', 'migrations', `${currentTs}_existing`), { recursive: true });
+    writeFileSync(join(TMP, `db/migrations/${currentTs}_existing/migration.sql`), '');
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'new_one' });
 
-    const files = listSql(join(TMP, 'db', 'migrations'));
-    expect(files).toHaveLength(2);
-    const newFile = files.find((f) => f.includes('new_one'));
-    expect(newFile).toBeDefined();
-    expect(newFile).not.toContain(currentTs);
+    const folders = listFolders(join(TMP, 'db', 'migrations'));
+    expect(folders).toHaveLength(2);
+    const created = folders.find((f) => f.includes('new_one'));
+    expect(created).toBeDefined();
+    expect(created).not.toContain(currentTs);
   });
 
-  it('ignores seed.sql (bare-legacy)', async () => {
+  it('places the new folder after the newest one, even one dated in the future', async () => {
+    mkdirSync(join(TMP, 'db', 'migrations', '29990101000000_future'), { recursive: true });
+    writeFileSync(join(TMP, 'db/migrations/29990101000000_future/migration.sql'), '');
+
+    await runGenCommand(TMP, { subcommand: 'migration', name: 'next' });
+
+    expect(listFolders(join(TMP, 'db', 'migrations'))).toEqual([
+      '29990101000000_future',
+      '29990101000001_next',
+    ]);
+  });
+
+  it('ignores seed.sql', async () => {
     mkdirSync(join(TMP, 'db', 'migrations'), { recursive: true });
     writeFileSync(join(TMP, 'db/migrations/seed.sql'), '');
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'first' });
 
-    const files = readdirSync(join(TMP, 'db', 'migrations')).filter(
-      (f) => f.endsWith('.sql') && f !== 'seed.sql',
-    );
-    expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d{14}_first\.sql$/);
+    const folders = listFolders(join(TMP, 'db', 'migrations'));
+    expect(folders).toHaveLength(1);
+    expect(folders[0]).toMatch(/^\d{14}_first$/);
+    expect(existsSync(join(TMP, 'db/migrations/seed.sql'))).toBe(true);
   });
 
-  it('bare-legacy: leaves existing .sql files alone and skips the journal write', async () => {
+  it('refuses the drizzle-kit 0.x layout and points to void db upgrade', async () => {
     const migrationsDir = join(TMP, 'db', 'migrations');
     mkdirSync(migrationsDir, { recursive: true });
     writeFileSync(join(migrationsDir, '0001_create_users.sql'), '-- users\n');
-    writeFileSync(join(migrationsDir, '0002_add_email.sql'), '-- email\n');
 
-    await runGenCommand(TMP, { subcommand: 'migration', name: 'add_avatar' });
+    const errors = await expectExit({ subcommand: 'migration', name: 'add_avatar' });
 
-    const files = listSql(migrationsDir);
-    expect(files).toHaveLength(3);
-    expect(files[0]).toBe('0001_create_users.sql');
-    expect(files[1]).toBe('0002_add_email.sql');
-    expect(files[2]).toMatch(/^\d{14}_add_avatar\.sql$/);
-
-    // A journal without matching snapshots would break the chain once the
-    // project adopts drizzle-kit.
-    expect(existsSync(join(migrationsDir, 'meta', '_journal.json'))).toBe(false);
-    expect(existsSync(join(migrationsDir, 'meta'))).toBe(false);
-
-    expect(() =>
-      assertJournalCoherence(migrationsDir, collectMigrations(migrationsDir)),
-    ).not.toThrow();
+    expect(errors).toContain('Run `void db upgrade` once');
+    expect(listFolders(migrationsDir)).toEqual([]);
   });
 
-  it('allows migration on a journal with empty entries (playground placeholder)', async () => {
-    // The kitchen-sink playground ships `entries: []`; it is treated like no journal.
-    const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    const journalPath = join(migrationsDir, 'meta', '_journal.json');
-    const placeholder =
-      JSON.stringify({ version: '7', dialect: 'sqlite', entries: [] }, null, 2) + '\n';
-    writeFileSync(journalPath, placeholder);
-
-    await runGenCommand(TMP, { subcommand: 'migration', name: 'add_table' });
-
-    const files = listSql(migrationsDir);
-    expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d{14}_add_table\.sql$/);
-    expect(readFileSync(journalPath, 'utf8')).toBe(placeholder);
-  });
-
-  it('refuses to scaffold when _journal.json is missing but meta/*_snapshot.json is present', async () => {
-    const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    const snapshotPath = join(migrationsDir, 'meta', '0000_silent_the_anarchist_snapshot.json');
-    const snapshotBytes = Buffer.from(JSON.stringify({ id: 'snap-0000', prevId: null }));
-    writeFileSync(snapshotPath, snapshotBytes);
-
-    const errors = await expectExit({ subcommand: 'migration', name: 'add_column' });
-
-    expect(listSql(migrationsDir)).toEqual([]);
-    expect(readFileSync(snapshotPath).equals(snapshotBytes)).toBe(true);
-    expect(errors).toContain('partial drizzle-kit state');
-    expect(errors).toContain('db/migrations/meta/0000_silent_the_anarchist_snapshot.json');
-  });
-
-  it('delegates a data migration to drizzle-kit generate --custom on a journal-backed project', async () => {
-    const { migrationsDir, journalPath, journal } = seedJournalBackedProject();
+  it('delegates to drizzle-kit generate --custom when the migrations have snapshots', async () => {
+    const { migrationsDir } = seedSnapshotProject();
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill_users' });
 
     const generateCall = findGenerateCall();
     expect(generateCall).toBeDefined();
     expect(generateCall!.args).toContain('--custom');
-    expect(generateCall!.args).toContain('--name');
     expect(generateCall!.args[generateCall!.args.indexOf('--name') + 1]).toBe('backfill_users');
     expect(generateCall!.args).toContain('--config');
     expect(generateCall!.options.cwd).toBe(TMP);
-
-    const sqlFiles = listSql(migrationsDir);
-    expect(sqlFiles).toHaveLength(2);
-    expect(sqlFiles[0]).toBe('20200101000000_initial.sql');
-    expect(sqlFiles[1]).toMatch(/^\d{14}_backfill_users\.sql$/);
-
-    const updatedJournal = JSON.parse(readFileSync(journalPath, 'utf8'));
-    expect(updatedJournal.entries).toHaveLength(2);
-    expect(updatedJournal.entries[0]).toEqual(journal.entries[0]);
-    expect(updatedJournal.entries[1].tag).toMatch(/_backfill_users$/);
-
-    const snapshotFiles = readdirSync(join(migrationsDir, 'meta')).filter((f) =>
-      f.endsWith('_snapshot.json'),
-    );
-    expect(snapshotFiles).toHaveLength(2);
-    const newSnapshot = snapshotFiles.find((f) => f !== '20200101000000_snapshot.json')!;
-    expect(
-      JSON.parse(readFileSync(join(migrationsDir, 'meta', newSnapshot), 'utf8')).tables,
-    ).toEqual({ fresh: { name: 'fresh' } });
+    const folders = listFolders(migrationsDir);
+    expect(folders).toHaveLength(2);
+    expect(folders[0]).toBe('20200101000000_initial');
+    expect(folders[1]).toMatch(/^\d{14}_backfill_users$/);
+    expect(existsSync(join(migrationsDir, folders[1], 'snapshot.json'))).toBe(true);
   });
 
-  // cmd.exe would split `C:\Program Files\nodejs\node.exe` and paths with spaces.
   it('runs drizzle-kit without a shell on Windows', async () => {
-    seedJournalBackedProject();
-    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
+    seedSnapshotProject();
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     try {
-      await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill_users' });
+      await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
     } finally {
-      Object.defineProperty(process, 'platform', platform);
+      platform.mockRestore();
     }
 
     expect(findGenerateCall()!.options).not.toHaveProperty('shell', true);
   });
 
-  it('refuses when the journal dialect disagrees with the void.json dialect', async () => {
-    const { migrationsDir, journalPath, journal } = seedJournalBackedProject();
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
+  it('refuses when the snapshot dialect disagrees with the configured dialect', async () => {
+    const { migrationsDir } = seedSnapshotProject({ dialect: 'postgresql' });
 
     const errors = await expectExit({ subcommand: 'migration', name: 'backfill_users' });
 
-    expect(errors).toContain('sqlite');
-    expect(errors).toContain('postgresql');
-    expect(errors).toContain('_journal.json');
+    expect(errors).toContain('was generated for postgresql');
+    expect(errors).toContain('configured for sqlite');
     expect(findGenerateCall()).toBeUndefined();
-    expect(listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
-    expect(JSON.parse(readFileSync(journalPath, 'utf8'))).toEqual(journal);
+    expect(listFolders(migrationsDir)).toEqual(['20200101000000_initial']);
   });
 
-  it('proceeds when the journal dialect matches the void.json dialect (postgresql)', async () => {
-    seedJournalBackedProject({ dialect: 'postgresql' });
+  it('proceeds when the snapshot dialect matches the configured dialect (postgresql)', async () => {
+    seedSnapshotProject({ dialect: 'postgresql' });
     writeFileSync(join(TMP, 'void.json'), JSON.stringify({ database: 'pg' }));
 
     await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill_users' });
 
-    const generateCall = findGenerateCall();
-    expect(generateCall).toBeDefined();
-    expect(generateCall!.args).toContain('--custom');
-    expect(generateCall!.args).toContain('--name');
+    expect(findGenerateCall()!.args).toContain('--custom');
   });
 
-  it('refuses when the journal dialect is unsupported', async () => {
-    const { journalPath, journal } = seedJournalBackedProject({ dialect: 'mariadb' });
-    // The dialect check runs before the void.json cross-check.
-    writeFileSync(join(TMP, 'void.json'), JSON.stringify({}));
+  it('refuses an unsupported snapshot dialect', async () => {
+    seedSnapshotProject({ dialect: 'mariadb' });
 
     const errors = await expectExit({ subcommand: 'migration', name: 'backfill_users' });
 
     expect(errors).toContain('unsupported dialect');
     expect(errors).toContain('mariadb');
-    expect(errors).toContain('_journal.json');
     expect(findGenerateCall()).toBeUndefined();
-    expect(JSON.parse(readFileSync(journalPath, 'utf8'))).toEqual(journal);
   });
 
-  it('refuses when the journal tag has no matching snapshot (even if unrelated snapshots exist)', async () => {
-    // The previous snapshot is named by the last journal tag, not the newest file in meta/.
-    const { migrationsDir } = seedJournalBackedProject({
-      tag: '20260412171331_initial',
-      snapshot: false,
-    });
-    const unrelatedPath = join(migrationsDir, 'meta', '99999999_other_snapshot.json');
-    writeFileSync(
-      unrelatedPath,
-      JSON.stringify({ version: '6', dialect: 'sqlite', tables: {}, id: 'other' }, null, 2) + '\n',
-    );
+  it('refuses a migration without a snapshot once the others have one', async () => {
+    const { migrationsDir } = seedSnapshotProject();
+    mkdirSync(join(migrationsDir, '20200102000000_orphan'));
+    writeFileSync(join(migrationsDir, '20200102000000_orphan', 'migration.sql'), '-- orphan\n');
 
     const errors = await expectExit({ subcommand: 'migration', name: 'backfill' });
 
-    expect(errors).toContain('20260412171331_initial');
-    expect(errors).toContain('20260412171331_snapshot.json');
-    expect(errors).toContain('missing under meta/');
-    expect(listSql(migrationsDir)).toEqual(['20260412171331_initial.sql']);
-    expect(existsSync(unrelatedPath)).toBe(true);
+    expect(errors).toContain('db/migrations/20200102000000_orphan/migration.sql');
+    expect(findGenerateCall()).toBeUndefined();
   });
 
-  it('surfaces partial-drizzle state before bundled-mode guard when migrations.js is present but _journal.json is missing', async () => {
-    const migrationsDir = join(TMP, 'db', 'migrations');
-    mkdirSync(migrationsDir, { recursive: true });
+  it('refuses to scaffold a migration when db/migrations/migrations.js exists (bundled mode)', async () => {
+    const { migrationsDir } = seedSnapshotProject();
     writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
 
     const errors = await expectExit({ subcommand: 'migration', name: 'should_refuse' });
 
-    expect(listSql(migrationsDir)).toEqual([]);
-    expect(existsSync(join(migrationsDir, 'migrations.js'))).toBe(true);
-    // Deleting only migrations.js would leave orphan .sql files, so the
-    // bundled-mode advice must not be shown here.
-    expect(errors).toContain('partial drizzle-kit state');
-    expect(errors).toContain('db/migrations/migrations.js');
-    expect(errors).not.toContain('Either run `drizzle-kit generate`');
-  });
-
-  it('refuses to scaffold a migration when db/migrations/migrations.js exists (bundled mode)', async () => {
-    const { migrationsDir, journalPath } = seedJournalBackedProject();
-    const journalBefore = readFileSync(journalPath, 'utf8');
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
-
-    await expectExit({ subcommand: 'migration', name: 'should_refuse' });
-
-    expect(listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
-    expect(readFileSync(journalPath, 'utf8')).toBe(journalBefore);
+    expect(errors).toContain('bundled migration format (db/migrations/migrations.js)');
+    expect(listFolders(migrationsDir)).toEqual(['20200101000000_initial']);
   });
 
   it('rolls back any partial artifacts when drizzle-kit fails mid-run', async () => {
-    const { migrationsDir, journalPath, snapshotPath } = seedJournalBackedProject();
-    const journalBefore = readFileSync(journalPath, 'utf8');
+    const { migrationsDir, snapshotPath } = seedSnapshotProject();
     const snapshotBefore = readFileSync(snapshotPath, 'utf8');
-    spawnMockState.handler = () => {
-      writeFileSync(join(migrationsDir, '99999999_partial.sql'), '');
-      writeFileSync(join(migrationsDir, 'meta', '99999999_snapshot.json'), '{}');
-      writeFileSync(journalPath, '{"corrupted": true}');
-      return { status: 1, stdout: '', stderr: 'simulated drizzle-kit failure' };
+    spawnMockState.handler = (_command, _args, options) => {
+      const folder = join(options.cwd!, 'db', 'migrations', '20990101000000_backfill');
+      mkdirSync(folder);
+      writeFileSync(join(folder, 'migration.sql'), '');
+      writeFileSync(snapshotPath, '{"changed":true}');
+      return { status: 1, stdout: '', stderr: 'boom' };
     };
+    try {
+      await expectExit({ subcommand: 'migration', name: 'backfill' });
+    } finally {
+      spawnMockState.handler = null;
+    }
 
-    await expectExit({ subcommand: 'migration', name: 'backfill' });
-
-    expect(listSql(migrationsDir)).toEqual(['20200101000000_initial.sql']);
-    const snapshotFiles = readdirSync(join(migrationsDir, 'meta')).filter((f) =>
-      f.endsWith('_snapshot.json'),
-    );
-    expect(snapshotFiles).toEqual(['20200101000000_snapshot.json']);
-    expect(readFileSync(journalPath, 'utf8')).toBe(journalBefore);
+    expect(listFolders(migrationsDir)).toEqual(['20200101000000_initial']);
     expect(readFileSync(snapshotPath, 'utf8')).toBe(snapshotBefore);
   });
 
-  // Under Yarn PnP there is no node_modules, so drizzle-kit needs the PnP
+  // drizzle-kit runs in its own process, so Yarn PnP projects need the PnP
   // loaders to resolve `void/schema-*` imports from db/schema.ts.
   describe('Yarn PnP NODE_OPTIONS injection', () => {
     let savedNodeOptions: string | undefined;
@@ -969,17 +841,13 @@ describe('gen migration', () => {
     });
 
     it('injects --require .pnp.cjs into NODE_OPTIONS when .pnp.cjs exists', async () => {
-      seedJournalBackedProject();
+      seedSnapshotProject();
       const pnpCjsPath = join(TMP, '.pnp.cjs');
       writeFileSync(pnpCjsPath, '// fake pnp shim\n');
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
-      const generateCall = findGenerateCall();
-      expect(generateCall).toBeDefined();
-      const env = generateCall!.options.env;
-      expect(env).toBeDefined();
-      expect(typeof env!.NODE_OPTIONS).toBe('string');
+      const env = findGenerateCall()!.options.env;
       expect(env!.NODE_OPTIONS).toContain('--require');
       // Quoted so Node's NODE_OPTIONS parser accepts spaces in the path.
       expect(env!.NODE_OPTIONS).toContain(JSON.stringify(toSlash(pnpCjsPath)));
@@ -987,7 +855,7 @@ describe('gen migration', () => {
     });
 
     it('also injects --experimental-loader file URL when .pnp.loader.mjs exists', async () => {
-      seedJournalBackedProject();
+      seedSnapshotProject();
       const pnpCjsPath = join(TMP, '.pnp.cjs');
       const pnpLoaderPath = join(TMP, '.pnp.loader.mjs');
       writeFileSync(pnpCjsPath, '// fake pnp shim\n');
@@ -995,12 +863,7 @@ describe('gen migration', () => {
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
-      const generateCall = findGenerateCall();
-      expect(generateCall).toBeDefined();
-      const env = generateCall!.options.env;
-      expect(env).toBeDefined();
-      expect(typeof env!.NODE_OPTIONS).toBe('string');
-      expect(env!.NODE_OPTIONS).toContain('--require');
+      const env = findGenerateCall()!.options.env;
       expect(env!.NODE_OPTIONS).toContain(JSON.stringify(toSlash(pnpCjsPath)));
       expect(env!.NODE_OPTIONS).toContain('--experimental-loader');
       // Node requires a file:// URL for the loader, not a path.
@@ -1008,28 +871,22 @@ describe('gen migration', () => {
     });
 
     it('leaves NODE_OPTIONS untouched when no PnP markers exist', async () => {
-      seedJournalBackedProject();
+      seedSnapshotProject();
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
-      const generateCall = findGenerateCall();
-      expect(generateCall).toBeDefined();
-      expect(generateCall!.options.env?.NODE_OPTIONS).toBeUndefined();
+      expect(findGenerateCall()!.options.env?.NODE_OPTIONS).toBeUndefined();
     });
 
     it('preserves pre-existing NODE_OPTIONS when injecting the PnP --require flag', async () => {
-      seedJournalBackedProject();
+      seedSnapshotProject();
       const pnpCjsPath = join(TMP, '.pnp.cjs');
       writeFileSync(pnpCjsPath, '// fake pnp shim\n');
       process.env.NODE_OPTIONS = '--max-old-space-size=4096';
 
       await runGenCommand(TMP, { subcommand: 'migration', name: 'backfill' });
 
-      const generateCall = findGenerateCall();
-      expect(generateCall).toBeDefined();
-      const env = generateCall!.options.env;
-      expect(env).toBeDefined();
-      expect(typeof env!.NODE_OPTIONS).toBe('string');
+      const env = findGenerateCall()!.options.env;
       // The PnP `--require` must run before anything the user registered.
       expect(env!.NODE_OPTIONS!.startsWith('--require ')).toBe(true);
       expect(env!.NODE_OPTIONS).toContain(JSON.stringify(toSlash(pnpCjsPath)));

@@ -1,4 +1,4 @@
-import { collectMigrations } from './collect.ts';
+import { assertNoUnrenamedMigrations, collectMigrations } from './collect.ts';
 
 /**
  * Minimal client shape satisfied by both pg.Client and PGlite.
@@ -98,6 +98,11 @@ export async function runPgMigrations(migrationsDir: string, url: string): Promi
   await client.connect();
 
   try {
+    assertNoUnrenamedMigrations(
+      migrationsDir,
+      await readPgAppliedMigrations(client),
+      'The PostgreSQL database',
+    );
     return await applyPgMigrations(client, allMigrations);
   } finally {
     await client.end();

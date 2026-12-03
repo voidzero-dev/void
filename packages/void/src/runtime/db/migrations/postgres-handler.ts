@@ -1,5 +1,6 @@
 import { disablePgPassFallback } from '../pgpass.ts';
 import type { MigrationEntry, MigrationResponse, MigrationResult } from './d1-handler.ts';
+import { findUnrenamedEntries } from './renames.ts';
 
 export function createMigrationHandler(
   env: Record<string, unknown>,
@@ -72,6 +73,23 @@ async function runPgMigrations(
 
     const { rows } = await client.query<{ name: string }>('SELECT name FROM _void_migrations');
     const applied = new Set(rows.map((r) => r.name));
+    // The CLI cannot reach a Hyperdrive database, so the deploy renames the records that
+    // `void db upgrade` moved to drizzle-kit 1.0 names. Otherwise they would run again.
+    const unrenamed = findUnrenamedEntries(migrations, applied);
+    if (unrenamed.length > 0) {
+      await client.query('BEGIN');
+      try {
+        for (const [from, to] of unrenamed) {
+          await client.query('UPDATE _void_migrations SET name = $1 WHERE name = $2', [to, from]);
+          applied.delete(from);
+          applied.add(to);
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    }
 
     const migrationResults: Array<MigrationResult> = [];
 

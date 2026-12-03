@@ -13,12 +13,12 @@ import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { collectMigrations } from '../migrations/collect.ts';
-import { listDrizzleArtifacts } from '../migrations/validate.ts';
+import { hasDrizzleSnapshots } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { log } from './deploy-helpers.ts';
 import { getErrorMessage } from './output.ts';
-import { drizzleKitBin } from './yarn-pnp.ts';
+import { drizzleKitArgs } from './yarn-pnp.ts';
 
 const deployDriftCheckDir = join('.void', 'deploy-drift-check');
 
@@ -92,12 +92,16 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
 }
 
 function runDrizzleKitGenerate(root: string, configPath: string): string {
-  const result = spawnSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
-    cwd: root,
-    encoding: 'utf8',
-    // drizzle-kit runs project code, so it gets no credentials.
-    env: buildEnv(),
-  });
+  const result = spawnSync(
+    process.execPath,
+    drizzleKitArgs(root, ['generate', '--config', configPath]),
+    {
+      cwd: root,
+      encoding: 'utf8',
+      // drizzle-kit runs project code, so it gets no credentials.
+      env: buildEnv(),
+    },
+  );
   const stderr = (result.stderr ?? '').trim();
   const stdout = (result.stdout ?? '').trim();
   const output = [stderr, stdout].filter(Boolean).join('\n').trim();
@@ -117,14 +121,10 @@ function runDrizzleKitGenerate(root: string, configPath: string): string {
 
 export function getDeploySchemaDriftMessage(root: string): string {
   const migrationsDir = readProjectPaths(root).migrationsDir;
-  // Hand-written SQL with no Drizzle journal or snapshot: Drizzle diffs the schema
-  // against nothing, so `void db generate` would emit a migration that recreates
-  // tables the existing SQL already creates (and fails the fresh-database replay).
-  if (
-    collectMigrations(migrationsDir).length > 0 &&
-    !existsSync(join(migrationsDir, 'meta', '_journal.json')) &&
-    listDrizzleArtifacts(migrationsDir).length === 0
-  ) {
+  // Hand-written SQL with no drizzle-kit snapshot: Drizzle diffs the schema against
+  // nothing, so `void db generate` would emit a migration that recreates tables the
+  // existing SQL already creates (and fails the fresh-database replay).
+  if (collectMigrations(migrationsDir).length > 0 && !hasDrizzleSnapshots(migrationsDir)) {
     const dir = `${relative(root, migrationsDir)}/`;
     return [
       `Missing Drizzle metadata in ${dir}.`,

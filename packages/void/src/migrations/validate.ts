@@ -1,7 +1,11 @@
-import { existsSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma } from '@void/deploy-core';
-import { join } from 'pathslash';
-import { readJournal, stripSqlExt } from './collect.ts';
+import {
+  assertCurrentMigrationLayout,
+  listMigrationFolders,
+  MIGRATION_FILE,
+  MIGRATION_SNAPSHOT_FILE,
+  migrationName,
+} from './collect.ts';
 import { DESTRUCTIVE_PRAGMA, getExecutableSql } from './plan.ts';
 
 export type MigrationFile = {
@@ -115,182 +119,59 @@ export function validateMigrations(
   return results;
 }
 
-/**
- * Enumerate drizzle-kit metadata artifacts in a migrations directory.
- * Returns repo-relative paths like `db/migrations/meta/0000_snapshot.json`
- * and `db/migrations/migrations.js`, passed through `sourceRelative` so they
- * include the configured `sourceDir`. Empty when none are present.
- *
- * Shared across `assertJournalCoherence`, `void gen migration`, and
- * `void db rename-migrations` so all three agree on what counts as a
- * "partial drizzle-kit state" (journal gone but other metadata lingering).
- */
-export function listDrizzleArtifacts(
-  migrationsDir: string,
-  sourceRelative: (path: string) => string = (path) => path,
-): Array<string> {
-  const metaDir = join(migrationsDir, 'meta');
-  const snapshotFiles = existsSync(metaDir)
-    ? readdirSync(metaDir).filter((f) => f.endsWith('_snapshot.json'))
-    : [];
-  const bundledPath = join(migrationsDir, 'migrations.js');
-  const out: Array<string> = [];
-  for (const f of snapshotFiles) {
-    out.push(sourceRelative(`db/migrations/meta/${f}`));
-  }
-  if (existsSync(bundledPath)) {
-    out.push(sourceRelative('db/migrations/migrations.js'));
-  }
-  return out;
+/** True when drizzle-kit manages the migrations: at least one folder has a `snapshot.json`. */
+export function hasDrizzleSnapshots(migrationsDir: string): boolean {
+  return listMigrationFolders(migrationsDir).some((entry) => entry.hasSnapshot);
 }
 
 /**
- * Assert that every `.sql` file under `migrationsDir` has a matching entry
- * in `meta/_journal.json`, and vice versa.
+ * Assert that `migrationsDir` holds a coherent drizzle-kit 1.0 layout:
+ * - no drizzle-kit 0.x files (`LegacyMigrationLayoutError`, which names `void db upgrade`);
+ * - no folder with a `snapshot.json` but no `migration.sql` (a half-deleted migration);
+ * - once drizzle-kit manages the folder, every later migration has a snapshot. The runners apply
+ *   every `migration.sql`, but `drizzle-kit generate` diffs against the newest snapshot only, so a
+ *   migration after it without one would reach the database without drizzle-kit knowing about it.
  *
- * The runners apply files from disk, but `drizzle-kit generate` only sees the
- * journal, so an orphan file would reach D1 without Drizzle knowing about it.
- *
- * A missing journal (with no other drizzle-kit artifacts) is not drift:
- * hand-written `.sql` projects without `db/schema.ts` are supported and are
- * tracked by filename in `_void_migrations`. They cannot run
- * `void db generate`, so the check is skipped for them.
- *
- * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured
- * `sourceDir` to the paths in error messages.
+ * Migrations before the first snapshot are hand-written history: the first snapshot already
+ * describes the schema they build. drizzle-kit 0.x wrote no snapshots for them when a project
+ * adopted it this way, so `drizzle-kit up` leaves them without one. A folder without any
+ * snapshot is a hand-written project and is not checked further.
+ * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured `sourceDir` to the
+ * paths in error messages.
  */
-export function assertJournalCoherence(
+export function assertMigrationLayout(
   migrationsDir: string,
-  collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
 ): void {
   const dir = sourceRelative('db/migrations');
-  const journal = readJournal(migrationsDir, sourceRelative);
-  const drizzleArtifacts = listDrizzleArtifacts(migrationsDir, sourceRelative);
+  assertCurrentMigrationLayout(migrationsDir, dir);
+  const folders = listMigrationFolders(migrationsDir);
 
-  // `undefined` means the file is absent. Parseable scalars such as `null` or
-  // `false` are malformed journals, not missing ones, so avoid a falsy check.
-  if (journal === undefined) {
-    // Leftover snapshots or `migrations.js` mean a half-deleted drizzle-kit
-    // state, not a hand-written project.
-    if (drizzleArtifacts.length > 0) {
-      throw new Error(
-        [
-          `${dir}/meta/_journal.json is missing, but other drizzle-kit metadata is still present:`,
-          ...drizzleArtifacts.map((p) => `  - ${p}`),
-          '',
-          'This is a partial drizzle-kit state. Restore _journal.json from version control, or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
-        ].join('\n'),
-      );
-    }
-    return;
-  }
-
-  // `readJournal` only guarantees valid JSON. `version` and `dialect` are
-  // required because `void db rename-migrations` writes them back verbatim.
-  if (
-    journal === null ||
-    typeof journal !== 'object' ||
-    Array.isArray(journal) ||
-    typeof journal.version !== 'string' ||
-    typeof journal.dialect !== 'string' ||
-    !Array.isArray(journal.entries)
-  ) {
-    throw new Error(
-      `${dir}/meta/_journal.json is malformed: expected an object with string \`version\`, string \`dialect\`, and an \`entries\` array. Restore the file from version control, or delete it if you intended to revert to hand-written migrations.`,
-    );
-  }
-
-  // `void gen migration` and `void db rename-migrations` read these entry
-  // fields back when rewriting the journal (next `idx`, inherited `version`
-  // and `breakpoints`, `tag` as the key).
-  for (let i = 0; i < journal.entries.length; i++) {
-    const entry = journal.entries[i];
-    if (
-      entry === null ||
-      typeof entry !== 'object' ||
-      typeof entry.idx !== 'number' ||
-      typeof entry.version !== 'string' ||
-      typeof entry.tag !== 'string' ||
-      typeof entry.breakpoints !== 'boolean'
-    ) {
-      throw new Error(
-        `${dir}/meta/_journal.json is malformed: entry at index ${i} is missing required fields (\`idx\`, \`version\`, \`tag\`, \`breakpoints\`). Restore the file from version control, or delete it if you intended to revert to hand-written migrations.`,
-      );
-    }
-  }
-
-  // An empty placeholder journal with no drizzle-kit artifacts is treated like
-  // a missing journal (hand-written `.sql` files, as in the kitchen-sink
-  // playground). With artifacts left over, it is a half-deleted state.
-  if (journal.entries.length === 0) {
-    if (drizzleArtifacts.length === 0) {
-      return;
-    }
+  const withoutSql = folders.filter((entry) => !entry.hasSql);
+  if (withoutSql.length > 0) {
     throw new Error(
       [
-        `${dir}/meta/_journal.json has no entries, but drizzle-kit metadata is still present:`,
-        ...drizzleArtifacts.map((p) => `  - ${p}`),
+        `These migration folders in ${dir}/ have a ${MIGRATION_SNAPSHOT_FILE} but no ${MIGRATION_FILE}:`,
+        ...withoutSql.map((entry) => `  - ${dir}/${entry.folder}`),
         '',
-        'This is a partial drizzle-kit state. Restore _journal.json from version control (or run `void db generate`), or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
+        `Restore ${MIGRATION_FILE} from version control, or delete the folder if the migration was meant to be removed.`,
       ].join('\n'),
     );
   }
 
-  // The Set-based diff below would hide duplicate tags, and
-  // `rename-migrations` would rewrite both copies to the same new tag.
-  const tagCounts = new Map<string, number>();
-  for (const entry of journal.entries) {
-    tagCounts.set(entry.tag, (tagCounts.get(entry.tag) ?? 0) + 1);
+  const firstSnapshot = folders.findIndex((entry) => entry.hasSnapshot);
+  if (firstSnapshot === -1) {
+    return;
   }
-  const duplicateTags = [...tagCounts.entries()].flatMap(([tag, count]) =>
-    count > 1 ? [tag] : [],
-  );
-  if (duplicateTags.length > 0) {
+  const withoutSnapshot = folders.slice(firstSnapshot + 1).filter((entry) => !entry.hasSnapshot);
+  if (withoutSnapshot.length > 0) {
     throw new Error(
       [
-        `${dir}/meta/_journal.json has duplicate migration entries:`,
-        ...duplicateTags.map((t) => `  - ${t} (appears ${tagCounts.get(t)} times)`),
+        `These migrations in ${dir}/ have no ${MIGRATION_SNAPSHOT_FILE}, so drizzle-kit does not know about them:`,
+        ...withoutSnapshot.map((entry) => `  - ${dir}/${migrationName(entry.folder)}`),
         '',
-        'Each migration must have a unique tag. Restore _journal.json from version control, or hand-edit to remove the duplicates.',
+        `Create hand-written migrations with \`void gen migration <name>\`, which adds the snapshot. Otherwise move their changes into \`${sourceRelative('db/schema.ts')}\`, delete the folders, and run \`void db generate\`.`,
       ].join('\n'),
     );
   }
-
-  const journalTags = new Set(journal.entries.map((e) => e.tag));
-  const collectedTags = new Set(collected.map((m) => stripSqlExt(m.name)));
-
-  const orphans = collected.flatMap((m) => {
-    const name = m.name;
-    return !journalTags.has(stripSqlExt(name)) ? [name] : [];
-  });
-  const missing = journal.entries
-    .filter((e) => !collectedTags.has(e.tag))
-    .map((e) => `${e.tag}.sql`);
-
-  if (orphans.length === 0 && missing.length === 0) {
-    return;
-  }
-
-  const lines: Array<string> = [
-    `Migration drift detected between ${dir}/ and ${dir}/meta/_journal.json.`,
-  ];
-  if (orphans.length > 0) {
-    lines.push('', 'These files exist on disk but are not tracked in _journal.json:');
-    for (const f of orphans) {
-      lines.push(`  - ${dir}/${f}`);
-    }
-    lines.push(
-      '',
-      `Delete the orphan file(s), or move their contents into \`${sourceRelative('db/schema.ts')}\` and re-run \`void db generate\`.`,
-    );
-  }
-  if (missing.length > 0) {
-    lines.push('', 'These entries are in _journal.json but the matching file is missing:');
-    for (const f of missing) {
-      lines.push(`  - ${dir}/${f}`);
-    }
-    lines.push('', 'Restore the missing file(s) from version control, or regenerate migrations.');
-  }
-  throw new Error(lines.join('\n'));
 }

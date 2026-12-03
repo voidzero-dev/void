@@ -1379,7 +1379,10 @@ const HELP_TREE = {
         command: 'restore',
         description: 'Restore the deployed D1 database to an earlier point (direct Cloudflare)',
       },
-      { command: 'rename-migrations', description: 'Rename migrations to timestamp format' },
+      {
+        command: 'upgrade',
+        description: 'Move drizzle-kit 0.x migrations to the 1.0 layout',
+      },
     ],
     children: {
       push: basicSubcommand(
@@ -1532,9 +1535,9 @@ const HELP_TREE = {
           },
         ],
       },
-      'rename-migrations': basicSubcommand(
-        'Rename migrations to timestamp-based format.',
-        'void db rename-migrations',
+      upgrade: basicSubcommand(
+        'Move drizzle-kit 0.x migrations to the 1.0 folder layout, one folder per migration (<timestamp>_<name>/migration.sql for journal entries; a flat file without a journal keeps its name), and rename the applied-migration records of the local and deployed databases. Run it once; running it again only renames records that still use the old names.',
+        'void db upgrade',
       ),
     },
   },

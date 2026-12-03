@@ -33,7 +33,15 @@ function buildItems(ext: string): Array<FileTreeItem> {
       collapsed: true,
       children: [
         { name: 'schema.ts' },
-        { name: 'migrations/', children: [{ name: '0001_create_users.sql' }] },
+        {
+          name: 'migrations/',
+          children: [
+            {
+              name: '20260410161500_create_users/',
+              children: [{ name: 'migration.sql' }, { name: 'snapshot.json' }],
+            },
+          ],
+        },
       ],
     },
     { name: 'middleware/', collapsed: true, children: [{ name: '01.auth.ts' }] },

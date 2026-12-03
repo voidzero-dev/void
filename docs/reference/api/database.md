@@ -20,9 +20,20 @@ const allUsers = await db.select().from(users).all();
 
 `db` uses your configured dialect and schema.
 
-- D1 projects resolve the `DB` binding and expose `DrizzleD1Database<Schema>`.
-- PostgreSQL projects use `DATABASE_URL` during local development and Hyperdrive's `connectionString` in production, exposing `NodePgDatabase<Schema>`.
-- MySQL projects use the same connection sources and expose `MySql2Database<Schema>`.
+- D1 projects resolve the `DB` binding and expose `DrizzleD1Database<SchemaRelations<typeof schema>>`.
+- PostgreSQL projects use `DATABASE_URL` during local development and Hyperdrive's `connectionString` in production, exposing `NodePgDatabase<SchemaRelations<typeof schema>>`.
+- MySQL projects use the same connection sources and expose `MySql2Database<SchemaRelations<typeof schema>>`.
+
+`SchemaRelations<typeof schema>` is the `relations` your schema exports with [`defineRelations`](../../guide/database.md#relational-queries), or its tables without relations when it exports none. Use it to type a helper that takes the database:
+
+```ts
+import type * as schema from '@schema';
+import type { DrizzleD1Database, SchemaRelations } from 'void/db';
+
+export type Database = DrizzleD1Database<SchemaRelations<typeof schema>>;
+```
+
+PostgreSQL and MySQL projects import `NodePgDatabase` or `MySql2Database` from `void/db` instead.
 
 ## `createDb(database)` {#createdb-database}
 
@@ -52,19 +63,21 @@ const db = createDb('postgres://user:password@host:5432/app');
 **Signature:**
 
 ```ts
+type Relations = SchemaRelations<typeof import('@schema')>;
+
 // D1
 type DbSessionStart = 'first-primary' | 'first-unconstrained' | { bookmark: string };
 
 function createDb(
   d1: D1Database,
   options?: { session?: DbSessionStart },
-): DrizzleD1Database<Schema>;
+): DrizzleD1Database<Relations>;
 
 // PostgreSQL
-function createDb(connectionString: string): NodePgDatabase<Schema>;
+function createDb(connectionString: string): NodePgDatabase<Relations>;
 
 // MySQL
-function createDb(connectionString: string): MySql2Database<Schema>;
+function createDb(connectionString: string): MySql2Database<Relations>;
 ```
 
 ## `setSession(start)` {#setsession}
@@ -92,8 +105,8 @@ D1 only. Return the default request session's bookmark, or pass a client returne
 Await consistency-critical database work before capturing the bookmark you send to the client. Deferred or background queries that finish after capture are not guaranteed to be reflected in that bookmark.
 
 ```ts
-function getBookmark<TSchema extends Record<string, unknown>>(
-  client?: DrizzleD1Database<TSchema>,
+function getBookmark<TRelations extends AnyRelations>(
+  client?: DrizzleD1Database<TRelations>,
 ): D1SessionBookmark | null;
 ```
 

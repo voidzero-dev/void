@@ -12,7 +12,10 @@ import { ensureCloudflareAuthSecret } from './deploy-cloudflare-auth.ts';
 import type { CloudflareBuild } from './deploy-cloudflare-build.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { log } from './deploy-helpers.ts';
-import { applyAndVerifyRemoteD1Migrations } from './deploy-migrations.ts';
+import {
+  applyAndVerifyRemoteD1Migrations,
+  checkRemoteD1MigrationNames,
+} from './deploy-migrations.ts';
 import { CloudflareAuthSecretError } from './deploy-resources.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
@@ -165,6 +168,19 @@ async function migrateCloudflareWorker(input: MigrationInput): Promise<number> {
     }
   }
 
+  if (d1MigrateToken) {
+    const unrenamed = await checkRemoteD1MigrationNames(
+      migrationsDir,
+      d1MigrateToken,
+      input.build.d1MigrationsTable ?? 'd1_migrations',
+      configPath,
+      runWrangler,
+    );
+    if (unrenamed) {
+      log.error(unrenamed);
+      return exit(1);
+    }
+  }
   const d1 = await applyAndVerifyRemoteD1Migrations(
     d1MigrateToken,
     configPath,

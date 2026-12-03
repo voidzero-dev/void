@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
@@ -10,15 +10,11 @@ import {
   AUTH_SCHEMA_ID,
   ensureProjectTsconfig,
 } from './codegen/project-tsconfig.ts';
-import {
-  getDatabaseCasing,
-  getDatabaseDialect,
-  readConfig,
-  resolveBindingNames,
-} from './config.ts';
-import type { DatabaseCasing, VoidConfig } from './config.ts';
+import { getDatabaseDialect, readConfig, resolveBindingNames } from './config.ts';
+import type { VoidConfig } from './config.ts';
 import { discoverSchema } from './drizzle/discover.ts';
 import { voidWarn } from './log.ts';
+import { findLegacyMigrationLayout, listMigrationFolders } from './migrations/collect.ts';
 import { readProjectPaths, resolveProjectPaths } from './project-paths.ts';
 import type { ProjectPaths } from './project-paths.ts';
 
@@ -60,11 +56,31 @@ function requestPool(resolve, own = {}) {
   });
 }
 `;
+// The schema's `relations` export counts when it has the shape `defineRelations` returns, as in
+// `isRelationsConfig` (drizzle/relations.ts), which a test keeps in step with this copy.
+export const SCHEMA_RELATIONS_HELPER = `function __voidSchemaRelations(schema) {
+  const own = schema.relations;
+  if (
+    own !== null &&
+    typeof own === "object" &&
+    Object.values(own).every(
+      (entry) =>
+        entry !== null &&
+        typeof entry === "object" &&
+        "table" in entry &&
+        typeof entry.name === "string" &&
+        entry.relations !== null &&
+        typeof entry.relations === "object",
+    )
+  ) {
+    return own;
+  }
+  return __voidDefineRelations(schema);
+}`;
+
 type VoidDbModuleOptions = {
   d1BindingName?: string;
   forceVirtualDb?: boolean;
-  /** Drizzle's `casing` from `database.casing`. Unset passes none to drizzle. */
-  casing?: DatabaseCasing;
 };
 type DrizzlePluginOptions = VoidDbModuleOptions & {
   localD1DatabaseId?: string;
@@ -86,12 +102,9 @@ function createVoidDbModule(
 ) {
   const schema = discoverSchema(root, paths);
   // The package's own `void/db` is a D1 client, so PostgreSQL and MySQL always need this one.
-  // It cannot apply `database.casing` either, which also names the columns of tables that an
-  // app keeps outside its schema.
   const hasDbRuntime =
     (schema !== null && schema !== undefined) ||
     options.forceVirtualDb === true ||
-    options.casing !== undefined ||
     dialect !== 'sqlite';
   const d1BindingName = options.d1BindingName ?? 'DB';
 
@@ -162,20 +175,27 @@ export function createDb() {
         // that db/schema.ts reaches from outside db/ import void/db while this module is still
         // loading. Vite SSR runs imports in source order, so the helpers must be loaded before
         // the schema import.
+        // `db.query` is built from `relations`: the schema's own export from `defineRelations`,
+        // or every table with no relations between them. They are built on first use, never
+        // while this module loads: a route that imports @schema before void/db, with a table
+        // file that imports void/db, runs this module before the schema has finished loading.
         const schemaImport = schema
-          ? `import * as schema from ${JSON.stringify(schema.path)};`
+          ? `import * as schema from ${JSON.stringify(schema.path)};
+import { defineRelations as __voidDefineRelations } from ${JSON.stringify(drizzleOrmResolved)};
+${SCHEMA_RELATIONS_HELPER}
+let __voidRelations;
+function __voidGetRelations() {
+  return (__voidRelations ??= __voidSchemaRelations(schema));
+}`
           : '';
-        const casingOption = options.casing ? `casing: ${JSON.stringify(options.casing)}` : '';
-        const drizzleOptions = [schema ? 'schema' : '', casingOption].filter(Boolean);
-        const drizzleConfig = drizzleOptions.length > 0 ? `, { ${drizzleOptions.join(', ')} }` : '';
-        // The same options as keys after the client in drizzle's single-object form.
-        const drizzleOptionKeys = drizzleOptions.map((option) => `, ${option}`).join('');
+        const drizzleConfig = schema ? ', { relations: __voidGetRelations() }' : '';
+        // The same option as a key after the client in drizzle's single-object form.
+        const drizzleOptionKeys = schema ? ', relations: __voidGetRelations()' : '';
 
         if (dialect === 'mysql') {
-          // drizzle builds the pool from `connection`, so its bare mysql2 import is the only one
-          // and the worker prebundle serves it. Its config check rejects `mode` without `schema`.
-          const mysqlDrizzleConfig =
-            (schema ? ', schema, mode: "default"' : '') + (casingOption ? `, ${casingOption}` : '');
+          // drizzle builds the pool from `connection` with `mysql2/promise`, so its import is the
+          // only one and the worker prebundle serves it.
+          const mysqlDrizzleConfig = drizzleOptionKeys;
           return `
 export { ${DRIZZLE_OPERATORS} } from ${JSON.stringify(drizzleOrmResolved)};
 import { drizzle } from ${JSON.stringify(drizzleMysql2Resolved)};
@@ -208,19 +228,23 @@ function closeIdleConnections(pool, idleTimeout) {
   return pool;
 }
 
+// drizzle builds a promise pool from "connection"; its "pool" is the callback pool that emits the
+// connection events and that drizzle's "client" form takes.
+function corePool(client) {
+  return typeof client.promise === "function" ? client : client.pool;
+}
+
 function createPools() {
-  const pool = closeIdleConnections(
-    drizzle({
-      connection: {
-        uri: getConnectionString(),
-        connectionLimit: 1,
-        // Workers forbid eval, which mysql2 uses to build its row parsers.
-        disableEval: true,
-      },
-    }).$client,
-    1000,
-  );
-  return { pool, promisePool: pool.promise() };
+  const built = drizzle({
+    connection: {
+      uri: getConnectionString(),
+      connectionLimit: 1,
+      // Workers forbid eval, which mysql2 uses to build its row parsers.
+      disableEval: true,
+    },
+  }).$client;
+  const pool = closeIdleConnections(corePool(built), 1000);
+  return { pool, promisePool: pool === built ? pool.promise() : built };
 }
 
 function getPools() {
@@ -229,7 +253,9 @@ function getPools() {
   return getRuntimeRequestResource(_requestResourceKey, createPools, createPools);
 }
 ${REQUEST_POOL_PROXY}
-const promiseClient = requestPool(() => getPools().promisePool);
+// drizzle reads a callback pool's typeCast from the promise client's "pool" and "connection" while
+// it builds the database. Void's pools set none, so answer without building one.
+const promiseClient = requestPool(() => getPools().promisePool, { pool: undefined, connection: undefined });
 // drizzle asks for the promise API while it builds the database, which can run in global
 // scope. No request exists there to own a pool, so answer without one.
 const client = requestPool(() => getPools().pool, { promise: () => promiseClient });
@@ -250,7 +276,7 @@ export const db = new Proxy({}, {
 export function createDb(connectionString) {
   const db = drizzle({ connection: { uri: connectionString, disableEval: true }${mysqlDrizzleConfig} });
   // 60 seconds is mysql2's own idleTimeout default.
-  closeIdleConnections(db.$client, 60000);
+  closeIdleConnections(corePool(db.$client), 60000);
   return db;
 }
 `;
@@ -449,8 +475,10 @@ export function drizzlePlugin(
 
       // Check for schema drift on startup
       const migrationsDir = paths.migrationsDir;
+      // A drizzle-kit 0.x layout counts too: the migration plugin reports it.
       const hasMigrations =
-        existsSync(migrationsDir) && readdirSync(migrationsDir).some((f) => f.endsWith('.sql'));
+        listMigrationFolders(migrationsDir).some((entry) => entry.hasSql) ||
+        findLegacyMigrationLayout(migrationsDir) !== undefined;
 
       if (!hasMigrations) {
         if (dialect === 'sqlite') {
@@ -506,7 +534,6 @@ export function voidDbBundlerPlugin(
     {
       d1BindingName,
       forceVirtualDb: d1BindingName !== undefined,
-      casing: getDatabaseCasing(config),
     },
     resolveProjectPaths(root, config),
   );

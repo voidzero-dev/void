@@ -19,7 +19,7 @@ const USERS = [
 ];
 
 type Dialect = 'postgresql' | 'mysql';
-type Pool = { end(callback?: () => void): unknown };
+type Pool = { end(): Promise<void> };
 type Query = PromiseLike<unknown>;
 type Db = {
   select(): { from(table: unknown): Query & { prepare(name?: string): { execute(): Query } } };
@@ -101,13 +101,8 @@ function drizzle(config) {
 
   async function endPools(first = 0): Promise<void> {
     await Promise.all(
-      state.pools.slice(first).map((pool) =>
-        dialect === 'postgresql'
-          ? pool.end()
-          : new Promise<void>((resolve) => {
-              pool.end(() => resolve());
-            }),
-      ),
+      // pg's pool and mysql2/promise's pool, which drizzle-orm 1.0 builds, both end with a promise.
+      state.pools.slice(first).map((pool) => pool.end()),
     );
   }
 

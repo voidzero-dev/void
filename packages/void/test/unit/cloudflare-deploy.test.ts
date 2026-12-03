@@ -100,6 +100,7 @@ import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { provisionCloudflareResources } from '../../src/cli/provision.ts';
 import type { ProvisionResult } from '../../src/cli/provision.ts';
 import {
+  d1MigrationsPattern,
   FRIENDLY_BINDING_NAMES,
   readWranglerManagedQueueCleanupCandidates,
   readWranglerPublishedTrafficSnapshot,
@@ -2789,7 +2790,7 @@ function sandboxProject(): string {
 
 /** One non-destructive checked-in migration so the remote migrate path runs. */
 const INIT_MIGRATION = {
-  'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
+  'db/migrations/0000_init/migration.sql': `CREATE TABLE notes (id integer primary key);`,
 };
 
 const PROVISIONED_D1 = {
@@ -2801,6 +2802,7 @@ const PROVISIONED_D1 = {
       database_name: 'myapp-db',
       database_id: REAL_D1_ID,
       migrations_dir: './db/migrations',
+      migrations_pattern: './db/migrations/*/migration.sql',
     },
   ],
 };
@@ -2843,7 +2845,7 @@ describe('native deployment migration opt-out', () => {
           ),
         },
       );
-      const apply = vi.fn(async () => ['0000_init.sql']);
+      const apply = vi.fn(async () => ['0000_init/migration.sql']);
       const { deps, trace, wranglerArgs } = harness({
         applyPostgresMigrations: apply,
         applyMySqlMigrations: apply,
@@ -2862,7 +2864,7 @@ describe('native deployment migration opt-out', () => {
       expect(parseCloudflareVersionMessage(activate.mock.calls[0][0].message)).toMatchObject({
         migrations: null,
       });
-      expect(readFileSync(join(root, 'db/migrations/0000_init.sql'), 'utf8')).toContain(
+      expect(readFileSync(join(root, 'db/migrations/0000_init/migration.sql'), 'utf8')).toContain(
         'CREATE TABLE',
       );
 
@@ -2873,7 +2875,7 @@ describe('native deployment migration opt-out', () => {
         expect(apply).toHaveBeenCalledOnce();
       }
       expect(parseCloudflareVersionMessage(activate.mock.calls[1][0].message)).toMatchObject({
-        migrations: ['0000_init.sql'],
+        migrations: ['0000_init/migration.sql'],
       });
     },
   );
@@ -3259,7 +3261,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
-      'db/migrations/0000_init.sql': `CREATE TABLE t (id INTEGER PRIMARY KEY);`,
+      'db/migrations/0000_init/migration.sql': `CREATE TABLE t (id INTEGER PRIMARY KEY);`,
     });
     const { desired, reasons } = await computeDesiredCloudflareResources(
       root,
@@ -3318,7 +3320,7 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
   it('requires DATABASE_URL before any account operation when pg migrations are checked in', async () => {
     vi.stubEnv('DATABASE_URL', undefined);
     const root = pgProject({
-      'db/migrations/0000_init.sql': 'CREATE TABLE notes (id integer primary key);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE notes (id integer primary key);',
     });
     const { deps, trace, wranglerArgs, exitCalls } = harness();
     await expect(
@@ -3332,14 +3334,14 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
   it('validates and applies pg migrations before uploading the Worker', async () => {
     vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
     const root = pgProject({
-      'db/migrations/0000_init.sql': 'CREATE TABLE notes (id integer primary key);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE notes (id integer primary key);',
     });
     const applied: Array<{ dir: string; url: string }> = [];
     const { deps, trace, wranglerArgs, exitCalls } = harness({
       applyPostgresMigrations: async (dir, url) => {
         applied.push({ dir, url });
         trace.push('postgres-migrate');
-        return ['0000_init.sql'];
+        return ['0000_init/migration.sql'];
       },
     });
     const output = await captureDeployOutput(() =>
@@ -3371,9 +3373,9 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
     const root = pgProject();
     const { deps, trace, wranglerArgs, exitCalls } = harness({
       runBuild: () => {
-        mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
+        mkdirSync(join(root, 'db', 'migrations', '0000_injected'), { recursive: true });
         writeFileSync(
-          join(root, 'db', 'migrations', '0000_injected.sql'),
+          join(root, 'db', 'migrations', '0000_injected/migration.sql'),
           'CREATE TABLE notes (id integer primary key);',
         );
       },
@@ -3588,6 +3590,7 @@ describe('computeDesiredCloudflareResources — provisioned resources are never 
           database_name: 'legacy-db',
           database_id: REAL_D1_ID,
           migrations_dir: './db/migrations',
+          migrations_pattern: './db/migrations/*/migration.sql',
         },
       ],
       kv_namespaces: [
@@ -4248,7 +4251,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       'package.json': JSON.stringify({ name: 'pgauth' }),
       'void.json': JSON.stringify({ database: 'pg', auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
-      'db/migrations/0000_auth.sql': 'CREATE TABLE "user" (id text primary key);',
+      'db/migrations/0000_auth/migration.sql': 'CREATE TABLE "user" (id text primary key);',
       'wrangler.jsonc': JSON.stringify({
         account_id: 'acc123',
         name: 'pgauth',
@@ -5030,7 +5033,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ database: { readReplication: true } }),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
-      'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
+      'db/migrations/0000_init/migration.sql': `CREATE TABLE notes (id integer primary key);`,
       'wrangler.jsonc': JSON.stringify(PROVISIONED_D1, null, 2),
     });
     const { deps, trace, wranglerArgs } = harness();
@@ -5374,11 +5377,9 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
     });
     const config = structuredClone(PROVISIONED_D1);
     config.d1_databases[0].migrations_dir = migrationsDir.replace('<root>', root);
-    if (pattern) {
-      Object.assign(config.d1_databases[0], {
-        migrations_pattern: pattern.replace('<root>', root),
-      });
-    }
+    Object.assign(config.d1_databases[0], {
+      migrations_pattern: (pattern ?? d1MigrationsPattern(migrationsDir)).replace('<root>', root),
+    });
     writeFileSync(join(root, 'wrangler.jsonc'), JSON.stringify(config, null, 2));
     return root;
   }
@@ -6109,6 +6110,7 @@ describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAM
               database_name: 'myapp-db',
               database_id: REAL_D1_ID,
               migrations_dir: './db/migrations',
+              migrations_pattern: './db/migrations/*/migration.sql',
             },
           ],
         },
@@ -6243,6 +6245,7 @@ describe('runCloudflareDeploy — D1 migrate targets the unique validated entry'
             database_name: 'myapp-db',
             database_id: REAL_D1_ID,
             migrations_dir: './db/migrations',
+            migrations_pattern: './db/migrations/*/migration.sql',
           },
         ],
       },
@@ -6276,6 +6279,7 @@ describe('runCloudflareDeploy — D1 migrate targets the unique validated entry'
             database_name: 'myapp-db',
             database_id: REAL_D1_ID,
             migrations_dir: './db/migrations',
+            migrations_pattern: './db/migrations/*/migration.sql',
           },
         ],
       },
@@ -7988,6 +7992,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
               database_name: 'myapp-db',
               database_id: REAL_D1_ID,
               migrations_dir: './db/migrations',
+              migrations_pattern: './db/migrations/*/migration.sql',
             },
           ],
           kv_namespaces: [{ binding: 'KV', id: REAL_KV_ID }],
@@ -9092,6 +9097,7 @@ describe('runCloudflareDeploy — env-only account pin', () => {
               database_name: 'myapp-db',
               database_id: REAL_D1_ID,
               migrations_dir: './db/migrations',
+              migrations_pattern: './db/migrations/*/migration.sql',
             },
           ],
         },
@@ -9157,6 +9163,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
               database_name: 'authapp-db',
               database_id: REAL_D1_ID,
               migrations_dir: './db/migrations',
+              migrations_pattern: './db/migrations/*/migration.sql',
             },
           ],
         },
@@ -9186,7 +9193,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
-      'db/migrations/0000_auth.sql': `CREATE TABLE "user" (id text primary key);`,
+      'db/migrations/0000_auth/migration.sql': `CREATE TABLE "user" (id text primary key);`,
       'wrangler.jsonc': JSON.stringify(
         {
           account_id: 'acc123',
@@ -9197,6 +9204,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
               database_name: 'authapp-db',
               database_id: REAL_D1_ID,
               migrations_dir: './db/migrations',
+              migrations_pattern: './db/migrations/*/migration.sql',
             },
           ],
         },
@@ -9218,8 +9226,8 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
-      'db/migrations/0000_auth.sql': 'CREATE TABLE session (id TEXT PRIMARY KEY);',
-      'db/migrations/0001_auth.sql': 'SELECT "impersonatedBy" FROM session;',
+      'db/migrations/0000_auth/migration.sql': 'CREATE TABLE session (id TEXT PRIMARY KEY);',
+      'db/migrations/0001_auth/migration.sql': 'SELECT "impersonatedBy" FROM session;',
       'wrangler.jsonc': JSON.stringify({
         account_id: 'acc123',
         name: 'authapp',
@@ -9229,6 +9237,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
             database_name: 'authapp-db',
             database_id: REAL_D1_ID,
             migrations_dir: './db/migrations',
+            migrations_pattern: './db/migrations/*/migration.sql',
           },
         ],
       }),
@@ -9242,7 +9251,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('0001_auth.sql'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('0001_auth/migration.sql'));
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('Repair the unapplied migration'),
       );
@@ -9261,7 +9270,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
-      'db/migrations/0000_auth.sql': `CREATE TABLE "user" (id text primary key);`,
+      'db/migrations/0000_auth/migration.sql': `CREATE TABLE "user" (id text primary key);`,
       'wrangler.jsonc': JSON.stringify({
         account_id: 'acc123',
         name: 'authapp',
@@ -9271,6 +9280,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
             database_name: 'authapp-db',
             database_id: REAL_D1_ID,
             migrations_dir: './db/migrations',
+            migrations_pattern: './db/migrations/*/migration.sql',
           },
         ],
       }),
@@ -9309,7 +9319,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: 'CREATE TABLE user (id text primary key, email text, name text);\nCREATE TABLE session (id text primary key, userId text);',
         },
       ],
@@ -9321,7 +9331,12 @@ describe('assertMigrationsProduceAuthSchema', () => {
   it('rejects when a required table is missing (token search would miss a renamed/commented one)', async () => {
     await expect(
       assertMigrationsProduceAuthSchema(
-        [{ name: '0000.sql', sql: 'CREATE TABLE user (id text, email text, name text);' }],
+        [
+          {
+            name: '0000/migration.sql',
+            sql: 'CREATE TABLE user (id text, email text, name text);',
+          },
+        ],
         required,
       ),
     ).rejects.toThrow(/session/);
@@ -9332,7 +9347,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql: 'CREATE TABLE user (id text, email text, name text);\nCREATE TABLE session (id text);',
           },
         ],
@@ -9346,7 +9361,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql: `CREATE TABLE user (id text, email text, name text);\n-- CREATE TABLE session (id text, userId text);`,
           },
         ],
@@ -9358,7 +9373,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
   it('rejects when a migration cannot be applied to a fresh SQLite database', async () => {
     await expect(
       assertMigrationsProduceAuthSchema(
-        [{ name: '0000.sql', sql: 'THIS IS NOT VALID SQL;' }],
+        [{ name: '0000/migration.sql', sql: 'THIS IS NOT VALID SQL;' }],
         required,
       ),
     ).rejects.toThrow(/could not be applied/);
@@ -9395,7 +9410,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               'CREATE TABLE "user" (id text primary key, email text, name text);\n' +
               SESSION_WITH_FK,
@@ -9408,7 +9423,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
 
   it('accepts a column-level UNIQUE (the spelling Drizzle emits inline)', async () => {
     await assertMigrationsProduceAuthSchema(
-      [{ name: '0000.sql', sql: `${USER_WITH_UNIQUE_EMAIL}\n${SESSION_WITH_FK}` }],
+      [{ name: '0000/migration.sql', sql: `${USER_WITH_UNIQUE_EMAIL}\n${SESSION_WITH_FK}` }],
       constrained,
     );
   });
@@ -9417,7 +9432,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id text primary key, email text, name text);\n' +
             'CREATE UNIQUE INDEX "user_email_unique_idx" ON "user" (email);\n' +
@@ -9432,7 +9447,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id text primary key, email text, name text);\n' +
             'CREATE UNIQUE INDEX "totally_unrelated_name" ON "user" (email);\n' +
@@ -9448,7 +9463,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               'CREATE TABLE "user" (id text primary key, email text, name text);\n' +
               'CREATE INDEX "user_email_idx" ON "user" (email);\n' +
@@ -9465,7 +9480,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               'CREATE TABLE "user" (id text primary key, email text, name text);\n' +
               'CREATE UNIQUE INDEX "user_email_name_idx" ON "user" (email, name);\n' +
@@ -9482,7 +9497,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               `${USER_WITH_UNIQUE_EMAIL}\n` +
               'CREATE TABLE "session" (id text primary key, userId text);',
@@ -9500,7 +9515,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               `${USER_WITH_UNIQUE_EMAIL}\n` +
               'CREATE TABLE "account" (id text primary key);\n' +
@@ -9516,7 +9531,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             `${USER_WITH_UNIQUE_EMAIL}\n` +
             'CREATE TABLE "session" (id text primary key, userId text REFERENCES "user");',
@@ -9530,7 +9545,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             `${USER_WITH_UNIQUE_EMAIL}\n` +
             'CREATE TABLE "session" (id text primary key, userId text REFERENCES "user"(id) ON DELETE SET NULL);',
@@ -9544,7 +9559,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id text primary key, email blob UNIQUE, name numeric);\n' +
             SESSION_WITH_FK,
@@ -9559,7 +9574,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               'CREATE TABLE "user" (id text primary key, email text, name text);\n' +
               'CREATE TABLE "session" (id text primary key, userId text);',
@@ -9588,7 +9603,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: `${CASED_USER}\nCREATE TABLE "Session" ("Id" text primary key, "UserId" text);`,
         },
       ],
@@ -9598,7 +9613,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
 
   it('accepts a column-level UNIQUE declared on a differently-cased column', async () => {
     await assertMigrationsProduceAuthSchema(
-      [{ name: '0000.sql', sql: `${CASED_USER_UNIQUE_EMAIL}\n${CASED_SESSION_WITH_FK}` }],
+      [{ name: '0000/migration.sql', sql: `${CASED_USER_UNIQUE_EMAIL}\n${CASED_SESSION_WITH_FK}` }],
       constrained,
     );
   });
@@ -9607,7 +9622,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             `${CASED_USER}\n` +
             'CREATE UNIQUE INDEX "User_Email_Unique" ON "User" ("Email");\n' +
@@ -9627,7 +9642,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "User" ("Id" text UNIQUE, "Email" text primary key, "Name" text);\n' +
             `${CASED_SESSION_WITH_FK}`,
@@ -9639,7 +9654,10 @@ describe('assertMigrationsProduceAuthSchema', () => {
 
   it('still fails closed on a genuinely missing table, naming it as the schema declares it', async () => {
     await expect(
-      assertMigrationsProduceAuthSchema([{ name: '0000.sql', sql: CASED_USER }], required),
+      assertMigrationsProduceAuthSchema(
+        [{ name: '0000/migration.sql', sql: CASED_USER }],
+        required,
+      ),
     ).rejects.toThrow(/table "session" is not created by any checked-in migration/);
   });
 
@@ -9648,7 +9666,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql: `${CASED_USER}\nCREATE TABLE "Session" ("Id" text primary key);`,
           },
         ],
@@ -9660,7 +9678,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
   it('still fails closed on a missing UNIQUE constraint when only the casing differs', async () => {
     await expect(
       assertMigrationsProduceAuthSchema(
-        [{ name: '0000.sql', sql: `${CASED_USER}\n${CASED_SESSION_WITH_FK}` }],
+        [{ name: '0000/migration.sql', sql: `${CASED_USER}\n${CASED_SESSION_WITH_FK}` }],
         constrained,
       ),
     ).rejects.toThrow(/table "user" is missing a UNIQUE constraint on column\(s\): email/);
@@ -9671,7 +9689,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               `${CASED_USER_UNIQUE_EMAIL}\n` +
               'CREATE TABLE "Session" ("Id" text primary key, "UserId" text);',
@@ -9694,7 +9712,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               'CREATE TABLE "user" (id text NOT NULL, email text UNIQUE, name text);\n' +
               'CREATE UNIQUE INDEX "user_id_nocase" ON "user" (id COLLATE NOCASE);\n' +
@@ -9711,7 +9729,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql: 'CREATE TABLE "user" (id text, email text UNIQUE, name text);\n' + SESSION_WITH_FK,
           },
         ],
@@ -9725,7 +9743,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               'CREATE TABLE "user" (id text NOT NULL UNIQUE, email text UNIQUE, name text);\n' +
               'CREATE TABLE "session" (id text primary key, userId text REFERENCES "user");',
@@ -9740,7 +9758,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id text NOT NULL UNIQUE, email text UNIQUE, name text);\n' +
             SESSION_WITH_FK,
@@ -9754,7 +9772,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id integer primary key, email text UNIQUE, name text);\n' +
             'CREATE TABLE "session" (id text primary key, userId integer REFERENCES "user"(id));',
@@ -9777,7 +9795,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               `${COMPOSITE_PARENT}\n` +
               'CREATE TABLE "session" (id text primary key, userId text NOT NULL, tenant text, ' +
@@ -9796,7 +9814,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
       assertMigrationsProduceAuthSchema(
         [
           {
-            name: '0000.sql',
+            name: '0000/migration.sql',
             sql:
               `${COMPOSITE_PARENT}\n` +
               'CREATE TABLE "session" (id text primary key, userId text NOT NULL, tenant text, ' +
@@ -9816,7 +9834,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             `${USER_WITH_UNIQUE_EMAIL}\n` +
             'CREATE TABLE "tenant" (org text NOT NULL, region text NOT NULL, PRIMARY KEY (org, region));\n' +
@@ -9834,7 +9852,7 @@ describe('assertMigrationsProduceAuthSchema', () => {
     await assertMigrationsProduceAuthSchema(
       [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             `${USER_WITH_UNIQUE_EMAIL}\n${SESSION_WITH_FK}\n` +
             'CREATE TABLE "widget" (id text primary key, tag text);\n' +
@@ -9870,7 +9888,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     // emitted schema — so the check resolves (no throw).
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql: 'CREATE TABLE "user" (id text primary key not null, email text not null, name text not null);',
       },
     ]);
@@ -9883,7 +9901,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
       // Creates `user` WITHOUT the required `name` column → fails closed against ground truth.
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: 'CREATE TABLE "user" (id text primary key not null, email text not null);',
         },
       ]),
@@ -9917,7 +9935,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           // Every table and column name is correct — only `.unique()` was never applied.
           sql:
             'CREATE TABLE "user" (id text primary key not null, email text not null, name text not null);\n' +
@@ -9945,7 +9963,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           // Every name, the unique email and the session FK are all present — only `user.id`
           // was never marked `.primaryKey()`, which SQLite accepts at DDL time and rejects
           // at runtime.
@@ -9962,7 +9980,10 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
-        { name: '0000.sql', sql: 'CREATE TABLE "user" (id text not null, name text not null);' },
+        {
+          name: '0000/migration.sql',
+          sql: 'CREATE TABLE "user" (id text not null, name text not null);',
+        },
       ]),
     ).rejects.toThrow(/foreign key mismatch/);
   });
@@ -9971,7 +9992,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
-      { name: '0000.sql', sql: `${USER}\n${SESSION_EXPLICIT_FK}` },
+      { name: '0000/migration.sql', sql: `${USER}\n${SESSION_EXPLICIT_FK}` },
     ]);
   });
 
@@ -9980,7 +10001,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql:
           'CREATE TABLE "user" (id text not null unique, email text not null UNIQUE, name text not null);\n' +
           SESSION_EXPLICIT_FK,
@@ -9993,7 +10014,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql: 'CREATE TABLE "user" (id integer primary key, name text not null);',
       },
     ]);
@@ -10005,7 +10026,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id text not null, name text not null);\n' +
             'CREATE UNIQUE INDEX "user_id_name_idx" ON "user" (id, name);',
@@ -10020,7 +10041,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql:
             'CREATE TABLE "user" (id text not null, name text not null);\n' +
             'CREATE UNIQUE INDEX "user_id_idx" ON "user" (id) WHERE name IS NOT NULL;',
@@ -10035,7 +10056,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: `${USER}\nCREATE TABLE "session" (id text primary key not null, userId text not null);`,
         },
       ]),
@@ -10049,7 +10070,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql:
           `${USER}\n` +
           'CREATE TABLE "session" (id text primary key not null, userId text not null REFERENCES "user"(id) ON DELETE CASCADE);',
@@ -10074,7 +10095,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           // `user.id` is a perfectly good parent key for an explicit reference, but the
           // shorthand below resolves to a PRIMARY KEY that does not exist.
           sql:
@@ -10089,7 +10110,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
-      { name: '0000.sql', sql: `${USER}\n${SESSION_IMPLICIT_FK}` },
+      { name: '0000/migration.sql', sql: `${USER}\n${SESSION_IMPLICIT_FK}` },
     ]);
   });
 
@@ -10099,7 +10120,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           // `id` carries its own UNIQUE constraint, so it passes the identity check — the
           // only problem left is that the shorthand cannot resolve to `PRIMARY KEY (id, name)`.
           sql:
@@ -10112,25 +10133,21 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   // -------------------------------------------------------------------------
-  // NOT NULL. SQLite permits NULL in any PRIMARY KEY column that is not the INTEGER
-  // rowid alias — a file-format compatibility quirk — so `id text primary key` alone
-  // accepts rows with no identity, and more than one of them, because NULLs never
-  // collide under a unique constraint.
+  // NOT NULL on the id. drizzle-kit 1.0 never writes NOT NULL on a SQLite primary key, so the
+  // gate accepts a primary key with or without it. Better Auth always writes the id.
   // -------------------------------------------------------------------------
 
-  const ID_MUST_BE_NOT_NULL = /table "user" column "id" must be declared NOT NULL/;
-
-  it('fails closed when the id is a nullable PRIMARY KEY (SQLite accepts NULL identities)', async () => {
+  it('accepts `id text primary key`, the DDL drizzle-kit 1.0 generates', async () => {
     const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: 'CREATE TABLE "user" (id text primary key, name text not null);',
         },
       ]),
-    ).rejects.toThrow(ID_MUST_BE_NOT_NULL);
+    ).resolves.toBeUndefined();
   });
 
   it('accepts `id text primary key not null`', async () => {
@@ -10138,7 +10155,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql: 'CREATE TABLE "user" (id text primary key not null, name text not null);',
       },
     ]);
@@ -10151,13 +10168,13 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     // primary-key index for it and assigns a rowid on a NULL insert.
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql: 'CREATE TABLE "user" (id integer primary key asc, name text not null);',
       },
     ]);
   });
 
-  it('fails closed on `id integer primary key desc` — declared INTEGER, but not the rowid alias', async () => {
+  it('accepts `id integer primary key desc`', async () => {
     const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     // A SQLite quirk: `DESC` makes this an ORDINARY primary key, so a NULL insert stores NULL
@@ -10167,35 +10184,38 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: 'CREATE TABLE "user" (id integer primary key desc, name text not null);',
         },
       ]),
-    ).rejects.toThrow(ID_MUST_BE_NOT_NULL);
+    ).resolves.toBeUndefined();
   });
 
-  it('does not extend the rowid-alias exception to `int primary key` (which really does store NULL)', async () => {
+  it('accepts `int primary key`', async () => {
     const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     // Only an exact `INTEGER` declared type makes a primary key the rowid alias.
     await expect(
       validateAuthMigrationSchema(root, [
-        { name: '0000.sql', sql: 'CREATE TABLE "user" (id int primary key, name text not null);' },
+        {
+          name: '0000/migration.sql',
+          sql: 'CREATE TABLE "user" (id int primary key, name text not null);',
+        },
       ]),
-    ).rejects.toThrow(ID_MUST_BE_NOT_NULL);
+    ).resolves.toBeUndefined();
   });
 
-  it('does not extend the rowid-alias exception to `bigint primary key`', async () => {
+  it('accepts `bigint primary key`', async () => {
     const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           sql: 'CREATE TABLE "user" (id bigint primary key, name text not null);',
         },
       ]),
-    ).rejects.toThrow(ID_MUST_BE_NOT_NULL);
+    ).resolves.toBeUndefined();
   });
 
   it('still treats `id integer primary key` as the alias when the table carries other unique indexes', async () => {
@@ -10208,7 +10228,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     // stops the primary key from being the rowid alias.
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql:
           'CREATE TABLE "user" (id integer primary key, email text not null UNIQUE, name text not null);\n' +
           'CREATE UNIQUE INDEX "user_name_idx" ON "user" (name);',
@@ -10224,7 +10244,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     await expect(
       validateAuthMigrationSchema(root, [
         {
-          name: '0000.sql',
+          name: '0000/migration.sql',
           // `email` keeps its UNIQUE constraint and its name — only NOT NULL was dropped.
           sql: 'CREATE TABLE "user" (id text primary key not null, email text UNIQUE, name text not null);',
         },
@@ -10242,7 +10262,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     ]);
     await validateAuthMigrationSchema(root, [
       {
-        name: '0000.sql',
+        name: '0000/migration.sql',
         sql: 'CREATE TABLE "user" (id text primary key not null, name text not null, image text);',
       },
     ]);
@@ -10491,11 +10511,15 @@ describe('runCloudflareDeploy — remote migration gates', () => {
 // The exact set wrangler will apply must equal the gated source set.
 
 describe('checkWranglerMigrationApplySet', () => {
-  function configFor(dir: string, pattern?: string): Record<string, unknown> {
+  // The pattern defaults to the one Void writes for the migration folders; `null` leaves it unset.
+  function configFor(
+    dir: string,
+    pattern: string | null = `${dir.replace(/\/$/, '')}/*/migration.sql`,
+  ): Record<string, unknown> {
     const entry: Record<string, unknown> = { binding: 'DB', migrations_dir: dir };
-    // `!== undefined` (not truthiness) so an explicit EMPTY pattern (`""`) is set —
+    // `!== null` (not truthiness) so an explicit EMPTY pattern (`""`) is set —
     // a present-but-empty pattern is still custom and must be rejected.
-    if (pattern !== undefined) {
+    if (pattern !== null) {
       entry.migrations_pattern = pattern;
     }
     return { d1_databases: [entry] };
@@ -10504,8 +10528,8 @@ describe('checkWranglerMigrationApplySet', () => {
   it('passes when the configured dir + files equal the gated set', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
-      'db/migrations/0001_more.sql': 'CREATE TABLE b (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0001_more/migration.sql': 'CREATE TABLE b (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
@@ -10513,17 +10537,39 @@ describe('checkWranglerMigrationApplySet', () => {
       'DB',
       './db/migrations',
       [
-        { name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' },
-        { name: '0001_more.sql', sql: 'CREATE TABLE b (id integer);' },
+        { name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' },
+        { name: '0001_more/migration.sql', sql: 'CREATE TABLE b (id integer);' },
       ],
     );
     expect(result.ok).toBe(true);
   });
 
-  it('rejects an extra seed.sql wrangler would apply that the gated set excludes', async () => {
+  it('rejects a binding without migrations_pattern, where wrangler would apply only seed.sql', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/seed.sql': 'INSERT INTO a VALUES (1);',
+    });
+    const result = await checkWranglerMigrationApplySet(
+      join(root, 'wrangler.jsonc'),
+      configFor('./db/migrations', null),
+      'DB',
+      './db/migrations',
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toContain('seed.sql');
+      expect(result.reason).toContain(
+        'Add "migrations_pattern": "./db/migrations/*/migration.sql" to D1 binding DB',
+      );
+    }
+  });
+
+  it('ignores a seed.sql next to the migration folders', async () => {
+    const root = makeProject({
+      'wrangler.jsonc': '{}',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
       'db/migrations/seed.sql': 'INSERT INTO a VALUES (1);',
     });
     const result = await checkWranglerMigrationApplySet(
@@ -10531,12 +10577,9 @@ describe('checkWranglerMigrationApplySet', () => {
       configFor('./db/migrations'),
       'DB',
       './db/migrations',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
     );
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.reason).toContain('seed.sql');
-    }
+    expect(result.ok).toBe(true);
   });
 
   it('rejects when the configured migrations_dir does not exist', async () => {
@@ -10546,7 +10589,7 @@ describe('checkWranglerMigrationApplySet', () => {
       configFor('./nope'),
       'DB',
       './nope',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -10557,14 +10600,14 @@ describe('checkWranglerMigrationApplySet', () => {
   it('rejects when a file content differs between the config dir and the gated copy', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
       configFor('./db/migrations'),
       'DB',
       './db/migrations',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id text);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id text);' }],
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -10578,8 +10621,8 @@ describe('checkWranglerMigrationApplySet', () => {
     // diverges, so remote D1 would receive them out of the validated order — reject.
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/2_early.sql': 'CREATE TABLE a (id integer);',
-      'db/migrations/10_late.sql': 'CREATE TABLE b (id integer);',
+      'db/migrations/2_early/migration.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/10_late/migration.sql': 'CREATE TABLE b (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
@@ -10588,8 +10631,8 @@ describe('checkWranglerMigrationApplySet', () => {
       './db/migrations',
       // collectMigrations' lexicographic order: 10_late before 2_early.
       [
-        { name: '10_late.sql', sql: 'CREATE TABLE b (id integer);' },
-        { name: '2_early.sql', sql: 'CREATE TABLE a (id integer);' },
+        { name: '10_late/migration.sql', sql: 'CREATE TABLE b (id integer);' },
+        { name: '2_early/migration.sql', sql: 'CREATE TABLE a (id integer);' },
       ],
     );
     expect(result.ok).toBe(false);
@@ -10601,8 +10644,8 @@ describe('checkWranglerMigrationApplySet', () => {
   it('passes with zero-padded prefixes (numeric order == lexicographic order)', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0002_early.sql': 'CREATE TABLE a (id integer);',
-      'db/migrations/0010_late.sql': 'CREATE TABLE b (id integer);',
+      'db/migrations/0002_early/migration.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0010_late/migration.sql': 'CREATE TABLE b (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
@@ -10610,8 +10653,8 @@ describe('checkWranglerMigrationApplySet', () => {
       'DB',
       './db/migrations',
       [
-        { name: '0002_early.sql', sql: 'CREATE TABLE a (id integer);' },
-        { name: '0010_late.sql', sql: 'CREATE TABLE b (id integer);' },
+        { name: '0002_early/migration.sql', sql: 'CREATE TABLE a (id integer);' },
+        { name: '0010_late/migration.sql', sql: 'CREATE TABLE b (id integer);' },
       ],
     );
     expect(result.ok).toBe(true);
@@ -10620,14 +10663,14 @@ describe('checkWranglerMigrationApplySet', () => {
   it('accepts a custom pattern whose exact result matches the validated set', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
       configFor('./db/migrations', 'db/migrations/**/*.sql'),
       'DB',
       './db/migrations',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
     );
     expect(result.ok).toBe(true);
   });
@@ -10635,7 +10678,7 @@ describe('checkWranglerMigrationApplySet', () => {
   it('rejects a custom pattern when migrations_dir is implicit', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
@@ -10649,7 +10692,7 @@ describe('checkWranglerMigrationApplySet', () => {
       },
       'DB',
       './db/migrations',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -10660,14 +10703,14 @@ describe('checkWranglerMigrationApplySet', () => {
   it('fails closed (defense in depth) on a PRESENT-but-EMPTY migrations_pattern ("")', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
       configFor('./db/migrations', ''),
       'DB',
       './db/migrations',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -10678,8 +10721,8 @@ describe('checkWranglerMigrationApplySet', () => {
   it('rejects a custom pattern whose exact result omits a validated migration', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
-      'db/migrations/0001_more.sql': 'CREATE TABLE b (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0001_more/migration.sql': 'CREATE TABLE b (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
@@ -10687,27 +10730,27 @@ describe('checkWranglerMigrationApplySet', () => {
       'DB',
       './db/migrations',
       [
-        { name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' },
-        { name: '0001_more.sql', sql: 'CREATE TABLE b (id integer);' },
+        { name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' },
+        { name: '0001_more/migration.sql', sql: 'CREATE TABLE b (id integer);' },
       ],
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.reason).toContain('0001_more.sql');
+      expect(result.reason).toContain('0001_more/migration.sql');
     }
   });
 
   it('rejects a custom pattern outside migrations_dir before enumeration', async () => {
     const root = makeProject({
       'wrangler.jsonc': '{}',
-      'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
+      'db/migrations/0000_init/migration.sql': 'CREATE TABLE a (id integer);',
     });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
       configFor('./db/migrations', 'other/*.sql'),
       'DB',
       './db/migrations',
-      [{ name: '0000_init.sql', sql: 'CREATE TABLE a (id integer);' }],
+      [{ name: '0000_init/migration.sql', sql: 'CREATE TABLE a (id integer);' }],
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -10718,13 +10761,17 @@ describe('checkWranglerMigrationApplySet', () => {
 
 describe('compareWranglerMigrationPaths (wrangler numeric-prefix comparator)', () => {
   it('sorts by leading numeric prefix (2 before 10), matching wrangler', () => {
-    const sorted = ['10_b.sql', '2_a.sql', '1_z.sql'].sort(compareWranglerMigrationPaths);
-    expect(sorted).toEqual(['1_z.sql', '2_a.sql', '10_b.sql']);
+    const sorted = ['10_b/migration.sql', '2_a/migration.sql', '1_z/migration.sql'].sort(
+      compareWranglerMigrationPaths,
+    );
+    expect(sorted).toEqual(['1_z/migration.sql', '2_a/migration.sql', '10_b/migration.sql']);
   });
 
   it('places a non-numeric segment (seed.sql) after all numeric-prefixed ones', () => {
-    const sorted = ['seed.sql', '0001_a.sql', '0000_b.sql'].sort(compareWranglerMigrationPaths);
-    expect(sorted).toEqual(['0000_b.sql', '0001_a.sql', 'seed.sql']);
+    const sorted = ['seed.sql', '0001_a/migration.sql', '0000_b/migration.sql'].sort(
+      compareWranglerMigrationPaths,
+    );
+    expect(sorted).toEqual(['0000_b/migration.sql', '0001_a/migration.sql', 'seed.sql']);
   });
 });
 
@@ -11153,7 +11200,7 @@ describe('runCloudflareDeploy — migration gates re-checked post-build', () => 
     const root = d1Project(PROVISIONED_D1, {
       // Pre-build the migration is a clean, non-destructive CREATE TABLE — it would pass a
       // pre-build gate. No db/schema.ts, so the drift check short-circuits (no drizzle-kit).
-      'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
+      'db/migrations/0000_init/migration.sql': `CREATE TABLE notes (id integer primary key);`,
     });
     // Use the REAL migration gate (not the harness stub) so the post-build destructive check runs.
     const { deps, wranglerArgs, trace, exitCalls } = harness({
@@ -11162,7 +11209,7 @@ describe('runCloudflareDeploy — migration gates re-checked post-build', () => 
         trace.push('build');
         // A build plugin rewrites the migration to a destructive, un-pragma'd DROP AFTER the
         // pre-build point — exactly the window the post-build re-check closes.
-        writeFileSync(join(root, 'db/migrations/0000_init.sql'), 'DROP TABLE notes;');
+        writeFileSync(join(root, 'db/migrations/0000_init/migration.sql'), 'DROP TABLE notes;');
       },
     });
     await expect(
@@ -11178,16 +11225,21 @@ describe('runCloudflareDeploy — migration gates re-checked post-build', () => 
 
   it('catches a stray .sql the build ADDS to migrations_dir (apply-set mismatch, fails closed)', async () => {
     const root = d1Project(PROVISIONED_D1, {
-      'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
+      'db/migrations/0000_init/migration.sql': `CREATE TABLE notes (id integer primary key);`,
     });
     // Use the REAL apply-set gate so it enumerates the LIVE dir after the build.
     const { deps, wranglerArgs, trace, exitCalls } = harness({
       checkMigrationApplySet: checkWranglerMigrationApplySet,
       runBuild: () => {
         trace.push('build');
-        // The build adds a stray seed.sql: collectMigrations skips it but wrangler's *.sql glob
-        // would apply it — the post-build apply-set check catches the extra file.
-        writeFileSync(join(root, 'db/migrations/seed.sql'), 'INSERT INTO notes VALUES (1);');
+        // The build adds a stray meta/migration.sql: collectMigrations skips the meta folder but
+        // wrangler's */migration.sql pattern would apply it — the post-build apply-set check
+        // catches the extra file.
+        mkdirSync(join(root, 'db/migrations/meta'), { recursive: true });
+        writeFileSync(
+          join(root, 'db/migrations/meta/migration.sql'),
+          'INSERT INTO notes VALUES (1);',
+        );
       },
     });
     await expect(

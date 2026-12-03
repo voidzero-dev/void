@@ -1,31 +1,46 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { collectMigrations } from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 
-function snapshotFiles(root: string): Map<string, Buffer> {
+type DirectorySnapshot = { files: Map<string, Buffer>; directories: Set<string> };
+
+function snapshotDirectory(root: string): DirectorySnapshot {
   const files = new Map<string, Buffer>();
+  const directories = new Set<string>();
   if (existsSync(root)) {
     for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      const path = join(entry.parentPath, entry.name);
       if (entry.isFile()) {
-        const path = join(entry.parentPath, entry.name);
         files.set(path, readFileSync(path));
+      } else if (entry.isDirectory()) {
+        directories.add(path);
       }
     }
   }
-  return files;
+  return { files, directories };
 }
 
-function listFiles(dir: string, suffix: string): Set<string> {
-  return new Set(existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith(suffix)) : []);
+/** Put `root` back as `previous` recorded it: restore files, remove new files and folders. */
+function restoreDirectory(root: string, previous: DirectorySnapshot): void {
+  const current = snapshotDirectory(root);
+  for (const path of current.files.keys()) {
+    if (!previous.files.has(path)) {
+      bestEffort(() => rmSync(path, { force: true }));
+    }
+  }
+  // Deepest first, so a new folder is empty when it is removed.
+  for (const path of [...current.directories].sort((a, b) => b.length - a.length)) {
+    if (!previous.directories.has(path)) {
+      bestEffort(() => rmSync(path, { recursive: true, force: true }));
+    }
+  }
+  for (const [path, contents] of previous.files) {
+    bestEffort(() => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, contents);
+    });
+  }
 }
 
 const bestEffort = (step: () => void): void => {
@@ -37,40 +52,17 @@ const bestEffort = (step: () => void): void => {
 };
 
 /**
- * Record the Drizzle outputs under `migrationsDir` and return a rollback for a
- * failed `drizzle-kit generate`, so partial files cannot fail the journal check
- * of later `void db` commands.
+ * Record the Drizzle outputs under `migrationsDir` and return a rollback for a failed
+ * `drizzle-kit generate`: it removes the migration folder drizzle-kit started, so a half-written
+ * `<timestamp>_<name>/` cannot fail the layout check of later `void db` commands.
  */
 export function snapshotDrizzleOutputs(migrationsDir: string): () => void {
-  const metaDir = join(migrationsDir, 'meta');
-  const journalPath = join(metaDir, '_journal.json');
-  const metaDirExisted = existsSync(metaDir);
-  const journal = existsSync(journalPath) ? readFileSync(journalPath) : null;
-  const snapshots = listFiles(metaDir, '_snapshot.json');
-  const sqlFiles = listFiles(migrationsDir, '.sql');
-  const removeNewFiles = (dir: string, suffix: string, before: Set<string>): void => {
-    for (const file of listFiles(dir, suffix)) {
-      if (!before.has(file)) {
-        bestEffort(() => unlinkSync(join(dir, file)));
-      }
-    }
-  };
-
-  return () => {
-    if (metaDirExisted) {
-      if (journal !== null) {
-        bestEffort(() => writeFileSync(journalPath, journal));
-      }
-      bestEffort(() => removeNewFiles(metaDir, '_snapshot.json', snapshots));
-    } else {
-      bestEffort(() => rmSync(metaDir, { recursive: true, force: true }));
-    }
-    // Keep a new migrations directory so a retry can reuse it.
-    bestEffort(() => removeNewFiles(migrationsDir, '.sql', sqlFiles));
-  };
+  const previous = snapshotDirectory(migrationsDir);
+  // Keep a new migrations directory so a retry can reuse it.
+  return () => restoreDirectory(migrationsDir, previous);
 }
 
-/** Keep SQL and Drizzle's snapshot/journal together when generation fails validation. */
+/** Keep each migration's SQL and drizzle-kit snapshot together when generation fails validation. */
 export async function generateValidatedSqliteMigrations(
   migrationsDir: string,
   generate: () => void,
@@ -87,7 +79,7 @@ export async function generateValidatedSqliteMigrations(
   }
 
   const existed = existsSync(migrationsDir);
-  const previous = snapshotFiles(migrationsDir);
+  const previous = snapshotDirectory(migrationsDir);
   try {
     generate();
     (await openMigrationValidationDatabase(collectMigrations(migrationsDir))).close();
@@ -95,19 +87,11 @@ export async function generateValidatedSqliteMigrations(
     if (!existed) {
       rmSync(migrationsDir, { recursive: true, force: true });
     } else {
-      for (const path of snapshotFiles(migrationsDir).keys()) {
-        if (!previous.has(path)) {
-          rmSync(path);
-        }
-      }
-      for (const [path, contents] of previous) {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, contents);
-      }
+      restoreDirectory(migrationsDir, previous);
     }
     throw new Error(
       `${cause instanceof Error ? cause.message : String(cause)}\n` +
-        'Migration generation failed; previous SQL, snapshots and journal were restored. Review the schema change before retrying. For additive changes, use an additive migration rather than rebuilding existing tables.',
+        'Migration generation failed; the previous migrations and snapshots were restored. Review the schema change before retrying. For additive changes, use an additive migration rather than rebuilding existing tables.',
       { cause },
     );
   }

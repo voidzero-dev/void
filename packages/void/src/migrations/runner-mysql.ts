@@ -5,7 +5,7 @@ import {
   readMySqlMigrationLease,
 } from '../runtime/db/migrations/mysql-lock.ts';
 import { splitMySqlMigrationSql } from '../runtime/db/migrations/mysql-sql.ts';
-import { collectMigrations } from './collect.ts';
+import { assertNoUnrenamedMigrations, collectMigrations } from './collect.ts';
 
 export type MySqlClient = {
   query<T extends Array<Record<string, unknown>> = Array<Record<string, unknown>>>(
@@ -233,6 +233,13 @@ export async function runMySqlMigrations(
   }
 
   return withMySqlMigrationLockAt(url, async (client) => {
+    if (migrations.length > 0) {
+      assertNoUnrenamedMigrations(
+        migrationsDir,
+        await readMySqlAppliedMigrations(client),
+        'The MySQL database',
+      );
+    }
     const applied = await applyPendingMySqlMigrations(client, migrations);
     await afterApply?.(applied);
     return applied;

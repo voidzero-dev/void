@@ -15,13 +15,14 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { getDeploySchemaDriftMessage, hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
 import { validateAuthMigrationSchema } from '../../src/cli/deploy-migrations.ts';
+import { drizzleKitArgs } from '../../src/cli/yarn-pnp.ts';
 import { ensureProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
 import { writeDrizzleConfig } from '../../src/drizzle/config.ts';
 import { collectMigrations } from '../../src/migrations/collect.ts';
 import { WRANGLER_AUTH_CREDENTIAL_ENV_VARS } from '../../src/shared/untrusted-env.ts';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
-const drizzleKitBin = join(fileURLToPath(import.meta.resolve('drizzle-kit')), '..', 'bin.cjs');
+
 const tempDirs: Array<string> = [];
 
 // These cases run real Drizzle processes (up to three per test). Windows CI can take
@@ -188,9 +189,9 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
   it('links to the repair guide when SQL migrations have no Drizzle metadata', () => {
     const root = createTempApp();
     writeSqliteSchema(root);
-    mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
+    mkdirSync(join(root, 'db', 'migrations', '001_create_users'), { recursive: true });
     writeFileSync(
-      join(root, 'db', 'migrations', '001_create_users.sql'),
+      join(root, 'db', 'migrations', '001_create_users/migration.sql'),
       'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);\n',
     );
 
@@ -286,7 +287,7 @@ function generateMigrations(root: string, options?: { includeAuth?: boolean }): 
   const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
     additionalSchemas: options?.includeAuth ? [authSchemaPath] : undefined,
   });
-  execFileSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
+  execFileSync(process.execPath, drizzleKitArgs(root, ['generate', '--config', configPath]), {
     cwd: root,
     stdio: 'pipe',
   });

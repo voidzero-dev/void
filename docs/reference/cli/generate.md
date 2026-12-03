@@ -37,14 +37,14 @@ Model names must be lowercase alphanumeric with underscores (e.g. `posts`, `user
 void gen migration <name>
 ```
 
-Create an empty migration file with a timestamp prefix (`YYYYMMDDHHMMSS`).
+Create an empty migration in a folder with a timestamp prefix (`YYYYMMDDHHMMSS`).
 
 ```sh
 void gen migration add_avatar_to_users
-# → db/migrations/20260410161500_add_avatar_to_users.sql
+# → db/migrations/20260410161500_add_avatar_to_users/migration.sql
 ```
 
-Existing projects using the old numeric prefix (`0001_`, `0002_`, ...) can rename with `void db rename-migrations`.
+Projects with migrations from drizzle-kit 0.x run [`void db upgrade`](./database.md#void-db-upgrade) once first.
 
 ## `void gen route` {#void-gen-route}
 

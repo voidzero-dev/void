@@ -1,3 +1,4 @@
+import type { AnyRelations } from 'drizzle-orm';
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
 import { getRuntimeRequestResource, requireRuntimeBinding } from '../env/runtime.ts';
 
@@ -27,8 +28,8 @@ export interface DbRequestSession {
 export interface DbSessionAccess {
   getSession(): D1Database;
   setSession(start: DbSessionStart): void;
-  getBookmark<TSchema extends Record<string, unknown>>(
-    client?: DrizzleD1Database<TSchema>,
+  getBookmark<TRelations extends AnyRelations>(
+    client?: DrizzleD1Database<TRelations>,
   ): D1SessionBookmark | null;
 }
 
@@ -89,7 +90,7 @@ export function createD1SessionAccess(bindingName: string): DbSessionAccess {
       current.start = typeof start === 'object' ? { bookmark: value } : start;
     },
 
-    getBookmark<TSchema extends Record<string, unknown>>(client?: DrizzleD1Database<TSchema>) {
+    getBookmark<TRelations extends AnyRelations>(client?: DrizzleD1Database<TRelations>) {
       if (client) {
         // oxlint-disable-next-line quality/no-reflect-get -- The request-scoped client exposes $client through its get trap.
         const session = Reflect.get(client, '$client') as D1DatabaseSession | undefined;

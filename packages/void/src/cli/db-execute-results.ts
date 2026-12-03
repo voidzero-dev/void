@@ -1,6 +1,7 @@
 import { tokenizeSql } from '@void/deploy-core';
 import type { CustomTypesConfig } from 'pg';
-import type { SqliteDatabase } from '../migrations/runner.ts';
+import { prepareSingleSqliteStatement, sqliteStatementReturnsRows } from '../migrations/sqlite.ts';
+import type { SqliteDatabase } from '../migrations/sqlite.ts';
 import { closeMySqlQuoted } from '../runtime/db/migrations/mysql-sql.ts';
 
 /**
@@ -144,27 +145,40 @@ export function splitSqliteStatements(sql: string): Array<string> {
  * after the ones before it took effect. Integers are read exactly, as BigInt.
  */
 export function runSqliteStatements(db: SqliteDatabase, sql: string): Array<StatementResult> {
-  const counters = db
-    .prepare<{ last_row_id: bigint; total: bigint }>(
-      'SELECT last_insert_rowid() AS last_row_id, total_changes() AS total',
-    )
-    .safeIntegers(true);
+  const counters = db.prepare(
+    'SELECT last_insert_rowid() AS last_row_id, total_changes() AS total',
+    { readBigInts: true },
+  );
   // A scalar SELECT always returns one row.
-  const readCounters = () => counters.get() ?? { last_row_id: 0n, total: 0n };
+  const readCounters = () =>
+    (counters.get() as { last_row_id: bigint; total: bigint } | undefined) ?? {
+      last_row_id: 0n,
+      total: 0n,
+    };
   const results: Array<StatementResult> = [];
   for (const statementSql of splitSqliteStatements(sql)) {
-    const statement = db.prepare<Array<unknown>>(statementSql).safeIntegers(true);
+    // SQLite would silently drop a second statement, so a piece the splitter left joined is an
+    // error rather than a partial run.
+    const statement = prepareSingleSqliteStatement(db, statementSql, {
+      readBigInts: true,
+      returnArrays: true,
+    });
+    if (!statement) {
+      throw new Error(`db: Could not split this SQL into single statements: ${statementSql}`);
+    }
     const before = readCounters().total;
     const started = performance.now();
     let rows: Array<Record<string, unknown>> = [];
-    if (statement.reader) {
-      // better-sqlite3 builds a row object by assigning each column, which drops a column named
-      // __proto__, so the rows are read as arrays and each column defined as its own property.
+    if (sqliteStatementReturnsRows(statement)) {
+      // Rows are read as arrays and rebuilt as plain objects, so JSON output sees ordinary
+      // objects, a column named __proto__ stays an own property, and a repeated column name
+      // keeps its last value.
       const columns = statement.columns().map((column) => column.name);
-      rows = statement
-        .raw(true)
-        .all()
-        .map((values) => Object.fromEntries(columns.map((name, index) => [name, values[index]])));
+      const rowValues: Array<unknown> = statement.all();
+      rows = rowValues.map((row) => {
+        const values: Array<unknown> = Array.isArray(row) ? row : [];
+        return Object.fromEntries(columns.map((name, index) => [name, values[index]]));
+      });
     } else {
       statement.run();
     }

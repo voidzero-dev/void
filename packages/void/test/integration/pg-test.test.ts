@@ -41,7 +41,10 @@ describe('playground/pg-test', () => {
     await pglite.waitReady;
 
     // Run migrations
-    const migrationSql = readFileSync(join(fixture.root, 'db/migrations/0000_initial.sql'), 'utf8');
+    const migrationSql = readFileSync(
+      join(fixture.root, 'db/migrations/20261005152749_initial/migration.sql'),
+      'utf8',
+    );
     await pglite.exec(migrationSql);
 
     pgServer = createServer(pglite);

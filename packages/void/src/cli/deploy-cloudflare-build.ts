@@ -60,6 +60,8 @@ export async function buildCloudflareWorker(input: {
 }): Promise<{
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
+  /** The binding's `migrations_table`, where wrangler records applied migrations. */
+  d1MigrationsTable: string;
   generatedConfigPath: string;
   previousWorkflowVersionId?: string;
   prepareBuildOutput: () => ReturnType<typeof prepareCfBuildOutput>;
@@ -261,6 +263,7 @@ export async function buildCloudflareWorker(input: {
 
   // Nothing remote has changed yet, so a failed migration gate leaves no half-migrated account.
   let d1MigrateToken: string | undefined;
+  let d1MigrationsTable = 'd1_migrations';
   if (desired.d1 || desired.hyperdrive) {
     // The managed deploy's gates (schema drift, journal coherence, destructive SQL) run even with
     // no migrations, since a schema without migrations is drift too.
@@ -353,6 +356,13 @@ export async function buildCloudflareWorker(input: {
         return exit(1);
       }
       d1MigrateToken = migrateTarget.token;
+      d1MigrationsTable =
+        readStoredResourceName(
+          migrateConfig,
+          'd1_databases',
+          desired.d1.binding,
+          'migrations_table',
+        ) ?? 'd1_migrations';
     }
   }
 
@@ -389,6 +399,7 @@ export async function buildCloudflareWorker(input: {
   return {
     migrations,
     d1MigrateToken,
+    d1MigrationsTable,
     generatedConfigPath,
     previousWorkflowVersionId,
     prepareBuildOutput,

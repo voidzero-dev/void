@@ -37,11 +37,11 @@ vi.mock('../../src/cli/client', () => ({
   },
 }));
 
-const PRIVATE_CONFIG_PATH = join(tmpdir(), 'void-drizzle-test', 'drizzle.config.json');
+const PRIVATE_CONFIG_PATH = join(tmpdir(), 'void-drizzle-test', 'drizzle.config.mjs');
 
 // Mock the drizzle config writers to avoid needing a real schema on disk.
 const mockWriteDrizzleConfig = vi.fn<(root: string, dbPath: string, dialect?: string) => string>(
-  (root, _dbPath, _dialect) => join(root, '.void', 'drizzle.config.json'),
+  (root, _dbPath, _dialect) => join(root, '.void', 'drizzle.config.mjs'),
 );
 const mockWithPrivateDrizzleConfig = vi.fn(
   (_root: string, _dbUrl: string, _dialect: string, run: (configPath: string) => unknown) =>
@@ -82,7 +82,9 @@ const roots: Array<string> = [];
 function expectDrizzleKitRunWithPrivateConfig(command: 'push' | 'studio'): void {
   expect(mockExecFileSync).toHaveBeenCalledTimes(1);
   const cliArgs = (mockExecFileSync.mock.calls[0] as unknown as [string, Array<string>])[1];
-  expect(cliArgs.slice(1)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
+  // The args after the node:sqlite hook (`--import <data URL>`) and drizzle-kit's bin.
+  expect(cliArgs.slice(3)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
+  expect(cliArgs[0]).toBe('--import');
 }
 
 function createProjectRoot(options: { database?: 'pg' } = {}): string {

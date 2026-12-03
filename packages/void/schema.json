@@ -433,11 +433,6 @@
               "enum": ["sqlite", "pg", "mysql"],
               "description": "Database backend. Defaults to \"sqlite\" (D1)."
             },
-            "casing": {
-              "type": "string",
-              "enum": ["snake_case", "camelCase"],
-              "description": "Drizzle casing: how columns declared without a name are named in the database, for queries and generated migrations."
-            },
             "readReplication": {
               "type": "boolean",
               "description": "Enable or disable D1 read replication during deployment. Omit to preserve existing settings; new databases default to replication off."

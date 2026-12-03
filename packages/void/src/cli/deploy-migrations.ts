@@ -4,8 +4,13 @@ import { Minimatch } from 'minimatch';
 import { dirname, join, normalize, resolve } from 'pathslash';
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import type { DatabaseDialect } from '../config.ts';
+import {
+  findUnrenamedMigrations,
+  readUpgradeMap,
+  unrenamedMigrationsError,
+} from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
-import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
+import { assertMigrationLayout, validateMigrations } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import { hasDeploySchemaDrift, getDeploySchemaDriftMessage } from './deploy-drift.ts';
@@ -20,6 +25,7 @@ import type {
 import { formatCount, getErrorMessage } from './output.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
+import { d1MigrationsPattern } from './wrangler.ts';
 
 // SQLite matches identifiers case-insensitively, but PRAGMAs echo the declared casing.
 const foldIdentifier = (identifier: string): string => identifier.toLowerCase();
@@ -151,25 +157,9 @@ export async function assertMigrationsProduceAuthSchema(
           .map((row) => foldIdentifier(row.name)),
       );
 
-      // SQLite allows NULL in a PRIMARY KEY column other than the rowid alias, so the message
-      // names that quirk.
-      const nullableIdentity = req.columns
-        .filter(
-          (required) =>
-            required.primaryKey === true &&
-            required.required === true &&
-            columns.has(foldIdentifier(required.column)) &&
-            !notNullColumns.has(foldIdentifier(required.column)),
-        )
-        .map((required) => required.column);
-      for (const column of nullableIdentity) {
-        problems.push(
-          `table "${req.table}" column "${column}" must be declared NOT NULL — SQLite permits ` +
-            `NULL in a PRIMARY KEY column unless it is the INTEGER rowid alias, so rows could ` +
-            `be inserted with no identity at all, and more than one of them (NULLs do not ` +
-            `collide under a unique constraint)`,
-        );
-      }
+      // A PRIMARY KEY column need not be declared NOT NULL: drizzle-kit 1.0 never writes NOT NULL
+      // on a SQLite primary key, so no generated auth migration has it. Better Auth always
+      // writes the id, and the schema's `.notNull()` makes drizzle require one.
 
       const nullableRequired = req.columns
         .filter(
@@ -388,7 +378,7 @@ export function formatCloudflareDriftMessage(
 }
 
 /**
- * Run the managed deploy's migration checks (schema drift, journal coherence, destructive
+ * Run the managed deploy's migration checks (schema drift, migration layout, destructive
  * statements without a pragma). Throws instead of exiting, so the caller handles the failure.
  */
 export function assertRemoteMigrationsDeployable(
@@ -400,7 +390,7 @@ export function assertRemoteMigrationsDeployable(
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
   }
-  assertJournalCoherence(migrationsDir, migrations, readProjectPaths(root).sourceRelative);
+  assertMigrationLayout(migrationsDir, readProjectPaths(root).sourceRelative);
   if (migrations.length > 0) {
     validateMigrations(migrations);
   }
@@ -576,10 +566,20 @@ export async function checkWranglerMigrationApplySet(
     if (changed.length > 0) {
       lines.push(`  • content differs between Void's copy and wrangler's: ${changed.join(', ')}`);
     }
-    lines.push(
-      `Only Void-managed ${displayDir}/*.sql may be applied. Remove stray .sql (e.g. seed.sql) ` +
-        'from migrations_dir, then rerun.',
-    );
+    if (
+      missing.length > 0 &&
+      !readBindingFieldPresence(config, 'd1_databases', binding, 'migrations_pattern').present
+    ) {
+      // Without a pattern wrangler reads only top-level .sql files, not the migration folders.
+      lines.push(
+        `Add "migrations_pattern": ${JSON.stringify(d1MigrationsPattern(migrationsDirRaw))} to D1 binding ${binding} so wrangler reads the migration folders (\`void db upgrade\` adds it), then rerun.`,
+      );
+    } else {
+      lines.push(
+        `Only Void-managed ${displayDir}/*/migration.sql may be applied. Remove stray .sql (e.g. seed.sql) ` +
+          'from migrations_dir, then rerun.',
+      );
+    }
     return { ok: false, reason: lines.join('\n') };
   }
 
@@ -618,6 +618,56 @@ export function logD1RestoreAfterDeployFailure(restoreCommand: string): void {
       'If the live version cannot run against the new schema, restore the point saved before them ' +
       `(discards every later write):\n  ${restoreCommand}`,
   );
+}
+
+/**
+ * After `void db upgrade`, refuse a deploy whose D1 database still records drizzle-kit 0.x
+ * names: wrangler would see every renamed migration as pending and run it again. Reads the
+ * migrations table only when `void-upgrade.json` lists renames. Returns the error, if any.
+ */
+export async function checkRemoteD1MigrationNames(
+  migrationsDir: string,
+  d1MigrateToken: string,
+  migrationsTable: string,
+  configPath: string,
+  runWrangler: DeployWranglerRun,
+): Promise<string | undefined> {
+  if (!readUpgradeMap(migrationsDir)?.renames.length) {
+    return undefined;
+  }
+  const result = await Promise.resolve(
+    runWrangler(
+      {
+        type: 'd1.execute',
+        database: d1MigrateToken,
+        sql: `SELECT name FROM "${migrationsTable.replaceAll('"', '""')}"`,
+        configPath,
+      },
+      { capture: true },
+    ),
+  );
+  if (!isCleanCloudflareExit(result)) {
+    if (`${result.stderr}\n${result.stdout}`.toLowerCase().includes('no such table')) {
+      return undefined;
+    }
+    return (
+      `deploy: could not read the applied D1 migrations for "${d1MigrateToken}" to check their names after \`void db upgrade\` (exit ${String(result.status)}). Rerun once Cloudflare can be reached.` +
+      cloudflareReason(result)
+    );
+  }
+  const names = (Array.isArray(result.data) ? result.data : []).flatMap((item: unknown) => {
+    const rows = (item as { results?: unknown } | null)?.results;
+    return Array.isArray(rows)
+      ? rows.flatMap((row: unknown) => {
+          const name = (row as { name?: unknown } | null)?.name;
+          return typeof name === 'string' ? [name] : [];
+        })
+      : [];
+  });
+  const unrenamed = findUnrenamedMigrations(migrationsDir, names);
+  return unrenamed.length > 0
+    ? unrenamedMigrationsError('deploy: The deployed D1 database', unrenamed).message
+    : undefined;
 }
 
 /**

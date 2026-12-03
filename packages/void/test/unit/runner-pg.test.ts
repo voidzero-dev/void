@@ -33,33 +33,27 @@ afterAll(async () => {
 describe('applyPgMigrations', () => {
   it('adopts an existing Drizzle database using the documented procedure without replaying SQL', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-drizzle-adoption-'));
+    // drizzle-kit 1.0 folders, with the names the guide's adoption SQL uses.
     const old = [
       {
-        name: '0000_create_users.sql',
+        name: '20231114221320_create_users/migration.sql',
         sql: "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT);\n--> statement-breakpoint\nINSERT INTO users (name) VALUES ('alice');",
       },
-      { name: '0001_add_email.sql', sql: 'ALTER TABLE users ADD COLUMN email TEXT;' },
+      {
+        name: '20231114221321_add_email/migration.sql',
+        sql: 'ALTER TABLE users ADD COLUMN email TEXT;',
+      },
     ];
     try {
-      mkdirSync(join(root, 'meta'));
       for (const migration of old) {
+        mkdirSync(join(root, migration.name, '..'), { recursive: true });
         writeFileSync(join(root, migration.name), migration.sql);
       }
-      writeFileSync(
-        join(root, 'meta/_journal.json'),
-        JSON.stringify({
-          version: '7',
-          dialect: 'postgresql',
-          entries: old.map((migration, idx) => ({
-            idx,
-            version: '7',
-            when: 1_700_000_000_000 + idx,
-            tag: migration.name.replace('.sql', ''),
-            breakpoints: false,
-          })),
-        }),
-      );
-      await migrate(drizzle(pglite), { migrationsFolder: root });
+      await migrate(drizzle({ client: pglite }), { migrationsFolder: root });
+      // Drizzle 1.0 records each migration by its folder name.
+      expect(
+        (await pglite.query('SELECT name FROM drizzle.__drizzle_migrations ORDER BY id')).rows,
+      ).toEqual([{ name: '20231114221320_create_users' }, { name: '20231114221321_add_email' }]);
       expect(await readPgAppliedMigrations(client)).toEqual([]);
       const guide = readFileSync(
         join(import.meta.dirname, '../../../../docs/guide/database.md'),
@@ -71,7 +65,7 @@ describe('applyPgMigrations', () => {
       await pglite.exec(sql!);
       expect((await readPgAppliedMigrations(client)).sort()).toEqual(old.map(({ name }) => name));
       const next = {
-        name: '0002_add_active.sql',
+        name: '20231114221322_add_active/migration.sql',
         sql: 'ALTER TABLE users ADD COLUMN active BOOLEAN DEFAULT true;',
       };
       expect(await applyPgMigrations(client, [...old, next])).toEqual([next.name]);
