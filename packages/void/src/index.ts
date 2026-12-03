@@ -564,11 +564,18 @@ export function voidPlugin(options?: {
         server: { watch: { ignored }, ...(turnOffViteCors && { cors: false }) },
       };
 
-      if (minifyWorkers) {
+      if (minifyWorkers && (!framework || userConfig.build?.minify === undefined)) {
         const envNames = framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr'];
         return {
           ...serverConfig,
-          environments: Object.fromEntries(envNames.map((n) => [n, { build: { minify: true } }])),
+          environments: Object.fromEntries(
+            envNames
+              .filter(
+                (name) =>
+                  !framework || userConfig.environments?.[name]?.build?.minify === undefined,
+              )
+              .map((name) => [name, { build: { minify: true } }]),
+          ),
         };
       }
 
