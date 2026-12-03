@@ -830,7 +830,7 @@ export function compileRouteTable(
     lines.push('export async function __voidHandleInternalRoute() { return null; }', '');
   }
 
-  // /__void/* handler — native binding access via WfP dispatch (always injected for CF targets)
+  // /__void/* handler — native binding access via WfP dispatch (platform-deployable builds only)
   if (options.bindingHandlerPath) {
     lines.push(
       `import { createBindingHandler as __createBindingHandler } from ${JSON.stringify(options.bindingHandlerPath)};`,

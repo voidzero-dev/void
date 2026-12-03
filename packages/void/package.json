@@ -419,7 +419,7 @@
     "mime": "catalog:",
     "miniflare": "catalog:",
     "minimatch": "catalog:",
-    "mysql2": "^3.25.0",
+    "mysql2": "^3.26.0",
     "pg": "^8.23.1",
     "postal-mime": "catalog:",
     "proper-lockfile": "^4.1.2",

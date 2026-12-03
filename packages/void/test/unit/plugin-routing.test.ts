@@ -1139,6 +1139,58 @@ describe('routingPlugin', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it.each([
+    {
+      name: 'a platform build using D1',
+      command: 'build' as const,
+      module: 'void/db',
+      emitted: true,
+    },
+    {
+      name: 'a platform build using KV',
+      command: 'build' as const,
+      module: 'void/kv',
+      emitted: true,
+    },
+    {
+      name: 'a platform build using R2',
+      command: 'build' as const,
+      module: 'void/storage',
+      emitted: true,
+    },
+    { name: 'a platform build without data bindings', command: 'build' as const },
+    { name: 'the dev server', command: 'serve' as const, module: 'void/kv' },
+    {
+      name: 'a native Cloudflare deploy build',
+      command: 'build' as const,
+      module: 'void/kv',
+      native: true,
+    },
+  ])('injects the remote binding handler only for $name', async (testCase) => {
+    const { command, module, native, emitted = false } = testCase;
+    if (native) {
+      vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', '1');
+    }
+    try {
+      const root = createTempRoot();
+      const source = module
+        ? `import * as binding from ${JSON.stringify(module)};\nexport const GET = () => String(binding);\n`
+        : 'export const GET = () => "ok";\n';
+      writeFileSync(join(root, 'routes', 'index.ts'), source);
+      const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+      runConfig(plugin, { command, mode: 'production' });
+      resolveConfig(plugin, command);
+      await runBuildStart(plugin);
+
+      const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+      const routes = await load('virtual:void-routes');
+      expect(routes?.includes('createBindingHandler')).toBe(emitted);
+      expect(routes?.includes('app.all("/__void/*"')).toBe(emitted);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('routingPlugin native asset Worker bypass', () => {
