@@ -431,10 +431,10 @@ async function runConnect(
 }
 
 async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
+  // Drizzle Kit prints the result itself. It exits 0 after a write, no changes, an abort and some errors, so Void adds no success line.
   if (dialect !== 'sqlite') {
     const url = getLocalDatabaseUrl(root, dialect);
     await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push');
-    printSuccess('Database schema pushed.');
     return;
   }
 
@@ -448,7 +448,6 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   } catch {
     process.exit(1);
   }
-  printSuccess('Database schema pushed.');
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
