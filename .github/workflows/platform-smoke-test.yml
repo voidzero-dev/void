@@ -115,6 +115,10 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
       - name: Run smoke tests
         run: node --test-timeout=120000 --test platform/scripts/kitchen-sink-smoke-test.ts
+        env:
+          SMOKE_URL: https://kitchen-sink.staging.void.app
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
 
   security-audits:
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.security_audits }}
@@ -142,9 +146,5 @@ jobs:
           SECURITY_SMOKE_API_URL: https://api.staging.void.cloud
           SECURITY_SMOKE_CONFIRM: https://api.staging.void.cloud
           VOID_TOKEN: ${{ secrets.VOID_TOKEN_STAGING }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
-        env:
-          SMOKE_URL: https://kitchen-sink.staging.void.app
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
