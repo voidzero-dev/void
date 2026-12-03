@@ -440,7 +440,11 @@ Add classes, IDs, or attributes to any element:
 # Heading {.custom-class #my-id}
 
 Paragraph with attributes. {.note}
+
+![Photo](/photo.png){width=640 height=360}
 ```
+
+Give images `width` and `height` so the page doesn't shift while they load.
 
 ### Navigation and Media
 
