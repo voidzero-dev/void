@@ -58,6 +58,7 @@ export function probe() { return [makeReadableError().constructor.name, makeRead
     },
     plugins: [
       ...plugins,
+      config.plugins,
       {
         name: 'test:framework-worker-minify',
         configResolved(resolved) {
@@ -202,9 +203,27 @@ it('keeps names in the default output of a mixed output array', async () => {
   expect(result.outputMinifiers).toMatchObject([false, keepBothNames]);
 });
 
-it('also preserves names for an explicit output minify true', async () => {
+it('uses standard minification for an explicit output minify true', async () => {
   const result = await buildServer({
     build: { rolldownOptions: { output: { minify: true } } },
   });
-  expect(result.outputMinifiers).toMatchObject([keepBothNames]);
+  expect(result.code).not.toContain('ReadableError');
+});
+
+it('honors keepNames false from a late Vite output hook', async () => {
+  const result = await buildServer({
+    plugins: [
+      {
+        name: 'test:late-keep-names',
+        enforce: 'post',
+        outputOptions: {
+          order: 'post',
+          handler(output) {
+            return { ...output, keepNames: false };
+          },
+        },
+      },
+    ],
+  });
+  expect(result.code).not.toContain('ReadableError');
 });

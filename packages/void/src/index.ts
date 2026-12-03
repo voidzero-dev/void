@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
-import type { BuildEnvironmentOptions, Plugin } from 'vite';
+import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
@@ -95,6 +95,49 @@ import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 const scheduledPointerCleanups = new Set<string>();
 
 const scheduledPreviewPointerCleanups = new Set<string>();
+
+/** Preserve names only while this output is using Void's default Oxc minifier. */
+function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldown.OutputOptions {
+  if (output.minify !== undefined || output.keepNames !== undefined) {
+    return output;
+  }
+  const keepNames = { function: true, class: true };
+  const defaultMinifier = { compress: { keepNames }, mangle: { keepNames } };
+  const configured: Rolldown.OutputOptions = {
+    ...output,
+    plugins: [
+      {
+        name: 'void:framework-keep-names',
+        outputOptions: {
+          order: 'pre',
+          handler(options) {
+            if (
+              configured.minify === undefined &&
+              options.minify === true &&
+              options.keepNames === undefined
+            ) {
+              return { ...options, minify: defaultMinifier };
+            }
+          },
+        },
+      },
+      output.plugins,
+      {
+        name: 'void:framework-keep-names-override',
+        outputOptions: {
+          order: 'post',
+          handler(options) {
+            // Oxc's nested keepNames settings override Rolldown's top-level option.
+            if (options.minify === defaultMinifier && options.keepNames !== undefined) {
+              return { ...options, minify: true };
+            }
+          },
+        },
+      },
+    ],
+  };
+  return configured;
+}
 
 /** Returns the Vite plugins that build and serve a Void app for its configured target. */
 export function voidPlugin(options?: {
@@ -579,36 +622,27 @@ export function voidPlugin(options?: {
           );
         }
         if (!framework || (minify ?? rootMinify) === undefined || useOxcFallback) {
-          const build: BuildEnvironmentOptions = { minify: true };
-          if (framework && !useOxcFallback) {
-            build.rolldownOptions = {
-              plugins: [
-                {
-                  name: 'void:framework-keep-names',
-                  outputOptions: {
-                    order: 'post',
-                    handler(output) {
-                      if (output.minify !== true) {
-                        return;
-                      }
-                      const keepNames = { function: true, class: true };
-                      return {
-                        ...output,
-                        minify:
-                          output.keepNames === undefined
-                            ? { compress: { keepNames }, mangle: { keepNames } }
-                            : true,
-                      };
-                    },
-                  },
-                },
-              ],
-            };
-          }
-          environments[name] = { build };
+          environments[name] = {
+            build: {
+              minify: true,
+              ...(framework && !useOxcFallback && { voidKeepFrameworkNames: true }),
+            },
+          };
         }
       }
       return { ...serverConfig, environments };
+    },
+    configResolved(resolved) {
+      if (resolved.command === 'build') {
+        for (const { build } of Object.values(resolved.environments)) {
+          if ('voidKeepFrameworkNames' in build) {
+            const options = build.rolldownOptions;
+            options.output = Array.isArray(options.output)
+              ? options.output.map(withFrameworkNameDefaults)
+              : withFrameworkNameDefaults(options.output);
+          }
+        }
+      }
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy
