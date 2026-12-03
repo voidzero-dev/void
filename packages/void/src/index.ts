@@ -564,15 +564,25 @@ export function voidPlugin(options?: {
         server: { watch: { ignored }, ...(turnOffViteCors && { cors: false }) },
       };
 
-      if (minifyWorkers) {
-        const envNames = framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr'];
-        return {
-          ...serverConfig,
-          environments: Object.fromEntries(envNames.map((n) => [n, { build: { minify: true } }])),
-        };
+      if (!minifyWorkers) {
+        return serverConfig;
       }
 
-      return serverConfig;
+      const rootMinify = userConfig.build?.minify;
+      const environments: NonNullable<typeof userConfig.environments> = {};
+      for (const name of framework === 'vinext-app' ? ['rsc', 'ssr'] : ['ssr']) {
+        const minify = userConfig.environments?.[name]?.build?.minify;
+        const useOxcFallback = framework && minify === 'esbuild' && rootMinify !== 'esbuild';
+        if (useOxcFallback && command === 'build') {
+          voidWarn(
+            `Using Oxc for environments.${name}.build.minify. Vite only enables the esbuild minifier when build.minify is "esbuild" at the root.`,
+          );
+        }
+        if (!framework || (minify ?? rootMinify) === undefined || useOxcFallback) {
+          environments[name] = { build: { minify: true } };
+        }
+      }
+      return { ...serverConfig, environments };
     },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy

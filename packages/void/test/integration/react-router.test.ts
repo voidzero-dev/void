@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
@@ -74,6 +74,39 @@ it('renders the home document without an app server entry', { retry: 2 }, async 
   expect(response.status).toBe(200);
   expect(response.headers.get('content-type')).toMatch(/^text\/html/);
   expect(await response.text()).toContain('React Router + Void');
+});
+
+it('ships a minified Worker when only SSR selects esbuild', () => {
+  const fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(() => fixture.cleanup());
+  const config = join(fixture.root, 'vite.config.ts');
+  writeFileSync(
+    config,
+    readFileSync(config, 'utf8').replace(
+      'defineConfig({',
+      "defineConfig({ environments: { ssr: { build: { minify: 'esbuild' } } },",
+    ),
+  );
+  writeFileSync(
+    join(fixture.root, 'app/routes/api-env.ts'),
+    `
+    class WorkerMinificationProbeError extends Error {}
+    export const loader = () => { throw new WorkerMinificationProbeError('void-minification-probe'); };
+  `,
+  );
+
+  execFileSync('vp', ['run', 'build'], {
+    cwd: fixture.root,
+    stdio: 'pipe',
+    shell: process.platform === 'win32',
+  });
+  const bundle = globSync('.cloudflare/output/v1/workers/default/bundle/**/*.js', {
+    cwd: fixture.root,
+  })
+    .map((file) => readFileSync(join(fixture.root, file), 'utf8'))
+    .find((code) => code.includes('void-minification-probe'));
+  expect(bundle).toBeDefined();
+  expect(bundle?.includes('WorkerMinificationProbeError')).toBe(false);
 });
 
 it.each(['dev', 'preview'] as const)('runs a custom Worker entry in %s', async (script) => {
