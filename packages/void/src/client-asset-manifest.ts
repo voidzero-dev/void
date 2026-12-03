@@ -1,3 +1,4 @@
+import { isRecord } from '@void/deploy-core';
 import { compilePattern, matchPattern } from '@void/edge';
 import type { Rolldown } from 'vite';
 import type { RoutingHeaderRule } from './runtime/routing/index.ts';
@@ -22,7 +23,7 @@ export type ClientImageCacheProof = {
 export function hasHashedAssetFileNames(output: unknown): boolean {
   const outputs = Array.isArray(output) ? output : [output];
   return outputs.every((options) => {
-    const template = (options as { assetFileNames?: unknown } | undefined)?.assetFileNames;
+    const template: unknown = isRecord(options) ? options.assetFileNames : undefined;
     return template === undefined || (typeof template === 'string' && template.includes('[hash]'));
   });
 }

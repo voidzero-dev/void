@@ -5,6 +5,7 @@ import { createServer } from 'vite';
 import solid from 'vite-plugin-solid';
 import { expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
+import { imagePlugin } from '../../../void/src/plugin-image.ts';
 import { pagesPlugin } from '../../src/plugin-pages.ts';
 
 const PAGE = `import { Link, useParams } from "@void/solid";
@@ -104,6 +105,8 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
     plugins: [
       solid(),
       pagesPlugin(pages, { root }),
+      // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
+      imagePlugin(root, { images: undefined, configFile: 'void.config.ts' }),
       {
         name: 'test:void-page-responses',
         configureServer(viteServer) {

@@ -10,16 +10,15 @@ import {
   getImageProps,
   getImgProps,
   resolveImageProps,
-  type ClientImageConfig,
-  type ImageConfigRegistration,
-  type ImageLoader,
-  type ImageLoaderWithConfig,
 } from '../../src/runtime/image/optimize/index.ts';
-import {
-  imagePropsDevGolden,
-  imagePropsGolden,
-  type ImagePropsGoldenCase,
-} from './image-props.golden.ts';
+import type {
+  ClientImageConfig,
+  ImageConfigRegistration,
+  ImageLoader,
+  ImageLoaderWithConfig,
+} from '../../src/runtime/image/optimize/index.ts';
+import { imagePropsDevGolden, imagePropsGolden } from './image-props.golden.ts';
+import type { ImagePropsGoldenCase } from './image-props.golden.ts';
 
 const FN = '[function]';
 
@@ -38,7 +37,7 @@ function adaptNextMessage(message: string): string {
     .replaceAll('next.config.js', 'void.config.ts')
     .replaceAll('`next/image`', '`Image`')
     .replaceAll('Next Image Optimization', 'Void Image Optimization')
-    .replace(/https:\/\/nextjs\.org\/docs\/\S+/g, IMAGE_DOCS_URL);
+    .replaceAll(/https:\/\/nextjs\.org\/docs\/\S+/g, IMAGE_DOCS_URL);
 }
 
 function materialize(value: unknown): unknown {
@@ -129,7 +128,9 @@ describe('getImgProps parity with next@16.4.2 (development)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expectGolden(c, true);
-    expect(warn.mock.calls.map(([message]) => message)).toEqual(c.warnings.map(adaptNextMessage));
+    expect(warn.mock.calls.map((call: Array<unknown>) => call[0])).toEqual(
+      c.warnings.map(adaptNextMessage),
+    );
   });
 });
 

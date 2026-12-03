@@ -12,6 +12,7 @@ import { openIslandPage } from '../../../../test/island-page-browser.ts';
 import type { IslandPageVisit } from '../../../../test/island-page-browser.ts';
 import { voidMarkdown } from '../../../md/src/plugin.ts';
 import { islandFrontmatterScript } from '../../../void/src/pages/serialize.ts';
+import { imagePlugin } from '../../../void/src/plugin-image.ts';
 import { islandsPlugin } from '../../src/plugin-islands.ts';
 import { pagesPlugin } from '../../src/plugin-pages.ts';
 
@@ -102,6 +103,8 @@ export default function Title() {
         ...voidMarkdown(),
         pagesPlugin(join(root, 'pages')),
         ...islandsPlugin(join(root, 'pages')),
+        // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
+        imagePlugin(root, { images: undefined, configFile: 'void.config.ts' }),
       ],
     });
     expect(visit.html).toContain(ISLAND_FRONTMATTER_SCRIPT);
@@ -151,6 +154,8 @@ title: Hello from frontmatter
         ...voidMarkdown(),
         pagesPlugin(join(root, 'pages')),
         ...islandsPlugin(join(root, 'pages')),
+        // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
+        imagePlugin(root, { images: undefined, configFile: 'void.config.ts' }),
       ],
     });
     expect(visit.html).toContain(ISLAND_FRONTMATTER_SCRIPT);

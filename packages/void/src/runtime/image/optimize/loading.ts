@@ -17,6 +17,8 @@ export type ImageElementLike = {
   decode?: () => Promise<unknown>;
   getAttribute(name: string): string | null;
   getBoundingClientRect?: () => { width: number };
+  /** Set by `handleImageLoading` to the `src` it last handled. */
+  'data-loaded-src'?: string;
 };
 
 export type HandleImageLoadingOptions<T extends ImageElementLike = ImageElementLike> = {
@@ -55,11 +57,10 @@ export function handleImageLoading<T extends ImageElementLike>(
   if (!img) {
     return;
   }
-  const expando = img as unknown as Record<string, unknown>;
-  if (expando[LOADED_SRC] === src) {
+  if (img[LOADED_SRC] === src) {
     return;
   }
-  expando[LOADED_SRC] = src;
+  img[LOADED_SRC] = src;
   const { placeholder, onLoad, onBlurComplete, dev, sizesInput, unoptimized } = options;
   const p = 'decode' in img && typeof img.decode === 'function' ? img.decode() : Promise.resolve();
   void p

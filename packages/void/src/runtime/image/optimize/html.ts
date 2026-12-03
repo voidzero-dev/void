@@ -12,16 +12,16 @@ const UNITLESS_NUMBERS = new Set(
 );
 
 /** React prop names `getImgProps` may return, mapped to HTML attribute names. */
-const HTML_ATTRIBUTE_NAMES: Record<string, string> = {
-  className: 'class',
-  srcSet: 'srcset',
-  fetchPriority: 'fetchpriority',
-  crossOrigin: 'crossorigin',
-  referrerPolicy: 'referrerpolicy',
-  useMap: 'usemap',
-  isMap: 'ismap',
-  tabIndex: 'tabindex',
-};
+const HTML_ATTRIBUTE_NAMES = new Map([
+  ['className', 'class'],
+  ['srcSet', 'srcset'],
+  ['fetchPriority', 'fetchpriority'],
+  ['crossOrigin', 'crossorigin'],
+  ['referrerPolicy', 'referrerpolicy'],
+  ['useMap', 'usemap'],
+  ['isMap', 'ismap'],
+  ['tabIndex', 'tabindex'],
+]);
 
 /**
  * Serialize a style object as React DOM does: kebab-case names (`ms` prefix
@@ -33,7 +33,7 @@ export function styleToString(style: ImageStyle): string {
   const declarations: Array<string> = [];
   for (const name of Object.keys(style)) {
     const value: unknown = style[name];
-    if (value == null || typeof value === 'boolean' || value === '') {
+    if (value === undefined || value === null || typeof value === 'boolean' || value === '') {
       continue;
     }
     if (name.startsWith('--')) {
@@ -41,7 +41,7 @@ export function styleToString(style: ImageStyle): string {
       continue;
     }
     const cssName = name
-      .replace(/([A-Z])/g, '-$1')
+      .replaceAll(/([A-Z])/g, '-$1')
       .toLowerCase()
       .replace(/^ms-/, '-ms-');
     const cssValue =
@@ -67,7 +67,7 @@ export function toHtmlImgAttributes(
 ): Record<string, string | number | boolean> {
   const attributes: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(props)) {
-    if (value == null) {
+    if (value === undefined || value === null) {
       continue;
     }
     if (key === 'style') {
@@ -88,8 +88,9 @@ export function toHtmlImgAttributes(
     if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
       continue;
     }
-    attributes[HTML_ATTRIBUTE_NAMES[key] ?? key] = value;
+    attributes[HTML_ATTRIBUTE_NAMES.get(key) ?? key] = value;
   }
+  // oxlint-disable-next-line quality/no-known-value-widening -- Attribute names come from the caller's props.
   return attributes;
 }
 

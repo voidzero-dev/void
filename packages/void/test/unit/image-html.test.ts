@@ -9,9 +9,8 @@ import {
   renderImagePreloadLinks,
   styleToString,
   toHtmlImgAttributes,
-  type ImageElementLike,
-  type ImgPropsResult,
 } from '../../src/runtime/image/optimize/index.ts';
+import type { ImageElementLike, ImgPropsResult } from '../../src/runtime/image/optimize/index.ts';
 
 function props(input: Record<string, unknown> & { src: string; alt: string }): ImgPropsResult {
   return getImgProps(input, { defaultLoader, imgConf: getImageConfig() });
@@ -240,7 +239,9 @@ describe('handleImageLoading', () => {
 
     (img as { src: string }).src = 'http://localhost/b.png';
     handleImageLoading(img, options);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     expect(calls).toEqual(['blur', 'load:true', 'blur', 'load:true']);
   });
 
@@ -251,7 +252,9 @@ describe('handleImageLoading', () => {
     const failing = fakeImage({ decode: () => Promise.reject(new Error('decode')) });
     handleImageLoading(failing, { placeholder: 'empty', onLoad });
     handleImageLoading(null, { placeholder: 'empty', onLoad });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     expect(onLoad).toHaveBeenCalledTimes(1);
     expect(onLoad).toHaveBeenCalledWith(failing);
   });
@@ -260,7 +263,9 @@ describe('handleImageLoading', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const img = fakeImage({ width: 20 });
     handleImageLoading(img, { placeholder: 'empty', dev: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     expect(warn).toHaveBeenCalledWith(
       `Image with src "/a.png" has either width or height modified, but not the other. If you use CSS to change the size of your image, also include the styles 'width: "auto"' or 'height: "auto"' to maintain the aspect ratio.`,
     );

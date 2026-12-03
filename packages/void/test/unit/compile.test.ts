@@ -1692,7 +1692,7 @@ describe('compileRouteTable — image optimizer mount', () => {
     const code = compileWithImages();
     // The app is passed so local sources run through middleware.
     const options: unknown = JSON.parse(
-      /app\.all\("\/_void\/image", __createImageHandler\((.*), app\)\);/.exec(code)![1]!,
+      /app\.all\("\/_void\/image", __createImageHandler\((.*), app\)\);/.exec(code)![1],
     );
 
     expect(options).toEqual({ config: images.config, assetsDir: 'assets' });
@@ -1749,14 +1749,17 @@ describe('compileRouteTable — image optimizer mount', () => {
       },
     ],
   ] as const)('mounts nothing for %s', (_name, options) => {
-    const code = compileWithImages(options as Partial<CompileOptions>);
+    const code = compileWithImages(options);
     expect(code).not.toContain('__createImageHandler');
     expect(code).not.toContain('skipPaths');
   });
 
   it('keeps the output of apps without images unchanged apart from per-compile ids', () => {
     const normalize = (code: string) =>
-      code.replace(/"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/g, '"<uuid>"');
+      code.replaceAll(
+        /"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/g,
+        '"<uuid>"',
+      );
     const withoutImages = normalize(compileWithImages({ images: undefined }));
     const withImages = normalize(compileWithImages());
     // The mount is one line followed by a blank line.

@@ -4,14 +4,8 @@
  * attributes, so server and client render the same `srcset`.
  */
 import type { JSX } from 'solid-js';
-import {
-  getImageProps as getCoreImageProps,
-  toHtmlImgAttributes,
-  type ImageCoreProps,
-  type ImageStyle,
-  type ImgProps,
-  type ImgPropsResult,
-} from 'void/image';
+import { getImageProps as getCoreImageProps, toHtmlImgAttributes } from 'void/image';
+import type { ImageCoreProps, ImageStyle, ImgProps, ImgPropsResult } from 'void/image';
 
 export type {
   ImageLoader,
@@ -64,7 +58,7 @@ function toStyleKey(name: string): string {
   if (name.startsWith('--') || !name.includes('-')) {
     return name;
   }
-  const camel = name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  const camel = name.replaceAll(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
   // React spells the `-ms-` prefix in lowercase (`msTransform`), others capitalized (`WebkitMask`).
   return name.startsWith('-ms-') ? `m${camel.slice(1)}` : camel;
 }
@@ -77,7 +71,9 @@ function toStyleKey(name: string): string {
 export function toImageStyle(style: unknown): ImageStyle | undefined {
   const result: ImageStyle = {};
   if (typeof style === 'string') {
-    for (const declaration of style.replace(STYLE_COMMENT, '').split(STYLE_DECLARATION_DELIMITER)) {
+    for (const declaration of style
+      .replaceAll(STYLE_COMMENT, '')
+      .split(STYLE_DECLARATION_DELIMITER)) {
       const [name, value] = declaration.split(STYLE_PROPERTY_DELIMITER);
       if (value !== undefined && name.trim() && value.trim()) {
         result[toStyleKey(name.trim())] = value.trim();
@@ -190,13 +186,15 @@ export function toImageElementAttributes(result: ImgPropsResult): ImageElementAt
   return toImageAttributes(result.props, result.meta.fill ? 'fill' : '1') as ImageElementAttributes;
 }
 
+type ImagePropsResult = { props: ImageAttributes };
+
 /**
  * The attributes `Image` would render, for another element, a `<picture>`
  * `<source>` or CSS (`next/image` `getImageProps`), with Solid's HTML
  * attribute names: `srcset`, `fetchpriority`, `class`, and `style` as a CSS
  * string. Attributes without a value are omitted.
  */
-export function getImageProps(props: ImageProps): { props: ImageAttributes } {
-  const { props: imgProps } = getCoreImageProps(toImageCoreProps(props as Record<string, unknown>));
+export function getImageProps(props: ImageProps): ImagePropsResult {
+  const { props: imgProps } = getCoreImageProps(toImageCoreProps(props));
   return { props: toImageAttributes(imgProps) };
 }

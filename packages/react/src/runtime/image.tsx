@@ -6,34 +6,32 @@
  * from `void/image`, which reads the images config registered by the Void
  * plugin, so server and client compute the same `srcSet`.
  */
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type Dispatch,
-  type JSX,
-  type ReactEventHandler,
-  type Ref,
-  type RefAttributes,
-  type RefObject,
-  type SetStateAction,
-  type SyntheticEvent,
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type {
+  CSSProperties,
+  Dispatch,
+  JSX,
+  ReactEventHandler,
+  Ref,
+  RefAttributes,
+  RefObject,
+  SetStateAction,
 } from 'react';
-import { preload, type PreloadOptions } from 'react-dom';
+import { preload } from 'react-dom';
+import type { PreloadOptions } from 'react-dom';
 import {
   getImageConfig,
   getImageProps as getCoreImageProps,
   handleImageLoading,
   resolveImageProps,
-  type ImageCoreProps,
-  type ImageLoader,
-  type ImageLoaderProps,
-  type PlaceholderValue,
-  type StaticImageData,
-  type StaticImport,
+} from 'void/image';
+import type {
+  ImageCoreProps,
+  ImageLoader,
+  ImageLoaderProps,
+  PlaceholderValue,
+  StaticImageData,
+  StaticImport,
 } from 'void/image';
 
 export type { ImageLoader, ImageLoaderProps, StaticImageData };
@@ -91,6 +89,7 @@ type OnLoad = ReactEventHandler<HTMLImageElement> | undefined;
 
 // The core types `style` as a plain record and has no React event types.
 function toCoreProps(props: ImageProps): ImageCoreProps & Record<string, unknown> {
+  // oxlint-disable-next-line quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- React and core props differ only in the `style` and event handler types
   return props as unknown as ImageCoreProps & Record<string, unknown>;
 }
 
@@ -118,6 +117,7 @@ function handleLoading(
         let prevented = false;
         let stopped = false;
         onLoadRef.current({
+          // oxlint-disable-next-line typescript/no-misused-spread -- as next/image: the handlers below replace the prototype methods
           ...event,
           nativeEvent: event,
           currentTarget: loaded,
@@ -133,7 +133,7 @@ function handleLoading(
             stopped = true;
             event.stopPropagation();
           },
-        } as unknown as SyntheticEvent<HTMLImageElement, Event>);
+        });
       }
       onLoadingCompleteRef.current?.(loaded);
     },
@@ -284,6 +284,7 @@ function ImageElement({
     // If you move this element creation, also move the Layout Effect above
     // reading from the ref. Otherwise we might run the Layout Effect when
     // the current value isn't set to the HTMLImageElement instance.
+    // oxlint-disable-next-line jsx-a11y/alt-text -- `alt` is a required prop and arrives in `rest`
     <img
       {...rest}
       fetchPriority={fetchPriority}
@@ -373,6 +374,7 @@ export function Image({
     blurComplete,
     showAltText,
   });
+  // oxlint-disable-next-line quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- the core returns the React props it was given, typed without React
   const imgAttributes = coreAttributes as unknown as ImgProps;
 
   return (
@@ -400,5 +402,6 @@ export function Image({
  * removed. Does not preload.
  */
 export function getImageProps(imgProps: ImageProps): { props: ImgProps } {
+  // oxlint-disable-next-line quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- the core returns the React props it was given, typed without React
   return getCoreImageProps(toCoreProps(imgProps)) as unknown as { props: ImgProps };
 }

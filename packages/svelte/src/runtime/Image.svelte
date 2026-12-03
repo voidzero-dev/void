@@ -1,25 +1,11 @@
 <script lang="ts">
   import { getContext, onMount, untrack } from "svelte";
-  import {
-    getImageConfig,
-    getImagePreloadLink,
-    handleImageLoading,
-    resolveImageProps,
-    type HandleImageLoadingOptions,
-  } from "void/image";
-  import {
-    createImageLoadEvent,
-    getImgAttributes,
-    toCoreImageProps,
-    type ImageProps,
-  } from "./image.ts";
-  import {
-    IMAGE_PRELOADS_KEY,
-    claimImagePreload,
-    releaseImagePreload,
-    type ImagePreloadClaim,
-    type ImagePreloads,
-  } from "./image-preloads.ts";
+  import { getImageConfig, getImagePreloadLink, handleImageLoading, resolveImageProps } from 'void/image';
+import type { HandleImageLoadingOptions } from 'void/image';
+  import { createImageLoadEvent, getImgAttributes, toCoreImageProps } from './image.ts';
+import type { ImageProps } from './image.ts';
+  import { IMAGE_PRELOADS_KEY, claimImagePreload, releaseImagePreload } from './image-preloads.ts';
+import type { ImagePreloadClaim, ImagePreloads } from './image-preloads.ts';
   import ImagePreload from "./ImagePreload.svelte";
 
   type ImageEvent = Event & { currentTarget: EventTarget & HTMLImageElement };

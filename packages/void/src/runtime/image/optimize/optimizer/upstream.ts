@@ -26,7 +26,7 @@ export type AssetFetcher = { fetch: (request: Request) => Promise<Response> };
 /** Next.js's upstream request timeout, covering headers and body. */
 export const UPSTREAM_TIMEOUT_MS = 7000;
 
-const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const canParse = (location: string, base: string): boolean => {
   try {
@@ -145,7 +145,7 @@ export async function fetchRemoteImage(
     throw new ImageError(500, UPSTREAM_INVALID);
   }
   const location = response.headers.get('location');
-  if (REDIRECT_STATUSES.includes(response.status) && location && canParse(location, url.href)) {
+  if (REDIRECT_STATUSES.has(response.status) && location && canParse(location, url.href)) {
     // The body of a redirect is never read: only the final response is size-limited.
     discard(response);
     if (options.maximumRedirects <= 0) {
@@ -230,8 +230,8 @@ export async function loadLocalImage(
   options: LocalImageOptions,
 ): Promise<ImageUpstream> {
   const { dispatch } = options;
-  const hasAssets = !!assets && typeof assets.fetch === 'function';
-  if (!hasAssets && !dispatch) {
+  const fetcher = assets && typeof assets.fetch === 'function' ? assets : undefined;
+  if (!fetcher && !dispatch) {
     throw new ImageError(500, UPSTREAM_INVALID);
   }
   const url = new URL(href, requestUrl);
@@ -241,12 +241,17 @@ export async function loadLocalImage(
     if (dispatch) {
       const source = new Request(url, { signal });
       response = await withTimeout(dispatch(source), signal);
-      if (response.status === 404 && hasAssets && !intentionalNotFoundRequests.has(source)) {
+      if (response.status === 404 && fetcher && !intentionalNotFoundRequests.has(source)) {
         discard(response);
         response = undefined;
       }
     }
-    response ??= await withTimeout(assets!.fetch(new Request(url, { signal })), signal);
+    if (!response) {
+      if (!fetcher) {
+        throw new ImageError(500, UPSTREAM_INVALID);
+      }
+      response = await withTimeout(fetcher.fetch(new Request(url, { signal })), signal);
+    }
   } catch (error) {
     throw error instanceof ImageError ? error : new ImageError(500, UPSTREAM_INVALID);
   }

@@ -1,15 +1,8 @@
 import type { ClassValue, HTMLImgAttributes } from 'svelte/elements';
-import {
-  getImageProps as getCoreImageProps,
-  toHtmlImgAttributes,
-  type ImageCoreProps,
-  type ImageStyle,
-  type ImgPropsResult,
-} from 'void/image';
+import { getImageProps as getCoreImageProps, toHtmlImgAttributes } from 'void/image';
+import type { ImageCoreProps, ImageStyle, ImgPropsResult } from 'void/image';
 
-type ImageEventHandler = (
-  event: Event & { currentTarget: EventTarget & HTMLImageElement },
-) => unknown;
+type ImageEventHandler = (event: Event & { currentTarget: EventTarget & HTMLImageElement }) => void;
 
 /**
  * `Image` props: the `next/image` props, with Svelte's names for `class`,
@@ -50,7 +43,9 @@ function toStyleKey(name: string): string {
     return name;
   }
   // React's names: `-webkit-line-clamp` is `WebkitLineClamp`, `-ms-transform` is `msTransform`.
-  const key = name.toLowerCase().replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  const key = name
+    .toLowerCase()
+    .replaceAll(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
   return key.startsWith('Ms') ? `ms${key.slice(2)}` : key;
 }
 
@@ -112,17 +107,18 @@ export function toCoreImageProps(
     ...rest
   } = props;
   const core: Record<PropertyKey, unknown> = rest;
-  if (className != null) {
+  if (className !== undefined && className !== null) {
     core.className = className;
   }
   if (typeof style === 'string') {
     core.style = parseStyle(style);
-  } else if (style != null) {
+  } else if (style !== undefined && style !== null) {
     core.style = style;
   }
-  if (core.fetchPriority === undefined && fetchpriority != null) {
+  if (core.fetchPriority === undefined && fetchpriority !== undefined && fetchpriority !== null) {
     core.fetchPriority = fetchpriority;
   }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the core validates these props; only the Svelte names were mapped here
   return core as ImageCoreProps & Record<string, unknown>;
 }
 
@@ -136,7 +132,7 @@ export function toSvelteImgAttributes(props: Record<PropertyKey, unknown>): ImgA
   const attributes: Record<PropertyKey, unknown> = {};
   for (const [key, value] of Object.entries(props)) {
     if (key === 'className') {
-      if (value != null) {
+      if (value !== undefined && value !== null) {
         attributes.class = value;
       }
     } else if (typeof value === 'function') {
@@ -148,6 +144,7 @@ export function toSvelteImgAttributes(props: Record<PropertyKey, unknown>): ImgA
   for (const symbol of Object.getOwnPropertySymbols(props)) {
     attributes[symbol] = props[symbol];
   }
+  // oxlint-disable-next-line quality/no-known-value-widening, typescript/no-unsafe-type-assertion -- `ImgAttributes` is the open attribute bag spread on `<img>`
   return attributes as ImgAttributes;
 }
 
@@ -194,8 +191,11 @@ export function createImageLoadEvent(
   const event = new Event('load');
   Object.defineProperty(event, 'target', { value: img });
   Object.defineProperty(event, 'currentTarget', { value: img });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `currentTarget` was defined as `img` above
   return event as Event & { currentTarget: EventTarget & HTMLImageElement };
 }
+
+type ImagePropsResult = { props: ImgAttributes };
 
 /**
  * The attributes `Image` would render on its `<img>` (without `data-nimg`),
@@ -203,7 +203,7 @@ export function createImageLoadEvent(
  * names (`srcset`, `fetchpriority`, `class`) and `style` is a string, so the
  * result spreads onto `<img {...props} />`. `onload` is not included.
  */
-export function getImageProps(props: ImageProps): { props: ImgAttributes } {
+export function getImageProps(props: ImageProps): ImagePropsResult {
   const { props: imgProps } = getCoreImageProps(toCoreImageProps(props));
   return { props: toSvelteImgAttributes(imgProps) };
 }

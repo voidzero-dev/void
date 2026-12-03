@@ -18,6 +18,7 @@ export default function ArtDirection() {
             width={1440}
             height={960}
           />
+          {/* oxlint-disable-next-line jsx-a11y/alt-text -- `alt` is part of the `getImageProps` result */}
           <img {...tall} />
         </picture>
       </Preview>

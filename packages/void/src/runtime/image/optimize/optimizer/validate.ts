@@ -13,7 +13,8 @@ export type ImageParams = {
 
 export type ImageParamsResult = ImageParams | { errorMessage: string };
 
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeRegExp = (value: string): string =>
+  value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
 /** `/\/_void\/image($|\/)/` for the default path: a local source may not point back at the endpoint. */
 function recursionPattern(path: string): RegExp {
@@ -109,14 +110,14 @@ export function validateImageParams(
   } else if (!/^[0-9]+$/.test(q)) {
     return { errorMessage: '"q" parameter (quality) must be an integer between 1 and 100' };
   }
-  const width = parseInt(w, 10);
+  const width = Number.parseInt(w, 10);
   if (width <= 0 || Number.isNaN(width)) {
     return { errorMessage: '"w" parameter (width) must be an integer greater than 0' };
   }
   if (!config.allSizes.includes(width)) {
     return { errorMessage: `"w" parameter (width) of ${width} is not allowed` };
   }
-  const quality = parseInt(q, 10);
+  const quality = Number.parseInt(q, 10);
   if (Number.isNaN(quality) || quality < 1 || quality > 100) {
     return { errorMessage: '"q" parameter (quality) must be an integer between 1 and 100' };
   }

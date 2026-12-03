@@ -272,7 +272,7 @@ export const imagePropsGolden: Array<ImagePropsGoldenCase> = [
         alt: 'A',
         loading: 'lazy',
         fetchPriority: undefined,
-        width: NaN,
+        width: Number.NaN,
         height: 50,
         decoding: 'async',
         className: undefined,

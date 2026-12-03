@@ -1,10 +1,15 @@
-import { createElement, createRef, type ReactElement } from 'react';
+import { createElement, createRef } from 'react';
+import type { ReactElement, SyntheticEvent } from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { getImageConfig, IMAGE_REGISTRY_KEY, type ClientImageConfig } from 'void/image';
+import { getImageConfig, IMAGE_REGISTRY_KEY } from 'void/image';
+import type { ClientImageConfig } from 'void/image';
 import packageJson from '../../package.json' with { type: 'json' };
+// oxlint-disable-next-line import/no-namespace -- The test asserts the full export list of the module.
 import * as imageModule from '../../src/image.ts';
-import { getImageProps, Image, type ImageProps } from '../../src/runtime/image.tsx';
+import { getImageProps, Image } from '../../src/runtime/image.tsx';
+import type { ImageProps } from '../../src/runtime/image.tsx';
+// oxlint-disable-next-line import/no-namespace -- The test asserts the full export list of the module.
 import * as runtime from '../../src/runtime/index.ts';
 import { renderReactPage } from '../../src/runtime/pages-server.ts';
 import {
@@ -34,11 +39,7 @@ type ImgElementProps = {
  * spies for the component's `blurComplete` / `showAltText` setters. Renders
  * on the server, since this package's unit tests have no DOM.
  */
-function renderImgElement(props: ImageProps): {
-  img: ReactElement<ImgElementProps>;
-  setBlurComplete: ReturnType<typeof vi.fn>;
-  setShowAltText: ReturnType<typeof vi.fn>;
-} {
+function renderImgElement(props: ImageProps) {
   let fragment: ReactElement<{ children: Array<ReactElement> }> | undefined;
   renderToStaticMarkup(
     createElement(function ImageProbe() {
@@ -64,7 +65,7 @@ function renderImgElement(props: ImageProps): {
   return { img: img!, setBlurComplete, setShowAltText };
 }
 
-function fakeImg(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function fakeImg(overrides: Record<string, unknown> = {}) {
   return {
     src: 'http://localhost/_void/image?url=%2Fa.png&w=256&q=75',
     isConnected: true,
@@ -78,7 +79,10 @@ function fakeImg(overrides: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = (): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
 
 describe('Image matches next/image 16.4.2 markup', () => {
   it.each(imageGoldenCases)('$name', ({ props, staticMarkup, tree }) => {
@@ -177,7 +181,7 @@ describe('Image config', () => {
 
 describe('Image events', () => {
   it('calls onLoad with a load event and onLoadingComplete once per src, then ends the blur', async () => {
-    const onLoad = vi.fn();
+    const onLoad = vi.fn<(event: SyntheticEvent<HTMLImageElement>) => void>();
     const onLoadingComplete = vi.fn();
     const { img, setBlurComplete } = renderImgElement({
       src: '/a.png',

@@ -16,9 +16,8 @@ import {
   IMAGE_DOCS_URL,
   hasLocalMatch,
   imageConfigDefault,
-  type ImageConfig,
-  type ResolvedImageConfig,
 } from '../../src/runtime/image/optimize/index.ts';
+import type { ImageConfig, ResolvedImageConfig } from '../../src/runtime/image/optimize/index.ts';
 
 const root = join(import.meta.dirname, '.tmp-image-config-test');
 
@@ -45,7 +44,7 @@ describe('validateImagesConfig', () => {
     expect(validate({})).not.toThrow();
     expect(
       validate({
-        deviceSizes: [640, 10000],
+        deviceSizes: [640, 10_000],
         imageSizes: [],
         qualities: [1, 100],
         formats: ['image/avif', 'image/webp'],
@@ -84,7 +83,7 @@ describe('validateImagesConfig', () => {
     ],
     [
       'deviceSizes above 10000',
-      { deviceSizes: [10001] },
+      { deviceSizes: [10_001] },
       '"images.deviceSizes" in void.config.ts must be an array of at most 25 integers between 1 and 10000.',
     ],
     ['deviceSizes with 0', { deviceSizes: [0] }, '"images.deviceSizes"'],
@@ -119,7 +118,7 @@ describe('validateImagesConfig', () => {
     ['remotePatterns not an array', { remotePatterns: {} }, '"images.remotePatterns"'],
     [
       '51 remotePatterns',
-      { remotePatterns: Array(51).fill({ hostname: 'a' }) },
+      { remotePatterns: Array.from({ length: 51 }, () => ({ hostname: 'a' })) },
       '"images.remotePatterns"',
     ],
     [
@@ -149,7 +148,7 @@ describe('validateImagesConfig', () => {
     ],
     [
       '26 localPatterns',
-      { localPatterns: Array(26).fill({}) },
+      { localPatterns: Array.from({ length: 26 }, () => ({})) },
       '"images.localPatterns" in void.config.ts must be an array of at most 25 patterns.',
     ],
     [
@@ -247,7 +246,7 @@ describe('resolveImageConfig', () => {
       allSizes: [32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840],
       qualities: [75],
       formats: ['image/webp'],
-      minimumCacheTTL: 14400,
+      minimumCacheTTL: 14_400,
       remotePatterns: [],
       localPatterns: [
         {
@@ -272,6 +271,7 @@ describe('resolveImageConfig', () => {
     });
     expect(isImageOptimizerActive(resolved)).toBe(true);
     // JSON-serializable, so it can be baked into generated code.
+    // oxlint-disable-next-line unicorn/prefer-structured-clone -- The assertion is about the JSON round trip.
     expect(JSON.parse(JSON.stringify(resolved))).toEqual(resolved);
   });
 
@@ -292,7 +292,7 @@ describe('resolveImageConfig', () => {
       qualities: [40, 90],
       formats: ['image/avif', 'image/webp'],
       maximumResponseBody: 1000,
-      minimumCacheTTL: 14400,
+      minimumCacheTTL: 14_400,
       path: '/_void/image',
     });
   });

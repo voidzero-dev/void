@@ -19,7 +19,7 @@ describe('client package exports', () => {
 
   it('publishes the Worker- and browser-safe image core', () => {
     const packageJson = JSON.parse(
-      readFileSync(join(import.meta.dirname, '../../package.json'), 'utf-8'),
+      readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
     );
 
     expect(packageJson.exports['./image']).toEqual({

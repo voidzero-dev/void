@@ -88,6 +88,7 @@ function defaultLoaderImpl({ config, src, width, quality }: ImageLoaderPropsWith
         console.error(err);
         throw new Error(
           `Failed to parse src "${src}" on \`Image\`, if using relative image it must start with a leading slash "/" or be an absolute URL (http:// or https://)`,
+          { cause: err },
         );
       }
       if (!hasRemoteMatch(config.domains ?? [], config.remotePatterns ?? [], parsedSrc)) {
@@ -116,7 +117,7 @@ export const defaultLoader: BuiltinImageLoader = Object.assign(defaultLoaderImpl
  * first whitespace. Existing escapes, `/`, `:`, `?` and `,` are kept.
  */
 function encodeWhitespace(src: string): string {
-  return src.replace(/\s/g, encodeURIComponent);
+  return src.replaceAll(/\s/g, encodeURIComponent);
 }
 
 function cloudflareLoaderImpl({ config, src, width, quality }: ImageLoaderPropsWithConfig): string {

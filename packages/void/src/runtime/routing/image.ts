@@ -1,13 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context, ExecutionContext } from 'hono';
-import { getRawRuntimeEnv, type RuntimeEnv } from '../env/raw.ts';
+import { getRawRuntimeEnv } from '../env/raw.ts';
+import type { RuntimeEnv } from '../env/raw.ts';
 import type { ResolvedImageConfig } from '../image/optimize/config.ts';
-import {
-  handleImageRequest,
-  type ImageCacheLike,
-  type ImagesBindingLike,
-} from '../image/optimize/optimizer/handler.ts';
-import { collectImmutableFiles, createManifestLoader, type ManifestLoader } from './assets.ts';
+import { handleImageRequest } from '../image/optimize/optimizer/handler.ts';
+import type { ImageCacheLike, ImagesBindingLike } from '../image/optimize/optimizer/handler.ts';
+import { collectImmutableFiles, createManifestLoader } from './assets.ts';
+import type { ManifestLoader } from './assets.ts';
 import { markRouteHandler } from './pages.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -64,10 +63,7 @@ function defaultCache(): ImageCacheLike | undefined {
   try {
     // The DOM lib that the pages client modules reference declares
     // CacheStorage without `.default`, shadowing the Workers type here.
-    const cache =
-      typeof caches === 'undefined'
-        ? undefined
-        : (caches as unknown as { default?: ImageCacheLike }).default;
+    const cache = (globalThis as { caches?: { default?: ImageCacheLike } }).caches?.default;
     return cache && typeof cache.match === 'function' && typeof cache.put === 'function'
       ? cache
       : undefined;
@@ -107,7 +103,7 @@ export function createImageHandler(
   app?: ImageSourceApp,
 ): (c: Context) => Promise<Response> {
   const { config } = options;
-  const assetsPrefix = '/' + (options.assetsDir ?? 'assets').replace(/^\/+|\/+$/g, '') + '/';
+  const assetsPrefix = '/' + (options.assetsDir ?? 'assets').replaceAll(/^\/+|\/+$/g, '') + '/';
   const loadManifest = options.loadManifest ?? createManifestLoader();
   const digests = options.digests ?? {};
   let immutableFiles: Set<string> | undefined = options.immutableFiles

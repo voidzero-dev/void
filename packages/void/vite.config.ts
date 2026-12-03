@@ -68,7 +68,7 @@ const STATIC_IMAGE_TYPES_FILE = 'runtime/image/optimize/static-import.d.ts';
  * `import hero from './hero.png?image'` typechecks without extra setup.
  */
 function staticImageImportTypesPlugin() {
-  const referencingFiles: Record<string, string> = {
+  const referencingFiles = {
     'runtime/env/public.d.mts': '../image/optimize/static-import.d.ts',
     'runtime/image/index.d.mts': './optimize/static-import.d.ts',
     'runtime/image/optimize/index.d.mts': './static-import.d.ts',

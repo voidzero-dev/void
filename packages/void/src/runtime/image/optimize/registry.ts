@@ -5,7 +5,8 @@
  * `Symbol.for` key so duplicate copies of this module read the same values.
  */
 import { defaultClientImageConfig } from './client-config.ts';
-import { IMAGE_REGISTRY_KEY, type ClientImageConfig } from './config.ts';
+import { IMAGE_REGISTRY_KEY } from './config.ts';
+import type { ClientImageConfig } from './config.ts';
 import { getImgProps } from './get-img-props.ts';
 import { cloudflareLoader, defaultLoader } from './loader.ts';
 import type {
@@ -107,14 +108,14 @@ function getInlinedImageConfig(config: ClientImageConfig): ClientImageConfig {
   return inlined;
 }
 
+type ImagePropsResult = { props: ImgProps };
+
 /**
  * The props `Image` would pass to its `<img>`, for use with another element,
  * a `<picture>` source or CSS (`next/image` `getImageProps`). Keys whose
  * value is `undefined` are removed.
  */
-export function getImageProps(props: ImageCoreProps & Record<string, unknown>): {
-  props: ImgProps;
-} {
+export function getImageProps(props: ImageCoreProps & Record<string, unknown>): ImagePropsResult {
   const imgConf = getInlinedImageConfig(getImageConfig());
   const { props: imgProps } = getImgProps(props, {
     defaultLoader: getDefaultImageLoader(imgConf),

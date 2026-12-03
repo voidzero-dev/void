@@ -16,12 +16,14 @@ import {
   VALID_IMAGE_FORMATS,
   VALID_IMAGE_LOADERS,
   imageConfigDefault,
-  type CompiledLocalPattern,
-  type CompiledRemotePattern,
-  type ImageConfig,
-  type LocalPattern,
-  type RemotePattern,
-  type ResolvedImageConfig,
+} from './runtime/image/optimize/config.ts';
+import type {
+  CompiledLocalPattern,
+  CompiledRemotePattern,
+  ImageConfig,
+  LocalPattern,
+  RemotePattern,
+  ResolvedImageConfig,
 } from './runtime/image/optimize/config.ts';
 import { IMAGE_DOCS_URL } from './runtime/image/optimize/loader.ts';
 
@@ -30,7 +32,7 @@ export { toClientImageConfig } from './runtime/image/optimize/client-config.ts';
 /** Next.js 16 `images` schema limits. */
 export const IMAGE_CONFIG_LIMITS = {
   sizeMin: 1,
-  sizeMax: 10000,
+  sizeMax: 10_000,
   deviceSizesMaxItems: 25,
   imageSizesMaxItems: 25,
   qualityMin: 1,
@@ -398,7 +400,7 @@ export function compileLocalPattern(p: LocalPattern): CompiledLocalPattern {
 
 /** The local pattern for static `?image` imports emitted under `assetsDir`. */
 function staticImportPattern(assetsDir: string): LocalPattern {
-  const dir = assetsDir.replace(/^\/+|\/+$/g, '');
+  const dir = assetsDir.replaceAll(/^\/+|\/+$/g, '');
   return { pathname: dir ? `/${dir}/**` : '/*', search: '' };
 }
 
@@ -473,10 +475,10 @@ export function resolveImageConfig(
   images: ImageConfig | undefined,
   options: ResolveImageConfigOptions,
 ): ResolvedImageConfig {
-  const user: Partial<ImageConfig> = {};
-  for (const [key, value] of Object.entries(images ?? {})) {
-    if (value !== undefined && value !== null) {
-      (user as Record<string, unknown>)[key] = value;
+  const user: Partial<ImageConfig> = { ...images };
+  for (const key of Object.keys(user) as Array<keyof ImageConfig>) {
+    if (user[key] === undefined || user[key] === null) {
+      delete user[key];
     }
   }
   const merged = { ...imageConfigDefault, ...user };

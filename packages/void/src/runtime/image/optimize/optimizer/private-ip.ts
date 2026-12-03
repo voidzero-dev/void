@@ -36,24 +36,24 @@ const IPV4_RANGES: ReadonlyArray<Range> = [
 // a Void addition: those hosts are classified like the IPv4 address they embed.
 const IPV6_RANGES: ReadonlyArray<Range> = [
   [[0, 0, 0, 0, 0, 0, 0, 0], 128],
-  [[0xfe80, 0, 0, 0, 0, 0, 0, 0], 10],
-  [[0xff00, 0, 0, 0, 0, 0, 0, 0], 8],
+  [[0xfe_80, 0, 0, 0, 0, 0, 0, 0], 10],
+  [[0xff_00, 0, 0, 0, 0, 0, 0, 0], 8],
   [[0, 0, 0, 0, 0, 0, 0, 1], 128],
-  [[0xfc00, 0, 0, 0, 0, 0, 0, 0], 7],
-  [[0x100, 0, 0, 0, 0, 0, 0, 0], 64],
-  [[0, 0, 0, 0, 0xffff, 0, 0, 0], 96],
-  [[0x64, 0xff9b, 0, 0, 0, 0, 0, 0], 96],
-  [[0x2002, 0, 0, 0, 0, 0, 0, 0], 16],
-  [[0x2001, 0, 0, 0, 0, 0, 0, 0], 32],
-  [[0x2001, 2, 0, 0, 0, 0, 0, 0], 48],
-  [[0x2001, 3, 0, 0, 0, 0, 0, 0], 32],
-  [[0x2001, 4, 0x112, 0, 0, 0, 0, 0], 48],
-  [[0x2620, 0x4f, 0x8000, 0, 0, 0, 0, 0], 48],
-  [[0x2001, 0x10, 0, 0, 0, 0, 0, 0], 28],
-  [[0x2001, 0x20, 0, 0, 0, 0, 0, 0], 28],
-  [[0x2001, 0x30, 0, 0, 0, 0, 0, 0], 28],
-  [[0x2001, 0, 0, 0, 0, 0, 0, 0], 23],
-  [[0x2001, 0xdb8, 0, 0, 0, 0, 0, 0], 32],
+  [[0xfc_00, 0, 0, 0, 0, 0, 0, 0], 7],
+  [[0x1_00, 0, 0, 0, 0, 0, 0, 0], 64],
+  [[0, 0, 0, 0, 0xff_ff, 0, 0, 0], 96],
+  [[0x64, 0xff_9b, 0, 0, 0, 0, 0, 0], 96],
+  [[0x20_02, 0, 0, 0, 0, 0, 0, 0], 16],
+  [[0x20_01, 0, 0, 0, 0, 0, 0, 0], 32],
+  [[0x20_01, 2, 0, 0, 0, 0, 0, 0], 48],
+  [[0x20_01, 3, 0, 0, 0, 0, 0, 0], 32],
+  [[0x20_01, 4, 0x1_12, 0, 0, 0, 0, 0], 48],
+  [[0x26_20, 0x4f, 0x80_00, 0, 0, 0, 0, 0], 48],
+  [[0x20_01, 0x10, 0, 0, 0, 0, 0, 0], 28],
+  [[0x20_01, 0x20, 0, 0, 0, 0, 0, 0], 28],
+  [[0x20_01, 0x30, 0, 0, 0, 0, 0, 0], 28],
+  [[0x20_01, 0, 0, 0, 0, 0, 0, 0], 23],
+  [[0x20_01, 0xd_b8, 0, 0, 0, 0, 0, 0], 32],
 ];
 
 function inRange(parts: ReadonlyArray<number>, [prefix, bits]: Range, partBits: number): boolean {
@@ -75,6 +75,16 @@ function parseIpv4(value: string): Array<number> | undefined {
   return parts.map(Number);
 }
 
+function parseIpv6Groups(half: string): Array<number> | undefined {
+  if (half === '') {
+    return [];
+  }
+  const groups = half.split(':');
+  return groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))
+    ? groups.map((group) => Number.parseInt(group, 16))
+    : undefined;
+}
+
 function parseIpv6(value: string): Array<number> | undefined {
   let address = value;
   // URL hosts are already in hex form; a dotted IPv4 tail is accepted for direct callers.
@@ -92,17 +102,8 @@ function parseIpv6(value: string): Array<number> | undefined {
   if (halves.length > 2) {
     return undefined;
   }
-  const parse = (half: string): Array<number> | undefined => {
-    if (half === '') {
-      return [];
-    }
-    const groups = half.split(':');
-    return groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))
-      ? groups.map((group) => parseInt(group, 16))
-      : undefined;
-  };
-  const head = parse(halves[0]);
-  const tail = halves.length === 2 ? parse(halves[1]) : [];
+  const head = parseIpv6Groups(halves[0]);
+  const tail = halves.length === 2 ? parseIpv6Groups(halves[1]) : [];
   if (!head || !tail) {
     return undefined;
   }
@@ -134,9 +135,9 @@ export function isPrivateIpLiteral(hostname: string): boolean {
   if (!ipv6) {
     return false;
   }
-  if (ipv6.slice(0, 5).every((part) => part === 0) && (ipv6[5] === 0xffff || ipv6[5] === 0)) {
+  if (ipv6.slice(0, 5).every((part) => part === 0) && (ipv6[5] === 0xff_ff || ipv6[5] === 0)) {
     // IPv4-mapped (`::ffff:a.b.c.d`) or IPv4-compatible (`::a.b.c.d`).
-    if (ipv6[5] === 0xffff || ipv6[6] !== 0 || ipv6[7] > 1) {
+    if (ipv6[5] === 0xff_ff || ipv6[6] !== 0 || ipv6[7] > 1) {
       const embedded = [ipv6[6] >> 8, ipv6[6] & 0xff, ipv6[7] >> 8, ipv6[7] & 0xff];
       return IPV4_RANGES.some((range) => inRange(embedded, range, 8));
     }

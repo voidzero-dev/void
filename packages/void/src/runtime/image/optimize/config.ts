@@ -121,7 +121,7 @@ export const imageConfigDefault: ImageConfigComplete = {
   loaderFile: '',
   domains: [],
   disableStaticImages: false,
-  minimumCacheTTL: 14400,
+  minimumCacheTTL: 14_400,
   formats: ['image/webp'],
   maximumDiskCacheSize: undefined,
   maximumRedirects: 3,

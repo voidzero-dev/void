@@ -520,7 +520,8 @@ describe('syncWranglerBindings', () => {
     setup('wrangler.jsonc', '{ "name": "test" }');
     expect(syncWranglerBindings(tmpDir, noBindings)).toBe(false);
     expect(syncWranglerBindings(tmpDir, { ...noBindings, needsImages: true })).toBe(true);
-    const read = () => JSON.parse(readFileSync(join(tmpDir, 'wrangler.jsonc'), 'utf-8'));
+    const read = () =>
+      JSON.parse(readFileSync(join(tmpDir, 'wrangler.jsonc'), 'utf8')) as { images?: unknown };
     expect(read().images).toEqual({ binding: 'IMAGES' });
     expect(syncWranglerBindings(tmpDir, { ...noBindings, needsImages: true })).toBe(false);
 

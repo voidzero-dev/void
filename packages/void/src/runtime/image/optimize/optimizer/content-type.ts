@@ -26,26 +26,26 @@ export const ANIMATABLE_TYPES: ReadonlyArray<string> = [WEBP, PNG, GIF];
 export const BYPASS_TYPES: ReadonlyArray<string> = [SVG, ICO, ICNS, BMP, JXL, HEIC];
 
 /** File extensions Next.js derives from an output type (`mime` 1.x plus its additions). */
-const EXTENSIONS: Readonly<Record<string, string>> = {
-  [AVIF]: 'avif',
-  [WEBP]: 'webp',
-  [PNG]: 'png',
-  [JPEG]: 'jpeg',
-  [JXL]: 'jxl',
-  [JP2]: 'jp2',
-  [HEIC]: 'heic',
-  [GIF]: 'gif',
-  [SVG]: 'svg',
-  [ICO]: 'ico',
-  [ICNS]: 'icns',
-  [TIFF]: 'tiff',
-  [BMP]: 'bmp',
-  [PDF]: 'pdf',
-};
+const EXTENSIONS: ReadonlyMap<string, string> = new Map([
+  [AVIF, 'avif'],
+  [WEBP, 'webp'],
+  [PNG, 'png'],
+  [JPEG, 'jpeg'],
+  [JXL, 'jxl'],
+  [JP2, 'jp2'],
+  [HEIC, 'heic'],
+  [GIF, 'gif'],
+  [SVG, 'svg'],
+  [ICO, 'ico'],
+  [ICNS, 'icns'],
+  [TIFF, 'tiff'],
+  [BMP, 'bmp'],
+  [PDF, 'pdf'],
+]);
 
 /** The file extension for a served image type, or `undefined` for an unknown type. */
 export function getImageExtension(contentType: string): string | undefined {
-  return EXTENSIONS[contentType];
+  return EXTENSIONS.get(contentType);
 }
 
 const startsWith = (bytes: Uint8Array, signature: ReadonlyArray<number>): boolean =>
@@ -192,12 +192,12 @@ export const SVG_ROOT: RegExp = /<svg\s(?:[^>"']|"[^"]*"|'[^']*')*>/;
 const VALIDATORS: ReadonlyArray<[string, (bytes: Uint8Array) => boolean]> = [
   ['bmp', (b) => utf8(b, 0, 2) === 'BM'],
   ['cur', (b) => readUInt16LE(b, 0) === 0 && readUInt16LE(b, 4) !== 0 && readUInt16LE(b, 2) === 2],
-  ['dds', (b) => readUInt32LE(b, 0) === 542327876],
+  ['dds', (b) => readUInt32LE(b, 0) === 542_327_876],
   ['gif', (b) => /^GIF8[79]a/.test(utf8(b, 0, 6))],
   ['heif', (b) => utf8(b, 4, 8) === 'ftyp' && HEIF_BRANDS.has(ftypBrand(b) ?? '')],
   ['icns', (b) => utf8(b, 0, 4) === 'icns'],
   ['ico', (b) => readUInt16LE(b, 0) === 0 && readUInt16LE(b, 4) !== 0 && readUInt16LE(b, 2) === 1],
-  ['j2c', (b) => readUInt32BE(b, 0) === 4283432785],
+  ['j2c', (b) => readUInt32BE(b, 0) === 4_283_432_785],
   ['jp2', (b) => utf8(b, 4, 8) === 'jP  ' && ftypBrand(b) === 'jp2 '],
   ['jpg', (b) => hex(b, 0, 2) === 'ffd8'],
   ['jxl', (b) => utf8(b, 4, 8) === 'JXL ' && ftypBrand(b) === 'jxl '],
@@ -206,7 +206,7 @@ const VALIDATORS: ReadonlyArray<[string, (bytes: Uint8Array) => boolean]> = [
   [
     'png',
     (b) => {
-      if (utf8(b, 1, 8) !== 'PNG\r\n\x1a\n') {
+      if (utf8(b, 1, 8) !== 'PNG\r\n\u001a\n') {
         return false;
       }
       // image-size throws "Invalid PNG" here, which fails the request in
@@ -226,23 +226,23 @@ const VALIDATORS: ReadonlyArray<[string, (bytes: Uint8Array) => boolean]> = [
   ],
 ];
 
-const BY_FIRST_BYTE: Readonly<Record<number, string>> = {
-  56: 'psd',
-  66: 'bmp',
-  68: 'dds',
-  71: 'gif',
-  73: 'tiff',
-  77: 'tiff',
-  82: 'webp',
-  105: 'icns',
-  137: 'png',
-  255: 'jpg',
-};
+const BY_FIRST_BYTE: ReadonlyMap<number, string> = new Map([
+  [56, 'psd'],
+  [66, 'bmp'],
+  [68, 'dds'],
+  [71, 'gif'],
+  [73, 'tiff'],
+  [77, 'tiff'],
+  [82, 'webp'],
+  [105, 'icns'],
+  [137, 'png'],
+  [255, 'jpg'],
+]);
 
 function detectFormat(bytes: Uint8Array): string | undefined {
   const validate = (name: string): boolean =>
-    VALIDATORS.find(([candidate]) => candidate === name)![1](bytes);
-  const likely = BY_FIRST_BYTE[bytes[0]];
+    VALIDATORS.find(([candidate]) => candidate === name)?.[1](bytes) ?? false;
+  const likely = BY_FIRST_BYTE.get(bytes[0]);
   if (likely && validate(likely)) {
     return likely;
   }

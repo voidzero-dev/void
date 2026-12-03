@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
+import { imagePlugin } from '../../../void/src/plugin-image.ts';
 
 // The client entry drives App.svelte through the same stores, in the same order,
 // as the generated Svelte pages client does on a Link navigation.
@@ -83,7 +84,8 @@ it('useParams and link status getters follow navigation between two params of th
     cacheDir: join(root, '.vite'),
     logLevel: 'silent',
     server: { port: 0, host: '127.0.0.1' },
-    plugins: [svelte()],
+    // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
+    plugins: [svelte(), imagePlugin(root, { images: undefined, configFile: 'void.config.ts' })],
   });
   try {
     await server.listen();

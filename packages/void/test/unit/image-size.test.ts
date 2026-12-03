@@ -1,16 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vite-plus/test';
-import { readImageSize, type ImageSize } from '../../src/image-size.ts';
+import { readImageSize } from '../../src/image-size.ts';
+import type { ImageSize } from '../../src/image-size.ts';
 
 const fixture = (name: string) =>
   new Uint8Array(readFileSync(new URL(`../fixtures/images/${name}`, import.meta.url)));
 
-const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0));
+const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0));
 const u16be = (value: number) => [value >> 8, value & 0xff];
 const u16le = (value: number) => [value & 0xff, value >> 8];
 const u24le = (value: number) => [value & 0xff, (value >> 8) & 0xff, value >> 16];
-const u32be = (value: number) => [...u16be(value >>> 16), ...u16be(value & 0xffff)];
-const u32le = (value: number) => [...u16le(value & 0xffff), ...u16le(value >>> 16)];
+const u32be = (value: number) => [...u16be(value >>> 16), ...u16be(value & 0xff_ff)];
+const u32le = (value: number) => [...u16le(value & 0xff_ff), ...u16le(value >>> 16)];
 const bytes = (...parts: Array<Array<number> | string>) =>
   new Uint8Array(parts.flatMap((part) => (typeof part === 'string' ? ascii(part) : part)));
 const box = (type: string, ...content: Array<Array<number> | string>) => {
@@ -165,9 +166,9 @@ describe('readImageSize', () => {
     ],
     ['WebP VP8', fixture('test.webp'), { width: 100, height: 50, type: 'webp' }],
     ['WebP VP8X', fixture('animated.webp'), { width: 8, height: 8, type: 'webp' }],
-    ['WebP VP8X 16k', extended(16383, 9000), { width: 16383, height: 9000, type: 'webp' }],
+    ['WebP VP8X 16k', extended(16_383, 9000), { width: 16_383, height: 9000, type: 'webp' }],
     ['WebP VP8L', lossless(400, 300), { width: 400, height: 300, type: 'webp' }],
-    ['WebP VP8L max', lossless(16384, 1), { width: 16384, height: 1, type: 'webp' }],
+    ['WebP VP8L max', lossless(16_384, 1), { width: 16_384, height: 1, type: 'webp' }],
     ['AVIF', fixture('test.avif'), { width: 100, height: 50, type: 'avif' }],
     ['HEIC', heic, { width: 4032, height: 3024, type: 'heif' }],
     ['BMP', bmp('info', 30, 20), { width: 30, height: 20, type: 'bmp' }],

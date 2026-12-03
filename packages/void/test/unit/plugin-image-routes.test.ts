@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { ImagePluginApi } from '../../src/plugin-image.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
-type MockCloudflarePlugin = Plugin & {
+type MockCloudflarePlugin = Omit<Plugin, 'api'> & {
   api: { pluginConfig: { config: (resolved: Record<string, unknown>) => Record<string, unknown> } };
 };
 
@@ -81,7 +81,7 @@ function runConfigHooks(plugins: Array<Plugin>, env: ConfigEnv): void {
 async function compileRoutes(root: string, plugins: Array<Plugin>, env: ConfigEnv) {
   runConfigHooks(plugins, env);
   const routing = findPlugin(plugins, 'void:routing');
-  (getHookHandler(routing.configResolved) as (config: ResolvedConfig) => void)({
+  getHookHandler<(config: ResolvedConfig) => void>(routing.configResolved)({
     build: { assetsDir: 'assets' },
     command: env.command,
     mode: env.mode,
@@ -103,7 +103,7 @@ async function compileRoutes(root: string, plugins: Array<Plugin>, env: ConfigEn
 
 function resolveAssets(plugins: Array<Plugin>, env: ConfigEnv) {
   const envPlugin = findPlugin(plugins, 'void:env');
-  (getHookHandler(envPlugin.config) as (config: UserConfig, env: ConfigEnv) => void)({}, env);
+  getHookHandler<(config: UserConfig, env: ConfigEnv) => void>(envPlugin.config)({}, env);
   const cloudflarePlugin = plugins.find(
     (plugin): plugin is MockCloudflarePlugin => plugin.name === 'mock:cloudflare',
   )!;

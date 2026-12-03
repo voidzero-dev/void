@@ -16,12 +16,12 @@ export function getMaxAge(cacheControl: string | null | undefined): number {
   if (age.startsWith('"') && age.endsWith('"')) {
     age = age.slice(1, -1);
   }
-  const seconds = parseInt(age, 10);
+  const seconds = Number.parseInt(age, 10);
   return Number.isNaN(seconds) ? 0 : seconds;
 }
 
 const toBase64Url = (bytes: Uint8Array): string =>
-  bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  bytesToBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
 /** SHA-256 of `bytes`, base64url without padding (Next.js `getImageEtag`). */
 export async function getImageEtag(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
@@ -89,11 +89,11 @@ export function getFileNameWithExtension(url: string, contentType: string): stri
   return `${base}.${getImageExtension(contentType)}`;
 }
 
-const NON_LATIN1 = /[^\x20-\x7e\xa0-\xff]/g;
-const QUOTED_TEXT = /^[\x20-\x7e\x80-\xff]+$/;
+const NON_LATIN1 = /[^\u0020-\u007e\u00a0-\u00ff]/g;
+const QUOTED_TEXT = /^[\u0020-\u007e\u0080-\u00ff]+$/;
 const HEX_ESCAPE = /%[0-9A-Fa-f]{2}/;
 // oxlint-disable-next-line no-control-regex -- RFC 8187 percent-encodes control characters
-const ATTRIBUTE_ESCAPES = /[\x00-\x20"'()*,/:;<=>?@[\\\]{}\x7f]/g;
+const ATTRIBUTE_ESCAPES = /[\u0000-\u0020"'()*,/:;<=>?@[\\\]{}\u007f]/g;
 
 /**
  * `Content-Disposition` for `fileName`, formatted like the `content-disposition`
@@ -102,16 +102,16 @@ const ATTRIBUTE_ESCAPES = /[\x00-\x20"'()*,/:;<=>?@[\\\]{}\x7f]/g;
  * the name is not plain text, or it contains `%XX` sequences.
  */
 export function getContentDisposition(fileName: string, type: 'inline' | 'attachment'): string {
-  const fallback = fileName.replace(NON_LATIN1, '?');
+  const fallback = fileName.replaceAll(NON_LATIN1, '?');
   const hasFallback = fallback !== fileName;
   const quotable = QUOTED_TEXT.test(fileName);
   let header = type;
   if (quotable || hasFallback) {
-    header += `; filename="${(hasFallback ? fallback : fileName).replace(/([\\"])/g, '\\$1')}"`;
+    header += `; filename="${(hasFallback ? fallback : fileName).replaceAll(/([\\"])/g, String.raw`\$1`)}"`;
   }
   if (hasFallback || !quotable || HEX_ESCAPE.test(fileName)) {
     // A lone surrogate cannot be percent-encoded; its fallback still can.
-    const encoded = encodeURIComponent(fileName.replace(/[\ud800-\udfff]/gu, '?')).replace(
+    const encoded = encodeURIComponent(fileName.replaceAll(/[\ud800-\udfff]/gu, '?')).replaceAll(
       ATTRIBUTE_ESCAPES,
       (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase(),
     );

@@ -371,8 +371,8 @@ export function compileRouteTable(
     });
     lines.push(
       `app.all(${JSON.stringify(imageConfig.path)}, __createImageHandler(${assetsModule ? `{ ...${imageHandlerOptions}, ...__voidAssets.images }` : imageHandlerOptions}, app));`,
+      '',
     );
-    lines.push('');
   }
 
   // WebSocket upgrades must enter the Hono app so global auth and user
