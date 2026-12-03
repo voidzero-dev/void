@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { drizzleKitBin } from '../../src/cli/yarn-pnp.ts';
 
@@ -297,7 +298,9 @@ describe('void db studio and push (local)', () => {
     );
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expectDrizzleKitRunWithPrivateConfig('push');
+    expect(outro).not.toHaveBeenCalled();
   });
+
   it('wraps terminal pushes and keeps the direct command for piped stdin', async () => {
     const root = createProjectRoot();
     const stdin = { isTTY: false };
@@ -315,6 +318,7 @@ describe('void db studio and push (local)', () => {
       ['--input-type=commonjs', '--eval', expect.any(String), '--', ...args],
       options,
     );
+    expect(outro).not.toHaveBeenCalled();
   });
 
   it.each([
