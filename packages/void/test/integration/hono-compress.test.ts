@@ -22,7 +22,7 @@ afterEach(() => {
  * An app with Hono's compress() as global middleware: `/api/direct` uses `hono/compress`, and
  * `/api/shared` uses an installed package that re-exports it, which Vite prebundles in dev.
  */
-function createApp(): string {
+function createApp(moduleType: 'module' | 'commonjs'): string {
   // Inside this package, the app resolves `hono` from the package's own dependencies.
   const root = createPackageFixtureDir(packageRoot, 'void-hono-compress-');
   roots.push(root);
@@ -35,9 +35,14 @@ function createApp(): string {
   mkdirSync(shared, { recursive: true });
   writeFileSync(
     join(shared, 'package.json'),
-    JSON.stringify({ name: 'shared-middleware', type: 'module', exports: './index.js' }),
+    JSON.stringify({ name: 'shared-middleware', type: moduleType, exports: './index.js' }),
   );
-  writeFileSync(join(shared, 'index.js'), "export { compress } from 'hono/compress';\n");
+  writeFileSync(
+    join(shared, 'index.js'),
+    moduleType === 'commonjs'
+      ? "exports.compress = require('hono/compress').compress;\n"
+      : "export { compress } from 'hono/compress';\n",
+  );
   mkdirSync(join(root, 'middleware'));
   writeFileSync(
     join(root, 'middleware', '01.compress.ts'),
@@ -88,23 +93,26 @@ function config(root: string): InlineConfig {
 
 // Workers compress each response by its Content-Encoding header, so compress() does nothing there.
 describe('Hono compress()', () => {
-  it('leaves responses to the Workers runtime in dev and in preview', async () => {
-    const root = createApp();
-    const dev = await createServer({ ...config(root), server: { host: '127.0.0.1', port: 0 } });
-    try {
-      await dev.listen();
-      await expectReadableBodies(dev.resolvedUrls!.local[0]);
-    } finally {
-      await dev.close();
-    }
+  it.each(['commonjs', 'module'] as const)(
+    'leaves responses to the Workers runtime with a %s dependency',
+    async (moduleType) => {
+      const root = createApp(moduleType);
+      const dev = await createServer({ ...config(root), server: { host: '127.0.0.1', port: 0 } });
+      try {
+        await dev.listen();
+        await expectReadableBodies(dev.resolvedUrls!.local[0]);
+      } finally {
+        await dev.close();
+      }
 
-    // `null` picks the builder as `vp build` does.
-    await (await createBuilder(config(root), null)).buildApp();
-    const server = await preview({ ...config(root), preview: { host: '127.0.0.1', port: 0 } });
-    try {
-      await expectReadableBodies(server.resolvedUrls!.local[0]);
-    } finally {
-      await server.close();
-    }
-  });
+      // `null` picks the builder as `vp build` does.
+      await (await createBuilder(config(root), null)).buildApp();
+      const server = await preview({ ...config(root), preview: { host: '127.0.0.1', port: 0 } });
+      try {
+        await expectReadableBodies(server.resolvedUrls!.local[0]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
 });

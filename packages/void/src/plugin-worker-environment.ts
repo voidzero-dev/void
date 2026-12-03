@@ -82,23 +82,12 @@ export function createBareVoidRedirectPlugin(): Plugin {
  */
 export function createHonoCompressionPlugin(): Plugin {
   const prefix = '\0void:hono-compress:';
-  return {
+  const redirect = {
     name: 'void:hono-compression',
-    configEnvironment(name) {
-      if (name === 'client') {
-        return;
-      }
-      // The dependency optimizer bundles installed packages without plugins. Keep hono/compress
-      // out of those bundles, so a package that imports it gets the module below.
-      return { optimizeDeps: { exclude: ['hono/compress'] } };
-    },
     resolveId: {
       order: 'pre',
       filter: { id: /^hono\/compress$/ },
       async handler(id, importer, options) {
-        if (!this.environment.config.resolve.conditions.includes('workerd')) {
-          return;
-        }
         const original = await this.resolve(id, importer, { ...options, skipSelf: true });
         if (original && !original.external) {
           return prefix + original.id;
@@ -111,6 +100,20 @@ export function createHonoCompressionPlugin(): Plugin {
           export * from ${JSON.stringify(id.slice(prefix.length))};
           export const compress = () => (c, next) => next();
         `;
+      }
+    },
+  } satisfies Pick<Plugin, 'name' | 'resolveId' | 'load'>;
+
+  return {
+    ...redirect,
+    applyToEnvironment(environment) {
+      return environment.config.resolve.conditions.includes('workerd');
+    },
+    configEnvironment(_name, environment) {
+      if (environment.resolve?.conditions?.includes('workerd')) {
+        // Replace the import while prebundling so CommonJS packages get the same middleware
+        // without leaving behind a require() that workerd cannot execute.
+        return { optimizeDeps: { rolldownOptions: { plugins: [redirect] } } };
       }
     },
   };
