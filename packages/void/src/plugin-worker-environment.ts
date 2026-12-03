@@ -140,6 +140,12 @@ export function createDefaultWorkerEnvironmentPlugin(): Plugin {
               ...currentEnvironment?.build,
               outDir: currentEnvironment?.build?.outDir ?? DEFAULT_WORKER_OUT_DIR,
             },
+            dev: {
+              ...currentEnvironment?.dev,
+              // The Worker fetches its modules one at a time. Transforming each module's static
+              // imports as soon as it is transformed lets those fetches find them ready.
+              preTransformRequests: currentEnvironment?.dev?.preTransformRequests ?? true,
+            },
           },
         },
       };
