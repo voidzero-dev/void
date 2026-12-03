@@ -171,7 +171,7 @@ beforeAll(async () => {
     if (request.url === '/remote.png') {
       response.writeHead(200, {
         'content-type': 'application/octet-stream',
-        // Above the default minimumCacheTTL (14400), so the response must use it.
+        // Above the default minimumCacheTtl (14400), so the response must use it.
         'cache-control': 'public, max-age=86400',
       });
       response.end(readFileSync(join(fixtures, 'test.png')));

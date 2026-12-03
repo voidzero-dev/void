@@ -534,7 +534,7 @@
           "maxItems": 4,
           "description": "Output formats negotiated from the Accept header, in order of preference. Default: [\"image/webp\"]."
         },
-        "minimumCacheTTL": {
+        "minimumCacheTtl": {
           "type": "integer",
           "minimum": 0,
           "description": "Minimum Cache-Control max-age, in seconds, for optimized images. Default: 14400."
@@ -637,6 +637,11 @@
           },
           "maxItems": 50,
           "description": "Deprecated: use remotePatterns."
+        },
+        "minimumCacheTTL": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Deprecated: use minimumCacheTtl. The compatibility spelling minimumCacheTTL is accepted when minimumCacheTtl is unset."
         },
         "maximumDiskCacheSize": {
           "type": "integer",

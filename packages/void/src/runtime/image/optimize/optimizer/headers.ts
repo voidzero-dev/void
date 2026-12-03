@@ -4,7 +4,7 @@ import { getImageExtension } from './content-type.ts';
 /**
  * Seconds from an upstream `Cache-Control`: `s-maxage`, else `max-age`, else
  * `0` (Next.js `getMaxAge`). `no-store`, `private` and `no-cache` are ignored,
- * so the endpoint's `minimumCacheTTL` still applies.
+ * so the endpoint's `minimumCacheTtl` still applies.
  */
 export function getMaxAge(cacheControl: string | null | undefined): number {
   const directives = new Map<string, string | undefined>();

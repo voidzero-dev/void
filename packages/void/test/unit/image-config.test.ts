@@ -48,6 +48,7 @@ describe('validateImagesConfig', () => {
         imageSizes: [],
         qualities: [1, 100],
         formats: ['image/avif', 'image/webp'],
+        minimumCacheTtl: 0,
         minimumCacheTTL: 0,
         remotePatterns: [
           new URL('https://example.com/a/**'),
@@ -79,7 +80,7 @@ describe('validateImagesConfig', () => {
     [
       'an unknown key',
       { sizes: [1] },
-      "Unknown key 'images.sizes' in void.config.ts. Valid: deviceSizes, imageSizes, qualities, formats, minimumCacheTTL, remotePatterns, localPatterns, dangerouslyAllowSVG, dangerouslyAllowLocalIP, contentSecurityPolicy, contentDispositionType, maximumRedirects, maximumResponseBody, loader, loaderFile, path, unoptimized, domains, maximumDiskCacheSize, disableStaticImages, customCacheHandler.",
+      "Unknown key 'images.sizes' in void.config.ts. Valid: deviceSizes, imageSizes, qualities, formats, minimumCacheTtl, remotePatterns, localPatterns, dangerouslyAllowSVG, dangerouslyAllowLocalIP, contentSecurityPolicy, contentDispositionType, maximumRedirects, maximumResponseBody, loader, loaderFile, path, unoptimized, domains, minimumCacheTTL, maximumDiskCacheSize, disableStaticImages, customCacheHandler.",
     ],
     [
       'deviceSizes above 10000',
@@ -111,8 +112,13 @@ describe('validateImagesConfig', () => {
     ],
     ['five formats', { formats: Array(5).fill('image/webp') }, '"images.formats"'],
     [
+      'negative minimumCacheTtl',
+      { minimumCacheTtl: -1 },
+      '"images.minimumCacheTtl" in void.config.ts must be a non-negative integer.',
+    ],
+    [
       'negative minimumCacheTTL',
-      { minimumCacheTTL: -1 },
+      { minimumCacheTtl: 60, minimumCacheTTL: -1 },
       '"images.minimumCacheTTL" in void.config.ts must be a non-negative integer.',
     ],
     ['remotePatterns not an array', { remotePatterns: {} }, '"images.remotePatterns"'],
@@ -246,7 +252,7 @@ describe('resolveImageConfig', () => {
       allSizes: [32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840],
       qualities: [75],
       formats: ['image/webp'],
-      minimumCacheTTL: 14_400,
+      minimumCacheTtl: 14_400,
       remotePatterns: [],
       localPatterns: [
         {
@@ -282,7 +288,7 @@ describe('resolveImageConfig', () => {
       qualities: [90, 40],
       formats: ['image/avif', 'image/webp'],
       maximumResponseBody: 1000,
-      minimumCacheTTL: undefined,
+      minimumCacheTtl: undefined,
       path: null as unknown as string,
     });
     expect(resolved).toMatchObject({
@@ -292,9 +298,19 @@ describe('resolveImageConfig', () => {
       qualities: [40, 90],
       formats: ['image/avif', 'image/webp'],
       maximumResponseBody: 1000,
-      minimumCacheTTL: 14_400,
+      minimumCacheTtl: 14_400,
       path: '/_void/image',
     });
+  });
+
+  it('accepts the minimumCacheTTL spelling only when minimumCacheTtl is unset', () => {
+    const legacy = resolve({ minimumCacheTTL: 60 });
+    expect(legacy.minimumCacheTtl).toBe(60);
+    expect(legacy).not.toHaveProperty('minimumCacheTTL');
+    expect(resolve({ minimumCacheTTL: 0 }).minimumCacheTtl).toBe(0);
+    expect(resolve({ minimumCacheTtl: undefined, minimumCacheTTL: 60 }).minimumCacheTtl).toBe(60);
+    expect(resolve({ minimumCacheTtl: 30, minimumCacheTTL: 60 }).minimumCacheTtl).toBe(30);
+    expect(resolve({ minimumCacheTtl: 0, minimumCacheTTL: 60 }).minimumCacheTtl).toBe(0);
   });
 
   it('appends the static import pattern to user localPatterns once', () => {

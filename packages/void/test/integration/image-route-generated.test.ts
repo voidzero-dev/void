@@ -432,7 +432,7 @@ describe('generated image through the optimizer', () => {
     expect(first.headers.get('content-type')).toBe('image/webp');
     expect(String.fromCharCode(...first.bytes.subarray(8, 12))).toBe('WEBP');
     expect(first.headers.get('x-void-image-cache')).toBe('MISS');
-    // OgImageResponse's one day is longer than minimumCacheTTL.
+    // OgImageResponse's one day is longer than minimumCacheTtl.
     expect(first.headers.get('cache-control')).toBe('public, max-age=86400, must-revalidate');
     expect((await renders()).count).toBe(before.count + 1);
 
@@ -463,7 +463,7 @@ describe('generated image through the optimizer', () => {
     const a = await optimize('/badge.png?label=A');
     expect(a.status).toBe(200);
     expect(a.headers.get('x-void-image-cache')).toBe('MISS');
-    // ImageResponse sets no Cache-Control, so minimumCacheTTL applies.
+    // ImageResponse sets no Cache-Control, so minimumCacheTtl applies.
     expect(a.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
     const b = await optimize('/badge.png?label=B');
     expect(b.headers.get('x-void-image-cache')).toBe('MISS');

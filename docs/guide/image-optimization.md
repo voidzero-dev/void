@@ -574,7 +574,7 @@ AVIF output is limited to 1,200 pixels wide, so wider images use the next listed
 
 Optimized images are cached in the Cloudflare data center that served them. Responses include:
 
-- `Cache-Control: public, max-age=<seconds>, must-revalidate`, where `<seconds>` is the larger of `images.minimumCacheTTL` (default four hours) and the source's own `max-age`. [Imported files](#imported-files) use `public, max-age=315360000, immutable`.
+- `Cache-Control: public, max-age=<seconds>, must-revalidate`, where `<seconds>` is the larger of `images.minimumCacheTtl` (default four hours) and the source's own `max-age`. [Imported files](#imported-files) use `public, max-age=315360000, immutable`.
 - `ETag`, and `304 Not Modified` for a matching `If-None-Match`.
 - `Vary: Accept`.
 - `X-Void-Image-Cache: HIT` or `MISS`.
@@ -593,7 +593,7 @@ Some sources are returned exactly as stored:
 - ICO, BMP, HEIC, and JPEG XL files.
 - GIF, TIFF, and JPEG 2000 files when the browser accepts none of the configured formats.
 
-If a transformation fails, including when the [Free allowance](#free-allowance) is used up, the endpoint serves the original file with `images.minimumCacheTTL` as its cache time and logs a warning.
+If a transformation fails, including when the [Free allowance](#free-allowance) is used up, the endpoint serves the original file with `images.minimumCacheTtl` as its cache time and logs a warning.
 
 ## Development
 
@@ -679,5 +679,6 @@ These differences remain:
 - `images.maximumResponseBody` is capped at 20 MB.
 - Remote hostnames aren't resolved before fetching, so `images.dangerouslyAllowLocalIP` only governs `localhost` and IP addresses written in the URL. Redirect targets must also match `images.remotePatterns`.
 - `images.maximumDiskCacheSize`, `images.disableStaticImages`, and `images.customCacheHandler` are accepted but have no effect, and Void prints a warning. `images.domains` is deprecated as in Next.js; use `remotePatterns`.
+- The compatibility spelling `minimumCacheTTL` is accepted when `minimumCacheTtl` is unset.
 
 See [`images`](../reference/config.md#images) for every configuration key.

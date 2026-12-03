@@ -225,11 +225,9 @@ export function validateImagesConfig(value: unknown, configFile: string): void {
       );
     }
   }
-  if (images.minimumCacheTTL !== undefined) {
-    if (!isInteger(images.minimumCacheTTL, 0, Number.MAX_SAFE_INTEGER)) {
-      throw new Error(
-        `config: "images.minimumCacheTTL" in ${configFile} must be a non-negative integer.`,
-      );
+  for (const key of ['minimumCacheTtl', 'minimumCacheTTL'] as const) {
+    if (images[key] !== undefined && !isInteger(images[key], 0, Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`config: "images.${key}" in ${configFile} must be a non-negative integer.`);
     }
   }
   if (images.remotePatterns !== undefined) {
@@ -481,7 +479,13 @@ export function resolveImageConfig(
       delete user[key];
     }
   }
-  const merged = { ...imageConfigDefault, ...user };
+  // The compatibility spelling applies only when `minimumCacheTtl` is unset.
+  const { minimumCacheTTL, ...current } = user;
+  const merged = {
+    ...imageConfigDefault,
+    ...(minimumCacheTTL !== undefined && { minimumCacheTtl: minimumCacheTTL }),
+    ...current,
+  };
 
   const localPatterns = resolveLocalPatterns(
     merged.localPatterns,
@@ -534,7 +538,7 @@ export function resolveImageConfig(
     allSizes: [...deviceSizes, ...imageSizes].sort(ascending),
     qualities: [...merged.qualities].sort(ascending),
     formats: [...merged.formats],
-    minimumCacheTTL: merged.minimumCacheTTL,
+    minimumCacheTtl: merged.minimumCacheTtl,
     remotePatterns: merged.remotePatterns.map(compileRemotePattern),
     localPatterns: localPatterns.map(compileLocalPattern),
     domains: [...merged.domains],

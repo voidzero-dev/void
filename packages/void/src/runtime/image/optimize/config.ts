@@ -47,7 +47,7 @@ export type ImageConfig = {
   /** Output formats to negotiate from `Accept`, in order of preference. */
   formats?: Array<ImageFormat>;
   /** Minimum `Cache-Control` max-age, in seconds, for optimized images. */
-  minimumCacheTTL?: number;
+  minimumCacheTtl?: number;
   /** Remote sources the endpoint may fetch. Accepts `URL` instances. */
   remotePatterns?: Array<URL | RemotePattern>;
   /** Local sources the endpoint may load. All paths without a query when unset. */
@@ -74,6 +74,11 @@ export type ImageConfig = {
   unoptimized?: boolean;
   /** @deprecated Use `remotePatterns`. */
   domains?: Array<string>;
+  /**
+   * @deprecated Use `minimumCacheTtl`. The compatibility spelling
+   * `minimumCacheTTL` is accepted when `minimumCacheTtl` is unset.
+   */
+  minimumCacheTTL?: number;
   /** Accepted for Next.js compatibility. Workers have no disk cache, so it has no effect. */
   maximumDiskCacheSize?: number;
   /** Accepted for Next.js compatibility. Has no effect. */
@@ -88,6 +93,7 @@ export type ImageConfigComplete = Required<
     ImageConfig,
     | 'localPatterns'
     | 'maximumDiskCacheSize'
+    | 'minimumCacheTTL'
     | 'remotePatterns'
     | 'disableStaticImages'
     | 'customCacheHandler'
@@ -121,7 +127,7 @@ export const imageConfigDefault: ImageConfigComplete = {
   loaderFile: '',
   domains: [],
   disableStaticImages: false,
-  minimumCacheTTL: 14_400,
+  minimumCacheTtl: 14_400,
   formats: ['image/webp'],
   maximumDiskCacheSize: undefined,
   maximumRedirects: 3,
@@ -154,7 +160,7 @@ export const IMAGE_CONFIG_KEYS: ReadonlyArray<keyof ImageConfig> = [
   'imageSizes',
   'qualities',
   'formats',
-  'minimumCacheTTL',
+  'minimumCacheTtl',
   'remotePatterns',
   'localPatterns',
   'dangerouslyAllowSVG',
@@ -168,6 +174,7 @@ export const IMAGE_CONFIG_KEYS: ReadonlyArray<keyof ImageConfig> = [
   'path',
   'unoptimized',
   'domains',
+  'minimumCacheTTL',
   'maximumDiskCacheSize',
   'disableStaticImages',
   'customCacheHandler',
@@ -204,7 +211,7 @@ export type ResolvedImageConfig = {
   allSizes: Array<number>;
   qualities: Array<number>;
   formats: Array<ImageFormat>;
-  minimumCacheTTL: number;
+  minimumCacheTtl: number;
   remotePatterns: Array<CompiledRemotePattern>;
   /** Defaults to `[{ pathname: '**', search: '' }]` (any path, no query). */
   localPatterns: Array<CompiledLocalPattern>;

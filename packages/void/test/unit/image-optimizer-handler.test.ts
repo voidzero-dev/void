@@ -333,7 +333,7 @@ describe('handleImageRequest', () => {
     expect(await response.text()).toBe('"url" parameter is valid but internal response is invalid');
   });
 
-  it('uses the longer of minimumCacheTTL and the source max-age, and max-age=0 in development', async () => {
+  it('uses the longer of minimumCacheTtl and the source max-age, and max-age=0 in development', async () => {
     const assets = fakeAssets({
       '/test.png': {
         body: fixture('test.png'),
@@ -362,7 +362,7 @@ describe('handleImageRequest', () => {
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'");
   });
 
-  it('serves originals with minimumCacheTTL and warns once when the binding is missing', async () => {
+  it('serves originals with minimumCacheTtl and warns once when the binding is missing', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const assets = fakeAssets({
       '/test.png': {
@@ -402,7 +402,7 @@ describe('handleImageRequest', () => {
       const { binding, calls } = fakeBinding(failure);
       const response = await run(request('url=/test.png&w=64&q=75', { accept: 'image/webp' }), {
         binding,
-        config: config({ minimumCacheTTL: 60 }),
+        config: config({ minimumCacheTtl: 60 }),
       });
       expect(calls).toHaveLength(1);
       expect(response.status).toBe(200);
@@ -614,7 +614,7 @@ describe('handleImageRequest', () => {
     expect(isImmutable).toHaveBeenCalledWith('/assets/hero-abc123.png');
   });
 
-  it('keeps minimumCacheTTL for a fingerprinted original served after a failed transform', async () => {
+  it('keeps minimumCacheTtl for a fingerprinted original served after a failed transform', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { cache, entries } = fakeCache();
     const tasks = background();
@@ -629,7 +629,7 @@ describe('handleImageRequest', () => {
     const first = await run(request(query, { accept: 'image/webp' }), options);
     await tasks.settled();
     // A later request, once the transform works again, still finds the entry
-    // until minimumCacheTTL passes.
+    // until minimumCacheTtl passes.
     const second = await run(request(query, { accept: 'image/webp' }), {
       ...options,
       binding: fakeBinding().binding,

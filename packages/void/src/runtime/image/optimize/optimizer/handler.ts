@@ -88,7 +88,7 @@ type ImageResult = {
   /**
    * The original served because the transform failed or the binding is
    * missing. It never gets the immutable policy, so the next request after
-   * `maxAge` (`minimumCacheTTL`) tries the transform again.
+   * `maxAge` (`minimumCacheTtl`) tries the transform again.
    */
   fallback?: boolean;
 };
@@ -224,7 +224,7 @@ async function optimize(
   options: ImageRequestOptions,
 ): Promise<ImageResult> {
   const { config } = options;
-  const maxAge = Math.max(config.minimumCacheTTL, getMaxAge(upstream.cacheControl));
+  const maxAge = Math.max(config.minimumCacheTtl, getMaxAge(upstream.cacheControl));
   const type = detectContentType(upstream.bytes);
   if (!type || !type.startsWith('image/') || type.includes(',')) {
     throw new ImageError(400, NOT_AN_IMAGE);
@@ -255,8 +255,8 @@ async function optimize(
     // The binding cannot encode GIF (locally), TIFF or JPEG 2000.
     return original;
   }
-  // Next.js serves the original with `minimumCacheTTL` when its encoder fails.
-  const fallback: ImageResult = { ...original, maxAge: config.minimumCacheTTL, fallback: true };
+  // Next.js serves the original with `minimumCacheTtl` when its encoder fails.
+  const fallback: ImageResult = { ...original, maxAge: config.minimumCacheTtl, fallback: true };
   if (!options.binding) {
     warnOnce(
       `[void] Image optimization is unavailable because the Worker has no Images binding (env.${options.bindingName ?? 'IMAGES'}), so ${config.path} serves original images.`,
@@ -295,7 +295,7 @@ function respond(
   const headers = new Headers();
   headers.set('Vary', 'Accept');
   // Next.js also marks an original served after a failed transform
-  // immutable. Void keeps `minimumCacheTTL` for it, so browsers pick up the
+  // immutable. Void keeps `minimumCacheTtl` for it, so browsers pick up the
   // optimized image once the transform works again (the Free allowance resets
   // monthly, while a static image's URL survives deployments).
   headers.set(
