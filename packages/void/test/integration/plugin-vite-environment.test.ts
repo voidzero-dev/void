@@ -312,6 +312,35 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     expect(config.environments.ssr.optimizeDeps.exclude ?? []).not.toContain('better-auth');
   });
 
+  it('prebundles the runtime modules an app loads in the worker environment', async () => {
+    const plain = createProjectRoot();
+    vi.spyOn(process, 'cwd').mockReturnValue(plain);
+    const plainConfig = await resolveConfig(
+      { root: plain, configFile: false, plugins: [voidPlugin()] },
+      'serve',
+      'development',
+    );
+    const plainIncludes = plainConfig.environments.void_worker.optimizeDeps.include;
+    expect(plainIncludes).toContain('void > hono/utils/url');
+    expect(plainIncludes).not.toContain('void > hono/http-exception');
+    expect(plainIncludes).not.toContain('void > drizzle-orm/sqlite-core');
+
+    const withAuth = createProjectRoot();
+    vi.spyOn(process, 'cwd').mockReturnValue(withAuth);
+    writeFileSync(
+      join(withAuth, 'auth.ts'),
+      "import { defineAuth } from 'void/auth'; export default defineAuth({});",
+    );
+    const authConfig = await resolveConfig(
+      { root: withAuth, configFile: false, plugins: [voidPlugin()] },
+      'serve',
+      'development',
+    );
+    expect(authConfig.environments.void_worker.optimizeDeps.include).toEqual(
+      expect.arrayContaining(['void > hono/http-exception', 'void > drizzle-orm/sqlite-core']),
+    );
+  });
+
   it.each(['before', 'after'])(
     'prebundles them in an adapter-owned workerd environment with Void listed %s it',
     async (order) => {
