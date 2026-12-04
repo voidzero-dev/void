@@ -7,12 +7,8 @@ import { toSignal } from '@angular/core/rxjs-interop';
   template: `
     <h1>Smoke Test</h1>
     @if (data(); as d) {
-      <p>
-        D1 user: <span data-testid="d1-user">{{ d.user?.name ?? 'none' }}</span>
-      </p>
-      <p>
-        KV value: <span data-testid="kv-value">{{ d.kvValue ?? 'none' }}</span>
-      </p>
+      <p>D1 user: <span data-testid="d1-user">{{ d.user?.name ?? 'none' }}</span></p>
+      <p>KV value: <span data-testid="kv-value">{{ d.kvValue ?? 'none' }}</span></p>
     }
   `,
 })

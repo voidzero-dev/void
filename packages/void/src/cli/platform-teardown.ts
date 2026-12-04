@@ -914,9 +914,9 @@ export async function runPurgeResourcesTeardown(
         try {
           await remove(current, 'Check the record in the Cloudflare dashboard.', zone.id);
         } catch (error) {
-          if (
-            !(error instanceof PlatformResourceChangedError && error.resourceKey === current.key)
-          ) {
+          if (!(
+            error instanceof PlatformResourceChangedError && error.resourceKey === current.key
+          )) {
             throw error;
           }
           await keep(current.key, error.reason);

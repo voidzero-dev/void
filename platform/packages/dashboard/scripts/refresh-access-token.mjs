@@ -65,8 +65,8 @@ function runCloudflared(args, options = {}) {
   if (result.error || result.status !== 0) {
     return null;
   }
-  const out = result.stdout?.trim();
-  return out ? out : null;
+  const stdout = result.stdout;
+  return typeof stdout === 'string' ? stdout.trim() || null : null;
 }
 
 /**
@@ -78,7 +78,7 @@ function removeDevVar(contents, key) {
 }
 
 function setDevVar(contents, key, value) {
-  const escaped = value.replaceAll('\\', String.raw`\\`).replaceAll('"', '\\\"');
+  const escaped = value.replaceAll('\\', String.raw`\\`).replaceAll('"', String.raw`\"`);
   const line = `${key}="${escaped}"`;
   return `${removeDevVar(contents, key).replace(/\s*$/, '')}\n${line}\n`;
 }

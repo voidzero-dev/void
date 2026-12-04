@@ -361,16 +361,14 @@ function isBoundaryToken(raw: Uint8Array, start: number, end: number): boolean {
   }
   for (let i = start; i < end; i++) {
     const byte = raw[i];
-    if (
-      !(
-        (byte >= 65 && byte <= 90) ||
-        (byte >= 97 && byte <= 122) ||
-        (byte >= 48 && byte <= 57) ||
-        byte === 95 ||
-        byte === 45 ||
-        byte === 61
-      )
-    ) {
+    if (!(
+      (byte >= 65 && byte <= 90) ||
+      (byte >= 97 && byte <= 122) ||
+      (byte >= 48 && byte <= 57) ||
+      byte === 95 ||
+      byte === 45 ||
+      byte === 61
+    )) {
       return false;
     }
   }

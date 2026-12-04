@@ -547,15 +547,10 @@ export function computePagesNeedingClientJS(
   const pageIds = new Set(pageScan.pages.map((page) => page.componentId));
   const interactiveLayouts = new Set(
     [...pageScan.layouts, ...pageScan.namedLayouts].flatMap((layout) => {
-      if (
-        !(
-          layout.island &&
-          hasIslandImports(
-            readFileSync(resolve(pagesDir, layout.filePath), 'utf8'),
-            layout.filePath,
-          )
-        )
-      ) {
+      if (!(
+        layout.island &&
+        hasIslandImports(readFileSync(resolve(pagesDir, layout.filePath), 'utf8'), layout.filePath)
+      )) {
         return [];
       }
       const id = toLayoutId(layout);
