@@ -110,7 +110,9 @@ With `width` and `height` only, the `srcset` offers the image at 1x and 2x densi
 
 Add `sizes` when the displayed width depends on the viewport. The `srcset` then lists widths from [`images.deviceSizes` and `images.imageSizes`](../reference/config.md#images), and the browser downloads the smallest one that covers the displayed size:
 
-```tsx
+::: code-group
+
+```tsx [React]
 <Image
   src="/blog/cover.jpg"
   alt="Cover"
@@ -120,6 +122,41 @@ Add `sizes` when the displayed width depends on the viewport. The `srcset` then 
   style={{ width: '100%', height: 'auto' }}
 />
 ```
+
+```vue [Vue]
+<Image
+  src="/blog/cover.jpg"
+  alt="Cover"
+  :width="1200"
+  :height="630"
+  sizes="(max-width: 768px) 100vw, 50vw"
+  style="width: 100%; height: auto"
+/>
+```
+
+```svelte [Svelte]
+<Image
+  src="/blog/cover.jpg"
+  alt="Cover"
+  width={1200}
+  height={630}
+  sizes="(max-width: 768px) 100vw, 50vw"
+  style="width: 100%; height: auto"
+/>
+```
+
+```tsx [Solid]
+<Image
+  src="/blog/cover.jpg"
+  alt="Cover"
+  width={1200}
+  height={630}
+  sizes="(max-width: 768px) 100vw, 50vw"
+  style={{ width: '100%', height: 'auto' }}
+/>
+```
+
+:::
 
 ### Filling a container
 
@@ -173,9 +210,25 @@ Images load lazily (`loading="lazy"`) and decode asynchronously (`decoding="asyn
 
 Set `preload` on the image that is likely to be the [Largest Contentful Paint](https://web.dev/articles/lcp), such as a hero image above the fold. It loads the image eagerly and adds a `<link rel="preload" as="image">` to the server-rendered page:
 
-```tsx
+::: code-group
+
+```tsx [React]
 <Image src="/hero.jpg" alt="Mountains at dawn" width={1600} height={900} preload />
 ```
+
+```vue [Vue]
+<Image src="/hero.jpg" alt="Mountains at dawn" :width="1600" :height="900" preload />
+```
+
+```svelte [Svelte]
+<Image src="/hero.jpg" alt="Mountains at dawn" width={1600} height={900} preload />
+```
+
+```tsx [Solid]
+<Image src="/hero.jpg" alt="Mountains at dawn" width={1600} height={900} preload />
+```
+
+:::
 
 Use `preload` for one or two images per page. To load an image early without a preload link, set `loading="eager"` or `fetchPriority="high"` instead. `priority` still works as a deprecated alias of `preload`; don't combine it with `preload` or `loading="lazy"`.
 
@@ -240,7 +293,9 @@ A placeholder fills the image's space until the image loads:
 - `placeholder="data:image/..."` shows that data URL as is, for example a solid color or a small SVG.
 - `placeholder="empty"`, the default, shows nothing.
 
-```tsx
+::: code-group
+
+```tsx [React]
 <Image
   src="/photos/lake.jpg"
   alt="Lake"
@@ -251,17 +306,48 @@ A placeholder fills the image's space until the image loads:
 />
 ```
 
+```vue [Vue]
+<Image
+  src="/photos/lake.jpg"
+  alt="Lake"
+  :width="800"
+  :height="533"
+  placeholder="blur"
+  blurDataURL="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ..."
+/>
+```
+
+```svelte [Svelte]
+<Image
+  src="/photos/lake.jpg"
+  alt="Lake"
+  width={800}
+  height={533}
+  placeholder="blur"
+  blurDataURL="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ..."
+/>
+```
+
+```tsx [Solid]
+<Image
+  src="/photos/lake.jpg"
+  alt="Lake"
+  width={800}
+  height={533}
+  placeholder="blur"
+  blurDataURL="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ..."
+/>
+```
+
+:::
+
 The placeholder is removed once the image loads. Images smaller than 40×40 pixels don't benefit from a placeholder.
 
 ## Local Images
 
 ### Files in `public/`
 
-Reference files in [`public/`](../reference/structure.md#public) by their root path, with `width` and `height`:
-
-```tsx
-<Image src="/photos/lake.jpg" alt="Lake" width={800} height={533} />
-```
+Reference files in [`public/`](../reference/structure.md#public) by their root path, with `width` and `height`, as in [Rendering an Image](#rendering-an-image).
 
 Void requests a local image through your app, as a visitor without cookies would, so [middleware](#optimization-endpoint) that guards its path applies. When a route or page answers the path, its response is the image.
 
@@ -335,9 +421,25 @@ export default defineConfig({
 });
 ```
 
-```tsx
+::: code-group
+
+```tsx [React]
 <Image src="https://images.example.com/photos/lake.jpg" alt="Lake" width={800} height={533} />
 ```
+
+```vue [Vue]
+<Image src="https://images.example.com/photos/lake.jpg" alt="Lake" :width="800" :height="533" />
+```
+
+```svelte [Svelte]
+<Image src="https://images.example.com/photos/lake.jpg" alt="Lake" width={800} height={533} />
+```
+
+```tsx [Solid]
+<Image src="https://images.example.com/photos/lake.jpg" alt="Lake" width={800} height={533} />
+```
+
+:::
 
 ### Allowed sources
 
@@ -477,17 +579,69 @@ type ImageLoader = (props: ImageLoaderProps) => string;
 
 Pass a loader to a single image:
 
-```tsx
+::: code-group
+
+```tsx [React]
 import { Image, type ImageLoaderProps } from '@void/react';
 
 function imageServiceLoader({ src, width, quality }: ImageLoaderProps) {
   return `https://images.example.com${src}?w=${width}&q=${quality ?? 75}`;
 }
 
-<Image loader={imageServiceLoader} src="/photos/lake.jpg" alt="Lake" width={800} height={533} />;
+export function Lake() {
+  return (
+    <Image loader={imageServiceLoader} src="/photos/lake.jpg" alt="Lake" width={800} height={533} />
+  );
+}
 ```
 
-The prop works the same way in every adapter.
+```vue [Vue]
+<script setup lang="ts">
+import { Image, type ImageLoaderProps } from '@void/vue';
+
+function imageServiceLoader({ src, width, quality }: ImageLoaderProps) {
+  return `https://images.example.com${src}?w=${width}&q=${quality ?? 75}`;
+}
+</script>
+
+<template>
+  <Image
+    :loader="imageServiceLoader"
+    src="/photos/lake.jpg"
+    alt="Lake"
+    :width="800"
+    :height="533"
+  />
+</template>
+```
+
+```svelte [Svelte]
+<script lang="ts">
+import { Image, type ImageLoaderProps } from '@void/svelte';
+
+function imageServiceLoader({ src, width, quality }: ImageLoaderProps) {
+  return `https://images.example.com${src}?w=${width}&q=${quality ?? 75}`;
+}
+</script>
+
+<Image loader={imageServiceLoader} src="/photos/lake.jpg" alt="Lake" width={800} height={533} />
+```
+
+```tsx [Solid]
+import { Image, type ImageLoaderProps } from '@void/solid';
+
+function imageServiceLoader({ src, width, quality }: ImageLoaderProps) {
+  return `https://images.example.com${src}?w=${width}&q=${quality ?? 75}`;
+}
+
+export function Lake() {
+  return (
+    <Image loader={imageServiceLoader} src="/photos/lake.jpg" alt="Lake" width={800} height={533} />
+  );
+}
+```
+
+:::
 
 ### Loader file
 
