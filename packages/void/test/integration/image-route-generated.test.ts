@@ -138,6 +138,7 @@ beforeAll(async () => {
     `import { AsyncLocalStorage } from 'node:async_hooks';
 export { html } from ${JSON.stringify(runtimeSource('html.ts'))};
 export { ImageResponse, OgImageResponse } from ${JSON.stringify(runtimeSource('image/generate/image-response.ts'))};
+export { getImageUrl } from ${JSON.stringify(runtimeSource('image/optimize/index.ts'))};
 import { UsageLimit } from ${JSON.stringify(runtimeSource('limits/index.ts'))};
 export const limit = () => new UsageLimit({
   resource: 'browser',
@@ -146,10 +147,11 @@ export const limit = () => new UsageLimit({
   retryAt: new Date(Date.now() + 60_000).toISOString(),
 });
 export const scope = new AsyncLocalStorage();
-export const renders = { count: 0, scopes: [] };
-export const renderer = (c) => async () => {
+export const renders = { count: 0, scopes: [], html: '' };
+export const renderer = (c) => async (input) => {
   renders.count++;
   renders.scopes.push(scope.getStore() ?? null);
+  renders.html = String(await input);
   if (c.req.path === '/og/broken') throw new Error('render failed');
   if (c.req.path === '/og/limited') throw limit();
   const png = await c.env.ASSETS.fetch(new Request(new URL('/hero.png', c.req.url)));
@@ -159,10 +161,14 @@ export const renderer = (c) => async () => {
   );
   writeFileSync(
     join(routes, 'og', '[slug].ts'),
-    `import { html, limit, OgImageResponse, renderer, scope } from ${JSON.stringify(state)};
+    `import { getImageUrl, html, limit, OgImageResponse, renderer, scope } from ${JSON.stringify(state)};
 export function GET(c) {
   const slug = c.req.param('slug');
   if (slug === 'missing') return c.notFound();
+  if (slug === 'cover') {
+    const cover = getImageUrl({ src: '/hero.png', width: 64, base: c.req.url });
+    return new OgImageResponse(html\`<img src="\${cover}" />\`, { renderer: renderer(c) });
+  }
   // As \`await renderOgImage()\` does when the limit is reached.
   if (slug === 'limited-early') throw limit();
   return scope.run(slug, () => new OgImageResponse(html\`<h1>\${slug}</h1>\`, { renderer: renderer(c) }));
@@ -396,7 +402,7 @@ describe('image optimizer in a generated Worker', () => {
 });
 
 describe('generated image through the optimizer', () => {
-  type Renders = { count: number; scopes: Array<string | null> };
+  type Renders = { count: number; scopes: Array<string | null>; html: string };
 
   async function renders(): Promise<Renders> {
     const response = await runtime!.dispatchFetch('https://app.test/renders');
@@ -520,6 +526,21 @@ describe('generated image through the optimizer', () => {
       );
     }
     expect((await renders()).count).toBe(before.count + 2);
+  });
+
+  it('gives a card the URL of one width of its cover, which the endpoint serves', async () => {
+    const card = await runtime!.dispatchFetch('https://app.test/og/cover?utm=1');
+    expect(card.status).toBe(200);
+    await card.arrayBuffer();
+    // The browser that draws the card decodes the attribute and requests it.
+    const src = /<img src="([^"]+)"/.exec((await renders()).html)?.[1].replaceAll('&amp;', '&');
+    expect(src).toBe('https://app.test/_void/image?url=%2Fhero.png&w=64&q=75');
+
+    const cover = await runtime!.dispatchFetch(src!, { headers: { accept: CHROME } });
+    const bytes = new Uint8Array(await cover.arrayBuffer());
+    expect(cover.status).toBe(200);
+    expect(cover.headers.get('content-type')).toBe('image/webp');
+    expect(String.fromCharCode(...bytes.subarray(8, 12))).toBe('WEBP');
   });
 
   it.each([

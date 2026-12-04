@@ -33,6 +33,24 @@ export type ImageLoaderPropsWithConfig = ImageLoaderProps & {
 
 export type ImageLoader = (props: ImageLoaderProps) => string;
 
+/** Options of `getImageUrl()`. */
+export type ImageUrlOptions = {
+  /** A path starting with `/`, an absolute URL, or an imported image. */
+  src: string | StaticImport;
+  /**
+   * Width of the image in pixels. With the default loader it must be one of
+   * `images.deviceSizes` or `images.imageSizes`.
+   */
+  width: number;
+  /** Defaults to 75. The default loader uses the closest of `images.qualities`. */
+  quality?: number;
+  /**
+   * Resolve the URL against this one, such as the request URL, to get an
+   * absolute URL. Without it, a local image's URL starts with `/`.
+   */
+  base?: string | URL;
+};
+
 export type ImageLoaderWithConfig = (props: ImageLoaderPropsWithConfig) => string;
 
 export type PlaceholderValue = 'blur' | 'empty' | `data:image/${string}`;

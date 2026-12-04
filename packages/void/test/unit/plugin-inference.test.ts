@@ -597,6 +597,27 @@ describe('inferProjectBindings image usage', () => {
     expect(inferProjectBindings(root).needsImages).toBe(false);
   });
 
+  it('requires the Images binding for a route that only calls getImageUrl', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'routes', 'og'), { recursive: true });
+    writeFileSync(
+      join(root, 'routes', 'og', '[slug].ts'),
+      `import { html } from 'void/html';
+import { getImageUrl, OgImageResponse } from 'void/image';
+export const GET = (c) => {
+  const cover = getImageUrl({ src: '/cover.jpg', width: 1200, base: c.req.url });
+  return new OgImageResponse(html\`<img src="\${cover}" />\`);
+};
+`,
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      needsBrowser: true,
+      usesImageOptimizer: true,
+    });
+  });
+
   it('requires the Images binding for an env.IMAGES read without the optimizer', () => {
     const root = createTempRoot();
     mkdirSync(join(root, 'routes', 'api'), { recursive: true });

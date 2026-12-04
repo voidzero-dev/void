@@ -376,6 +376,10 @@ describe('inferBindingsFromSource image usage', () => {
     "import { Image } from '@void/react/image';",
     "import { getImageProps } from '@void/react/image';",
     "import { getImageProps } from 'void/image';",
+    "import { getImageUrl } from 'void/image';",
+    "import { OgImageResponse, getImageUrl as coverUrl } from 'void/image';",
+    "import * as img from 'void/image';\nimg.getImageUrl({ src: '/a.png', width: 64 });",
+    "export { getImageUrl } from 'void/image';",
     "import * as Void from '@void/react';\nexport const View = () => <Void.Image src='/a.png' alt='' />;",
     "import * as Void from '@void/react';\nconst { props } = Void.getImageProps({ src: '/a.png', alt: '' });",
     "import * as img from 'void/image';\nimg.getImageProps({ src: '/a.png', alt: '' });",
@@ -415,6 +419,9 @@ describe('inferBindingsFromSource image usage', () => {
     "const load = () => import('@void/react');",
     "import { defaultLoader, findClosestQuality } from 'void/image';",
     "import type { ImageLoader } from 'void/image';",
+    "import type { ImageUrlOptions } from 'void/image';",
+    // Only `void/image` exports it.
+    "import { getImageUrl } from '@void/react';",
     "import * as Void from '@void/react';\nexport const View = () => <Void.Link href='/' />;",
     "import * as Void from '@void/react';\nexport const value = other.Void.Image;",
     "import * as Void from '@void/react';\nexport const value = other?.Void.Image;",
@@ -443,6 +450,7 @@ describe('inferBindingsFromSource image usage', () => {
     ["import * as images from 'void/image'; const { renderImage } = images;", true, false],
     ["import type { ImageResponse } from 'void/image';", false, false],
     ["import { renderImage, getImageProps } from 'void/image';", true, true],
+    ["import { OgImageResponse, getImageUrl } from 'void/image';", true, true],
   ])('distinguishes image generation from optimization: %s', (code, browser, optimizer) => {
     expect(inferBindingsFromSource(code, 'test.ts')).toEqual({
       ...NO_BINDINGS,

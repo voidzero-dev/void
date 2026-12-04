@@ -44,6 +44,7 @@ export {
   getDefaultImageLoader,
   getImageConfig,
   getImageProps,
+  getImageUrl,
   resolveImageProps,
   type ImageConfigRegistration,
 } from './registry.ts';

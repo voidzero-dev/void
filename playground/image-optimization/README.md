@@ -1,6 +1,6 @@
 # Image Optimization Playground
 
-Seven live examples for `Image`, `getImageProps()`, and the `/_void/image` endpoint. See the [Image Optimization guide](../../docs/guide/image-optimization.md).
+Seven live examples for `Image`, `getImageProps()`, `getImageUrl()`, and the `/_void/image` endpoint. See the [Image Optimization guide](../../docs/guide/image-optimization.md).
 
 From the repository root:
 

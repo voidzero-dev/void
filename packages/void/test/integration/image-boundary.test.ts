@@ -135,8 +135,9 @@ renderImage(node, { width: 320, height: 168, status: 200 });
 
 it('fills in the assets module of a built Worker from the client output', async () => {
   const root = createApp({
-    'routes/api/props.ts': `import { getImageProps } from 'void/image';
-export const GET = () => Response.json(getImageProps({ src: '/logo.png', alt: '', width: 64, height: 64 }).props);
+    // The app's only use of the optimizer, so this call mounts the endpoint.
+    'routes/api/url.ts': `import { getImageUrl } from 'void/image';
+export const GET = (c) => c.text(getImageUrl({ src: '/logo.png', width: 64, base: c.req.url }));
 `,
     'public/logo.png': 'logo',
     'public/robots.txt': 'robots',
@@ -161,11 +162,9 @@ export const GET = () => Response.json(getImageProps({ src: '/logo.png', alt: ''
   // The prerender runner's module loader resolves the Worker's import of it.
   const { runtime } = builtRuntime(root);
   try {
-    const response = await runtime.dispatchFetch('http://localhost/api/props');
+    const response = await runtime.dispatchFetch('http://localhost/api/url');
     expect(response.status).toBe(200);
-    expect(((await response.json()) as { src: string }).src).toContain(
-      '/_void/image?url=%2Flogo.png',
-    );
+    expect(await response.text()).toBe('http://localhost/_void/image?url=%2Flogo.png&w=64&q=75');
   } finally {
     await runtime.dispose();
   }

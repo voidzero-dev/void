@@ -8,12 +8,13 @@ import { defaultClientImageConfig } from './client-config.ts';
 import { IMAGE_REGISTRY_KEY } from './config.ts';
 import type { ClientImageConfig } from './config.ts';
 import { getImgProps } from './get-img-props.ts';
-import { cloudflareLoader, defaultLoader } from './loader.ts';
+import { cloudflareLoader, defaultLoader, IMAGE_DOCS_URL } from './loader.ts';
 import type {
   ImageCoreProps,
   ImageLoader,
   ImageLoaderWithConfig,
   ImageRenderState,
+  ImageUrlOptions,
   ImgProps,
   ImgPropsResult,
 } from './types.ts';
@@ -130,4 +131,59 @@ export function getImageProps(props: ImageCoreProps & Record<string, unknown>): 
     }
   }
   return { props: imgProps };
+}
+
+/**
+ * The URL of one image at one width, from the registered loader: what a
+ * single `srcset` candidate of `Image` points at. Unlike `getImageProps`,
+ * `width` is the width of the file, not a display width that also gets a 2x
+ * candidate. The original `src` is returned where `Image` would render it
+ * unoptimized.
+ */
+export function getImageUrl({ src, width, quality, base }: ImageUrlOptions): string {
+  const config = getImageConfig();
+  const loader = getDefaultImageLoader(config);
+  if (loader === undefined) {
+    throw new Error(
+      `images.loaderFile detected but the file is missing default export.\nRead more: ${IMAGE_DOCS_URL}`,
+    );
+  }
+  const source = typeof src === 'string' ? src : ('default' in src ? src.default : src).src;
+  if (!source) {
+    throw new Error('getImageUrl is missing required "src" property.');
+  }
+  if (!Number.isInteger(width) || width <= 0) {
+    throw new Error(
+      `getImageUrl with src "${source}" has invalid "width" property. Expected a positive integer but received ${String(width)}.`,
+    );
+  }
+  const isBuiltinLoader = '__void_img_default' in loader;
+  if (isBuiltinLoader && config.loader === 'custom') {
+    throw new Error(
+      `getImageUrl with src "${source}" has no loader: images.loader is "custom" and images.loaderFile is not set.` +
+        `\nRead more: ${IMAGE_DOCS_URL}`,
+    );
+  }
+  // The endpoint answers 400 for any other width.
+  if (isBuiltinLoader && config.loader === 'default' && !config.allSizes.includes(width)) {
+    throw new Error(
+      `getImageUrl with src "${source}" has "width" ${width}, which is not one of images.deviceSizes or images.imageSizes (${config.allSizes.join(', ')}). Use one of these widths, or add ${width} to images.imageSizes.` +
+        `\nRead more: ${IMAGE_DOCS_URL}`,
+    );
+  }
+  // The cases in which `getImgProps` renders the original `src`.
+  const unoptimized =
+    config.unoptimized ||
+    source.startsWith('data:') ||
+    source.startsWith('blob:') ||
+    (isBuiltinLoader &&
+      (config.noOptimizer === true ||
+        (!config.dangerouslyAllowSVG && source.split('?', 1)[0].endsWith('.svg'))));
+  const url = unoptimized
+    ? source
+    : isBuiltinLoader
+      ? loader({ config, src: source, width, quality })
+      : // A user-defined loader never receives the internal config.
+        (loader as ImageLoader)({ src: source, width, quality });
+  return base === undefined ? url : new URL(url, base).href;
 }

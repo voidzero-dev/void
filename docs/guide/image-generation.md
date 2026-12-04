@@ -97,7 +97,7 @@ For shared options, import `RenderImageOptions` or `ImageResponseOptions` from `
 
 ### CSS and images
 
-Use inline CSS or a `<style>` block. The browser does not run JavaScript. Use public HTTPS URLs or data URLs for images. If a request supplies an image URL, check that it points to a source you trust.
+Use inline CSS or a `<style>` block. The browser does not run JavaScript. Use public HTTPS URLs or data URLs for images. If a request supplies an image URL, check that it points to a source you trust. To draw a large photo from your app, get the URL of a smaller version with [`getImageUrl`](./image-optimization.md#getimageurl).
 
 ## Fonts
 

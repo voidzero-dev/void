@@ -8,6 +8,7 @@ import {
   getDefaultImageLoader,
   getImageConfig,
   getImageProps,
+  getImageUrl,
   getImgProps,
   resolveImageProps,
 } from '../../src/runtime/image/optimize/index.ts';
@@ -282,5 +283,136 @@ describe('registry-aware entry points', () => {
       resolveImageProps({ ...base, blurDataURL }, { blurComplete: true, showAltText: true }).props
         .style,
     ).toEqual({});
+  });
+});
+
+describe('getImageUrl', () => {
+  afterEach(() => {
+    setRegistration(undefined);
+  });
+
+  const register = (
+    images?: Parameters<typeof resolveImageConfig>[0],
+    options: Partial<Parameters<typeof resolveImageConfig>[1]> = {},
+    registration: Partial<ImageConfigRegistration> = {},
+  ) =>
+    setRegistration({
+      config: toClientImageConfig(
+        resolveImageConfig(images, { root: '/', dev: false, ...options }),
+        'server',
+      ),
+      ...registration,
+    });
+
+  it('returns the endpoint URL for exactly the requested width', () => {
+    expect(getImageUrl({ src: '/photos/lake.jpg', width: 1200 })).toBe(
+      '/_void/image?url=%2Fphotos%2Flake.jpg&w=1200&q=75',
+    );
+    // getImageProps treats the same width as a display width and adds a 2x candidate.
+    expect(
+      getImageProps({ src: '/photos/lake.jpg', alt: '', width: 1200, height: 630 }).props.src,
+    ).toBe('/_void/image?url=%2Fphotos%2Flake.jpg&w=3840&q=75');
+  });
+
+  it('resolves the URL against base', () => {
+    const options = { src: '/photos/lake.jpg', width: 1200 };
+    const expected = 'https://app.test/_void/image?url=%2Fphotos%2Flake.jpg&w=1200&q=75';
+    expect(getImageUrl({ ...options, base: 'https://app.test/og/lake?x=1' })).toBe(expected);
+    expect(getImageUrl({ ...options, base: new URL('https://app.test/og/lake') })).toBe(expected);
+  });
+
+  it('reads the registered sizes, qualities and path', () => {
+    register({ imageSizes: [100], qualities: [40, 90], path: '/img' });
+    expect(getImageUrl({ src: '/a.png', width: 100 })).toBe('/img?url=%2Fa.png&w=100&q=90');
+    expect(getImageUrl({ src: '/a.png', width: 100, quality: 50 })).toBe(
+      '/img?url=%2Fa.png&w=100&q=40',
+    );
+  });
+
+  it('accepts an imported image and a remote source', () => {
+    register({ remotePatterns: [new URL('https://images.example.com/**')] });
+    const imported = { src: '/assets/hero-abc.jpg', width: 4000, height: 3000 };
+    const expected = '/_void/image?url=%2Fassets%2Fhero-abc.jpg&w=640&q=75';
+    expect(getImageUrl({ src: imported, width: 640 })).toBe(expected);
+    expect(getImageUrl({ src: { default: imported }, width: 640 })).toBe(expected);
+    expect(getImageUrl({ src: 'https://images.example.com/a.jpg', width: 640 })).toBe(
+      '/_void/image?url=https%3A%2F%2Fimages.example.com%2Fa.jpg&w=640&q=75',
+    );
+  });
+
+  it('rejects a width the endpoint would refuse', () => {
+    expect(() => getImageUrl({ src: '/a.png', width: 1000 })).toThrow(
+      'getImageUrl with src "/a.png" has "width" 1000, which is not one of images.deviceSizes or images.imageSizes (32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840). Use one of these widths, or add 1000 to images.imageSizes.',
+    );
+    for (const width of [0, -64, 64.5, Number.NaN, '64' as unknown as number]) {
+      expect(() => getImageUrl({ src: '/a.png', width })).toThrow(
+        'has invalid "width" property. Expected a positive integer',
+      );
+    }
+    expect(() => getImageUrl({ src: '', width: 64 })).toThrow('missing required "src" property');
+  });
+
+  it('applies the local query-string check in builds and in development', () => {
+    for (const dev of [false, true]) {
+      register(undefined, { dev });
+      expect(() => getImageUrl({ src: '/a.png?v=1', width: 64 })).toThrow(
+        'is using a query string',
+      );
+    }
+    register({ localPatterns: [{ pathname: '/a.png' }] });
+    expect(getImageUrl({ src: '/a.png?v=1', width: 64 })).toBe(
+      '/_void/image?url=%2Fa.png%3Fv%3D1&w=64&q=75',
+    );
+  });
+
+  it('returns the original source where Image renders it unoptimized', () => {
+    const base = 'https://app.test/og/lake';
+    expect(getImageUrl({ src: '/logo.svg', width: 64 })).toBe('/logo.svg');
+    expect(getImageUrl({ src: 'data:image/png;base64,AAAA', width: 64, base })).toBe(
+      'data:image/png;base64,AAAA',
+    );
+    register({ unoptimized: true });
+    expect(getImageUrl({ src: '/a.png', width: 64 })).toBe('/a.png');
+    expect(getImageUrl({ src: '/a.png', width: 64, base })).toBe('https://app.test/a.png');
+    // No optimizer on a Node target or a Void platform.
+    register(undefined, { target: 'node' });
+    expect(getImageUrl({ src: '/a.png', width: 64, base })).toBe('https://app.test/a.png');
+    register({ dangerouslyAllowSVG: true });
+    expect(getImageUrl({ src: '/logo.svg', width: 64 })).toBe(
+      '/_void/image?url=%2Flogo.svg&w=64&q=75',
+    );
+  });
+
+  it('uses the loader file with any width and without the internal config', () => {
+    const loader = vi.fn<ImageLoader>(
+      ({ src, width, quality }) =>
+        `https://cdn.example.com${src}?w=${width}&q=${quality ?? 'auto'}`,
+    );
+    register(undefined, { target: 'node' }, { loader, hasLoaderFile: true });
+    expect(getImageUrl({ src: '/a.png', width: 1000, base: 'https://app.test/' })).toBe(
+      'https://cdn.example.com/a.png?w=1000&q=auto',
+    );
+    expect(loader).toHaveBeenCalledWith({ src: '/a.png', width: 1000, quality: undefined });
+    expect(getImageUrl({ src: '/logo.svg', width: 64, quality: 90 })).toBe(
+      'https://cdn.example.com/logo.svg?w=64&q=90',
+    );
+  });
+
+  it('uses Cloudflare zone transformations with any width', () => {
+    register({ loader: 'cloudflare' });
+    expect(getImageUrl({ src: '/a.png', width: 1000, base: 'https://app.test/og/lake' })).toBe(
+      'https://app.test/cdn-cgi/image/width=1000,quality=75,format=auto/a.png',
+    );
+  });
+
+  it('reports a loader it cannot call', () => {
+    register(undefined, {}, { loader: undefined, hasLoaderFile: true });
+    expect(() => getImageUrl({ src: '/a.png', width: 64 })).toThrow(
+      'images.loaderFile detected but the file is missing default export.',
+    );
+    register({ loader: 'custom' });
+    expect(() => getImageUrl({ src: '/a.png', width: 64 })).toThrow(
+      'getImageUrl with src "/a.png" has no loader: images.loader is "custom" and images.loaderFile is not set.',
+    );
   });
 });

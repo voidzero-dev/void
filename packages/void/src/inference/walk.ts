@@ -26,8 +26,9 @@ export type InferredBindings = {
   needsImages?: boolean;
   /**
    * `Image` or `getImageProps` from a Void adapter, an image subpath, or
-   * `next/image`. Only Void apps act on it (`isImageOptimizerEnabled`), so
-   * framework apps such as vinext, which own `next/image`, are unaffected.
+   * `next/image`, or `getImageUrl` from `void/image`. Only Void apps act on
+   * it (`isImageOptimizerEnabled`), so framework apps such as vinext, which
+   * own `next/image`, are unaffected.
    */
   usesImageOptimizer?: boolean;
 };
@@ -53,7 +54,7 @@ const IMAGE_SUBPATH_EXPORTS = new Map([
   ['@void/react/image', REACT_IMAGE_EXPORTS],
   // Void apps migrating from Next.js alias it to `@void/react/image`.
   ['next/image', REACT_IMAGE_EXPORTS],
-  ['void/image', new Set(['getImageProps'])],
+  ['void/image', new Set(['getImageProps', 'getImageUrl'])],
 ]);
 const IMAGE_GENERATION_EXPORTS = new Set([
   'ImageResponse',

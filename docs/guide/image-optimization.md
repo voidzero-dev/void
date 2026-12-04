@@ -404,6 +404,8 @@ export default function Home() {
 
 `OgImageResponse` sends `Cache-Control: public, max-age=86400`, so the route renders once for every width and format. With `ImageResponse`, set that header in the route; see [Caching](#caching).
 
+To put an optimized photo inside a generated image, see [`getImageUrl`](#getimageurl).
+
 ## Remote Images
 
 Allow each remote source in [`images.remotePatterns`](../reference/config.md#images). Then pass the absolute URL with `width` and `height`:
@@ -546,6 +548,44 @@ React's `getImageProps` returns React attribute names such as `srcSet` and a sty
 `void/image` also exports a framework-neutral `getImageProps` that returns React attribute names. Use it in server code or outside a Pages adapter, for example to build an `image-set()` background.
 
 `getImageProps` doesn't add a preload link, even with `preload`. Avoid `placeholder` with it, because nothing removes the placeholder after the image loads.
+
+## `getImageUrl`
+
+`getImageUrl({ src, width })` from `void/image` returns the URL of one image at one width. Use it where you need a single URL instead of an `<img>`, such as for a photo inside a [generated image](./image-generation.md):
+
+```ts
+// routes/og/lake-como.ts
+import { defineHandler } from 'void';
+import { html } from 'void/html';
+import { getImageUrl, OgImageResponse } from 'void/image';
+
+export const GET = defineHandler((c) => {
+  const cover = getImageUrl({ src: '/photos/lake-como.jpg', width: 1200, base: c.req.url });
+  return new OgImageResponse(
+    html`<article style="position: relative; width: 100%; height: 100%">
+      <img src="${cover}" style="width: 100%; height: 100%; object-fit: cover" />
+      <h1 style="position: absolute; bottom: 32px; left: 48px; color: white">
+        A weekend at Lake Como
+      </h1>
+    </article>`,
+  );
+});
+```
+
+The browser that draws the card downloads a 1,200-pixel version of the photo instead of the original file, and later renders reuse the [cached](#caching) version.
+
+| Option    | Default  | Description                                                                                                                                                                                                 |
+| --------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src`     | Required | A path such as `/hero.jpg`, an absolute URL allowed by [`remotePatterns`](#remote-images), or a [static import](#imported-files).                                                                           |
+| `width`   | Required | Width of the returned image in pixels; a narrower source keeps its width. With the default loader, use one of `images.deviceSizes` or `images.imageSizes`; any other width throws an error that lists them. |
+| `quality` | `75`     | Quality from 1 to 100. Void uses the closest value in [`images.qualities`](../reference/config.md#images).                                                                                                  |
+| `base`    | —        | URL to resolve the result against, such as `c.req.url`. Without it, the URL of a local image starts with `/`.                                                                                               |
+
+`width` is the width of the image the URL returns. [`getImageProps`](#getimageprops) treats `width` as a display size, so its `src` can point at an image twice as wide.
+
+`getImageUrl` uses your [loader](#loaders). Where `Image` would show the original file, such as with `images.unoptimized` or on [Void Platform](#void-platform), it returns `src`, resolved against `base` when you pass one.
+
+The browser that draws a generated image requests its images as a visitor without cookies. Pass `base` to give it an absolute URL, and let anonymous requests for the photo through your middleware. With [`remote: true`](./image-generation.md#setup) in development, the browser runs in Cloudflare and can't load images from `localhost`.
 
 ## Loaders
 
@@ -694,7 +734,7 @@ Remote sources are fetched from the network, so they need to be reachable from y
 
 ### Your Cloudflare account
 
-When your app imports `Image` or `getImageProps` and uses the default loader, Void adds a Cloudflare Images binding named `IMAGES` to your Worker and serves `/_void/image` with it.
+When your app imports `Image`, `getImageProps`, or `getImageUrl` and uses the default loader, Void adds a Cloudflare Images binding named `IMAGES` to your Worker and serves `/_void/image` with it.
 
 Void finds these imports in the files it [scans for resources](../reference/resource-inference.md#scanned-directories). When only code outside those files imports `Image`, such as a shared UI package in a monorepo, Void doesn't serve `/_void/image`, in development or after deploying, and those images fail to load. Set `inference.bindings.images` to `true` to add the binding and serve `/_void/image`:
 

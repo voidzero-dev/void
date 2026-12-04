@@ -50,9 +50,9 @@ export const examples = {
   'generated-images': {
     title: 'Generated images',
     description: 'Optimize a PNG that a route draws with ImageResponse.',
-    code: `// src/cards.ts\nexport function cardImage(slug: CardSlug) {\n  return { src: \`/og/\${slug}\`, width: 1200, height: 630 };\n}\n\n// routes/og/[slug].ts\nconst { width, height } = cardImage(slug);\nreturn new OgImageResponse(html\`<h1>\${card.title}</h1>\`, { width, height });\n\n// In a page\n<Image src={cardImage('lake')} alt={alt} />\n<Image src={badgeImage(label)} alt={alt} width={320} />`,
+    code: `// src/cards.ts\nexport function cardImage(slug: CardSlug) {\n  return { src: \`/og/\${slug}\`, width: 1200, height: 630 };\n}\n\n// routes/og/[slug].ts\nconst { width, height } = cardImage(slug);\nconst cover = getImageUrl({ src: card.cover, width, base: c.req.url });\nreturn new OgImageResponse(html\`<img src="\${cover}" /><h1>\${card.title}</h1>\`, { width, height });\n\n// In a page\n<Image src={cardImage('lake')} alt={alt} />\n<Image src={badgeImage(label)} alt={alt} width={320} />`,
     expected:
-      'The route and the page read the image’s URL and size from one function, so Image needs no width or height. The optimizer requests the route like a visitor without cookies and converts its PNG. Compare the bytes with the route’s own response. In a build, a repeated request is a cache HIT and the route does not render again; a new width or format is a cache MISS that reuses the route’s PNG while the route’s Cache-Control keeps it fresh.',
+      'The route and the page read the image’s URL and size from one function, so Image needs no width or height. The card’s cover photo comes from getImageUrl, so the browser that draws the card downloads a 1200-pixel version instead of the original file. The optimizer requests the route like a visitor without cookies and converts its PNG. Compare the bytes with the route’s own response. In a build, a repeated request is a cache HIT and the route does not render again; a new width or format is a cache MISS that reuses the route’s PNG while the route’s Cache-Control keeps it fresh.',
   },
 } satisfies Record<string, Example>;
 

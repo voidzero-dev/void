@@ -1,7 +1,9 @@
+import { lake, portrait } from './photos.ts';
+
 export const cards = {
-  lake: { title: 'A cabin by the lake', author: 'Luca Bravo' },
-  mountains: { title: 'Morning in the mountains', author: 'Luca Bravo' },
-} satisfies Record<string, { title: string; author: string }>;
+  lake: { title: 'A cabin by the lake', author: 'Luca Bravo', cover: lake },
+  mountains: { title: 'Morning in the mountains', author: 'Luca Bravo', cover: portrait },
+} satisfies Record<string, { title: string; author: string; cover: string }>;
 
 export type CardSlug = keyof typeof cards;
 
