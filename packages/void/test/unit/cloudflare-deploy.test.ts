@@ -7992,6 +7992,69 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
     d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
   };
 
+  it.each([
+    { databaseId: REAL_D1_ID, upload: true },
+    { databaseId: OTHER_D1_ID, upload: false },
+  ])(
+    'rechecks the generated config after D1 migration removes the pointer (upload: $upload)',
+    async ({ databaseId, upload }) => {
+      const root = d1Project(PROVISIONED_D1, {
+        ...INIT_MIGRATION,
+        'package.json': JSON.stringify({
+          name: 'myapp',
+          dependencies: { '@tanstack/react-start': '*' },
+        }),
+      });
+      const pointer = join(root, '.wrangler/deploy/config.json');
+      const generatedConfig = join(root, 'dist/ssr/wrangler.json');
+      const { deps, wranglerArgs } = harness({
+        runBuild: () => writeEmittedDeployArtifact(root, EMITTED_D1),
+        resolveGeneratedConfigPath: undefined,
+        verifyDeployConfig: verifyGeneratedDeployConfig,
+      });
+      const runWrangler = deps.runWrangler!;
+      deps.runWrangler = (operation, options) => {
+        if (operation.type === 'd1.migrations.apply') {
+          rmSync(pointer);
+          if (!upload) {
+            writeFileSync(
+              generatedConfig,
+              JSON.stringify({
+                ...EMITTED_D1,
+                d1_databases: [{ ...EMITTED_D1.d1_databases[0], database_id: databaseId }],
+              }),
+            );
+          }
+        }
+        return runWrangler(operation, options);
+      };
+      const errors = vi.spyOn(log, 'error').mockImplementation(() => {});
+      try {
+        const deployment = runCloudflareDeploy(
+          root,
+          { platform: 'cloudflare' },
+          silentCliLog,
+          deps,
+        );
+        if (upload) {
+          await deployment;
+        } else {
+          await expect(deployment).rejects.toBeInstanceOf(ExitError);
+          expect(errors.mock.calls.flat().join(' ')).toContain(databaseId);
+        }
+        expect(
+          wranglerArgs.some(
+            ([command, resource, action]) =>
+              command === 'd1' && resource === 'migrations' && action === 'apply',
+          ),
+        ).toBe(true);
+        expect(wranglerArgs.some(([command]) => command === 'deploy')).toBe(upload);
+      } finally {
+        errors.mockRestore();
+      }
+    },
+  );
+
   it('fails closed BEFORE the remote migrate when the build rewrites the D1 database_id', async () => {
     const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, exitCalls } = harness({

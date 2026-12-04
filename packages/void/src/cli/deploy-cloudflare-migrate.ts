@@ -117,12 +117,15 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   };
 }
 
-function verifyMigrationArtifact({ root, preflight, build, deps, exit }: MigrationInput): void {
+function verifyMigrationArtifact(
+  { root, preflight, build, deps, exit }: MigrationInput,
+  generatedConfigPath = build.preparedConfigPath,
+): void {
   if (
     !verifyCloudflareDeployArtifact(root, deps, {
       ...preflight.verification,
       requiredSecretNames: preflight.schemaFacts.requiredKeys,
-      preparedConfigPath: build.preparedConfigPath,
+      preparedConfigPath: generatedConfigPath,
     })
   ) {
     exit(1);
@@ -179,6 +182,7 @@ async function migrateCloudflareWorker(input: MigrationInput): Promise<number> {
   if (d1.restoreCommand) {
     input.onD1Restore(d1.restoreCommand);
   }
-  verifyMigrationArtifact(input);
+  // Recheck the config selected for upload. The deploy pointer was resolved before migrations.
+  verifyMigrationArtifact(input, input.build.generatedConfigPath);
   return appliedMigrations;
 }
