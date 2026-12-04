@@ -28,13 +28,13 @@ const QUICK_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 /** Inline HTML, including base64 fonts, stays well below this. */
-export const BROWSER_OPTIONS_MAX_BYTES = 8 * 1024 * 1024;
+const BROWSER_OPTIONS_MAX_BYTES = 8 * 1024 * 1024;
 
 export const BROWSER_SESSIONS_UNAVAILABLE =
   'Browser Sessions (Puppeteer, Playwright, CDP and scripts) are not available on Void platform deploys. Use quickAction(), or deploy with `void deploy --platform cloudflare` to use your own Browser Run binding.';
 
 /** The `blob2` request type of Browser Run rows in the requests dataset. */
-export const BROWSER_REQUEST_TYPE = 'browser';
+const BROWSER_REQUEST_TYPE = 'browser';
 
 export function browserBlockKey(projectId: string): string {
   return `browser-block:${projectId}`;
@@ -65,7 +65,7 @@ export const BROWSER_RATE_LIMIT_PERIOD_SECONDS = 10;
  * Browser time the native binding reports on Quick Action responses below 500,
  * or `null` when the header is missing or malformed.
  */
-export function browserMsUsed(response: Response): number | null {
+function browserMsUsed(response: Response): number | null {
   const value = response.headers.get('x-browser-ms-used');
   if (value === null || !/^\d+$/.test(value)) {
     return null;

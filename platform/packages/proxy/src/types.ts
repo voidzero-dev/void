@@ -1,16 +1,16 @@
-export type AiGatewayRequest = Readonly<{
+type AiGatewayRequest = Readonly<{
   provider: string;
   endpoint: string;
   headers: Record<string, string>;
   query: unknown;
 }>;
 
-export type AiGateway = Readonly<{
+type AiGateway = Readonly<{
   getUrl(provider?: string): string | Promise<string>;
   run(request: AiGatewayRequest): Promise<Response>;
 }>;
 
-export type AiBinding = Readonly<{
+type AiBinding = Readonly<{
   run(
     model: string,
     inputs?: unknown,
@@ -31,7 +31,7 @@ export type ProxyBody = Record<string, unknown>;
  * forwards validated, already-parsed tenant input, so it calls the binding
  * through this untyped signature instead of the per-action overloads.
  */
-export type BrowserRunQuickActions = Readonly<{
+type BrowserRunQuickActions = Readonly<{
   quickAction(action: string, options: unknown): Promise<Response>;
 }>;
 

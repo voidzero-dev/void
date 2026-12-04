@@ -69,7 +69,7 @@ const SECTION_BY_PATH: SecuritySectionsByPath = {
   [`${SECURITY_HOME}/requests`]: 'requests',
 };
 
-export type SecuritySection = 'settings' | 'findings' | 'scans' | 'requests';
+type SecuritySection = 'settings' | 'findings' | 'scans' | 'requests';
 
 const PAGE_SIZE = 20;
 /** A request held this long is listed as stale (spec §11.4). */
@@ -132,7 +132,7 @@ async function countUnseenBypasses(db: Db, seenAt: string | null): Promise<numbe
   return row?.total ?? 0;
 }
 
-export type SecurityBanner = Readonly<{ status: 'warning' | 'error'; text: string; href: string }>;
+type SecurityBanner = Readonly<{ status: 'warning' | 'error'; text: string; href: string }>;
 export type SecurityChrome = Readonly<{
   banners: ReadonlyArray<SecurityBanner>;
   unseenBypasses: number;
@@ -281,7 +281,7 @@ async function silentGapProjects(db: Db) {
 }
 
 /** Days of Zero Trust protection changes the churn flag looks at. */
-export const SECURITY_PROTECTION_CHURN_DAYS = 7;
+const SECURITY_PROTECTION_CHURN_DAYS = 7;
 
 /**
  * Projects with 2+ protection changes in 7 days and an urgent finding open (spec §11.4,
@@ -372,7 +372,7 @@ export async function loadSecurityAdminPage(context: AdminContext, path: string)
 }
 
 /** Days of model findings the low-confirmation warning looks at. */
-export const SECURITY_LOW_CONFIRMATION_DAYS = 30;
+const SECURITY_LOW_CONFIRMATION_DAYS = 30;
 
 /**
  * The Settings warning of PRD §8.1 (D44): static-only scans rarely confirm, so it shows

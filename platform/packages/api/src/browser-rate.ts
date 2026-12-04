@@ -9,7 +9,7 @@ import { setPlatformSetting } from './platform-settings.ts';
  * `browserRequestsPer10Seconds`. Kept in platform settings; the effective rate is
  * published to ROUTING KV by `setProjectBrowserRate`.
  */
-export function projectBrowserRateSetting(projectId: string): string {
+function projectBrowserRateSetting(projectId: string): string {
   return `browser-rate:project:${projectId}`;
 }
 

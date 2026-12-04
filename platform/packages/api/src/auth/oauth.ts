@@ -30,7 +30,7 @@ export class OAuthError extends Error {
     super(message);
   }
 }
-export function validRedirectUri(value: unknown, local = false): value is string {
+function validRedirectUri(value: unknown, local = false): value is string {
   if (typeof value !== 'string' || value.length > 2048) {
     return false;
   }

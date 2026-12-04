@@ -176,7 +176,7 @@ type PlanCatalogProposal = {
 };
 
 /** Build and validate a proposed catalog before either preview or database writes. */
-export function proposePlanCatalog(
+function proposePlanCatalog(
   catalog: PlatformPlanCatalog,
   action: PlanCatalogAction,
   id: string | undefined,

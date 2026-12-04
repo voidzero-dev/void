@@ -49,7 +49,7 @@ export function compareVersions(leftVersion: string, rightVersion: string): numb
   return 0;
 }
 
-export type CliOutdatedBody = Readonly<{
+type CliOutdatedBody = Readonly<{
   error: 'cli_outdated';
   message: string;
   minVersion: string;
