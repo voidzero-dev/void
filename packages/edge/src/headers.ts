@@ -1,5 +1,8 @@
 import type { HeaderRule } from '@void/deploy-core';
-import { isPageActionResult, protectPageActionResultCache } from './pages-protocol.ts';
+import {
+  hasProtectedPageActionContentType,
+  protectPageActionResultCache,
+} from './pages-protocol.ts';
 import { matchLiteralPattern } from './pattern.ts';
 
 export type { HeaderRule } from '@void/deploy-core';
@@ -163,7 +166,7 @@ export function applyHeaderRules(
     rawOriginClearSiteData === null ? null : sanitizeClearSiteData(rawOriginClearSiteData);
   for (const [name, value] of matched) {
     const lowerName = name.toLowerCase();
-    if (lowerName === 'content-type' && isPageActionResult(response.headers)) {
+    if (lowerName === 'content-type' && hasProtectedPageActionContentType(response)) {
       continue;
     }
     if (isolateSharedDomainCookies && BLOCKED_HEADERS.has(lowerName)) {

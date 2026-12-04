@@ -3,6 +3,7 @@ import {
   isStaleBuild,
   PAGE_ACTION_RESULT_HEADER,
   PAGE_ACTION_RESULT_TYPE,
+  PAGE_ACTION_VALIDATION_HEADER,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   protectPageActionResultCache,
@@ -1285,7 +1286,9 @@ async function runPageMutation(
 
   function respondWithErrors(errors: Record<string, string>): Promise<Response> {
     if (resultTargetId !== undefined) {
-      return Promise.resolve(legacyPageResponse(c, errors));
+      const response = legacyPageResponse(c, errors);
+      response.headers.set(PAGE_ACTION_VALIDATION_HEADER, 'true');
+      return Promise.resolve(response);
     }
     if (renderMode === 'island') {
       return Promise.resolve(Response.json({ errors }, { status: 422 }));

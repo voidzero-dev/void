@@ -10,10 +10,21 @@ export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
 
 export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
 export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
+export const PAGE_ACTION_VALIDATION_HEADER = 'X-VoidPages-Action-Validation';
 
 export function isPageActionResult(headers: Headers): boolean {
   const type = headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
   return type === PAGE_ACTION_RESULT_TYPE;
+}
+
+export function hasProtectedPageActionContentType(response: Response): boolean {
+  const { headers, status } = response;
+  return (
+    isPageActionResult(headers) ||
+    (status === 422 &&
+      headers.get(PAGE_ACTION_VALIDATION_HEADER) === 'true' &&
+      headers.get('Content-Type') === 'application/json')
+  );
 }
 
 /** Header rules can replace the media type while the body still carries the result. */

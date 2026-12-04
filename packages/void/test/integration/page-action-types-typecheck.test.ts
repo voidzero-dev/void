@@ -73,6 +73,7 @@ async function typecheck(
           '@void/react': [join(voidDist, '../../react/dist/index.d.mts')],
           // Shipped helper aliases must not hide defects in the generated helpers.
           'void/routes': [join(root, 'routes-base.d.ts')],
+          'routes-stub': [join(voidDist, 'routes-stub.d.mts')],
         },
       },
       files: ['.void/routes.d.ts', 'check.ts'],
@@ -226,12 +227,25 @@ export const actions = {
 };`,
       'check.ts': [
         "import { action } from '@void/react';",
+        "import type { PageActionMap as GeneratedActions, ResolveActionResult } from 'void/routes';",
+        "import type { ResolveActionResult as StubResult } from 'routes-stub';",
+        "declare module 'routes-stub' { interface PageActionMap extends GeneratedActions {} }",
+        'type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;',
+        'type Assert<T extends true> = T;',
+        'type Single = { total: bigint };',
+        `type Default = ${environment === 'dev' ? 'Single' : environment === 'prod' ? 'Date' : 'Single | Date'};`,
+        "type GeneratedBare = Assert<Equal<ResolveActionResult<'/items/[id]'>, Default>>;",
+        "type GeneratedEmptyQuery = Assert<Equal<ResolveActionResult<'/items/[id]?'>, Default>>;",
+        "type StubBare = Assert<Equal<StubResult<'/items/[id]'>, Default>>;",
+        "type StubEmptyQuery = Assert<Equal<StubResult<'/items/[id]?'>, Default>>;",
+        "type StubNamed = Assert<Equal<StubResult<'/items/[id]?default&tab=profile'>, Default>>;",
+        `type Unlisted = Assert<Equal<ResolveActionResult<'/items/[id]?missing'>, ${environment === 'prod' ? 'never' : 'Single'}>>;`,
         'const params = { id: "1" };',
         'const data = { title: "draft" };',
         ...(environment !== 'prod'
           ? [
               "const single = await action('/items/[id]', { params, data });",
-              'if (single.ok) { const value: { total: bigint } | undefined = single.result; single.result?.total; }',
+              'if (single.ok) { type Result = Assert<Equal<typeof single.result, Default | undefined>>; }',
               '// @ts-expect-error validator body is still checked',
               "await action('/items/[id]', { params, data: { title: 42 } });",
             ]
@@ -239,11 +253,11 @@ export const actions = {
         ...(environment !== 'dev'
           ? [
               "const named = await action('/items/[id]?default&tab=profile', { params, data });",
-              'if (named.ok) { const value: Date | undefined = named.result; named.result?.getTime(); }',
+              'if (named.ok) { type Result = Assert<Equal<typeof named.result, Default | undefined>>; }',
               "const empty = await action('/items/[id]?empty', { params });",
-              'if (empty.ok) { const value: void = empty.result; }',
+              `if (empty.ok) { type Result = Assert<Equal<typeof empty.result, ${environment === 'prod' ? '' : 'Single | '}void | undefined>>; }`,
               "const unwrapped = await action('/items/[id]?unwrapped', { params });",
-              'if (unwrapped.ok) { const value: undefined = unwrapped.result; }',
+              `if (unwrapped.ok) { type Result = Assert<Equal<typeof unwrapped.result, ${environment === 'prod' ? 'undefined' : 'Single | undefined'}>>; }`,
               '// @ts-expect-error the route requires params',
               "await action('/items/[id]?default', { data });",
             ]

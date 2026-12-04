@@ -3,8 +3,12 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
-import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import {
+  PAGE_ACTION_RESULT_HEADER,
+  PAGES_PROTOCOL_VERSION,
+} from '../../../edge/src/pages-protocol.ts';
 import { markActionKey, pageActionTargetId } from '../../src/pages/action-key.ts';
+import { createActionErrorFromResponse } from '../../src/pages/action-result.ts';
 import { defer } from '../../src/pages/defer.ts';
 import {
   handlePageGet,
@@ -2345,6 +2349,75 @@ it('negotiates result-only page actions on the resolved target', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it.each(['native', 'hosted'])(
+  'keeps result-mode validation errors JSON through %s rules',
+  async (mode) => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    const path = '/items/1';
+    const rules = [
+      {
+        pattern: '/items/*',
+        headers: [
+          ['Content-Type', 'text/html; charset=utf-8'],
+          ['X-Test-Rule', 'applied'],
+        ] as Array<[string, string]>,
+      },
+    ];
+    const loader = vi.fn();
+    const action = definePageAction(
+      defineHandler((c) => {
+        if (c.req.header('X-Test-Explicit')) {
+          return c.json({ explicit: true }, 422);
+        }
+        throw new ValidationError({ name: 'Required' });
+      }),
+      { reload: false },
+    );
+    app.use(runtime.contextMiddleware);
+    if (mode === 'native') {
+      app.use(runtime.headerMiddleware(rules));
+    }
+    app.post(
+      '/items/:id',
+      createPageMutationHandler({
+        load: async () => ({ action, loader }),
+        componentId: 'items',
+        render: mockRenderFn,
+        assets: mockGetAssetTags,
+        headConfig: null,
+        renderOptions: {},
+      }),
+    );
+
+    const post = async (extra?: Record<string, string>) => {
+      const response = await app.request(path, {
+        method: 'POST',
+        headers: {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          [PAGE_ACTION_RESULT_HEADER]: actionTargetId(path),
+          ...extra,
+        },
+      });
+      return mode === 'hosted' ? applyHeaderRules(response, path, rules) : response;
+    };
+
+    const response = await post();
+    expect(response.status).toBe(422);
+    expect(response.headers.get('X-Test-Rule')).toBe('applied');
+    expect(response.headers.get('Content-Type')).toBe('application/json');
+    expect((await createActionErrorFromResponse(response, path)).body).toEqual({
+      errors: { name: 'Required' },
+    });
+    expect(loader).not.toHaveBeenCalled();
+
+    const explicit = await post({ 'X-Test-Explicit': '1' });
+    expect(explicit.status).toBe(422);
+    expect(explicit.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+  },
+);
 
 it('keeps the unwrapped action wire bytes with the new capability header', async () => {
   const loader = vi.fn(() => ({ fresh: true }));

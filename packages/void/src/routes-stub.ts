@@ -112,14 +112,11 @@ export type ResolveActionBody<U extends string> =
 
 type PageActionValue<A> = A extends { result: infer R } ? R : undefined;
 
-type PageActionValueFor<P, K> = [K] extends [never]
-  ? P extends { body: unknown }
-    ? PageActionValue<P>
-    : never
+// Single actions ignore the selector. Named actions use "default" when it is absent.
+type PageActionValueFor<P, K> = P extends { body: unknown }
+  ? PageActionValue<P>
   : P extends { actions: infer A }
-    ? K extends keyof A
-      ? PageActionValue<A[K]>
-      : never
+    ? PageActionValue<A[Extract<[K] extends [''] ? 'default' : K, keyof A>]>
     : never;
 
 export type ResolveActionResult<U extends string> = U extends unknown

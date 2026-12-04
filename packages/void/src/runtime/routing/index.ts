@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   compilePattern,
-  isPageActionResult,
+  hasProtectedPageActionContentType,
   matchPattern,
   matchPatternCaptures,
   mergeQueryIntoLocation,
@@ -645,7 +645,7 @@ export function createRoutingRuntime(
       }
       const asset = isUnchangedStaticAsset(c);
       for (const [key, [name, value]] of last) {
-        if (key === 'content-type' && isPageActionResult(c.res.headers)) {
+        if (key === 'content-type' && hasProtectedPageActionContentType(c.res)) {
           continue;
         }
         if (
