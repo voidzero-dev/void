@@ -1226,13 +1226,23 @@ describe('routingPlugin native asset Worker bypass', () => {
     return root;
   }
 
-  function clientBundle(): Record<string, unknown> {
+  function clientBundle(css: Array<string> = []): Record<string, unknown> {
     return {
-      [CHUNK]: { type: 'chunk', fileName: CHUNK, preliminaryFileName: 'assets/main-!~{001}~.js' },
+      [CHUNK]: {
+        type: 'chunk',
+        fileName: CHUNK,
+        preliminaryFileName: 'assets/main-!~{001}~.js',
+        viteMetadata: { importedCss: new Set(css), importedAssets: new Set() },
+      },
+      ...Object.fromEntries(
+        css.map((file) => [file, { type: 'asset', fileName: file, source: 'body{}' }]),
+      ),
       '.vite/manifest.json': {
         type: 'asset',
         fileName: '.vite/manifest.json',
-        source: JSON.stringify({ 'main.js': { file: CHUNK, isEntry: true } }),
+        source: JSON.stringify({
+          'main.js': { file: CHUNK, isEntry: true, ...(css.length > 0 ? { css } : {}) },
+        }),
       },
     };
   }
@@ -1241,6 +1251,7 @@ describe('routingPlugin native asset Worker bypass', () => {
     root: string,
     options: Partial<Omit<Parameters<typeof routingPlugin>[1], 'getApplicationAnalysis'>> = {},
     base = '/',
+    css: Array<string> = [],
   ): Promise<void> {
     const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => false,
@@ -1264,8 +1275,8 @@ describe('routingPlugin native asset Worker bypass', () => {
     };
     (getHookHandler(plugin.generateBundle) as (...args: Array<unknown>) => void).call(
       { environment },
-      {},
-      clientBundle(),
+      { assetFileNames: 'assets/[name]-[hash][extname]' },
+      clientBundle(css),
     );
     // oxlint-disable-next-line typescript/no-unsafe-call -- Invoke the fixture hook with the partial shape this test provides.
     plugin.api.finalizeCloudflareAssets(normalizePath(join(root, 'dist/client')), 'assets');
@@ -1286,6 +1297,28 @@ describe('routingPlugin native asset Worker bypass', () => {
     const headers = readFileSync(headersPath(root), 'utf8');
     expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
     expect(headers).toContain(`/${CHUNK}\n  Cache-Control: public, max-age=31536000, immutable\n`);
+  });
+
+  it('excludes the hashed stylesheets from the Worker and lists them as immutable', async () => {
+    const root = createBuildRoot();
+    const css = 'assets/main-12345678.css';
+    await runClientBuild(root, {}, '/', [css]);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual([
+      '/**',
+      `!/${css}`,
+      `!/${CHUNK}`,
+    ]);
+    expect(readFileSync(headersPath(root), 'utf8')).toContain(
+      `/${css}\n  Cache-Control: public, max-age=31536000, immutable\n`,
+    );
+  });
+
+  it('keeps the chunks on the bypass when the stylesheets exceed the rule limit', async () => {
+    const root = createBuildRoot();
+    const css = Array.from({ length: 99 }, (_, i) => `assets/page${i}-12345678.css`);
+    await runClientBuild(root, {}, '/', css);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual(['/**', `!/${CHUNK}`]);
+    expect(readFileSync(headersPath(root), 'utf8')).not.toContain('.css');
   });
 
   it('keeps the bypass when HTTPS enforcement is the only rule', async () => {

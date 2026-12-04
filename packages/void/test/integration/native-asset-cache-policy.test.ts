@@ -120,7 +120,7 @@ beforeAll(async () => {
   customAsset = manifest['custom.js'].file;
   uncachedAsset = manifest['uncached.js'].file;
   expect(manifest['uncached.js']).not.toHaveProperty('immutableFiles');
-  expect(manifest['client.js'].immutableFiles).toEqual([clientAsset]);
+  expect(manifest['client.js'].immutableFiles).toEqual([clientAsset, cssAsset]);
   expect(manifest['app.css'].file).toBe('static/app-settings.css');
   expect(manifest['app.css']).not.toHaveProperty('immutableFiles');
   expect(manifest['app-settings.js'].file).toBe('static/app-settings.js');
@@ -349,7 +349,7 @@ describe('native asset cache policy in real Workers', () => {
         expect(await response.text()).toContain('value');
       }
       const css = await runtime!.dispatchFetch(`https://app.test/${cssAsset}?mode=${mode}`);
-      expect(css.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+      expect(css.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
       expect(await css.text()).toContain('color');
     },
   );

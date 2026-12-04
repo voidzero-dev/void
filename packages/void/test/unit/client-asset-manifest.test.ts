@@ -4,8 +4,19 @@ import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts'
 
 const MANIFEST = '.vite/manifest.json';
 
-function chunk(fileName: string, preliminaryFileName: string): Rolldown.OutputChunk {
-  return { type: 'chunk', fileName, preliminaryFileName } as Rolldown.OutputChunk;
+const HASHED_ASSET_NAMES = 'assets/[name]-[hash][extname]';
+
+function chunk(
+  fileName: string,
+  preliminaryFileName: string,
+  importedCss: Array<string> = [],
+): Rolldown.OutputChunk {
+  return {
+    type: 'chunk',
+    fileName,
+    preliminaryFileName,
+    viteMetadata: { importedCss: new Set(importedCss), importedAssets: new Set() },
+  } as unknown as Rolldown.OutputChunk;
 }
 
 function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
@@ -21,7 +32,9 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
     'main.css': { file: 'assets/main-12345678.css' },
   };
   return {
-    'assets/main-abcdefgh.js': chunk('assets/main-abcdefgh.js', 'assets/main-!~{001}~.js'),
+    'assets/main-abcdefgh.js': chunk('assets/main-abcdefgh.js', 'assets/main-!~{001}~.js', [
+      'assets/main-12345678.css',
+    ]),
     'assets/shared-12345678.js': chunk('assets/shared-12345678.js', 'assets/shared-!~{002}~.js'),
     'assets/stable.js': chunk('assets/stable.js', 'assets/stable.js'),
     'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', 'assets/covered-!~{003}~.js'),
@@ -44,19 +57,67 @@ describe('stampClientAssetCachePolicy', () => {
     const files = stampClientAssetCachePolicy(bundle, MANIFEST, [
       { pattern: '/assets/covered-*', headers: [['Cache-Control', 'public, max-age=60']] },
     ]);
-    expect(files).toEqual(['assets/main-abcdefgh.js', 'assets/shared-12345678.js']);
+    expect(files).toEqual({
+      files: ['assets/main-abcdefgh.js', 'assets/shared-12345678.js'],
+      chunks: ['assets/main-abcdefgh.js', 'assets/shared-12345678.js'],
+    });
     const manifest = JSON.parse(String((bundle[MANIFEST] as Rolldown.OutputAsset).source));
     const stamped = Object.values(manifest)
       .flatMap((entry) => (entry as { immutableFiles?: Array<string> }).immutableFiles ?? [])
       .sort();
-    expect(stamped).toEqual(files);
+    expect(stamped).toEqual(files.files);
     expect(manifest['stable.js']).not.toHaveProperty('immutableFiles');
+  });
+
+  it('marks the CSS Vite names through a hashed asset template immutable', () => {
+    const bundle = fakeBundle();
+    const files = stampClientAssetCachePolicy(bundle, MANIFEST, [], HASHED_ASSET_NAMES);
+    expect(files).toEqual({
+      files: [
+        'assets/covered-abcdefgh.js',
+        'assets/main-12345678.css',
+        'assets/main-abcdefgh.js',
+        'assets/shared-12345678.js',
+      ],
+      chunks: [
+        'assets/covered-abcdefgh.js',
+        'assets/main-abcdefgh.js',
+        'assets/shared-12345678.js',
+      ],
+    });
+    const manifest = JSON.parse(String((bundle[MANIFEST] as Rolldown.OutputAsset).source));
+    expect(manifest['main.js'].immutableFiles).toEqual([
+      'assets/main-abcdefgh.js',
+      'assets/main-12345678.css',
+    ]);
+    expect(manifest['main.css'].immutableFiles).toEqual(['assets/main-12345678.css']);
+  });
+
+  it.each([
+    ['a template without a hash', 'assets/[name][extname]', []],
+    ['a template function', () => 'assets/[name]-[hash][extname]', []],
+    [
+      'an authored Cache-Control rule',
+      HASHED_ASSET_NAMES,
+      [{ pattern: '/assets/*.css', headers: [['Cache-Control', 'no-cache']] }],
+    ],
+  ] as const)('keeps CSS revalidating with %s', (_name, assetFileNames, headerRules) => {
+    const bundle = fakeBundle();
+    const files = stampClientAssetCachePolicy(
+      bundle,
+      MANIFEST,
+      headerRules as unknown as Parameters<typeof stampClientAssetCachePolicy>[2],
+      assetFileNames,
+    );
+    expect(files.files).not.toContain('assets/main-12345678.css');
+    const manifest = JSON.parse(String((bundle[MANIFEST] as Rolldown.OutputAsset).source));
+    expect(manifest).not.toHaveProperty(['main.css', 'immutableFiles']);
   });
 
   it('returns no files without a manifest', () => {
     const bundle = fakeBundle();
     delete bundle[MANIFEST];
-    expect(stampClientAssetCachePolicy(bundle, MANIFEST)).toEqual([]);
+    expect(stampClientAssetCachePolicy(bundle, MANIFEST)).toEqual({ files: [], chunks: [] });
   });
 
   it('preserves Vite fields when stamping a UTF-8 manifest asset', () => {

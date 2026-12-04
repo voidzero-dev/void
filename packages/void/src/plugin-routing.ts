@@ -26,6 +26,7 @@ import {
 } from './auth/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
+import type { ClientAssetCachePolicy } from './client-asset-manifest.ts';
 import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
@@ -523,7 +524,7 @@ export function routingPlugin(
   }
 
   // Immutable files stamped into the current client build's manifest.
-  let clientImmutableFiles: Array<string> = [];
+  let clientImmutable: ClientAssetCachePolicy = { files: [], chunks: [] };
 
   /**
    * The generated `_headers` text when this build can skip the Worker for its
@@ -595,13 +596,20 @@ export function routingPlugin(
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
       ],
       assetsDir,
-      immutableFiles: clientImmutableFiles,
+      immutableFiles: clientImmutable.files,
       serverPatterns:
         output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
           : undefined,
     };
-    const bypass = userHeaders ? null : resolveAssetWorkerBypass(facts);
+    // When the stylesheets do not fit the rule limits, the chunks alone still
+    // skip the Worker. It serves the stylesheets with the same immutable policy.
+    const bypass = userHeaders
+      ? null
+      : (resolveAssetWorkerBypass(facts) ??
+        (clientImmutable.chunks.length < clientImmutable.files.length
+          ? resolveAssetWorkerBypass({ ...facts, immutableFiles: clientImmutable.chunks })
+          : null));
     const runWorkerFirst = bypass?.runWorkerFirst ?? workerBuildRule;
     return {
       headers: bypass?.headers ?? null,
@@ -845,16 +853,17 @@ export function routingPlugin(
 
     generateBundle: {
       order: 'post',
-      handler(_output, bundle) {
+      handler(output, bundle) {
         const manifest = this.environment.config.build.manifest;
         if (this.environment.name === 'client') {
-          clientImmutableFiles = manifest
+          clientImmutable = manifest
             ? stampClientAssetCachePolicy(
                 bundle,
                 typeof manifest === 'string' ? manifest : '.vite/manifest.json',
                 compileOptions.headerRules,
+                output.assetFileNames,
               )
-            : [];
+            : { files: [], chunks: [] };
         }
       },
     },
