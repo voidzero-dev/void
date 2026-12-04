@@ -1,0 +1,125 @@
+# Void on workerd
+
+A Void app that runs on [workerd](https://github.com/cloudflare/workerd), the open source runtime of Cloudflare Workers, on your own machine. Nothing is deployed to Cloudflare, and no Cloudflare account is needed.
+
+`target: "workerd"` in [`void.config.ts`](./void.config.ts) makes `vp build` also write `.void/workerd/`, a directory that workerd serves as it is.
+
+> [!WARNING]
+> The `workerd` target is experimental. It relies on workerd features that workerd itself marks as experimental, and it is not intended for production use.
+
+The app has a server-rendered page (`@void/react`), static files in `public/`, API routes with validated input, a Durable Object (`void/durable`), KV (`void/kv`) and R2 (`void/storage`).
+
+## Run it
+
+Build the packages once from the repository root:
+
+```sh
+vp install
+vp run build
+```
+
+Then run the commands below in this directory, `playground/workerd-app`.
+
+### 1. Build
+
+```sh
+vp build
+```
+
+The build ends with `Wrote .void/workerd/`. The directory holds the config that workerd reads, the Worker and the static assets:
+
+```
+.void/workerd/
+├── wrangler.json
+├── worker/
+└── assets/
+```
+
+### 2. Start
+
+```sh
+vp run start
+```
+
+The script runs `workerd serve --experimental .void/workerd/` with the `workerd` of this playground's dev dependencies. workerd prints `Listening on http://localhost:8787`. Check first that no other process uses port 8787.
+
+### 3. Send requests
+
+In another terminal:
+
+```sh
+# API routes
+curl -i http://localhost:8787/api/health
+curl 'http://localhost:8787/api/echo/alice?q=1'
+
+# Server-rendered page, and a static file from public/
+curl http://localhost:8787/
+curl -i http://localhost:8787/hello.txt
+
+# Durable Object: each request adds 1 to the counter named "visits"
+curl -X POST http://localhost:8787/api/counter/visits
+curl -X POST http://localhost:8787/api/counter/visits
+
+# KV
+curl -X PUT -H 'content-type: application/json' -d '{"text":"hello","n":1}' http://localhost:8787/api/kv/greeting
+curl http://localhost:8787/api/kv/greeting
+
+# R2
+curl -X PUT -H 'content-type: text/plain' --data-binary 'file body' http://localhost:8787/api/files/notes.txt
+curl http://localhost:8787/api/files/notes.txt
+```
+
+The second `POST /api/counter/visits` answers `{"name":"visits","count":2}`.
+
+### 4. Stop
+
+Press Ctrl-C in the terminal that runs workerd. Ctrl-C stops workerd at once. To let it finish open requests first, send it `SIGTERM` instead (`kill -TERM <pid>`); it then exits with code 0.
+
+### 5. Rebuild and start again
+
+```sh
+vp build
+vp run start
+```
+
+The data is still there:
+
+```sh
+curl -X POST http://localhost:8787/api/counter/visits
+curl http://localhost:8787/api/kv/greeting
+curl http://localhost:8787/api/files/notes.txt
+```
+
+The counter answers `{"name":"visits","count":3}`, and the KV entry and the R2 object have the values stored before.
+
+workerd keeps the data of the Durable Object, KV and R2 in `.void/workerd/.wrangler/`. A build replaces `wrangler.json`, `worker/` and `assets/` and leaves that directory alone. Delete `.void/workerd/.wrangler/` to start again with no data.
+
+## Development
+
+`vp dev` and `vp preview` work as in any Void app: they run the app on the local Cloudflare runtime that Void starts, with data of their own in `.void/`.
+
+## Supported features
+
+| Feature               | In this app                                                  |
+| --------------------- | ------------------------------------------------------------ |
+| API routes            | `routes/api/health.ts`, `routes/api/echo/[name].ts`          |
+| Server-rendered pages | `pages/index.tsx`                                            |
+| Static assets         | `public/`, and the client files of the build                 |
+| Durable Objects       | `durable-objects/counter.ts`, `routes/api/counter/[name].ts` |
+| KV                    | `routes/api/kv/`                                             |
+| R2                    | `routes/api/files/`                                          |
+
+## Unsupported features
+
+A build of an app that uses one of these fails with a message that names the feature:
+
+- A database: `void/db`, a `db/` directory, or a PostgreSQL or MySQL database
+- Void-managed auth (`void/auth`)
+- A required server value in `env.ts`
+- Email (`void/email`, `email/`)
+- Cron jobs, queues, Workflows, Workers AI, image generation with Browser Run, and Sandboxes
+- Framework apps and `output: "static"`
+
+Other features, such as WebSocket routes, `void/live` and revalidation, have not been tried on workerd.
+
+`void deploy` does not deploy an app with this target: you run the build yourself.

@@ -1,0 +1,235 @@
+import { describe, expect, it } from 'vite-plus/test';
+import { deriveWorkerdConfig } from '../../src/workerd-config.ts';
+
+/** The `dist/ssr/wrangler.json` of an app with a Durable Object, KV and R2. */
+const built = {
+  durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }] },
+  migrations: [{ tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] }],
+  compatibility_flags: ['nodejs_als'],
+  compatibility_date: '2026-03-24',
+  main: 'index.js',
+  assets: {
+    binding: 'ASSETS',
+    not_found_handling: 'none',
+    run_worker_first: ['/**', '!/assets/pages-client-DgJiIKHV.js'],
+    directory: '../client',
+  },
+  kv_namespaces: [{ binding: 'KV', id: 'local' }],
+  r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+  name: 'playground-workerd-app',
+  no_bundle: true,
+  rules: [{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }],
+};
+
+const minimal = { name: 'app', main: 'index.js', no_bundle: true };
+
+describe('deriveWorkerdConfig', () => {
+  it('derives the config of a built app, in a stable field order', () => {
+    // Compared as text, because the order of the fields is part of the output.
+    expect(JSON.stringify(deriveWorkerdConfig(built), null, 2)).toBe(
+      JSON.stringify(
+        {
+          name: 'playground-workerd-app',
+          main: 'worker/index.js',
+          compatibility_date: '2026-03-24',
+          compatibility_flags: ['nodejs_als'],
+          no_bundle: true,
+          assets: {
+            binding: 'ASSETS',
+            directory: 'assets',
+            not_found_handling: 'none',
+            run_worker_first: ['/**', '!/assets/pages-client-DgJiIKHV.js'],
+          },
+          durable_objects: {
+            bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }],
+          },
+          migrations: [
+            { tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] },
+          ],
+          kv_namespaces: [{ binding: 'KV', id: 'local' }],
+          r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+        },
+        null,
+        2,
+      ),
+    );
+  });
+
+  it('writes the fields workerd reads without changing them', () => {
+    const fields = {
+      name: 'app',
+      compatibility_date: '2026-03-24',
+      compatibility_flags: ['nodejs_compat'],
+      no_bundle: true,
+      vars: { GREETING: 'hello', NESTED: { a: [1, 2] } },
+      durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room' }] },
+      migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
+      kv_namespaces: [{ binding: 'CACHE', id: 'cache-id', preview_id: 'preview' }],
+      r2_buckets: [{ binding: 'FILES', bucket_name: 'files', jurisdiction: 'eu' }],
+    };
+    const derived = deriveWorkerdConfig({ ...fields, main: 'index.js' });
+    expect(derived).toEqual({ ...fields, main: 'worker/index.js' });
+  });
+
+  it('does not change the config it reads, and shares no object with it', () => {
+    const input = structuredClone(built);
+    const derived = deriveWorkerdConfig(input);
+    expect(input).toEqual(built);
+    (derived.kv_namespaces as Array<{ id: string }>)[0].id = 'changed';
+    (derived.assets as { run_worker_first: Array<string> }).run_worker_first.push('/more');
+    expect(input).toEqual(built);
+  });
+
+  it.each([
+    ['index.js', 'worker/index.js'],
+    ['./index.js', 'worker/index.js'],
+    ['server/entry.mjs', 'worker/server/entry.mjs'],
+  ])('moves main %s into the worker directory', (main, expected) => {
+    expect(deriveWorkerdConfig({ ...minimal, main }).main).toBe(expected);
+  });
+
+  it.each([undefined, '', 42, '/abs/index.js', '../index.js', 'a/../../index.js'])(
+    'rejects main %j, which is not inside the Worker output',
+    (main) => {
+      expect(() => deriveWorkerdConfig({ ...minimal, main })).toThrow(
+        /^workerd: target: 'workerd' needs "main" in the Worker config to be a path inside the Worker output/,
+      );
+    },
+  );
+
+  it('points assets at the assets directory and keeps the other keys', () => {
+    const assets = {
+      base_path: '/app',
+      run_worker_first: true,
+      not_found_handling: 'single-page-application',
+      html_handling: 'drop-trailing-slash',
+      directory: '../client',
+      binding: 'FILES',
+    };
+    expect(deriveWorkerdConfig({ ...minimal, assets }).assets).toEqual({
+      ...assets,
+      directory: 'assets',
+    });
+    // An app without a client build still has the binding.
+    expect(deriveWorkerdConfig({ ...minimal, assets: { binding: 'ASSETS' } }).assets).toEqual({
+      binding: 'ASSETS',
+      directory: 'assets',
+    });
+    expect(deriveWorkerdConfig(minimal)).not.toHaveProperty('assets');
+  });
+
+  it('rejects assets keys that workerd does not read', () => {
+    expect(() =>
+      deriveWorkerdConfig({
+        ...minimal,
+        assets: { binding: 'ASSETS', directory: '../client', jurisdiction: 'eu' },
+      }),
+    ).toThrow(
+      `workerd: the Worker config field "assets.jurisdiction" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    );
+    expect(() => deriveWorkerdConfig({ ...minimal, assets: '../client' })).toThrow(
+      `needs "assets" in the Worker config to be an object`,
+    );
+  });
+
+  describe('rules', () => {
+    it.each([
+      [[{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }]],
+      [
+        [
+          { type: 'ESModule', globs: ['**/*.js'] },
+          { type: 'ESModule', globs: ['**/*.mjs'] },
+        ],
+      ],
+      [[]],
+    ])('drops %j, which workerd applies without a rule', (rules) => {
+      expect(deriveWorkerdConfig({ ...minimal, rules })).toEqual({
+        ...minimal,
+        main: 'worker/index.js',
+      });
+    });
+
+    it.each([
+      ['a CommonJS rule', true, [{ type: 'CommonJS', globs: ['**/*.js'] }]],
+      ['another glob', true, [{ type: 'ESModule', globs: ['**/*.js', '**/*.ts'] }]],
+      [
+        'a rule beside the default one',
+        true,
+        [built.rules[0], { type: 'Text', globs: ['**/*.md'] }],
+      ],
+      ['a rule with fallthrough', true, [{ ...built.rules[0], fallthrough: true }]],
+      ['a rule without globs', true, [{ type: 'ESModule' }]],
+      ['rules that are not a list', true, { type: 'ESModule', globs: ['**/*.js'] }],
+      ['a Worker that workerd would bundle', false, built.rules],
+      ['a config without no_bundle', undefined, built.rules],
+    ])('keeps the build from losing %s', (_title, noBundle, rules) => {
+      expect(() => deriveWorkerdConfig({ ...minimal, no_bundle: noBundle, rules })).toThrow(
+        `workerd: the Worker config field "rules" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      );
+    });
+  });
+
+  it('removes the settings of a deployment to Cloudflare', () => {
+    expect(
+      deriveWorkerdConfig({
+        ...minimal,
+        account_id: '0123456789abcdef',
+        workers_dev: false,
+        routes: [{ pattern: 'example.com/*', zone_name: 'example.com' }],
+        route: 'example.com/*',
+        observability: { enabled: true },
+        targetEnvironment: 'staging',
+      }),
+    ).toEqual({ ...minimal, main: 'worker/index.js' });
+  });
+
+  it.each([
+    ['d1_databases', [{ binding: 'DB', database_name: 'default', database_id: 'local' }]],
+    ['secrets', { required: ['API_TOKEN'] }],
+    ['queues', { producers: [{ queue: 'jobs', binding: 'JOBS' }] }],
+    ['triggers', { crons: ['* * * * *'] }],
+    ['workflows', [{ binding: 'FLOW', name: 'flow', class_name: 'Flow' }]],
+    ['ai', { binding: 'AI' }],
+    ['browser', { binding: 'BROWSER' }],
+    ['send_email', [{ name: 'SEND_EMAIL' }]],
+    ['containers', [{ class_name: 'SandboxV1' }]],
+    ['version_metadata', { binding: '__VOID_VERSION_METADATA' }],
+    ['limits', { cpu_ms: 50 }],
+    ['$schema', 'node_modules/wrangler/config-schema.json'],
+    ['not_a_wrangler_field', true],
+  ])('fails on %s, which no list classifies', (field, value) => {
+    expect(() => deriveWorkerdConfig({ ...minimal, [field]: value })).toThrow(
+      `workerd: the Worker config field "${field}" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    );
+  });
+
+  it('names every field it cannot write in one error', () => {
+    expect(() =>
+      deriveWorkerdConfig({
+        ...minimal,
+        d1_databases: [{ binding: 'DB' }],
+        account_id: '0123456789abcdef',
+        triggers: { crons: ['0 * * * *'] },
+        rules: [{ type: 'Text', globs: ['**/*.md'] }],
+        assets: { binding: 'ASSETS', jurisdiction: 'eu' },
+      }),
+    ).toThrow(
+      `workerd: the Worker config fields "d1_databases", "triggers", "rules", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
+    );
+  });
+
+  it('treats a field without a value as absent', () => {
+    expect(
+      deriveWorkerdConfig({
+        ...minimal,
+        secrets: undefined,
+        vars: undefined,
+        assets: { binding: 'ASSETS', jurisdiction: undefined, html_handling: undefined },
+      }),
+    ).toEqual({
+      ...minimal,
+      main: 'worker/index.js',
+      assets: { binding: 'ASSETS', directory: 'assets' },
+    });
+  });
+});

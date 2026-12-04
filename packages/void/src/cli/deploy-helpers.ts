@@ -169,6 +169,13 @@ export function getExitCode(error: unknown): number {
   return 1;
 }
 
+/** Why `void deploy` stops for `target: "workerd"`: the owner of such a build runs it. */
+export const WORKERD_DEPLOY_ERROR: string = [
+  "deploy: `void deploy` is not available with target: 'workerd'.",
+  'A workerd build has no deployment destination. Build the app, then serve the output yourself:',
+  '  workerd serve --experimental .void/workerd/',
+].join('\n');
+
 export function resolveDeployWranglerCompat(
   root: string,
   config: VoidConfig,

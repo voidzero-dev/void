@@ -295,14 +295,17 @@ Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/worker
 
 Deploy target runtime. Defaults to `"cloudflare"`.
 
-| Value          | Description                                               |
-| -------------- | --------------------------------------------------------- |
-| `"cloudflare"` | Cloudflare Workers (default), with full platform features |
-| `"node"`       | Node.js, using `@hono/node-server`                        |
-| `"bun"`        | Bun, using `Bun.serve()`                                  |
-| `"deno"`       | Deno, using `Deno.serve()`                                |
+| Value          | Description                                                                         |
+| -------------- | ----------------------------------------------------------------------------------- |
+| `"cloudflare"` | Cloudflare Workers (default), with full platform features                           |
+| `"node"`       | Node.js, using `@hono/node-server`                                                  |
+| `"bun"`        | Bun, using `Bun.serve()`                                                            |
+| `"deno"`       | Deno, using `Deno.serve()`                                                          |
+| `"workerd"`    | Standalone [workerd](../integrations/workerd.md) on your own machine (experimental) |
 
-Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
+The `"node"`, `"bun"`, and `"deno"` targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with one of these targets produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
+
+The `"workerd"` target builds the same Worker as `"cloudflare"` and also writes it to `.void/workerd/` for workerd to serve. It supports a subset of the Cloudflare features. See [workerd](../integrations/workerd.md).
 
 WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target.
 

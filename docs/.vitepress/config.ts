@@ -163,6 +163,7 @@ const integrationItems = [
   { text: 'Hono', link: '/integrations/hono' },
   { text: 'Cloudflare', link: '/integrations/cloudflare' },
   { text: 'Node.js / Bun / Deno', link: '/integrations/nodejs-bun-deno' },
+  { text: 'workerd', link: '/integrations/workerd' },
 ];
 
 const integrationLinks = {

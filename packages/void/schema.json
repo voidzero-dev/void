@@ -26,8 +26,8 @@
     },
     "target": {
       "type": "string",
-      "enum": ["cloudflare", "node", "bun", "deno"],
-      "description": "Deploy target runtime. Defaults to \"cloudflare\". Non-CF targets disable bindings (D1, KV, R2, AI) and produce a plain Hono app."
+      "enum": ["cloudflare", "node", "bun", "deno", "workerd"],
+      "description": "Deploy target runtime. Defaults to \"cloudflare\". \"node\", \"bun\" and \"deno\" disable bindings (D1, KV, R2, AI) and produce a plain Hono app. \"workerd\" (experimental) also writes a build that standalone workerd serves to .void/workerd/."
     },
     "output": {
       "type": "string",

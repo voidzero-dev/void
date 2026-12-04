@@ -281,6 +281,26 @@ describe('runDeploy project access', () => {
     },
   );
 
+  it('refuses an app built for standalone workerd once it has read the app configuration', async () => {
+    mockProjectLookup.mockResolvedValue([{ id: 'proj_1', slug: 'my-app', role: 'collaborator' }]);
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
+
+    const deployed = runDeploy(root, { platform: 'void', projectSlug: 'my-app' });
+    await expect(deployed).rejects.toThrow(
+      "deploy: `void deploy` is not available with target: 'workerd'.",
+    );
+    await expect(deployed).rejects.toThrow('workerd serve --experimental .void/workerd/');
+  });
+
+  it('checks project access before it refuses an app built for standalone workerd', async () => {
+    mockProjectLookup.mockResolvedValue([{ id: 'proj_1', slug: 'my-app', role: 'reader' }]);
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
+
+    await expect(runDeploy(root, { platform: 'void', projectSlug: 'my-app' })).rejects.toThrow(
+      'You have reader access to "my-app" and cannot deploy.',
+    );
+  });
+
   it.each(['collaborator', 'admin', 'owner', undefined])(
     'continues to app configuration for a saved project with role %s',
     async (role) => {

@@ -68,6 +68,8 @@ export function cloudflare(options: {
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
+  /** Called with the directories of the finished build. `workerDir` holds its `wrangler.json`. */
+  onBuildOutput?: (output: { workerDir: string; clientDir: string }) => void;
 }): Array<Plugin> {
   const root = process.cwd();
   const d1BindingName = options.d1BindingName ?? 'DB';
@@ -318,6 +320,7 @@ export function cloudflare(options: {
             cpSync(source, target, { recursive: true });
           }
         }
+        options.onBuildOutput?.({ workerDir: destination, clientDir: client });
       },
     },
   };

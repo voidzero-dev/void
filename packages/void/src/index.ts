@@ -89,6 +89,8 @@ import {
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
+import { workerdOutputPlugin, workerdTargetGuardPlugin } from './plugin-workerd-target.ts';
+import type { WorkerdBuildSource, WorkerdTargetFacts } from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
@@ -293,6 +295,27 @@ export function voidPlugin(options?: {
     );
   }
 
+  // `target: "workerd"` rearranges the Cloudflare build for standalone workerd. A build of an
+  // app that uses a feature workerd cannot run fails; dev and preview stay on Miniflare.
+  const workerdTargetGuard = (
+    readRequiredServerEnvKeys?: () => ReadonlyArray<string> | undefined,
+  ): Array<Plugin> =>
+    config.target === 'workerd'
+      ? [
+          workerdTargetGuardPlugin((): WorkerdTargetFacts => ({
+            framework: detected?.name,
+            output: config.output,
+            usesDatabase: bindings.needsD1,
+            hasDatabaseDirectory: existsSync(paths.dbDir),
+            dialect,
+            authEnabled,
+            usesEmail: bindings.needsEmail === true,
+            hasInboundEmail,
+            requiredServerEnvKeys: readRequiredServerEnvKeys?.() ?? [],
+          })),
+        ]
+      : [];
+
   // Server-only void/* imports (db, kv, ai, etc.) must not pull in
   // cloudflare:workers or node: builtins when bundled for the browser.
   // Resolve them to empty stubs in any client environment.
@@ -388,23 +411,26 @@ export function voidPlugin(options?: {
   // Class B/C: the framework's own adapter handles the CF worker build and dev
   // server. Void adds only its supporting plugins (see `createFrameworkPlugins`).
   if (detected && (detected.class === 'b' || detected.class === 'c')) {
-    return createFrameworkPlugins({
-      localD1,
-      root,
-      directCloudflareDestination,
-      bindings,
-      config,
-      dialect,
-      application,
-      bindingNames,
-      websocketRoutes,
-      liveConfig,
-      detected,
-      clientStubsPlugin,
-      serverRuntimeOptimizerPlugin,
-      devTriggerToken,
-      implicitDeployGuard,
-    });
+    return [
+      ...createFrameworkPlugins({
+        localD1,
+        root,
+        directCloudflareDestination,
+        bindings,
+        config,
+        dialect,
+        application,
+        bindingNames,
+        websocketRoutes,
+        liveConfig,
+        detected,
+        clientStubsPlugin,
+        serverRuntimeOptimizerPlugin,
+        devTriggerToken,
+        implicitDeployGuard,
+      }),
+      ...workerdTargetGuard(),
+    ];
   }
 
   // Remote mode — use platform proxy for D1/KV/R2 instead of local miniflare.
@@ -1023,6 +1049,7 @@ export function voidPlugin(options?: {
         }),
       }),
       implicitDeployGuard,
+      ...workerdTargetGuard(),
     ];
   }
 
@@ -1146,6 +1173,7 @@ export function voidPlugin(options?: {
 
   const ssrEntry = validateSsrEntry(root, paths);
   const hasPages = existsSync(paths.pagesDir);
+  let workerdBuildSource: WorkerdBuildSource | undefined;
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
 
@@ -1308,8 +1336,18 @@ export function voidPlugin(options?: {
           | undefined;
         clientRoutes?.api.finalizeCloudflareAssets(clientDir, environment.config.build.assetsDir);
       },
+      onBuildOutput(output) {
+        workerdBuildSource = output;
+      },
     }),
     prerenderPlugin(root, config),
+    // After the plugins above, whose `buildApp` hooks complete `dist/`.
+    ...(config.target === 'workerd'
+      ? [
+          ...workerdTargetGuard(() => envSchemaFacts?.requiredServerKeys),
+          workerdOutputPlugin(root, () => workerdBuildSource),
+        ]
+      : []),
     implicitDeployGuard,
     workerMinifyPlugin,
   ];

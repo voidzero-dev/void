@@ -90,6 +90,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Meta framework integration                              | `docs/integrations/frameworks/*.md`                                                       |
 | Coding agent setup                                      | `docs/integrations/agents.md`                                                             |
 | Node.js / Bun / Deno targets                            | `docs/integrations/nodejs-bun-deno.md`                                                    |
+| Standalone workerd target (experimental)                | `docs/integrations/workerd.md`                                                            |
 | ORMs and external databases                             | `docs/guide/database.md`                                                                  |
 | Project structure and conventions                       | `docs/reference/structure.md`                                                             |
 | Resource/binding inference                              | `docs/reference/resource-inference.md`                                                    |

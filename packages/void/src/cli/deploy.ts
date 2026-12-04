@@ -20,6 +20,7 @@ import {
   resolveStaticDeployPreset,
   getGitCommit,
   resolveStaticBuildCommand,
+  WORKERD_DEPLOY_ERROR,
 } from './deploy-helpers.ts';
 import { runFrameworkDeploy } from './deploy-managed-framework.ts';
 import { runFullDeploy } from './deploy-managed-full.ts';
@@ -313,6 +314,9 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
+      if (voidConfig.target === 'workerd') {
+        throw new Error(WORKERD_DEPLOY_ERROR);
+      }
 
       let preset = resolveStaticDeployPreset(root, voidConfig, options);
       // Check for known framework after static overrides.
