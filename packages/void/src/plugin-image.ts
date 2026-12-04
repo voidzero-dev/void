@@ -326,7 +326,7 @@ export function imagePlugin(
         if (
           this.environment?.mode === 'dev' &&
           viteConfig?.server?.fs &&
-          !isFileLoadingAllowed(viteConfig, normalizePath(file))
+          !isFileLoadingAllowed(this.environment.config, normalizePath(file))
         ) {
           throw Object.assign(new Error(`Denied ID ${id}`), { code: 'ERR_DENIED_ID', id });
         }
