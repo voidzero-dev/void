@@ -1,17 +1,28 @@
 import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'pathslash';
+import { analyzeApplicationBindings } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
-import { generateVoidAuthDatabaseModule, generateVoidAuthDrizzleSchema } from '../auth/drizzle.ts';
-import { getDatabaseAuthDateType, getDatabaseCasing, readConfig } from '../config.ts';
+import {
+  getDatabaseAuthDateType,
+  getDatabaseCasing,
+  getDatabaseDialect,
+  readConfig,
+} from '../config.ts';
+import type { VoidConfig } from '../config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { loadLocalEnv } from '../shared/env.ts';
-import { generateAuthTypes } from './auth-types.ts';
+import { generateAuthTypes, syncAuthTypesFile } from './auth-types.ts';
 import { generateBindingTypes } from './binding-types.ts';
 import { generateDbDts } from './db-types.ts';
 import { findEnvFileForPaths, generateEnvTypes } from './env-types.ts';
-import { ensureProjectTsconfig } from './project-tsconfig.ts';
+import {
+  AUTH_SCHEMA_FILE,
+  ensureDrizzleSchemaAliases,
+  ensureProjectTsconfig,
+  syncAuthTypesInProjectTsconfig,
+} from './project-tsconfig.ts';
 import { generateQueueTypes } from './queue-types.ts';
 import { generateRouteTypes } from './route-types.ts';
 import { writeFileIfChanged } from './write-if-changed.ts';
@@ -39,6 +50,43 @@ function removeGeneratedFile(outDir: string, fileName: string, removed: Array<st
   }
   rmSync(filePath, { force: true });
   removed.push(join('.void', fileName));
+}
+
+async function generateProjectAuthSchema(
+  root: string,
+  config: VoidConfig,
+  authConfigPath: string | null,
+): Promise<string> {
+  const { generateVoidAuthDrizzleSchema } = await import('../auth/drizzle.ts');
+  const authRuntime = {
+    dialect: getDatabaseDialect(config),
+    authDateType: getDatabaseAuthDateType(config),
+    providers: config.auth?.providers ?? null,
+    userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)),
+  };
+  const env = { ...loadLocalEnv(root), ...process.env };
+  return generateVoidAuthDrizzleSchema(authRuntime, env);
+}
+
+/** Drizzle Kit needs the auth tables and schema aliases, even when a framework owns the routes. */
+export async function prepareAdditionalAuthSchemas(
+  root: string,
+): Promise<Array<string> | undefined> {
+  const config = readConfig(root);
+  const { paths, authConfigPath, authEnabled } = analyzeApplicationBindings(root, { config });
+  const outDir = join(root, '.void');
+  const schemaPath = join(outDir, AUTH_SCHEMA_FILE);
+  // Vite resolves the project's tsconfig chain while evaluating auth.ts.
+  ensureDrizzleSchemaAliases(root, paths, discoverSchema(root, paths) !== null);
+  if (authEnabled) {
+    writeFileIfChanged(schemaPath, await generateProjectAuthSchema(root, config, authConfigPath));
+  } else {
+    rmSync(schemaPath, { force: true });
+    rmSync(join(outDir, 'better-auth-db.ts'), { force: true });
+  }
+  syncAuthTypesFile(authConfigPath, outDir);
+  syncAuthTypesInProjectTsconfig(root);
+  return authEnabled ? [schemaPath] : undefined;
 }
 
 export async function prepareProject(root: string): Promise<PrepareProjectResult> {
@@ -119,18 +167,14 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   }
 
   if (authEnabled) {
-    const authRuntime = {
-      dialect,
-      authDateType: getDatabaseAuthDateType(config),
-      providers: config.auth?.providers ?? null,
-      userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)),
-    };
-    const env = { ...loadLocalEnv(root), ...process.env };
-    const schemaPath = join(outDir, 'better-auth-schema.ts');
+    const schemaPath = join(outDir, AUTH_SCHEMA_FILE);
+    const { generateVoidAuthDatabaseModule } = await import('../auth/drizzle.ts');
     const databasePath = join(outDir, 'better-auth-db.ts');
     const drizzleAdapterPath = fileURLToPath(import.meta.resolve('better-auth/adapters/drizzle'));
 
-    if (writeFileIfChanged(schemaPath, generateVoidAuthDrizzleSchema(authRuntime, env))) {
+    if (
+      writeFileIfChanged(schemaPath, await generateProjectAuthSchema(root, config, authConfigPath))
+    ) {
       written.push(join('.void', 'better-auth-schema.ts'));
     }
     if (

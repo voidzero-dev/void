@@ -21,6 +21,35 @@ export type ProjectTsconfig = {
   };
 };
 
+function schemaAliases(outDir: string, paths: ProjectPaths) {
+  const schemaDir = relative(outDir, paths.schemaDir);
+  const isDir = existsSync(paths.schemaDir) && !existsSync(paths.schemaFile);
+  const schemaFile = isDir ? `${schemaDir}/index.ts` : relative(outDir, paths.schemaFile);
+  return { '@schema': [schemaFile], '@schema/*': [`${schemaDir}/*`] };
+}
+
+/** Update only the aliases needed to load Drizzle schemas. The app's tsconfig may extend this file. */
+export function ensureDrizzleSchemaAliases(
+  root: string,
+  paths: ProjectPaths,
+  hasSchema: boolean,
+): void {
+  const outDir = join(root, '.void');
+  const tsconfigPath = join(outDir, 'tsconfig.json');
+  const tsconfig: ProjectTsconfig = existsSync(tsconfigPath)
+    ? (JSON.parse(readFileSync(tsconfigPath, 'utf8')) as ProjectTsconfig)
+    : { files: [] };
+  if (hasSchema) {
+    const compilerOptions = (tsconfig.compilerOptions ??= {});
+    Object.assign((compilerOptions.paths ??= {}), schemaAliases(outDir, paths));
+  } else {
+    delete tsconfig.compilerOptions?.paths?.['@schema'];
+    delete tsconfig.compilerOptions?.paths?.['@schema/*'];
+  }
+  syncAuthSchemaPath(tsconfig, outDir);
+  writeFileIfChanged(tsconfigPath, JSON.stringify(tsconfig, null, 2) + '\n');
+}
+
 /**
  * Build the generated .void/tsconfig.json contents. Lists the generated
  * declaration files so TypeScript discovers them via the `files` field
@@ -69,13 +98,7 @@ export function createProjectTsconfig(
     }
 
     if (hasSchema) {
-      const isDir = existsSync(pathsConfig.schemaDir) && !existsSync(pathsConfig.schemaFile);
-
-      // Paths are relative to .void/ (where this tsconfig lives), so use ../
-      const schemaRel = relative(outDir, pathsConfig.schemaDir);
-      const schemaFileRel = relative(outDir, pathsConfig.schemaFile);
-      paths['@schema'] = [isDir ? `${schemaRel}/index.ts` : schemaFileRel];
-      paths['@schema/*'] = [`${schemaRel}/*`];
+      Object.assign(paths, schemaAliases(outDir, pathsConfig));
     }
 
     tsconfig.compilerOptions = { paths };
