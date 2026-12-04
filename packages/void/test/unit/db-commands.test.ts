@@ -368,6 +368,58 @@ describe('void db drizzle-kit subprocesses', () => {
       'local',
     );
   });
+
+  it('includes generated Better Auth tables in SQLite push', async () => {
+    const root = createDrizzleProjectRoot();
+    writeFileSync(
+      join(root, 'void.json'),
+      JSON.stringify({ auth: { providers: ['email'] } }, null, 2),
+    );
+
+    await runDbCommand(root, { action: 'push' });
+
+    const config = JSON.parse(readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'));
+    expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
+    expect(mockExecFileSync).toHaveBeenCalledOnce();
+    const [, args] = mockExecFileSync.mock.calls[0];
+    expect(args).toContain('push');
+    expect(readFileSync(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
+      'sqliteTable("user"',
+    );
+  });
+
+  it('includes generated Better Auth tables in PostgreSQL push', async () => {
+    const root = createDrizzleProjectRoot();
+    writeFileSync(
+      join(root, 'void.json'),
+      JSON.stringify({ database: { dialect: 'pg' }, auth: { providers: ['email'] } }, null, 2),
+    );
+    writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://user:secret@localhost:5432/app\n');
+
+    let seenSchema: unknown;
+    mockExecFileSync.mockImplementation((_command, args) => {
+      const configIdx = (args as Array<string>).indexOf('--config');
+      const configPath = (args as Array<string>)[configIdx + 1];
+      seenSchema = JSON.parse(readFileSync(configPath, 'utf8')).schema;
+      return undefined;
+    });
+
+    await runDbCommand(root, { action: 'push' });
+
+    expect(mockExecFileSync).toHaveBeenCalledOnce();
+    expect(seenSchema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
+  });
+
+  it('stops before running drizzle-kit push when auth.ts fails to load', async () => {
+    const root = createDrizzleProjectRoot();
+    writeFileSync(
+      join(root, 'auth.ts'),
+      "import type { VoidAuthConfig } from 'void/auth';\nthrow new Error('broken auth config');\nexport default {} satisfies VoidAuthConfig;\n",
+    );
+
+    await expect(runDbCommand(root, { action: 'push' })).rejects.toThrow('broken auth config');
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
 });
 
 describe('void db reset', () => {

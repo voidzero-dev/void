@@ -188,6 +188,23 @@ describe('withPrivateDrizzleConfig', () => {
       expect(existsSync(config)).toBe(true);
     },
   );
+
+  it('includes additionalSchemas alongside the application schema', () => {
+    const authSchema = join(root, '.void', 'better-auth-schema.ts');
+    mkdirSync(dirname(authSchema), { recursive: true });
+    writeFileSync(authSchema, 'export const user = {};');
+
+    withPrivateDrizzleConfig(
+      root,
+      dbUrl,
+      'postgresql',
+      (configPath) => {
+        const config = JSON.parse(readFileSync(configPath, 'utf8'));
+        expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
+      },
+      { additionalSchemas: [authSchema] },
+    );
+  });
 });
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));

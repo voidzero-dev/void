@@ -86,12 +86,16 @@ export function withPrivateDrizzleConfig<T>(
   dbUrl: string,
   dialect: DrizzleDialect,
   run: (configPath: string) => T,
+  options?: { additionalSchemas?: Array<string> },
 ): T {
   removeProjectDrizzleConfigWithUrl(root);
   const dir = mkdtempSync(join(tmpdir(), 'void-drizzle-'));
   process.on('SIGINT', noop);
   try {
-    const configPath = writeDrizzleConfig(root, dbUrl, dialect, { outDir: dir });
+    const configPath = writeDrizzleConfig(root, dbUrl, dialect, {
+      additionalSchemas: options?.additionalSchemas,
+      outDir: dir,
+    });
     return run(configPath);
   } finally {
     process.off('SIGINT', noop);
