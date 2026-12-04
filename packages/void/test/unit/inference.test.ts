@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import { inferBindingsFromSource, mergeBindings } from '../../src/inference/walk.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
@@ -27,7 +30,6 @@ const MODULE_BINDINGS = [
   ['void/sandbox', 'needsSandbox'],
   ['void/email', 'needsEmail'],
   ['void/live', 'needsLive'],
-  ['void/image', 'needsBrowser'],
 ] as const;
 
 describe('inferBindingsFromSource', () => {
@@ -360,6 +362,54 @@ describe('inferBindingsFromSource', () => {
   });
 });
 
+describe('inferBindingsFromSource image generation', () => {
+  const needsBrowser = (code: string): boolean | undefined =>
+    inferBindingsFromSource(code, 'route.tsx').needsBrowser;
+  const runtimeExports = (path: string): Array<string> => {
+    const file = fileURLToPath(new URL(path, import.meta.url));
+    return parseSync(file, readFileSync(file, 'utf8')).module.staticExports.flatMap((item) =>
+      item.entries.flatMap(({ exportName, isType }) =>
+        !isType && exportName.kind === 'Name' && exportName.name ? [exportName.name] : [],
+      ),
+    );
+  };
+
+  it('infers Browser Run from every image generation export of void/image', () => {
+    const generation = runtimeExports('../../src/runtime/image/generate/index.ts');
+    const optimization = runtimeExports('../../src/runtime/image/optimize/index.ts');
+    expect(generation).toContain('ImageResponse');
+    expect(optimization).toContain('getImageProps');
+    for (const name of generation) {
+      expect(needsBrowser(`import { ${name} } from 'void/image';`), name).toBe(true);
+    }
+    for (const name of optimization) {
+      expect(needsBrowser(`import { ${name} } from 'void/image';`), name).toBe(false);
+    }
+  });
+
+  it.each([
+    "import { OgImageResponse as Card } from 'void/image';",
+    "import { getImageProps, renderImage } from 'void/image';",
+    "import * as image from 'void/image';\nexport const GET = () => new image.ImageResponse('');",
+    "export { renderOgImage as GET } from 'void/image';",
+    "export * from 'void/image';",
+    "const load = () => import('void/image');",
+  ])('detects %s', (code) => {
+    expect(needsBrowser(code)).toBe(true);
+  });
+
+  it.each([
+    "import { getImageProps } from 'void/image';",
+    "import type { ImageResponse } from 'void/image';",
+    "import { type renderImage, defaultLoader } from 'void/image';",
+    "export type { RenderImageOptions } from 'void/image';",
+    "import 'void/image';",
+    "import * as image from 'void/image';\nimage.getImageProps({ src: '/a.png', alt: '' });",
+  ])('ignores %s', (code) => {
+    expect(needsBrowser(code)).toBe(false);
+  });
+});
+
 describe('inferBindingsFromSource image usage', () => {
   const usesImage = (code: string): boolean | undefined =>
     inferBindingsFromSource(code, 'view.tsx').usesImageOptimizer;
@@ -424,6 +474,9 @@ describe('inferBindingsFromSource image usage', () => {
     "import * as Next from 'next/image';\nexport type Props = Next.ImageProps;",
     "import Image from 'next/legacy/image';",
     "import Image from '@void/vue/image';",
+    // Sources named like `Object.prototype` members are ordinary packages.
+    "import { Image } from 'constructor';",
+    "export { getImageProps } from 'toString';",
   ])('ignores %s', (code) => {
     expect(usesImage(code)).toBe(false);
   });

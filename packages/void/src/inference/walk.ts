@@ -49,26 +49,42 @@ const IMAGE_ADAPTER_SOURCES = new Set(['@void/react', '@void/vue', '@void/svelte
 const IMAGE_EXPORT_NAMES = new Set(['Image', 'getImageProps']);
 const REACT_IMAGE_EXPORTS: ReadonlySet<string> = new Set(['default', 'Image', 'getImageProps']);
 /** Exports that render through the optimizer, per image subpath. */
-const IMAGE_SUBPATH_EXPORTS: Record<string, ReadonlySet<string>> = {
-  '@void/react/image': REACT_IMAGE_EXPORTS,
+const IMAGE_SUBPATH_EXPORTS = new Map<string, ReadonlySet<string>>([
+  ['@void/react/image', REACT_IMAGE_EXPORTS],
   // Void apps migrating from Next.js alias it to `@void/react/image`.
-  'next/image': REACT_IMAGE_EXPORTS,
-  // The other `void/image` exports are loader and config helpers.
-  'void/image': new Set(['getImageProps']),
-};
+  ['next/image', REACT_IMAGE_EXPORTS],
+  // The other `void/image` exports are loader and config helpers, or image generation.
+  ['void/image', new Set(['getImageProps'])],
+]);
+/** `void/image` exports that render with Browser Run, the default image renderer. */
+const IMAGE_GENERATION_EXPORTS: ReadonlySet<string> = new Set([
+  'ImageResponse',
+  'OgImageResponse',
+  'renderImage',
+  'renderOgImage',
+]);
 
 function imageExportNames(source: string): ReadonlySet<string> | undefined {
-  return IMAGE_ADAPTER_SOURCES.has(source) ? IMAGE_EXPORT_NAMES : IMAGE_SUBPATH_EXPORTS[source];
+  return IMAGE_ADAPTER_SOURCES.has(source) ? IMAGE_EXPORT_NAMES : IMAGE_SUBPATH_EXPORTS.get(source);
+}
+
+function imageGenerationExportNames(source: string): ReadonlySet<string> | undefined {
+  return source === 'void/image' ? IMAGE_GENERATION_EXPORTS : undefined;
 }
 
 /**
- * Whether the module imports or re-exports an image export by name, or reads
- * one from a namespace import. Type-only specifiers never count, and neither
- * does a bare side-effect import or a star re-export of a whole adapter.
+ * Whether the module imports or re-exports one of the `exportNames` of a
+ * source by name, or reads one from a namespace import. Type-only specifiers
+ * never count, and neither does a bare side-effect import or a star re-export
+ * of a whole adapter.
  */
-function usesImageExports(parsed: ReturnType<typeof parseSync>, code: string): boolean {
+function usesImageExports(
+  parsed: ReturnType<typeof parseSync>,
+  code: string,
+  exportNames: (source: string) => ReadonlySet<string> | undefined,
+): boolean {
   for (const item of parsed.module.staticImports) {
-    const names = imageExportNames(item.moduleRequest.value);
+    const names = exportNames(item.moduleRequest.value);
     if (!names) {
       continue;
     }
@@ -96,8 +112,12 @@ function usesImageExports(parsed: ReturnType<typeof parseSync>, code: string): b
   }
   for (const item of parsed.module.staticExports) {
     for (const entry of item.entries) {
-      const names = entry.moduleRequest ? imageExportNames(entry.moduleRequest.value) : undefined;
-      if (!names || entry.isType) {
+      if (!entry.moduleRequest || entry.isType) {
+        continue;
+      }
+      const source = entry.moduleRequest.value;
+      const names = exportNames(source);
+      if (!names) {
         continue;
       }
       const { kind, name } = entry.importName;
@@ -105,10 +125,8 @@ function usesImageExports(parsed: ReturnType<typeof parseSync>, code: string): b
         return true;
       }
       // `export * from '@void/react/image'` re-exports only image APIs.
-      if (
-        (kind === 'All' || kind === 'AllButDefault') &&
-        !IMAGE_ADAPTER_SOURCES.has(entry.moduleRequest!.value)
-      ) {
+      // `export * from 'void/image'` also re-exports image generation.
+      if ((kind === 'All' || kind === 'AllButDefault') && !IMAGE_ADAPTER_SOURCES.has(source)) {
         return true;
       }
     }
@@ -198,13 +216,13 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
       case 'void/live':
         result.needsLive = true;
         break;
-      // The default image renderer is Browser Run. Whether a call passes another
-      // renderer is only known at runtime, so the import alone decides.
+      // Static references are checked per specifier in `usesImageExports`:
+      // image generation renders with Browser Run, the default renderer, since
+      // whether a call passes another renderer is only known at runtime. A
+      // literal dynamic import may read any export.
       case 'void/image':
-        result.needsBrowser = true;
-        // Static references are checked per specifier in `usesImageExports`;
-        // a literal dynamic import may read any export.
         if (dynamic) {
+          result.needsBrowser = true;
           result.usesImageOptimizer = true;
         }
         break;
@@ -234,8 +252,11 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     }
   }
 
-  if (usesImageExports(parsed, code)) {
+  if (usesImageExports(parsed, code, imageExportNames)) {
     result.usesImageOptimizer = true;
+  }
+  if (usesImageExports(parsed, code, imageGenerationExportNames)) {
+    result.needsBrowser = true;
   }
 
   function recordBinding(name: string | undefined): void {
