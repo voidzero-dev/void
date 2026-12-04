@@ -321,6 +321,17 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
       vectorize: [{ binding: 'VECTORS', index_name: 'vectors' }],
       browser: { binding: 'BROWSER' },
       images: { binding: 'IMAGES' },
+      flagship: [{ binding: 'FLAGS', app_id: 'flagship-app', remote: true }],
+      ai_search: [{ binding: 'SEARCH', instance_name: 'my-search' }],
+      ai_search_namespaces: [{ binding: 'SEARCHES', namespace: 'my-searches' }],
+      artifacts: [{ binding: 'ARTIFACTS', namespace: 'my-artifacts' }],
+      k2: [{ binding: 'EVENTS', stream: 'k2-stream' }],
+      media: { binding: 'MEDIA' },
+      mtls_certificates: [{ binding: 'CERTIFICATE', certificate_id: 'certificate-id' }],
+      secrets_store_secrets: [
+        { binding: 'STORED_SECRET', store_id: 'store-id', secret_name: 'shared-secret' },
+      ],
+      vpc_services: [{ binding: 'PRIVATE_API', service_id: 'service-id' }],
       worker_loaders: [{ binding: 'LOADER' }],
       dispatch_namespaces: [
         {
@@ -498,6 +509,20 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
         { name: 'VECTORS', type: 'vectorize', index_name: 'vectors' },
         { name: 'BROWSER', type: 'browser' },
         { name: 'IMAGES', type: 'images' },
+        { name: 'FLAGS', type: 'flagship', app_id: 'flagship-app' },
+        { name: 'SEARCH', type: 'ai_search', instance_name: 'my-search' },
+        { name: 'SEARCHES', type: 'ai_search_namespace', namespace: 'my-searches' },
+        { name: 'ARTIFACTS', type: 'artifacts', namespace: 'my-artifacts' },
+        { name: 'EVENTS', type: 'k2', stream: 'k2-stream' },
+        { name: 'MEDIA', type: 'media' },
+        { name: 'CERTIFICATE', type: 'mtls_certificate', certificate_id: 'certificate-id' },
+        {
+          name: 'STORED_SECRET',
+          type: 'secrets_store_secret',
+          store_id: 'store-id',
+          secret_name: 'shared-secret',
+        },
+        { name: 'PRIVATE_API', type: 'vpc_service', service_id: 'service-id' },
         { name: 'LOADER', type: 'worker_loader' },
         {
           name: 'DISPATCH',
@@ -1363,7 +1388,7 @@ serialIt.each([
             ? 'Scheduler-managed'
             : mode === 'explicit secret collision'
               ? 'invalid explicit value or binding'
-              : 'binding BAD',
+              : 'Cloudflare binding BAD cannot be uploaded with pinned secrets.',
       );
       expect(fetch).not.toHaveBeenCalled();
       expect(runCf).not.toHaveBeenCalled();
