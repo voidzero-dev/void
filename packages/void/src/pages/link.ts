@@ -139,7 +139,7 @@ type ActiveMatch = 'current' | 'ancestor' | undefined;
  * segment, except for `/`, comparing only the path, but only an exact match is
  * current (`aria-current`).
  */
-function matchActive(current: URL, target: URL, match: LinkActiveMatch): ActiveMatch {
+function matchActive(current: URL, target: LinkTarget, match: LinkActiveMatch): ActiveMatch {
   const currentPath = decodePagePath(current.pathname);
   const linkPath = decodePagePath(target.pathname);
   if (linkPath === currentPath) {
@@ -164,7 +164,7 @@ function matchActive(current: URL, target: URL, match: LinkActiveMatch): ActiveM
 function matchPending(
   navigation: NavigationState | null | undefined,
   method: NavigationMethod,
-  target: URL,
+  target: LinkTarget,
 ): boolean {
   const destination = navigation?.location;
   return Boolean(
@@ -304,8 +304,30 @@ function hasQueryParams(current: URLSearchParams, params: URLSearchParams): bool
   return true;
 }
 
+type LinkTarget = Pick<URL, 'protocol' | 'host' | 'pathname' | 'search' | 'hash' | 'searchParams'>;
+
+const EMPTY_SEARCH_PARAMS = new URLSearchParams();
+
+/**
+ * A root-relative path that the URL parser keeps as is: no query, hash, dot segment,
+ * backslash, percent escape or character from the path percent-encode set.
+ */
+const VERBATIM_PATH = /^\/(?!\/)[\w\-.~!$&'()*+,;=:@/]*$/;
+const DOT_SEGMENT = /(?:^|\/)\.{1,2}(?:\/|$)/;
+
 /** Resolves `href` against `base`, or returns `null` for a malformed or other-origin href. */
-function resolveSameOrigin(href: string, base: URL): URL | null {
+function resolveSameOrigin(href: string, base: URL): LinkTarget | null {
+  // Pages render many Links; most are plain paths whose parsed pathname is the href itself.
+  if (VERBATIM_PATH.test(href) && !DOT_SEGMENT.test(href)) {
+    return {
+      protocol: base.protocol,
+      host: base.host,
+      pathname: href,
+      search: '',
+      hash: '',
+      searchParams: EMPTY_SEARCH_PARAMS,
+    };
+  }
   let target: URL;
   try {
     target = new URL(href, base);

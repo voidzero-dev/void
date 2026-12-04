@@ -242,6 +242,42 @@ describe('linkActiveAttributes', () => {
     expect(attributes('/', { href: 'http://app.test/' })).toEqual({});
   });
 
+  it.each([
+    '/a/b',
+    '/a/b.html',
+    '/.well-known/a',
+    '/a/./b',
+    '/a/../b',
+    '/a/.',
+    '/a/..',
+    '/a//b',
+    String.raw`/a\b`,
+    '/a\tb',
+    '/a b',
+    '/a^b',
+    '/a%2e%2E/b',
+    "/~a-b_c:d@e;f=g,h+i*j(k)'l!m$n&o",
+  ])('resolves the path %j the way the URL parser does', (href) => {
+    const resolved = new URL(href, 'https://app.test/start');
+    expect(attributes(resolved.pathname, { href })).toEqual(page);
+    expect(attributes(`${resolved.pathname}x`, { href })).toEqual({});
+  });
+
+  it.each(Array.from({ length: 0x7f - 0x20 }, (_, index) => String.fromCharCode(0x20 + index)))(
+    'resolves a path containing %j the way the URL parser does',
+    (character) => {
+      for (const href of [`/a${character}b`, `/${character}`, `/a/${character}${character}/b`]) {
+        const resolved = URL.parse(href, 'https://app.test/start');
+        if (resolved?.host !== 'app.test') {
+          expect(attributes('/', { href })).toEqual({});
+          continue;
+        }
+        expect(attributes(resolved.pathname + resolved.search, { href })).toEqual(page);
+        expect(attributes(`${resolved.pathname}x`, { href })).toEqual({});
+      }
+    },
+  );
+
   it('uses the request origin when the SSR page URL is relative', () => {
     vi.stubGlobal('window', undefined);
     const router = createSsrRouter('/users?view=all', {}, 'https://app.test/users?view=all');
