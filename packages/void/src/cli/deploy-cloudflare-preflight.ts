@@ -741,6 +741,8 @@ export async function preflightCloudflareWorker(input: {
       authEnabled,
       needsAI,
       aiBindingName: source.aiBindingName,
+      needsImages: source.needsImages,
+      imagesBindingName: source.imagesBindingName,
       inferredBrowserBinding: source.inferredBrowserBinding,
       expectedCrons,
       expectedContainers: reconstructExpectedContainers(
