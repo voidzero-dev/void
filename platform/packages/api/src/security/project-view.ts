@@ -343,7 +343,6 @@ const BUDGET_CAUSES = [
   'project_reserve',
   'platform_reserve',
 ] as const;
-export type SecurityBudgetCause = (typeof BUDGET_CAUSES)[number];
 
 export type SecurityScanView = ReturnType<typeof securityScanView>;
 

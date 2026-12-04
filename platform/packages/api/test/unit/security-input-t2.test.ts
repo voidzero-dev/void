@@ -8,7 +8,7 @@ import { buildSecurityScanInput } from '../../src/security/input/build.ts';
 import type { SecurityInputPlan } from '../../src/security/input/build.ts';
 import { bundleSources, sha256Hex } from '../../src/security/input/t2.ts';
 import type { SecurityModuleFile } from '../../src/security/input/t2.ts';
-import { tarChunks } from '../../src/security/input/tar.ts';
+import { tarStream } from '../../src/security/input/tar.ts';
 
 // Split so the test runner does not read these as the test file's own source map.
 const MAP_URL = `//# sourceMapping${''}URL=`;
@@ -46,15 +46,10 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function unpack(chunks: Array<Uint8Array>): Promise<Map<string, string>> {
+async function unpack(chunks: AsyncIterable<Uint8Array>): Promise<Map<string, string>> {
   const dir = await mkdtemp(join(tmpdir(), 'scan-input-'));
   dirs.push(dir);
-  await extractTar(
-    (async function* () {
-      yield* chunks;
-    })(),
-    { dest: dir, allowedRoots: ['task.json', 'input', 'memory'] },
-  );
+  await extractTar(chunks, { dest: dir, allowedRoots: ['task.json', 'input', 'memory'] });
   const out = new Map<string, string>();
   const walk = async (folder: string) => {
     for (const entry of await readdir(folder, { withFileTypes: true })) {
@@ -130,7 +125,7 @@ const MIB = 1024 * 1024;
 describe('buildSecurityScanInput', () => {
   it('builds a first full scan the runner unpacks', async () => {
     const built = buildSecurityScanInput(plan());
-    const files = await unpack([...tarChunks(built.entries)]);
+    const files = await unpack(tarStream(built.entries));
     expect([...files.keys()].sort()).toEqual([
       'input/node_modules/react-dom/server.edge.js',
       'input/src/routes/users.tsx',
@@ -173,7 +168,7 @@ describe('buildSecurityScanInput', () => {
     );
     expect(built.tier).toBe('built_diff');
     expect(built.focus).toEqual(['src/routes/users.tsx', '_assets/assets/app.js']);
-    const files = await unpack([...tarChunks(built.entries)]);
+    const files = await unpack(tarStream(built.entries));
     expect(files.get('input/src/routes/users.tsx')).toContain('[REDACTED:STRIPE]');
     expect(files.get('input/_assets/assets/app.js')).toBe('fetch("/api?token=[REDACTED:STRIPE]")');
     for (const text of files.values()) {

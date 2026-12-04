@@ -117,18 +117,6 @@ function entryChunks(entry: TarEntry): Array<Uint8Array<ArrayBuffer>> {
   return chunks;
 }
 
-/** The tar as chunks, ending with the two zero blocks. */
-export function tarChunks(entries: ReadonlyArray<TarEntry>): Array<Uint8Array> {
-  assertTarEntries(entries);
-  const chunks = entries.flatMap(entryChunks);
-  chunks.push(new Uint8Array(BLOCK * 2));
-  return chunks;
-}
-
-export function tarByteLength(chunks: ReadonlyArray<Uint8Array>): number {
-  return chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-}
-
 /** The tar as a byte stream, paths checked first; each entry is encoded when pulled. */
 export function tarStream(entries: ReadonlyArray<TarEntry>): ReadableStream<Uint8Array> {
   assertTarEntries(entries);

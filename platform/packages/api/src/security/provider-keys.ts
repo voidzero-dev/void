@@ -80,11 +80,6 @@ export type SecurityProviderKeySlots = Readonly<
 /** The key id per host (`null`: no key). */
 export type SecurityProviderKeyIds = Readonly<Record<SecurityThirdPartyHost, string | null>>;
 
-export const NO_SECURITY_PROVIDER_KEYS: SecurityProviderKeySlots = {
-  openai: null,
-  anthropic: null,
-};
-
 /** The model name on the provider-native route (spike S2/S3 recorded the catalog names). */
 const PROVIDER_MODEL_NAMES: Readonly<Record<Exclude<SecurityModelId, `@cf/${string}`>, string>> = {
   'openai/gpt-6.1-terra': 'gpt-6.1-terra',

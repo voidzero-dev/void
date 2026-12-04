@@ -39,17 +39,6 @@ export const SECURITY_IMAGE_ENGINE_SLUG: Readonly<Record<SecurityImageEngine, st
   codex_sdk: 'engine-c',
 };
 
-export const SECURITY_IMAGE_ENGINE_HOST: Readonly<
-  Record<SecurityImageEngine, SecurityThirdPartyHost>
-> = {
-  agent_sdk: 'anthropic',
-  codex_sdk: 'openai',
-};
-
-export function isSecurityImageEngine(engine: unknown): engine is SecurityImageEngine {
-  return engine === 'agent_sdk' || engine === 'codex_sdk';
-}
-
 export function securityImageEngineForHost(host: SecurityThirdPartyHost): SecurityImageEngine {
   return host === 'anthropic' ? 'agent_sdk' : 'codex_sdk';
 }
