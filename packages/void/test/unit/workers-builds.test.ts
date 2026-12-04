@@ -132,6 +132,9 @@ describe('Workers Builds target checks', () => {
     expect(message).toContain('Workers Builds is connected to the Worker "my-app"');
     expect(message).toContain('this project deploys "other-app" (from the package.json name)');
     expect(message).toContain('Set cloudflare.name to "my-app" in void.config.ts');
+    expect(message).toContain(
+      'connect this repository to the Worker "other-app" in Workers Builds with this app\'s folder as its root directory',
+    );
     expect(message).toContain('Nothing was built or deployed.');
   });
 

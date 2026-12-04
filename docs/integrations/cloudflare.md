@@ -256,7 +256,7 @@ Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yar
 | Deploy command | `npx void deploy --platform cloudflare`           |
 | Root directory | The app folder, if it is not the repository root. |
 
-The Worker name in Workers Builds must match the name Void deploys: `cloudflare.name` in `void.config.ts` or `void.lock.json`, or your `package.json` name. If `void.config.ts` or `void.lock.json` sets `cloudflare.account_id`, it must be the account that runs the build. Void stops before building when either differs and names the setting to change.
+The Worker name in Workers Builds must match the name Void deploys: `cloudflare.name` in `void.config.ts` or `void.lock.json`, or your `package.json` name. If `void.config.ts` or `void.lock.json` sets `cloudflare.account_id`, it must be the account that runs the build. Void stops before building when either differs and names the setting to change. For a repository with several Void apps, connect the repository to each app's Worker and set each Worker's root directory to that app's folder.
 
 In Workers Builds, Void deploys without prompts or a browser sign-in. It uses the build's API token and account. After a successful deploy, Workers Builds links the build to the Worker version it deployed, and the version message records the commit and branch.
 

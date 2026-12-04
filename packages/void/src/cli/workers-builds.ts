@@ -135,7 +135,7 @@ export function workersBuildsTargetMismatch(
       : 'the package.json name';
   return [
     `deploy: Workers Builds is connected to the Worker "${builds.workerName}", but this project deploys "${target.workerName}" (from ${source}).`,
-    `Set cloudflare.name to "${builds.workerName}" in void.config.ts and commit it, or connect this repository to the Worker "${target.workerName}" in Workers Builds.`,
+    `Set cloudflare.name to "${builds.workerName}" in void.config.ts and commit it, or connect this repository to the Worker "${target.workerName}" in Workers Builds with this app's folder as its root directory.`,
     'Nothing was built or deployed.',
   ].join('\n');
 }
