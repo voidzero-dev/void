@@ -171,7 +171,6 @@ export function routingPlugin(
   api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
 } {
   let scan: ScanResult | null = null;
-  let pageMiddlewareDiagnostic: string | undefined;
   let routeEnvironment: RouteEnvironment = 'prod';
   let platformBuild = false;
   let previewing = false;
@@ -763,9 +762,6 @@ export function routingPlugin(
       // `vite preview` reports `command: 'serve'` but runs the built bundle,
       // so it never compiles the route table as dev.
       compileOptions.dev = config.command === 'serve' && !previewing;
-      if (compileOptions.dev) {
-        pageMiddlewareDiagnostic = pageMiddlewareMessage();
-      }
       const clientOptimizer = config.environments?.client?.optimizeDeps;
       if (compileOptions.dev && options.isAuthEnabled() && clientOptimizer) {
         const specifier = `better-auth/${authClientFramework ?? 'client'}`;
@@ -1033,9 +1029,6 @@ export function routingPlugin(
             `${VIRTUAL_ROUTES_ID} is server-only and cannot be loaded by client code.`,
           );
         }
-        if (pageMiddlewareDiagnostic) {
-          throw new Error(pageMiddlewareDiagnostic);
-        }
         if (!scan) {
           await regenerateInOrder(() => rescan());
         }
@@ -1070,6 +1063,16 @@ export function routingPlugin(
 
       // Watch the source convention directories for file changes
       const watcher = devServer.watcher;
+
+      function refreshPageMiddlewareDiagnostic() {
+        const diagnostic = pageMiddlewareMessage();
+        if (diagnostic !== compileOptions.pageMiddlewareDiagnostic) {
+          compileOptions.pageMiddlewareDiagnostic = diagnostic;
+          for (const environment of Object.values(devServer.environments)) {
+            invalidateRouteModule(environment, true);
+          }
+        }
+      }
 
       const handleFileChange = async (path: string, event: 'add' | 'change' | 'unlink') => {
         const normalizedPath = normalizePath(path);
@@ -1106,13 +1109,7 @@ export function routingPlugin(
             basename(normalizedPath).startsWith('_middleware.')
           ) {
             // A filename diagnostic must take effect even if another route cannot be scanned.
-            const diagnostic = pageMiddlewareMessage();
-            if (diagnostic !== pageMiddlewareDiagnostic) {
-              pageMiddlewareDiagnostic = diagnostic;
-              for (const environment of Object.values(devServer.environments)) {
-                invalidateRouteModule(environment, true);
-              }
-            }
+            refreshPageMiddlewareDiagnostic();
             return;
           }
           if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
@@ -1246,6 +1243,10 @@ export function routingPlugin(
       watcher.on('add', (path) => onFileChange(path, 'add'));
       watcher.on('change', (path) => onFileChange(path, 'change'));
       watcher.on('unlink', (path) => onFileChange(path, 'unlink'));
+      // Seed before later plugins import the routes. Vite ignores initial add
+      // events, so reconcile again once the watcher has finished its scan.
+      watcher.on('ready', refreshPageMiddlewareDiagnostic);
+      refreshPageMiddlewareDiagnostic();
 
       // File-based routing rule HMR: `public/_redirects` / `public/_headers`
       // changes re-merge + invalidate the route module so rules take effect

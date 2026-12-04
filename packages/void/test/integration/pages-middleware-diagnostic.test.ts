@@ -5,7 +5,9 @@ import { expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { voidPlugin } from '../../src/index.ts';
 
-it.each(['startup', 'live add'])('reports misplaced Pages middleware on dev %s', async (phase) => {
+const phases = ['startup', 'live add', 'Cloudflare startup', 'late config'];
+
+it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) => {
   const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), 'pages-middleware-');
   const pageDir = join(root, 'src', 'pages', 'admin');
   const routesDir = join(root, 'src', 'routes');
@@ -14,11 +16,16 @@ it.each(['startup', 'live add'])('reports misplaced Pages middleware on dev %s',
   const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
   try {
     writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-    writeFileSync(join(root, 'void.json'), '{"sourceDir":"src","target":"node"}');
+    writeFileSync(
+      join(root, 'void.json'),
+      phase === 'Cloudflare startup'
+        ? '{"sourceDir":"src"}'
+        : '{"sourceDir":"src","target":"node"}',
+    );
     mkdirSync(pageDir, { recursive: true });
     mkdirSync(routesDir, { recursive: true });
     writeFileSync(join(routesDir, 'ready.ts'), 'export const GET = () => new Response("ready");');
-    if (phase === 'startup') {
+    if (phase === 'startup' || phase === 'Cloudflare startup') {
       writeFileSync(misplaced, 'export {};');
     }
 
@@ -26,7 +33,18 @@ it.each(['startup', 'live add'])('reports misplaced Pages middleware on dev %s',
       root,
       configFile: false,
       logLevel: 'silent',
-      plugins: [voidPlugin()],
+      plugins: [
+        voidPlugin(),
+        phase === 'late config' && {
+          name: 'test:create-misplaced-middleware',
+          configResolved: {
+            order: 'post',
+            handler() {
+              writeFileSync(misplaced, 'export {};');
+            },
+          },
+        },
+      ],
       server: { host: '127.0.0.1', port: 0 },
     });
     try {
@@ -51,12 +69,17 @@ it.each(['startup', 'live add'])('reports misplaced Pages middleware on dev %s',
         writeFileSync(misplaced, 'export {};');
       }
 
-      await vi.waitFor(async () => {
+      const assertDiagnostic = async () => {
         const response = await request('/ready');
         expect(response.status, response.body).toBe(500);
         expect(response.body).toContain('src/pages/admin/_middleware.prod.d.ts');
         expect(response.body).toContain('Use global middleware in src/middleware/');
-      }, waitOptions);
+      };
+      if (phase === 'Cloudflare startup' || phase === 'late config') {
+        await assertDiagnostic();
+      } else {
+        await vi.waitFor(assertDiagnostic, waitOptions);
+      }
 
       await vi.waitFor(
         () =>

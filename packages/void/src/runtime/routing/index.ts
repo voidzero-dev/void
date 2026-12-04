@@ -74,6 +74,7 @@ export function createRoutingRuntime(
     nodeTarget?: boolean;
     managedDispatch?: boolean;
     blockedAssetExtensions?: Array<string>;
+    pageMiddlewareDiagnostic?: string;
   } = {},
 ): RoutingRuntime {
   const originalUrls = new WeakMap<Request, URL>();
@@ -384,6 +385,9 @@ export function createRoutingRuntime(
       return response;
     },
     requestMiddleware: async (c, next) => {
+      if (options.pageMiddlewareDiagnostic) {
+        return c.text(options.pageMiddlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
+      }
       await requestContext.run(
         options.nodeTarget
           ? { request: c.req.raw }
