@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -64,7 +65,7 @@ export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}
     for (const mode of ['dev', 'production']) {
       const server = await startServer((port) => {
         const nodeProduction = target === 'node' && mode === 'production';
-        const child = spawn(
+        const child = spawnTestServer(
           nodeProduction ? process.execPath : 'vp',
           nodeProduction
             ? ['dist/ssr/index.js']
@@ -78,7 +79,6 @@ export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}
               ],
           {
             cwd: fixture.root,
-            stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, PORT: String(port) },
           },
         );
