@@ -394,6 +394,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@cloudflare/workers-utils": "catalog:",
     "@napi-rs/keyring": "catalog:",
+    "@noble/hashes": "^2.4.0",
     "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
     "@void/edge": "workspace:*",

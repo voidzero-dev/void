@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+
 // On a page with named actions, the first query key selects the action
 // (`/books?delete&page=2`). It addresses the action, not the page, so the page
 // URL, history and c.redirect() leave it out.
@@ -42,6 +45,11 @@ export function searchWithoutActionKey(search: string): string {
  * to the page it runs on. Redirects leave that query out.
  */
 export const PRESERVED_QUERY_HEADER = 'X-VoidPages-Preserved-Query';
+
+/** Identifies the concrete action target with a fixed-size header value. */
+export function pageActionTargetId(url: URL): string {
+  return bytesToHex(sha256(new TextEncoder().encode(url.pathname + url.search)));
+}
 
 export function queryKey(segment: string): string | undefined {
   return new URLSearchParams(segment).keys().next().value;

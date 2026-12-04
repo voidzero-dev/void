@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { parse } from 'devalue';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -28,6 +29,10 @@ import {
   createStaticNotFound,
 } from '../../src/runtime/routing/pages.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+
+function actionTargetId(target: string): string {
+  return createHash('sha256').update(target).digest('hex');
+}
 
 type RenderPage = { component: string };
 type PageResponse = {
@@ -2243,14 +2248,14 @@ it('negotiates result-only page actions on the resolved target', async () => {
         'Content-Type': 'application/json',
         ...headers,
         Authorization: 'test',
-        ...(capability && { [resultHeader]: capability }),
+        ...(capability && { [resultHeader]: actionTargetId(capability) }),
         ...extra,
       },
     });
 
   const reply = await post(target);
   expect(reply.headers.get('Content-Type')).toBe(resultType);
-  expect(reply.headers.get(resultHeader)).toBe(target);
+  expect(reply.headers.get(resultHeader)).toBe(actionTargetId(target));
   expect(reply.headers.get('X-VoidPages')).toBeNull();
   expect(reply.headers.getSetCookie()).toEqual(['action=ran; Path=/']);
   expect(reply.headers.get('Cache-Control')).toBe('no-store');
@@ -2329,7 +2334,7 @@ it('negotiates result-only page actions on the resolved target', async () => {
       const url = '/redirect/' + status;
       const { response, method } = await fetchPages(url, {
         method: 'POST',
-        headers: { ...headers, Authorization: 'test', [resultHeader]: url },
+        headers: { ...headers, Authorization: 'test', [resultHeader]: actionTargetId(url) },
       });
       expect(method).toBe(status === 303 ? 'GET' : 'POST');
       expect(new Headers(fetch.mock.calls[1][1].headers).has(resultHeader)).toBe(false);
@@ -2365,7 +2370,7 @@ it('keeps the unwrapped action wire bytes with the new capability header', async
     return { status: response.status, headers: [...response.headers], body: await response.text() };
   };
   const legacy = await request({});
-  const advertised = await request({ 'X-VoidPages-Action-Result': '/legacy' });
+  const advertised = await request({ 'X-VoidPages-Action-Result': actionTargetId('/legacy') });
   expect(advertised).toEqual(legacy);
   expect(advertised.status).toBe(200);
   expect(advertised.headers).toEqual([

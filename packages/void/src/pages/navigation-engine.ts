@@ -9,7 +9,11 @@ import {
   PAGES_PROTOCOL_VERSION,
 } from '@void/edge';
 import { parse } from 'devalue';
-import { PRESERVED_QUERY_HEADER, searchWithoutActionKey } from './action-key.ts';
+import {
+  pageActionTargetId,
+  PRESERVED_QUERY_HEADER,
+  searchWithoutActionKey,
+} from './action-key.ts';
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
@@ -845,10 +849,10 @@ export async function createPageNavigationEngine<Component>(
     if (options._preservedQuery && method !== 'GET') {
       headers[PRESERVED_QUERY_HEADER] = options._preservedQuery;
     }
-    const actionTarget =
-      options._onActionResult && method !== 'GET' ? target.pathname + target.search : undefined;
-    if (actionTarget) {
-      headers[PAGE_ACTION_RESULT_HEADER] = actionTarget;
+    const actionTargetId =
+      options._onActionResult && method !== 'GET' ? pageActionTargetId(target) : undefined;
+    if (actionTargetId) {
+      headers[PAGE_ACTION_RESULT_HEADER] = actionTargetId;
     }
     const fetchOptions: PageFetchOptions = { method, headers, signal };
 
@@ -992,13 +996,13 @@ export async function createPageNavigationEngine<Component>(
       if (
         response?.ok &&
         options._onActionResult &&
-        actionTarget &&
+        actionTargetId &&
         isPageActionResult(response.headers)
       ) {
         signal.throwIfAborted();
         if (
-          response.headers.get(PAGE_ACTION_RESULT_HEADER) === actionTarget &&
-          (!fetched?.redirectedTo || fetchUrl === actionTarget)
+          response.headers.get(PAGE_ACTION_RESULT_HEADER) === actionTargetId &&
+          (!fetched?.redirectedTo || fetchUrl === target.pathname + target.search)
         ) {
           const text = await response.text();
           signal.throwIfAborted();

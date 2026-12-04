@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
+import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import {
   createActionClient,
@@ -22,6 +26,7 @@ import { parseCacheFor } from '../../src/pages/prefetch.ts';
 import { ValidationError } from '../../src/pages/protocol.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
+import { defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import {
   createPageGetHandler,
@@ -3361,6 +3366,113 @@ describe('superseded navigation commits (#507)', () => {
   });
 });
 
+it('sends long preserved action queries within the Node HTTP header limit', async () => {
+  stubClientGlobals();
+  const path = '/preview/2';
+  const query = `search=${'a'.repeat(6000)}&tag=a%20b&tag=c+d`;
+  const pageUrl = `${path}?${query}`;
+  window.location.pathname = path;
+  window.location.search = `?${query}`;
+  const page = { component: 'home', props: { fresh: true }, errors: null, url: pageUrl };
+  const requests: Array<{
+    url: string | undefined;
+    preserved: string | Array<string> | undefined;
+  }> = [];
+  const server = createServer((request, response) => {
+    requests.push({ url: request.url, preserved: request.headers['x-voidpages-preserved-query'] });
+    response.writeHead(200, { 'X-VoidPages': 'true', 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(page));
+  });
+  server.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected a TCP server address');
+    }
+    const fetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}${url}`, init);
+      expect(response.status).toBe(200);
+      return response;
+    });
+    const { router } = await createTestRouter();
+    const { action, setActionRouter } = createActionClient();
+    setActionRouter(router);
+    expect(await action('/preview/[id]?save', { params: { id: '2' } })).toMatchObject({
+      ok: true,
+      pageData: page,
+    });
+    expect(requests).toEqual([{ url: `${path}?save&${query}`, preserved: query }]);
+    expect(router.url.pathname + router.url.search).toBe(pageUrl);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+it.each(['native', 'hosted'] as const)(
+  'preserves the action result content type through %s header rules',
+  async (runtimeKind) => {
+    stubClientGlobals();
+    const path = '/preview/2';
+    const ruleHeaders: Array<[string, string]> = [
+      ['content-type', 'application/json'],
+      ['X-Rule', 'applied'],
+    ];
+    const rules = [{ pattern: path, headers: ruleHeaders }];
+    const loader = vi.fn(() => ({ fresh: true }));
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    if (runtimeKind === 'native') {
+      app.use(runtime.headerMiddleware(rules));
+    }
+    app.post(
+      path,
+      createPageMutationHandler({
+        componentId: 'home',
+        namedActions: true,
+        load: async () => ({
+          actions: {
+            save: definePageAction(
+              defineHandler(() => 42),
+              { reload: false },
+            ),
+          },
+          loader,
+        }),
+        render: async () => '<html></html>',
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+        headConfig: undefined,
+        renderOptions: {},
+      }),
+    );
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const originResponse = await app.fetch(
+        new Request(new URL(url, window.location.origin), init),
+      );
+      const response =
+        runtimeKind === 'hosted' ? applyHeaderRules(originResponse, path, rules) : originResponse;
+      expect(response.headers.get('X-Rule')).toBe('applied');
+      return response;
+    });
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
+    const { action, setActionRouter } = createActionClient();
+    setActionRouter(router);
+    expect(await action('/preview/[id]?save', { params: { id: '2' } })).toEqual({
+      ok: true,
+      result: 42,
+      pageData: undefined,
+    });
+    expect(loader).not.toHaveBeenCalled();
+    expect(applyUpdate).not.toHaveBeenCalled();
+    expect(window.location.href).toBeUndefined();
+  },
+);
+
 it('settles result-only actions without a page commit and preserves newer visits', async () => {
   stubClientGlobals();
   const resultHeader = 'X-VoidPages-Action-Result';
@@ -3368,7 +3480,8 @@ it('settles result-only actions without a page commit and preserves newer visits
   window.location.pathname = '/preview/2';
   window.location.search = '?tab=profile';
   const target = '/preview/2?save&tab=profile';
-  const payload = (text: string, echo = target) =>
+  const targetId = createHash('sha256').update(target).digest('hex');
+  const payload = (text: string, echo = targetId) =>
     new Response(text, { headers: { 'Content-Type': resultType, [resultHeader]: echo } });
   const applyUpdate = vi.fn();
   const { router } = await createTestRouter({ adapter: { applyUpdate } });
@@ -3381,7 +3494,7 @@ it('settles result-only actions without a page commit and preserves newer visits
 
   fetch.mockResolvedValueOnce(payload('[{"result":1},42]'));
   expect(await preview()).toEqual({ ok: true, result: 42, pageData: undefined });
-  expect(new Headers(fetch.mock.calls[0][1].headers).get(resultHeader)).toBe(target);
+  expect(new Headers(fetch.mock.calls[0][1].headers).get(resultHeader)).toBe(targetId);
   expect(router.url.pathname + router.url.search).toBe('/preview/2?tab=profile');
   expect(window.location.href).toBeUndefined();
   expect(history.pushState).not.toHaveBeenCalled();
@@ -3423,7 +3536,8 @@ it('settles result-only actions without a page commit and preserves newer visits
   await submitIslandAction('/preview/2?save', 'POST', {});
   expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
 
-  fetch.mockResolvedValueOnce(payload('[{"result":1},42]', '/other?save'));
+  const otherTargetId = createHash('sha256').update('/other?save').digest('hex');
+  fetch.mockResolvedValueOnce(payload('[{"result":1},42]', otherTargetId));
   expect(await preview()).toEqual({
     ok: true,
     pageData: undefined,

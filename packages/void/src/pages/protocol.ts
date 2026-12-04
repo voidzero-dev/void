@@ -15,7 +15,7 @@ import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/co
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
-import { hasActionKey, searchWithoutActionKey } from './action-key.ts';
+import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
@@ -1198,21 +1198,20 @@ async function runPageMutation(
     return new Response('Cross-origin page actions are not allowed.', { status: 403 });
   }
   const renderMode = options?.renderMode ?? 'server';
-  let resultTarget: string | undefined;
+  // Rewrites and HTTP redirects can forward the original capability header.
+  const requestedTargetId = c.req.header(PAGE_ACTION_RESULT_HEADER);
+  let resultTargetId: string | undefined;
   if (
+    requestedTargetId &&
     renderMode !== 'island' &&
     mutationHandler &&
     '__pageActionResult' in mutationHandler &&
     mutationHandler.__pageActionResult === true &&
     isPagesRequest(c) &&
-    !needsPageReload(c)
+    !needsPageReload(c) &&
+    requestedTargetId === pageActionTargetId(new URL(c.req.url))
   ) {
-    // Rewrites and HTTP redirects can forward the original capability header.
-    const resolved = new URL(c.req.url);
-    const target = resolved.pathname + resolved.search;
-    if (c.req.header(PAGE_ACTION_RESULT_HEADER) === target) {
-      resultTarget = target;
-    }
+    resultTargetId = requestedTargetId;
   }
 
   function buildMutationPageObj(
@@ -1285,7 +1284,7 @@ async function runPageMutation(
   }
 
   function respondWithErrors(errors: Record<string, string>): Promise<Response> {
-    if (resultTarget !== undefined) {
+    if (resultTargetId !== undefined) {
       return Promise.resolve(legacyPageResponse(c, errors));
     }
     if (renderMode === 'island') {
@@ -1328,10 +1327,10 @@ async function runPageMutation(
       if (status !== 204) {
         return result;
       }
-    } else if (resultTarget !== undefined) {
+    } else if (resultTargetId !== undefined) {
       const headers = pageResponseHeaders(c, {
         'Content-Type': PAGE_ACTION_RESULT_TYPE,
-        [PAGE_ACTION_RESULT_HEADER]: resultTarget,
+        [PAGE_ACTION_RESULT_HEADER]: resultTargetId,
       });
       headers.delete('X-VoidPages');
       protectPageActionResultCache(headers);

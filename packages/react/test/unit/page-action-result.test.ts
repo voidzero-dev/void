@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { createHash } from 'node:crypto';
 import { act, createElement, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { action } from '../../src/runtime/action.ts';
@@ -29,7 +30,7 @@ it('settles a result-only action at the React shell without committing another p
       new Response('[{"result":1},"saved"]', {
         headers: {
           'Content-Type': 'application/vnd.void.action-result+json',
-          'X-VoidPages-Action-Result': '/react-preview',
+          'X-VoidPages-Action-Result': createHash('sha256').update('/react-preview').digest('hex'),
         },
       }),
   );
