@@ -375,16 +375,29 @@ describe('imagePlugin config import', () => {
 
   it('excludes void/image from dependency optimization in every environment', () => {
     const plugin = createPlugin('/project');
-    for (const [name, options] of [
+    const environments: Array<[string, EnvironmentOptions]> = [
       ['client', {}],
       ['islands', { consumer: 'client' }],
-      ['ssr', {}],
+      ['ssr', { resolve: { conditions: ['node'] } }],
       ['void_worker', { consumer: 'server' }],
-    ] as const) {
+    ];
+    for (const [name, options] of environments) {
       expect(configEnvironment(plugin, name, options)).toEqual({
         optimizeDeps: { exclude: ['void/image'] },
       });
     }
+  });
+
+  it('prebundles the Hono modules of image generation for workerd', () => {
+    const plugin = createPlugin('/project');
+    expect(
+      configEnvironment(plugin, 'void_worker', { resolve: { conditions: ['workerd', 'worker'] } }),
+    ).toEqual({
+      optimizeDeps: {
+        exclude: ['void/image'],
+        include: ['void > hono/html', 'void > hono/jsx', 'void > hono/utils/html'],
+      },
+    });
   });
 });
 

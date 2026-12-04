@@ -293,9 +293,21 @@ export function imagePlugin(
         applyAssetsDir(resolved);
       }
     },
-    configEnvironment() {
+    configEnvironment(_name, environment) {
       // A prebundled copy of `void/image` would skip the config import below.
-      return { optimizeDeps: { exclude: ['void/image'] } };
+      const exclude = ['void/image'];
+      if (!environment.resolve?.conditions?.includes('workerd')) {
+        return { optimizeDeps: { exclude } };
+      }
+      // Every Pages adapter imports `void/image`, whose server entry also runs
+      // image generation in dev. Prebundling the Hono modules that it imports
+      // before the Worker starts keeps them from reloading it on the first page.
+      return {
+        optimizeDeps: {
+          exclude,
+          include: ['void > hono/html', 'void > hono/jsx', 'void > hono/utils/html'],
+        },
+      };
     },
     resolveId: {
       filter: { id: [/^virtual:void\/image-config$/, /^void\/image$/] },
