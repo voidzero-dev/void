@@ -52,6 +52,8 @@ writeFileSync(config, 'audit=false\nfund=false\nengine-strict=true\n');
 environment.npm_config_userconfig = config;
 environment.NPM_CONFIG_USERCONFIG = config;
 environment.PNPM_CONFIG_NPMRC_AUTH_FILE = config;
+// npm exec can reuse a create-void install from another checkout at the same version.
+environment.npm_config_cache = environment.NPM_CONFIG_CACHE = join(work, 'npm-cache');
 let commandNumber = 0;
 
 function launch(command, args, cwd, env = environment) {
