@@ -5340,6 +5340,29 @@ describe('Cloudflare version activation', () => {
     expect(deployments.at(-1)?.[0]).toContain(`${NEXT}@100`);
   });
 
+  it('honors an explicit staged readiness attempt count past the default deadline', async () => {
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => elapsed);
+    try {
+      const result = await activateCloudflareVersion({
+        runWrangler: runner(),
+        verifyUploader: () => true,
+        workerName: 'private-app',
+        requireVersionMetadata: true,
+        message: encodeCloudflareVersionMessage([], customDomainTriggers('app.example.com')),
+        readinessAttempts: 45,
+        sleep: async (milliseconds) => {
+          elapsed += milliseconds;
+        },
+        fetch: async () =>
+          Response.json({ ready: true, versionId: elapsed >= 65_000 ? NEXT : CURRENT }),
+      });
+      expect(result).toMatchObject({ ok: true, versionId: NEXT });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('bounds a staged readiness wait by elapsed time and restores the previous version', async () => {
     const runWrangler = runner();
     let time = 0;
