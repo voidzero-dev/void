@@ -72,7 +72,10 @@ jobs:
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
     needs: deploy
     uses: ./.github/workflows/platform-smoke-test.yml
+    # GitHub checks every called job's permissions, even skipped ones. The security
+    # audit job, which never runs from here, reads Actions runs.
     permissions:
+      actions: read
       contents: read
     # Pass only the smoke-test credentials. The called job resolves their values
     # from Staging; omitting this mapping leaves them empty on reusable runs.

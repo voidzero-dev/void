@@ -40,13 +40,14 @@ script stops after reading the operator session and changes nothing.
 
 ## Changes and cleanup
 
-| Step                                              | Undo (always runs, each step on its own)         |
-| ------------------------------------------------- | ------------------------------------------------ |
-| Mints an operator session                         | Logs it out                                      |
-| Creates the scratch project                       | Deletes it                                       |
-| Sets the project rule to `always`, ceiling `$5`   | Gone with the project                            |
-| Sets the policy mode Off to `public`, only if Off | Sets it back to Off, only if nobody changed it   |
-| Deploys the fixture                               | Gone with the project; the local copy is removed |
+| Step                                              | Undo (always runs, each step on its own)               |
+| ------------------------------------------------- | ------------------------------------------------------ |
+| Mints an operator session                         | Logs it out                                            |
+| Creates the scratch project                       | Deletes it                                             |
+| Sets the project rule to `always`, ceiling `$5`   | Gone with the project                                  |
+| Sets the policy mode Off to `public`, only if Off | Sets it back to Off, only if nobody changed it         |
+| Scans other projects while the mode is `public`   | Cancels them (see below), after turning the policy Off |
+| Deploys the fixture                               | Gone with the project; the local copy is removed       |
 
 If the mode is already `public` or `all`, the policy is not touched. If someone changed any
 policy setting during the run, the script leaves the policy as is and says so. If the call that
@@ -61,7 +62,12 @@ Known side effects:
 - Turning the mode on from Off sets up the installation scanner. Turning it Off again does
   not remove it.
 - While the mode is `public`, other projects on that platform that are not behind Zero Trust
-  are scanned on deploy too, and those scans cost money.
+  are scanned on deploy too. Only one scan runs at a time per `@cf` model, so such a scan can
+  hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep,
+  exposure and recovery scans of other projects that start during its run, while its own scan
+  waits and again after it turns the policy Off. Gate, rescan, local, backfill and fallback scans
+  are left alone, and so is every scan once someone else changes the policy. It also prints any
+  other running scan its scan may wait for.
 - Turning the mode Off cancels every queued scan on the platform, not only the smoke's.
 - `void connect` saves the platform in your local CLI config.
 
@@ -73,6 +79,11 @@ The deploy takes a few minutes. Turning the mode on runs the entitlement probe, 
 take several minutes. The scan wait ends at `2 × timeoutMinutes + 15` minutes (135 minutes with
 the default 60). One scan of the small fixture usually costs well under the `$5` project
 ceiling.
+
+The scan itself usually takes 8 to 15 minutes. Each `@cf` model call waits for the platform's
+rate guard of 10 calls a minute per model, and a full first scan of the fixture makes about 90
+to 150 calls. In CI the job first waits for any running staging deploy, so the platform is not
+replaced during the scan.
 
 ## Manual cleanup
 
