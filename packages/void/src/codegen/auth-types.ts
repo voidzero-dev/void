@@ -45,7 +45,7 @@ export function generateAuthTypes(authFileAbs: string, outDir: string): AuthType
   return { dts: lines.join('\n') };
 }
 
-export function authTypesPath(outDir: string): string {
+function authTypesPath(outDir: string): string {
   return join(outDir, 'auth.d.ts');
 }
 

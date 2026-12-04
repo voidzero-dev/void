@@ -33,7 +33,7 @@ import type { CompiledEmailPattern } from '../shared/email-pattern.ts';
 
 const EMAIL_EXTENSIONS = ['ts', 'mts', 'js', 'mjs'];
 
-export interface EmailHandlerDefinition {
+interface EmailHandlerDefinition {
   /** Original basename without extension, e.g. "support" or "support+[ticket]". */
   address: string;
   /** Path relative to the email directory, e.g. "support.ts". */

@@ -51,7 +51,7 @@ export type AstImportDeclaration = AstNode & {
   specifiers?: Array<AstNode>;
 };
 
-export type AstVariableDeclarator = AstNode & {
+type AstVariableDeclarator = AstNode & {
   id?: AstNode;
   init?: AstNode;
 };

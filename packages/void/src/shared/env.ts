@@ -11,7 +11,7 @@ import { parseDotenvFile } from './dotenv.ts';
 export const LOCAL_ENV_FILE = '.env';
 
 /** The fixed browser-exposure convention supported by `void/env`. */
-export const CLIENT_ENV_PREFIX = 'VITE_';
+const CLIENT_ENV_PREFIX = 'VITE_';
 
 export function isClientEnvKey(key: string): boolean {
   return key.startsWith(CLIENT_ENV_PREFIX);
@@ -110,7 +110,7 @@ export function resolveRemoteMode(configRemote: boolean | undefined): boolean {
  * and writes it over `vars`, so dropping keys from `vars` cannot keep them
  * out. `envSchemaPlugin` and `void env check` reject them instead.
  */
-export const RESERVED_ENV_PREFIX = '__VOID_';
+const RESERVED_ENV_PREFIX = '__VOID_';
 
 /** Names in `keys` that use the reserved `__VOID_` prefix, in input order. */
 export function findReservedEnvKeys(keys: Iterable<string>): Array<string> {

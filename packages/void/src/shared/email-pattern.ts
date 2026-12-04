@@ -7,7 +7,7 @@
 /** Token identifies a single segment of the local-part pattern (before/after the `+`). */
 type Segment = { kind: 'literal'; value: string } | { kind: 'param'; name: string };
 
-export type EmailPatternKind = 'static' | 'static-tag' | 'dynamic' | 'dynamic-tag';
+type EmailPatternKind = 'static' | 'static-tag' | 'dynamic' | 'dynamic-tag';
 
 export interface CompiledEmailPattern {
   kind: EmailPatternKind;
