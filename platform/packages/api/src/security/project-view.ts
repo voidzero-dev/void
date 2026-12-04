@@ -385,7 +385,7 @@ export function securityScanView(row: ScanRow, level: SecurityDetailLevel) {
 
 export type SecurityCursor = Readonly<{ at: string; id: string }>;
 
-export function encodeSecurityCursor(cursor: SecurityCursor): string {
+function encodeSecurityCursor(cursor: SecurityCursor): string {
   return btoa(JSON.stringify(cursor)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
@@ -407,8 +407,8 @@ export function decodeSecurityCursor(value: string): SecurityCursor | null {
   return null;
 }
 
-export const SECURITY_PAGE_LIMIT_MAX = 100;
-export const SECURITY_PAGE_LIMIT_DEFAULT = 25;
+const SECURITY_PAGE_LIMIT_MAX = 100;
+const SECURITY_PAGE_LIMIT_DEFAULT = 25;
 
 /** `limit` query value: 1..100, default 25; `null` for anything else. */
 export function parseSecurityPageLimit(value: string | undefined): number | null {

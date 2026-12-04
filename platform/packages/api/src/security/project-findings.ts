@@ -28,7 +28,7 @@ import type { SecurityResolution, SecuritySeverity } from './schema.ts';
 
 export const SECURITY_COMMENT_MAX_CHARS = 4000;
 
-export class SecurityFindingNotFoundError extends SecurityApiError {
+class SecurityFindingNotFoundError extends SecurityApiError {
   constructor() {
     super(404, 'finding not found', 'No finding with that id in this project.');
     this.name = 'SecurityFindingNotFoundError';
@@ -81,7 +81,7 @@ export interface SecurityFindingView {
 }
 
 /** One finding as the caller may see it. */
-export function securityFindingView(
+function securityFindingView(
   row: FindingRow,
   level: SecurityDetailLevel,
   duplicate: SecurityDuplicateHint | null,

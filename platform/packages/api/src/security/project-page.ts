@@ -33,12 +33,12 @@ import type { PublicRequestView } from './public-gate.ts';
 import { securityScanBypasses } from './schema.ts';
 
 /** The most findings one block lists; the CLI has the rest. */
-export const SECURITY_PAGE_FINDINGS_SHOWN = 100;
+const SECURITY_PAGE_FINDINGS_SHOWN = 100;
 const SCANS_SHOWN = 10;
 
 const esc = escapeBrowserHtml;
 
-export type SecurityPageBypass = Readonly<{
+type SecurityPageBypass = Readonly<{
   total: number;
   /** The reason stays `null` for readers. */
   latest: Readonly<{ at: string; actorRole: string | null; reason: string | null }> | null;
@@ -245,7 +245,7 @@ const PAGE_STYLE = `<style>
 </style>`;
 
 /** Where a page form posts: below the page path, so the path-scoped cookie is sent. */
-export function securityPageFormPath(slug: string, ...parts: ReadonlyArray<string>): string {
+function securityPageFormPath(slug: string, ...parts: ReadonlyArray<string>): string {
   return ['/security/projects', slug, ...parts]
     .map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
     .join('/');
@@ -593,7 +593,7 @@ function bypassLine(data: SecurityPageData): string | null {
 }
 
 /** The page's Model row: a blocked or unknown pick, a third-party model, or a pending default. */
-export function modelLine(data: SecurityPageData): string | null {
+function modelLine(data: SecurityPageData): string | null {
   const { model } = data.status;
   if (model.pickProblem) {
     // Spec §8.2: `Model @cf/… (your pick openai/gpt-6.1-sol is blocked by the platform admin)`.

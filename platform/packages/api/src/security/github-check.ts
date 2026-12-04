@@ -46,12 +46,12 @@ const REPORTED_STATUSES: ReadonlySet<string> = new Set(
 );
 
 /** At most this many open pull requests get a comment for one commit. */
-export const SECURITY_PR_COMMENT_MAX_PULLS = 5;
+const SECURITY_PR_COMMENT_MAX_PULLS = 5;
 /** Pages of 100 comments searched for our earlier comment on one pull request. */
 const COMMENT_SEARCH_PAGES = 3;
 const GITHUB_TIMEOUT_MS = 10_000;
 
-export type SecurityUrgentCounts = Readonly<{ critical: number; high: number }>;
+type SecurityUrgentCounts = Readonly<{ critical: number; high: number }>;
 
 export type SecurityGitHubCheckCopyInput = Readonly<{
   slug: string;
@@ -126,12 +126,12 @@ export function securityGitHubCheckCopy(input: SecurityGitHubCheckCopyInput) {
 }
 
 /** The hidden line that finds our comment again: one comment per project and PR. */
-export function securityPullRequestCommentMarker(projectId: string): string {
+function securityPullRequestCommentMarker(projectId: string): string {
   return `<!-- void-security-audit:${projectId} -->`;
 }
 
 /** The PR comment: counts and the landing link only, like the check run. */
-export function securityPullRequestComment(
+function securityPullRequestComment(
   input: Readonly<{
     projectId: string;
     slug: string;
@@ -171,10 +171,7 @@ function landingUrl(env: ApiEnv['Bindings'], slug: string): string | null {
 }
 
 /** Open, confirmed, critical/high findings of the project, by severity. */
-export async function readSecurityUrgentCounts(
-  db: Db,
-  projectId: string,
-): Promise<SecurityUrgentCounts> {
+async function readSecurityUrgentCounts(db: Db, projectId: string): Promise<SecurityUrgentCounts> {
   const rows = await db
     .select({ severity: effectiveSeverity, total: count() })
     .from(securityFindings)

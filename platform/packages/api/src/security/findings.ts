@@ -16,8 +16,8 @@ import type {
 } from './schema.ts';
 
 /** Stored per scan at most (spec §9.2); the rest is dropped and the scan noted. */
-export const SECURITY_MAX_CONFIRMED_PER_SCAN = 50;
-export const SECURITY_MAX_LEADS_PER_SCAN = 50;
+const SECURITY_MAX_CONFIRMED_PER_SCAN = 50;
+const SECURITY_MAX_LEADS_PER_SCAN = 50;
 export const SECURITY_MAX_REJECTED_PER_SCAN = 50;
 export const SECURITY_REJECTED_KEPT_PER_PROJECT = 200;
 export const SECURITY_FINDINGS_CAPPED_NOTE = 'findings-capped';
@@ -78,7 +78,7 @@ interface SecurityDetail {
 }
 
 /** Trims the longest text fields until the detail fits its column (32 KB). */
-export function boundedDetail(detail: Readonly<Record<string, unknown>>): Readonly<SecurityDetail> {
+function boundedDetail(detail: Readonly<Record<string, unknown>>): Readonly<SecurityDetail> {
   const out: SecurityDetail = { ...detail };
   const size = () => new TextEncoder().encode(JSON.stringify(out)).length;
   // jsonb::text adds a space after each `:` and `,`; keep room for that.

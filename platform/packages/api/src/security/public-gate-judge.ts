@@ -84,7 +84,7 @@ function hold(
 }
 
 /** The reason code of a scan that ended with no usable result. */
-export function gateNoResultReason(scan: GateScanFacts): string {
+function gateNoResultReason(scan: GateScanFacts): string {
   if (scan.status === 'skipped') {
     return `skipped_${scan.statusReason ?? 'unknown'}`;
   }

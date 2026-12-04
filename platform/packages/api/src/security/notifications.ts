@@ -82,14 +82,14 @@ import { postSecurityWebhook, securityWebhookOn } from './webhook.ts';
 import type { SecurityWebhookEnv, SecurityWebhookEvent } from './webhook.ts';
 
 /** At most one findings email per project in this window; later scans merge into the next one. */
-export const SECURITY_FINDINGS_COOLDOWN_MS = 30 * 60_000;
-export const SECURITY_NOTIFICATION_MAX_ATTEMPTS = 3;
+const SECURITY_FINDINGS_COOLDOWN_MS = 30 * 60_000;
+const SECURITY_NOTIFICATION_MAX_ATTEMPTS = 3;
 /** Delay before attempt 2 and attempt 3 (the `error-alert-monitor.ts` pattern). */
-export const SECURITY_NOTIFICATION_BACKOFF_MS = [60_000, 5 * 60_000] as const;
+const SECURITY_NOTIFICATION_BACKOFF_MS = [60_000, 5 * 60_000] as const;
 /** A row this old is dropped unsent: the news is stale. */
-export const SECURITY_NOTIFICATION_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const SECURITY_NOTIFICATION_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 /** The "now public" email waits this long for Zero Trust to finish going public. */
-export const SECURITY_NOW_PUBLIC_WAIT_MS = 60_000;
+const SECURITY_NOW_PUBLIC_WAIT_MS = 60_000;
 const BATCH = 50;
 const DAY_MS = 24 * 60 * 60_000;
 /** Scans listed in one streak email. */
@@ -129,7 +129,7 @@ function eventKeyOf(row: Pick<Row, 'dedupe_key'>): string {
 }
 
 /** The unique key of a notification; the same event queued twice is one email. */
-export function securityNotificationDedupeKey(input: SecurityNotificationInput): string {
+function securityNotificationDedupeKey(input: SecurityNotificationInput): string {
   switch (input.kind) {
     case 'findings':
       return `findings:${input.projectId}:${input.scanId}`;
@@ -1114,7 +1114,7 @@ async function deliverBypass({ db, env, row, now }: DeliveryInput): Promise<Deli
 }
 
 /** `refused by anthropic/…`, `timed out`, `bad output (not_json)`: why a scan gave no result. */
-export function securityStreakOutcome(
+function securityStreakOutcome(
   scan: Readonly<{
     status: string;
     statusReason: string | null;
@@ -1258,7 +1258,7 @@ async function deliverDigest({ db, env, row, now }: DeliveryInput): Promise<Deli
 }
 
 /** The webhook body of the event a `webhook` row copies; `null` when there is nothing to tell. */
-export async function securityWebhookEventOf(
+async function securityWebhookEventOf(
   db: Db,
   row: Row,
   now: number,

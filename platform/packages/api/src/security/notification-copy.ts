@@ -14,8 +14,8 @@ function formatSecurityUsd(nanoUsd: number): string {
   return `$${dollars.toLocaleString('en-US')}.${String(cents % 100).padStart(2, '0')}`;
 }
 
-export const SECURITY_EMAIL_MODEL_TEXT_MAX = 120;
-export const SECURITY_EMAIL_HUMAN_TEXT_MAX = 300;
+const SECURITY_EMAIL_MODEL_TEXT_MAX = 120;
+const SECURITY_EMAIL_HUMAN_TEXT_MAX = 300;
 /** Findings listed in one email; the rest is "and N more". */
 export const SECURITY_EMAIL_MAX_FINDINGS = 20;
 
@@ -41,7 +41,7 @@ export type SecurityEmailReason =
   | Readonly<{ kind: 'requester' }>
   | Readonly<{ kind: 'installation_admin' }>;
 
-export function securityEmailFooter(
+function securityEmailFooter(
   reason: SecurityEmailReason,
   project: string | null,
   platform: string,
@@ -73,7 +73,7 @@ function oneLine(text: string): string {
 }
 
 /** At most `max` characters (not UTF-16 units), with an ellipsis when cut. */
-export function cutSecurityEmailText(text: string, max: number): string {
+function cutSecurityEmailText(text: string, max: number): string {
   const chars = Array.from(oneLine(text));
   return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`;
 }
@@ -321,7 +321,7 @@ export function composeSecurityReopenEmail(
   });
 }
 
-export type SecurityCapRaise =
+type SecurityCapRaise =
   | Readonly<{ kind: 'project_admin'; usdArgument: string; limitUsd: string | null }>
   /** `projectId`: the operator route takes the project id, not the slug. */
   | Readonly<{ kind: 'platform_admin'; usdArgument: string; projectId: string }>;
@@ -543,7 +543,7 @@ export function composeSecurityBypassEmail(
   });
 }
 
-export type SecurityStreakScanLine = Readonly<{
+type SecurityStreakScanLine = Readonly<{
   id: string;
   deploymentId: string | null;
   /** `refused by anthropic/claude-opus-5.5`, `timed out`, `bad output`, … */

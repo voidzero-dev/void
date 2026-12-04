@@ -13,11 +13,11 @@ import type { EncryptedPlatformCredential } from '../project-secrets.ts';
 import { installation, readEncryptedCredential, text } from './provider-keys.ts';
 
 /** `platform_settings` key; kept apart from the policy so the secret never reaches a policy read. */
-export const SECURITY_WEBHOOK_SETTINGS_KEY = 'securityAudits.webhook';
+const SECURITY_WEBHOOK_SETTINGS_KEY = 'securityAudits.webhook';
 const CREDENTIAL_ID = 'security-webhook';
 /** A delivery that takes longer than this failed (the outbox retries it). */
-export const SECURITY_WEBHOOK_TIMEOUT_MS = 10_000;
-export const SECURITY_WEBHOOK_SIGNATURE_HEADER = 'X-Void-Signature';
+const SECURITY_WEBHOOK_TIMEOUT_MS = 10_000;
+const SECURITY_WEBHOOK_SIGNATURE_HEADER = 'X-Void-Signature';
 
 export type SecurityWebhookEnv = Pick<
   ApiEnv['Bindings'],
@@ -102,7 +102,7 @@ function hex(bytes: ArrayBuffer | Uint8Array): string {
 }
 
 /** `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`. */
-export async function securityWebhookSignature(
+async function securityWebhookSignature(
   secret: string,
   timestampSeconds: number,
   body: string,

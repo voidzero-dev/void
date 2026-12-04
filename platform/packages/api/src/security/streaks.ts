@@ -9,14 +9,14 @@ import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 
 /** Ended project-cause failures in a row that make a streak (the panel flag uses the same). */
-export const SECURITY_STREAK_MIN_FAILURES = 3;
+const SECURITY_STREAK_MIN_FAILURES = 3;
 /** Ended scans per project the streak query looks at. */
-export const SECURITY_STREAK_WINDOW = 50;
+const SECURITY_STREAK_WINDOW = 50;
 /** A streak whose newest failure is older than this is not emailed. */
-export const SECURITY_STREAK_FRESH_MS = 48 * 60 * 60_000;
+const SECURITY_STREAK_FRESH_MS = 48 * 60 * 60_000;
 /** Installation-cause failures needed in 24 h, and the share of ended scans they must pass. */
-export const SECURITY_INSTALLATION_FAILURE_MIN = 3;
-export const SECURITY_INSTALLATION_FAILURE_RATE = 0.2;
+const SECURITY_INSTALLATION_FAILURE_MIN = 3;
+const SECURITY_INSTALLATION_FAILURE_RATE = 0.2;
 
 /** Scans with a result; a local check (M32) neither counts nor breaks a streak. */
 const PROJECT_ENDED_SQL = sql.raw(

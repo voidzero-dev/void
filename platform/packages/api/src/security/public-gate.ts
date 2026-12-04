@@ -157,7 +157,7 @@ export async function openUrgentFindingLabels(
  * `fixed` critical/high claims not proven in the live code (spec §4): no clean scan checked
  * them, or the live deployment was admitted before the resolve (a rollback).
  */
-export async function unprovenFixLabels(
+async function unprovenFixLabels(
   db: DbOrTx,
   projectId: string,
   deploymentId: string,
@@ -329,7 +329,7 @@ async function deploymentMoving(tx: DbOrTx, projectId: string): Promise<boolean>
 }
 
 /** Flip re-check items 1–5 for the deployment that is live now. Reads only. */
-export async function judgeRequest(
+async function judgeRequest(
   tx: DbOrTx,
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   request: PublicRequestRow,

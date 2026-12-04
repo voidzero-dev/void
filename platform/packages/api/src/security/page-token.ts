@@ -6,7 +6,7 @@
 import { isRecord } from '@void/deploy-core';
 import { constantTimeEqual, hmacSignState } from '../auth/hmac.ts';
 
-export const SECURITY_PAGE_TOKEN_TTL_SECONDS = 15 * 60;
+const SECURITY_PAGE_TOKEN_TTL_SECONDS = 15 * 60;
 
 const PURPOSE = 'void:security-page:v1';
 
