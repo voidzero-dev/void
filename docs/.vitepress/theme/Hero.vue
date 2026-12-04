@@ -40,7 +40,7 @@ const { frontmatter } = useData();
             v-for="action in frontmatter.hero.actions"
             :key="action.text"
             :href="action.link"
-            :target="action.link?.startsWith('http') ? '_blank' : ''"
+            :target="action.link?.startsWith('http') ? '_blank' : undefined"
             class="button inline-block w-fit"
             :class="{ 'button--primary': action.theme === 'brand' }"
           >
