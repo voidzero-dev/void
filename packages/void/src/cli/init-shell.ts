@@ -4,7 +4,7 @@ import { relative, resolve } from 'pathslash';
  * The directory of the user's shell. Printed commands start there, which is
  * not the project root when init creates a subfolder.
  */
-export function shellDirectory(): string {
+function shellDirectory(): string {
   return resolve(process.cwd());
 }
 

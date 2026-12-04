@@ -23,8 +23,8 @@ import type { SecurityCheckView } from './security-api-types.ts';
 /** Secret-like file names listed before the upload, at most. */
 const LISTED_SECRET_FILES = 5;
 /** How often the CLI asks for the result, and for how long. */
-export const SECURITY_CHECK_POLL_MS = 5000;
-export const SECURITY_CHECK_WAIT_MS: number = 60 * 60_000;
+const SECURITY_CHECK_POLL_MS = 5000;
+const SECURITY_CHECK_WAIT_MS: number = 60 * 60_000;
 const ENDED_WITH_RESULT = new Set(['succeeded', 'incomplete']);
 
 export type SecurityLocalTree = {

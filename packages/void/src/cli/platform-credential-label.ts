@@ -23,8 +23,8 @@ export type PlatformCredentialDenial = Readonly<{
   request?: string;
 }>;
 
-export const PLATFORM_RUNTIME_TOKEN_VARIABLE = 'VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN';
-export const PLATFORM_AI_GATEWAY_PERMISSION = 'Account → AI Gateway → Edit';
+const PLATFORM_RUNTIME_TOKEN_VARIABLE = 'VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN';
+const PLATFORM_AI_GATEWAY_PERMISSION = 'Account → AI Gateway → Edit';
 export const PLATFORM_WORKERS_PERMISSION = 'Account → Workers → Admin';
 
 /** For example `management token from CLOUDFLARE_API_TOKEN`. */

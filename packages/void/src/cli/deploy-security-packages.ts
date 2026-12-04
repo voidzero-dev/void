@@ -18,7 +18,7 @@ import { basename, dirname, join } from 'pathslash';
 const MAX_LOCKFILE_BYTES = 32 * 1024 * 1024;
 
 /** The lockfile nearest `root`, walking up and stopping at the repository root. */
-export function findProjectLockfile(root: string): string | null {
+function findProjectLockfile(root: string): string | null {
   let dir = root;
   for (;;) {
     for (const name of SECURITY_LOCKFILE_NAMES) {
@@ -36,7 +36,7 @@ export function findProjectLockfile(root: string): string | null {
 }
 
 /** The packages the bundle's source maps name. */
-export function bundlePackageNames(workerFiles: ReadonlyMap<string, Buffer>): Set<string> {
+function bundlePackageNames(workerFiles: ReadonlyMap<string, Buffer>): Set<string> {
   const names = new Set<string>();
   for (const [name, bytes] of workerFiles) {
     if (!name.endsWith('.map')) {

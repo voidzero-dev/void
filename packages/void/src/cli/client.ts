@@ -130,7 +130,6 @@ function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): v
 }
 
 export { parsePlatformErrorBody } from './platform-errors.ts';
-export type { PlatformErrorPayload } from './platform-errors.ts';
 
 /**
  * Detects the `cli_outdated` 426 response shape emitted by the platform's

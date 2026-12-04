@@ -35,7 +35,7 @@ const ENGINES = [
   { slug: 'engine-c', binding: 'SCANNER_ENGINE_C' },
 ] as const;
 
-export type SecurityScannerEngineNames = { application: string; repository: string };
+type SecurityScannerEngineNames = { application: string; repository: string };
 
 export interface SecurityScannerNames {
   worker: string;

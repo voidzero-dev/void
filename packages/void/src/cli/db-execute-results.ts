@@ -62,7 +62,7 @@ type StatementRange = { start: number; end: number };
  * semicolons of its own. Ranges hold no statement when they are only whitespace and comments,
  * and those are left out. The last range may lack its `;`; SQLite decides whether it is complete.
  */
-export function sqliteStatementRanges(sql: string): Array<StatementRange> {
+function sqliteStatementRanges(sql: string): Array<StatementRange> {
   // States and transitions from SQLite's complete.c (whitespace and comments change nothing):
   // 0 nothing yet, 1 between statements, 2 a statement, 3 after EXPLAIN, 4 after CREATE [TEMP],
   // 5 a trigger, 6 a trigger after `;`, 7 a trigger after `; END`.

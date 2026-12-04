@@ -28,7 +28,7 @@ export type ScaffoldFramework = 'react' | 'vue' | 'svelte' | 'solid';
 export type ScaffoldStarterMode = 'sqlite' | 'postgresql' | 'mysql' | 'static';
 export type ScaffoldToolchain = 'vite-plus' | 'vite';
 
-export const SCAFFOLD_BASE_DEPENDENCIES = {
+const SCAFFOLD_BASE_DEPENDENCIES = {
   hono: '^4.11.9',
 } as const;
 

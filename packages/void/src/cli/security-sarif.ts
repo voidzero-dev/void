@@ -35,7 +35,7 @@ export type SarifFinding = Readonly<{
   verdictSource?: 'static' | 'runtime' | null;
 }>;
 
-export const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
+const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
 const TOOL_NAME = 'Void Security Audit';
 const TOOL_URI = 'https://void.cloud/guide/platform/administration/security-audits';
 /** A finding a reader cannot see the details of has no category. */

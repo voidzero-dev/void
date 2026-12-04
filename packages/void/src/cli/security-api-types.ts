@@ -237,7 +237,7 @@ export type SecurityCheckCreated = {
   upload: { url: string; headers: Record<string, string> };
 };
 
-export type SecurityCheckFinding = {
+type SecurityCheckFinding = {
   verdict: 'confirmed' | 'needs_validation';
   severity: string | null;
   title: string;

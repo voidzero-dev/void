@@ -29,7 +29,7 @@ export const R2_CREDENTIALS_DOCS_URL =
  * these usually point at that pair. Expiry and clock-skew codes are left out:
  * they have other causes.
  */
-export const R2_CREDENTIAL_ERROR_CODES: ReadonlySet<string> = new Set([
+const R2_CREDENTIAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'Unauthorized',
   'AccessDenied',
   'SignatureDoesNotMatch',

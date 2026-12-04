@@ -403,7 +403,7 @@ type PlatformDatabaseMigrationRow = Readonly<{
  * Connections the server accepts from roles without SUPERUSER. PostgreSQL 16 added
  * reserved_connections; older servers report it as missing, which counts as zero.
  */
-export async function readPlatformDatabaseConnectionSlotsConnection(
+async function readPlatformDatabaseConnectionSlotsConnection(
   client: QueryConnection,
 ): Promise<number> {
   const result = await client.query<{ max: number; superuser: number; reserved: number }>(

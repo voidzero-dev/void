@@ -8,7 +8,7 @@ import {
 } from './direct-r2-upload.ts';
 
 /** Where the R2 key pair under test came from, for the error message. */
-export type PlatformR2CredentialSource = 'environment' | 'saved';
+type PlatformR2CredentialSource = 'environment' | 'saved';
 
 export type PlatformR2CredentialCheck = Readonly<{
   accountId: string;

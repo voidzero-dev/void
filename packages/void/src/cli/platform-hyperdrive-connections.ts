@@ -2,7 +2,7 @@ import type { InstallationResource } from '@void/platform';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
 
 /** Slots kept free for operators, migrations, and other direct database clients. */
-export const PLATFORM_DIRECT_CONNECTION_RESERVE = 5;
+const PLATFORM_DIRECT_CONNECTION_RESERVE = 5;
 /** Cloudflare does not accept an origin connection limit below this. */
 const HYPERDRIVE_MIN_ORIGIN_CONNECTIONS = 5;
 

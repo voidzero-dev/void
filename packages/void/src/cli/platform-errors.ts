@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 
-export type PlatformErrorPayload = {
+type PlatformErrorPayload = {
   error?: string;
   message?: string;
   deployment?: string;

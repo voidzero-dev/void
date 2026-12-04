@@ -13,7 +13,7 @@ const REASONS = {
 // The platform takes up to $1,000,000 a month (`MAX_CAP_CENTS`); "any amount" when no ceiling applies.
 const MAX_BUDGET_USD = 1_000_000;
 
-export type SecurityResolutionReason = 'fixed' | 'false_positive' | 'accepted_risk';
+type SecurityResolutionReason = 'fixed' | 'false_positive' | 'accepted_risk';
 
 export type ProjectSecurityArgs = {
   subcommand: 'security';
@@ -75,7 +75,7 @@ const ACTION_FLAGS = {
 };
 
 /** `F-12`, `f-12` or `12` → `F-12`; anything else is `null`. */
-export function normalizeFindingId(value: string): string | null {
+function normalizeFindingId(value: string): string | null {
   const text = value.trim();
   let digits = text;
   if (text[0] === 'F' || text[0] === 'f') {

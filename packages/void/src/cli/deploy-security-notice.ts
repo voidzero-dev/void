@@ -259,7 +259,7 @@ function urgentLines(slug: string, status: ProjectSecurityStatus, counts: boolea
 }
 
 /** Everything the notice prints for one security reply; empty when there is nothing to say. */
-export function formatDeploySecurityNotice(
+function formatDeploySecurityNotice(
   input: { slug: string; deploymentId: string; projectId?: string; env?: NodeJS.ProcessEnv },
   status: ProjectSecurityStatus,
 ): Array<string> {
