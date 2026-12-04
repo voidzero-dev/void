@@ -41,6 +41,7 @@ import { setActionRouter } from './action.ts';
 import {
   ErrorsContext,
   NavigationContext,
+  RouterNavigationContext,
   ParamsContext,
   RouterContext,
   SharedContext,
@@ -340,7 +341,8 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
   return router;
 }
 
-function RouteResource({
+// Memoized so a navigation state update re-renders only the components that read it.
+const RouteResource = React.memo(function RouteResource({
   resource,
   onCommit,
   config,
@@ -445,7 +447,7 @@ function RouteResource({
       ),
     ),
   );
-}
+});
 
 function startViewTransition(
   resource: ReactPageResource,
@@ -789,6 +791,8 @@ function App({
     };
   }, [isTransitionPending, lastNavigation, state.navigation]);
 
+  const onRouteFailure = useCallback((url: string) => engine.flush(url), [engine]);
+
   const routerValue = useMemo(
     () =>
       createRouterFacade(router, () =>
@@ -804,19 +808,23 @@ function App({
       NavigationContext.Provider,
       { value: navigationValue },
       React.createElement(
-        Suspense,
-        {
-          fallback:
-            NavigationFallback && state.pendingId !== null
-              ? React.createElement(NavigationFallback, { initialPageData })
-              : null,
-        },
-        React.createElement(RouteResource, {
-          resource: state.resource,
-          onCommit: finishNavigation,
-          config,
-          onFailure: (url: string) => engine.flush(url),
-        }),
+        RouterNavigationContext.Provider,
+        { value: navigationValue },
+        React.createElement(
+          Suspense,
+          {
+            fallback:
+              NavigationFallback && state.pendingId !== null
+                ? React.createElement(NavigationFallback, { initialPageData })
+                : null,
+          },
+          React.createElement(RouteResource, {
+            resource: state.resource,
+            onCommit: finishNavigation,
+            config,
+            onFailure: onRouteFailure,
+          }),
+        ),
       ),
     ),
   );

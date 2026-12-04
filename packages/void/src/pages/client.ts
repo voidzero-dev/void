@@ -39,6 +39,7 @@ export {
   prefetchLink,
   resolveLink,
   getResolvedLinkStatus,
+  matchResolvedLink,
   type BaseLinkProps,
   type LinkActiveAttributes,
   type LinkActiveMatch,
@@ -47,6 +48,7 @@ export {
   type LinkPrefetchValue,
   type LinkPrefetchStrategy,
   type LinkStatus,
+  type LinkStatusMatch,
   type LinkStatusOptions,
   type ResolvedLink,
 } from './link.ts';
