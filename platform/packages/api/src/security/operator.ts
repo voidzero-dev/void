@@ -172,9 +172,7 @@ function usdOrNull(value: unknown, label: string): number | null {
 }
 
 /** Parses an operator budget body. Unknown fields are refused so a typo is not ignored. */
-export function parseSecurityBudgetChange(
-  body: Record<string, unknown>,
-): SecurityBudgetChangeRequest {
+function parseSecurityBudgetChange(body: Record<string, unknown>): SecurityBudgetChangeRequest {
   for (const key of Object.keys(body)) {
     if (!BUDGET_KEYS.has(key)) {
       throw SecurityApiError.invalid(`Unknown security budget field: ${key}.`);

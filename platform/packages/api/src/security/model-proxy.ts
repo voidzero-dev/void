@@ -292,7 +292,7 @@ function notAllowed(message: string): SecurityModelVerdict {
 }
 
 /** May this scan call this model through this route now? (spec §15.3 "Model allowlist") */
-export function judgeSecurityModelCall(
+function judgeSecurityModelCall(
   input: Readonly<{
     route: ModelApi;
     bodyModel: unknown;

@@ -71,7 +71,7 @@ const SECURITY_PROBE_REQUIRED: ReadonlyArray<SecurityProbeCheckName> = [
   'workers_ai',
 ];
 
-export type SecurityProbeCheck = Readonly<{
+type SecurityProbeCheck = Readonly<{
   check: 1 | 2 | 3 | 4 | 5 | 6;
   name: SecurityProbeCheckName;
   label: string;

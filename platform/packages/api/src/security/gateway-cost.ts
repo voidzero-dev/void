@@ -10,16 +10,16 @@ import { NANO_USD_PER_USD } from './budget.ts';
 import { securityScans } from './schema.ts';
 
 /** Gateway analytics arrive late; a scan is asked about this long after it ended. */
-export const SECURITY_GATEWAY_COST_DELAY_MS = 60 * 60_000;
+const SECURITY_GATEWAY_COST_DELAY_MS = 60 * 60_000;
 /** After this long a cost that is still unknown stays unknown. */
-export const SECURITY_GATEWAY_COST_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const SECURITY_GATEWAY_COST_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 /** Scans one hourly run asks about, at most. */
-export const SECURITY_GATEWAY_COST_BATCH = 25;
+const SECURITY_GATEWAY_COST_BATCH = 25;
 /** Slack on each side of the scan's time window (clock skew, late log rows). */
 const WINDOW_SLACK_MS = 10 * 60_000;
 
 /** The gateway cost in USD of every call carrying `tag` between `since` and `until`. */
-export type SecurityGatewayCostQuery = (tag: string, since: Date, until: Date) => Promise<number>;
+type SecurityGatewayCostQuery = (tag: string, since: Date, until: Date) => Promise<number>;
 
 export type SecurityGatewayCostDeps = Readonly<{
   query: SecurityGatewayCostQuery;

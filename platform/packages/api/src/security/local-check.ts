@@ -33,9 +33,9 @@ import { securityScans } from './schema.ts';
 import type { SecuritySeverity } from './schema.ts';
 
 /** The presigned upload works this long. */
-export const SECURITY_LOCAL_UPLOAD_TTL_SECONDS = 30 * 60;
+const SECURITY_LOCAL_UPLOAD_TTL_SECONDS = 30 * 60;
 /** A check still waiting for its upload after this (URL dead, plus a margin) is canceled. */
-export const SECURITY_LOCAL_UPLOAD_STALE_MS = (SECURITY_LOCAL_UPLOAD_TTL_SECONDS + 5 * 60) * 1000;
+const SECURITY_LOCAL_UPLOAD_STALE_MS = (SECURITY_LOCAL_UPLOAD_TTL_SECONDS + 5 * 60) * 1000;
 /** Findings one local result lists, at most. */
 export const SECURITY_LOCAL_RESULT_MAX_FINDINGS = 200;
 /** Ended checks whose uploaded tree one hourly run deletes, at most. */

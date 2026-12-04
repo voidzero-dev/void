@@ -18,9 +18,9 @@ import type { SecurityCandidate, SecurityCandidateQuery } from './scan-candidate
 import { securityScans } from './schema.ts';
 
 /** Projects one backfill call queues, at most; run it again for the rest. */
-export const SECURITY_BACKFILL_MAX = 50;
+const SECURITY_BACKFILL_MAX = 50;
 /** Sweeps one hourly run queues, at most. */
-export const SECURITY_SWEEP_BATCH_MAX = 10;
+const SECURITY_SWEEP_BATCH_MAX = 10;
 /** Project slugs a backfill preview names. */
 const PREVIEW_SLUGS = 20;
 /** Extra candidates read, so a project refused at queue time does not take a slot. */

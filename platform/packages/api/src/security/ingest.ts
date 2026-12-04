@@ -78,7 +78,7 @@ import type { SecurityFindingEventAction } from './schema.ts';
 
 // --- status.json ---
 
-export type SecurityRunnerStatus = 'succeeded' | 'incomplete' | 'failed' | 'refused' | 'timed_out';
+type SecurityRunnerStatus = 'succeeded' | 'incomplete' | 'failed' | 'refused' | 'timed_out';
 
 /** The reasons each status may carry; any other pair is bad output. */
 const STATUS_REASONS: Readonly<Record<SecurityRunnerStatus, ReadonlyArray<string | null>>> = {
@@ -237,7 +237,7 @@ export function securityScanOutcome(
 
 // --- Per-scan files written at input time (`input/prepare.ts`) ---
 
-export type SecurityScanScopeFile = SecurityScanScope &
+type SecurityScanScopeFile = SecurityScanScope &
   Readonly<{
     /** Input path → content hash, for `sink_content_hash`. */
     hashes: ReadonlyMap<string, string>;
@@ -380,7 +380,7 @@ export function recordFromServerLead(
 }
 
 /** The category of a server-made secret finding (M31). */
-export const SECURITY_SECRET_IN_OUTPUT_CATEGORY = 'secret-in-output';
+const SECURITY_SECRET_IN_OUTPUT_CATEGORY = 'secret-in-output';
 
 const SECRET_FORM_WORDS: Readonly<Record<SecuritySecretForm, string>> = {
   raw: 'as is',
@@ -455,7 +455,7 @@ function recordFromSecretLead(
  * What a local check found, for the CLI (`local-result.{attempt}.json`): the records a
  * deployment scan would store, confirmed first, by severity. Never a project finding.
  */
-export function securityLocalCheckResult(
+function securityLocalCheckResult(
   projectId: string,
   outcome: SecurityScanOutcome,
   leads: ReadonlyArray<SecurityServerLead>,
@@ -498,7 +498,7 @@ export function securityLocalCheckResult(
 }
 
 /** The server-built coverage ledger summary (spec §10.1 item 6): paths + status only. */
-export const SECURITY_LEDGER_MAX_BYTES = 6 * 1024;
+const SECURITY_LEDGER_MAX_BYTES = 6 * 1024;
 
 type LedgerStatus = 'finding' | 'scanned' | 'backlog';
 type LedgerFile = { path: string; status: LedgerStatus };
@@ -534,7 +534,7 @@ type SecurityLedgerSummary = {
  * (base `backlog` entries dropped). Findings, scanned, backlog; what does not fit 6 KB is
  * counted in `omitted`.
  */
-export function buildSecurityLedgerSummary(
+function buildSecurityLedgerSummary(
   input: Readonly<{
     scanId: string;
     findingPaths: ReadonlyArray<string>;

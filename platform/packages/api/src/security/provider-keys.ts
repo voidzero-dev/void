@@ -17,12 +17,9 @@ import type { EncryptedPlatformCredential } from '../project-secrets.ts';
 
 /** `platform_settings` key; apart from the policy so a key never reaches a policy read. */
 export const SECURITY_PROVIDER_KEYS_SETTINGS_KEY = 'securityAudits.providerKeys';
-export const SECURITY_PROVIDER_KEY_HOSTS: ReadonlyArray<SecurityThirdPartyHost> = [
-  'openai',
-  'anthropic',
-];
+const SECURITY_PROVIDER_KEY_HOSTS: ReadonlyArray<SecurityThirdPartyHost> = ['openai', 'anthropic'];
 /** Longest key accepted; provider keys are far shorter. */
-export const SECURITY_PROVIDER_KEY_MAX_LENGTH = 1024;
+const SECURITY_PROVIDER_KEY_MAX_LENGTH = 1024;
 const SECURITY_PROVIDER_KEY_MIN_LENGTH = 8;
 const ANTHROPIC_VERSION = '2023-06-01';
 const TEST_PROMPT = 'Reply with ok.';
@@ -50,7 +47,7 @@ type StoredKeys = Partial<Record<SecurityThirdPartyHost, StoredKey | typeof MALF
  * The key id of an entry that cannot be read. Saving or removing the key changes it, like
  * any other key id, so a probe result never covers a later save.
  */
-export const SECURITY_PROVIDER_KEY_MALFORMED_ID = 'malformed';
+const SECURITY_PROVIDER_KEY_MALFORMED_ID = 'malformed';
 
 /** What the CLI and status show: never the key. `unreadable`: save the key again. */
 export type SecurityProviderKeysView = Readonly<
@@ -68,7 +65,7 @@ export type SecurityProviderKey = Readonly<{
 }>;
 
 /** Per host: a key, none, or a saved key the keyring cannot open. */
-export type SecurityProviderKeySlot =
+type SecurityProviderKeySlot =
   | SecurityProviderKey
   | Readonly<{ host: SecurityThirdPartyHost; keyId: string; unreadable: true }>
   | null;

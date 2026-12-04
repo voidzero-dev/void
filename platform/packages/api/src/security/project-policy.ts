@@ -17,7 +17,7 @@ import { projects, projectZeroTrust } from '../schema.ts';
 import { SecurityApiError } from './errors.ts';
 import { projectSecuritySettings } from './schema.ts';
 
-export const SECURITY_PROJECT_POLICY_OVERRIDES = ['inherit', 'always', 'never'] as const;
+const SECURITY_PROJECT_POLICY_OVERRIDES = ['inherit', 'always', 'never'] as const;
 
 export type SecurityProjectPolicyOverride = (typeof SECURITY_PROJECT_POLICY_OVERRIDES)[number];
 

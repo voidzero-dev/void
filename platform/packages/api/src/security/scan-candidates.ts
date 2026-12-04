@@ -13,7 +13,7 @@ import { deployments, projects, projectZeroTrust, users } from '../schema.ts';
 import { securityProjectInScopeSql } from './project-policy.ts';
 import { projectSecuritySettings } from './schema.ts';
 
-export type SecurityCandidateKind = 'backfill' | 'sweep';
+type SecurityCandidateKind = 'backfill' | 'sweep';
 
 export type SecurityCandidateQuery = Readonly<{
   kind: SecurityCandidateKind;

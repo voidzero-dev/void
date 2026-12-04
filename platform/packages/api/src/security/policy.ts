@@ -208,7 +208,7 @@ export function parseSecurityWholeNumber(value: unknown, label: string): number 
 }
 
 /** Parses an operator change body. Unknown fields are refused so a typo is not ignored. */
-export function parseSecurityPolicyChangeRequest(
+function parseSecurityPolicyChangeRequest(
   body: Record<string, unknown>,
 ): SecurityPolicyChangeRequest {
   for (const key of Object.keys(body)) {
@@ -310,7 +310,7 @@ function parseSweepsRequest(input: unknown): Partial<SecuritySweeps> {
   return sweeps;
 }
 
-export type SecurityPolicyChanges = ReturnType<typeof proposeSecurityPolicyChange>['changes'];
+type SecurityPolicyChanges = ReturnType<typeof proposeSecurityPolicyChange>['changes'];
 
 export type SecurityPolicyChangeContext = Readonly<{
   userId: string;
@@ -566,7 +566,7 @@ export function proposeSecurityPolicyChange(
 }
 
 /** The counts behind the preview lines (spec §5.4). */
-export type SecurityPolicyPreviewCounts = Awaited<ReturnType<typeof securityPolicyPreviewCounts>>;
+type SecurityPolicyPreviewCounts = Awaited<ReturnType<typeof securityPolicyPreviewCounts>>;
 
 function projectsText(count: number, adjective = ''): string {
   const noun = count === 1 ? 'project' : 'projects';
@@ -756,7 +756,7 @@ function fallbackLines(next: SecurityPolicy): Array<string> {
 }
 
 /** The plan preview shown before saving (`dryRun`), one string per line. */
-export function securityPolicyPreviewLines(
+function securityPolicyPreviewLines(
   current: SecurityPolicy,
   next: SecurityPolicy,
   changes: SecurityPolicyChanges,

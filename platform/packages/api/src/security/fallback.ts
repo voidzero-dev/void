@@ -14,7 +14,7 @@ import { securityCfDefaultModel } from './models.ts';
 import { queueSecurityRescan } from './operator.ts';
 
 /** A failed scan older than this gets no fallback (the hourly backstop stops trying). */
-export const SECURITY_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
+const SECURITY_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export type SecurityFallbackFacts = Readonly<{
   status: string;

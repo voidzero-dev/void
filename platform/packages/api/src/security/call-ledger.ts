@@ -56,7 +56,7 @@ const failureKey = (scanId: string, attempt: number) => `${attemptPrefix(scanId,
 const rateKey = (model: string) => `rate:${model}`;
 
 /** The bucket after refilling to `now`: 10 tokens a minute, at most 10 held. */
-export function refillRateBucket(bucket: Bucket | undefined, now: number): Bucket {
+function refillRateBucket(bucket: Bucket | undefined, now: number): Bucket {
   if (!bucket) {
     return { tokens: SECURITY_CF_CALLS_PER_MINUTE, at: now };
   }
@@ -96,7 +96,7 @@ export async function admitModelCall(
 }
 
 /** A Workers AI 429 takes this many tokens from the bucket (30 s of calls) … */
-export const SECURITY_CF_BACKOFF_TOKENS = SECURITY_CF_CALLS_PER_MINUTE / 2;
+const SECURITY_CF_BACKOFF_TOKENS = SECURITY_CF_CALLS_PER_MINUTE / 2;
 /** … and the debt never grows past one minute, however many 429s come in. */
 const MAX_RATE_DEBT = SECURITY_CF_CALLS_PER_MINUTE;
 
