@@ -48,7 +48,7 @@
     "#self/runtime/ws-server": "./dist/runtime/ws/server.mjs",
     "#self/runtime/workflow-entry": "./dist/runtime/workflows/entry.mjs",
     "#self/runtime/routing": "./dist/runtime/routing/index.mjs",
-    "#self/image": "./dist/image/index.mjs"
+    "#self/image": "./dist/runtime/image/client.mjs"
   },
   "exports": {
     ".": {

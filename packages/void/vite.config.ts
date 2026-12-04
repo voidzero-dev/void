@@ -59,7 +59,7 @@ function injectWorkersTypesReferencePlugin() {
   };
 }
 
-const STATIC_IMAGE_TYPES_FILE = 'image/static-import.d.ts';
+const STATIC_IMAGE_TYPES_FILE = 'runtime/image/static-import.d.ts';
 
 /**
  * Ship the script-style `declare module '*?image'` declaration and reference
@@ -69,8 +69,8 @@ const STATIC_IMAGE_TYPES_FILE = 'image/static-import.d.ts';
  */
 function staticImageImportTypesPlugin() {
   const referencingFiles: Record<string, string> = {
-    'runtime/env/public.d.mts': '../../image/static-import.d.ts',
-    'image/index.d.mts': './static-import.d.ts',
+    'runtime/env/public.d.mts': '../image/static-import.d.ts',
+    'runtime/image/index.d.mts': './static-import.d.ts',
   };
   return {
     name: 'void:static-image-import-types',
@@ -97,14 +97,14 @@ function staticImageImportTypesPlugin() {
         return;
       }
       const source = readFileSync(
-        new URL('./src/image/static-import.d.ts', import.meta.url),
+        new URL('./src/runtime/image/static-import.d.ts', import.meta.url),
         'utf8',
       );
       this.emitFile({
         type: 'asset',
         fileName: STATIC_IMAGE_TYPES_FILE,
         // `types.ts` is bundled into the `void/image` declaration entry.
-        source: source.replace("import('./types.ts')", "import('./index.mjs')"),
+        source: source.replace("import('./optimize/types.ts')", "import('./index.mjs')"),
       });
     },
   };
@@ -190,7 +190,6 @@ export default defineConfig({
       'src/runtime/db/migrations/mysql-handler.ts',
       'src/runtime/ws/server.ts',
       'src/runtime/live/server.ts',
-      'src/image/index.ts',
       'src/sveltekit.ts',
       'src/nitro.ts',
       'src/pages/index.ts',

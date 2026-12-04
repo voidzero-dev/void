@@ -19,7 +19,11 @@ import {
   toMountedImageConfig,
 } from './image-config.ts';
 import { readImageSize, type ImageSize } from './image-size.ts';
-import { IMAGE_REGISTRY_KEY, type ImageConfig, type ResolvedImageConfig } from './image/config.ts';
+import {
+  IMAGE_REGISTRY_KEY,
+  type ImageConfig,
+  type ResolvedImageConfig,
+} from './runtime/image/optimize/config.ts';
 
 /** Registers the `images` config and `images.loaderFile` for `void/image` in each environment. */
 export const IMAGE_CONFIG_MODULE_ID = 'virtual:void/image-config';
@@ -212,7 +216,7 @@ export function imagePlugin(
   // Pre-resolve the `void/image` entry like the other runtime paths, so the
   // module that receives the config import is the one adapters load.
   const imageEntry = normalizePath(fileURLToPath(import.meta.resolve('#self/image')));
-  // `<package>/dist/image/index.mjs`, through any symlinked package path.
+  // `<package>/dist/runtime/image/client.mjs`, through any symlinked package path.
   const imageEntryFilter = new RegExp(`/image/${escapeRegExp(basename(imageEntry))}(?:[?#].*)?$`);
   let imageEntryRealPath: string | undefined;
   let viteRoot = root;

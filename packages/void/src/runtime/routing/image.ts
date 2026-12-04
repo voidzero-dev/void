@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context, ExecutionContext } from 'hono';
-import type { ResolvedImageConfig } from '../../image/config.ts';
+import { getRawRuntimeEnv, type RuntimeEnv } from '../env/raw.ts';
+import type { ResolvedImageConfig } from '../image/optimize/config.ts';
 import {
   handleImageRequest,
   type ImageCacheLike,
   type ImagesBindingLike,
-} from '../../image/optimizer/handler.ts';
-import { getRawRuntimeEnv, type RuntimeEnv } from '../env/raw.ts';
+} from '../image/optimize/endpoint/handler.ts';
 import { collectImmutableFiles, createManifestLoader, type ManifestLoader } from './assets.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 

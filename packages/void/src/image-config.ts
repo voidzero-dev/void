@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { isRecord } from '@void/deploy-core';
 import { isAbsolute, join, resolve } from 'pathslash';
 import picomatch from 'picomatch';
-import { ascending } from './image/client-config.ts';
+import { ascending } from './runtime/image/optimize/client-config.ts';
 import {
   CLOUDFLARE_IMAGE_PATH,
   DEFAULT_IMAGE_PATH,
@@ -22,10 +22,10 @@ import {
   type LocalPattern,
   type RemotePattern,
   type ResolvedImageConfig,
-} from './image/config.ts';
-import { IMAGE_DOCS_URL } from './image/loader.ts';
+} from './runtime/image/optimize/config.ts';
+import { IMAGE_DOCS_URL } from './runtime/image/optimize/loader.ts';
 
-export { toClientImageConfig } from './image/client-config.ts';
+export { toClientImageConfig } from './runtime/image/optimize/client-config.ts';
 
 /** Next.js 16 `images` schema limits. */
 export const IMAGE_CONFIG_LIMITS = {

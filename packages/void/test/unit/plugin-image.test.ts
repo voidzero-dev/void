@@ -20,9 +20,6 @@ import {
 } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { resolveImageConfig, toClientImageConfig } from '../../src/image-config.ts';
-import { IMAGE_REGISTRY_KEY, type ResolvedImageConfig } from '../../src/image/config.ts';
-import { getImageConfig, getImageProps } from '../../src/image/index.ts';
-import { validateImageParams } from '../../src/image/optimizer/validate.ts';
 import {
   generateImageConfigModule,
   imagePlugin,
@@ -30,6 +27,12 @@ import {
   shouldMountImageOptimizer,
   type ImagePluginOptions,
 } from '../../src/plugin-image.ts';
+import {
+  IMAGE_REGISTRY_KEY,
+  type ResolvedImageConfig,
+} from '../../src/runtime/image/optimize/config.ts';
+import { validateImageParams } from '../../src/runtime/image/optimize/endpoint/validate.ts';
+import { getImageConfig, getImageProps } from '../../src/runtime/image/optimize/index.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const tempDirs: Array<string> = [];

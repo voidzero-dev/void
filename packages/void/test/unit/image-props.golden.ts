@@ -16,8 +16,8 @@
  * with no-op functions, and `loader` / `defaultLoader` name the loaders in
  * `image-props.test.ts`.
  */
-import type { ImageConfig } from '../../src/image/config.ts';
-import type { ImageRenderState } from '../../src/image/types.ts';
+import type { ImageConfig } from '../../src/runtime/image/optimize/config.ts';
+import type { ImageRenderState } from '../../src/runtime/image/optimize/types.ts';
 
 export type ImagePropsGoldenCase = {
   name: string;

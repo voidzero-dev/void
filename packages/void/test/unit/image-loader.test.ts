@@ -9,7 +9,7 @@ import {
   getImgProps,
   type ClientImageConfig,
   type ImageConfig,
-} from '../../src/image/index.ts';
+} from '../../src/runtime/image/optimize/index.ts';
 
 function clientConfig(
   images: ImageConfig | undefined,

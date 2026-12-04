@@ -7,7 +7,7 @@ import {
   ImageError,
   loadLocalImage,
   type RemoteImageOptions,
-} from '../../src/image/optimizer/index.ts';
+} from '../../src/runtime/image/optimize/endpoint/index.ts';
 
 const UPSTREAM_INVALID = '"url" parameter is valid but upstream response is invalid';
 const UPSTREAM_TIMED_OUT = '"url" parameter is valid but upstream response timed out';

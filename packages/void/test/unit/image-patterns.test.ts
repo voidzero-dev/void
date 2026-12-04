@@ -7,7 +7,7 @@ import {
   matchRemotePattern,
   type LocalPattern,
   type RemotePattern,
-} from '../../src/image/index.ts';
+} from '../../src/runtime/image/optimize/index.ts';
 
 // Results verified against Next.js 16.4.2's compiled picomatch (v4).
 describe('remote pattern globs (picomatch v4 parity)', () => {

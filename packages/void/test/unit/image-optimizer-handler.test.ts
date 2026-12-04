@@ -3,15 +3,15 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { resolveImageConfig } from '../../src/image-config.ts';
-import type { ImageConfig, ResolvedImageConfig } from '../../src/image/config.ts';
+import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import type { ImageConfig, ResolvedImageConfig } from '../../src/runtime/image/optimize/config.ts';
 import {
   getImageEtag,
   handleImageRequest,
   type ImageCacheLike,
   type ImageRequestOptions,
   type ImagesBindingLike,
-} from '../../src/image/optimizer/index.ts';
-import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+} from '../../src/runtime/image/optimize/endpoint/index.ts';
 import { createImageHandler } from '../../src/runtime/routing/index.ts';
 import { intentionalNotFoundRequests } from '../../src/shared/intentional-not-found.ts';
 

@@ -14,7 +14,7 @@ import {
   type ImageConfigRegistration,
   type ImageLoader,
   type ImageLoaderWithConfig,
-} from '../../src/image/index.ts';
+} from '../../src/runtime/image/optimize/index.ts';
 import {
   imagePropsDevGolden,
   imagePropsGolden,
