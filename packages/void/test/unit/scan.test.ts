@@ -49,6 +49,54 @@ describe('scanRoutes', () => {
     }
   });
 
+  it('finds directory middleware only for environment-active file ancestry', async () => {
+    createFile('void.config.ts', 'export default { sourceDir: "app" };');
+    const guard = 'export default (_c, next) => next();';
+    for (const file of [
+      '_middleware.ts',
+      'admin/_middleware.mts',
+      'admin/(group)/[id]/_middleware.js',
+      '.well-known/_middleware.mjs',
+      'dev/_middleware.ts',
+      'dev/_middleware.mjs',
+      '_middleware.dev.ts',
+      '_middleware.tsx',
+    ]) {
+      createFile(`app/routes/${file}`, guard);
+    }
+    for (const endpoint of [
+      'admin.ts',
+      'admin/(group)/[id]/[...rest].ts',
+      '.well-known/status.ts',
+      'dev/only.dev.ts',
+    ]) {
+      createFile(`app/routes/${endpoint}`);
+    }
+
+    const prod = await scanRoutes(TMP, { environment: 'prod' });
+    expect(prod.directoryMiddleware).toEqual({
+      chains: {
+        'admin.ts': ['_middleware.ts'],
+        'admin/(group)/[id]/[...rest].ts': [
+          '_middleware.ts',
+          'admin/_middleware.mts',
+          'admin/(group)/[id]/_middleware.js',
+        ],
+        '.well-known/status.ts': ['_middleware.ts', '.well-known/_middleware.mjs'],
+      },
+    });
+    const dev = await scanRoutes(TMP, { environment: 'dev' });
+    expect(dev.directoryMiddleware?.diagnostic).toContain('app/routes/dev/_middleware.ts');
+    expect(dev.directoryMiddleware?.diagnostic).toContain('app/routes/dev/_middleware.mjs');
+    const paths = [TMP, 'app', 'routes'];
+    const declarations = (scan: Awaited<ReturnType<typeof scanRoutes>>) =>
+      generateRouteTypes(scan, join(...paths), join(TMP, '.void')).dts;
+    const previous = declarations(dev);
+    rmSync(join(...paths, 'dev', '_middleware.mjs'));
+    rmSync(join(...paths, 'dev', '_middleware.ts'));
+    expect(declarations(await scanRoutes(TMP, { environment: 'dev' }))).toBe(previous);
+  });
+
   it('discovers route files with methods from exports', async () => {
     createFile('routes/api/hello.ts', 'export const GET = () => {}');
     createFile(

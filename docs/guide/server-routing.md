@@ -212,7 +212,7 @@ import { cors } from 'hono/cors';
 const allowDashboard = cors({ origin: 'https://app.example.com' });
 ```
 
-You can apply middleware globally or per-route.
+You can apply middleware globally, to a route directory, or to a single handler.
 
 ### Global middleware
 
@@ -267,6 +267,31 @@ Put a section guard in `middleware/`. For an admin section, check `c.req.path ==
 You can also share a guard across each affected page's [loader](./pages-routing/loaders.md) and [actions](./pages-routing/actions-and-forms.md), including default and named actions. Prefer this approach for sections that use rewrites. Void reports `_middleware.*` files under `pages/` during development and build.
 
 Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
+
+### Directory middleware
+
+Put a guard next to the route files it protects. This example requires sign-in for the files under `routes/admin/`. Check the user's admin permission before calling `next()` if the section requires it.
+
+```ts
+// routes/admin/_middleware.ts
+import { defineMiddleware } from 'void';
+import { getUser } from 'void/auth';
+
+export default defineMiddleware(async (c, next) => {
+  if (!getUser()) return c.text('Unauthorized', 401);
+  await next();
+});
+```
+
+Use one `_middleware.ts`, `_middleware.mts`, `_middleware.js`, or `_middleware.mjs` per directory with an active route below it. Default-export a callable middleware. Return a response, set `c.res`, or call `next()` once. Rename an existing helper with one of these filenames if you want to keep importing it yourself.
+
+After global middleware, Void runs the guards from `routes/` down to the directory containing the selected file. Guards see that file's route params and can edit the response after `await next()`, in reverse order. For example, `routes/admin.ts` and `routes/admin/index.ts` can answer different methods at `/admin`. Only the second uses `routes/admin/_middleware.ts`.
+
+HEAD selects GET and omits the body. OPTIONS uses an explicit OPTIONS or all-method handler when it matches. An unmatched request has no directory chain. An HTTP rewrite dispatches the destination, which can run globals and common ancestors again. Return a 404 directly to keep its body, or return `c.notFound()` to render a not-found response.
+
+The guard runs when Void dispatches the route, including after a host server strips a mount prefix. Vite CORS can answer a preflight first. Node production and preview can serve GET and HEAD under `/assets/*` before dispatch. Provider-served files and reserved endpoints also use their own serving paths. Removing the last global middleware can allow Cloudflare to serve disjoint fingerprinted assets without invoking the Worker.
+
+Keep private content out of public files and [prerendered output](./edge/prerendering.md). Set `routing.isr: false` or use an effective ISR TTL of zero for protected URLs and any rewrite sources that serve them. [ISR](./edge/revalidation.md) also applies to eligible HTTP routes and can answer before middleware runs.
 
 ### Per-route middleware
 

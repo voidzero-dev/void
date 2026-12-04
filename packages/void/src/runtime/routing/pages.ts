@@ -283,6 +283,36 @@ export function createPageMutationHandler(
   return markRouteHandler(mutationHandler);
 }
 
+function isPageDocumentRequest(c: Context): boolean {
+  const destination = c.req.header('Sec-Fetch-Dest');
+  const accept = c.req.header('Accept');
+  return (
+    c.req.header('X-VoidPages') === 'true' ||
+    ((!destination || destination === 'document' || destination === 'empty') &&
+      (!accept || accept.includes('text/html') || accept.includes('*/*')))
+  );
+}
+
+export async function renderDirectoryNotFound(
+  c: Context,
+  errors: ErrorRenderer,
+  pageNotFound?: (c: Context) => Promise<Response>,
+): Promise<Response> {
+  const path = c.req.path;
+  if (path === '/api' || path.startsWith('/api/') || !['GET', 'HEAD'].includes(c.req.method)) {
+    return c.text('Not Found', 404);
+  }
+  const filePath = path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
+  if (pageNotFound && !filePath && isPageDocumentRequest(c)) {
+    const response = await pageNotFound(c);
+    if (response.status === 404) {
+      return response;
+    }
+    return errors.createResponse(c.req.raw, 404, 'Not Found');
+  }
+  return errors.serveCustomPage(c, 404, 'Not Found');
+}
+
 export function createPagesFallback(options: {
   pageNotFound?: (c: Context) => Promise<Response>;
   trailingSlash?: boolean;
@@ -370,15 +400,9 @@ export function createPagesFallback(options: {
       url.pathname = options.trailingSlash ? `${path}/` : path.slice(0, -1);
       return Response.redirect(url.href, 301);
     }
-    const destination = c.req.header('Sec-Fetch-Dest');
-    const accept = c.req.header('Accept');
-    const pageRequest =
-      c.req.header('X-VoidPages') === 'true' ||
-      ((!destination || destination === 'document' || destination === 'empty') &&
-        (!accept || accept.includes('text/html') || accept.includes('*/*')));
     return options.routing.markNoMatch(
       c.req.raw,
-      await (options.pageNotFound && pageRequest
+      await (options.pageNotFound && isPageDocumentRequest(c)
         ? options.pageNotFound(c)
         : options.errors.serveCustomPage(c, 404, 'Not Found')),
     );

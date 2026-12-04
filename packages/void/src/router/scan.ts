@@ -8,6 +8,7 @@ import type { ProjectPaths } from '../project-paths.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
 import { detectHttpExports } from './detect-exports.ts';
+import type { DirectoryMiddlewareScan } from './directory-middleware.ts';
 import type { EmailHandlersScan } from './email.ts';
 import { isRouteEnabledForEnvironment, parseRouteFilename } from './parse-filename.ts';
 import type { RouteDefinition, RouteEnvironment } from './parse-filename.ts';
@@ -19,6 +20,7 @@ export type ScanResult = {
   routes: Array<RouteDefinition>;
   websockets?: Array<WebSocketRouteDefinition>;
   middleware: Array<MiddlewareDefinition>;
+  directoryMiddleware?: DirectoryMiddlewareScan;
   jobs: Array<JobDefinition>;
   queues: Array<QueueDefinition>;
   pages: PageScanResult;

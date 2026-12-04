@@ -12,6 +12,8 @@ import { scanPages } from './pages/scan.ts';
 import { detectFramework, FRAMEWORK_SCAN_DIRS, inferProjectBindings } from './plugin-inference.ts';
 import { resolveProjectPaths } from './project-paths.ts';
 import { scanQueuesSync } from './queues/scan.ts';
+import { scanDirectoryMiddleware } from './router/directory-middleware.ts';
+import type { DirectoryMiddlewareScan } from './router/directory-middleware.ts';
 import { scanEmailHandlersSync } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
@@ -48,6 +50,7 @@ export type ApplicationAnalysis = {
   email: ReturnType<typeof scanEmailHandlersSync>;
   routes: ReturnType<typeof scanRoutePatternsSync>;
   middleware: ReturnType<typeof scanMiddlewareSync>;
+  directoryMiddleware?: DirectoryMiddlewareScan;
   reasons: ApplicationReasons;
 };
 
@@ -67,9 +70,14 @@ export async function getNativeWorkerSourceFiles(
   if (analysis.email.defaultHandler !== undefined) {
     emailFiles.push(analysis.email.defaultHandler);
   }
+  const routes = analysis.routes.filter((route) => isRouteEnabledForEnvironment(route, 'dev'));
+  const guards = analysis.framework ? undefined : scanDirectoryMiddleware(paths, routes);
   return [
     ...[...analysis.routes, ...analysis.websockets].flatMap((route) =>
       isRouteEnabledForEnvironment(route, 'dev') ? [join(paths.routesDir, route.filePath)] : [],
+    ),
+    ...Array.from(new Set(Object.values(guards?.chains ?? {}).flat()), (file) =>
+      join(paths.routesDir, file),
     ),
     ...pages.flatMap(({ serverPath }) =>
       serverPath === null ? [] : [join(paths.pagesDir, serverPath)],
@@ -174,6 +182,7 @@ export function analyzeApplicationSync(
   if (migrations.length > 0) {
     reasons.database.push(`checked-in migrations need ${databaseName}`);
   }
+  const routes = scanRoutePatternsSync(root, paths, environment);
   return {
     root,
     config,
@@ -194,8 +203,9 @@ export function analyzeApplicationSync(
     durableObjects,
     workflows,
     email,
-    routes: scanRoutePatternsSync(root, paths, environment),
+    routes,
     middleware: scanMiddlewareSync(root, paths),
+    directoryMiddleware: framework ? undefined : scanDirectoryMiddleware(paths, routes),
     reasons,
   };
 }

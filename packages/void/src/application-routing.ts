@@ -19,6 +19,7 @@ export async function completeApplicationAnalysis(
     inventory: {
       routes: analysis.routes,
       middleware: analysis.middleware,
+      directoryMiddleware: analysis.directoryMiddleware,
       jobs: analysis.jobs,
       queues: analysis.queues,
       websockets: analysis.websockets,
