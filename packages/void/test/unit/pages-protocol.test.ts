@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
 import { parse } from 'devalue';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
-import { markActionKey } from '../../src/pages/action-key.ts';
+import { markActionKey, pageActionTargetId } from '../../src/pages/action-key.ts';
 import { defer } from '../../src/pages/defer.ts';
 import {
   handlePageGet,
@@ -31,7 +30,7 @@ import {
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 function actionTargetId(target: string): string {
-  return createHash('sha256').update(target).digest('hex');
+  return pageActionTargetId(new URL(target, 'http://localhost'));
 }
 
 type RenderPage = { component: string };

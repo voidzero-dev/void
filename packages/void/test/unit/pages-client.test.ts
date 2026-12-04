@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Hono } from 'hono';
@@ -7,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { pageActionTargetId } from '../../src/pages/action-key.ts';
 import {
   createActionClient,
   createRouterFacade,
@@ -3480,7 +3480,8 @@ it('settles result-only actions without a page commit and preserves newer visits
   window.location.pathname = '/preview/2';
   window.location.search = '?tab=profile';
   const target = '/preview/2?save&tab=profile';
-  const targetId = createHash('sha256').update(target).digest('hex');
+  const targetId = pageActionTargetId(new URL(target, window.location.origin));
+  expect(targetId).toMatch(/^[0-9a-f]{16}$/);
   const payload = (text: string, echo = targetId) =>
     new Response(text, { headers: { 'Content-Type': resultType, [resultHeader]: echo } });
   const applyUpdate = vi.fn();
@@ -3536,7 +3537,7 @@ it('settles result-only actions without a page commit and preserves newer visits
   await submitIslandAction('/preview/2?save', 'POST', {});
   expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
 
-  const otherTargetId = createHash('sha256').update('/other?save').digest('hex');
+  const otherTargetId = pageActionTargetId(new URL('/other?save', window.location.origin));
   fetch.mockResolvedValueOnce(payload('[{"result":1},42]', otherTargetId));
   expect(await preview()).toEqual({
     ok: true,

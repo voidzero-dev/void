@@ -843,9 +843,6 @@ importers:
       '@napi-rs/keyring':
         specifier: 'catalog:'
         version: 2.1.2
-      '@noble/hashes':
-        specifier: ^2.4.0
-        version: 2.4.0
       '@void/deploy-cloudflare':
         specifier: workspace:*
         version: link:../deploy-cloudflare

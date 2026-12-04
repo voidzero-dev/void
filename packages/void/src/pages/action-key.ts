@@ -1,6 +1,3 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
-
 // On a page with named actions, the first query key selects the action
 // (`/books?delete&page=2`). It addresses the action, not the page, so the page
 // URL, history and c.redirect() leave it out.
@@ -46,9 +43,19 @@ export function searchWithoutActionKey(search: string): string {
  */
 export const PRESERVED_QUERY_HEADER = 'X-VoidPages-Preserved-Query';
 
-/** Identifies the concrete action target with a fixed-size header value. */
+/** A fixed-size FNV-1a identity check for the concrete action target, not a security boundary. */
 export function pageActionTargetId(url: URL): string {
-  return bytesToHex(sha256(new TextEncoder().encode(url.pathname + url.search)));
+  const target = url.pathname + url.search;
+  let high = 0xcb_f2_9c_e4;
+  let low = 0x84_22_23_25;
+  for (let index = 0; index < target.length; index++) {
+    low = (low ^ target.charCodeAt(index)) >>> 0;
+    // Multiply by the FNV prime (2^40 + 435), carrying from the low word.
+    const lowProduct = low * 435;
+    high = (Math.imul(high, 435) + (low << 8) + Math.floor(lowProduct / 2 ** 32)) >>> 0;
+    low = lowProduct >>> 0;
+  }
+  return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0');
 }
 
 export function queryKey(segment: string): string | undefined {
