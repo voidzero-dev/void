@@ -1,8 +1,10 @@
 import {
+  startTransition,
   useActionState,
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -15,9 +17,16 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
+  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
-import type { FormResetOptions, FormState, VoidActionError } from 'void/pages-client';
+import type {
+  FormResetOptions,
+  FormState,
+  FormToolOptions,
+  FormToolOutcome,
+  VoidActionError,
+} from 'void/pages-client';
 import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
 import { RouterContext } from './context.ts';
 
@@ -25,6 +34,9 @@ type SubmitPayload = {
   method: string;
   snapshot: Record<string, unknown>;
   dispatchData: Record<string, unknown>;
+  /** Set for a submission an agent started through the form tool. */
+  settle?: (outcome: SubmissionOutcome) => void;
+  fail?: (error: unknown) => void;
 };
 
 type SubmissionOutcome =
@@ -66,6 +78,7 @@ type FormOptions = {
   resetOnSuccess?: boolean;
   throwOnError?: boolean;
   preserveScroll?: boolean;
+  tool?: FormToolOptions;
   onSuccess?: () => void | Promise<void>;
   onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>;
 };
@@ -106,76 +119,90 @@ export function useForm(
     return nextOutcome;
   };
 
-  const [outcome, dispatchAction, pending] = useActionState<SubmissionOutcome, SubmitPayload>(
-    async (previousOutcome, payload) => {
-      if (!router) {
-        throw new Error('useForm(): requires the Void Router.');
-      }
+  const runSubmission = async (
+    previousOutcome: SubmissionOutcome,
+    payload: SubmitPayload,
+  ): Promise<SubmissionOutcome> => {
+    if (!router) {
+      throw new Error('useForm(): requires the Void Router.');
+    }
 
-      let result;
-      try {
-        // Params are filled in on submit, so a param that would change the
-        // request path (such as "..") fails this submit, not the page render.
-        result = await submitAction(
-          router,
-          interpolateRouteParams(url, options?.params),
-          {
-            method: payload.method,
-            data: payload.snapshot,
-            preserveScroll: options?.preserveScroll,
-            _resolveOnShell: true,
-          },
-          options,
-        );
-      } catch (submitError) {
-        if (isAbortError(submitError)) {
-          return { status: 'idle', defaults: previousOutcome.defaults };
-        }
-        throw submitError;
+    let result;
+    try {
+      // Params are filled in on submit, so a param that would change the
+      // request path (such as "..") fails this submit, not the page render.
+      result = await submitAction(
+        router,
+        interpolateRouteParams(url, options?.params),
+        {
+          method: payload.method,
+          data: payload.snapshot,
+          preserveScroll: options?.preserveScroll,
+          _resolveOnShell: true,
+        },
+        options,
+      );
+    } catch (submitError) {
+      if (isAbortError(submitError)) {
+        return { status: 'idle', defaults: previousOutcome.defaults };
       }
+      throw submitError;
+    }
 
-      if (!result.ok) {
-        const validationErrors = isCallSiteActionError(result.error)
-          ? getValidationErrors(result.error.body)
-          : null;
-        if (validationErrors) {
-          return runErrorCallback(
-            {
-              status: 'validation',
-              defaults: previousOutcome.defaults,
-              errors: validationErrors,
-            },
-            validationErrors,
-          );
-        }
+    if (!result.ok) {
+      const validationErrors = isCallSiteActionError(result.error)
+        ? getValidationErrors(result.error.body)
+        : null;
+      if (validationErrors) {
         return runErrorCallback(
           {
-            status: 'error',
+            status: 'validation',
             defaults: previousOutcome.defaults,
-            error: result.error,
+            errors: validationErrors,
           },
-          result.error,
+          validationErrors,
         );
       }
+      return runErrorCallback(
+        {
+          status: 'error',
+          defaults: previousOutcome.defaults,
+          error: result.error,
+        },
+        result.error,
+      );
+    }
 
-      const nextDefaults = options?.resetOnSuccess
-        ? cloneFormValue(initialDefaults)
-        : cloneFormValue(payload.snapshot);
-      const nextOutcome: SubmissionOutcome = { status: 'success', defaults: nextDefaults };
-      // Helpers called after an await still belong to this successful submission.
-      callbackOutcomeRef.current = nextOutcome;
+    const nextDefaults = options?.resetOnSuccess
+      ? cloneFormValue(initialDefaults)
+      : cloneFormValue(payload.snapshot);
+    const nextOutcome: SubmissionOutcome = { status: 'success', defaults: nextDefaults };
+    // Helpers called after an await still belong to this successful submission.
+    callbackOutcomeRef.current = nextOutcome;
+    try {
+      await options?.onSuccess?.();
+    } finally {
+      if (callbackOutcomeRef.current === nextOutcome) {
+        callbackOutcomeRef.current = null;
+      }
+    }
+    if (options?.resetOnSuccess && dataRef.current === payload.dispatchData) {
+      dataRef.current = cloneFormValue(initialDefaults);
+      setDataState(dataRef.current);
+    }
+    return nextOutcome;
+  };
+
+  const [outcome, dispatchAction, pending] = useActionState<SubmissionOutcome, SubmitPayload>(
+    async (previousOutcome, payload) => {
       try {
-        await options?.onSuccess?.();
-      } finally {
-        if (callbackOutcomeRef.current === nextOutcome) {
-          callbackOutcomeRef.current = null;
-        }
+        const nextOutcome = await runSubmission(previousOutcome, payload);
+        payload.settle?.(nextOutcome);
+        return nextOutcome;
+      } catch (submitError) {
+        payload.fail?.(submitError);
+        throw submitError;
       }
-      if (options?.resetOnSuccess && dataRef.current === payload.dispatchData) {
-        dataRef.current = cloneFormValue(initialDefaults);
-        setDataState(dataRef.current);
-      }
-      return nextOutcome;
     },
     { status: 'idle', defaults: initialDefaults },
   );
@@ -299,6 +326,60 @@ export function useForm(
     [dispatchAction],
   );
 
+  const tool = options?.tool;
+  const toolKey = tool
+    ? JSON.stringify([
+        tool.name,
+        tool.title,
+        tool.description,
+        tool.method,
+        tool.confirm,
+        tool.annotations,
+        tool.inputSchema,
+      ])
+    : null;
+  const latestToolState = useRef({ tool, setData, pending });
+  useInsertionEffect(() => {
+    latestToolState.current = { tool, setData, pending };
+  }, [tool, setData, pending]);
+  useEffect(() => {
+    const current = latestToolState.current.tool;
+    if (toolKey === null || !current) {
+      return;
+    }
+    return registerFormAgentTool(
+      {
+        ...current,
+        enabled: () => {
+          const enabled = latestToolState.current.tool?.enabled;
+          return typeof enabled === 'function' ? enabled() : enabled !== false;
+        },
+      },
+      initialDefaults,
+      {
+        isPending: () => latestToolState.current.pending,
+        values: () => cloneFormValue(dataRef.current),
+        fill(values) {
+          for (const [field, value] of Object.entries(values)) {
+            latestToolState.current.setData(field, cloneFormValue(value));
+          }
+        },
+        submit: (method) =>
+          new Promise<FormToolOutcome>((resolve, reject) => {
+            startTransition(() => {
+              dispatchAction({
+                method: method.toUpperCase(),
+                snapshot: cloneFormValue(dataRef.current),
+                dispatchData: dataRef.current,
+                settle: (next) => resolve(toToolOutcome(next)),
+                fail: reject,
+              });
+            });
+          }),
+      },
+    );
+  }, [toolKey, dispatchAction, initialDefaults]);
+
   const post = useMemo(() => dispatchMethodAction('POST'), [dispatchMethodAction]);
   const put = useMemo(() => dispatchMethodAction('PUT'), [dispatchMethodAction]);
   const patch = useMemo(() => dispatchMethodAction('PATCH'), [dispatchMethodAction]);
@@ -322,4 +403,17 @@ export function useForm(
     clearErrors,
     clearError,
   };
+}
+
+function toToolOutcome(outcome: SubmissionOutcome): FormToolOutcome {
+  switch (outcome.status) {
+    case 'success':
+      return { status: 'success' };
+    case 'validation':
+      return { status: 'invalid', errors: outcome.errors };
+    case 'error':
+      return { status: 'error', error: outcome.error };
+    case 'idle':
+      return { status: 'cancelled' };
+  }
 }

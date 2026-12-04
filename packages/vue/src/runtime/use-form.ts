@@ -6,17 +6,31 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
+  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
 import type {
+  FormMethod,
   FormResetOptions,
+  FormToolOptions,
+  FormToolOutcome,
   FormState,
   FormSubmitOptions,
   VoidRouter,
   VoidActionError,
 } from 'void/pages-client';
 import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
-import { computed, reactive, ref, shallowRef, inject, watch } from 'vue';
+import {
+  computed,
+  getCurrentInstance,
+  inject,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue';
 
 type FormReturn<TData> = FormState<TData, 'in-place'> &
   Readonly<{
@@ -35,7 +49,12 @@ export function useForm<U extends ActionUrl & string>(
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
-  options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
+  options?: {
+    params?: Record<string, string>;
+    resetOnSuccess?: boolean;
+    throwOnError?: boolean;
+    tool?: FormToolOptions;
+  },
 ): FormReturn<Record<string, unknown>> {
   const initialDefaults = cloneFormValue(defaults);
   const router = inject<VoidRouter | null>('__void_router', null);
@@ -101,7 +120,11 @@ export function useForm(
     error.value = null;
   }
 
-  async function submit(method: string, opts: FormSubmitOptions = {}) {
+  async function submit(method: string, opts: FormSubmitOptions = {}): Promise<void> {
+    await run(method, opts);
+  }
+
+  async function run(method: string, opts: FormSubmitOptions = {}): Promise<FormToolOutcome> {
     const requestId = ++latestRequestId;
     // Edits made while this request is in flight stay unsaved.
     const submittedData = cloneFormValue(data);
@@ -133,7 +156,7 @@ export function useForm(
       );
       // A newer submit owns the form's state, even if this one still completed.
       if (requestId !== latestRequestId) {
-        return;
+        return { status: 'cancelled' };
       }
 
       if (!result.ok) {
@@ -142,10 +165,10 @@ export function useForm(
           : null;
         if (validationErrors) {
           Object.assign(errors, validationErrors);
-        } else {
-          error.value = result.error;
+          return { status: 'invalid', errors: validationErrors };
         }
-        return;
+        error.value = result.error;
+        return { status: 'error', error: result.error };
       }
 
       wasSuccessful.value = true;
@@ -161,9 +184,10 @@ export function useForm(
       successTimeout = setTimeout(() => {
         recentlySuccessful.value = false;
       }, 2000);
+      return { status: 'success' };
     } catch (submitError) {
       if (isAbortError(submitError)) {
-        return;
+        return { status: 'cancelled' };
       }
       throw submitError;
     } finally {
@@ -171,6 +195,22 @@ export function useForm(
         pending.value = false;
       }
     }
+  }
+
+  const tool = options?.tool;
+  if (tool && getCurrentInstance()) {
+    let unregister: (() => void) | undefined;
+    onMounted(() => {
+      unregister = registerFormAgentTool(tool, initialDefaults, {
+        isPending: () => pending.value,
+        values: () => cloneFormValue(data),
+        fill(values) {
+          Object.assign(data, cloneFormValue(values));
+        },
+        submit: (method: FormMethod) => run(method.toUpperCase()),
+      });
+    });
+    onUnmounted(() => unregister?.());
   }
 
   return reactive({

@@ -6,6 +6,7 @@ import {
   deserializePageData,
   serializePageData,
 } from '../packages/void/src/pages/serialize.ts';
+import { registerSharedWebMcpTests } from './pages-webmcp-contract.ts';
 
 type TestWindow = Window & {
   __SPA_MARKER?: boolean;
@@ -487,6 +488,8 @@ export function registerSharedClientTests({
     });
     return;
   }
+
+  registerSharedWebMcpTests({ getBase, newPage, waitForHydration });
 
   it('restores document scroll after reload', async ({ expect }) => {
     const page = await newPage();

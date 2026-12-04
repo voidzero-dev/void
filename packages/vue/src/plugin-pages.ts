@@ -1,7 +1,12 @@
 import { readdirSync } from 'node:fs';
 import { normalizePath } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
-import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
+import {
+  createPagesPlugin,
+  generateComponentManifest,
+  generateWebMcpClientCode,
+  resolvePrefetchConfig,
+} from 'void/pages';
 import type {
   PageScanResult,
   PagesPluginOptions,
@@ -245,12 +250,14 @@ export function pagesPlugin(
         return generateRendererModule(scan, pagesDir);
       },
       generateClient(scan, staticPageData) {
-        return generateClientEntry(
-          scan,
-          pagesDir,
-          options?.viewTransitions,
-          options?.prefetch,
-          staticPageData,
+        return (
+          generateClientEntry(
+            scan,
+            pagesDir,
+            options?.viewTransitions,
+            options?.prefetch,
+            staticPageData,
+          ) + generateWebMcpClientCode(scan, options?.webmcp)
         );
       },
       config({ isDev }): UserConfig | undefined {

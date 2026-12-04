@@ -1,11 +1,24 @@
-import { Link, Form, useForm } from '@void/solid';
+import { Link, Form, useAgentTool, useForm } from '@void/solid';
 import { For, Show } from 'solid-js';
 import type { Props } from './index.server.ts';
 
 export default function UsersPage(props: Props) {
-  const form = useForm('/users', {
-    name: '',
-    email: '',
+  const form = useForm(
+    '/users',
+    { name: '', email: '' },
+    {
+      tool: {
+        name: 'add_user',
+        description: 'Add a person to the user directory. Use when the user asks to add someone.',
+      },
+    },
+  );
+  useAgentTool({
+    name: 'list_users',
+    description:
+      'List the people in the user directory with their ids. Use to find a user before opening their page.',
+    annotations: { readOnlyHint: true },
+    execute: () => props.users,
   });
 
   return (

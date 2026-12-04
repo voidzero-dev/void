@@ -1,3 +1,4 @@
+import type { FormToolOptions } from './pages/webmcp.ts';
 export { routeUrl } from './runtime/routing/route-url.ts';
 export type {
   Href,
@@ -100,6 +101,8 @@ export type HasActionParams<U extends string> = [ResolveActionParams<U>] extends
 type ActionFormBaseOptions = {
   resetOnSuccess?: boolean;
   throwOnError?: boolean;
+  /** Offer the form to agents in the browser as a WebMCP tool. */
+  tool?: FormToolOptions;
 };
 
 /** Form options type (requires params for dynamic routes) */

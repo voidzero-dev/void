@@ -1,4 +1,4 @@
-import { getContext, untrack } from 'svelte';
+import { getContext, onMount, untrack } from 'svelte';
 import {
   cloneFormValue,
   getValidationErrors,
@@ -7,10 +7,14 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
+  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
 import type {
+  FormMethod,
   FormResetOptions,
+  FormToolOptions,
+  FormToolOutcome,
   FormState,
   FormSubmitOptions,
   VoidRouter,
@@ -36,7 +40,12 @@ export function useForm<U extends ActionUrl & string>(
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
-  options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
+  options?: {
+    params?: Record<string, string>;
+    resetOnSuccess?: boolean;
+    throwOnError?: boolean;
+    tool?: FormToolOptions;
+  },
 ): FormReturn<Record<string, unknown>> {
   const router = getContext<VoidRouter>('__void_router');
 
@@ -123,7 +132,11 @@ export function useForm(
     error = null;
   }
 
-  async function submit(method: string, opts: FormSubmitOptions = {}) {
+  async function submit(method: string, opts: FormSubmitOptions = {}): Promise<void> {
+    await run(method, opts);
+  }
+
+  async function run(method: string, opts: FormSubmitOptions = {}): Promise<FormToolOutcome> {
     const requestId = ++latestRequestId;
     // Edits made while this request is in flight stay unsaved.
     const submittedData = cloneFormValue(data);
@@ -151,7 +164,7 @@ export function useForm(
       );
       // A newer submit owns the form's state, even if this one still completed.
       if (requestId !== latestRequestId) {
-        return;
+        return { status: 'cancelled' };
       }
 
       if (!result.ok) {
@@ -162,10 +175,10 @@ export function useForm(
           for (const [field, message] of Object.entries(validationErrors)) {
             setError(field, message);
           }
-        } else {
-          error = result.error;
+          return { status: 'invalid', errors: validationErrors };
         }
-        return;
+        error = result.error;
+        return { status: 'error', error: result.error };
       }
 
       wasSuccessful = true;
@@ -181,9 +194,10 @@ export function useForm(
       successTimeout = setTimeout(() => {
         recentlySuccessful = false;
       }, 2000);
+      return { status: 'success' };
     } catch (submitError) {
       if (isAbortError(submitError)) {
-        return;
+        return { status: 'cancelled' };
       }
       throw submitError;
     } finally {
@@ -191,6 +205,20 @@ export function useForm(
         pending = false;
       }
     }
+  }
+
+  const tool = options?.tool;
+  if (tool) {
+    onMount(() =>
+      registerFormAgentTool(tool, initialDefaults, {
+        isPending: () => pending,
+        values: () => cloneFormValue(data),
+        fill(values) {
+          Object.assign(data, cloneFormValue(values));
+        },
+        submit: (method: FormMethod) => run(method.toUpperCase()),
+      }),
+    );
   }
 
   return {

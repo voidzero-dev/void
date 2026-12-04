@@ -810,3 +810,88 @@ describe('useForm state derivation and error management', () => {
     }
   });
 });
+
+describe('useForm agent tool', () => {
+  type RegisteredTool = {
+    name: string;
+    inputSchema?: Record<string, unknown>;
+    execute(
+      input: unknown,
+      options: { signal: AbortSignal },
+    ): Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
+  };
+
+  function stubModelContext() {
+    const tools = new Map<string, RegisteredTool>();
+    const registerTool = vi.fn((tool: RegisteredTool, { signal }: { signal: AbortSignal }) => {
+      tools.set(tool.name, tool);
+      signal.addEventListener('abort', () => tools.delete(tool.name), { once: true });
+    });
+    Object.defineProperty(document, 'modelContext', {
+      configurable: true,
+      value: { registerTool },
+    });
+    return tools;
+  }
+
+  afterEach(() => {
+    delete (document as { modelContext?: unknown }).modelContext;
+  });
+
+  it('fills and submits the form when an agent calls the tool in Strict Mode', async () => {
+    const tools = stubModelContext();
+    const visit = vi.fn(async () => ({}));
+    const { formRef, container } = await mountForm(visit, {
+      tool: { name: 'create_note', description: 'Create a note.' },
+    });
+
+    expect([...tools.keys()]).toEqual(['create_note']);
+    expect(tools.get('create_note')!.inputSchema).toMatchObject({
+      properties: { title: { type: 'string' } },
+    });
+
+    let result!: Awaited<ReturnType<RegisteredTool['execute']>>;
+    await act(async () => {
+      result = await tools
+        .get('create_note')!
+        .execute({ title: 'From agent' }, { signal: new AbortController().signal });
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ status: 'submitted' });
+    expect(visit).toHaveBeenCalledWith(
+      actionUrl,
+      expect.objectContaining({ data: { title: 'From agent' } }),
+    );
+    expect(formRef.current!.data.title).toBe('From agent');
+    expect(formRef.current!.wasSuccessful).toBe(true);
+    expect(container.textContent).toBe('Ready');
+  });
+
+  it('returns validation errors to the agent and shows them in the form', async () => {
+    const tools = stubModelContext();
+    const failure = new VoidActionError({
+      body: { errors: { title: 'Title is required' } },
+      status: 422,
+      statusText: '',
+      url: actionUrl,
+    });
+    const { container } = await mountForm(
+      vi.fn(async () => {
+        throw failure;
+      }),
+      { tool: { name: 'create_note', description: 'Create a note.' } },
+    );
+
+    let result!: Awaited<ReturnType<RegisteredTool['execute']>>;
+    await act(async () => {
+      result = await tools
+        .get('create_note')!
+        .execute({ title: '' }, { signal: new AbortController().signal });
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Title is required');
+    expect(container.textContent).toBe('Title is required');
+  });
+});

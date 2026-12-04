@@ -324,6 +324,7 @@ export default extendConfig(
                   { text: 'Head Management', link: '/guide/pages-routing/head' },
                   { text: 'Islands', link: '/guide/pages-routing/islands' },
                   { text: 'Markdown', link: '/guide/pages-routing/markdown' },
+                  { text: 'WebMCP', link: '/guide/pages-routing/webmcp' },
                 ],
               },
               {

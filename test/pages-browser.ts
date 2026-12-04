@@ -8,7 +8,10 @@ export function launchPagesBrowser(): Promise<Browser> {
     return webkit.launch();
   }
   if (browser === 'chromium') {
-    return chromium.launch({ args: ['--disable-features=BackForwardCache'] });
+    // WebMCP is behind a flag in Chromium.
+    return chromium.launch({
+      args: ['--disable-features=BackForwardCache', '--enable-features=WebMCP'],
+    });
   }
   throw new Error(`Unsupported VOID_TEST_BROWSER: ${browser}`);
 }
