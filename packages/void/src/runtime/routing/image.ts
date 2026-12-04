@@ -8,6 +8,7 @@ import {
   type ImagesBindingLike,
 } from '../image/optimize/endpoint/handler.ts';
 import { collectImmutableFiles, createManifestLoader, type ManifestLoader } from './assets.ts';
+import { intentionalNotFoundRequests } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 export type ImageHandlerOptions = {
@@ -131,6 +132,7 @@ export function createImageHandler(
               ctx ? app.fetch(source, env, ctx) : app.fetch(source, env),
             )
         : undefined,
+      isIntentionalNotFound: (source) => intentionalNotFoundRequests.has(source),
       cache: config.dev ? undefined : defaultCache(),
       waitUntil: ctx ? (promise) => ctx.waitUntil(promise) : undefined,
       isImmutable: config.dev

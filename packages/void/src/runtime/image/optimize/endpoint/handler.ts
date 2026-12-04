@@ -64,6 +64,8 @@ export type ImageRequestOptions = {
    * local sources are read from `assets` directly.
    */
   fetchLocal?: LocalImageDispatch;
+  /** Whether a `404` from `fetchLocal` is the application's answer rather than a route miss. */
+  isIntentionalNotFound?: (request: Request) => boolean;
   /** Images binding; without it, sources that need a transform are served unchanged. */
   binding?: ImagesBindingLike;
   /** Binding name for the missing-binding warning. */
@@ -393,6 +395,7 @@ export async function handleImageRequest(
       : await loadLocalImage(options.assets, params.href, request.url, {
           maximumResponseBody: config.maximumResponseBody,
           dispatch: options.fetchLocal,
+          isIntentionalNotFound: options.isIntentionalNotFound,
           timeoutMs: options.timeoutMs,
         });
     const result = await optimize(upstream, params, format, options);

@@ -13,7 +13,7 @@ import {
   type ImagesBindingLike,
 } from '../../src/runtime/image/optimize/endpoint/index.ts';
 import { createImageHandler } from '../../src/runtime/routing/index.ts';
-import { intentionalNotFoundRequests } from '../../src/shared/intentional-not-found.ts';
+import { intentionalNotFoundRequests } from '../../src/runtime/routing/worker.ts';
 
 const fixture = (name: string): Uint8Array<ArrayBuffer> =>
   new Uint8Array(readFileSync(join(import.meta.dirname, '../fixtures/images', name)));

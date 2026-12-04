@@ -1,4 +1,3 @@
-import { intentionalNotFoundRequests } from '../../../../shared/intentional-not-found.ts';
 import { extractEtag } from './headers.ts';
 import {
   ImageError,
@@ -200,6 +199,8 @@ export type LocalImageDispatch = (request: Request) => Promise<Response>;
 export type LocalImageOptions = {
   maximumResponseBody: number;
   dispatch?: LocalImageDispatch;
+  /** Whether a `404` from `dispatch` is the application's answer rather than a route miss. */
+  isIntentionalNotFound?: (request: Request) => boolean;
   timeoutMs?: number;
 };
 
@@ -241,7 +242,7 @@ export async function loadLocalImage(
     if (dispatch) {
       const source = new Request(url, { signal });
       response = await withTimeout(dispatch(source), signal);
-      if (response.status === 404 && hasAssets && !intentionalNotFoundRequests.has(source)) {
+      if (response.status === 404 && hasAssets && !options.isIntentionalNotFound?.(source)) {
         discard(response);
         response = undefined;
       }
