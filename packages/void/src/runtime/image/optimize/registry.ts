@@ -5,7 +5,7 @@
  * `Symbol.for` key so duplicate copies of this module read the same values.
  */
 import { defaultClientImageConfig } from './client-config.ts';
-import { IMAGE_REGISTRY_KEY, type ClientImageConfig } from './config.ts';
+import type { ClientImageConfig } from './config.ts';
 import { getImgProps } from './get-img-props.ts';
 import { cloudflareLoader, defaultLoader } from './loader.ts';
 import type {
@@ -27,6 +27,19 @@ export type ImageConfigRegistration = {
   loader?: ImageLoader | undefined;
   hasLoaderFile?: boolean;
 };
+
+/**
+ * `Symbol.for` name of `IMAGE_REGISTRY_KEY`. The Vite plugin adds its config
+ * import to the module that contains it, so define the key only here, where the
+ * registration is read.
+ */
+export const IMAGE_REGISTRY_KEY_NAME = 'void.image.config.v1';
+
+/**
+ * `globalThis` key of the registered `{ config: ClientImageConfig; loader?: ImageLoader }`.
+ * A versioned `Symbol.for` key keeps duplicate module copies in sync.
+ */
+export const IMAGE_REGISTRY_KEY: unique symbol = Symbol.for(IMAGE_REGISTRY_KEY_NAME) as never;
 
 let fallbackConfig: ClientImageConfig | undefined;
 const inlinedConfigs = new WeakMap<ClientImageConfig, ClientImageConfig>();

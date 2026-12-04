@@ -1,11 +1,10 @@
 /**
- * `void/image`: the framework-neutral core of every adapter's `Image`
- * component and `getImageProps()`, matching `next/image` in Next.js 16.
- * Worker- and browser-safe.
+ * The image optimization exports of `void/image`: the framework-neutral core
+ * of every adapter's `Image` component and `getImageProps()`, matching
+ * `next/image` in Next.js 16. Worker- and browser-safe.
  */
 export {
   imageConfigDefault,
-  IMAGE_REGISTRY_KEY,
   type ClientImageConfig,
   type CompiledLocalPattern,
   type CompiledRemotePattern,
@@ -44,6 +43,7 @@ export {
   getDefaultImageLoader,
   getImageConfig,
   getImageProps,
+  IMAGE_REGISTRY_KEY,
   resolveImageProps,
   type ImageConfigRegistration,
 } from './registry.ts';

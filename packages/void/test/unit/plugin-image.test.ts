@@ -27,17 +27,19 @@ import {
   shouldMountImageOptimizer,
   type ImagePluginOptions,
 } from '../../src/plugin-image.ts';
-import {
-  IMAGE_REGISTRY_KEY,
-  type ResolvedImageConfig,
-} from '../../src/runtime/image/optimize/config.ts';
+import type { ResolvedImageConfig } from '../../src/runtime/image/optimize/config.ts';
 import { validateImageParams } from '../../src/runtime/image/optimize/endpoint/validate.ts';
 import { getImageConfig, getImageProps } from '../../src/runtime/image/optimize/index.ts';
+import {
+  IMAGE_REGISTRY_KEY,
+  IMAGE_REGISTRY_KEY_NAME,
+} from '../../src/runtime/image/optimize/registry.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const tempDirs: Array<string> = [];
 const PNG_FIXTURE = fileURLToPath(new URL('../fixtures/images/test.png', import.meta.url));
 const IMAGE_ENTRY = fileURLToPath(import.meta.resolve('#self/image'));
+const CLIENT_IMAGE_ENTRY = fileURLToPath(import.meta.resolve('#self/image-client'));
 
 const SERVE: ConfigEnv = { command: 'serve', mode: 'development' };
 const BUILD: ConfigEnv = { command: 'build', mode: 'production' };
@@ -279,9 +281,22 @@ describe('imagePlugin config module', () => {
 
   it('resolves the virtual module id and bare void/image imports to the entry', () => {
     const plugin = createPlugin('/project');
-    const resolveId = getHookHandler(plugin.resolveId) as (id: string) => string | undefined;
+    const handler = getHookHandler(plugin.resolveId) as (
+      this: { environment?: { config: { consumer: 'client' | 'server' } } },
+      id: string,
+    ) => string | { id: string; moduleSideEffects: boolean } | undefined;
+    const resolveId = (id: string, consumer?: 'client' | 'server') =>
+      handler.call({ environment: consumer && { config: { consumer } } }, id);
     expect(resolveId('virtual:void/image-config')).toBe('\0virtual:void/image-config');
-    expect(resolveId('void/image')).toBe(IMAGE_ENTRY.replaceAll('\\', '/'));
+    // The entry only re-exports, so a bundle keeps only the exports it uses.
+    const entry = { id: IMAGE_ENTRY.replaceAll('\\', '/'), moduleSideEffects: false };
+    expect(resolveId('void/image', 'server')).toEqual(entry);
+    expect(resolveId('void/image')).toEqual(entry);
+    // Browsers load the entry without image generation.
+    expect(resolveId('void/image', 'client')).toEqual({
+      id: CLIENT_IMAGE_ENTRY.replaceAll('\\', '/'),
+      moduleSideEffects: false,
+    });
     const filters = (plugin.resolveId as { filter: { id: Array<RegExp> } }).filter.id;
     expect(filters.some((filter) => filter.test('void/image'))).toBe(true);
     expect(filters.some((filter) => filter.test('void/image/optimizer'))).toBe(false);
@@ -322,40 +337,40 @@ describe('imagePlugin config module', () => {
   });
 });
 
-describe('imagePlugin void/image injection', () => {
-  const code = 'export const value = 1;\n';
-  const injected = 'import "virtual:void/image-config";\nexport const value = 1;\n';
+describe('imagePlugin config import', () => {
+  // The package module that defines the registry key, whichever chunk holds it.
+  const code = `const key = Symbol.for(${JSON.stringify(IMAGE_REGISTRY_KEY_NAME)});\n`;
+  const injected = `import "virtual:void/image-config";\n${code}`;
+  const keyModule = join(IMAGE_ENTRY, '..', '..', '..', 'registry-a1b2c3.mjs');
 
   it.each([
-    ['the resolved entry', IMAGE_ENTRY],
-    ['the entry with a version query', `${IMAGE_ENTRY}?v=1a2b3c`],
-  ])('prepends the config import to %s', (_name, id) => {
+    ['the module of the build', keyModule],
+    ['the module with a version query', `${keyModule}?v=1a2b3c`],
+  ])('prepends the config import to %s that defines the registry key', (_name, id) => {
     const plugin = createPlugin('/project');
     expect(transform(plugin, code, id)?.code).toBe(injected);
   });
 
-  it('matches the entry through a symlinked package directory', () => {
+  it('matches the module through a symlinked package directory', () => {
     const root = createRoot();
     const linked = join(root, 'node_modules-void');
-    symlinkSync(join(IMAGE_ENTRY, '..', '..', '..'), linked, 'dir');
+    symlinkSync(join(IMAGE_ENTRY, '..', '..', '..', '..'), linked, 'dir');
     const plugin = createPlugin(root);
-    expect(transform(plugin, code, join(linked, 'dist', 'image', 'index.mjs'))?.code).toBe(
-      injected,
-    );
+    expect(
+      transform(plugin, code, join(linked, 'dist', 'runtime', 'image', 'index.mjs'))?.code,
+    ).toBe(injected);
   });
 
-  it('leaves other modules alone', () => {
+  it('leaves app modules and the config module alone', () => {
     const root = createRoot();
     writeFileSync(join(root, 'src', 'index.mjs'), code);
     const plugin = createPlugin(root);
-    const runtimeEntry = join(IMAGE_ENTRY, '..', '..', 'runtime', 'index.mjs');
     expect(transform(plugin, code, join(root, 'src', 'index.mjs'))).toBeUndefined();
-    expect(transform(plugin, code, runtimeEntry)).toBeUndefined();
-    // The filter spares every other `index.mjs` the real path lookup.
-    const filter = (plugin.transform as { filter: { id: RegExp } }).filter.id;
-    expect(filter.test(IMAGE_ENTRY.replaceAll('\\', '/'))).toBe(true);
-    expect(filter.test(`${IMAGE_ENTRY.replaceAll('\\', '/')}?v=1a2b3c`)).toBe(true);
-    expect(filter.test(runtimeEntry.replaceAll('\\', '/'))).toBe(false);
+    expect(transform(plugin, code, '\0virtual:void/image-config')).toBeUndefined();
+    // Only modules that mention the key reach the handler.
+    expect((plugin.transform as { filter: { code: string } }).filter.code).toBe(
+      IMAGE_REGISTRY_KEY_NAME,
+    );
   });
 
   it('excludes void/image from dependency optimization in every environment', () => {

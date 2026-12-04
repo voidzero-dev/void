@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import MagicString from 'magic-string';
-import { basename, relative } from 'pathslash';
+import { relative } from 'pathslash';
 import {
   isFileLoadingAllowed,
   normalizePath,
@@ -19,11 +19,8 @@ import {
   toMountedImageConfig,
 } from './image-config.ts';
 import { readImageSize, type ImageSize } from './image-size.ts';
-import {
-  IMAGE_REGISTRY_KEY,
-  type ImageConfig,
-  type ResolvedImageConfig,
-} from './runtime/image/optimize/config.ts';
+import type { ImageConfig, ResolvedImageConfig } from './runtime/image/optimize/config.ts';
+import { IMAGE_REGISTRY_KEY_NAME } from './runtime/image/optimize/registry.ts';
 
 /** Registers the `images` config and `images.loaderFile` for `void/image` in each environment. */
 export const IMAGE_CONFIG_MODULE_ID = 'virtual:void/image-config';
@@ -56,8 +53,12 @@ function cleanId(id: string): string {
   return id.replace(/[?#].*$/s, '');
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function realPath(file: string): string {
+  try {
+    return normalizePath(realpathSync(file));
+  } catch {
+    return file;
+  }
 }
 
 export type ImagePluginOptions = Pick<VoidConfig, 'images' | 'target' | 'output'> & {
@@ -142,7 +143,7 @@ export function shouldMountImageOptimizer(
   );
 }
 
-const REGISTRY_KEY_SOURCE = `Symbol.for(${JSON.stringify(Symbol.keyFor(IMAGE_REGISTRY_KEY))})`;
+const REGISTRY_KEY_SOURCE = `Symbol.for(${JSON.stringify(IMAGE_REGISTRY_KEY_NAME)})`;
 
 /**
  * The `virtual:void/image-config` module for one environment: it stores the
@@ -202,7 +203,7 @@ export function generateStaticImageModule(
 
 /**
  * Image support for Void apps:
- * - `virtual:void/image-config`, imported by the `void/image` entry in every
+ * - `virtual:void/image-config`, imported by the module that reads it in every
  *   environment, registers the resolved `images` config (client form) and the
  *   `images.loaderFile` loader for `Image` components;
  * - `import img from './a.png?image'` returns `{ src, width, height }`, read
@@ -213,25 +214,21 @@ export function imagePlugin(
   options: ImagePluginOptions,
 ): Plugin & { api: ImagePluginApi } {
   const nodeTarget = isNodeTarget(options.target);
-  // Pre-resolve the `void/image` entry like the other runtime paths, so the
-  // module that receives the config import is the one adapters load.
-  const imageEntry = normalizePath(fileURLToPath(import.meta.resolve('#self/image')));
-  // `<package>/dist/runtime/image/client.mjs`, through any symlinked package path.
-  const imageEntryFilter = new RegExp(`/image/${escapeRegExp(basename(imageEntry))}(?:[?#].*)?$`);
-  let imageEntryRealPath: string | undefined;
+  // Pre-resolve the `void/image` entries like the other runtime paths, so
+  // every environment loads this package's copy. The client entry is the
+  // `browser` variant, without image generation.
+  const serverImageEntry = normalizePath(fileURLToPath(import.meta.resolve('#self/image')));
+  const clientImageEntry = normalizePath(fileURLToPath(import.meta.resolve('#self/image-client')));
+  // `<package>/dist/`, where the module that defines the registry key receives the config import.
+  const distDir = normalizePath(
+    fileURLToPath(new URL('../../', import.meta.resolve('#self/image'))),
+  );
+  let distRealDir: string | undefined;
   let viteRoot = root;
   let viteConfig: ResolvedConfig | undefined;
   const imageSources = new Set<string>();
   const resolvedByCommand = new Map<string, ResolvedImageConfig>();
   let current: ResolvedImageConfig | undefined;
-
-  function realPath(file: string): string {
-    try {
-      return normalizePath(realpathSync(file));
-    } catch {
-      return file;
-    }
-  }
 
   /**
    * Static `?image` imports are emitted under Vite's `build.assetsDir`, which
@@ -244,13 +241,14 @@ export function imagePlugin(
     }
   }
 
-  function isImageEntry(id: string): boolean {
+  /** Whether `id` is a module of this package's build, through any symlinked package path. */
+  function isOwnDistModule(id: string): boolean {
     const file = cleanId(id);
-    if (file === imageEntry) {
+    if (file.startsWith(distDir)) {
       return true;
     }
-    imageEntryRealPath ??= realPath(imageEntry);
-    return file === imageEntryRealPath || realPath(file) === imageEntryRealPath;
+    distRealDir ??= `${realPath(distDir)}/`;
+    return file.startsWith(distRealDir) || realPath(file).startsWith(distRealDir);
   }
 
   const api: ImagePluginApi = {
@@ -302,9 +300,17 @@ export function imagePlugin(
     resolveId: {
       filter: { id: [/^virtual:void\/image-config$/, /^void\/image$/] },
       handler(id) {
-        // Every `void/image` import loads this entry, so an adapter installed
-        // with its own nested copy of void reads the same config.
-        return id === IMAGE_CONFIG_MODULE_ID ? RESOLVED_IMAGE_CONFIG_MODULE_ID : imageEntry;
+        if (id === IMAGE_CONFIG_MODULE_ID) {
+          return RESOLVED_IMAGE_CONFIG_MODULE_ID;
+        }
+        // Every `void/image` import in an environment loads one entry, so an
+        // adapter installed with its own nested copy of void reads the same config.
+        // The entry only re-exports, so an adapter whose `Image` an app never
+        // renders adds no image code to the bundle.
+        return {
+          id: this.environment?.config.consumer === 'client' ? clientImageEntry : serverImageEntry,
+          moduleSideEffects: false,
+        };
       },
     },
     load: {
@@ -357,9 +363,12 @@ export function imagePlugin(
       },
     },
     transform: {
-      filter: { id: imageEntryFilter },
+      // Every function that reads the registration imports the module that
+      // defines its key, so the config import there is bundled exactly when
+      // they are, whichever chunk holds the key.
+      filter: { code: IMAGE_REGISTRY_KEY_NAME },
       handler(code, id) {
-        if (!isImageEntry(id)) {
+        if (id.startsWith('\0') || !isOwnDistModule(id)) {
           return;
         }
         const output = new MagicString(code);

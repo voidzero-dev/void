@@ -33,6 +33,7 @@ describe('client package exports', () => {
       browser: entry('client.mjs'),
       default: entry('index.mjs'),
     });
-    expect(packageJson.imports['#self/image']).toBe('./dist/runtime/image/client.mjs');
+    expect(packageJson.imports['#self/image']).toBe('./dist/runtime/image/index.mjs');
+    expect(packageJson.imports['#self/image-client']).toBe('./dist/runtime/image/client.mjs');
   });
 });

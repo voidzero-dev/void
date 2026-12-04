@@ -180,6 +180,9 @@ export default defineConfig({
       'src/runtime/jsx/jsx-dev-runtime.ts',
       'src/runtime/image/index.ts',
       'src/runtime/image/client.ts',
+      // Its own chunk keeps image generation out of the `void/image` entry
+      // module, so an app that uses only optimization runs none of its code.
+      'src/runtime/image/generate/index.ts',
       'src/runtime/email/testing.ts',
       'src/runtime/sandbox/index.ts',
       'src/runtime/sandbox/container.ts',

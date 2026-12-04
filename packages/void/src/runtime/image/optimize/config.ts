@@ -255,9 +255,3 @@ export type ClientImageConfig = {
   remotePatterns?: Array<CompiledRemotePattern>;
   domains?: Array<string>;
 };
-
-/**
- * `globalThis` key of the registered `{ config: ClientImageConfig; loader?: ImageLoader }`.
- * A versioned `Symbol.for` key keeps duplicate module copies in sync.
- */
-export const IMAGE_REGISTRY_KEY: unique symbol = Symbol.for('void.image.config.v1') as never;
