@@ -119,7 +119,7 @@ export type EmailConfig = {
 
 /** Deployment choices owned by Void rather than passed to the Worker config. */
 export type DeployConfig = {
-  cloudflare?: { mode?: 'staged' | 'atomic' };
+  cloudflare?: { mode?: 'staged' | 'atomic'; readinessAttempts?: number };
 };
 
 /** Cloudflare Worker configuration passed through to the native deploy artifact. */
@@ -960,9 +960,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
       }
       const cloudflareDeploy = deploy.cloudflare;
       for (const key of Object.keys(cloudflareDeploy)) {
-        if (key !== 'mode') {
+        if (key !== 'mode' && key !== 'readinessAttempts') {
           throw new Error(
-            `config: Unknown key 'deploy.cloudflare.${key}' in ${CONFIG_FILE}. Valid: mode.`,
+            `config: Unknown key 'deploy.cloudflare.${key}' in ${CONFIG_FILE}. Valid: mode, readinessAttempts.`,
           );
         }
       }
@@ -973,6 +973,16 @@ function validateConfigObject(obj: unknown): VoidConfig {
       ) {
         throw new Error(
           `config: "deploy.cloudflare.mode" in ${CONFIG_FILE} must be "staged" or "atomic".`,
+        );
+      }
+      if (
+        cloudflareDeploy.readinessAttempts !== undefined &&
+        (typeof cloudflareDeploy.readinessAttempts !== 'number' ||
+          !Number.isInteger(cloudflareDeploy.readinessAttempts) ||
+          cloudflareDeploy.readinessAttempts < 1)
+      ) {
+        throw new Error(
+          `config: "deploy.cloudflare.readinessAttempts" in ${CONFIG_FILE} must be a positive integer.`,
         );
       }
     }

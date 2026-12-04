@@ -739,10 +739,12 @@ function formatCloudflareActivationFailure(
       return `deploy: the atomic Worker deployment is live, but /__void/ready could not be verified. Inspect \`void project status\` and Worker logs immediately.${diagnostic}${accessHint}`;
     }
     case 'readiness-failed':
-      return [
-        'deploy: the uploaded Worker Version did not pass /__void/ready.',
-        formatCloudflareReadinessRestoration(result),
-      ].join('\n');
+      return (
+        [
+          'deploy: the uploaded Worker Version did not pass /__void/ready.',
+          formatCloudflareReadinessRestoration(result),
+        ].join('\n') + diagnostic
+      );
     case 'readiness-access-denied':
       if (result.customRouteReadinessOrigin) {
         return [

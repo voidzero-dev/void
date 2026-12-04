@@ -33,6 +33,7 @@ export async function publishCloudflareWorker(input: {
   readonly cliLog: CliLogger;
   readonly reporter: CloudflareChildReporter;
   readonly atomic: boolean;
+  readonly readinessAttempts?: number;
   readonly detectedFramework: ReturnType<typeof detectFramework>;
   readonly initialCloudflareCandidate: CloudflareCandidateReceipt | null;
   readonly source: CloudflareDeploySource;
@@ -140,6 +141,9 @@ export async function publishCloudflareWorker(input: {
       allowFirstDeploymentBootstrap: workerWasMissingBeforeSecretProvisioning,
       ...(pinActiveSecrets ? { pinActiveSecrets } : {}),
       atomic,
+      ...(input.readinessAttempts !== undefined
+        ? { readinessAttempts: input.readinessAttempts }
+        : {}),
       ...(initialAuthSecret
         ? { candidateSecrets: { [BETTER_AUTH_SECRET_NAME]: initialAuthSecret } }
         : {}),

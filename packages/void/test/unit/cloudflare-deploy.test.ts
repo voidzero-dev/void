@@ -941,6 +941,21 @@ describe('Cloudflare activation diagnostics', () => {
     );
   });
 
+  it('renders the readiness diagnostic for staged readiness failures when available', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'readiness-failed',
+      rollback: 'succeeded',
+      diagnostic:
+        'Last readiness reply from https://app.example.com/__void/ready: HTTP 200 (ready=true, versionId=prev-v1) (expected versionId next-v2).',
+    });
+    expect(message).toContain('did not pass /__void/ready');
+    expect(message).toContain('traffic was restored to the previous version.');
+    expect(message).toContain(
+      'HTTP 200 (ready=true, versionId=prev-v1) (expected versionId next-v2)',
+    );
+  });
+
   it('recommends reinstalling dependencies when uploader verification blocks readiness cleanup', () => {
     const message = formatCloudflareActivationError({
       ok: false,

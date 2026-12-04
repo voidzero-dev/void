@@ -3705,6 +3705,8 @@ describe('Cloudflare version activation', () => {
       reason: 'readiness-failed',
       versionId: NEXT,
       rollback: 'not-needed',
+      diagnostic:
+        'Last readiness reply from https://ready.example.workers.dev/__void/ready: HTTP 503.',
     });
     expect(uploadedSecrets).toEqual({ API_TOKEN: 'next-secret' });
     expect(runWrangler.mock.calls.flatMap(([args]) => args)).not.toContain('next-secret');
@@ -5384,7 +5386,11 @@ describe('Cloudflare version activation', () => {
           return Response.json({ ready: true, versionId: CURRENT });
         },
       });
-      expect(result).toMatchObject({ ok: false, reason: 'readiness-failed' });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'readiness-failed',
+        diagnostic: `Last readiness reply from https://app.example.com/__void/ready: HTTP 200 (ready=true, versionId=${CURRENT}) (expected versionId ${NEXT}).`,
+      });
       expect(probes).toBeLessThanOrEqual(6);
       expect(time).toBeLessThanOrEqual(70_000);
       const deployments = runWrangler.mock.calls.filter(
