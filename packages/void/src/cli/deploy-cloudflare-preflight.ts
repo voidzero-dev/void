@@ -710,8 +710,8 @@ export async function preflightCloudflareWorker(input: {
 
   // Snapshot the config before the build runs project code. A build can only edit files, so
   // the remote migration and the emitted-config check compare against these pins to catch a
-  // binding, container or migration it added, dropped or retargeted. Nothing legitimate
-  // rewrites a binding id in the root config after this point.
+  // binding, container or migration it added, dropped or retargeted. Astro's generated session
+  // namespace is pinned separately after the build, once Void has provisioned it.
   const preBuildRootConfig = parseRootWranglerConfig(configPath);
   const expectedDurableObjectState = reconstructExpectedDurableObjectState(
     voidConfig,

@@ -8949,6 +8949,114 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     });
   });
 
+  it.each([
+    { mode: 'default', session: 'SESSION', images: 'IMAGES', explicit: false },
+    { mode: 'configured', session: 'APP_SESSIONS', images: 'APP_IMAGES', explicit: true },
+    { mode: 'disabled', session: undefined, images: undefined, explicit: false },
+  ])('preserves Astro production bindings with $mode adapter options', async (scenario) => {
+    const { session, images, explicit } = scenario;
+    const kv = session && { binding: session, ...(explicit ? { id: REAL_KV_ID } : {}) };
+    const imageBinding = images && { binding: images };
+    const cloudflare = {
+      name: 'astro-app',
+      account_id: 'acc123',
+      ...(explicit && { kv_namespaces: [kv], images: imageBinding }),
+    };
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'astro-app', dependencies: { astro: '*' } }),
+      'void.config.ts': `export default ${JSON.stringify({ cloudflare })};`,
+      'dist/server/entry.mjs': 'export default { fetch() { return new Response("ok") } };',
+      'dist/client/app.js': 'console.log("client");',
+    });
+    const [helpers, versionRunner] = await Promise.all([
+      import('../../src/cli/deploy-cloudflare-helpers.ts'),
+      import('../../src/cli/cf-version-runner.ts'),
+    ]);
+    const connect = helpers.connectCloudflareDeployAccount;
+    const connectionSpy = vi.spyOn(helpers, 'connectCloudflareDeployAccount');
+    connectionSpy.mockImplementation(async (options) => {
+      const connection = await connect(options);
+      return connection && { ...connection, usesCf: true, cfUploaderIsPinned: () => true };
+    });
+    const pinSecrets = vi.spyOn(versionRunner, 'createActiveSecretPinner');
+    const provision = vi.fn<typeof provisionCloudflareResources>(async (root, configPath) => {
+      writeProvisionedWranglerConfig(
+        root,
+        { kv: { binding: 'SESSION', id: REAL_KV_ID } },
+        { configPath },
+      );
+      return { resources: [], configPath, accountIdWritten: false };
+    });
+    const { deps } = harness({
+      provision,
+      prepareFrameworkArtifact: prepareCloudflareFrameworkArtifact,
+      verifyDeployConfig: verifyGeneratedDeployConfig,
+      resolveGeneratedConfigPath: undefined,
+      runBuild: () => {
+        writeFileSync(
+          join(root, 'dist/server/wrangler.json'),
+          JSON.stringify({
+            kv_namespaces: kv ? [kv] : [],
+            images: imageBinding,
+            previews: {
+              kv_namespaces: [...(kv && !explicit ? [kv] : []), { binding: 'PREVIEW_ONLY' }],
+              images: { binding: 'PREVIEW_IMAGES' },
+            },
+          }),
+        );
+        const pointerDir = join(root, '.wrangler/deploy');
+        mkdirSync(pointerDir, { recursive: true });
+        writeFileSync(
+          join(pointerDir, 'config.json'),
+          JSON.stringify({ configPath: '../../dist/server/wrangler.json' }),
+        );
+      },
+      activateVersion: async () => {
+        const output = pinSecrets.mock.lastCall?.[0].output;
+        expect(output).toBeDefined();
+        const config = (await readBuildOutput(output!.directory)).workers.default.config;
+        if (session && images) {
+          expect(config.env).toMatchObject({
+            [session]: { type: 'kv', id: REAL_KV_ID },
+            [images]: { type: 'images' },
+          });
+        } else {
+          expect(config.env).not.toHaveProperty('SESSION');
+          expect(config.env).not.toHaveProperty('IMAGES');
+        }
+        expect(config.env).not.toHaveProperty('PREVIEW_ONLY');
+        expect(config.env).not.toHaveProperty('PREVIEW_IMAGES');
+        return {
+          ok: true,
+          versionId: '22222222-2222-4222-8222-222222222222',
+          previousVersionId: null,
+        };
+      },
+    });
+    try {
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+      if (scenario.mode === 'default') {
+        rmSync(join(root, '.void-wrangler.jsonc'));
+        expect(parseRootWranglerConfig(materializeCloudflareConfig(root)).images).toBeUndefined();
+        await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+        expect(provision).toHaveBeenCalledExactlyOnceWith(
+          root,
+          expect.any(String),
+          {
+            kvNamespaces: [{ binding: 'SESSION', title: 'astro-app-astro-session' }],
+            queues: [],
+          },
+          expect.objectContaining({ accountId: 'acc123' }),
+        );
+      } else {
+        expect(provision).not.toHaveBeenCalled();
+      }
+    } finally {
+      connectionSpy.mockRestore();
+      pinSecrets.mockRestore();
+    }
+  });
+
   it.each([[['/api/*']], [true], [false]])(
     'writes the run_worker_first that void.config.ts sets for a framework Worker (%j)',
     async (runWorkerFirst) => {

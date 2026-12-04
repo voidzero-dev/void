@@ -20,6 +20,7 @@ import {
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
+import { record } from './cf-config-migrate.ts';
 import { prepareNativeWorkerDeploy } from './cf-worker-deploy-output.ts';
 import {
   readGeneratedDeployConfig,
@@ -28,7 +29,11 @@ import {
   validateCloudflarePostBuildEnv,
   resolveGeneratedDeployConfigPathDefault,
 } from './deploy-artifact-validation.ts';
-import { DEPLOY_BINDING_IDENTITY_FIELDS, bindingIdentityKey } from './deploy-binding-snapshot.ts';
+import {
+  DEPLOY_BINDING_IDENTITY_FIELDS,
+  bindingIdentityKey,
+  deployPointerPath,
+} from './deploy-binding-snapshot.ts';
 import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
@@ -44,9 +49,11 @@ import {
   deployChildEnv,
 } from './deploy-transport.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
+import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import { getErrorMessage } from './output.ts';
 import type { FrameworkPreset } from './preset.ts';
-import { deleteEnvVarCaseAware } from './provision.ts';
+import { deleteEnvVarCaseAware, isRealKvId, provisionCloudflareResources } from './provision.ts';
+import { findBindingNameOwner } from './wrangler.ts';
 
 export type CloudflareBuild = Awaited<ReturnType<typeof buildCloudflareWorker>>;
 
@@ -130,6 +137,13 @@ export async function buildCloudflareWorker(input: {
   // The build runs project code without credentials, but it can edit files, including the
   // pinned uploader. The uploader is re-checked after it and before every credentialed run.
   const nativeBuild = usesCf && frameworkPreset?.cloudflareArtifact !== 'worker-output';
+  const astroConfigPath =
+    usesCf && detectedFramework?.name === 'astro' && frameworkPreset
+      ? join(root, frameworkPreset.workerDir, 'wrangler.json')
+      : undefined;
+  const astroComplianceRegion = astroConfigPath
+    ? parseRootWranglerConfig(configPath).compliance_region
+    : undefined;
   try {
     if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
       if (lstatSync(join(root, '.cloudflare')).isSymbolicLink()) {
@@ -143,6 +157,14 @@ export async function buildCloudflareWorker(input: {
     return exit(getExitCode(err));
   }
   log.step('Preparing deployment...');
+  // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro
+  // adapter's runtime defaults from this build before it does so.
+  const astroConfig =
+    astroConfigPath &&
+    existsSync(deployPointerPath(root)) &&
+    resolveGeneratedDeployConfigPathDefault(root) === astroConfigPath
+      ? readGeneratedWranglerConfigFile(astroConfigPath)
+      : undefined;
   let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;
   if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
     const path = (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
@@ -398,6 +420,82 @@ export async function buildCloudflareWorker(input: {
   const generatedConfigPath =
     native?.configPath ??
     (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+  let astroImages: { binding: string } | undefined;
+  if (astroConfig) {
+    const canonical = readGeneratedWranglerConfigFile(generatedConfigPath);
+    const images = record(astroConfig.images);
+    if (canonical.images === undefined && typeof images?.binding === 'string') {
+      const owner = findBindingNameOwner(canonical, 'images', images.binding);
+      if (owner) {
+        throw new Error(
+          `Astro Images binding ${images.binding} conflicts with the ${owner} binding of the same name.`,
+        );
+      }
+      astroImages = { binding: images.binding };
+    }
+
+    // Astro mirrors its generated session binding into previews. Match the two declarations
+    // to identify the adapter's ID-less KV binding without importing the previews settings.
+    const previewKv = record(astroConfig.previews)?.kv_namespaces;
+    const session =
+      Array.isArray(astroConfig.kv_namespaces) && Array.isArray(previewKv)
+        ? astroConfig.kv_namespaces
+            .map(record)
+            .find(
+              (entry) =>
+                typeof entry?.binding === 'string' &&
+                entry.id === undefined &&
+                previewKv.some((preview) => record(preview)?.binding === entry.binding),
+            )?.binding
+        : undefined;
+    const sessionKey =
+      typeof session === 'string' ? bindingIdentityKey('kv_namespaces', session) : undefined;
+    const needsSession = sessionKey !== undefined && !bindingIdentitySnapshot.has(sessionKey);
+    if (existingWorker && (astroImages || needsSession)) {
+      throw new Error(
+        'Astro requires new session or Images bindings. Disable those adapter features during the existing Worker handoff, then enable them on a later deploy.',
+      );
+    }
+    if (needsSession && typeof session === 'string') {
+      if (canonical.compliance_region !== astroComplianceRegion) {
+        throw new Error('The Cloudflare compliance region changed during the Astro build.');
+      }
+      if (session === astroImages?.binding) {
+        throw new Error(`Astro session and Images bindings both use the name ${session}.`);
+      }
+      if (
+        !verifyCloudflareDeployArtifact(root, deps, {
+          ...input.preflight.verification,
+          requiredSecretNames: schemaFacts.requiredKeys,
+        }) ||
+        !assertUploaderStillPinned()
+      ) {
+        return exit(1);
+      }
+      await (deps.provision ?? provisionCloudflareResources)(
+        root,
+        configPath,
+        { kvNamespaces: [{ binding: session, title: `${workerName}-astro-session` }], queues: [] },
+        {
+          accountId,
+          log: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
+        },
+      );
+      const id = readStoredResourceName(
+        parseRootWranglerConfig(configPath),
+        'kv_namespaces',
+        session,
+        'id',
+      );
+      if (!isRealKvId(id)) {
+        throw new Error(
+          `Astro session binding ${session} has no KV namespace ID after provisioning.`,
+        );
+      }
+      // Keep every pre-build pin and add only the identity reconciled by Void.
+      bindingIdentitySnapshot.set(sessionKey, id);
+    }
+  }
   const prepareBuildOutput = async () => {
     const output =
       native?.output ??
@@ -406,6 +504,7 @@ export async function buildCloudflareWorker(input: {
             projectRoot: root,
             configPath: generatedConfigPath,
             accountId,
+            astroImages,
           })
         : await prepareCfBuildOutput(dirname(generatedConfigPath), accountId, undefined, root));
     if (

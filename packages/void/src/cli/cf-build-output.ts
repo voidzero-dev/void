@@ -661,6 +661,7 @@ export async function prepareCfFrameworkBuildOutput(options: {
   projectRoot: string;
   configPath: string;
   accountId: string;
+  astroImages?: { binding: string };
 }): Promise<CfBuildOutput | null> {
   // The root config is JSONC: it may be hand-written, or restored from void.lock.json with Void's
   // published-traffic comment.
@@ -709,7 +710,10 @@ export async function prepareCfFrameworkBuildOutput(options: {
       projectRoot: options.projectRoot,
       entry,
       scratchPrefix: 'void-cf-framework-',
-      config: raw,
+      config:
+        options.astroImages && raw.images === undefined
+          ? { ...raw, images: options.astroImages }
+          : raw,
       assets: { ...assets, directory: publicAssets },
       accountId: options.accountId,
       external: [/^cloudflare:/, /^node:/],
