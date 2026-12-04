@@ -134,6 +134,7 @@ describe('void db studio --remote (PostgreSQL)', () => {
       dbUrl,
       'postgresql',
       expect.any(Function),
+      undefined,
     );
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expectDrizzleKitRunWithPrivateConfig('studio');
@@ -278,6 +279,7 @@ describe('void db studio and push (local)', () => {
       dbUrl,
       'postgresql',
       expect.any(Function),
+      undefined,
     );
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expectDrizzleKitRunWithPrivateConfig('studio');
@@ -295,6 +297,7 @@ describe('void db studio and push (local)', () => {
       dbUrl,
       'postgresql',
       expect.any(Function),
+      { additionalSchemas: undefined },
     );
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expectDrizzleKitRunWithPrivateConfig('push');
