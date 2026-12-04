@@ -3,7 +3,7 @@ import type { EmailActionRecipient, EmailAdmissionResult } from '@voidcloud/api/
 import { hmacSign } from './hmac.ts';
 import type { Env } from './types.ts';
 
-export type ActionRecipient = EmailActionRecipient;
+type ActionRecipient = EmailActionRecipient;
 export type Admission = EmailAdmissionResult;
 
 function isRecipient(value: unknown): value is ActionRecipient {
@@ -194,7 +194,7 @@ export function completeRelayedReceipt(
 }
 
 /** Only generated, transport-irrelevant MIME fields are normalized. Body text stays byte-sensitive. */
-export function canonicalizeVoidMime(raw: Uint8Array): Uint8Array {
+function canonicalizeVoidMime(raw: Uint8Array): Uint8Array {
   if (findCrlfCrlf(raw) === -1) {
     return raw;
   }

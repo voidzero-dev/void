@@ -22,11 +22,7 @@ type CfCustomerResult<T> = Readonly<{
  * cfFetch with a customer credential: same envelope handling and typed error,
  * but FormData bodies keep their multipart Content-Type.
  */
-export async function cfCustomerFetch<T>(
-  url: string,
-  credential: string,
-  init?: RequestInit,
-): Promise<T> {
+async function cfCustomerFetch<T>(url: string, credential: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${credential}`);
@@ -63,7 +59,7 @@ export type CfCustomerZone = Readonly<{
   account: Readonly<{ id: string }>;
 }>;
 
-export type RelayScriptUpload = Readonly<{
+type RelayScriptUpload = Readonly<{
   /** Module-syntax worker source (RELAY_SOURCE). */
   source: string;
   compatibilityDate: string;
@@ -73,7 +69,7 @@ export type RelayScriptUpload = Readonly<{
   ingressName: string;
 }>;
 
-export type CfCatchAllRule = Readonly<{
+type CfCatchAllRule = Readonly<{
   enabled: boolean;
   /** The worker name a 'worker' action points at; null for any other action shape. */
   workerName: string | null;
@@ -123,13 +119,13 @@ function parseRoutingRule(value: unknown): CfEmailRoutingRule {
 }
 
 /** One entry of the sending-subdomain list; name + enabled are required on the wire. */
-export type CfSendingSubdomain = Readonly<{
+type CfSendingSubdomain = Readonly<{
   name: string;
   enabled: boolean;
 }>;
 
 /** A DNS conflict that Email Sending onboarding reports for a name, from the read-only preview. */
-export type CfSendingIssue = Readonly<{
+type CfSendingIssue = Readonly<{
   code: string;
   /** The DNS name of the conflicting record, when Cloudflare reports one. */
   name: string | null;

@@ -112,7 +112,7 @@ export const MAX_INBOUND_BYTES = 10 * 1024 * 1024;
 
 /** Bound distinct header names before building the envelope object. */
 export const MAX_INBOUND_HEADERS = 1024;
-export const MAX_INBOUND_HEADER_BYTES = 128 * 1024;
+const MAX_INBOUND_HEADER_BYTES = 128 * 1024;
 
 /** Limit handler rejection text exposed to remote MTAs and logs. */
 export const MAX_REJECT_REASON_LENGTH = 1000;
