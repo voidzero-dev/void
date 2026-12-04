@@ -91,13 +91,21 @@ function actionNameOf(request: Request): string | undefined {
 type MatchedRoutes = typeof honoMatchedRoutes;
 type RouteHandler = ReturnType<MatchedRoutes>[number]['handler'];
 
-const routeHandlers = new WeakSet<RouteHandler>();
+const routeHandlers = new WeakMap<RouteHandler, true | ((c: Context) => boolean)>();
 const namedActionHandlers = new WeakSet<RouteHandler>();
 const pageGetOptions = new WeakMap<RouteHandler, PageRouteOptions>();
 /** Records a handler that answers a route, so the marker can tell it from middleware. */
-export function markRouteHandler<T extends RouteHandler>(handler: T): T {
-  routeHandlers.add(handler);
+export function markRouteHandler<T extends RouteHandler>(
+  handler: T,
+  matches?: (c: Context) => boolean,
+): T {
+  routeHandlers.set(handler, matches ?? true);
   return handler;
+}
+
+function isRouteHandler(handler: RouteHandler, c: Context): boolean {
+  const matches = routeHandlers.get(handler);
+  return matches === true || matches?.(c) === true;
 }
 
 /** Hono catches middleware throws itself, before the page endpoint can run. */
@@ -112,7 +120,7 @@ export function createPageErrorHandler(
     }
     // Use the first endpoint, not a broad Pages pattern that follows an API route.
     const routes = matchedRoutes(c);
-    const endpointIndex = routes.findIndex((route) => routeHandlers.has(route.handler));
+    const endpointIndex = routes.findIndex((route) => isRouteHandler(route.handler, c));
     const options =
       endpointIndex < 0 ? undefined : pageGetOptions.get(routes[endpointIndex].handler);
     // The endpoint already tried its nearest boundary; do not retry it as a middleware failure.
@@ -162,7 +170,7 @@ export function createNamedActionMarker(matchedRoutes: MatchedRoutes): Middlewar
   return async (c, next) => {
     const answer = matchedRoutes(c)
       .slice(c.req.routeIndex + 1)
-      .find((route) => routeHandlers.has(route.handler));
+      .find((route) => isRouteHandler(route.handler, c));
     if (answer && namedActionHandlers.has(answer.handler) && actionNameOf(c.req.raw)) {
       markActionKey(c.req.raw);
     }

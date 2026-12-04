@@ -376,13 +376,20 @@ export function compileRouteTable(
   // middleware run before the Durable Object receives the request. Register
   // them before HTTP routes to preserve WebSocket priority when both route
   // kinds share a path, while non-upgrade requests continue through normally.
+  if (webSockets.length > 0) {
+    lines.push(
+      'const __isWebSocketUpgrade = (c) => c.req.raw.headers.get("upgrade")?.toLowerCase() === "websocket";',
+    );
+  }
   for (let i = 0; i < webSockets.length; i++) {
     const route = webSockets[i];
+    const forward = `(c) => __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}])`;
     lines.push(
-      `app.all(${JSON.stringify(route.pattern)}, async (c, next) => {`,
-      `  if (c.req.raw.headers.get("upgrade")?.toLowerCase() !== "websocket") return next();`,
-      `  return __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}]);`,
-      '});',
+      `const __wsHandler${i} = ${wrapWithDirectoryMiddleware(route.filePath, forward)};`,
+      `app.all(${JSON.stringify(route.pattern)}, __markRouteHandler((c, next) => {`,
+      '  if (!__isWebSocketUpgrade(c)) return next();',
+      `  return __wsHandler${i}(c);`,
+      '}, __isWebSocketUpgrade));',
     );
   }
   if (webSockets.length > 0) {
@@ -522,7 +529,7 @@ export function compileRouteTable(
   // Pages handlers win for their methods; upgrades were forwarded above.
   for (let i = 0; i < webSockets.length; i++) {
     lines.push(
-      `app.all(${JSON.stringify(webSockets[i].pattern)}, __markRouteHandler((c) => __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}])));`,
+      `app.all(${JSON.stringify(webSockets[i].pattern)}, __markRouteHandler(__wsHandler${i}));`,
     );
   }
   if (webSockets.length > 0) {

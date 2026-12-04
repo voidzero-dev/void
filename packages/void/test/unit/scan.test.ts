@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { getNativeWorkerSourceFiles } from '../../src/application-analysis.ts';
 import { analyzeApplication } from '../../src/application-routing.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { readConfig } from '../../src/config.ts';
@@ -423,6 +424,21 @@ export default () => {};`,
 
     expect(dev.websockets?.map((r) => r.filePath)).toEqual(['chat.dev.ws.ts']);
     expect(prod.websockets?.map((r) => r.filePath)).toEqual(['chat.prod.ws.ts']);
+  });
+
+  it('follows an environment-active WebSocket-only guard in the native optimizer', async () => {
+    createFile('routes/chat/index.dev.ws.ts', 'export default defineWebSocket({})');
+    createFile('routes/chat/_middleware.ts', 'export default (_c, next) => next();');
+    const config = readConfig(TMP);
+    const dev = await analyzeApplication(TMP, { config, environment: 'dev' });
+    expect(dev.scan.directoryMiddleware?.chains).toEqual({
+      'chat/index.dev.ws.ts': ['chat/_middleware.ts'],
+    });
+    expect(await getNativeWorkerSourceFiles(dev)).toContain(
+      join(TMP, 'routes/chat/_middleware.ts'),
+    );
+    const prod = await scanRoutes(TMP, { environment: 'prod' });
+    expect(prod.directoryMiddleware).toBeUndefined();
   });
 
   it('discovers all WebSocket route extensions separately from HTTP handlers', async () => {

@@ -170,14 +170,13 @@ describe('compileRouteTable', () => {
       code.indexOf('__registerWebSocketRoutes(__voidWebSocketRoutes);'),
     );
     expect(code).toContain('app.all("/chat/:room"');
-    expect(code).toContain(
-      'if (c.req.raw.headers.get("upgrade")?.toLowerCase() !== "websocket") return next()',
-    );
+    expect(code).toContain('if (!__isWebSocketUpgrade(c)) return next()');
+    expect(code).toContain('}, __isWebSocketUpgrade));');
     expect(code).toContain('__forwardWebSocketRequest');
     expect(code.indexOf('app.use(middleware0)')).toBeLessThan(
       code.indexOf('app.all("/chat/:room"'),
     );
-    const fallback = 'app.all("/chat/:room", __markRouteHandler((c) => __forwardWebSocketRequest';
+    const fallback = 'app.all("/chat/:room", __markRouteHandler(__wsHandler0));';
     expect(code.indexOf('app.get("/chat/:room"')).toBeGreaterThan(
       code.indexOf('app.all("/chat/:room"'),
     );

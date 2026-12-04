@@ -70,12 +70,12 @@ export async function getNativeWorkerSourceFiles(
   if (analysis.email.defaultHandler !== undefined) {
     emailFiles.push(analysis.email.defaultHandler);
   }
-  const routes = analysis.routes.filter((route) => isRouteEnabledForEnvironment(route, 'dev'));
+  const routes = [...analysis.routes, ...analysis.websockets].filter((route) =>
+    isRouteEnabledForEnvironment(route, 'dev'),
+  );
   const guards = analysis.framework ? undefined : scanDirectoryMiddleware(paths, routes);
   return [
-    ...[...analysis.routes, ...analysis.websockets].flatMap((route) =>
-      isRouteEnabledForEnvironment(route, 'dev') ? [join(paths.routesDir, route.filePath)] : [],
-    ),
+    ...routes.map((route) => join(paths.routesDir, route.filePath)),
     ...Array.from(new Set(Object.values(guards?.chains ?? {}).flat()), (file) =>
       join(paths.routesDir, file),
     ),
@@ -205,7 +205,9 @@ export function analyzeApplicationSync(
     email,
     routes,
     middleware: scanMiddlewareSync(root, paths),
-    directoryMiddleware: framework ? undefined : scanDirectoryMiddleware(paths, routes),
+    directoryMiddleware: framework
+      ? undefined
+      : scanDirectoryMiddleware(paths, [...routes, ...websockets]),
     reasons,
   };
 }

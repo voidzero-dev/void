@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { scanPages } from '../../src/pages/scan.ts';
+import { resolveProjectPaths } from '../../src/project-paths.ts';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
+import { scanDirectoryMiddleware } from '../../src/router/directory-middleware.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 
 const root = join(import.meta.dirname, '..', '..', '..', '..');
@@ -24,7 +27,10 @@ type MiniflareInstance = {
 
 let miniflare: MiniflareInstance;
 
-async function rejectedUpgrade(url: URL): Promise<{ status: number | undefined; body: string }> {
+async function rejectedUpgrade(
+  url: URL,
+  headers: Record<string, string> = {},
+): Promise<{ status: number | undefined; body: string }> {
   const upgrade = request(url, {
     agent: false,
     headers: {
@@ -32,6 +38,7 @@ async function rejectedUpgrade(url: URL): Promise<{ status: number | undefined; 
       Upgrade: 'websocket',
       'Sec-WebSocket-Version': '13',
       'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+      ...headers,
     },
   });
   const socket = once(upgrade, 'socket').then(async ([socket]) => {
@@ -66,11 +73,13 @@ describe('generated worker WebSocket middleware', () => {
   beforeAll(async () => {
     const routesDir = join(temporary, 'routes');
     const middlewareDir = join(temporary, 'middleware');
-    const websocketPath = join(routesDir, 'chat.ws.ts');
+    const websocketPath = join(routesDir, 'chat', 'index.ws.ts');
     const httpRoutePath = join(routesDir, 'chat.ts');
     const middlewarePath = join(middlewareDir, '01.auth.ts');
     const runtimeEnvPath = join(temporary, 'runtime-env.ts');
-    mkdirSync(routesDir, { recursive: true });
+    mkdirSync(join(routesDir, 'chat'), { recursive: true });
+    mkdirSync(join(routesDir, 'upgrade-only'), { recursive: true });
+    mkdirSync(join(temporary, 'pages', 'upgrade-only'), { recursive: true });
     mkdirSync(middlewareDir, { recursive: true });
 
     writeFileSync(
@@ -84,6 +93,9 @@ export default {
   },
   async onRequest({ storage }) {
     return Response.json({ dispatches: (await storage.get("dispatches")) ?? 0 });
+  },
+  async onMessage({ socket }, event) {
+    await socket.send(event);
   },
 };\n`,
     );
@@ -107,9 +119,34 @@ export default {
       );
     }
     writeFileSync(
-      join(routesDir, 'upgrade-only.ws.ts'),
+      join(routesDir, 'upgrade-only', '[id].ws.ts'),
       `const schema = { "~standard": { version: 1, vendor: "test", validate: value => ({ value }) } };
 export default { __kind: "socket", messages: { client: schema, server: schema } };\n`,
+    );
+    const directoryGuard = `export default async (c, next) => {
+  if (c.req.header('x-directory-deny') === 'throw') {
+    throw Object.assign(new Error('directory blocked'), {
+      status: 404, getResponse: () => new Response('directory blocked', { status: 404 }),
+    });
+  }
+  if (c.req.header('x-directory-deny')) return c.text('directory blocked', 404);
+  await next();
+  c.header('x-directory-guard', 'passed');
+};`;
+    for (const dir of ['chat', 'upgrade-only']) {
+      writeFileSync(join(routesDir, dir, '_middleware.ts'), directoryGuard);
+    }
+    writeFileSync(
+      join(routesDir, 'chat', 'check.ts'),
+      'export const GET = (c) => c.text("nested HTTP");',
+    );
+    writeFileSync(
+      join(temporary, 'pages', 'upgrade-only', 'overlap.tsx'),
+      'export default () => null;',
+    );
+    writeFileSync(
+      join(temporary, 'pages', 'upgrade-only', 'overlap.server.ts'),
+      'export const actions = { save: () => undefined };',
     );
     writeFileSync(
       middlewarePath,
@@ -117,6 +154,11 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
   if (c.req.raw.headers.get("authorization") !== "Bearer allowed") {
     return c.text("Unauthorized", 401);
   }
+  if (c.req.path === '/code-rewrite') return c.rewrite('/upgrade-only/overlap');
+  if (c.req.header('x-page-error')) throw Object.assign(new Error('page middleware'), {
+    status: 404, getResponse: () => new Response('fallback error', { status: 404 }),
+  });
+  if (c.req.header('x-page-redirect')) return c.redirect('/done', 303);
   return next();
 }\n`,
     );
@@ -132,6 +174,14 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
           env: null,
           filePath: 'chat.ts',
         },
+        {
+          pattern: '/chat/check',
+          methods: ['GET'],
+          params: [],
+          catchAll: false,
+          env: null,
+          filePath: 'chat/check.ts',
+        },
       ],
       websockets: [
         {
@@ -140,7 +190,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
           params: [],
           catchAll: false,
           env: null,
-          filePath: 'chat.ws.ts',
+          filePath: 'chat/index.ws.ts',
           className: 'ChatWs',
           bindingName: 'CHAT_WS',
           mode: 'socket',
@@ -152,7 +202,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
           params: ['id'],
           catchAll: false,
           env: null,
-          filePath: `${mode}.ws.ts`,
+          filePath: mode === 'upgrade-only' ? 'upgrade-only/[id].ws.ts' : `${mode}.ws.ts`,
           className: mode === 'room' ? 'RoomWs' : mode === 'socket' ? 'SocketWs' : 'UpgradeOnlyWs',
           bindingName:
             mode === 'room' ? 'ROOM_WS' : mode === 'socket' ? 'SOCKET_WS' : 'UPGRADE_ONLY_WS',
@@ -163,19 +213,47 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
       middleware: [{ order: 1, filePath: '01.auth.ts' }],
       jobs: [],
       queues: [],
-      pages: { pages: [], layouts: [], namedLayouts: [] },
+      pages: await scanPages(temporary),
     };
+    scan.directoryMiddleware = scanDirectoryMiddleware(resolveProjectPaths(temporary), [
+      ...scan.routes,
+      ...(scan.websockets ?? []),
+    ]);
 
     writeFileSync(
       routeTablePath,
-      compileRouteTable(scan, routesDir, middlewareDir, temporary, temporary, null, {
-        runtimeEnvPath,
-        webSocketRuntimePath: join(root, 'packages/void/src/runtime/ws/server.ts'),
-        projectRoot: temporary,
-        homeDir: temporary,
-        reactRefresh: false,
-        auth: null,
-      }),
+      compileRouteTable(
+        scan,
+        routesDir,
+        middlewareDir,
+        temporary,
+        temporary,
+        null,
+        {
+          runtimeEnvPath,
+          webSocketRuntimePath: join(root, 'packages/void/src/runtime/ws/server.ts'),
+          projectRoot: temporary,
+          homeDir: temporary,
+          reactRefresh: false,
+          auth: null,
+          redirectRules: [
+            {
+              source: '/forced-rewrite',
+              destination: '/upgrade-only/overlap',
+              status: 200,
+              force: true,
+            },
+          ],
+          fallbackRules: [
+            { source: '/fallback-rewrite', destination: '/upgrade-only/overlap', status: 200 },
+          ],
+        },
+        {
+          pagesDir: join(temporary, 'pages'),
+          pagesDirRelative: 'pages',
+          clientEntryId: 'virtual:test-client',
+        },
+      ),
     );
     writeFileSync(
       workerPath,
@@ -192,7 +270,17 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
         {
           name: 'void-websocket-middleware-test',
           resolveId(id) {
-            return id === 'virtual:void-routes' ? routeTablePath : null;
+            if (id === 'virtual:void-routes') {
+              return routeTablePath;
+            }
+            if (id === 'virtual:void-pages-renderer') {
+              return '\0fixture-pages-renderer';
+            }
+          },
+          load(id) {
+            if (id === '\0fixture-pages-renderer') {
+              return 'export const renderPage = () => "<p>Page winner</p>";';
+            }
           },
         },
       ],
@@ -249,20 +337,89 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
     });
 
     expect(authorized.status).toBe(101);
-    expect(authorized.webSocket).not.toBeNull();
-    const afterAuthorized = await stub.fetch('http://localhost/chat');
-    expect(await afterAuthorized.json()).toEqual({ dispatches: 1 });
     const socket = authorized.webSocket!;
     const closed = new Promise<CloseEvent>((resolve) => {
       socket.addEventListener('close', (event) => resolve(event), { once: true });
     });
     socket.accept();
-    socket.close(1000, 'test complete');
-    // Finish the close handshake before disposing workerd. Killing it while
-    // the upgrade transport is open can emit an unhandled Windows ECONNRESET.
-    const closeEvent = await closed;
-    expect(closeEvent.code).toBe(1000);
-    expect(closeEvent.reason).toBe('test complete');
+    try {
+      expect(authorized.headers.get('x-directory-guard')).toBe('passed');
+      const afterAuthorized = await stub.fetch('http://localhost/chat');
+      expect(await afterAuthorized.json()).toEqual({ dispatches: 1 });
+      const timeout = AbortSignal.timeout(5000);
+      const echoed = new Promise<MessageEvent>((resolve, reject) => {
+        socket.addEventListener('message', resolve, { once: true });
+        timeout.addEventListener('abort', () => reject(timeout.reason), { once: true });
+      });
+      socket.send(JSON.stringify({ value: 'round trip' }));
+      expect(JSON.parse(String((await echoed).data))).toEqual({ value: 'round trip' });
+    } finally {
+      socket.close(1000, 'test complete');
+      // Disposing workerd before this handshake can emit a Windows ECONNRESET.
+      const closeEvent = await closed;
+      expect(closeEvent.code).toBe(1000);
+      expect(closeEvent.reason).toBe('test complete');
+    }
+  });
+
+  it('uses the file guard for upgrades and ordinary fallbacks with zero dispatches on denial', async () => {
+    const credentials = { Authorization: 'Bearer allowed', 'x-directory-deny': 'return' };
+    const { CHAT_WS } = await miniflare.getBindings<{ CHAT_WS: DurableObjectNamespace }>();
+    const stub = CHAT_WS.get(CHAT_WS.idFromName('default'));
+    const before = await (await stub.fetch('http://localhost/chat')).json();
+    const denied = await rejectedUpgrade(new URL('/chat', await miniflare.ready), credentials);
+    expect(denied).toEqual({ status: 404, body: 'directory blocked' });
+    for (const [url, method, status] of [
+      ['/chat', 'GET', 200],
+      ['/chat', 'POST', 404],
+      ['/chat/check', 'GET', 404],
+      ['/upgrade-only/ordinary', 'GET', 404],
+    ] as const) {
+      const response = await miniflare.dispatchFetch(`http://localhost${url}`, {
+        headers: credentials,
+        method,
+      });
+      expect(response.status, `${method} ${url}`).toBe(status);
+    }
+    expect(await (await stub.fetch('http://localhost/chat')).json()).toEqual(before);
+  });
+
+  it('keeps a thrown upgrade denial out of legacy Pages recovery through every rewrite', async () => {
+    const headers = {
+      Authorization: 'Bearer allowed',
+      'x-directory-deny': 'throw',
+      'X-VoidPages': 'true',
+    };
+    for (const url of [
+      '/upgrade-only/overlap',
+      '/code-rewrite',
+      '/forced-rewrite',
+      '/fallback-rewrite',
+    ]) {
+      const response = await rejectedUpgrade(new URL(url, await miniflare.ready), headers);
+      expect(response, url).toEqual({ status: 404, body: 'directory blocked' });
+    }
+    const page = await miniflare.dispatchFetch('http://localhost/upgrade-only/overlap', {
+      headers: { Authorization: headers.Authorization },
+    });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('Page winner');
+    expect(page.headers.get('x-directory-guard')).toBeNull();
+    const legacy = await miniflare.dispatchFetch('http://localhost/upgrade-only/overlap', {
+      headers: { Authorization: headers.Authorization, 'X-VoidPages': 'true', 'x-page-error': '1' },
+    });
+    expect(legacy.status).toBe(200);
+    expect(await legacy.text()).toBe('');
+    const action = await miniflare.dispatchFetch(
+      'http://localhost/upgrade-only/overlap?save&page=2',
+      {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { Authorization: headers.Authorization, 'x-page-redirect': '1' },
+      },
+    );
+    expect(action.status).toBe(303);
+    expect(action.headers.get('Location')).toBe('/done?page=2');
   });
 
   it('continues non-upgrade requests to an HTTP route at the same path', async () => {
