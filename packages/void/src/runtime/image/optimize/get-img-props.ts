@@ -20,6 +20,7 @@ import type {
   ImgPropsResult,
   PlaceholderValue,
   StaticImageData,
+  StaticImport,
   StaticRequire,
 } from './types.ts';
 import { warnOnce } from './warn-once.ts';
@@ -34,37 +35,39 @@ export type GetImgPropsState = ImageRenderState & {
 const VALID_LOADING_VALUES = ['lazy', 'eager', undefined] as const;
 
 // Object-fit values that are not valid background-size values
-const INVALID_BACKGROUND_SIZE_VALUES: ReadonlyArray<unknown> = [
+const INVALID_BACKGROUND_SIZE_VALUES: ReadonlySet<unknown> = new Set([
   '-moz-initial',
   'fill',
   'none',
   'scale-down',
   undefined,
-];
+]);
 
-function isStaticRequire(src: object): src is StaticRequire {
+function isStaticRequire(src: StaticRequire | StaticImageData): src is StaticRequire {
   return (src as StaticRequire).default !== undefined;
 }
 
-function isStaticImageData(src: object): src is StaticImageData {
+function isStaticImageData(src: StaticRequire | StaticImageData): src is StaticImageData {
   return (src as StaticImageData).src !== undefined;
 }
 
-function isStaticImport(src: unknown): src is StaticRequire | StaticImageData {
+function isStaticImport(src: string | StaticImport): src is StaticImport {
   return !!src && typeof src === 'object' && (isStaticRequire(src) || isStaticImageData(src));
 }
 
 type LcpImage = { src: string; loading: string | undefined; placeholder: PlaceholderValue };
 
+type ObserveOptions = { type: string; buffered: boolean };
+
 const allImgs = new Map<string, LcpImage>();
-let perfObserver: { observe(options: object): void } | undefined;
+let perfObserver: { observe(options: ObserveOptions): void } | undefined;
 
 /** Browser globals read by the development LCP check (no DOM lib in this package). */
 type BrowserGlobals = {
   window?: { location: { href: string } };
   PerformanceObserver?: new (
     callback: (list: { getEntries(): Array<{ element?: { src?: string } }> }) => void,
-  ) => { observe(options: object): void };
+  ) => { observe(options: ObserveOptions): void };
 };
 
 function getInt(x: unknown): number | undefined {
@@ -72,25 +75,27 @@ function getInt(x: unknown): number | undefined {
     return x;
   }
   if (typeof x === 'number') {
-    return Number.isFinite(x) ? x : NaN;
+    return Number.isFinite(x) ? x : Number.NaN;
   }
   if (typeof x === 'string' && /^[0-9]+$/.test(x)) {
-    return parseInt(x, 10);
+    return Number.parseInt(x, 10);
   }
-  return NaN;
+  return Number.NaN;
 }
+
+type SrcSetWidths = { widths: Array<number>; kind: 'w' | 'x' };
 
 function getWidths(
   { deviceSizes, allSizes }: Readonly<ClientImageConfig>,
   width: number | undefined,
   sizes: string | undefined,
-): { widths: Array<number>; kind: 'w' | 'x' } {
+): SrcSetWidths {
   if (sizes) {
     // Find all the "vw" percent sizes used in the sizes prop
     const viewportWidthRe = /(^|\s)(1?\d?\d)vw/g;
     const percentSizes: Array<number> = [];
     for (let match; (match = viewportWidthRe.exec(sizes)); match) {
-      percentSizes.push(parseInt(match[2]));
+      percentSizes.push(Number.parseInt(match[2]));
     }
     if (percentSizes.length) {
       const smallestRatio = Math.min(...percentSizes) * 0.01;
@@ -107,11 +112,13 @@ function getWidths(
   // 1x and 2x only: 3x images look the same on most screens and cost far more bytes.
   const widths = [
     ...new Set(
-      [width, width * 2].map((w) => allSizes.find((p) => p >= w) || allSizes[allSizes.length - 1]),
+      [width, width * 2].map((w) => allSizes.find((p) => p >= w) || (allSizes.at(-1) as number)),
     ),
   ];
   return { widths, kind: 'x' };
 }
+
+type GenImgAttrsResult = { src: string; srcSet: string | undefined; sizes: string | undefined };
 
 function generateImgAttrs({
   config,
@@ -129,7 +136,7 @@ function generateImgAttrs({
   quality: number | undefined;
   sizes: string | undefined;
   loader: ImageLoaderWithConfig;
-}): { src: string; srcSet: string | undefined; sizes: string | undefined } {
+}): GenImgAttrsResult {
   if (unoptimized) {
     return { src, srcSet: undefined, sizes: undefined };
   }
@@ -222,10 +229,12 @@ export function getImgProps(
     if (layout === 'fill') {
       fill = true;
     }
+    // oxlint-disable-next-line quality/no-known-value-widening -- The lookup key is the legacy `layout` prop, an arbitrary string.
     const layoutToStyle: Record<string, ImageStyle | undefined> = {
       intrinsic: { maxWidth: '100%', height: 'auto' },
       responsive: { width: '100%', height: 'auto' },
     };
+    // oxlint-disable-next-line quality/no-known-value-widening -- The lookup key is the legacy `layout` prop, an arbitrary string.
     const layoutToSizes: Record<string, string | undefined> = {
       responsive: '100vw',
       fill: '100vw',
@@ -342,26 +351,26 @@ export function getImgProps(
       } else {
         if (widthInt === undefined) {
           throw new Error(`Image with src "${srcString}" is missing required "width" property.`);
-        } else if (isNaN(widthInt)) {
+        } else if (Number.isNaN(widthInt)) {
           throw new Error(
             `Image with src "${srcString}" has invalid "width" property. Expected a numeric value in pixels but received "${String(width)}".`,
           );
         }
         if (heightInt === undefined) {
           throw new Error(`Image with src "${srcString}" is missing required "height" property.`);
-        } else if (isNaN(heightInt)) {
+        } else if (Number.isNaN(heightInt)) {
           throw new Error(
             `Image with src "${srcString}" has invalid "height" property. Expected a numeric value in pixels but received "${String(height)}".`,
           );
         }
         // oxlint-disable-next-line no-control-regex
-        if (/^[\x00-\x20]/.test(srcString)) {
+        if (/^[\u0000- ]/.test(srcString)) {
           throw new Error(
             `Image with src "${srcString}" cannot start with a space or control character. Use src.trimStart() to remove it or encodeURIComponent(src) to keep it.`,
           );
         }
         // oxlint-disable-next-line no-control-regex
-        if (/[\x00-\x20]$/.test(srcString)) {
+        if (/[\u0000- ]$/.test(srcString)) {
           throw new Error(
             `Image with src "${srcString}" cannot end with a space or control character. Use src.trimEnd() to remove it or encodeURIComponent(src) to keep it.`,
           );
@@ -410,7 +419,7 @@ export function getImgProps(
       warnOnce(
         `Image with src "${srcString}" is using quality "${qualityInt}" which is not configured in images.qualities [${config.qualities.join(
           ', ',
-        )}]. Please update your config to [${[...config.qualities, qualityInt].sort().join(', ')}].` +
+        )}]. Please update your config to [${[...config.qualities, qualityInt].map(String).sort().join(', ')}].` +
           `\nRead more: ${IMAGE_DOCS_URL}`,
       );
     }
@@ -511,7 +520,7 @@ export function getImgProps(
         : `url("${placeholder}")` // assume `data:image/`
       : null;
 
-  const backgroundSize = !INVALID_BACKGROUND_SIZE_VALUES.includes(imgStyle.objectFit)
+  const backgroundSize = !INVALID_BACKGROUND_SIZE_VALUES.has(imgStyle.objectFit)
     ? imgStyle.objectFit
     : imgStyle.objectFit === 'fill'
       ? '100% 100%' // the background-size equivalent of `fill`

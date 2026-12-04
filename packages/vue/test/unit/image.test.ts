@@ -1,11 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import {
-  IMAGE_REGISTRY_KEY,
-  type ClientImageConfig,
-  type ImageConfigRegistration,
-  type ImagePreloadCollector,
-} from 'void/image';
-import { createRenderer, createSSRApp, defineComponent, h, nextTick, type VNodeChild } from 'vue';
+import { IMAGE_REGISTRY_KEY } from 'void/image';
+import type { ClientImageConfig, ImageConfigRegistration, ImagePreloadCollector } from 'void/image';
+import { createRenderer, createSSRApp, defineComponent, h, nextTick } from 'vue';
+import type { VNodeChild } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { Image, getImageProps } from '../../src/runtime/image.ts';
 import { imageVueGoldenCases } from './image.golden.ts';
@@ -101,7 +98,7 @@ describe('Image with Vue attribute forms', () => {
   it('reads object-fit from a style string for the blur placeholder', async () => {
     const c = golden('placeholder blur with objectFit contain');
     const { html } = await renderSsr(() =>
-      h(Image, { ...c.props, style: 'object-fit: contain' } as Props),
+      h(Image, { ...c.props, style: 'object-fit: contain' } satisfies Props),
     );
     expect(html).toBe(c.html);
   });
@@ -110,7 +107,7 @@ describe('Image with Vue attribute forms', () => {
     const high = golden('preload with fetchPriority high');
     const { fetchPriority: _fetchPriority, ...highProps } = high.props;
     const highResult = await renderSsr(() =>
-      h(Image, { ...highProps, fetchpriority: 'high' } as Props),
+      h(Image, { ...highProps, fetchpriority: 'high' } satisfies Props),
     );
     expect(highResult.html).toBe(high.html);
     expect(highResult.preloads).toBe(high.preload);
@@ -122,7 +119,7 @@ describe('Image with Vue attribute forms', () => {
         ...corsProps,
         crossorigin: 'anonymous',
         referrerpolicy: 'no-referrer',
-      } as Props),
+      } satisfies Props),
     );
     expect(corsResult.html).toBe(cors.html);
     expect(corsResult.preloads).toBe(cors.preload);
@@ -131,7 +128,7 @@ describe('Image with Vue attribute forms', () => {
   it('ignores a user srcset and data-nimg, as next/image does', async () => {
     const c = golden('fixed width (1x/2x)');
     const { html } = await renderSsr(() =>
-      h(Image, { ...c.props, srcset: '/user.png 1x', 'data-nimg': 'x' } as Props),
+      h(Image, { ...c.props, srcset: '/user.png 1x', 'data-nimg': 'x' } satisfies Props),
     );
     expect(html).toBe(c.html);
   });
@@ -158,23 +155,25 @@ describe('Image with Vue attribute forms', () => {
     const c = golden('placeholder blur');
     const { blurDataURL, ...props } = c.props;
     for (const name of ['blur-data-url', 'blurDataUrl']) {
-      const { html } = await renderSsr(() => h(Image, { ...props, [name]: blurDataURL } as Props));
+      const { html } = await renderSsr(() =>
+        h(Image, { ...props, [name]: blurDataURL } satisfies Props),
+      );
       expect(html).toBe(c.html);
-      expect(
-        getImageProps({ ...props, [name]: blurDataURL } as Parameters<typeof getImageProps>[0]),
-      ).toEqual(getImageProps(c.props as Parameters<typeof getImageProps>[0]));
+      expect(getImageProps({ ...props, [name]: blurDataURL })).toEqual(
+        getImageProps(c.props as Parameters<typeof getImageProps>[0]),
+      );
     }
     // Development checks see the value instead of reporting it missing.
     setRegistration({ config: clientConfig({ dev: true }) });
     const dev = await renderSsr(() =>
-      h(Image, { ...props, 'blur-data-url': blurDataURL } as Props),
+      h(Image, { ...props, 'blur-data-url': blurDataURL } satisfies Props),
     );
     expect(dev.html).toBe(c.html);
   });
 
   it('treats the Vue boolean shorthand as true', async () => {
     const c = golden('fill');
-    const { html } = await renderSsr(() => h(Image, { ...c.props, fill: '' } as Props));
+    const { html } = await renderSsr(() => h(Image, { ...c.props, fill: '' } satisfies Props));
     expect(html).toBe(c.html);
   });
 });
@@ -412,7 +411,7 @@ function mountImage(props: Props, options: { complete?: boolean } = {}) {
         }
         return;
       }
-      if (next == null) {
+      if (next === null || next === undefined) {
         el.attributes.delete(key);
         return;
       }
@@ -435,7 +434,9 @@ function mountImage(props: Props, options: { complete?: boolean } = {}) {
 }
 
 async function flush(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
   await nextTick();
 }
 

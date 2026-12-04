@@ -1,7 +1,8 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, type Rolldown } from 'vite';
+import { build } from 'vite';
+import type { Rolldown } from 'vite';
 import solid from 'vite-plugin-solid';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import type { ImageProps } from '../../src/runtime/image-props.ts';
@@ -85,7 +86,7 @@ afterAll(() => {
 
 /** Server markup without Solid's hydration keys. */
 function withoutHydrationKeys(html: string): string {
-  return html.replace(/ data-hk="[^"]*"/g, '');
+  return html.replaceAll(/ data-hk="[^"]*"/g, '');
 }
 
 type MarkupCase = { name: string; props: ImageProps; html: string; head?: string };

@@ -9362,9 +9362,9 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
         'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'skapp' }, null, 2),
       });
       const { deps, exitCalls } = harness({
-        prepareFrameworkArtifact: (async (options) => {
+        prepareFrameworkArtifact: async (options) => {
           images.push(options.images);
-        }) as CloudflareDeployDeps['prepareFrameworkArtifact'],
+        },
       });
       await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
       expect(exitCalls).toEqual([]);

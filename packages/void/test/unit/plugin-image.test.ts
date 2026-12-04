@@ -11,22 +11,18 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  createServer,
-  type ConfigEnv,
-  type EnvironmentOptions,
-  type ResolvedConfig,
-  type UserConfig,
-} from 'vite';
+import { createServer } from 'vite';
+import type { ConfigEnv, EnvironmentOptions, ResolvedConfig, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { resolveImageConfig, toClientImageConfig } from '../../src/image-config.ts';
 import {
   generateImageConfigModule,
   imagePlugin,
   resolveImageConfigForCommand,
   shouldMountImageOptimizer,
-  type ImagePluginOptions,
 } from '../../src/plugin-image.ts';
+import type { ImagePluginOptions } from '../../src/plugin-image.ts';
 import type { ResolvedImageConfig } from '../../src/runtime/image/optimize/config.ts';
 import { validateImageParams } from '../../src/runtime/image/optimize/endpoint/validate.ts';
 import { getImageConfig, getImageProps } from '../../src/runtime/image/optimize/index.ts';
@@ -59,7 +55,7 @@ function createPlugin(root: string, options: Partial<ImagePluginOptions> = {}) {
 type ImagePlugin = ReturnType<typeof createPlugin>;
 
 function runConfig(plugin: ImagePlugin, env: ConfigEnv): void {
-  (getHookHandler(plugin.config) as (config: UserConfig, env: ConfigEnv) => void)({}, env);
+  getHookHandler<(config: UserConfig, env: ConfigEnv) => void>(plugin.config)({}, env);
 }
 
 type LoadContext = {
@@ -229,7 +225,7 @@ describe('imagePlugin config module', () => {
     expect(server).toContain('"remotePatterns":[{"hostname":"cdn.example.com"');
 
     // The registration is what `void/image` reads.
-    // oxlint-disable-next-line no-new-func -- evaluates the generated module without imports
+    // oxlint-disable-next-line typescript/no-unsafe-call -- Evaluate the generated module, which has no imports.
     new Function(client)();
     expect(getImageConfig()).toEqual(toClientImageConfig(resolved, 'client'));
     expect(getImageConfig().qualities).toEqual([50, 75]);
@@ -272,7 +268,7 @@ describe('imagePlugin config module', () => {
     const code = load(plugin, '\0virtual:void/image-config', loadContext('server'))!;
     const body = code.split('\n').slice(1).join('\n');
 
-    // oxlint-disable-next-line no-new-func -- evaluates the module with a namespace lacking `default`
+    // oxlint-disable-next-line typescript/no-unsafe-call -- Evaluate the module with a loader namespace that lacks `default`.
     new Function('__voidImageLoaderModule', body)({ loader() {} });
     expect(() => getImageProps({ src: '/a.png', alt: '', width: 10, height: 10 })).toThrow(
       'images.loaderFile detected but the file is missing default export.',
@@ -405,7 +401,7 @@ describe('imagePlugin ?image imports', () => {
   function setup() {
     const root = createRoot();
     const plugin = createPlugin(root);
-    (getHookHandler(plugin.configResolved) as (config: ResolvedConfig) => void)({
+    getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({
       root,
     } as ResolvedConfig);
     return { root, plugin };
@@ -483,7 +479,7 @@ describe('imagePlugin ?image imports', () => {
     copyFileSync(PNG_FIXTURE, file);
     const images = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
     const plugin = createPlugin(root, { images });
-    (getHookHandler(plugin.configResolved) as (config: ResolvedConfig) => void)({
+    getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({
       root,
     } as ResolvedConfig);
     runConfig(plugin, SERVE);
@@ -512,7 +508,7 @@ describe('imagePlugin ?image imports', () => {
   it('allows built ?image imports under a custom build.assetsDir', () => {
     const images = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
     const configResolved = (plugin: ImagePlugin) =>
-      (getHookHandler(plugin.configResolved) as (config: ResolvedConfig) => void)({
+      getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({
         root: '/project',
         build: { assetsDir: 'static' },
       } as ResolvedConfig);
@@ -526,7 +522,7 @@ describe('imagePlugin ?image imports', () => {
     const plugin = createPlugin('/project', { images });
     runConfig(plugin, BUILD);
     configResolved(plugin);
-    const resolved: ResolvedImageConfig = plugin.api.getMountedConfig(true)!;
+    const resolved = plugin.api.getMountedConfig(true)!;
     expect(resolved.localPatterns.map((p) => p.pathname)).toEqual(['/photos/**', '/static/**']);
     expect(allowed(resolved, '/static/hero-CE0Ev3M-.png')).toBe(true);
     expect(allowed(resolved, '/assets/hero-CE0Ev3M-.png')).toBe(false);
@@ -554,7 +550,7 @@ describe('imagePlugin ?image imports', () => {
       [{ images: { ...images, unoptimized: true } }, SERVE],
     ] as const) {
       const plugin = createPlugin(root, pluginOptions);
-      (getHookHandler(plugin.configResolved) as (config: ResolvedConfig) => void)({
+      getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({
         root,
       } as ResolvedConfig);
       runConfig(plugin, env);

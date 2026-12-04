@@ -1,4 +1,5 @@
-import { imageConfigDefault, type ClientImageConfig, type ResolvedImageConfig } from './config.ts';
+import { imageConfigDefault } from './config.ts';
+import type { ClientImageConfig, ResolvedImageConfig } from './config.ts';
 
 /**
  * The subset of the resolved config an `Image` reads at render time (Next.js

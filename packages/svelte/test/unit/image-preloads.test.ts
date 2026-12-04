@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
-import {
-  claimImagePreload,
-  releaseImagePreload,
-  type ImagePreloadClaim,
-  type ImagePreloads,
-} from '../../src/runtime/image-preloads.ts';
+import { claimImagePreload, releaseImagePreload } from '../../src/runtime/image-preloads.ts';
+import type { ImagePreloadClaim, ImagePreloads } from '../../src/runtime/image-preloads.ts';
 
 function createClaim(): ImagePreloadClaim & { promotions: number } {
   return {

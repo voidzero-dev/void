@@ -27,27 +27,27 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
 }
 
 function u16be(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset]! << 8) | bytes[offset + 1]!;
+  return (bytes[offset] << 8) | bytes[offset + 1];
 }
 
 function u16le(bytes: Uint8Array, offset: number): number {
-  return bytes[offset]! | (bytes[offset + 1]! << 8);
+  return bytes[offset] | (bytes[offset + 1] << 8);
 }
 
 function u24le(bytes: Uint8Array, offset: number): number {
-  return bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16);
+  return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
 }
 
 function u32be(bytes: Uint8Array, offset: number): number {
-  return bytes[offset]! * 2 ** 24 + bytes[offset + 1]! * 2 ** 16 + u16be(bytes, offset + 2);
+  return bytes[offset] * 2 ** 24 + bytes[offset + 1] * 2 ** 16 + u16be(bytes, offset + 2);
 }
 
 function u32le(bytes: Uint8Array, offset: number): number {
-  return u16le(bytes, offset) + bytes[offset + 2]! * 2 ** 16 + bytes[offset + 3]! * 2 ** 24;
+  return u16le(bytes, offset) + bytes[offset + 2] * 2 ** 16 + bytes[offset + 3] * 2 ** 24;
 }
 
 function i32le(bytes: Uint8Array, offset: number): number {
-  return u16le(bytes, offset) + bytes[offset + 2]! * 2 ** 16 + (bytes[offset + 3]! << 24);
+  return u16le(bytes, offset) + bytes[offset + 2] * 2 ** 16 + (bytes[offset + 3] << 24);
 }
 
 function has(bytes: Uint8Array, length: number): boolean {
@@ -84,7 +84,7 @@ function readJpeg(bytes: Uint8Array): Omit<ImageSize, 'type'> | undefined {
       offset += 1;
       continue;
     }
-    const marker = bytes[offset + 1]!;
+    const marker = bytes[offset + 1];
     if (marker === 0xff) {
       // Fill byte before a marker.
       offset += 1;
@@ -137,16 +137,16 @@ function readWebp(bytes: Uint8Array): Omit<ImageSize, 'type'> | undefined {
     if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) {
       return undefined;
     }
-    return { width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff };
+    return { width: u16le(bytes, 26) & 0x3f_ff, height: u16le(bytes, 28) & 0x3f_ff };
   }
   if (chunk === 'VP8L') {
     if (bytes[20] !== 0x2f) {
       return undefined;
     }
-    const b1 = bytes[21]!;
-    const b2 = bytes[22]!;
-    const b3 = bytes[23]!;
-    const b4 = bytes[24]!;
+    const b1 = bytes[21];
+    const b2 = bytes[22];
+    const b3 = bytes[23];
+    const b4 = bytes[24];
     return {
       width: 1 + (((b2 & 0x3f) << 8) | b1),
       height: 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6)),
@@ -192,6 +192,7 @@ function findBox(bytes: Uint8Array, start: number, end: number, type: string): B
   return undefined;
 }
 
+// oxlint-disable-next-line quality/no-known-value-widening -- The lookup key is the brand read from the file.
 const HEIF_BRANDS: Record<string, 'avif' | 'heif'> = {
   avif: 'avif',
   avis: 'avif',
@@ -275,6 +276,7 @@ const SVG_WIDTH = /\swidth=(['"])([^%]+?)\1/;
 const SVG_HEIGHT = /\sheight=(['"])([^%]+?)\1/;
 const SVG_VIEW_BOX = /\sviewBox=(['"])(.+?)\1/i;
 const CM_PER_INCH = 2.54;
+// oxlint-disable-next-line quality/no-known-value-widening -- The length regex restricts its unit capture to these keys.
 const SVG_UNITS: Record<string, number> = {
   in: 96,
   cm: 96 / CM_PER_INCH,
@@ -309,8 +311,8 @@ function readSvg(bytes: Uint8Array): Omit<ImageSize, 'type'> | undefined {
   if (!viewBox || viewBox.length !== 4) {
     return undefined;
   }
-  const boxWidth = parseSvgLength(viewBox[2]!);
-  const boxHeight = parseSvgLength(viewBox[3]!);
+  const boxWidth = parseSvgLength(viewBox[2]);
+  const boxHeight = parseSvgLength(viewBox[3]);
   if (!boxWidth || !boxHeight) {
     return undefined;
   }

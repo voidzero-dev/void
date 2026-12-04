@@ -4,16 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { render } from 'svelte/server';
-import { build, type Rolldown } from 'vite';
+import { build } from 'vite';
+import type { Rolldown } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { getImageConfig, IMAGE_REGISTRY_KEY } from 'void/image';
 import { islandsPlugin } from '../../src/plugin-islands.ts';
-import {
-  createImageLoadEvent,
-  getImageProps,
-  parseStyle,
-  type ImageProps,
-} from '../../src/runtime/image.ts';
+import { createImageLoadEvent, getImageProps, parseStyle } from '../../src/runtime/image.ts';
+import type { ImageProps } from '../../src/runtime/image.ts';
 
 // Expected values come from Next.js 16 `getImgProps` results recorded in
 // packages/void/test/unit/image-props.golden.ts (case names in comments),
@@ -142,10 +139,12 @@ function tags(html: string, tag: string): Array<Array<[string, string]>> {
   );
 }
 
-function renderImage(props: ImageProps): {
+type RenderedImage = {
   img: Array<[string, string]>;
   links: Array<Array<[string, string]>>;
-} {
+};
+
+function renderImage(props: ImageProps): RenderedImage {
   const { body, head } = render(Image, { props });
   const images = tags(body, 'img');
   expect(images).toHaveLength(1);
@@ -499,7 +498,7 @@ describe('getImageProps', () => {
       width: 100,
       height: 50,
       [attachment]: attach,
-    } as ImageProps);
+    });
     expect((props as Record<symbol, unknown>)[attachment]).toBe(attach);
   });
 

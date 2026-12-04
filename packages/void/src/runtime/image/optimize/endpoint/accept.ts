@@ -1,4 +1,5 @@
-import { AVIF_MAX_WIDTH, type ImageFormat } from '../config.ts';
+import { AVIF_MAX_WIDTH } from '../config.ts';
+import type { ImageFormat } from '../config.ts';
 
 /** Media types an `Accept` header lists explicitly with `q > 0`, lowercased. Wildcards never count. */
 function acceptedTypes(accept: string): Set<string> {

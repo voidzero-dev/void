@@ -1088,12 +1088,12 @@ describe('routingPlugin', () => {
       bundle,
     );
 
-    const stamped = JSON.parse(bundle['.vite/manifest.json']!.source) as Record<
+    const stamped = JSON.parse(bundle['.vite/manifest.json'].source) as Record<
       string,
       { immutableFiles?: Array<string> }
     >;
-    expect(stamped['src/hero.png']!.immutableFiles).toEqual(immutableFiles);
-    expect(stamped['src/other.png']!.immutableFiles).toBeUndefined();
+    expect(stamped['src/hero.png'].immutableFiles).toEqual(immutableFiles);
+    expect(stamped['src/other.png'].immutableFiles).toBeUndefined();
   });
 
   it('rescans sourceDir route changes during dev', async () => {

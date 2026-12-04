@@ -13,13 +13,15 @@ import {
   handleImageLoading,
   resolveImageProps,
   toHtmlImgAttributes,
-  type ImageCoreProps,
-  type ImageLoader,
-  type ImagePreloadCollector,
-  type ImageStyle,
-  type ImgPropsResult,
-  type PlaceholderValue,
-  type StaticImport,
+} from 'void/image';
+import type {
+  ImageCoreProps,
+  ImageLoader,
+  ImagePreloadCollector,
+  ImageStyle,
+  ImgPropsResult,
+  PlaceholderValue,
+  StaticImport,
 } from 'void/image';
 import {
   camelize,
@@ -31,11 +33,8 @@ import {
   onMounted,
   ref,
   ssrContextKey,
-  type Component,
-  type ImgHTMLAttributes,
-  type PropType,
-  type StyleValue,
 } from 'vue';
+import type { Component, ImgHTMLAttributes, PropType, StyleValue } from 'vue';
 
 export type {
   ImageLoader,
@@ -81,6 +80,8 @@ export type ImageAttributes = {
   style?: string;
 };
 
+type GetImagePropsResult = { props: ImageAttributes };
+
 /**
  * Property of Vue's SSR context (`renderToString(app, context)`) that holds
  * the render's image preload collector. The generated page and island
@@ -94,7 +95,7 @@ function callHandlers(handler: unknown, ...args: Array<unknown>): void {
   const handlers = Array.isArray(handler) ? handler : [handler];
   for (const fn of handlers) {
     if (typeof fn === 'function') {
-      (fn as (...values: Array<unknown>) => unknown)(...args);
+      (fn as (...values: Array<unknown>) => void)(...args);
     }
   }
 }
@@ -107,7 +108,7 @@ function hasHandler(handler: unknown): boolean {
 
 /** Vue `style` in any form as the camelCase style object `void/image` expects. */
 function toImageStyle(value: unknown): ImageStyle | undefined {
-  if (value == null || value === false || value === '') {
+  if (value === null || value === undefined || value === false || value === '') {
     return undefined;
   }
   // An array always normalizes to an object; strings become declarations.
@@ -312,7 +313,7 @@ export const Image: Component = defineComponent({
 
     return () => {
       // `alt` leads the passthrough attributes, as in `next/image` markup.
-      const input: Record<string, unknown> = { alt: props.alt };
+      const input = { alt: props.alt } satisfies Record<string, unknown>;
       Object.assign(input, attrs, props);
       const result = resolveImageProps(toCoreProps(input), {
         blurComplete: blurComplete.value,
@@ -364,7 +365,7 @@ export const Image: Component = defineComponent({
  * HTML attribute names (`srcset`, `fetchpriority`, `class`) and `style` is a
  * CSS string, as Vue's `<img>` takes them; `data-nimg` is not included.
  */
-export function getImageProps(props: ImageProps): { props: ImageAttributes } {
-  const { props: imgProps } = getCoreImageProps(toCoreProps(props as Record<string, unknown>));
+export function getImageProps(props: ImageProps): GetImagePropsResult {
+  const { props: imgProps } = getCoreImageProps(toCoreProps(props));
   return { props: toHtmlImgAttributes(imgProps) as ImageAttributes };
 }

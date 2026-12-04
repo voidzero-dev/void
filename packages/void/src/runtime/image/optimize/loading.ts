@@ -55,7 +55,7 @@ export function handleImageLoading<T extends ImageElementLike>(
   if (!img) {
     return;
   }
-  const expando = img as unknown as Record<string, unknown>;
+  const expando = img as T & { [LOADED_SRC]?: string };
   if (expando[LOADED_SRC] === src) {
     return;
   }

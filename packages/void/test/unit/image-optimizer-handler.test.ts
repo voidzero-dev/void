@@ -2,15 +2,18 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { resolveImageConfig } from '../../src/image-config.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 import type { ImageConfig, ResolvedImageConfig } from '../../src/runtime/image/optimize/config.ts';
 import {
   getImageEtag,
   handleImageRequest,
-  type ImageCacheLike,
-  type ImageRequestOptions,
-  type ImagesBindingLike,
+} from '../../src/runtime/image/optimize/endpoint/index.ts';
+import type {
+  ImageCacheLike,
+  ImageRequestOptions,
+  ImagesBindingLike,
 } from '../../src/runtime/image/optimize/endpoint/index.ts';
 import { createImageHandler } from '../../src/runtime/routing/index.ts';
 import { intentionalNotFoundRequests } from '../../src/runtime/routing/worker.ts';
@@ -54,6 +57,7 @@ function fakeBinding(failure?: unknown): { binding: ImagesBindingLike; calls: Ar
           call.output = options;
           call.source = new Uint8Array(await new Response(stream).arrayBuffer());
           if (failure !== undefined) {
+            // oxlint-disable-next-line typescript/only-throw-error -- The fake can reject with arbitrary Images binding error payloads.
             throw failure;
           }
           return { image: () => new Response(OUTPUTS[options.format]).body! };
@@ -408,7 +412,7 @@ describe('handleImageRequest', () => {
       expect(response.headers.get('etag')).toBe(`"${await getImageEtag(fixture('test.png'))}"`);
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(fixture('test.png'));
     }
-    expect(warn.mock.calls.map(([message]) => message)).toEqual([
+    expect(warn.mock.calls.map(([message]): unknown => message)).toEqual([
       '[void] The Cloudflare Images Free allowance is used up, so /_void/image serves the original image for new sizes until next month (error 9422).',
       '[void] Cloudflare Images could not transform an image (error 9520: IMAGES_TRANSFORM_ERROR 9520: unsupported), so /_void/image serves the original image.',
       '[void] Image transformation failed (stream consumed), so /_void/image serves the original image.',

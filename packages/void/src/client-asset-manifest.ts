@@ -20,9 +20,12 @@ export type ClientImageCacheProof = {
  * function template cannot be proven.
  */
 export function hasHashedAssetFileNames(output: unknown): boolean {
-  const outputs = Array.isArray(output) ? output : [output];
+  const outputs: Array<unknown> = Array.isArray(output) ? output : [output];
   return outputs.every((options) => {
-    const template = (options as { assetFileNames?: unknown } | undefined)?.assetFileNames;
+    const template =
+      options === null || options === undefined
+        ? undefined
+        : (options as { assetFileNames?: unknown }).assetFileNames;
     return template === undefined || (typeof template === 'string' && template.includes('[hash]'));
   });
 }

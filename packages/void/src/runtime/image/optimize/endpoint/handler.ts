@@ -20,19 +20,14 @@ import {
   isFreshRequest,
 } from './headers.ts';
 import { ImageError, NOT_AN_IMAGE, TYPE_NOT_ALLOWED } from './image-error.ts';
-import {
-  fetchRemoteImage,
-  loadLocalImage,
-  type AssetFetcher,
-  type ImageFetch,
-  type ImageUpstream,
-  type LocalImageDispatch,
-} from './upstream.ts';
-import { validateImageParams, type ImageParams } from './validate.ts';
+import { fetchRemoteImage, loadLocalImage } from './upstream.ts';
+import type { AssetFetcher, ImageFetch, ImageUpstream, LocalImageDispatch } from './upstream.ts';
+import { validateImageParams } from './validate.ts';
+import type { ImageParams } from './validate.ts';
 
 /** Formats the Images binding can encode. Other output types serve the original. */
 type OutputFormat = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif';
-const OUTPUT_FORMATS: ReadonlyArray<string> = [JPEG, PNG, WEBP, AVIF];
+const OUTPUT_FORMATS: ReadonlySet<string> = new Set([JPEG, PNG, WEBP, AVIF]);
 
 /** The part of the Cloudflare Images binding the endpoint uses. */
 export type ImageTransformerLike = {
@@ -102,7 +97,7 @@ const IMMUTABLE_CACHE_CONTROL = 'public, max-age=315360000, immutable';
 const CACHE_VERSION = '2';
 const CACHE_MAX_AGE_HEADER = 'X-Void-Image-Max-Age';
 const CACHE_FALLBACK_HEADER = 'X-Void-Image-Fallback';
-const IMMUTABLE_CACHE_TTL = 31536000;
+const IMMUTABLE_CACHE_TTL = 31_536_000;
 
 const warnedSources = new Set<string>();
 /**
@@ -180,7 +175,7 @@ async function readCache(cache: ImageCacheLike, key: Request): Promise<ImageResu
     return {
       bytes,
       contentType,
-      etag: etag.replace(/^"|"$/g, ''),
+      etag: etag.replaceAll(/^"|"$/g, ''),
       maxAge: Number(maxAge),
       fallback: response.headers.get(CACHE_FALLBACK_HEADER) === '1',
     };
@@ -199,14 +194,14 @@ function writeCache(
   if (!options.cache || !options.waitUntil || ttl <= 0) {
     return;
   }
-  const headers: Record<string, string> = {
+  const headers = new Headers({
     'Content-Type': result.contentType,
     'Cache-Control': `public, max-age=${ttl}`,
     ETag: `"${result.etag}"`,
     [CACHE_MAX_AGE_HEADER]: String(result.maxAge),
-  };
+  });
   if (result.fallback) {
-    headers[CACHE_FALLBACK_HEADER] = '1';
+    headers.set(CACHE_FALLBACK_HEADER, '1');
   }
   const entry = new Response(result.bytes, { headers });
   let write: Promise<void>;
@@ -252,7 +247,7 @@ async function optimize(
   // Without a negotiated format, keep the source type, except that WebP and
   // AVIF fall back to JPEG for clients that did not ask for them.
   const output = format || (type === WEBP || type === AVIF ? JPEG : type);
-  if (!OUTPUT_FORMATS.includes(output)) {
+  if (!OUTPUT_FORMATS.has(output)) {
     // The binding cannot encode GIF (locally), TIFF or JPEG 2000.
     return original;
   }
@@ -370,6 +365,7 @@ export async function handleImageRequest(
     }
     const key =
       options.cache && !config.dev ? cacheKey(requestUrl, params, format, options) : undefined;
+    // oxlint-disable-next-line typescript/no-non-null-assertion -- The cache key is only built when options.cache is set.
     const cached = key ? await readCache(options.cache!, key) : undefined;
     if (cached) {
       return respond(request, params.href, cached, isStatic, 'HIT', config);

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { examples, type ExampleId } from './examples.ts';
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { examples } from './examples.ts';
+import type { ExampleId } from './examples.ts';
 
 declare const __IMAGE_OPTIMIZATION_SOURCE_ROOT__: string;
 

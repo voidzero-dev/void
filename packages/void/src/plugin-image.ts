@@ -2,14 +2,10 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import MagicString from 'magic-string';
 import { relative } from 'pathslash';
-import {
-  isFileLoadingAllowed,
-  normalizePath,
-  type ConfigEnv,
-  type Plugin,
-  type ResolvedConfig,
-} from 'vite';
-import { isNodeTarget, type VoidConfig } from './config.ts';
+import { isFileLoadingAllowed, normalizePath } from 'vite';
+import type { ConfigEnv, Plugin, ResolvedConfig } from 'vite';
+import { isNodeTarget } from './config.ts';
+import type { VoidConfig } from './config.ts';
 import {
   compileLocalPattern,
   isImageOptimizerActive,
@@ -18,7 +14,8 @@ import {
   toClientImageConfig,
   toMountedImageConfig,
 } from './image-config.ts';
-import { readImageSize, type ImageSize } from './image-size.ts';
+import { readImageSize } from './image-size.ts';
+import type { ImageSize } from './image-size.ts';
 import type { ImageConfig, ResolvedImageConfig } from './runtime/image/optimize/config.ts';
 import { IMAGE_REGISTRY_KEY_NAME } from './runtime/image/optimize/registry.ts';
 
@@ -159,8 +156,8 @@ export function generateImageConfigModule(
   const config = JSON.stringify(toClientImageConfig(resolved, consumer));
   const lines: Array<string> = [];
   if (resolved.loaderFile) {
-    lines.push(`import * as __voidImageLoaderModule from ${JSON.stringify(resolved.loaderFile)};`);
     lines.push(
+      `import * as __voidImageLoaderModule from ${JSON.stringify(resolved.loaderFile)};`,
       `globalThis[${REGISTRY_KEY_SOURCE}] = { config: ${config}, loader: Reflect.get(__voidImageLoaderModule, "default"), hasLoaderFile: true };`,
     );
   } else {
@@ -212,7 +209,7 @@ export function generateStaticImageModule(
 export function imagePlugin(
   root: string,
   options: ImagePluginOptions,
-): Plugin & { api: ImagePluginApi } {
+): Plugin<ImagePluginApi> & { api: ImagePluginApi } {
   const nodeTarget = isNodeTarget(options.target);
   // Pre-resolve the `void/image` entries like the other runtime paths, so
   // every environment loads this package's copy. The client entry is the
@@ -326,7 +323,6 @@ export function imagePlugin(
       },
     },
     load: {
-      // eslint-disable-next-line no-control-regex -- Vite virtual module null-byte prefix
       filter: { id: [/^\0virtual:void\/image-config$/, STATIC_IMAGE_QUERY] },
       handler(id) {
         if (id === RESOLVED_IMAGE_CONFIG_MODULE_ID) {

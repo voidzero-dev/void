@@ -18,7 +18,7 @@ export default function ArtDirection() {
             width={1440}
             height={960}
           />
-          <img {...tall} />
+          <img {...tall} alt={lakeAlt} />
         </picture>
       </Preview>
     </Demo>

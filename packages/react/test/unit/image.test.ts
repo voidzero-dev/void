@@ -1,11 +1,18 @@
-import { createElement, createRef, type ReactElement } from 'react';
+import { createElement, createRef } from 'react';
+import type { ReactElement, SyntheticEvent } from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { getImageConfig, IMAGE_REGISTRY_KEY, type ClientImageConfig } from 'void/image';
+import { getImageConfig, IMAGE_REGISTRY_KEY } from 'void/image';
+import type { ClientImageConfig } from 'void/image';
 import packageJson from '../../package.json' with { type: 'json' };
+// oxlint-disable-next-line import/no-namespace -- The test checks the module's export names.
 import * as imageModule from '../../src/image.ts';
-import { getImageProps, Image, type ImageProps } from '../../src/runtime/image.tsx';
-import * as runtime from '../../src/runtime/index.ts';
+import { getImageProps, Image } from '../../src/runtime/image.tsx';
+import type { ImageProps } from '../../src/runtime/image.tsx';
+import {
+  getImageProps as runtimeGetImageProps,
+  Image as RuntimeImage,
+} from '../../src/runtime/index.ts';
 import { renderReactPage } from '../../src/runtime/pages-server.ts';
 import {
   imageGoldenCases,
@@ -29,16 +36,18 @@ type ImgElementProps = {
   onError: (event: unknown) => void;
 };
 
+type RenderedImgElement = {
+  img: ReactElement<ImgElementProps>;
+  setBlurComplete: ReturnType<typeof vi.fn>;
+  setShowAltText: ReturnType<typeof vi.fn>;
+};
+
 /**
  * The `<img>` element `Image` renders, with its React event handlers, and
  * spies for the component's `blurComplete` / `showAltText` setters. Renders
  * on the server, since this package's unit tests have no DOM.
  */
-function renderImgElement(props: ImageProps): {
-  img: ReactElement<ImgElementProps>;
-  setBlurComplete: ReturnType<typeof vi.fn>;
-  setShowAltText: ReturnType<typeof vi.fn>;
-} {
+function renderImgElement(props: ImageProps): RenderedImgElement {
   let fragment: ReactElement<{ children: Array<ReactElement> }> | undefined;
   renderToStaticMarkup(
     createElement(function ImageProbe() {
@@ -64,7 +73,7 @@ function renderImgElement(props: ImageProps): {
   return { img: img!, setBlurComplete, setShowAltText };
 }
 
-function fakeImg(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function fakeImg(overrides: Record<string, unknown> = {}) {
   return {
     src: 'http://localhost/_void/image?url=%2Fa.png&w=256&q=75',
     isConnected: true,
@@ -78,7 +87,10 @@ function fakeImg(overrides: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = (): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
 
 describe('Image matches next/image 16.4.2 markup', () => {
   it.each(imageGoldenCases)('$name', ({ props, staticMarkup, tree }) => {
@@ -197,7 +209,7 @@ describe('Image events', () => {
 
     expect(setBlurComplete).toHaveBeenCalledExactlyOnceWith(true);
     expect(onLoad).toHaveBeenCalledOnce();
-    const event = onLoad.mock.calls[0][0];
+    const event: SyntheticEvent<HTMLImageElement> = onLoad.mock.calls[0][0];
     expect(event.target).toBe(element);
     expect(event.currentTarget).toBe(element);
     expect(event.nativeEvent).toBeInstanceOf(Event);
@@ -320,8 +332,8 @@ describe('@void/react/image', () => {
   });
 
   it('is exported from @void/react and the ./image subpath', () => {
-    expect(runtime.Image).toBe(Image);
-    expect(runtime.getImageProps).toBe(getImageProps);
+    expect(RuntimeImage).toBe(Image);
+    expect(runtimeGetImageProps).toBe(getImageProps);
     expect(packageJson.exports['./image']).toEqual({
       types: './dist/image.d.mts',
       import: './dist/image.mjs',

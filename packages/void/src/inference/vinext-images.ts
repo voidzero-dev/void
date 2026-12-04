@@ -3,12 +3,13 @@ import { walk } from 'estree-walker';
 import { join } from 'pathslash';
 import { parseSync } from 'vite';
 import {
+  asAstProgram,
   isCallExpression,
   isIdentifier,
   isMemberExpression,
   isObjectExpression,
-  type AstNode,
 } from '../shared/ast.ts';
+import type { AstNode } from '../shared/ast.ts';
 import { staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
 
 /** The module that exports vinext's Cloudflare Images optimizer factory. */
@@ -119,9 +120,9 @@ export function detectVinextImagesOptimizerInSource(
     return undefined;
   }
 
-  const constants = topLevelStringConstants(parsed.program as unknown as AstNode);
+  const constants = topLevelStringConstants(asAstProgram(parsed.program));
   let found: { binding: string } | undefined;
-  walk(parsed.program as unknown as Parameters<typeof walk>[0], {
+  walk(parsed.program as Parameters<typeof walk>[0], {
     enter(node) {
       const current = node as AstNode;
       if (found || !isCallExpression(current)) {
@@ -162,7 +163,7 @@ export function detectVinextImagesOptimizer(root: string): { binding: string } |
     }
     let code: string;
     try {
-      code = readFileSync(path, 'utf-8');
+      code = readFileSync(path, 'utf8');
     } catch {
       return undefined;
     }

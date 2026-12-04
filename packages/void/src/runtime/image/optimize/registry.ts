@@ -13,7 +13,6 @@ import type {
   ImageLoader,
   ImageLoaderWithConfig,
   ImageRenderState,
-  ImgProps,
   ImgPropsResult,
 } from './types.ts';
 
@@ -125,9 +124,9 @@ function getInlinedImageConfig(config: ClientImageConfig): ClientImageConfig {
  * a `<picture>` source or CSS (`next/image` `getImageProps`). Keys whose
  * value is `undefined` are removed.
  */
-export function getImageProps(props: ImageCoreProps & Record<string, unknown>): {
-  props: ImgProps;
-} {
+export function getImageProps(
+  props: ImageCoreProps & Record<string, unknown>,
+): Pick<ImgPropsResult, 'props'> {
   const imgConf = getInlinedImageConfig(getImageConfig());
   const { props: imgProps } = getImgProps(props, {
     defaultLoader: getDefaultImageLoader(imgConf),

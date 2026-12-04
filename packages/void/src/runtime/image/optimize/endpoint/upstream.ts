@@ -25,7 +25,7 @@ export type AssetFetcher = { fetch: (request: Request) => Promise<Response> };
 /** Next.js's upstream request timeout, covering headers and body. */
 export const UPSTREAM_TIMEOUT_MS = 7000;
 
-const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const canParse = (location: string, base: string): boolean => {
   try {
@@ -144,7 +144,7 @@ export async function fetchRemoteImage(
     throw new ImageError(500, UPSTREAM_INVALID);
   }
   const location = response.headers.get('location');
-  if (REDIRECT_STATUSES.includes(response.status) && location && canParse(location, url.href)) {
+  if (REDIRECT_STATUSES.has(response.status) && location && canParse(location, url.href)) {
     // The body of a redirect is never read: only the final response is size-limited.
     discard(response);
     if (options.maximumRedirects <= 0) {
@@ -247,6 +247,7 @@ export async function loadLocalImage(
         response = undefined;
       }
     }
+    // oxlint-disable-next-line typescript/no-non-null-assertion -- The response is only unset here when hasAssets holds.
     response ??= await withTimeout(assets!.fetch(new Request(url, { signal })), signal);
   } catch (error) {
     throw error instanceof ImageError ? error : new ImageError(500, UPSTREAM_INVALID);

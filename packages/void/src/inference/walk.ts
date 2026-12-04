@@ -103,7 +103,7 @@ function usesImageExports(
         // `ns.Image`, `<ns.Image />`, `ns.getImageProps(...)`.
         // Identifiers need only `$` escaped.
         const members = [...names].join('|');
-        const local = entry.localName.value.replaceAll('$', '\\$');
+        const local = entry.localName.value.replaceAll('$', String.raw`\$`);
         if (new RegExp(`(?<![\\w$.])${local}\\s*\\.\\s*(?:${members})(?![\\w$])`).test(code)) {
           return true;
         }

@@ -5,9 +5,8 @@ import {
   hasRemoteMatch,
   matchLocalPattern,
   matchRemotePattern,
-  type LocalPattern,
-  type RemotePattern,
 } from '../../src/runtime/image/optimize/index.ts';
+import type { LocalPattern, RemotePattern } from '../../src/runtime/image/optimize/index.ts';
 
 // Results verified against Next.js 16.4.2's compiled picomatch (v4).
 describe('remote pattern globs (picomatch v4 parity)', () => {

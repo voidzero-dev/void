@@ -1,7 +1,8 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, type Plugin, type Rolldown } from 'vite';
+import { build } from 'vite';
+import type { Plugin, Rolldown } from 'vite';
 import solid from 'vite-plugin-solid';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -15,9 +16,9 @@ type PagesPluginHooks = {
   buildStart?: (() => Promise<void>) | HookWithHandler<() => Promise<void>>;
   configureServer?: (server: unknown) => void;
   config?:
-    | ((config: Record<string, unknown>, env: { command: 'serve' | 'build' }) => unknown)
+    | ((config: Record<string, unknown>, env: { command: 'serve' | 'build' }) => void)
     | HookWithHandler<
-        (config: Record<string, unknown>, env: { command: 'serve' | 'build' }) => unknown
+        (config: Record<string, unknown>, env: { command: 'serve' | 'build' }) => void
       >;
   load?:
     | ((id: string) => Promise<string | undefined> | string | undefined)

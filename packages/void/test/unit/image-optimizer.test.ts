@@ -358,7 +358,7 @@ describe('detectContentType', () => {
     ['BMP', latin1('BM\0\0\0\0'), 'image/bmp'],
     ['ICO', bytes(0, 0, 1, 0, 1, 0, 16, 16), 'image/x-icon'],
     ['CUR', bytes(0, 0, 2, 0, 1, 0, 16, 16), null],
-    ['ICNS', latin1('icns\0\0\0\x08'), 'image/x-icns'],
+    ['ICNS', latin1('icns\0\0\0\u0008'), 'image/x-icns'],
     ['little-endian TIFF', bytes(0x49, 0x49, 0x2a, 0, 8, 0, 0, 0), 'image/tiff'],
     ['big-endian TIFF', bytes(0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8), 'image/tiff'],
     ['a JPEG XL codestream', bytes(0xff, 0x0a, 0, 0), 'image/jxl'],
@@ -376,11 +376,11 @@ describe('detectContentType', () => {
     ['HEIF (mif1)', ftyp('mif1'), null],
     ['AVIF', ftyp('avif'), 'image/avif'],
     ['animated AVIF (avis)', ftyp('avis'), null],
-    ['PSD', latin1('8BPS\0\x01'), null],
+    ['PSD', latin1('8BPS\0\u0001'), null],
     ['PPM', latin1('P6\n1 1\n255\n\0\0\0'), null],
     ['PAM', latin1('P7\nWIDTH 1\n'), null],
-    ['DDS', latin1('DDS \x7c\0\0\0'), null],
-    ['KTX', latin1('\xabKTX 11\xbb\r\n\x1a\n'), null],
+    ['DDS', latin1('DDS \u007c\0\0\0'), null],
+    ['KTX', latin1('\u00abKTX 11\u00bb\r\n\u001a\n'), null],
     ['J2C', bytes(0xff, 0x4f, 0xff, 0x51, 0, 0), null],
     ['a TGA-like zero header', bytes(0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0), null],
     ['a JPEG signature', bytes(0xff, 0xd8, 0xff, 0xe0), 'image/jpeg'],
@@ -428,7 +428,7 @@ describe('isAnimated', () => {
   it('requires the animation flag of an extended WebP', () => {
     const webp = fixture('animated.webp').slice();
     expect(isAnimated(webp)).toBe(true);
-    webp[20] = webp[20]! & ~0x02;
+    webp[20] = webp[20] & ~0x02;
     expect(isAnimated(webp)).toBe(false);
   });
 
@@ -525,8 +525,8 @@ describe('Content-Disposition', () => {
       'attachment',
       `attachment; filename="äöü???í.webp"; filename*=UTF-8''%C3%A4%C3%B6%C3%BC%C5%A1%C4%8D%C5%99%C3%AD.webp`,
     ],
-    ['a"b.webp', 'attachment', 'attachment; filename="a\\"b.webp"'],
-    ['a\\b.webp', 'inline', 'inline; filename="a\\\\b.webp"'],
+    ['a"b.webp', 'attachment', String.raw`attachment; filename="a\"b.webp"`],
+    [String.raw`a\b.webp`, 'inline', String.raw`inline; filename="a\\b.webp"`],
     [
       'a%20b.webp',
       'attachment',

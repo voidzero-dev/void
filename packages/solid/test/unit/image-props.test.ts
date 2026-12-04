@@ -5,8 +5,8 @@ import {
   toImageCoreProps,
   toImageElementAttributes,
   toImageStyle,
-  type ImageProps,
 } from '../../src/runtime/image-props.ts';
+import type { ImageProps } from '../../src/runtime/image-props.ts';
 
 const A_SRCSET = '/_void/image?url=%2Fa.png&w=128&q=75 1x, /_void/image?url=%2Fa.png&w=256&q=75 2x';
 const A_SRC = '/_void/image?url=%2Fa.png&w=256&q=75';

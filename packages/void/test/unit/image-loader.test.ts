@@ -7,9 +7,8 @@ import {
   findClosestQuality,
   getImageBlurSvg,
   getImgProps,
-  type ClientImageConfig,
-  type ImageConfig,
 } from '../../src/runtime/image/optimize/index.ts';
+import type { ClientImageConfig, ImageConfig } from '../../src/runtime/image/optimize/index.ts';
 
 function clientConfig(
   images: ImageConfig | undefined,

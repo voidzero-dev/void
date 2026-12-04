@@ -1,13 +1,15 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   fetchRemoteImage,
   ImageError,
   loadLocalImage,
-  type RemoteImageOptions,
 } from '../../src/runtime/image/optimize/endpoint/index.ts';
+import type { RemoteImageOptions } from '../../src/runtime/image/optimize/endpoint/index.ts';
 
 const UPSTREAM_INVALID = '"url" parameter is valid but upstream response is invalid';
 const UPSTREAM_TIMED_OUT = '"url" parameter is valid but upstream response timed out';
@@ -39,12 +41,16 @@ beforeAll(async () => {
     response.on('error', () => {});
     handler(request, response);
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
 });
 
 afterAll(async () => {
   server.closeAllConnections();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
 });
 
 beforeEach(() => {
@@ -261,7 +267,7 @@ describe('fetchRemoteImage', () => {
   });
 
   it('limits the decoded body and allows exactly the limit', async () => {
-    const limit = 2_000;
+    const limit = 2000;
     handler = (request, response) => {
       response.writeHead(200, {
         'content-type': 'image/jpeg',
@@ -271,14 +277,14 @@ describe('fetchRemoteImage', () => {
         response.end(Buffer.alloc(limit + 1));
       } else if (request.url === '/later-chunk.jpg') {
         for (let index = 0; index < 3; index++) {
-          response.write(Buffer.alloc(1_000));
+          response.write(Buffer.alloc(1000));
         }
         response.end();
       } else if (request.url === '/gzip.jpg') {
         response.end(gzipSync(Buffer.alloc(limit + 1)));
       } else {
-        response.write(Buffer.alloc(1_000));
-        response.end(Buffer.alloc(1_000));
+        response.write(Buffer.alloc(1000));
+        response.end(Buffer.alloc(1000));
       }
     };
     const options = { ...permissive, maximumResponseBody: limit };

@@ -773,7 +773,7 @@ describe('runVoidAuthMiddleware skipped paths', () => {
         c,
         next,
         { ...authRuntimeOptions, skipPaths: ['/_void/image'] },
-        {} as never,
+        {},
       );
     });
     // A site-wide login wall, as in `middleware/auth.ts`.

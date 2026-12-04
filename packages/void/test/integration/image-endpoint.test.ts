@@ -1,15 +1,14 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  Miniflare,
-  convertV4MiniflareOptions,
-  type Response as MiniflareResponse,
-} from 'miniflare';
-import { build, type Rolldown } from 'vite';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import type { Response as MiniflareResponse } from 'miniflare';
+import { build } from 'vite';
+import type { Rolldown } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   hasHashedAssetFileNames,
@@ -116,7 +115,9 @@ beforeAll(async () => {
     response.writeHead(404);
     response.end();
   });
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    upstream.listen(0, '127.0.0.1', resolve);
+  });
   upstreamOrigin = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
 
   const images = {
@@ -180,7 +181,13 @@ beforeAll(async () => {
 afterAll(async () => {
   await runtime?.dispose();
   upstream?.closeAllConnections();
-  await new Promise<void>((resolve) => (upstream ? upstream.close(() => resolve()) : resolve()));
+  await new Promise<void>((resolve) => {
+    if (upstream) {
+      upstream.close(() => resolve());
+    } else {
+      resolve();
+    }
+  });
   if (directory) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -205,8 +212,8 @@ describe('/_void/image with a local Images binding', () => {
   it.each<[string, string, string, string]>([
     ['/test.png', 'image/webp,*/*', 'image/webp', 'WEBP'],
     ['/test.png', CHROME, 'image/avif', 'ftypavif'],
-    ['/test.jpg', SAFARI, 'image/jpeg', '\xff\xd8\xff'],
-    ['/test.webp', SAFARI, 'image/jpeg', '\xff\xd8\xff'],
+    ['/test.jpg', SAFARI, 'image/jpeg', '\u00ff\u00d8\u00ff'],
+    ['/test.webp', SAFARI, 'image/jpeg', '\u00ff\u00d8\u00ff'],
   ])('converts %s for Accept %s to %s', async (url, accept, type, magic) => {
     const { response, bytes } = await image(`url=${url}&w=64&q=75`, { accept });
     expect(response.status).toBe(200);
@@ -244,7 +251,9 @@ describe('/_void/image with a local Images binding', () => {
       if (second.response.headers.get('x-void-image-cache') === 'HIT') {
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
     }
     expect(second!.response.headers.get('x-void-image-cache')).toBe('HIT');
     expect(second!.bytes).toEqual(first.bytes);

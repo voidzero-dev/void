@@ -3,25 +3,19 @@
  * props onto `void/image`; this file ports the component's load, error and
  * preload behavior (`client/image-component.js`).
  */
-import {
-  batch,
-  createMemo,
-  createSignal,
-  onMount,
-  splitProps,
-  useContext,
-  type JSX,
-} from 'solid-js';
+import { batch, createMemo, createSignal, onMount, splitProps, useContext } from 'solid-js';
+import type { JSX } from 'solid-js';
 import { isServer } from 'solid-js/web';
 import {
   getImageConfig,
   getImagePreloadLink,
   handleImageLoading,
   resolveImageProps,
-  type ImageCoreProps,
 } from 'void/image';
+import type { ImageCoreProps } from 'void/image';
 import { ImagePreloadContext } from './context.ts';
-import { toImageCoreProps, toImageElementAttributes, type ImageProps } from './image-props.ts';
+import { toImageCoreProps, toImageElementAttributes } from './image-props.ts';
+import type { ImageProps } from './image-props.ts';
 
 export {
   getImageProps,
@@ -37,12 +31,12 @@ export {
 /** Call a Solid event handler: a function, or a `[handler, data]` pair. */
 function callHandler(handler: unknown, event: Event): void {
   if (Array.isArray(handler)) {
-    const [fn, data] = handler;
+    const [fn, data] = handler as Array<unknown>;
     if (typeof fn === 'function') {
-      fn(data, event);
+      (fn as (data: unknown, event: Event) => void)(data, event);
     }
   } else if (typeof handler === 'function') {
-    handler(event);
+    (handler as (event: Event) => void)(event);
   }
 }
 
@@ -159,6 +153,7 @@ export function Image(props: ImageProps): JSX.Element {
   });
 
   return (
+    // oxlint-disable-next-line jsx-a11y/alt-text -- `alt` is a required prop and comes in the spread attributes.
     <img
       {...attributes()}
       ref={(element) => {

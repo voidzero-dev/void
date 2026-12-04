@@ -1,13 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context, ExecutionContext } from 'hono';
-import { getRawRuntimeEnv, type RuntimeEnv } from '../env/raw.ts';
+import { getRawRuntimeEnv } from '../env/raw.ts';
+import type { RuntimeEnv } from '../env/raw.ts';
 import type { ResolvedImageConfig } from '../image/optimize/config.ts';
-import {
-  handleImageRequest,
-  type ImageCacheLike,
-  type ImagesBindingLike,
-} from '../image/optimize/endpoint/handler.ts';
-import { collectImmutableFiles, createManifestLoader, type ManifestLoader } from './assets.ts';
+import { handleImageRequest } from '../image/optimize/endpoint/handler.ts';
+import type { ImageCacheLike, ImagesBindingLike } from '../image/optimize/endpoint/handler.ts';
+import { collectImmutableFiles, createManifestLoader } from './assets.ts';
+import type { ManifestLoader } from './assets.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -62,7 +61,8 @@ function defaultCache(): ImageCacheLike | undefined {
     const cache =
       typeof caches === 'undefined'
         ? undefined
-        : (caches as unknown as { default?: ImageCacheLike }).default;
+        : // oxlint-disable-next-line quality/no-chained-type-assertions -- Workers extends the standard CacheStorage interface with a default cache.
+          (caches as unknown as { default?: ImageCacheLike }).default;
     return cache && typeof cache.match === 'function' && typeof cache.put === 'function'
       ? cache
       : undefined;
@@ -99,7 +99,7 @@ export function createImageHandler(
   app?: ImageSourceApp,
 ): (c: Context) => Promise<Response> {
   const { config } = options;
-  const assetsPrefix = '/' + (options.assetsDir ?? 'assets').replace(/^\/+|\/+$/g, '') + '/';
+  const assetsPrefix = '/' + (options.assetsDir ?? 'assets').replaceAll(/^\/+|\/+$/g, '') + '/';
   const loadManifest = options.loadManifest ?? createManifestLoader();
   let immutableFiles: Promise<Set<string>> | undefined = options.immutableFiles
     ? Promise.resolve(new Set(options.immutableFiles))
