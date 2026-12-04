@@ -137,6 +137,50 @@ export async function createKVNamespace(
   });
 }
 
+type FlagshipApp = Readonly<{ id: string; name: string }>;
+
+function flagshipAppsUrl(accountId: string) {
+  return `${CF_API_BASE}/${encodeURIComponent(accountId)}/flagship/apps`;
+}
+
+export function flagshipAppUrl(accountId: string, appId: string): string {
+  return `${flagshipAppsUrl(accountId)}/${encodeURIComponent(appId)}`;
+}
+
+export async function ensureFlagshipApp(
+  accountId: string,
+  apiToken: string,
+  name: string,
+): Promise<{ id: string; created: boolean }> {
+  const url = flagshipAppsUrl(accountId);
+  const apps = await cfFetch<ReadonlyArray<FlagshipApp>>(url, apiToken);
+  const matching = apps.filter((app) => app.name === name);
+  if (matching.length > 1) {
+    throw new Error(
+      `Multiple Flagship apps are named "${name}". Resolve the duplicates before deploying again.`,
+    );
+  }
+  const found = matching[0];
+  const app =
+    found ??
+    (await cfFetch<FlagshipApp>(url, apiToken, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }));
+  if (typeof app?.id !== 'string' || !app.id) {
+    throw new Error(`Cloudflare did not return the ID for Flagship app "${name}".`);
+  }
+  return { id: app.id, created: !found };
+}
+
+export async function deleteFlagshipApp(
+  accountId: string,
+  apiToken: string,
+  appId: string,
+): Promise<void> {
+  await cfFetch(flagshipAppUrl(accountId, appId), apiToken, { method: 'DELETE' });
+}
+
 export type R2BucketInfo = Readonly<{
   name: string;
 }>;

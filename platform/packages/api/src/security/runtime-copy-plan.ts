@@ -11,7 +11,12 @@
  *   hyperdrive, sandbox,    left out (named in `dropped`)
  *   assets, cron, consumers
  */
-import { createDeployIntent } from '@void/deploy-core';
+import {
+  createDeployIntent,
+  FLAGSHIP_BINDING,
+  FLAGSHIP_FALLBACK_BINDING,
+  isFlagshipWorkerManifest,
+} from '@void/deploy-core';
 import type { SecurityEngine } from '@void/platform/security-models';
 import type { DeployManifest } from '../types.ts';
 import { runtimeCopyStoreName } from './runtime-copy-names.ts';
@@ -115,6 +120,8 @@ export function planSecurityRuntimeCopy(
       case 'queue':
         queues.push(resource.bindingName);
         break;
+      case 'flagship':
+        break;
       case 'hyperdrive':
         dropped.push(`${resource.bindingName} (hyperdrive)`);
         break;
@@ -146,14 +153,23 @@ export function planSecurityRuntimeCopy(
   if (manifest.queues?.length) {
     dropped.push('queue consumers');
   }
+  const flagship = isFlagshipWorkerManifest(manifest);
   const fakes = new Set<string>(options.secretNames);
   const vars: Array<{ name: string; value: string }> = [];
   for (const [name, value] of Object.entries(manifest.vars ?? {})) {
+    if (flagship && (name === FLAGSHIP_BINDING || name === FLAGSHIP_FALLBACK_BINDING)) {
+      continue;
+    }
     if (looksSecretName(name)) {
       fakes.add(name);
     } else if (!fakes.has(name)) {
       vars.push({ name, value });
     }
+  }
+  if (flagship) {
+    fakes.delete(FLAGSHIP_BINDING);
+    fakes.delete(FLAGSHIP_FALLBACK_BINDING);
+    vars.push({ name: FLAGSHIP_FALLBACK_BINDING, value: '1' });
   }
   return {
     kind: 'copy',

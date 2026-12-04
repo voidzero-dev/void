@@ -14,6 +14,7 @@ const HOSTED_CAPABILITIES: PlatformCapabilities = {
   sandbox: true,
   // The admin Security page turns scanning on (Scan defaults to Off).
   securityAudits: true,
+  flagship: false,
 };
 
 const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;

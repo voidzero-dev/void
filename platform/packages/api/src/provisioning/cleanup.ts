@@ -57,6 +57,7 @@ import {
   CloudflareApiError,
   deleteCustomHostname,
   deleteD1Database,
+  deleteFlagshipApp,
   deleteHyperdrive,
   deleteKVNamespace,
   deleteQueue,
@@ -84,6 +85,8 @@ function deleteCloudflareResource(
       return deleteD1Database(accountId, apiToken, resource.cf_id);
     case 'kv':
       return deleteKVNamespace(accountId, apiToken, resource.cf_id);
+    case 'flagship':
+      return deleteFlagshipApp(accountId, apiToken, resource.cf_id);
     case 'r2':
       return deleteR2Bucket(accountId, apiToken, resource.cf_id);
     case 'queue':

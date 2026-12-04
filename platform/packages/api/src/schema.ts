@@ -841,7 +841,15 @@ export const resources = pgTable(
     type: text('type')
       .notNull()
       .$type<
-        'd1' | 'kv' | 'r2' | 'queue' | 'hyperdrive' | 'container' | 'durable-object' | 'workflow'
+        | 'd1'
+        | 'kv'
+        | 'r2'
+        | 'queue'
+        | 'hyperdrive'
+        | 'container'
+        | 'durable-object'
+        | 'workflow'
+        | 'flagship'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

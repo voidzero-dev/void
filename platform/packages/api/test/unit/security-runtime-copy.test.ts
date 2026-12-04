@@ -147,3 +147,54 @@ it('deletes every store and the script it made when the upload fails', async () 
     ]),
   );
 });
+
+it('copies the Flagship fallback marker only for v8 Flagship Workers', () => {
+  const manifest = {
+    version: 8,
+    bindings: { flagship: true },
+    vars: { __VOID_FLAGS_FALLBACK: 'forged' },
+  } as const;
+  const copy = planSecurityRuntimeCopy(manifest, {
+    engine: 'void_loop',
+    script: SCRIPT,
+    secretNames: ['FLAGS', '__VOID_FLAGS_FALLBACK'],
+  });
+  if (copy.kind !== 'copy') {
+    throw new Error('Expected a Worker copy');
+  }
+  const metadata = securityRuntimeCopyMetadata(
+    copy,
+    { sandbox: TARGET.sandbox },
+    {
+      ids: new Map(),
+      fakes: new Map([
+        ['FLAGS', 'fake'],
+        ['__VOID_FLAGS_FALLBACK', 'fake'],
+      ]),
+      projectId: 'proj_1',
+      projectSlug: 'app',
+    },
+  );
+  expect(metadata.bindings).toContainEqual({
+    type: 'plain_text',
+    name: '__VOID_FLAGS_FALLBACK',
+    text: '1',
+  });
+  expect(metadata.bindings).not.toContainEqual(expect.objectContaining({ name: 'FLAGS' }));
+  expect(metadata.bindings).not.toContainEqual(expect.objectContaining({ type: 'flagship' }));
+  expect(copy.fakes).toEqual([]);
+  expect(copy.vars).toEqual([{ name: '__VOID_FLAGS_FALLBACK', value: '1' }]);
+  const legacy = planSecurityRuntimeCopy(
+    { ...manifest, version: 7 },
+    {
+      engine: 'void_loop',
+      script: SCRIPT,
+      secretNames: ['FLAGS'],
+    },
+  );
+  expect(legacy).toMatchObject({
+    kind: 'copy',
+    fakes: ['FLAGS'],
+    vars: [{ name: '__VOID_FLAGS_FALLBACK', value: 'forged' }],
+  });
+});

@@ -43,7 +43,7 @@ export async function getProjectResources(
 export async function getResourceByBinding(
   db: Db,
   projectId: string,
-  type: 'd1' | 'kv' | 'r2' | 'queue',
+  type: 'd1' | 'kv' | 'r2' | 'queue' | 'flagship',
   bindingName: string,
 ): Promise<{ cf_id: string } | undefined> {
   return db

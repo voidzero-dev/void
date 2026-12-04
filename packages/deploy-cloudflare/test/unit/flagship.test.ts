@@ -1,0 +1,61 @@
+import { expect, it, vi } from 'vite-plus/test';
+import { setFlagshipBoolean } from '../../src/flagship.ts';
+
+const flag = {
+  key: 'probe',
+  type: 'boolean',
+  default_variation: 'off',
+  variations: { canary: true, off: false },
+  enabled: false,
+  rules: [{ priority: 1, conditions: [], serve_variation: 'off' }],
+  metadata: { example: true },
+};
+
+function providerError(status: number) {
+  return Object.assign(new Error(`Provider ${status}`), { status });
+}
+
+it('Flagship leaves a matching Boolean default and its targeting rules alone', async () => {
+  const request = vi.fn().mockResolvedValue(flag);
+  await setFlagshipBoolean(request, 'probe', false);
+  expect(request.mock.calls).toEqual([['/flags/probe']]);
+});
+
+it('Flagship rereads once after a concurrent create then only patches the default', async () => {
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(providerError(404))
+    .mockRejectedValueOnce(providerError(409))
+    .mockResolvedValueOnce(flag)
+    .mockResolvedValueOnce({ ...flag, default_variation: 'canary' });
+  await setFlagshipBoolean(request, 'probe', true);
+  expect(request.mock.calls).toEqual([
+    ['/flags/probe'],
+    ['/flags', { method: 'POST', body: expect.any(String) }],
+    ['/flags/probe'],
+    ['/flags/probe', { method: 'PATCH', body: JSON.stringify({ default_variation: 'canary' }) }],
+  ]);
+});
+
+it('Flagship rejects an incompatible flag before any write', async () => {
+  const request = vi.fn().mockResolvedValue({ ...flag, type: 'string' });
+  await expect(setFlagshipBoolean(request, 'probe', true)).rejects.toThrow('Boolean default');
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it('Flagship fails from the PATCH response even when a reread would return the desired value', async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(flag)
+    .mockResolvedValueOnce(flag)
+    .mockResolvedValue({ ...flag, default_variation: 'canary' });
+  await expect(setFlagshipBoolean(request, 'probe', true)).rejects.toThrow('different default');
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('Flagship preserves provider denial before attempting a create', async () => {
+  const denied = providerError(403);
+  const request = vi.fn().mockRejectedValue(denied);
+  await expect(setFlagshipBoolean(request, 'probe', false)).rejects.toBe(denied);
+  expect(request).toHaveBeenCalledOnce();
+});

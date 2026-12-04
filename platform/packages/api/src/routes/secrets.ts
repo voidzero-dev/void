@@ -1,3 +1,10 @@
+import { setFlagshipBoolean } from '@void/deploy-cloudflare/flagship';
+import {
+  FLAGSHIP_BINDING,
+  isFlagshipFlagKey,
+  isFlagshipWorkerManifest,
+  isRecord,
+} from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -9,6 +16,8 @@ import {
 import {
   deleteProjectSecret,
   getActiveDeployment,
+  getDeployment,
+  getResourceByBinding,
   listProjectSecretNames,
   upsertProjectSecret,
 } from '../db.ts';
@@ -16,6 +25,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
+import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
 import type { Project } from '../types.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
@@ -24,8 +34,9 @@ function isValidSecretName(name: string): boolean {
   return /^[A-Z][A-Z0-9_]*$/.test(name);
 }
 
-async function withProjectSecretUpdate(
+async function withProjectConfiguration(
   context: Context<ApiEnv>,
+  resource: 'secret' | 'flag',
   update: (db: Db, project: Project) => Promise<Response>,
 ): Promise<Response> {
   const projectId = context.req.param('id');
@@ -49,7 +60,7 @@ async function withProjectSecretUpdate(
     if (pending) {
       return context.json(
         {
-          error: 'deployment or rollback in progress; retry secret changes when it completes',
+          error: `deployment or rollback in progress; retry ${resource} changes when it completes`,
           deployment: pending.id,
         },
         409,
@@ -104,7 +115,14 @@ const app = new Hono<ApiEnv>()
 
     const encrypted = await encryptProjectSecret(context.env, projectId, secretName, body.value);
     const value = body.value;
-    return withProjectSecretUpdate(context, async (db, project) => {
+    return withProjectConfiguration(context, 'secret', async (db, project) => {
+      if (secretName === FLAGSHIP_BINDING && project.active_deployment_id) {
+        const active = await getDeployment(db, project.active_deployment_id);
+        if (active?.manifest && isFlagshipWorkerManifest(JSON.parse(active.manifest))) {
+          return context.json({ error: 'The active Worker uses FLAGS for Flagship.' }, 400);
+        }
+      }
+
       await upsertProjectSecret(
         db,
         projectId,
@@ -139,6 +157,35 @@ const app = new Hono<ApiEnv>()
     });
   })
 
+  .put('/:id/flags/:key', async (context) => {
+    const key = context.req.param('key');
+    const body: unknown = await context.req.json().catch(() => null);
+    if (!isFlagshipFlagKey(key) || !isRecord(body) || typeof body.value !== 'boolean') {
+      return context.json({ error: 'A valid Flagship key and Boolean value are required.' }, 400);
+    }
+    const { value } = body;
+    return withProjectConfiguration(context, 'flag', async (db, project) => {
+      const resource = await getResourceByBinding(db, project.id, 'flagship', FLAGSHIP_BINDING);
+      if (!resource) {
+        return context.json({ error: 'Deploy a Worker with Flagship to provision the app.' }, 404);
+      }
+      const base = flagshipAppUrl(context.env.CF_ACCOUNT_ID, resource.cf_id);
+      try {
+        await setFlagshipBoolean(
+          (path, init) => cfFetch(base + path, context.env.CF_API_TOKEN, init),
+          key,
+          value,
+        );
+      } catch (error) {
+        return context.json(
+          { error: error instanceof Error ? error.message : 'Flagship update failed' },
+          502,
+        );
+      }
+      return context.json({ ok: true, key, value });
+    });
+  })
+
   .delete('/:id/secrets/:name', async (context) => {
     const projectId = context.req.param('id');
     const secretName = context.req.param('name');
@@ -151,7 +198,7 @@ const app = new Hono<ApiEnv>()
       return access;
     }
 
-    return withProjectSecretUpdate(context, async (db, project) => {
+    return withProjectConfiguration(context, 'secret', async (db, project) => {
       await deleteProjectSecret(db, projectId, secretName);
 
       if (project.active_deployment_id) {

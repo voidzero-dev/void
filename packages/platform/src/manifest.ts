@@ -21,6 +21,7 @@ export type PlatformCapabilities = Readonly<{
    * missing means `false`. `true` requires deployment schema version 7.
    */
   securityAudits: boolean;
+  flagship?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
@@ -133,12 +134,14 @@ const CORE_CAPABILITIES: PlatformCapabilities = {
   managedBuilds: false,
   sandbox: false,
   securityAudits: false,
+  flagship: false,
 };
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
-const OPTIONAL_CAPABILITIES = new Set<string>(['securityAudits'] satisfies ReadonlyArray<
-  keyof PlatformCapabilities
->);
+const OPTIONAL_CAPABILITIES = new Set<string>([
+  'securityAudits',
+  'flagship',
+] satisfies ReadonlyArray<keyof PlatformCapabilities>);
 
 /**
  * Reads one capability from an untrusted record. An optional capability that

@@ -1,3 +1,5 @@
+import { isRecord } from '@void/deploy-core';
+import type { FLAGSHIP_BINDING } from '@void/deploy-core';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '@voidcloud/api/proxy-token';
 import { hmacSign } from './hmac.ts';
 
@@ -15,13 +17,27 @@ export function clearResolveCache() {
  * Results are cached in-memory per isolate — the first call per binding hits the API,
  * subsequent calls return instantly.
  */
-export async function resolveResource(
+export function resolveResource(
   api: Fetcher,
   jwtSecret: string,
   projectId: string,
   type: 'd1' | 'kv' | 'r2',
   bindingName: string,
-): Promise<string> {
+): Promise<string>;
+export function resolveResource(
+  api: Fetcher,
+  jwtSecret: string,
+  projectId: string,
+  type: 'flagship',
+  bindingName: typeof FLAGSHIP_BINDING,
+): Promise<string | null>;
+export async function resolveResource(
+  api: Fetcher,
+  jwtSecret: string,
+  projectId: string,
+  type: 'd1' | 'kv' | 'r2' | 'flagship',
+  bindingName: string,
+): Promise<string | null> {
   const cacheKey = `${projectId}:${type}:${bindingName}`;
   const cached = cache.get(cacheKey);
   if (cached) {
@@ -41,12 +57,18 @@ export async function resolveResource(
     body: JSON.stringify({ type, binding: bindingName }),
   });
 
+  if (type === 'flagship' && res.status === 204) {
+    return null;
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
     throw new Error(`Resource resolution failed (${res.status}): ${text}`);
   }
 
   const data = await res.json<{ cf_id: string }>();
+  if (type === 'flagship' && (!isRecord(data) || typeof data.cf_id !== 'string' || !data.cf_id)) {
+    throw new Error('Invalid Flagship app resolution response');
+  }
   cache.set(cacheKey, data.cf_id);
   return data.cf_id;
 }

@@ -1085,6 +1085,9 @@ importers:
       '@stylexjs/stylex':
         specifier: 'catalog:'
         version: 0.19.2
+      '@void/deploy-cloudflare':
+        specifier: workspace:*
+        version: link:../../../packages/deploy-cloudflare
       '@void/deploy-core':
         specifier: workspace:*
         version: link:../../../packages/deploy-core

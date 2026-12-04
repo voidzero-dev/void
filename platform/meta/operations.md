@@ -141,6 +141,12 @@ The project-secret keyring is a JSON object mapping key versions to base64-encod
 
 The API and proxy share their JWT signing configuration. Change it as a coordinated operation because existing sessions and remote-binding clients depend on it. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
 
+### Flagship
+
+Enable `capabilities.flagship` in the self-host deployment configuration to publish readiness in both the API and proxy. For a repository deployment, set `flagship` to `true` in both Workers' `PLATFORM_CAPABILITIES` JSON for the selected environment. Both Workers default to off. Grant the runtime account token Flagship Read, Write, and Evaluate. [Cloudflare token permissions](https://developers.cloudflare.com/flagship/api-tokens/)
+
+After provisioning the first Flagship app or recording a Flagship cleanup job, keep the API runtime on a version that understands the `flagship` resource type until those rows and jobs are gone. Worker rollbacks and flagless deploys keep the project's Flagship app and its settings. Project teardown can delete it with readiness off.
+
 ## GitHub Deployment Integration
 
 The GitHub App used to build connected repositories is separate from the OAuth application used for platform sign-in. Its repository permissions are Contents read, Metadata read, Pull requests read, and Checks write. With security audits on, the API also publishes a `Void Security Audit` check run (always `neutral`, counts only). Its pull request comment needs Pull requests write; with read only, the API skips the comment and still publishes the check.
