@@ -101,11 +101,36 @@ function configuredD1Binding(root: string): string {
   return resolveBindingNames(readConfig(root).inference?.bindings)?.d1 ?? 'DB';
 }
 
-// Drizzle Kit applies a push when Escape answers its confirmation (drizzle-team/drizzle-orm#6745).
-// While its prompt reads keys, cancel on Escape, also when Node reads it together with the next key.
+// Drizzle Kit applies a push when Escape answers its confirmation (drizzle-team/drizzle-orm#6745)
+// and exits 0 when an interactive prompt fails without a TTY or is declined ("No, abort").
+// Wrap push so Escape, declined prompts, and non-TTY prompt failures exit non-zero cleanly.
 const DRIZZLE_PUSH_SCRIPT = String.raw`
 const { writeSync } = require('node:fs');
-const { stdin, stdout } = process;
+const { stdin, stdout, stderr } = process;
+let pushAborted = false;
+const checkAbort = (chunk) => {
+  const text = String(chunk).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+  if (
+    text.includes('All changes were aborted') ||
+    text.includes('Interactive prompts require a TTY terminal')
+  ) {
+    pushAborted = true;
+  }
+};
+for (const stream of [stdout, stderr]) {
+  const origWrite = stream.write.bind(stream);
+  stream.write = (chunk, encoding, cb) => {
+    checkAbort(chunk);
+    return origWrite(chunk, encoding, cb);
+  };
+}
+const origExit = process.exit.bind(process);
+process.exit = (code = 0) => origExit(pushAborted && (code === 0 || code === undefined) ? 1 : code);
+process.on('beforeExit', () => {
+  if (pushAborted) {
+    process.exitCode = 1;
+  }
+});
 stdin.on('keypress', (_, key) => {
   const sequence = key?.sequence;
   if (!stdin.isRaw || !sequence?.startsWith('\x1b')) return;
@@ -119,10 +144,18 @@ stdin.pause();
 require(process.argv[1]);
 `;
 
+const VOID_PUSH_TABLES_FILTER = [
+  '!_void_migrations',
+  '!_void_migration_lock',
+  '!_migrations',
+  '!_cf_KV',
+  '!d1_migrations',
+];
+
 function runDrizzleKit(root: string, args: Array<string>): void {
   const kitArgs = [drizzleKitBin, ...args];
   const nodeArgs =
-    args[0] === 'push' && process.stdin.isTTY
+    args[0] === 'push'
       ? ['--input-type=commonjs', '--eval', DRIZZLE_PUSH_SCRIPT, '--', ...kitArgs]
       : kitArgs;
   execFileSync(process.execPath, nodeArgs, {
@@ -142,7 +175,7 @@ async function runDrizzleKitWithDatabaseUrl(
   url: string,
   dialect: DatabaseDialect,
   command: 'push' | 'studio',
-  options?: { additionalSchemas?: Array<string> },
+  options?: { additionalSchemas?: Array<string>; tablesFilter?: Array<string> },
 ): Promise<void> {
   const { withPrivateDrizzleConfig } = await import('../drizzle/config.ts');
   const succeeded = withPrivateDrizzleConfig(
@@ -444,14 +477,20 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   // Drizzle Kit prints the result itself. It exits 0 after a write, no changes, an abort and some errors, so Void adds no success line.
   if (dialect !== 'sqlite') {
     const url = getLocalDatabaseUrl(root, dialect);
-    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', { additionalSchemas });
+    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', {
+      additionalSchemas,
+      tablesFilter: VOID_PUSH_TABLES_FILTER,
+    });
     return;
   }
 
   const { writeDrizzleConfig } = await import('../drizzle/config.ts');
   const { databasePath: dbPath } = getLocalD1Target(root);
   mkdirSync(dirname(dbPath), { recursive: true });
-  const configPath = writeDrizzleConfig(root, dbPath, dialect, { additionalSchemas });
+  const configPath = writeDrizzleConfig(root, dbPath, dialect, {
+    additionalSchemas,
+    tablesFilter: VOID_PUSH_TABLES_FILTER,
+  });
 
   try {
     runDrizzleKit(root, ['push', '--config', configPath]);

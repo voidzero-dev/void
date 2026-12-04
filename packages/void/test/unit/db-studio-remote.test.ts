@@ -85,6 +85,11 @@ const roots: Array<string> = [];
 function expectDrizzleKitRunWithPrivateConfig(command: 'push' | 'studio'): void {
   expect(mockExecFileSync).toHaveBeenCalledTimes(1);
   const [, cliArgs] = mockExecFileSync.mock.calls[0];
+  if (command === 'push') {
+    expect(cliArgs.slice(0, 2)).toEqual(['--input-type=commonjs', '--eval']);
+    expect(cliArgs.slice(-3)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
+    return;
+  }
   expect(cliArgs.slice(1)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
 }
 
@@ -285,7 +290,7 @@ describe('void db studio and push (local)', () => {
     expectDrizzleKitRunWithPrivateConfig('studio');
   });
 
-  it('PG push passes the .env database URL through a private config', async () => {
+  it('PG push passes the .env database URL and Void table filter through a private config', async () => {
     const root = createProjectRoot({ database: 'pg' });
     const dbUrl = 'postgres://local:pass@localhost:5432/dev';
     writeFileSync(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
@@ -297,31 +302,66 @@ describe('void db studio and push (local)', () => {
       dbUrl,
       'postgresql',
       expect.any(Function),
-      { additionalSchemas: undefined },
+      {
+        additionalSchemas: undefined,
+        tablesFilter: [
+          '!_void_migrations',
+          '!_void_migration_lock',
+          '!_migrations',
+          '!_cf_KV',
+          '!d1_migrations',
+        ],
+      },
     );
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expectDrizzleKitRunWithPrivateConfig('push');
     expect(outro).not.toHaveBeenCalled();
   });
 
-  it('wraps terminal pushes and keeps the direct command for piped stdin', async () => {
+  it('wraps both terminal and piped pushes', async () => {
     const root = createProjectRoot();
     const stdin = { isTTY: false };
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
     const args = [drizzleKitBin, 'push', '--config', join(root, '.void', 'drizzle.config.json')];
     const options = { cwd: root, stdio: 'inherit' };
 
-    await runDbCommand(root, { action: 'push' });
-    expect(mockExecFileSync).toHaveBeenLastCalledWith(process.execPath, args, options);
-
-    stdin.isTTY = true;
-    await runDbCommand(root, { action: 'push' });
-    expect(mockExecFileSync).toHaveBeenLastCalledWith(
-      process.execPath,
-      ['--input-type=commonjs', '--eval', expect.any(String), '--', ...args],
-      options,
-    );
+    for (const isTTY of [false, true]) {
+      stdin.isTTY = isTTY;
+      await runDbCommand(root, { action: 'push' });
+      expect(mockExecFileSync).toHaveBeenLastCalledWith(
+        process.execPath,
+        ['--input-type=commonjs', '--eval', expect.any(String), '--', ...args],
+        options,
+      );
+    }
     expect(outro).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'declined prompt',
+      output: '[\u001b[31mx\u001b[39m] All changes were aborted\n',
+      stream: 'stdout',
+    },
+    {
+      label: 'non-TTY prompt error',
+      output: 'Error: Interactive prompts require a TTY terminal (process.stdin.isTTY is false).\n',
+      stream: 'stderr',
+    },
+  ])('exits 1 when drizzle-kit exits 0 after $label', async ({ output, stream }) => {
+    const root = createProjectRoot();
+    const kit = join(root, 'fake-kit-abort.cjs');
+    writeFileSync(kit, `process.${stream}.write(${JSON.stringify(output)});\nprocess.exit(0);\n`);
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue({ isTTY: false } as typeof process.stdin);
+    await runDbCommand(root, { action: 'push' });
+
+    const [executable, args] = mockExecFileSync.mock.calls[0];
+    const childArgs = args.map((arg) => (arg === drizzleKitBin ? kit : arg));
+    const { spawnSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const result = spawnSync(executable, childArgs, { cwd: root, encoding: 'utf8', timeout: 5000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
   });
 
   it.each([
