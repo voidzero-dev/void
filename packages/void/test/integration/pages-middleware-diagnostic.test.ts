@@ -1,8 +1,10 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import spawn from 'cross-spawn';
 import { createServer } from 'vite';
 import { expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import { collectServerOutput, killChild } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
 
 const phases = ['startup', 'live add', 'Cloudflare startup', 'late config'];
@@ -108,3 +110,60 @@ it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) =>
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each(['add after success', 'remove after failure'])(
+  'reports misplaced Pages middleware in build watch mode on %s',
+  async (transition) => {
+    const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), 'pages-watch-');
+    const pageDir = join(root, 'src', 'pages', 'admin');
+    const routesDir = join(root, 'src', 'routes');
+    const misplaced = join(pageDir, '_middleware.prod.d.ts');
+    try {
+      writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+      writeFileSync(join(root, 'void.json'), '{"sourceDir":"src","target":"node"}');
+      writeFileSync(
+        join(root, 'vite.config.mts'),
+        "import { voidPlugin } from '../../../dist/index.mjs'; export default { plugins: [voidPlugin()] };",
+      );
+      writeFileSync(join(root, 'index.html'), '<!doctype html><title>Watch fixture</title>');
+      mkdirSync(pageDir, { recursive: true });
+      mkdirSync(routesDir, { recursive: true });
+      writeFileSync(join(routesDir, 'ready.ts'), 'export const GET = () => new Response("ready");');
+      if (transition === 'remove after failure') {
+        writeFileSync(misplaced, 'export {};');
+      }
+
+      const child = spawn('vp', ['build', '--watch', '--configLoader', 'native'], {
+        cwd: root,
+        env: { ...process.env, NO_COLOR: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const output = collectServerOutput(child);
+      const built = /built in \d+ms\./g;
+      const rejected =
+        /Directory middleware is unsupported in Void Pages \("src\/pages\/admin\/_middleware\.prod\.d\.ts"\)/g;
+      // The Node target builds both SSR and client when the Pages directory exists.
+      const waitForBuilds = (message: RegExp) =>
+        vi.waitFor(
+          () => expect(output().match(message)?.length ?? 0, output()).toBeGreaterThanOrEqual(2),
+          { timeout: 10_000 },
+        );
+      try {
+        if (transition === 'add after success') {
+          await waitForBuilds(built);
+          writeFileSync(misplaced, 'export {};');
+          await waitForBuilds(rejected);
+        } else {
+          await waitForBuilds(rejected);
+          rmSync(misplaced);
+          await waitForBuilds(built);
+        }
+      } finally {
+        await killChild(child);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);

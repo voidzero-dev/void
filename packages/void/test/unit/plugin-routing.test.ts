@@ -71,7 +71,9 @@ function resolveConfig(
 }
 
 async function runBuildStart(plugin: RoutingPlugin): Promise<void> {
-  await (getHookHandler(plugin.buildStart) as () => Promise<void>).call({} as never);
+  await (getHookHandler(plugin.buildStart) as () => Promise<void>).call({
+    meta: { watchMode: false },
+  } as never);
 }
 
 function fakeDevServer(

@@ -886,7 +886,14 @@ export function routingPlugin(
         generatedRouteInputs = undefined;
         await rescan();
         if (!compileOptions.dev) {
-          const diagnostic = pageMiddlewareMessage(completedScan().pages.misplacedMiddleware ?? []);
+          const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
+          if (this.meta.watchMode && existsSync(pagesDir)) {
+            this.addWatchFile(pagesDir);
+            for (const file of misplacedMiddleware) {
+              this.addWatchFile(join(pagesDir, file));
+            }
+          }
+          const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
           if (diagnostic) {
             throw new Error(diagnostic);
           }
