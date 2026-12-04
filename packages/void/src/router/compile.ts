@@ -592,10 +592,17 @@ export function compileRouteTable(
   }
 
   if (scan.jobs.length > 0) {
+    const crons = [...new Set(scan.jobs.flatMap((job) => job.crons))];
     lines.push(
+      `const __jobCrons = ${JSON.stringify(crons)};`,
       'const __scheduledHandler = async (c) => {',
       '  if (__voidTriggerUnauthorized(c)) return c.json({ error: "unauthorized" }, 401);',
       '  const { cron, scheduledTime } = await c.req.json();',
+      // In dev, report a cron that no job exports, as the framework dev trigger does.
+      // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
+      '  if (__VOID_SERVE && !__jobCrons.includes(cron)) {',
+      '    return c.json({ error: `No cron handler matches "${cron}"` }, 404);',
+      '  }',
       '  const controller = { cron, scheduledTime, noRetry() {} };',
       '  await scheduled(controller, c.env, c.executionCtx);',
       '  return c.json({ ok: true });',
