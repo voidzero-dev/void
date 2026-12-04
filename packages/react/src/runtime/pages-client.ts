@@ -664,7 +664,7 @@ function App({
               if (activePendingNavigationId === prepared.id) {
                 activePendingNavigationId = null;
               }
-              // The browser is leaving or downloading a file: keep the current page.
+              // The response has no destination page. Keep the current page.
               dispatch({ type: 'abandon', resource: prepared, location: currentUrl() });
               resolveVisit(undefined);
             } else if (resolveOnData) {

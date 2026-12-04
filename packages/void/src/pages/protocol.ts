@@ -1,4 +1,13 @@
-import { buildHeaders, isStaleBuild, PAGES_BUILD_HEADER, PAGES_PROTOCOL_VERSION } from '@void/edge';
+import {
+  buildHeaders,
+  isStaleBuild,
+  PAGE_ACTION_RESULT_HEADER,
+  PAGE_ACTION_RESULT_TYPE,
+  PAGES_BUILD_HEADER,
+  PAGES_PROTOCOL_VERSION,
+  protectPageActionResultCache,
+} from '@void/edge';
+import { stringify } from 'devalue';
 import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
@@ -1189,6 +1198,22 @@ async function runPageMutation(
     return new Response('Cross-origin page actions are not allowed.', { status: 403 });
   }
   const renderMode = options?.renderMode ?? 'server';
+  let resultTarget: string | undefined;
+  if (
+    renderMode !== 'island' &&
+    mutationHandler &&
+    '__pageActionResult' in mutationHandler &&
+    mutationHandler.__pageActionResult === true &&
+    isPagesRequest(c) &&
+    !needsPageReload(c)
+  ) {
+    // Rewrites and HTTP redirects can forward the original capability header.
+    const resolved = new URL(c.req.url);
+    const target = resolved.pathname + resolved.search;
+    if (c.req.header(PAGE_ACTION_RESULT_HEADER) === target) {
+      resultTarget = target;
+    }
+  }
 
   function buildMutationPageObj(
     props: Record<string, unknown>,
@@ -1260,6 +1285,9 @@ async function runPageMutation(
   }
 
   function respondWithErrors(errors: Record<string, string>): Promise<Response> {
+    if (resultTarget !== undefined) {
+      return Promise.resolve(legacyPageResponse(c, errors));
+    }
     if (renderMode === 'island') {
       return Promise.resolve(Response.json({ errors }, { status: 422 }));
     }
@@ -1300,9 +1328,17 @@ async function runPageMutation(
       if (status !== 204) {
         return result;
       }
+    } else if (resultTarget !== undefined) {
+      const headers = pageResponseHeaders(c, {
+        'Content-Type': PAGE_ACTION_RESULT_TYPE,
+        [PAGE_ACTION_RESULT_HEADER]: resultTarget,
+      });
+      headers.delete('X-VoidPages');
+      protectPageActionResultCache(headers);
+      return new Response(stringify({ result }), { headers });
     }
 
-    // void — re-run GET with fresh props
+    // Re-run GET with fresh props for legacy clients and explicit 204s.
     if (renderMode === 'island') {
       return Response.json({ success: true });
     }

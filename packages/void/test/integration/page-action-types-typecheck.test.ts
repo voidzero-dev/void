@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
+import { scanPages } from '../../src/pages/scan.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 
@@ -49,21 +50,12 @@ const schema = (body: string) =>
     `declare const body: Schema<${body}>;`,
   ].join('\n');
 
-function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) {
+async function typecheck(
+  pages: Array<PageDefinition> | 'dev' | 'prod' | undefined,
+  files: Record<string, string>,
+) {
   const root = mkdtempSync(join(tmpdir(), 'void-page-action-types-'));
   roots.push(root);
-  const { dts } = generateRouteTypes(
-    {
-      routes: [],
-      middleware: [],
-      jobs: [],
-      queues: [],
-      pages: { pages, layouts: [], namedLayouts: [] },
-    } satisfies ScanResult,
-    join(root, 'routes'),
-    join(root, '.void'),
-    join(root, 'pages'),
-  );
   const all: Record<string, string> = {
     'tsconfig.json': JSON.stringify({
       compilerOptions: {
@@ -78,13 +70,14 @@ function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) 
         allowImportingTsExtensions: true,
         paths: {
           void: [join(voidDist, 'index.d.mts')],
+          '@void/react': [join(voidDist, '../../react/dist/index.d.mts')],
           // Shipped helper aliases must not hide defects in the generated helpers.
           'void/routes': [join(root, 'routes-base.d.ts')],
         },
       },
       files: ['.void/routes.d.ts', 'check.ts'],
     }),
-    '.void/routes.d.ts': dts,
+    'package.json': '{"type":"module"}',
     'routes-base.d.ts': 'export {};',
     ...files,
   };
@@ -92,6 +85,22 @@ function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) 
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   }
+  const { dts } = generateRouteTypes(
+    {
+      routes: [],
+      middleware: [],
+      jobs: [],
+      queues: [],
+      pages: Array.isArray(pages)
+        ? { pages, layouts: [], namedLayouts: [] }
+        : await scanPages(root, { environment: pages }),
+    } satisfies ScanResult,
+    join(root, 'routes'),
+    join(root, '.void'),
+    join(root, 'pages'),
+  );
+  mkdirSync(join(root, '.void'), { recursive: true });
+  writeFileSync(join(root, '.void/routes.d.ts'), dts);
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
@@ -107,8 +116,8 @@ const useForm = [
   'declare function useForm<U extends ActionUrl & string>(url: U, body: ResolveActionBody<U>, options?: ActionFormOptions<U>): void;',
 ];
 
-it('accepts query parameters on generated named action URLs without losing body or route params', () => {
-  const result = typecheck(
+it('accepts query parameters on generated named action URLs without losing body or route params', async () => {
+  const result = await typecheck(
     [{ ...page('dev', ['actions']), pattern: '/contact/:id', params: ['id'] }],
     {
       'pages/contact.dev.server.ts': `${schema('{ title: string }')}
@@ -139,11 +148,11 @@ export const actions = { save: defineHandler.withValidator({ body })(() => ({ ok
 });
 
 describe('page action types for a .dev + .prod page pair', () => {
-  it('accepts the body of each page when the two bodies differ', () => {
+  it('accepts the body of each page when the two bodies differ', async () => {
     const companion = (age: string) =>
       `${schema(`{ email: string; age: ${age} }`)}
 export const action = defineHandler.withValidator({ body })(() => ({ ok: true }));`;
-    const result = typecheck([page('dev', ['action']), page('prod', ['action'])], {
+    const result = await typecheck([page('dev', ['action']), page('prod', ['action'])], {
       'pages/contact.dev.server.ts': companion('string'),
       'pages/contact.prod.server.ts': companion('number'),
       'check.ts': [
@@ -158,8 +167,8 @@ export const action = defineHandler.withValidator({ body })(() => ({ ok: true })
     expect(result.status).toBe(0);
   });
 
-  it('accepts both URLs when only one page of the pair has named actions', () => {
-    const result = typecheck([page('dev', ['action']), page('prod', ['actions'])], {
+  it('accepts both URLs when only one page of the pair has named actions', async () => {
+    const result = await typecheck([page('dev', ['action']), page('prod', ['actions'])], {
       'pages/contact.dev.server.ts': `${schema('{ email: string }')}
 export const action = defineHandler.withValidator({ body })(() => ({ ok: true }));`,
       'pages/contact.prod.server.ts': `${schema('{ title: string }')}
@@ -178,11 +187,11 @@ export const actions = { save: defineHandler.withValidator({ body })(() => ({ ok
     expect(result.status).toBe(0);
   });
 
-  it('accepts the named actions of each page when the two sets differ', () => {
+  it('accepts the named actions of each page when the two sets differ', async () => {
     const companion = (name: string) =>
       `${schema('{ title: string }')}
 export const actions = { ${name}: defineHandler.withValidator({ body })(() => ({ ok: true })) };`;
-    const result = typecheck([page('dev', ['actions']), page('prod', ['actions'])], {
+    const result = await typecheck([page('dev', ['actions']), page('prod', ['actions'])], {
       'pages/contact.dev.server.ts': companion('save'),
       'pages/contact.prod.server.ts': companion('publish'),
       'check.ts': [
@@ -197,3 +206,51 @@ export const actions = { ${name}: defineHandler.withValidator({ body })(() => ({
     expect(result.status).toBe(0);
   });
 });
+
+it.each(['dev', 'prod', undefined] as const)(
+  'infers action results in the real React adapter for a %s scan',
+  async (environment) => {
+    const result = await typecheck(environment, {
+      'pages/items/[id].dev.vue': '<template><p>dev</p></template>',
+      'pages/items/[id].prod.vue': '<template><p>prod</p></template>',
+      'pages/items/[id].dev.server.ts': `${schema('{ title: string }')}
+import { definePageAction, defineMiddleware } from 'void';
+export const action = definePageAction(defineHandler(defineMiddleware((_c, next) => next()),
+  defineHandler.withValidator({ body })(() => ({ total: 1n }))), { reload: false });`,
+      'pages/items/[id].prod.server.ts': `${schema('{ title: string }')}
+import { definePageAction } from 'void';
+export const actions = {
+  default: definePageAction(defineHandler.withValidator({ body })(() => new Date()), { reload: false }),
+  empty: definePageAction(defineHandler(() => {}), { reload: false }),
+  unwrapped: defineHandler(() => ({ hidden: true })),
+};`,
+      'check.ts': [
+        "import { action } from '@void/react';",
+        'const params = { id: "1" };',
+        'const data = { title: "draft" };',
+        ...(environment !== 'prod'
+          ? [
+              "const single = await action('/items/[id]', { params, data });",
+              'if (single.ok) { const value: { total: bigint } | undefined = single.result; single.result?.total; }',
+              '// @ts-expect-error validator body is still checked',
+              "await action('/items/[id]', { params, data: { title: 42 } });",
+            ]
+          : []),
+        ...(environment !== 'dev'
+          ? [
+              "const named = await action('/items/[id]?default&tab=profile', { params, data });",
+              'if (named.ok) { const value: Date | undefined = named.result; named.result?.getTime(); }',
+              "const empty = await action('/items/[id]?empty', { params });",
+              'if (empty.ok) { const value: void = empty.result; }',
+              "const unwrapped = await action('/items/[id]?unwrapped', { params });",
+              'if (unwrapped.ok) { const value: undefined = unwrapped.result; }',
+              '// @ts-expect-error the route requires params',
+              "await action('/items/[id]?default', { data });",
+            ]
+          : []),
+      ].join('\n'),
+    });
+    expect(result.stdout + result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  },
+);

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import {
+  createActionClient,
   createRouterFacade,
   createSsrRouter,
   createVoidRouter,
@@ -11,6 +12,7 @@ import {
   mergeDataIntoHref,
   readPageQuery,
   ssrProxy,
+  submitIslandAction,
   submitAction,
 } from '../../src/pages/client.ts';
 import type { VoidRouterConfig } from '../../src/pages/client.ts';
@@ -34,6 +36,12 @@ type DeferredTestWindow = Window & {
 };
 
 declare module 'void/routes' {
+  interface PageActionMap {
+    '/preview/[id]': {
+      params: { id: string };
+      actions: { save: { body: Record<string, unknown>; result: number } };
+    };
+  }
   interface RoutePathMap {
     '/typed-router/:id': 'id';
   }
@@ -3351,4 +3359,84 @@ describe('superseded navigation commits (#507)', () => {
       expect(window.location.pathname).toBe('/a');
     });
   });
+});
+
+it('settles result-only actions without a page commit and preserves newer visits', async () => {
+  stubClientGlobals();
+  const resultHeader = 'X-VoidPages-Action-Result';
+  const resultType = 'application/vnd.void.action-result+json';
+  window.location.pathname = '/preview/2';
+  window.location.search = '?tab=profile';
+  const target = '/preview/2?save&tab=profile';
+  const payload = (text: string, echo = target) =>
+    new Response(text, { headers: { 'Content-Type': resultType, [resultHeader]: echo } });
+  const applyUpdate = vi.fn();
+  const { router } = await createTestRouter({ adapter: { applyUpdate } });
+  const { action, setActionRouter } = createActionClient();
+  setActionRouter(router);
+  const preview = () => action('/preview/[id]?save', { params: { id: '2' } });
+  const page = { component: 'home', props: { fresh: true }, errors: null, url: '/next' };
+  const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  vi.stubGlobal('fetch', fetch);
+
+  fetch.mockResolvedValueOnce(payload('[{"result":1},42]'));
+  expect(await preview()).toEqual({ ok: true, result: 42, pageData: undefined });
+  expect(new Headers(fetch.mock.calls[0][1].headers).get(resultHeader)).toBe(target);
+  expect(router.url.pathname + router.url.search).toBe('/preview/2?tab=profile');
+  expect(window.location.href).toBeUndefined();
+  expect(history.pushState).not.toHaveBeenCalled();
+  expect(history.replaceState).not.toHaveBeenCalled();
+  expect(window.scrollTo).not.toHaveBeenCalled();
+  expect(applyUpdate).not.toHaveBeenCalled();
+
+  fetch.mockResolvedValueOnce(payload('{"result":42}'));
+  await expect(preview()).rejects.toThrow();
+  expect(window.location.href).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  const pending = controlledPromise<Response>();
+  fetch.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(pageJson(page));
+  const canceled = preview();
+  const rejected = expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
+  await router.visit('/next');
+  pending.resolve(payload('[{"result":1},42]'));
+  await rejected;
+  expect(applyUpdate).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+    [target, 'POST'],
+    [target, 'POST'],
+    [target, 'POST'],
+    ['/next', 'GET'],
+  ]);
+
+  fetch.mockResolvedValueOnce(pageJson(page));
+  const legacy = await preview();
+  expect(legacy).toMatchObject({ ok: true, pageData: page });
+  if (legacy.ok) {
+    expect(legacy.result).toBeUndefined();
+  }
+  fetch.mockResolvedValueOnce(pageJson(page));
+  await submitAction(router, '/next', { method: 'POST' });
+  expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
+
+  fetch.mockResolvedValueOnce(Response.json({ success: true }));
+  await submitIslandAction('/preview/2?save', 'POST', {});
+  expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
+
+  fetch.mockResolvedValueOnce(payload('[{"result":1},42]', '/other?save'));
+  expect(await preview()).toEqual({
+    ok: true,
+    pageData: undefined,
+  });
+  expect(window.location.href).toBe(target);
+  const redirected = payload('[{"result":1},42]');
+  Object.defineProperties(redirected, {
+    redirected: { value: true },
+    url: { value: 'http://localhost/preview/3?save' },
+  });
+  fetch.mockClear();
+  fetch.mockResolvedValueOnce(redirected);
+  expect(await preview()).toEqual({ ok: true, pageData: undefined });
+  expect(window.location.href).toBe('/preview/3?save');
+  expect(fetch).toHaveBeenCalledOnce();
 });

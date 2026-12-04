@@ -110,6 +110,24 @@ export type ResolveActionBody<U extends string> =
       : PageNamedActionBody<PageActionMap[ParseActionUrl<U>['base']], ParseActionUrl<U>['action']>
     : Record<string, unknown>;
 
+type PageActionValue<A> = A extends { result: infer R } ? R : undefined;
+
+type PageActionValueFor<P, K> = [K] extends [never]
+  ? P extends { body: unknown }
+    ? PageActionValue<P>
+    : never
+  : P extends { actions: infer A }
+    ? K extends keyof A
+      ? PageActionValue<A[K]>
+      : never
+    : never;
+
+export type ResolveActionResult<U extends string> = U extends unknown
+  ? ParseActionUrl<U>['base'] extends keyof PageActionMap
+    ? PageActionValueFor<PageActionMap[ParseActionUrl<U>['base']], ParseActionUrl<U>['action']>
+    : undefined
+  : never;
+
 export type ResolveActionParams<U extends string> =
   ParseActionUrl<U>['base'] extends keyof PageActionMap
     ? PageActionMap[ParseActionUrl<U>['base']] extends { params: infer P }

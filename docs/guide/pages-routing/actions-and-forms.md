@@ -288,7 +288,7 @@ Each named action has its own validator schema, which supplies types for its URL
 
 ## `action()` Helper
 
-Use `action()` for a button or other mutation that does not need form state. It updates the page after a successful request:
+Use `action()` for a button or other mutation that does not need form state. By default, it refreshes the page after a successful request:
 
 ```ts
 import { action } from '@void/react'; // or "@void/vue", "@void/svelte", "@void/solid"
@@ -307,6 +307,33 @@ if (!result.ok) {
 A successful call returns `{ ok: true, pageData }`. Expected errors, such as validation failures or conflicts, return `{ ok: false, error }`.
 
 For `4xx` errors, `error.message` uses the [`HTTPException`](../../integrations/hono.md#utilities) message or the body of a plain-text response. Other response formats use a status summary, such as `Action failed with 404 Not Found`.
+
+### Returning a result without refreshing
+
+Wrap the entire action with `definePageAction(handler, { reload: false })` to return a value to `action()` and skip the loader. Put authorization in the action or in middleware.
+
+```ts
+// pages/imports.server.ts
+import { defineHandler, definePageAction } from 'void';
+
+export const actions = {
+  preview: definePageAction(
+    defineHandler(() => ({ validRows: 3 })),
+    { reload: false },
+  ),
+};
+```
+
+```ts
+import { action } from '@void/react'; // or "@void/vue", "@void/svelte", "@void/solid"
+
+const reply = await action('/imports?preview');
+if (reply.ok) console.log(reply.result?.validRows);
+```
+
+The result can be a serializable value such as a `Date`, or `undefined` for an acknowledgement. A result-only response leaves `pageData` undefined and preserves the current page, URL, history and scroll. React may show its configured navigation fallback while the request is pending.
+
+This option applies to `action()` in the full Pages router. Forms and actions on older servers continue to refresh the page. To refresh after receiving a result, call `router.refresh()` once navigation has settled. Refreshing cancels a pending visit and can still serve a cached page from public ISR.
 
 ## Validation Errors
 
@@ -511,5 +538,5 @@ Pick the storage key on the server and allow only the file types you expect. See
 | Primitive        | Page update | Form state                 | Framework-specific |
 | ---------------- | ----------- | -------------------------- | ------------------ |
 | `useForm`        | Yes         | Yes (errors, dirty, reset) | Yes                |
-| `action()`       | Yes         | No                         | Yes                |
+| `action()`       | By default  | No                         | Yes                |
 | Native `fetch()` | No          | No                         | No                 |

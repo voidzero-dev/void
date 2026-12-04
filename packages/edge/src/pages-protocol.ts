@@ -8,6 +8,25 @@ export const PAGES_PROTOCOL_VERSION = '2';
  */
 export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
 
+export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
+export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
+
+export function isPageActionResult(headers: Headers): boolean {
+  const type = headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+  return type === PAGE_ACTION_RESULT_TYPE;
+}
+
+/** Header rules can replace the media type while the body still carries the result. */
+export function protectPageActionResultCache(headers: Headers, original: Headers = headers): void {
+  if (!original.has(PAGE_ACTION_RESULT_HEADER) && !isPageActionResult(original)) {
+    return;
+  }
+  headers.set('Cache-Control', 'no-store');
+  headers.delete('CDN-Cache-Control');
+  headers.delete('Cloudflare-CDN-Cache-Control');
+  headers.delete('Surrogate-Control');
+}
+
 /**
  * Whether a build id seen on the wire belongs to another deployment. A peer
  * that sends no id (an older Void, or a parse of a partial response) is not

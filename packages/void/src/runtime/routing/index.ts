@@ -4,6 +4,7 @@ import {
   matchPattern,
   matchPatternCaptures,
   mergeQueryIntoLocation,
+  protectPageActionResultCache,
   substituteParams,
 } from '@void/edge';
 import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
@@ -427,6 +428,7 @@ export function createRoutingRuntime(
     c.isRewritten = () => originalUrls.has(c.req.raw);
     await responseContext.run(c, next);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
+    protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
       if (origin === 'guard') {

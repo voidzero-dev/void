@@ -7,7 +7,11 @@ import type { AuthSession, AuthUser } from '../auth/index.ts';
 import type { CloudBindings } from '../env/bindings.ts';
 import { isVoidInternalPath } from '../routing/internal-path.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
-import { executeComposedHandler, setHandlerComposition } from './composition.ts';
+import {
+  executeComposedHandler,
+  getHandlerComposition,
+  setHandlerComposition,
+} from './composition.ts';
 import type { HandlerLeaf } from './composition.ts';
 import { convertReturnValue } from './response.ts';
 import { runValidation } from './validator.ts';
@@ -309,6 +313,20 @@ export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHa
     handler,
   );
   return composed as TypedHandler;
+}
+
+/** Publish a composed page action's return value to action() without reloading page data. */
+export function definePageAction<V extends ValidatorSlots, R>(
+  handler: TypedHandler<V, R>,
+  _options: { reload: false },
+): TypedHandler<V, R> & { readonly __pageActionResult: true } {
+  const wrapped = Object.assign((c: CloudContext) => handler(c), {
+    __pageActionResult: true as const,
+  });
+  if (getHandlerComposition(handler)) {
+    setHandlerComposition(wrapped, [], handler);
+  }
+  return wrapped as TypedHandler<V, R> & { readonly __pageActionResult: true };
 }
 
 /**

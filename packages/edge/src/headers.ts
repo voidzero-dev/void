@@ -1,4 +1,5 @@
 import type { HeaderRule } from '@void/deploy-core';
+import { protectPageActionResultCache } from './pages-protocol.ts';
 import { matchLiteralPattern } from './pattern.ts';
 
 export type { HeaderRule } from '@void/deploy-core';
@@ -179,5 +180,6 @@ export function applyHeaderRules(
     newResponse.headers.set(name, value);
   }
 
+  protectPageActionResultCache(newResponse.headers, response.headers);
   return newResponse;
 }

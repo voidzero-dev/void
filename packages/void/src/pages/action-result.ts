@@ -4,8 +4,8 @@ import type { PageObject } from './protocol.ts';
 
 export type ActionErrorHandlingScope = 'callSite' | 'boundary';
 
-export type ActionResult<T = PageObject | undefined> =
-  | { ok: true; pageData: T }
+export type ActionResult<T = PageObject | undefined, TResult = undefined> =
+  | { ok: true; pageData: T; result?: TResult }
   | { ok: false; error: VoidActionError };
 
 export class VoidActionError extends Error {

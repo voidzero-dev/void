@@ -1,6 +1,8 @@
+import { parse } from 'devalue';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
+import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { markActionKey } from '../../src/pages/action-key.ts';
 import { defer } from '../../src/pages/defer.ts';
@@ -10,16 +12,21 @@ import {
   flattenValidationErrors,
   ValidationError,
 } from '../../src/pages/protocol.ts';
+import { fetchPages } from '../../src/pages/redirect.ts';
 import {
   deserializePageData,
   decodePageData,
   requestAppSetup,
   serializePageData,
 } from '../../src/pages/serialize.ts';
-import { defineHandler } from '../../src/runtime/handler/index.ts';
+import { defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
 import type { CloudContext, CloudEnv } from '../../src/runtime/handler/index.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
-import { createStaticNotFound } from '../../src/runtime/routing/pages.ts';
+import {
+  createPageGetHandler,
+  createPageMutationHandler,
+  createStaticNotFound,
+} from '../../src/runtime/routing/pages.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 type RenderPage = { component: string };
@@ -2136,4 +2143,248 @@ describe('flattenValidationErrors', () => {
     expect(flattenValidationErrors(null)).toEqual({});
     expect(flattenValidationErrors(undefined)).toEqual({});
   });
+});
+
+it('negotiates result-only page actions on the resolved target', async () => {
+  const app = new Hono<CloudEnv>();
+  const runtime = createRoutingRuntime(app as unknown as Hono, { nodeTarget: true });
+  const resultHeader = 'X-VoidPages-Action-Result';
+  const resultType = 'application/vnd.void.action-result+json';
+  const headers = { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION };
+  const result = { date: new Date('2026-11-08'), count: 42n, map: new Map([['x', 1]]) };
+  const mutate = vi.fn((c: CloudContext) => {
+    c.header('Set-Cookie', 'action=ran; Path=/');
+    return result;
+  });
+  const loader = vi.fn(() => ({ fresh: true }));
+  const target = '/items/2?save&tab=profile';
+  const cacheRules: Array<[string, string]> = [
+    ['Cache-Control', 'public, max-age=600'],
+    ['CDN-Cache-Control', 'public'],
+    ['Cloudflare-CDN-Cache-Control', 'public'],
+    ['Surrogate-Control', 'max-age=600'],
+  ];
+  app.onError((_error, c) => c.text('Unhandled', 500));
+  app.use(runtime.contextMiddleware);
+  app.use(runtime.headerMiddleware([{ pattern: '/items/**', headers: cacheRules }]));
+  app.use('/items/:id', async (c, next) => {
+    if (c.req.header('app-error')) {
+      throw new ValidationError({ name: 'app' });
+    }
+    await next();
+    if (c.req.header('replace') === 'app') {
+      c.res = c.json({ replaced: 'app' });
+    }
+  });
+  app.post('/rewrite', (c) => (c as CloudContext).rewrite(target));
+  for (const status of [303, 307, 308] as const) {
+    app.post('/redirect/' + status, (c) => c.redirect(target, status));
+  }
+  const wrap = (handler: ReturnType<typeof defineHandler>) =>
+    definePageAction(handler, { reload: false });
+  const save = wrap(
+    defineHandler(async (c, next) => {
+      if (!c.req.header('Authorization')) {
+        return c.text('Sign in', 401);
+      }
+      if (c.req.header('route-error')) {
+        throw new ValidationError({ name: 'route' });
+      }
+      await next();
+      if (c.req.header('replace') === 'route') {
+        return c.json({ replaced: 'route' });
+      }
+    }, mutate),
+  );
+  const actions = {
+    save,
+    legacy: defineHandler(mutate),
+    empty: wrap(defineHandler(() => undefined)),
+    explicit: wrap(defineHandler(() => new Response(null, { status: 204 }))),
+    json: wrap(defineHandler((c) => c.json({ explicit: true }))),
+    invalid: wrap(
+      defineHandler.withValidator({
+        body: {
+          '~standard': {
+            version: 1,
+            vendor: 'test',
+            validate: () => ({ issues: [{ message: 'Required', path: ['name'] }] }),
+          },
+        },
+      })(mutate),
+    ),
+    throws: wrap(
+      defineHandler(() => {
+        throw new ValidationError({ name: 'action' });
+      }),
+    ),
+    unserializable: wrap(defineHandler(() => () => {})),
+  };
+  const route = {
+    componentId: 'items',
+    load: async () => ({ actions, loader }),
+    namedActions: true,
+    render: mockRenderFn,
+    assets: mockGetAssetTags,
+    headConfig: null,
+    renderOptions: {},
+  };
+  app.get('/items/:id', createPageGetHandler(route));
+  app.post('/items/:id', createPageMutationHandler(route));
+  app.post(
+    '/island',
+    createPageMutationHandler({ ...route, renderOptions: { renderMode: 'island' } }),
+  );
+  const post = (url: string, capability: string | null = url, extra: Record<string, string> = {}) =>
+    app.request(url, {
+      method: 'POST',
+      body: '{}',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+        Authorization: 'test',
+        ...(capability && { [resultHeader]: capability }),
+        ...extra,
+      },
+    });
+
+  const reply = await post(target);
+  expect(reply.headers.get('Content-Type')).toBe(resultType);
+  expect(reply.headers.get(resultHeader)).toBe(target);
+  expect(reply.headers.get('X-VoidPages')).toBeNull();
+  expect(reply.headers.getSetCookie()).toEqual(['action=ran; Path=/']);
+  expect(reply.headers.get('Cache-Control')).toBe('no-store');
+  for (const [name] of cacheRules.slice(1)) {
+    expect(reply.headers.get(name)).toBeNull();
+  }
+  const hosted = applyHeaderRules(reply, '/items/2', [
+    { pattern: '/items/*', headers: [...cacheRules, ['X-Hosted-Rule', 'applied']] },
+  ]);
+  expect(hosted.headers.get('X-Hosted-Rule')).toBe('applied');
+  expect(hosted.headers.get('Cache-Control')).toBe('no-store');
+  for (const [name] of cacheRules.slice(1)) {
+    expect(hosted.headers.get(name)).toBeNull();
+  }
+  expect(parse(await hosted.text())).toEqual({ result });
+  expect(mutate).toHaveBeenCalledTimes(1);
+  expect(loader).not.toHaveBeenCalled();
+
+  for (const [url, capability] of [
+    [target, null],
+    [target, '/items/1?save&tab=profile'],
+    [target, '/items/2?empty'],
+    ['/rewrite', '/rewrite'],
+    ['/items/2?explicit', '/items/2?explicit'],
+  ] as const) {
+    expect(await json(await post(url, capability))).toMatchObject({ props: { fresh: true } });
+  }
+  expect(loader).toHaveBeenCalledTimes(5);
+  expect(mutate).toHaveBeenCalledTimes(5);
+  const legacy = await post('/items/2?legacy', null);
+  const advertised = await post('/items/2?legacy');
+  expect([...advertised.headers]).toEqual([...legacy.headers]);
+  expect(advertised.headers.get('Cache-Control')).toBe('public, max-age=600');
+  expect(await advertised.text()).toBe(await legacy.text());
+  expect(mutate).toHaveBeenCalledTimes(7);
+  expect(loader).toHaveBeenCalledTimes(7);
+
+  expect(await (await post('/island?empty')).json()).toEqual({ success: true });
+  expect(parse(await (await post('/items/2?empty')).text())).toStrictEqual({ result: undefined });
+  for (const source of ['app', 'route']) {
+    const replaced = await post(target, target, { replace: source });
+    expect(replaced.headers.get('X-VoidPages')).toBeNull();
+    expect(await replaced.json()).toEqual({ replaced: source });
+  }
+  expect(await (await post('/items/2?json')).json()).toEqual({ explicit: true });
+  expect((await post('/items/2?unserializable')).status).toBe(500);
+  expect((await post(target, target, { Authorization: '' })).status).toBe(401);
+  expect((await post(target, target, { Origin: 'https://elsewhere.test' })).status).toBe(403);
+  expect((await post(target, target, { 'app-error': '1' })).status).toBe(500);
+  const skew = { 'X-VoidPages-Version': 'unsupported' };
+  for (const [url, expected, extra] of [
+    ['/items/2?throws', 'action', {}],
+    ['/items/2?invalid', 'Required', {}],
+    [target, 'route', { 'route-error': '1' }],
+    ['/items/2?invalid', 'Required', skew],
+  ] as const) {
+    const response = await post(url, url, extra);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ errors: { name: expected } });
+  }
+  const unsupported = await post(target, target, skew);
+  expect(await unsupported.text()).toBe('');
+  expect(unsupported.headers.get('X-VoidPages')).toBeNull();
+  expect(mutate).toHaveBeenCalledTimes(10);
+  expect(loader).toHaveBeenCalledTimes(7);
+  expect(await json(await app.request(target, { headers }))).toMatchObject({
+    props: { fresh: true },
+  });
+
+  try {
+    vi.stubGlobal('window', { location: new URL('http://localhost/') });
+    const fetch = vi.fn((url: string, init: RequestInit) => app.request(url, init));
+    vi.stubGlobal('fetch', fetch);
+    for (const status of [303, 307, 308] as const) {
+      fetch.mockClear();
+      const url = '/redirect/' + status;
+      const { response, method } = await fetchPages(url, {
+        method: 'POST',
+        headers: { ...headers, Authorization: 'test', [resultHeader]: url },
+      });
+      expect(method).toBe(status === 303 ? 'GET' : 'POST');
+      expect(new Headers(fetch.mock.calls[1][1].headers).has(resultHeader)).toBe(false);
+      expect(await json(response)).toMatchObject({ props: { fresh: true } });
+    }
+    expect(mutate).toHaveBeenCalledTimes(12);
+    expect(loader).toHaveBeenCalledTimes(11);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the unwrapped action wire bytes with the new capability header', async () => {
+  const loader = vi.fn(() => ({ fresh: true }));
+  const action = vi.fn(() => ({ discarded: true }));
+  const request = async (capability: Record<string, string>) => {
+    const c = await createTestContext('POST', '/legacy', {
+      headers: {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        ...capability,
+      },
+    });
+    const response = await handlePageMutation(
+      action,
+      loader,
+      undefined,
+      c,
+      'legacy',
+      mockRenderFn,
+      mockGetAssetTags,
+    );
+    return { status: response.status, headers: [...response.headers], body: await response.text() };
+  };
+  const legacy = await request({});
+  const advertised = await request({ 'X-VoidPages-Action-Result': '/legacy' });
+  expect(advertised).toEqual(legacy);
+  expect(advertised.status).toBe(200);
+  expect(advertised.headers).toEqual([
+    ['content-type', 'application/json'],
+    ['vary', 'X-VoidPages, X-VoidPages-Version'],
+    ['x-powered-by', 'Void'],
+    ['x-voidpages', 'true'],
+    ['x-voidpages-version', PAGES_PROTOCOL_VERSION],
+  ]);
+  expect(advertised.body).toBe(
+    serializePageData({
+      component: 'legacy',
+      props: { fresh: true },
+      params: {},
+      shared: {},
+      url: '/legacy',
+      errors: null,
+    }),
+  );
+  expect(action).toHaveBeenCalledTimes(2);
+  expect(loader).toHaveBeenCalledTimes(2);
 });
