@@ -101,6 +101,28 @@ describe('scanPages', () => {
     expect(result).toEqual({ pages: [], layouts: [], namedLayouts: [] });
   });
 
+  it.each(['dev', 'prod'] as const)(
+    'reports misplaced Pages middleware in an empty %s Pages tree',
+    async (environment) => {
+      writeFile('admin/_middleware.prod.d.ts', 'export {};');
+      writeFile('admin/_middleware.css', '');
+      writeFile('.drafts/_middleware.yml', '');
+      writeFile('admin/_middleware/notes.txt', '');
+      writeFile('admin/_middleware.txt/notes.txt', '');
+
+      const result = await scanPages(TMP, { environment });
+      expect(result.pages).toEqual([]);
+      expect(result.misplacedMiddleware).toEqual([
+        '.drafts/_middleware.yml',
+        'admin/_middleware.css',
+        'admin/_middleware.prod.d.ts',
+      ]);
+      expect(
+        (await scanPages(TMP, { environment, checkRoutes: false })).misplacedMiddleware,
+      ).toBeUndefined();
+    },
+  );
+
   it('scans .vue files and produces correct patterns', async () => {
     writeFile('index.vue', '<template><div>Home</div></template>');
     writeFile('about.vue', '<template><div>About</div></template>');

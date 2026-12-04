@@ -139,6 +139,38 @@ describe('routingPlugin', () => {
     }
   });
 
+  it('reports misplaced Pages middleware in the configured sourceDir at build start', async () => {
+    const root = createBareTempRoot();
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    mkdirSync(join(root, 'pages'), { recursive: true });
+    mkdirSync(join(root, 'src', 'pages', 'admin'), { recursive: true });
+    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
+    writeFileSync(join(root, 'pages', '_middleware.ts'), 'export {};');
+    for (const name of ['_middleware.dev.ts', '_middleware.tsx', '__root.tsx']) {
+      writeFileSync(join(root, 'src', 'routes', name), 'export {};');
+    }
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+    resolveConfig(plugin, 'build');
+    await runBuildStart(plugin);
+
+    writeFileSync(join(root, 'src', 'pages', 'admin', '_middleware.prod.d.ts'), 'export {};');
+    await expect(runBuildStart(plugin)).rejects.toThrow('src/pages/admin/_middleware.prod.d.ts');
+  });
+
+  it('keeps prepare declarations identical with misplaced Pages middleware', async () => {
+    const root = createTempRoot();
+    const pageDir = join(root, 'pages', 'admin');
+    mkdirSync(pageDir, { recursive: true });
+    writeFileSync(join(pageDir, 'index.tsx'), 'export default () => null;');
+    writeFileSync(join(root, 'routes', 'api.ts'), 'export const GET = () => "ok";');
+    await prepareProject(root);
+    const typesPath = join(root, '.void', 'routes.d.ts');
+    const prepared = readFileSync(typesPath);
+    writeFileSync(join(pageDir, '_middleware.prod.d.ts'), 'export {};');
+    await prepareProject(root);
+    expect(readFileSync(typesPath)).toEqual(prepared);
+  });
+
   it('enables the worker SPA fallback for websocket-only routes', async () => {
     const root = createTempRoot();
     writeFileSync(

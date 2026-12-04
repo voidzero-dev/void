@@ -2,14 +2,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, join, relative, resolve } from 'pathslash';
 import {
   createRunnableDevEnvironment,
   isRunnableDevEnvironment,
   normalizePath,
   parseSync,
 } from 'vite';
-import type { Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
+import type { DevEnvironment, Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
@@ -37,6 +37,7 @@ import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './confi
 import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
+import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
 import {
@@ -138,6 +139,16 @@ function isInDirectory(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory + '/');
 }
 
+function invalidateRouteModule(environment: DevEnvironment, structural: boolean): void {
+  const module = environment.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
+  if (module) {
+    environment.moduleGraph.invalidateModule(module);
+    if (structural) {
+      environment.hot.send({ type: 'full-reload' });
+    }
+  }
+}
+
 /**
  * Vite plugin that provides file-based routing.
  * - Scans routes/ and middleware/ directories
@@ -160,6 +171,7 @@ export function routingPlugin(
   api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
 } {
   let scan: ScanResult | null = null;
+  let pageMiddlewareDiagnostic: string | undefined;
   let routeEnvironment: RouteEnvironment = 'prod';
   let platformBuild = false;
   let previewing = false;
@@ -212,6 +224,17 @@ export function routingPlugin(
       normalizePath(join(ssrDir, path.slice(path.lastIndexOf('/') + 1))),
     ),
   );
+
+  function pageMiddlewareMessage(
+    files = scanMisplacedPageMiddleware(pagesDir),
+  ): string | undefined {
+    if (files.length > 0) {
+      const locations = files
+        .map((file) => `"${paths.sourceRelative(`pages/${file}`)}"`)
+        .join(', ');
+      return `pages: Directory middleware is unsupported in Void Pages (${locations}). Use global middleware in ${paths.sourceRelative('middleware/')} or a shared guard in page loaders and actions.`;
+    }
+  }
 
   function hasEmailHandlers(): boolean {
     const email = scan?.email;
@@ -740,6 +763,9 @@ export function routingPlugin(
       // `vite preview` reports `command: 'serve'` but runs the built bundle,
       // so it never compiles the route table as dev.
       compileOptions.dev = config.command === 'serve' && !previewing;
+      if (compileOptions.dev) {
+        pageMiddlewareDiagnostic = pageMiddlewareMessage();
+      }
       const clientOptimizer = config.environments?.client?.optimizeDeps;
       if (compileOptions.dev && options.isAuthEnabled() && clientOptimizer) {
         const specifier = `better-auth/${authClientFramework ?? 'client'}`;
@@ -863,6 +889,12 @@ export function routingPlugin(
       return regenerateInOrder(async () => {
         generatedRouteInputs = undefined;
         await rescan();
+        if (!compileOptions.dev) {
+          const diagnostic = pageMiddlewareMessage(completedScan().pages.misplacedMiddleware ?? []);
+          if (diagnostic) {
+            throw new Error(diagnostic);
+          }
+        }
         if (options.target && (scan?.websockets?.length ?? 0) > 0) {
           throw new Error('routing: WebSocket routes require the default Cloudflare target.');
         }
@@ -1001,6 +1033,9 @@ export function routingPlugin(
             `${VIRTUAL_ROUTES_ID} is server-only and cannot be loaded by client code.`,
           );
         }
+        if (pageMiddlewareDiagnostic) {
+          throw new Error(pageMiddlewareDiagnostic);
+        }
         if (!scan) {
           await regenerateInOrder(() => rescan());
         }
@@ -1066,6 +1101,20 @@ export function routingPlugin(
 
         const shouldRestart = await regenerateInOrder(async () => {
           invalidateSourceAnalysis(normalizedPath);
+          if (
+            isInDirectory(normalizedPath, normalizedPagesDir) &&
+            basename(normalizedPath).startsWith('_middleware.')
+          ) {
+            // A filename diagnostic must take effect even if another route cannot be scanned.
+            const diagnostic = pageMiddlewareMessage();
+            if (diagnostic !== pageMiddlewareDiagnostic) {
+              pageMiddlewareDiagnostic = diagnostic;
+              for (const environment of Object.values(devServer.environments)) {
+                invalidateRouteModule(environment, true);
+              }
+            }
+            return;
+          }
           if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
             return true;
           }
@@ -1163,12 +1212,8 @@ export function routingPlugin(
                 }
               }
             }
-            const mod = env.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
-            if (mod && routeInputsChanged) {
-              env.moduleGraph.invalidateModule(mod);
-              if (structural) {
-                env.hot.send({ type: 'full-reload' });
-              }
+            if (routeInputsChanged) {
+              invalidateRouteModule(env, structural);
             }
           }
 

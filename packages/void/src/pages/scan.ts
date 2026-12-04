@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join, dirname, basename, extname, toSlash } from 'pathslash';
-import { glob } from 'tinyglobby';
+import { glob, globSync } from 'tinyglobby';
 import { parseSync } from 'vite';
 import { readConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
@@ -84,7 +84,7 @@ type PageScanOptions = {
   output?: 'server' | 'static';
   paths?: ProjectPaths;
   pagesDir?: string;
-  /** Report pages that share a route. Off when another framework owns pages/ (Nuxt nests users.vue and users/index.vue). */
+  /** Check Void Pages conventions. Off when another framework owns pages/. */
   checkRoutes?: boolean;
   /** Keep only pages for this environment (`.dev` / `.prod` suffix). Unset keeps every page. */
   environment?: RouteEnvironment;
@@ -348,6 +348,10 @@ export function pageFileEnvironment(relativePath: string): RouteEnvironment | nu
     return boundaryFile ? env : null;
   }
   return env;
+}
+
+export function scanMisplacedPageMiddleware(pagesDir: string): Array<string> {
+  return globSync('**/_middleware.*', { cwd: pagesDir, dot: true }).sort();
 }
 
 export async function scanPages(root: string, options?: PageScanOptions): Promise<PageScanResult> {
@@ -631,7 +635,15 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
     }
   }
 
-  return { pages, layouts, namedLayouts, ...(boundaries.length ? { boundaries } : {}) };
+  const misplacedMiddleware =
+    options?.checkRoutes === false ? [] : scanMisplacedPageMiddleware(pagesDir);
+  return {
+    pages,
+    layouts,
+    namedLayouts,
+    ...(boundaries.length ? { boundaries } : {}),
+    ...(misplacedMiddleware.length ? { misplacedMiddleware } : {}),
+  };
 }
 
 function compareText(left: string, right: string): number {

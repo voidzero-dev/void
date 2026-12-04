@@ -260,6 +260,14 @@ For app-specific bypasses such as health checks or public webhooks, compose that
 
 Use `c.set()` to share data with downstream handlers. Augment `CloudContextVariables` for typed access with `c.get()`. See [Context variables](./type-safety.md#context-variables).
 
+### Protecting a Pages section
+
+Put a section guard in `middleware/`. For an admin section, check `c.req.path === '/admin' || c.req.path.startsWith('/admin/')` before allowing the request to proceed. Return 401 when sign-in is required and 403 when a signed-in user lacks permission. The same guard covers document requests, navigation data and action submissions.
+
+You can also share a guard across each affected page's [loader](./pages-routing/loaders.md) and [actions](./pages-routing/actions-and-forms.md), including default and named actions. Void reports `_middleware.*` files under `pages/` during development and build.
+
+Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
+
 ### Per-route middleware
 
 Pass middleware to `defineHandler` before the final route handler:
