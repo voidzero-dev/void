@@ -16,6 +16,7 @@ import {
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
   restoreLocalContainerBindings,
+  restoreLocalD1Bindings,
   toNativeCloudflareConfig,
 } from './plugin-cloudflare-config.ts';
 import type {
@@ -112,6 +113,7 @@ export function cloudflare(options: {
         }
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
+        restoreLocalD1Bindings(pluginNative.worker);
         localQueueBindings = addLocalQueueProducers(
           pluginNative.worker,
           options.localQueueProducers,

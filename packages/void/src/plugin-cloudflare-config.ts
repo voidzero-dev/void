@@ -184,6 +184,19 @@ export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']
   }
 }
 
+/** Give D1 bindings without an ID their binding name locally, matching Wrangler and `local-d1.ts`. */
+export function restoreLocalD1Bindings(worker: Pick<CloudflareConfig['worker'], 'env'>): void {
+  const env = worker.env;
+  if (!env) {
+    return;
+  }
+  for (const [name, binding] of Object.entries(env)) {
+    if (binding.type === 'd1' && !binding.id) {
+      env[name] = { ...binding, id: name };
+    }
+  }
+}
+
 export function nativeAuxiliaryWorkers(
   workers: Array<AuxiliaryWorkerConfig> | undefined,
   root: string,
