@@ -265,6 +265,23 @@ describe('linkActiveAttributes', () => {
     );
   });
 
+  it('reuses the current URL until the page changes', () => {
+    vi.stubGlobal('window', undefined);
+    const ssrRouter = createSsrRouter('/users', {}, 'https://app.test/users');
+    expect(ssrRouter._url).toBe(ssrRouter._url);
+    expect(ssrRouter._url?.href).toBe('https://app.test/users');
+    expect(ssrRouter.url).not.toBe(ssrRouter.url);
+
+    let current = '/users';
+    const router = createRouterFacade(ssrRouter, () => current);
+    const first = router._url;
+    expect(router._url).toBe(first);
+    current = '/teams';
+    expect(router._url).not.toBe(first);
+    expect(router._url?.href).toBe('https://app.test/teams');
+    expect(linkActiveAttributes(router, resolveLink({ href: '/teams' }))).toEqual(page);
+  });
+
   it('never marks links that are not GET or have no router', () => {
     expect(attributes('/logout', { href: '/logout', method: 'post' })).toEqual({});
     expect(linkActiveAttributes(null, resolveLink({ href: '/' }))).toEqual({});

@@ -100,6 +100,8 @@ export type VoidRouter = {
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
   _prefetchDefaultStrategy?: LinkPrefetchValue;
   readonly url: URL;
+  /** The current URL, shared between reads. Internal readers must not mutate it. */
+  readonly _url?: URL;
   readonly path: string;
   /** Raw query string values of the current URL, unparsed. */
   readonly query: URLSearchParams;
@@ -220,6 +222,8 @@ export function createRouterFacade(
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
 ): VoidRouter {
+  let sharedHref: string | undefined;
+  let sharedUrl: URL | undefined;
   return {
     get _hoverDelay() {
       return router._hoverDelay;
@@ -235,6 +239,15 @@ export function createRouterFacade(
 
     get url() {
       return new URL(getCurrentUrl() || '/', router.url);
+    },
+
+    get _url() {
+      const href = getCurrentUrl() || '/';
+      if (!sharedUrl || href !== sharedHref) {
+        sharedUrl = new URL(href, router._url ?? router.url);
+        sharedHref = href;
+      }
+      return sharedUrl;
     },
 
     get path() {
@@ -277,10 +290,15 @@ export function createSsrRouter(
   requestUrl?: string,
   pageQuery: Record<string, unknown> = pageUrlQuery(url),
 ): VoidRouter {
+  let sharedUrl: URL | undefined;
   const router = {
     _hoverDelay: 75,
     get url() {
       return new URL(url || '/', requestUrl ?? getUrlBase());
+    },
+    get _url() {
+      sharedUrl ??= this.url;
+      return sharedUrl;
     },
     get path() {
       return this.url.pathname;

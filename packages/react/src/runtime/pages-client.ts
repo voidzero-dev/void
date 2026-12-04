@@ -373,7 +373,7 @@ const RouteResource = React.memo(function RouteResource({
     return createRouterFacade(
       outerRouter,
       () => {
-        const outerUrl = outerRouter.url;
+        const outerUrl = outerRouter._url ?? outerRouter.url;
         const outerPath = outerUrl.pathname + outerUrl.search;
         if (outerPath === pageUrl) {
           return outerPath + outerUrl.hash;

@@ -221,7 +221,7 @@ export function matchResolvedLink(
   link: ResolvedLink,
   match: LinkActiveMatch = 'exact',
 ): LinkStatusMatch {
-  const current = router?.url;
+  const current = router?._url ?? router?.url;
   const target = current && resolveSameOrigin(link.href, current);
   if (!current || !target) {
     return { current: false, active: false, pending: NEVER_PENDING };
