@@ -18,6 +18,7 @@ afterEach(() => {
 });
 
 function createApp(dotenv?: string): string {
+  vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
   const packageRoot = join(import.meta.dirname, '../..');
   const root = createPackageFixtureDir(packageRoot, 'void-env-dev-');
   roots.push(root);
