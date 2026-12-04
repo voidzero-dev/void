@@ -158,6 +158,40 @@ export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): Cloud
 }
 
 /**
+ * Give the dev server the same local D1 database as `void db` commands. Like Wrangler, they
+ * use a binding's `preview_database_id` locally; the deployable config keeps `database_id`.
+ * The first settings that declare a binding decide its local ID, so a selected environment
+ * comes before the top-level settings.
+ */
+export function applyLocalD1PreviewIds(
+  worker: Pick<CloudflareConfig['worker'], 'env'>,
+  settings: ReadonlyArray<{ d1_databases?: unknown } | undefined>,
+): void {
+  const env = worker.env;
+  if (!env) {
+    return;
+  }
+  const declared = new Set<string>();
+  for (const databases of settings.map((item) => item?.d1_databases)) {
+    if (!Array.isArray(databases)) {
+      continue;
+    }
+    for (const database of databases as Array<Record<string, unknown> | null>) {
+      const name = database?.binding;
+      if (typeof name !== 'string' || declared.has(name)) {
+        continue;
+      }
+      declared.add(name);
+      const binding = env[name];
+      const previewId = database?.preview_database_id;
+      if (binding?.type === 'd1' && typeof previewId === 'string' && previewId.length > 0) {
+        binding.id = previewId;
+      }
+    }
+  }
+}
+
+/**
  * Give Container Durable Objects a regular binding in the dev server. Their unsafe
  * binding from `migrateBuiltWranglerConfig()` exists only for the Worker upload, and
  * Miniflare skips unsafe bindings without a dev plugin. Match only that generated form:

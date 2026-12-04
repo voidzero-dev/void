@@ -17,6 +17,7 @@ import {
   nativeAuxiliaryWorkers,
   restoreLocalContainerBindings,
   toNativeCloudflareConfig,
+  applyLocalD1PreviewIds,
 } from './plugin-cloudflare-config.ts';
 import type {
   AuxiliaryWorkerConfig,
@@ -82,6 +83,8 @@ export function cloudflare(options: {
       let base = (
         options.configPath ? readGeneratedWranglerConfigFile(options.configPath) : {}
       ) as WorkerConfig;
+      // The translation below drops local-only D1 preview IDs. Keep the settings that have them.
+      const localD1Settings: Array<{ d1_databases?: unknown }> = [];
       if (process.env.CLOUDFLARE_ENV && base.env) {
         const selected = base.env[process.env.CLOUDFLARE_ENV];
         if (!selected) {
@@ -90,6 +93,7 @@ export function cloudflare(options: {
           );
         }
         const original = base;
+        localD1Settings.push(selected, original);
         base = convertToWranglerConfig(toNativeCloudflareConfig(base, root));
         base.main = selected.main ?? original.main;
         base.migrations = selected.migrations ?? original.migrations;
@@ -112,6 +116,7 @@ export function cloudflare(options: {
         }
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
+        applyLocalD1PreviewIds(pluginNative.worker, [...localD1Settings, workerConfig]);
         localQueueBindings = addLocalQueueProducers(
           pluginNative.worker,
           options.localQueueProducers,
