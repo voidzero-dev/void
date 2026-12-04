@@ -18,25 +18,6 @@ export function detectPM(): PM {
   return 'npm';
 }
 
-export function pmInstall(pm: PM): ReadonlyArray<string> {
-  // Scaffolding changes package.json, so CI's default frozen install cannot
-  // be used until the initializer has generated the final lockfile.
-  return pm === 'pnpm' ? [pm, 'install', '--no-frozen-lockfile'] : [pm, 'install'];
-}
-
-export function pmExec(pm: PM): ReadonlyArray<string> {
-  switch (pm) {
-    case 'npm':
-      return ['npx'];
-    case 'pnpm':
-      return ['pnpm', 'exec'];
-    case 'yarn':
-      return ['yarn', 'exec'];
-    case 'bun':
-      return ['bunx'];
-  }
-}
-
 function isYarnClassic(userAgent = process.env.npm_config_user_agent): boolean {
   return /^yarn\/1(?:\.|$)/.test(userAgent ?? '');
 }
@@ -89,7 +70,7 @@ export function runVoidInit(
   });
 }
 
-export function run(
+function run(
   argv: ReadonlyArray<string>,
   cwd?: string,
   env: NodeJS.ProcessEnv = {},
