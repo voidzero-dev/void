@@ -5,9 +5,9 @@
  */
 import { assertTarPath } from './tar.ts';
 
-export const SECURITY_FOCUS_MAX_FILES = 400;
-export const SECURITY_FOCUS_MAX_BYTES = 2 * 1024 * 1024;
-export const SECURITY_FILE_MAX_BYTES = 256 * 1024;
+const SECURITY_FOCUS_MAX_FILES = 400;
+const SECURITY_FOCUS_MAX_BYTES = 2 * 1024 * 1024;
+const SECURITY_FILE_MAX_BYTES = 256 * 1024;
 /** A backlog longer than this is cut (oldest kept): it is drained 400 files a scan. */
 export const SECURITY_BACKLOG_MAX_PATHS = 50_000;
 

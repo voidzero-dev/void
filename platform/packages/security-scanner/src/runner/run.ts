@@ -22,7 +22,7 @@ import { createFsTools } from './tools/fs.ts';
 import { writeWhole } from './util.ts';
 import { validateFindingsValue } from './validate-findings.ts';
 
-export const RUNNER_VERSION = 'runner/1';
+const RUNNER_VERSION = 'runner/1';
 
 export type RunScanOptions = {
   /** The real directory that stands for `/scan`. */

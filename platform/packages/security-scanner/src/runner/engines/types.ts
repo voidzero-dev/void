@@ -3,7 +3,7 @@
 
 import type { ScanReport } from '../report.ts';
 
-export type SessionPhase = 'hunt' | 'verify';
+type SessionPhase = 'hunt' | 'verify';
 
 /** A tool one session adds to the scan tools (M30: `copy_request` in verify sessions). */
 export type SessionTool = {

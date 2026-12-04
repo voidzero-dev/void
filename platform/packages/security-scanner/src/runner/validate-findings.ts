@@ -23,7 +23,7 @@ import type {
   VerdictSource,
 } from './report.ts';
 
-export type ValidationErrorKind = 'too_large' | 'not_json' | 'too_many_records' | 'shape';
+type ValidationErrorKind = 'too_large' | 'not_json' | 'too_many_records' | 'shape';
 
 export type ValidationResult =
   | { ok: true; report: ScanReport }

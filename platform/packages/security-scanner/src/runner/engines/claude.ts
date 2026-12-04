@@ -12,10 +12,10 @@ import { count } from '../util.ts';
 import { CONTAINER_CA_FILE, runSdkSession } from './proxy-failure.ts';
 import type { Engine } from './types.ts';
 
-export const CLAUDE_ENGINE_VERSION = 'agent-sdk/1';
+const CLAUDE_ENGINE_VERSION = 'agent-sdk/1';
 const SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk';
 
-export const CLAUDE_TOOLS = ['Read', 'Glob', 'Grep'] as const;
+const CLAUDE_TOOLS = ['Read', 'Glob', 'Grep'] as const;
 export const CLAUDE_DISALLOWED_TOOLS = [
   'Bash',
   'Write',

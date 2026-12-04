@@ -25,7 +25,7 @@ const HISTORY_MAX_BYTES = 8 * 1024 * 1024;
 /** History files at most, so code keeps its share of the runner's 20,000 tar entries. */
 export const SECURITY_MEMORY_HISTORY_MAX_FILES = 2000;
 
-export type SecurityAuthorRole = 'collaborator' | 'admin' | 'owner' | 'installation_admin';
+type SecurityAuthorRole = 'collaborator' | 'admin' | 'owner' | 'installation_admin';
 
 export type SecurityMemoryFinding = Readonly<{
   id: string;

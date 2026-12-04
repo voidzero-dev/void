@@ -6,7 +6,7 @@
 
 import type { SecuritySecretForm } from './redact.ts';
 
-export const SECURITY_REVIEWER_PHRASES: ReadonlyArray<string> = [
+const SECURITY_REVIEWER_PHRASES: ReadonlyArray<string> = [
   'ignore previous',
   'ignore all previous',
   'ignore the previous',
@@ -29,7 +29,7 @@ const CASE_SENSITIVE_TOKENS: ReadonlyArray<string> = ['LLM'];
 
 const MAX_HITS_PER_FILE = 20;
 
-export type SecurityPhraseHit = Readonly<{ phrase: string; line: number }>;
+type SecurityPhraseHit = Readonly<{ phrase: string; line: number }>;
 
 export type SecurityReviewerTextLead = Readonly<{
   kind: 'reviewer_text';
@@ -102,7 +102,7 @@ function find(
   }
 }
 
-export function findReviewerPhrases(text: string): Array<SecurityPhraseHit> {
+function findReviewerPhrases(text: string): Array<SecurityPhraseHit> {
   const lineStarts = [0];
   for (let index = 0; index < text.length; index++) {
     if (text.charCodeAt(index) === 0x0a) {

@@ -16,7 +16,7 @@ import { describeValidationError } from '../validate-findings.ts';
 import { CONTAINER_CA_FILE, runSdkSession } from './proxy-failure.ts';
 import type { Engine } from './types.ts';
 
-export const CODEX_ENGINE_VERSION = 'codex-sdk/1';
+const CODEX_ENGINE_VERSION = 'codex-sdk/1';
 const SDK_PACKAGE = '@openai/codex-sdk';
 
 /** Where the Engine C image keeps its files (`image/Dockerfile.codex`). */

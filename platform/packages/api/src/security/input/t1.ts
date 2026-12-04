@@ -49,7 +49,7 @@ export type SecurityT1Start =
   | SecurityT1Fallback;
 
 /** A full or short hex commit id: nothing else goes into a GitHub URL. */
-export function isCommitSha(value: string | null): value is string {
+function isCommitSha(value: string | null): value is string {
   if (value === null || value.length < 7 || value.length > 64) {
     return false;
   }
@@ -113,7 +113,7 @@ export type SecurityRepoFile = Readonly<{ sha256: string; size: number }>;
 export type SecurityRepoIndex = ReadonlyMap<string, SecurityRepoFile>;
 
 /** A lockfile bigger than this is not read (T1); its packages stay unverified. */
-export const SECURITY_LOCKFILE_MAX_BYTES = 32 * 1024 * 1024;
+const SECURITY_LOCKFILE_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The lockfile nearest the project's folder, walking up to the repo root. */
 export function pickSecurityLockfile(repo: SecurityRepoIndex, root: string): string | null {
@@ -307,7 +307,7 @@ export function securityRepoRank(path: string): number {
   return 2;
 }
 
-export type SecurityRepoRead = Readonly<{
+type SecurityRepoRead = Readonly<{
   repoPath: string;
   inputPath: string;
   sha256: string;

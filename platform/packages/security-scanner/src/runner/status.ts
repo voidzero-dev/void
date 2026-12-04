@@ -6,10 +6,10 @@ import type { EngineId, SessionOutcome, StopReason } from './engines/types.ts';
 import type { ScanReport } from './report.ts';
 import { describeValidationError, validateFindingsValue } from './validate-findings.ts';
 
-export type RunnerScanStatus = 'succeeded' | 'incomplete' | 'failed' | 'refused' | 'timed_out';
+type RunnerScanStatus = 'succeeded' | 'incomplete' | 'failed' | 'refused' | 'timed_out';
 
 /** `security_scans.status_reason` for the statuses the runner can end in. */
-export type RunnerStatusReason =
+type RunnerStatusReason =
   | 'bad_output'
   | 'infrastructure'
   | 'credits'

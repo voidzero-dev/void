@@ -58,7 +58,7 @@ function lineValue(value: unknown): unknown {
 }
 
 // oxlint-disable-next-line quality/no-unknown-returns -- Repairs raw model output; the strict report validator checks the result.
-export function coerceReport(value: unknown): unknown {
+function coerceReport(value: unknown): unknown {
   if (!isPlain(value)) {
     return value;
   }

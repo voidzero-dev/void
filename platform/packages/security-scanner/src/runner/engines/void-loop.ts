@@ -13,7 +13,7 @@ import { describeValidationError } from '../validate-findings.ts';
 import { emptyStats } from './types.ts';
 import type { Engine, SessionOutcome, SessionSpec } from './types.ts';
 
-export const VOID_LOOP_VERSION = 'void-loop/1';
+const VOID_LOOP_VERSION = 'void-loop/1';
 export const MODEL_BASE_URL = 'http://model.void.internal';
 
 export type VoidLoopOptions = {

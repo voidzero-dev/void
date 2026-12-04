@@ -6,18 +6,18 @@ import type { EngineId } from './engines/types.ts';
 import { SCAN_INPUT_LIMITS } from './limits.ts';
 import { relativePathProblem } from './validate-findings.ts';
 
-export const TASK_TIERS = ['source_diff', 'built_diff', 'full'] as const;
-export type TaskTier = (typeof TASK_TIERS)[number];
+const TASK_TIERS = ['source_diff', 'built_diff', 'full'] as const;
+type TaskTier = (typeof TASK_TIERS)[number];
 
 /**
  * `deploy_diff`: the per-deploy profile. `standard`: scheduled full sweeps (M25), one
  * hunt session per focus area. A profile this runner does not know runs as
  * `deploy_diff`, so a newer API never fails an older image.
  */
-export const TASK_PROFILES = ['deploy_diff', 'standard'] as const;
-export type TaskProfile = (typeof TASK_PROFILES)[number];
+const TASK_PROFILES = ['deploy_diff', 'standard'] as const;
+type TaskProfile = (typeof TASK_PROFILES)[number];
 
-export const TASK_ENGINES = [
+const TASK_ENGINES = [
   'void_loop',
   'agent_sdk',
   'codex_sdk',

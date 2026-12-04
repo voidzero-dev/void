@@ -262,7 +262,7 @@ function readPaxRecords(data: Uint8Array): PaxRecords {
 }
 
 /** Splits a tar path into clean segments, or refuses it. */
-export function safeSegments(rawName: string, isDir: boolean): Array<string> {
+function safeSegments(rawName: string, isDir: boolean): Array<string> {
   let name = rawName;
   while (name.startsWith('./')) {
     name = name.slice(2);

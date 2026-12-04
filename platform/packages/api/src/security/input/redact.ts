@@ -7,9 +7,9 @@
 
 export type SecuritySecret = Readonly<{ name: string; value: string }>;
 
-export const SECURITY_REDACT_MIN_LENGTH = 8;
+const SECURITY_REDACT_MIN_LENGTH = 8;
 
-export function isRedactableSecret(value: string): boolean {
+function isRedactableSecret(value: string): boolean {
   if (value.length < SECURITY_REDACT_MIN_LENGTH) {
     return false;
   }

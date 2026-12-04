@@ -18,14 +18,14 @@ import { runtimeCopyStoreName } from './runtime-copy-names.ts';
 import { COPY_ENTRY_MODULE_NAME } from './runtime-copy-sources.ts';
 
 /** Engines whose verify sessions can send requests to the copy (Engine B's own tool loop). */
-export const SECURITY_RUNTIME_COPY_ENGINES: ReadonlySet<SecurityEngine> = new Set(['void_loop']);
+const SECURITY_RUNTIME_COPY_ENGINES: ReadonlySet<SecurityEngine> = new Set(['void_loop']);
 
 /** Name words that make a text var a secret in the copy (its value is replaced). */
 const SECRET_WORDS = ['SECRET', 'KEY', 'TOKEN', 'PASSWORD', 'CREDENTIAL', 'PRIVATE'] as const;
 
 export const SECURITY_COPY_FAKE_PREFIX = 'void-copy-fake-';
 
-export type SecurityCopyStore = Readonly<{
+type SecurityCopyStore = Readonly<{
   kind: 'd1' | 'kv' | 'r2';
   binding: string;
   name: string;
@@ -50,7 +50,7 @@ export type SecurityCopyPlan = Readonly<{
   compatibilityFlags: ReadonlyArray<string>;
 }>;
 
-export function looksSecretName(name: string): boolean {
+function looksSecretName(name: string): boolean {
   const upper = name.toUpperCase();
   return SECRET_WORDS.some((word) => upper.includes(word));
 }

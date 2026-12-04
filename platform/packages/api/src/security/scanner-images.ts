@@ -52,7 +52,7 @@ function isHex(value: string): boolean {
   return true;
 }
 
-export function isImageDigest(value: unknown): value is string {
+function isImageDigest(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.startsWith('sha256:') &&
@@ -80,7 +80,7 @@ function isRepositoryPart(value: string): boolean {
 }
 
 /** `ghcr.io/<owner>/<name>`: the only source registry the copy reads. */
-export function isGhcrRepository(value: unknown): value is string {
+function isGhcrRepository(value: unknown): value is string {
   if (typeof value !== 'string') {
     return false;
   }
@@ -89,9 +89,7 @@ export function isGhcrRepository(value: unknown): value is string {
 }
 
 /** Parses the release pins. A malformed entry is a build error, not a silent null. */
-export function parseSecurityScannerImagePins(
-  value: unknown,
-): ReadonlyArray<SecurityScannerImagePin> {
+function parseSecurityScannerImagePins(value: unknown): ReadonlyArray<SecurityScannerImagePin> {
   const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
   return SECURITY_IMAGE_ENGINES.map((engine) => {
     const entry = record[engine];

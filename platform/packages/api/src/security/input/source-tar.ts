@@ -16,7 +16,7 @@ export type SourceTarballLimits = Readonly<{
   maxBytes: number;
 }>;
 
-export type SourceTarballEntry = Readonly<{ path: string; size: number }>;
+type SourceTarballEntry = Readonly<{ path: string; size: number }>;
 
 /** Per regular file: a sink for its chunks (then `null`), or `null` to skip it. */
 export type SourceTarballVisitor = (
@@ -163,7 +163,7 @@ function paxRecords(data: Uint8Array): PaxFields {
 }
 
 /** The path inside the repository (top folder cut off), or `null` when it is unsafe. */
-export function sourceTarballPath(name: string): string | null {
+function sourceTarballPath(name: string): string | null {
   if (name.startsWith('/')) {
     return null;
   }

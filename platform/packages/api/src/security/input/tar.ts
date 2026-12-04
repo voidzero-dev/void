@@ -14,7 +14,7 @@ const encoder = new TextEncoder();
 /** `data` as text is encoded (UTF-8) only when the entry is written. */
 export type TarEntry = Readonly<{ path: string; data: Uint8Array | string }>;
 
-export class TarPathError extends Error {}
+class TarPathError extends Error {}
 
 /** Throws unless the runner would accept `path` as a file name. */
 export function assertTarPath(path: string): void {
