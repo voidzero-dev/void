@@ -202,10 +202,46 @@ function bindingsFromOutput(
       case 'ai':
       case 'browser':
       case 'images':
+      case 'media':
         bindings.push({ name, type: value.type });
+        break;
+      case 'ai-search':
+        bindings.push({ name, type: 'ai_search', instance_name: requiredString(value.name, name) });
+        break;
+      case 'ai-search-namespace':
+      case 'artifacts':
+        bindings.push({
+          name,
+          type: value.type.replaceAll('-', '_'),
+          namespace: requiredString(value.namespace, name),
+        });
+        break;
+      case 'flagship':
+        bindings.push({ name, type: 'flagship', app_id: requiredString(value.id, name) });
         break;
       case 'hyperdrive':
         bindings.push({ name, type: 'hyperdrive', id: requiredString(value.id, name) });
+        break;
+      case 'k2':
+        bindings.push({ name, type: 'k2', stream: requiredString(value.id, name) });
+        break;
+      case 'mtls-certificate':
+        bindings.push({
+          name,
+          type: 'mtls_certificate',
+          certificate_id: requiredString(value.id, name),
+        });
+        break;
+      case 'secrets-store-secret':
+        bindings.push({
+          name,
+          type: 'secrets_store_secret',
+          store_id: requiredString(value.storeId, name),
+          secret_name: requiredString(value.secretName, name),
+        });
+        break;
+      case 'vpc-service':
+        bindings.push({ name, type: 'vpc_service', service_id: requiredString(value.id, name) });
         break;
       case 'worker':
         bindings.push({
