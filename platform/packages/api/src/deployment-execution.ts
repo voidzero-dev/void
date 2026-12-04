@@ -20,11 +20,7 @@ import { isAdminSuspended } from './suspension.ts';
 import type { DeployEvent, DeployManifest } from './types.ts';
 import { listR2Objects, r2WorkerModule } from './worker-upload.ts';
 import type { WorkerModule } from './worker-upload.ts';
-export type {
-  DeploymentInput,
-  DeploymentOperation,
-  DeploymentProgress,
-} from './deployment-operation-types.ts';
+export type { DeploymentInput, DeploymentOperation } from './deployment-operation-types.ts';
 
 // Queue invocations have a 15-minute wall-clock limit. Recovery starts after
 // that invocation is gone, and never repeats its provider writes or SQL.

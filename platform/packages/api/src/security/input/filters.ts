@@ -10,7 +10,7 @@
  * Never drop first-party code because it looks minified.
  */
 
-export { securityInputFilter, type SecurityInputFilter } from '@void/platform/security-local-check';
+export { securityInputFilter } from '@void/platform/security-local-check';
 
 /** Binary content: a NUL byte in the first 8 KiB, or text that is not UTF-8. */
 export function looksBinary(text: string): boolean {

@@ -16,13 +16,10 @@ import type { SecurityLockfileIndex } from '@void/platform/security-lockfile';
 
 export {
   packageNameOfPath,
-  parsePackageLock,
-  parsePnpmLock,
   parseSecurityLockfile,
   parseSecurityPackageClaims,
   SECURITY_LOCKFILE_NAMES,
   type SecurityLockfileIndex,
-  type SecurityPackageSource,
 } from '@void/platform/security-lockfile';
 
 export type SecurityThirdParty = 'first_party' | 'registry' | 'unverified';
