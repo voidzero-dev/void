@@ -5318,6 +5318,62 @@ describe('Cloudflare version activation', () => {
     expect(sleep).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps probing a staged candidate while the version override still reaches the previous version', async () => {
+    const runWrangler = runner();
+    const fetcher = vi.fn(async () =>
+      Response.json({ ready: true, versionId: fetcher.mock.calls.length <= 8 ? CURRENT : NEXT }),
+    );
+    const result = await activateCloudflareVersion({
+      runWrangler,
+      verifyUploader: () => true,
+      workerName: 'private-app',
+      requireVersionMetadata: true,
+      message: encodeCloudflareVersionMessage([], customDomainTriggers('app.example.com')),
+      fetch: fetcher,
+      sleep: async () => {},
+    });
+    expect(result).toMatchObject({ ok: true, versionId: NEXT });
+    expect(fetcher).toHaveBeenCalledTimes(9);
+    const deployments = runWrangler.mock.calls.filter(
+      ([args]) => args[0] === 'versions' && args[1] === 'deploy',
+    );
+    expect(deployments.at(-1)?.[0]).toContain(`${NEXT}@100`);
+  });
+
+  it('bounds a staged readiness wait by elapsed time and restores the previous version', async () => {
+    const runWrangler = runner();
+    let time = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => time);
+    let probes = 0;
+    try {
+      const result = await activateCloudflareVersion({
+        runWrangler,
+        verifyUploader: () => true,
+        workerName: 'private-app',
+        requireVersionMetadata: true,
+        message: encodeCloudflareVersionMessage([], customDomainTriggers('app.example.com')),
+        sleep: async (milliseconds) => {
+          time += milliseconds;
+        },
+        fetch: async () => {
+          probes++;
+          time += 10_000;
+          return Response.json({ ready: true, versionId: CURRENT });
+        },
+      });
+      expect(result).toMatchObject({ ok: false, reason: 'readiness-failed' });
+      expect(probes).toBeLessThanOrEqual(6);
+      expect(time).toBeLessThanOrEqual(70_000);
+      const deployments = runWrangler.mock.calls.filter(
+        ([args]) => args[0] === 'versions' && args[1] === 'deploy',
+      );
+      expect(deployments.some(([args]) => args.includes(`${NEXT}@100`))).toBe(false);
+      expect(deployments.at(-1)?.[0]).toContain(`${CURRENT}@100`);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each(['missing', 'stable', 'wrong-version', 'access-denied', 'atomic'])(
     'fails closed for a binding-preserving handoff without a usable preview (%s)',
     async (scenario) => {

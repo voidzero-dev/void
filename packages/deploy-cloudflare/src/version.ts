@@ -1892,8 +1892,11 @@ async function activateCloudflareVersionWithSecretsFile(
         stagedVersionOverride ? versionId : undefined,
         options.fetch ?? globalThis.fetch,
         options.sleep ?? delay,
-        options.readinessAttempts ?? 6,
-        Number.POSITIVE_INFINITY,
+        // Cloudflare can keep routing a version override to the previous version for several
+        // seconds after the 0% staging deployment. The staged candidate serves no production
+        // traffic, so give it the same bounded window as a first deploy's preview.
+        options.readinessAttempts ?? (stagedVersionOverride ? 30 : 6),
+        stagedVersionOverride ? 60_000 : Number.POSITIVE_INFINITY,
         options.requireVersionMetadata ? versionId : undefined,
       );
     options.onProgress?.('Waiting for the Worker to become ready...');
