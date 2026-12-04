@@ -437,18 +437,8 @@ async function runConnect(
   printSuccess('Database connected.');
 }
 
-/**
- * Prepare `.void/better-auth-schema.ts` and return it for Drizzle Kit's schema
- * input when auth is enabled (`prepareProject` removes any stale file when off).
- */
-async function prepareAdditionalAuthSchemas(root: string): Promise<Array<string> | undefined> {
-  const { prepareProject } = await import('../codegen/prepare.ts');
-  await prepareProject(root);
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-  return existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
-}
-
 async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
+  const { prepareAdditionalAuthSchemas } = await import('../codegen/prepare.ts');
   const additionalSchemas = await prepareAdditionalAuthSchemas(root);
 
   // Drizzle Kit prints the result itself. It exits 0 after a write, no changes, an abort and some errors, so Void adds no success line.
@@ -471,12 +461,15 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
+  const { prepareProject } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
 
   // Generate the auth schema, then include those tables in Drizzle Kit's schema input. This makes
   // Better Auth tables ordinary, reviewable migration SQL instead of a deploy-time
   // side effect. `prepareProject` removes a stale file when auth is no longer enabled.
-  const additionalSchemas = await prepareAdditionalAuthSchemas(root);
+  await prepareProject(root);
+  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
+  const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
 
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
     additionalSchemas,

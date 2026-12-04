@@ -388,6 +388,36 @@ describe('void db drizzle-kit subprocesses', () => {
     );
   });
 
+  it.each([false, true])(
+    'pushes a SvelteKit schema with a HEAD endpoint (inferred auth: %s)',
+    async (auth) => {
+      const root = createDrizzleProjectRoot();
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ dependencies: { '@sveltejs/kit': '*' } }),
+      );
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+      mkdirSync(join(root, 'src/db'), { recursive: true });
+      writeFileSync(join(root, 'src/db/schema.ts'), 'export const users = {};');
+      mkdirSync(join(root, 'src/routes/health'), { recursive: true });
+      writeFileSync(
+        join(root, 'src/routes/health/+server.ts'),
+        [
+          ...(auth ? ["import { getUser } from 'void/auth';"] : []),
+          auth
+            ? 'export const HEAD = () => new Response(null, { status: getUser() ? 200 : 401 });'
+            : 'export const HEAD = () => new Response(null);',
+        ].join('\n'),
+      );
+      await runDbCommand(root, { action: 'push' });
+      const generated = JSON.parse(readFileSync(join(root, '.void/drizzle.config.json'), 'utf8'));
+      expect(generated.schema).toEqual(
+        auth ? ['./src/db/schema.ts', './.void/better-auth-schema.ts'] : './src/db/schema.ts',
+      );
+      expect(mockExecFileSync).toHaveBeenCalledOnce();
+    },
+  );
+
   it('includes generated Better Auth tables in PostgreSQL push', async () => {
     const root = createDrizzleProjectRoot();
     writeFileSync(
@@ -408,6 +438,46 @@ describe('void db drizzle-kit subprocesses', () => {
 
     expect(mockExecFileSync).toHaveBeenCalledOnce();
     expect(seenSchema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
+  });
+
+  it('refreshes database aliases and removes stale auth files on push', async () => {
+    const root = createDrizzleProjectRoot();
+    const outDir = join(root, '.void');
+    mkdirSync(outDir);
+    writeFileSync(join(outDir, 'routes.d.ts'), 'export {};');
+    const staleFiles = ['auth.d.ts', 'better-auth-db.ts', 'better-auth-schema.ts'];
+    for (const file of staleFiles) {
+      writeFileSync(join(outDir, file), '');
+    }
+    const tsconfig = join(outDir, 'tsconfig.json');
+    writeFileSync(
+      tsconfig,
+      JSON.stringify({
+        files: ['routes.d.ts', 'auth.d.ts'],
+        compilerOptions: {
+          paths: { 'void/routes': ['./routes.d.ts'], '@auth-schema': ['./better-auth-schema.ts'] },
+        },
+      }),
+    );
+    rmSync(join(root, 'db/schema.ts'));
+    mkdirSync(join(root, 'db/schema'));
+    writeFileSync(join(root, 'db/schema/index.ts'), 'export const users = {};');
+
+    await runDbCommand(root, { action: 'push' });
+
+    expect(JSON.parse(readFileSync(tsconfig, 'utf8'))).toEqual({
+      files: ['routes.d.ts'],
+      compilerOptions: {
+        paths: {
+          'void/routes': ['./routes.d.ts'],
+          '@schema': ['../db/schema/index.ts'],
+          '@schema/*': ['../db/schema/*'],
+        },
+      },
+    });
+    for (const file of staleFiles) {
+      expect(existsSync(join(outDir, file))).toBe(false);
+    }
   });
 
   it('stops before running drizzle-kit push when auth.ts fails to load', async () => {

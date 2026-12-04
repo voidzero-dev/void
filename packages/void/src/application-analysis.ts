@@ -88,19 +88,17 @@ export async function getNativeWorkerSourceFiles(
   ];
 }
 
-/**
- * Discover application source features once for a consumer's environment.
- * Resource ids, generated provider configuration and migration history remain
- * the responsibility of the target consuming this analysis.
- */
-export function analyzeApplicationSync(
+/** Infer bindings from app sources without validating route handlers or collecting migrations. */
+export function analyzeApplicationBindings(
   root: string,
-  options: { config: VoidConfig; environment?: RouteEnvironment },
-): ApplicationAnalysis {
+  options: { config: VoidConfig; environment?: RouteEnvironment; hasWorkflows?: boolean },
+): Pick<
+  ApplicationAnalysis,
+  'paths' | 'framework' | 'bindings' | 'authConfigPath' | 'authEnabled'
+> {
   const { config, environment } = options;
   const paths = resolveProjectPaths(root, config);
   const framework = detectFramework(root);
-  const workflows = scanWorkflowModules(root);
   const scanDirs = config.inference?.scanDirs ?? (framework ? FRAMEWORK_SCAN_DIRS : undefined);
   const inferred = inferProjectBindings(
     root,
@@ -109,7 +107,7 @@ export function analyzeApplicationSync(
       environment,
       filterPages: !framework,
       bindings: config.inference?.bindings,
-      hasWorkflows: workflows.length > 0,
+      hasWorkflows: options.hasWorkflows,
     },
     scanDirs,
   );
@@ -120,6 +118,24 @@ export function analyzeApplicationSync(
     needsAuth: authEnabled,
     needsSandbox: inferred.needsSandbox || isSandboxEnabled(config),
   };
+  return { paths, framework, bindings, authConfigPath, authEnabled };
+}
+
+/**
+ * Discover application source features once for a consumer's environment.
+ * Resource ids, generated provider configuration and migration history remain
+ * the responsibility of the target consuming this analysis.
+ */
+export function analyzeApplicationSync(
+  root: string,
+  options: { config: VoidConfig; environment?: RouteEnvironment },
+): ApplicationAnalysis {
+  const { config, environment } = options;
+  const workflows = scanWorkflowModules(root);
+  const { paths, framework, bindings, authConfigPath, authEnabled } = analyzeApplicationBindings(
+    root,
+    { ...options, hasWorkflows: workflows.length > 0 },
+  );
   const dialect = getDatabaseDialect(config);
   const migrations = collectMigrations(paths.migrationsDir);
   const jobs = scanJobsSync(paths.cronsDir);
