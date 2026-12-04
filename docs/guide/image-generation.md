@@ -28,7 +28,7 @@ export const GET = defineHandler((c) => {
 });
 ```
 
-Open `/badge.png?label=Preview` to see a 320 × 64 badge that reads “Preview”. The [`html` tag](../reference/api/html.md) escapes the label, so text like `<Preview>` appears as written. For a social preview, use [`OgImageResponse`](./og-images.md) to get the standard 1200 × 630 size.
+Open `/badge.png?label=Preview` to see a 320 × 64 badge that reads “Preview”. The [`html` tag](../reference/api/html.md) escapes the label, so text like `<Preview>` appears as written. For a social preview, use [`OgImageResponse`](./og-images.md) to get the standard 1200 × 630 size. To show a generated image on a page, pass its route to [`Image`](./image-optimization.md#generated-images).
 
 ## Rendering with JSX {#jsx-types}
 

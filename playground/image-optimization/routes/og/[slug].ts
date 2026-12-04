@@ -1,16 +1,16 @@
 import { defineHandler } from 'void';
 import { html } from 'void/html';
 import { OgImageResponse } from 'void/image';
-import { cards, OG_SIZE } from '../../src/cards.ts';
-import type { CardSlug } from '../../src/cards.ts';
+import { cardImage, cards, isCard } from '../../src/cards.ts';
 
 export const GET = defineHandler((c) => {
   const slug = c.req.param('slug') ?? '';
   // An unknown slug is a 404, so the optimizer has nothing to render or cache for it.
-  if (!Object.hasOwn(cards, slug)) {
+  if (!isCard(slug)) {
     return c.notFound();
   }
-  const card = cards[slug as CardSlug];
+  const card = cards[slug];
+  const { width, height } = cardImage(slug);
   return new OgImageResponse(
     html`<article
       style="display: flex; flex-direction: column; justify-content: center; gap: 28px;
@@ -21,6 +21,6 @@ export const GET = defineHandler((c) => {
       <div style="font-size: 76px; font-weight: 700; line-height: 1.1">${card.title}</div>
       <div style="font-size: 34px; opacity: 0.75">${card.author}</div>
     </article>`,
-    OG_SIZE,
+    { width, height },
   );
 });

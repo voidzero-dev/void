@@ -317,6 +317,93 @@ The import is a `StaticImageData` object, `{ src, width, height }`. `Image` take
 
 Imported images get a content hash in their file name, so optimized versions are cached with `Cache-Control: public, max-age=315360000, immutable`. An import without `?image` keeps Vite's default behavior and returns the URL string. Unlike other asset imports, `?image` imports are never inlined as data URLs.
 
+### Generated images
+
+A route that returns an [`ImageResponse`](./image-generation.md) is a local image too. `Image` needs the size the route renders, so describe the image once, with its URL and size, in a module that the route and your pages both import:
+
+```ts
+// src/cards.ts
+export const cards = {
+  lake: { title: 'A cabin by the lake' },
+  dawn: { title: 'Mountains at dawn' },
+};
+
+export type CardSlug = keyof typeof cards;
+
+export const isCard = (slug: string): slug is CardSlug => Object.hasOwn(cards, slug);
+
+export function cardImage(slug: CardSlug) {
+  return { src: `/og/${slug}`, width: 1200, height: 630 };
+}
+```
+
+The route renders at that size:
+
+```ts
+// routes/og/[slug].ts
+import { defineHandler } from 'void';
+import { html } from 'void/html';
+import { OgImageResponse } from 'void/image';
+import { cardImage, cards, isCard } from '../../src/cards.ts';
+
+export const GET = defineHandler((c) => {
+  const slug = c.req.param('slug') ?? '';
+  if (!isCard(slug)) {
+    return c.notFound();
+  }
+  const { width, height } = cardImage(slug);
+  return new OgImageResponse(html`<h1>${cards[slug].title}</h1>`, { width, height });
+});
+```
+
+A page passes the same object as `src`:
+
+::: code-group
+
+```tsx [React]
+import { Image } from '@void/react';
+import { cardImage } from '../src/cards.ts';
+
+export default function Home() {
+  return <Image src={cardImage('lake')} alt="A cabin by the lake" width={600} />;
+}
+```
+
+```vue [Vue]
+<script setup lang="ts">
+import { Image } from '@void/vue';
+import { cardImage } from '../src/cards.ts';
+</script>
+
+<template>
+  <Image :src="cardImage('lake')" alt="A cabin by the lake" :width="600" />
+</template>
+```
+
+```svelte [Svelte]
+<script lang="ts">
+import { Image } from '@void/svelte';
+import { cardImage } from '../src/cards.ts';
+</script>
+
+<Image src={cardImage('lake')} alt="A cabin by the lake" width={600} />
+```
+
+```tsx [Solid]
+import { Image } from '@void/solid';
+import { cardImage } from '../src/cards.ts';
+
+export default function Home() {
+  return <Image src={cardImage('lake')} alt="A cabin by the lake" width={600} />;
+}
+```
+
+:::
+
+`Image` reads the size from the object, as it does for an [imported file](#imported-files). With `width={600}`, the 1200 × 630 card is shown at 600 × 315. Images are never enlarged, so show a generated image at half the size it renders at, or smaller, to keep it sharp on high-density screens.
+
+`OgImageResponse` sends `Cache-Control: public, max-age=86400`, so the route renders once for every width and format. With `ImageResponse`, set that header in the route; see [Caching](#caching).
+
 ## Remote Images
 
 Allow each remote source in [`images.remotePatterns`](../reference/config.md#images). Then pass the absolute URL with `width` and `height`:

@@ -1,10 +1,11 @@
 import { getImageProps, Image } from '@void/react';
 import { useState } from 'react';
-import { BADGE_SIZE, badgeLabels, cards, OG_SIZE } from '../../src/cards.ts';
+import { badgeImage, badgeLabels, cardImage, cards } from '../../src/cards.ts';
 import type { BadgeLabel } from '../../src/cards.ts';
 import { Demo, Preview } from '../../src/demo.tsx';
 
-const card = { src: '/og/lake', alt: `${cards.lake.title} by ${cards.lake.author}`, ...OG_SIZE };
+// The object carries the card's size, so no width or height is repeated here.
+const card = { src: cardImage('lake'), alt: `${cards.lake.title} by ${cards.lake.author}` };
 
 export default function GeneratedImages() {
   const [label, setLabel] = useState<BadgeLabel>(badgeLabels[0]);
@@ -17,7 +18,7 @@ export default function GeneratedImages() {
     setResult('Requesting the card…');
     try {
       const responses = await Promise.all(
-        [props.src, card.src].map(async (url) => {
+        [props.src, card.src.src].map(async (url) => {
           const response = await fetch(url);
           const bytes = (await response.arrayBuffer()).byteLength;
           const cache = response.headers.get('x-void-image-cache');
@@ -57,7 +58,7 @@ export default function GeneratedImages() {
         <Image {...card} unoptimized />
       </Preview>
       <Preview key={label} label={`Badge from /badge/${label}`}>
-        <Image src={`/badge/${label}`} alt={`${label} badge`} {...BADGE_SIZE} />
+        <Image src={badgeImage(label)} alt={`${label} badge`} width={320} />
       </Preview>
     </Demo>
   );
