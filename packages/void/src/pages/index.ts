@@ -19,8 +19,6 @@ export type { PagesClientExtension } from './client-extensions.ts';
 export type { PagesPluginOptions, PrefetchConfig } from './plugin.ts';
 export { resolveStaticPageDataBuildOptions } from './static-data.ts';
 export type { StaticPageDataBuildOptions } from './static-data.ts';
-export { generateWebMcpClientCode, navigateToolPages } from './webmcp-codegen.ts';
-export type { WebMcpConfig } from './webmcp-codegen.ts';
 export { serializePageData } from './serialize.ts';
 export { resolvePagesDir } from '../project-paths.ts';
 

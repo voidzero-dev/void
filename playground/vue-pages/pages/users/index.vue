@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import { Link, Form, useAgentTool, useForm } from '@void/vue';
+import { Link, Form, useForm } from '@void/vue';
+import { useAgentTool, useFormTool } from '@void/webmcp/vue';
 import type { Props } from './index.server.ts';
 
 const props = defineProps<Props>();
 
-const form = useForm(
-  '/users',
-  { name: '', email: '' },
-  {
-    tool: {
-      name: 'add_user',
-      description: 'Add a person to the user directory. Use when the user asks to add someone.',
-    },
-  },
-);
+const form = useForm('/users', { name: '', email: '' });
+useFormTool(form, {
+  name: 'add_user',
+  description: 'Add a person to the user directory. Use when the user asks to add someone.',
+});
 useAgentTool({
   name: 'list_users',
   description:

@@ -5,7 +5,6 @@ import type { Plugin } from 'vite';
 import {
   createPagesPlugin,
   generateComponentManifest,
-  generateWebMcpClientCode,
   resolveEffectiveLayoutChain,
   resolvePrefetchConfig,
 } from 'void/pages';
@@ -48,14 +47,12 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
       return generateRendererModule(scan, pagesDir, isDev);
     },
     generateClient(scan, staticPageData) {
-      return (
-        generateClientEntry(
-          scan,
-          pagesDir,
-          options?.viewTransitions,
-          options?.prefetch,
-          staticPageData,
-        ) + generateWebMcpClientCode(scan, options?.webmcp)
+      return generateClientEntry(
+        scan,
+        pagesDir,
+        options?.viewTransitions,
+        options?.prefetch,
+        staticPageData,
       );
     },
     async config({ isDev, scan }) {

@@ -1,19 +1,15 @@
 <script lang="ts">
-  import { Link, Form, useAgentTool, useForm } from "@void/svelte";
+  import { Link, Form, useForm } from "@void/svelte";
+  import { useAgentTool, useFormTool } from "@void/webmcp/svelte";
   import type { Props } from "./index.server.ts";
 
   let { users }: Props = $props();
 
-  const form = useForm(
-    "/users",
-    { name: "", email: "" },
-    {
-      tool: {
-        name: "add_user",
-        description: "Add a person to the user directory. Use when the user asks to add someone.",
-      },
-    },
-  );
+  const form = useForm("/users", { name: "", email: "" });
+  useFormTool(form, {
+    name: "add_user",
+    description: "Add a person to the user directory. Use when the user asks to add someone.",
+  });
   useAgentTool({
     name: "list_users",
     description:

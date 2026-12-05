@@ -1,4 +1,4 @@
-import { getContext, onMount, untrack } from 'svelte';
+import { getContext, untrack } from 'svelte';
 import {
   cloneFormValue,
   getValidationErrors,
@@ -7,13 +7,11 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
-  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
 import type {
   FormMethod,
   FormResetOptions,
-  FormToolOptions,
   FormState,
   FormSubmitOptions,
   FormSubmitResult,
@@ -40,12 +38,7 @@ export function useForm<U extends ActionUrl & string>(
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
-  options?: {
-    params?: Record<string, string>;
-    resetOnSuccess?: boolean;
-    throwOnError?: boolean;
-    tool?: FormToolOptions;
-  },
+  options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
 ): FormReturn<Record<string, unknown>> {
   const router = getContext<VoidRouter>('__void_router');
 
@@ -205,20 +198,6 @@ export function useForm(
         pending = false;
       }
     }
-  }
-
-  const tool = options?.tool;
-  if (tool) {
-    onMount(() =>
-      registerFormAgentTool(tool, initialDefaults, {
-        isPending: () => pending,
-        values: () => cloneFormValue(data),
-        fill(values) {
-          Object.assign(data, cloneFormValue(values));
-        },
-        submit: (method: FormMethod) => run(method.toUpperCase()),
-      }),
-    );
   }
 
   return {

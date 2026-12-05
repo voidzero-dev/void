@@ -10,7 +10,6 @@ import { scanPages } from './scan.ts';
 import { resolveStaticPageDataBuildOptions } from './static-data.ts';
 import type { StaticPageDataBuildOptions } from './static-data.ts';
 import type { PageScanResult } from './types.ts';
-import type { WebMcpConfig } from './webmcp-codegen.ts';
 
 const RENDERER_ID = 'virtual:void-pages-renderer';
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
@@ -33,8 +32,6 @@ export type PagesPluginOptions = {
   root?: string;
   viewTransitions?: boolean;
   prefetch?: PrefetchConfig;
-  /** WebMCP tools generated client entries offer to agents in the browser. */
-  webmcp?: WebMcpConfig;
 };
 
 /**

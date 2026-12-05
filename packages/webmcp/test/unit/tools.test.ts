@@ -1,17 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { VoidActionError } from 'void/pages-client';
+import type { FormSubmitResult, VoidRouter } from 'void/pages-client';
 import { z } from 'zod';
-import { VoidActionError } from '../../src/pages/action-result.ts';
-import type { FormSubmitResult } from '../../src/pages/form-presentation.ts';
-import type { PageDefinition } from '../../src/pages/types.ts';
-import { generateWebMcpClientCode, navigateToolPages } from '../../src/pages/webmcp-codegen.ts';
 import {
   createFormAgentTool,
   defineAgentTool,
   isWebMcpSupported,
   registerAgentTool,
   registerNavigateTool,
-} from '../../src/pages/webmcp.ts';
-import type { AgentToolResult, FormToolHost } from '../../src/pages/webmcp.ts';
+} from '../../src/tools.ts';
+import type { AgentToolResult, FormToolHost } from '../../src/tools.ts';
 
 type RegisteredTool = {
   name: string;
@@ -224,7 +222,7 @@ describe('registerAgentTool', () => {
       registerAgentTool({ name: 'blocked', description: 'x', execute: () => 1 });
       await flush();
       expect(error).toHaveBeenCalledWith(
-        '[void] Could not register the agent tool "blocked".',
+        '[@void/webmcp] Could not register the agent tool "blocked".',
         expect.any(Error),
       );
     });
@@ -407,10 +405,11 @@ describe('registerNavigateTool', () => {
     });
     const matchRoute = (path: string) =>
       path === '/' ? 'index' : /^\/users\/[^/]+$/.test(path) ? 'users/[id]' : null;
-    registerNavigateTool({ visit }, matchRoute, [
-      { path: '/', title: 'Home' },
-      { path: '/users/[id]' },
-    ]);
+    registerNavigateTool({
+      router: { visit } as unknown as VoidRouter,
+      pages: [{ path: '/', title: 'Home' }, { path: '/users/[id]' }],
+      matchPage: (pathname) => matchRoute(pathname) !== null,
+    });
     await flush();
     expect(tool('navigate')).toMatchObject({
       annotations: { readOnlyHint: true },
@@ -432,40 +431,5 @@ describe('registerNavigateTool', () => {
       );
     }
     expect(visit).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('WebMCP client code', () => {
-  const page = (pattern: string, metadata?: PageDefinition['metadata']) =>
-    ({ pattern, metadata }) as PageDefinition;
-
-  it('lists pages in page-file route syntax', () => {
-    expect(
-      navigateToolPages({
-        pages: [
-          page('/', { title: 'Home' }),
-          page('/users/:id'),
-          page('/docs/:slug{.+}'),
-          page('/files/*'),
-          page('/users/:id'),
-        ],
-        layouts: [],
-        namedLayouts: [],
-      }),
-    ).toEqual([
-      { path: '/', title: 'Home' },
-      { path: '/users/[id]' },
-      { path: '/docs/[...slug]' },
-      { path: '/files/[...path]' },
-    ]);
-  });
-
-  it('registers the navigate tool only when it is enabled', () => {
-    const scan = { pages: [page('/')], layouts: [], namedLayouts: [] };
-    expect(generateWebMcpClientCode(scan, undefined)).toBe('');
-    expect(generateWebMcpClientCode(scan, { navigate: false })).toBe('');
-    expect(generateWebMcpClientCode(scan, { navigate: true })).toContain(
-      '__voidRegisterNavigateTool(router, matchRoute, [{"path":"/"}]);',
-    );
   });
 });

@@ -674,19 +674,3 @@ export {
   type ClientPageBoundary,
 } from './boundary-client.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
-export {
-  createFormAgentTool,
-  defineAgentTool,
-  isWebMcpSupported,
-  registerAgentTool,
-  registerFormAgentTool,
-  registerNavigateTool,
-  resolveInputSchema,
-  type AgentTool,
-  type AgentToolAnnotations,
-  type AgentToolContext,
-  type AgentToolResult,
-  type FormToolHost,
-  type FormToolOptions,
-  type NavigateToolPage,
-} from './webmcp.ts';

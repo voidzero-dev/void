@@ -313,7 +313,6 @@ export function generateRouteTypes(
     '  type ActionFormBaseOptions = {',
     '    resetOnSuccess?: boolean;',
     '    throwOnError?: boolean;',
-    '    tool?: import("void/pages-client").FormToolOptions;',
     '  };',
     '',
     '  export type ActionFormOptions<U extends string> = ActionFormBaseOptions &',

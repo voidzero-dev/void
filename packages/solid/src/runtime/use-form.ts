@@ -1,4 +1,4 @@
-import { createSignal, createMemo, onCleanup, onMount, useContext } from 'solid-js';
+import { createSignal, createMemo, useContext } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import {
   cloneFormValue,
@@ -8,13 +8,11 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
-  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
 import type {
   FormMethod,
   FormResetOptions,
-  FormToolOptions,
   FormState,
   FormSubmitOptions,
   FormSubmitResult,
@@ -42,12 +40,7 @@ export function useForm<U extends ActionUrl & string>(
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
-  options?: {
-    params?: Record<string, string>;
-    resetOnSuccess?: boolean;
-    throwOnError?: boolean;
-    tool?: FormToolOptions;
-  },
+  options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
 ): FormReturn<Record<string, unknown>> {
   const router = useContext(RouterContext);
   // ErrorsContext provides the errors signal accessor — a reactive function
@@ -210,24 +203,6 @@ export function useForm(
         setPending(false);
       }
     }
-  }
-
-  const tool = options?.tool;
-  if (tool) {
-    onMount(() => {
-      onCleanup(
-        registerFormAgentTool(tool, initialDefaults, {
-          isPending: pending,
-          values: () => cloneFormValue(data),
-          fill(values) {
-            for (const [field, value] of Object.entries(values)) {
-              setData(field, cloneFormValue(value));
-            }
-          },
-          submit: (method: FormMethod) => run(method.toUpperCase()),
-        }),
-      );
-    });
   }
 
   return {

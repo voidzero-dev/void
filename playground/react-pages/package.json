@@ -18,6 +18,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@void/react": "workspace:*",
+    "@void/webmcp": "workspace:*",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

@@ -6,13 +6,11 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
-  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
 import type {
   FormMethod,
   FormResetOptions,
-  FormToolOptions,
   FormState,
   FormSubmitOptions,
   FormSubmitResult,
@@ -20,17 +18,7 @@ import type {
   VoidActionError,
 } from 'void/pages-client';
 import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
-import {
-  computed,
-  getCurrentInstance,
-  inject,
-  onMounted,
-  onUnmounted,
-  reactive,
-  ref,
-  shallowRef,
-  watch,
-} from 'vue';
+import { computed, reactive, ref, shallowRef, inject, watch } from 'vue';
 
 type FormReturn<TData> = FormState<TData, 'in-place'> &
   Readonly<{
@@ -49,12 +37,7 @@ export function useForm<U extends ActionUrl & string>(
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
-  options?: {
-    params?: Record<string, string>;
-    resetOnSuccess?: boolean;
-    throwOnError?: boolean;
-    tool?: FormToolOptions;
-  },
+  options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
 ): FormReturn<Record<string, unknown>> {
   const initialDefaults = cloneFormValue(defaults);
   const router = inject<VoidRouter | null>('__void_router', null);
@@ -195,22 +178,6 @@ export function useForm(
         pending.value = false;
       }
     }
-  }
-
-  const tool = options?.tool;
-  if (tool && getCurrentInstance()) {
-    let unregister: (() => void) | undefined;
-    onMounted(() => {
-      unregister = registerFormAgentTool(tool, initialDefaults, {
-        isPending: () => pending.value,
-        values: () => cloneFormValue(data),
-        fill(values) {
-          Object.assign(data, cloneFormValue(values));
-        },
-        submit: (method: FormMethod) => run(method.toUpperCase()),
-      });
-    });
-    onUnmounted(() => unregister?.());
   }
 
   return reactive({

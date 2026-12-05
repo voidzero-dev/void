@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@void/svelte": "workspace:*",
+    "@void/webmcp": "workspace:*",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

@@ -4,7 +4,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +16,6 @@ import {
   isCallSiteActionError,
   isEqualFormValue,
   parseFormResetArgs,
-  registerFormAgentTool,
   submitAction,
 } from 'void/pages-client';
 import type {
@@ -25,7 +23,6 @@ import type {
   FormState,
   FormMethod,
   FormSubmitResult,
-  FormToolOptions,
   VoidActionError,
 } from 'void/pages-client';
 import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
@@ -79,7 +76,6 @@ type FormOptions = {
   resetOnSuccess?: boolean;
   throwOnError?: boolean;
   preserveScroll?: boolean;
-  tool?: FormToolOptions;
   onSuccess?: () => void | Promise<void>;
   onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>;
 };
@@ -342,49 +338,6 @@ export function useForm(
       }),
     [dispatchAction],
   );
-
-  const tool = options?.tool;
-  const toolKey = tool
-    ? JSON.stringify([
-        tool.name,
-        tool.title,
-        tool.description,
-        tool.method,
-        tool.confirm,
-        tool.annotations,
-        tool.inputSchema,
-      ])
-    : null;
-  const latestToolState = useRef({ tool, setData, pending });
-  useInsertionEffect(() => {
-    latestToolState.current = { tool, setData, pending };
-  }, [tool, setData, pending]);
-  useEffect(() => {
-    const current = latestToolState.current.tool;
-    if (toolKey === null || !current) {
-      return;
-    }
-    return registerFormAgentTool(
-      {
-        ...current,
-        enabled: () => {
-          const enabled = latestToolState.current.tool?.enabled;
-          return typeof enabled === 'function' ? enabled() : enabled !== false;
-        },
-      },
-      initialDefaults,
-      {
-        isPending: () => latestToolState.current.pending,
-        values: () => cloneFormValue(dataRef.current),
-        fill(values) {
-          for (const [field, value] of Object.entries(values)) {
-            latestToolState.current.setData(field, cloneFormValue(value));
-          }
-        },
-        submit,
-      },
-    );
-  }, [toolKey, submit, initialDefaults]);
 
   const post = useMemo(() => dispatchMethodAction('POST'), [dispatchMethodAction]);
   const put = useMemo(() => dispatchMethodAction('PUT'), [dispatchMethodAction]);

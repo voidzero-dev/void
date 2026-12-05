@@ -68,8 +68,8 @@ function callTool(page: Page, name: string, input: object = {}): Promise<ToolCal
 }
 
 /**
- * The users page of each Pages playground offers `add_user` (a `useForm()` tool), `list_users`
- * (`useAgentTool()`) and the generated `navigate` tool. Only Chromium has WebMCP.
+ * The users page of each Pages playground offers `add_user` (`useFormTool()`), `list_users`
+ * (`useAgentTool()`) and the `navigate` tool from `voidWebMcp()`. Only Chromium has WebMCP.
  */
 export function registerSharedWebMcpTests({
   getBase,

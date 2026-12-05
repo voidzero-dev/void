@@ -10,7 +10,7 @@ export type PagesClientContext = {
   /** The app's pages, with their Markdown titles. */
   pages: ReadonlyArray<ClientPage>;
   /** Whether a page matches `pathname`, a URL pathname such as `/users/1`. */
-  matchPage(pathname: string): boolean;
+  matchPage: (pathname: string) => boolean;
 };
 
 export function createPagesClientContext(

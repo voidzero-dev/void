@@ -1,8 +1,7 @@
 /// <reference lib="dom" />
 
-import type { StandardSchemaV1 } from '../standard-schema.ts';
-import type { FormMethod, FormSubmitResult } from './form-presentation.ts';
-import { decodePagePath } from './url.ts';
+import type { FormMethod, FormSubmitResult, PagesClientContext } from 'void/pages-client';
+import type { StandardSchemaV1 } from './standard-schema.ts';
 
 /** Hints that tell the browser or agent how a tool behaves. */
 export type AgentToolAnnotations = {
@@ -49,7 +48,7 @@ export type AgentTool<TInput = Record<string, unknown>> = {
   execute(input: TInput, context: AgentToolContext): unknown;
 };
 
-/** Options for the WebMCP tool that `useForm()` offers with `tool`. */
+/** Options of `useFormTool()`. */
 export type FormToolOptions = {
   /** 1 to 128 ASCII letters, digits, `_`, `-` or `.`. */
   name: string;
@@ -69,7 +68,7 @@ export type FormToolOptions = {
   enabled?: boolean | (() => boolean);
 };
 
-/** The parts of an adapter's `useForm()` that its form tool drives. */
+/** The parts of a `useForm()` form that its tool drives. */
 export type FormToolHost = {
   isPending(): boolean;
   values(): Record<string, unknown>;
@@ -77,8 +76,29 @@ export type FormToolHost = {
   submit(method: FormMethod): Promise<FormSubmitResult>;
 };
 
-/** A page the `navigate` tool can open. `path` uses `[param]` for each route param. */
-export type NavigateToolPage = { path: string; title?: string };
+/** A form returned by `useForm()` in any Pages adapter. */
+export type AgentForm = {
+  readonly pending: boolean;
+  readonly data: object;
+  submit(method?: FormMethod): Promise<FormSubmitResult>;
+};
+
+/** The host a form tool drives. `fill` sets one field the way the adapter's forms do. */
+export function agentFormHost(
+  form: () => AgentForm,
+  fill: (field: string, value: unknown) => void,
+): FormToolHost {
+  return {
+    isPending: () => form().pending,
+    values: () => ({ ...(form().data as Record<string, unknown>) }),
+    fill(values) {
+      for (const [field, value] of Object.entries(values)) {
+        fill(field, value);
+      }
+    },
+    submit: (method) => form().submit(method),
+  };
+}
 
 /** The subset of JSON Schema that form tools infer from their defaults. */
 type InferredJsonSchema = {
@@ -151,7 +171,10 @@ function activate(context: ModelContext, registration: Registration): void {
     resolve(context.registerTool(registration.tool, { signal: controller.signal }));
   }).catch((error: unknown) => {
     if (!controller.signal.aborted) {
-      console.error(`[void] Could not register the agent tool "${registration.tool.name}".`, error);
+      console.error(
+        `[@void/webmcp] Could not register the agent tool "${registration.tool.name}".`,
+        error,
+      );
     }
   });
 }
@@ -364,8 +387,8 @@ function currentPath(): string {
 }
 
 /**
- * The tool `useForm()` offers with `tool`. A call fills in the form, so the user sees the
- * values, then submits it like the user would, unless `confirm` is set.
+ * The tool `useFormTool()` offers. A call fills in the form, so the user sees the values, then
+ * submits it like the user would, unless `confirm` is set.
  */
 export function createFormAgentTool(
   options: FormToolOptions,
@@ -423,7 +446,7 @@ export function createFormAgentTool(
   };
 }
 
-/** Offer a form's tool while it is mounted. Adapters call this from their mount hooks. */
+/** Offer a form's tool until the returned function is called. */
 export function registerFormAgentTool(
   options: FormToolOptions,
   defaults: Record<string, unknown>,
@@ -432,15 +455,8 @@ export function registerFormAgentTool(
   return registerAgentTool(createFormAgentTool(options, defaults, host));
 }
 
-/**
- * Offer a `navigate` tool that opens one of the app's pages. Generated client entries call this
- * when the adapter's `webmcp.navigate` option is set.
- */
-export function registerNavigateTool(
-  router: { visit(url: string): Promise<unknown> },
-  matchRoute: (path: string) => string | null,
-  pages: ReadonlyArray<NavigateToolPage>,
-): () => void {
+/** Offer a `navigate` tool that opens one of the app's pages. */
+export function registerNavigateTool({ router, pages, matchPage }: PagesClientContext): () => void {
   const list = pages
     .map((page) => (page.title ? `${page.path} (${page.title})` : page.path))
     .join(', ');
@@ -464,11 +480,7 @@ export function registerNavigateTool(
       const path = typeof input.path === 'string' ? input.path.trim() : '';
       const url =
         path.startsWith('/') && !path.startsWith('//') ? new URL(path, location.origin) : null;
-      if (
-        !url ||
-        url.origin !== location.origin ||
-        matchRoute(decodePagePath(url.pathname)) === null
-      ) {
+      if (!url || url.origin !== location.origin || !matchPage(url.pathname)) {
         throw new Error(`No page matches "${path}". Pages: ${list}`);
       }
       await router.visit(url.pathname + url.search + url.hash);

@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@void/vue": "workspace:*",
+    "@void/webmcp": "workspace:*",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
