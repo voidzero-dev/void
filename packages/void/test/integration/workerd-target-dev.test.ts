@@ -37,6 +37,15 @@ async function withDevServer(
   }
 }
 
+/** A route that sends email, which the target does not support, as the file `path`. */
+function writeMailRoute(root: string, path: string): void {
+  write(
+    root,
+    path,
+    "import { defineHandler } from 'void';\nimport { sendEmail } from 'void/email';\n\nexport const POST = defineHandler(async () => {\n  await sendEmail({ to: 'a@example.com', from: 'b@example.com', subject: 'Hi', text: 'Hi' });\n  return { sent: true };\n});\n",
+  );
+}
+
 async function expectHealthy(server: StartedServer): Promise<void> {
   const health = await fetch(`${server.base}/api/health`);
   expect(health.status).toBe(200);
@@ -46,7 +55,9 @@ async function expectHealthy(server: StartedServer): Promise<void> {
 describe('vp dev with target workerd', () => {
   it('starts a supported app, with its cron job, queue and Workflow, without a warning', async () => {
     await withDevServer(
-      () => {},
+      // Only the dev server reads this route. A build leaves it out, so it is no reason for a
+      // build to fail.
+      (root) => writeMailRoute(root, 'routes/api/mail.dev.ts'),
       async (server) => {
         await expectHealthy(server);
         // The warning comes shortly after Vite prints its URL.
@@ -56,7 +67,7 @@ describe('vp dev with target workerd', () => {
     );
   });
 
-  it('warns that the build will fail for a database and a CPU limit, and keeps serving', async () => {
+  it('warns that the build will fail for a database, a CPU limit and a route of a build only, and keeps serving', async () => {
     await withDevServer(
       (root) => {
         write(
@@ -74,6 +85,8 @@ describe('vp dev with target workerd', () => {
           'void.config.ts',
           "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24', limits: { cpu_ms: 50 } },\n});\n",
         );
+        // The dev server does not read this route, and a build does.
+        writeMailRoute(root, 'routes/api/mail.prod.ts');
       },
       async (server) => {
         const deadline = Date.now() + 10_000;
@@ -86,6 +99,9 @@ describe('vp dev with target workerd', () => {
         expect(printed).toContain(WARNING);
         expect(printed).toContain(
           `• db: void/db and db/ require target: "cloudflare". They are not available with target: 'workerd'.`,
+        );
+        expect(printed).toContain(
+          `• email: void/email requires target: "cloudflare". It is not available with target: 'workerd'.`,
         );
         expect(printed).toContain(
           `• workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,

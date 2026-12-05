@@ -1,12 +1,10 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import spawn from 'cross-spawn';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
-  collectServerOutput,
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
@@ -14,6 +12,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
+import { startWorkerdWithoutRequest } from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
@@ -126,18 +125,6 @@ function readJson(path: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
 }
 
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = server.address() as { port: number };
-  await new Promise((resolve) => {
-    server.close(resolve);
-  });
-  return port;
-}
-
 describe('target workerd with server values in env.ts', () => {
   let playground: IsolatedPlayground;
   let output: string;
@@ -216,21 +203,22 @@ describe('target workerd with server values in env.ts', () => {
   describe.skipIf(process.platform === 'win32')('served by standalone workerd', () => {
     let workerd: { default: string };
 
-    function spawnWorkerd(port: number, variables: Record<string, string>) {
-      return spawnTestServer(
+    /** `workerd serve` on the build, listening as `socket` says, with `variables` set. */
+    function spawnWorkerd(socket: ReadonlyArray<string>, variables: Record<string, string>) {
+      running = spawnTestServer(
         workerd.default,
-        ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
+        ['serve', '--experimental', ...socket, '.void/workerd/'],
         { cwd: playground.root, env: { ...process.env, ...variables } },
       );
+      return running;
     }
 
     /** The command of the docs, with `variables` in its environment. */
-    async function start(variables: Record<string, string>): Promise<StartedServer> {
-      const server = await startServer((port) => {
-        running = spawnWorkerd(port, variables);
-        return running;
-      }, 20_000);
-      return server;
+    function start(variables: Record<string, string>): Promise<StartedServer> {
+      return startServer(
+        (port) => spawnWorkerd(['--socket-addr', `http=127.0.0.1:${port}`], variables),
+        20_000,
+      );
     }
 
     beforeAll(() => {
@@ -294,19 +282,14 @@ describe('target workerd with server values in env.ts', () => {
       await stop();
 
       // Started without a request: one would load the values on its way to the Durable Object.
-      const port = await freePort();
-      running = spawnWorkerd(port, variables);
-      const serverOutput = collectServerOutput(running);
       const restartedAt = Date.now();
-      while (!serverOutput().includes(`Listening on http://127.0.0.1:${port}`)) {
-        expect(running.exitCode, serverOutput()).toBeNull();
-        expect(Date.now() - restartedAt, serverOutput()).toBeLessThan(20_000);
-        await delay(50);
-      }
+      const restarted = await startWorkerdWithoutRequest((socket) =>
+        spawnWorkerd(socket, variables),
+      );
       await delay(Math.max(0, rangAt + alarmDelay + 1000 - Date.now()));
 
       const firstRequestAt = Date.now();
-      const response = await fetch(`http://127.0.0.1:${port}/api/seen/alarm`);
+      const response = await fetch(`${restarted.base}/api/seen/alarm`);
       const seen = await response.json<{
         alarm: { binding: string; validated: string; at: number } | null;
       }>();
@@ -428,5 +411,93 @@ describe('target workerd with server values that workerd cannot tell apart', () 
     } finally {
       playground.cleanup();
     }
+  });
+});
+
+describe('target workerd with a secret that only the Worker config requires', () => {
+  let playground: IsolatedPlayground;
+  let buildLog: string;
+
+  beforeAll(() => {
+    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    // No env.ts, so no schema validates the env: the Worker config alone names the secret.
+    write(
+      playground.root,
+      'void.config.ts',
+      "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  cloudflare: { secrets: { required: ['SIGNING_KEY'] } },\n});\n",
+    );
+    write(
+      playground.root,
+      'routes/api/key.ts',
+      "import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => {\n  const bindings: Record<string, unknown> = c.env;\n  return { key: bindings.SIGNING_KEY ?? null, typeOfKey: typeof bindings.SIGNING_KEY };\n});\n",
+    );
+    const built = build(playground.root);
+    expect(built.status, built.output).toBe(0);
+    buildLog = built.output;
+  });
+
+  afterAll(() => {
+    playground?.cleanup();
+  });
+
+  it('binds the secret for workerd, and marks it as required in the build log', () => {
+    const config = readJson(join(playground.root, '.void/workerd/wrangler.json'));
+    expect(config.secrets_store_secrets).toEqual([
+      { binding: 'SIGNING_KEY', store_id: 'local', secret_name: 'SIGNING_KEY' },
+    ]);
+    expect(buildLog).toContain(
+      'workerd reads the server values of the app from its environment: WORKERD_SECRET_SIGNING_KEY (required)',
+    );
+  });
+
+  // Run on Linux and macOS only, as the other tests that serve the build with workerd itself.
+  describe.skipIf(process.platform === 'win32')('served by standalone workerd', () => {
+    let running: StartedServer['child'] | undefined;
+
+    async function start(variables: Record<string, string>): Promise<StartedServer> {
+      const { default: binary } = createRequire(join(playground.root, 'package.json'))(
+        'workerd',
+      ) as { default: string };
+      return startServer((port) => {
+        running = spawnTestServer(
+          binary,
+          ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
+          { cwd: playground.root, env: { ...process.env, ...variables } },
+        );
+        return running;
+      }, 20_000);
+    }
+
+    afterEach(async () => {
+      if (running) {
+        const child = running;
+        running = undefined;
+        await killChild(child);
+      }
+    });
+
+    it('answers 500 while the secret is not set, the readiness check included, and says which', async () => {
+      const server = await start({});
+      // Cloudflare deploys no Worker without a secret that its config requires. Nothing stops
+      // workerd, so the app must not run: its handlers would read `undefined`.
+      for (const path of ['/__void/ready', '/api/key', '/hello.txt', '/__void/ready']) {
+        const response = await fetch(`${server.base}${path}`);
+        expect(response.status, path).toBe(500);
+        await response.text();
+      }
+      expect(server.output()).toContain(
+        'secrets_store_secrets: WORKERD_SECRET_SIGNING_KEY is not set; "SIGNING_KEY" is not found',
+      );
+      expect(server.output()).toContain('SIGNING_KEY is required but missing');
+    });
+
+    it('serves the app once the secret is set, and gives it the value as text', async () => {
+      const server = await start({ WORKERD_SECRET_SIGNING_KEY: 'k-1' });
+      const ready = await fetch(`${server.base}/__void/ready`);
+      expect(ready.status).toBe(200);
+      expect(await ready.json()).toEqual({ ready: true });
+      const key = await fetch(`${server.base}/api/key`);
+      expect(await key.json()).toEqual({ key: 'k-1', typeOfKey: 'string' });
+    });
   });
 });

@@ -9,6 +9,7 @@ import {
   forwardedRequestHeaders,
   forwardedResponseHeaders,
   localServerEnvVariables,
+  matchesProxyRule,
   readBoundServerEnvKeys,
   readListenPort,
   workerdPreviewPlugin,
@@ -54,11 +55,92 @@ describe('forwardedRequestHeaders', () => {
       forwardedRequestHeaders({
         ':method': 'GET',
         ':path': '/api/health',
-        ':scheme': 'https',
+        ':scheme': 'http',
         ':authority': 'localhost:4173',
         accept: '*/*',
       }),
     ).toEqual({ host: 'localhost:4173', accept: '*/*' });
+  });
+
+  describe('the scheme of a request to a preview that serves HTTPS itself', () => {
+    const headers = { host: 'localhost:4173', accept: '*/*' };
+
+    it('names HTTPS for the Worker when the request came over TLS', () => {
+      // workerd gets plain HTTP from the preview, and its Worker reads this header.
+      expect(forwardedRequestHeaders(headers, true)).toEqual({
+        ...headers,
+        'x-forwarded-proto': 'https',
+      });
+    });
+
+    it('adds nothing to a request over plain HTTP', () => {
+      expect(forwardedRequestHeaders(headers, false)).toEqual(headers);
+      expect(forwardedRequestHeaders(headers)).toEqual(headers);
+    });
+
+    it('takes the scheme of an HTTP/2 request from :scheme, ahead of the connection', () => {
+      const http2 = { ':authority': 'localhost:4173', accept: '*/*' };
+      expect(forwardedRequestHeaders({ ...http2, ':scheme': 'https' }, true)).toEqual({
+        ...headers,
+        'x-forwarded-proto': 'https',
+      });
+      expect(forwardedRequestHeaders({ ...http2, ':scheme': 'https' })).toEqual({
+        ...headers,
+        'x-forwarded-proto': 'https',
+      });
+      expect(forwardedRequestHeaders({ ...http2, ':scheme': 'http' }, true)).toEqual(headers);
+      // Not a scheme of HTTP: the connection decides.
+      expect(forwardedRequestHeaders({ ...http2, ':scheme': 'wss' }, true)).toEqual({
+        ...headers,
+        'x-forwarded-proto': 'https',
+      });
+    });
+
+    it.each(['http', 'https', 'HTTP, https', ' https '])(
+      'keeps the scheme that the request itself names: %j',
+      (proto) => {
+        // As a proxy in front of the preview names the scheme of its client.
+        const named = { ...headers, 'x-forwarded-proto': proto };
+        expect(forwardedRequestHeaders(named, true)).toEqual(named);
+        expect(forwardedRequestHeaders(named, false)).toEqual(named);
+      },
+    );
+
+    it.each(['', 'wss', ', https'])(
+      'replaces a header that names no scheme of HTTP: %j',
+      (proto) => {
+        const named = { ...headers, 'x-forwarded-proto': proto };
+        expect(forwardedRequestHeaders(named, true)).toEqual({
+          ...headers,
+          'x-forwarded-proto': 'https',
+        });
+        // Nothing to say over plain HTTP: the Worker ignores such a header itself.
+        expect(forwardedRequestHeaders(named, false)).toEqual(named);
+      },
+    );
+  });
+});
+
+describe('matchesProxyRule', () => {
+  // The keys of `preview.proxy`, as in Vite's documentation.
+  const contexts = ['/foo', '/api', '^/fallback/.*', '/socket.io'];
+
+  it.each(['/foo', '/foo/bar?x=1', '/foobar', '/api/users', '/fallback/', '/fallback/a/b'])(
+    'leaves %s to the proxy of Vite',
+    (url) => {
+      expect(matchesProxyRule(contexts, url)).toBe(true);
+    },
+  );
+
+  it.each(['/', '/fo', '/app/foo', '/API/users', '/fallback', '/x/fallback/a', ''])(
+    'passes %j on to workerd',
+    (url) => {
+      expect(matchesProxyRule(contexts, url)).toBe(false);
+    },
+  );
+
+  it('passes every request on to workerd without a proxy', () => {
+    expect(matchesProxyRule([], '/api/users')).toBe(false);
   });
 });
 

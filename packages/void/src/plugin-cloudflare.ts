@@ -81,6 +81,11 @@ export function cloudflare(options: {
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
+  /**
+   * Called before any build starts, with the directory that a build writes each Vite environment
+   * to, by the name of the environment. A build empties each of these directories first.
+   */
+  onOutputDirectories?: (directories: ReadonlyMap<string, string>) => void;
   /** Called with the directories of the finished build. `workerDir` holds its `wrangler.json`. */
   onBuildOutput?: (output: { workerDir: string; clientDir: string }) => void;
   /**
@@ -203,6 +208,7 @@ export function cloudflare(options: {
           ),
         );
       }
+      options.onOutputDirectories?.(outputDirectories);
     },
   };
   const output: Plugin = {

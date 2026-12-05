@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { intro } from '@voidzero-dev/vite-plus-prompts';
+import { confirm, intro } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { runDeploy } from '../../src/cli/deploy.ts';
@@ -28,6 +28,8 @@ const mockExchangeOidc =
 const mockMaskSecret =
   vi.fn<typeof import('../../src/cli/github-oidc.ts').maskGithubActionsSecret>();
 const mockClientCtor = vi.fn<(...args: Array<unknown>) => void>();
+const mockCreateProject = vi.fn<(slug: string) => Promise<{ id: string; slug: string }>>();
+const mockListProjectChoices = vi.fn<() => Promise<Array<{ id: string; slug: string }>>>();
 const mockMigrationSkipSupport =
   vi.fn<import('../../src/cli/client.ts').PlatformClient['requireMigrationSkipSupport']>();
 
@@ -85,6 +87,13 @@ vi.mock('../../src/cli/client', () => ({
       const projects = await mockProjectLookup();
       return projects.find((project: { id: string }) => project.id === projectId) ?? null;
     }
+    readonly apiUrl = 'https://api.test';
+    createProject(slug: string) {
+      return mockCreateProject(slug);
+    }
+    listProjectChoices() {
+      return mockListProjectChoices();
+    }
   },
   isExpiredTokenError: (...args: Parameters<typeof mockIsExpiredTokenError>) =>
     mockIsExpiredTokenError(...args),
@@ -113,6 +122,9 @@ beforeEach(() => {
   mockMaskSecret.mockReset();
   mockClientCtor.mockReset();
   mockMigrationSkipSupport.mockReset();
+  mockCreateProject.mockReset();
+  mockListProjectChoices.mockReset();
+  vi.mocked(confirm).mockReset();
 
   mockGetToken.mockReturnValue('token');
   mockGetTokenSource.mockReturnValue('manual');
@@ -299,6 +311,65 @@ describe('runDeploy project access', () => {
     await expect(runDeploy(root, { platform: 'void', projectSlug: 'my-app' })).rejects.toThrow(
       'You have reader access to "my-app" and cannot deploy.',
     );
+  });
+
+  describe('for an app built for standalone workerd, without a project to deploy to', () => {
+    const refusal = "deploy: `void deploy` is not available with target: 'workerd'.";
+    let savedRegistry: string | undefined;
+
+    beforeEach(() => {
+      writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
+      mockProjectLookup.mockResolvedValue([]);
+      mockCreateProject.mockResolvedValue({ id: 'proj_new', slug: 'new-app' });
+      // Linking a project reads the registry of connected platforms.
+      savedRegistry = process.env.VOID_PLATFORM_REGISTRY_DIR;
+      process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
+    });
+
+    afterEach(() => {
+      if (savedRegistry === undefined) {
+        delete process.env.VOID_PLATFORM_REGISTRY_DIR;
+      } else {
+        process.env.VOID_PLATFORM_REGISTRY_DIR = savedRegistry;
+      }
+    });
+
+    it('refuses before it creates the project that --project names, and saves no link', async () => {
+      await expect(runDeploy(root, { platform: 'void', projectSlug: 'new-app' })).rejects.toThrow(
+        refusal,
+      );
+      expect(mockProjectLookup).toHaveBeenCalledOnce();
+      expect(mockCreateProject).not.toHaveBeenCalled();
+      expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
+    });
+
+    it('refuses before it asks whether to create the project that --project names', async () => {
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+      await expect(runDeploy(root, { platform: 'void', projectSlug: 'new-app' })).rejects.toThrow(
+        refusal,
+      );
+      expect(confirm).not.toHaveBeenCalled();
+      expect(mockCreateProject).not.toHaveBeenCalled();
+    });
+
+    it('refuses before it asks which project to create or link', async () => {
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+      await expect(runDeploy(root, { platform: 'void' })).rejects.toThrow(refusal);
+      expect(mockListProjectChoices).not.toHaveBeenCalled();
+      expect(mockCreateProject).not.toHaveBeenCalled();
+      expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
+    });
+
+    it('creates the project as before for an app of another target, also when its config cannot be read', async () => {
+      for (const config of [JSON.stringify({ target: 'cloudflare' }), '{']) {
+        mockCreateProject.mockClear();
+        writeFileSync(join(root, 'void.json'), config);
+        await expect(
+          runDeploy(root, { platform: 'void', projectSlug: 'new-app' }),
+        ).rejects.not.toThrow(refusal);
+        expect(mockCreateProject, config).toHaveBeenCalledExactlyOnceWith('new-app');
+      }
+    });
   });
 
   it.each(['collaborator', 'admin', 'owner', undefined])(

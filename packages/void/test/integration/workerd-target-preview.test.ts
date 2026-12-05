@@ -10,13 +10,18 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
+import type { Server } from 'node:http';
+import { request as requestOverTls } from 'node:https';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
+  collectServerOutput,
   createIsolatedPlayground,
   killChild,
   spawnTestServer,
@@ -125,17 +130,60 @@ export const GET = defineHandler(() => {
 `,
 };
 
+/**
+ * A second Vite config for the same build: the preview serves HTTPS itself, and leaves one path
+ * to another server. TLS uses a pre-shared key, so the test needs no certificate: Node.js has no
+ * API to create one. `__PROXY_TARGET__` stands for the address of the other server.
+ */
+const HTTPS_CONFIG = 'vite.https.config.ts';
+const PRE_SHARED_KEY = '6b9d1f4e2a7c8053b1e4d7a90c3f5e62';
+const TLS_WITH_PRE_SHARED_KEY = {
+  ciphers: 'PSK-AES128-GCM-SHA256',
+  maxVersion: 'TLSv1.2',
+} as const;
+const HTTPS_CONFIG_SOURCE = `import { Buffer } from 'node:buffer';
+import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact()],
+  preview: {
+    https: {
+      ...${JSON.stringify(TLS_WITH_PRE_SHARED_KEY)},
+      pskCallback: () => Buffer.from('${PRE_SHARED_KEY}', 'hex'),
+    },
+    proxy: { '/elsewhere': '__PROXY_TARGET__' },
+  },
+});
+`;
+
 type Answer = { status: number; rawHeaders: Array<string>; body: Buffer };
 
-/** Sends a request with exactly these headers, Host included. A body in parts goes chunked. */
+/**
+ * Sends a request with exactly these headers, Host included. A body in parts goes chunked.
+ * With `tls`, the request goes over TLS, to a server that has the pre-shared key.
+ */
 function send(
   port: number,
-  options: { method: string; path: string; headers: Record<string, string> },
+  options: { method: string; path: string; headers: Record<string, string>; tls?: boolean },
   body: Array<Uint8Array> = [],
 ): Promise<Answer> {
+  const { tls = false, ...message } = options;
   return new Promise((resolve, reject) => {
-    const outgoing = request(
-      { host: '127.0.0.1', port, setHost: false, ...options },
+    const outgoing = (tls ? requestOverTls : request)(
+      {
+        host: '127.0.0.1',
+        port,
+        setHost: false,
+        ...message,
+        ...(tls && {
+          ...TLS_WITH_PRE_SHARED_KEY,
+          pskCallback: () => ({ psk: Buffer.from(PRE_SHARED_KEY, 'hex'), identity: 'test' }),
+          // The key is what the server proves: it has no certificate with a name to check.
+          checkServerIdentity: () => undefined,
+        }),
+      },
       (response) => {
         const chunks: Array<Buffer> = [];
         response.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -244,6 +292,8 @@ describe('vp preview of target workerd', () => {
     for (const [path, content] of Object.entries(ROUTES)) {
       write(playground.root, path, content);
     }
+    // Before the build, whose files the tests below compare with those after the previews.
+    write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE);
     const built = build(playground.root);
     expect(built.status, built.output).toBe(0);
     output = join(playground.root, '.void/workerd');
@@ -506,6 +556,123 @@ describe('vp preview of target workerd', () => {
       expect(preview.output()).toContain('workerd was ended by SIGKILL. The preview stops.');
       await expectNoWorkerd();
       preview = undefined;
+    });
+  });
+
+  // After the tests above: one preview at a time serves the build, with its data.
+  describe('serves HTTPS itself, and leaves the paths of preview.proxy to Vite', () => {
+    let elsewhere: Server;
+    let secure: { child: StartedServer['child']; port: number; output: () => string };
+    const elsewhereRequests: Array<{ method?: string; url?: string; body: string }> = [];
+
+    type Seen = { url: string; headers: Record<string, string> };
+    const seenByWorker = async (headers: Record<string, string> = {}): Promise<Seen> => {
+      const answer = await send(secure.port, {
+        method: 'GET',
+        path: '/api/request/over-tls?q=1',
+        headers: { host: `localhost:${secure.port}`, ...headers },
+        tls: true,
+      });
+      expect(answer.status, answer.body.toString()).toBe(201);
+      return JSON.parse(answer.body.toString()) as Seen;
+    };
+
+    beforeAll(async () => {
+      if (preview) {
+        await killChild(preview.child);
+        preview = undefined;
+      }
+      elsewhere = createServer((req, res) => {
+        const chunks: Array<Buffer> = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          elsewhereRequests.push({
+            method: req.method,
+            url: req.url,
+            body: Buffer.concat(chunks).toString(),
+          });
+          res.setHeader('content-type', 'text/plain');
+          res.end('answered elsewhere');
+        });
+      });
+      await new Promise<void>((resolve) => {
+        elsewhere.listen(0, '127.0.0.1', resolve);
+      });
+      const target = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
+      write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE.replace('__PROXY_TARGET__', target));
+
+      // On a port that the OS chooses, which Vite prints. `startServer` would wait for an
+      // answer over plain HTTP.
+      const child = spawnTestServer(
+        'vp',
+        ['preview', '--config', HTTPS_CONFIG, '--host', '127.0.0.1', '--port', '0'],
+        { cwd: playground.root },
+      );
+      const output = collectServerOutput(child);
+      const startedAt = Date.now();
+      let port: number | undefined;
+      while (port === undefined) {
+        expect(child.exitCode, output()).toBeNull();
+        expect(Date.now() - startedAt, output()).toBeLessThan(30_000);
+        await delay(100);
+        const printed = /Local:\s+https:\/\/127\.0\.0\.1:(\d+)\//.exec(
+          stripVTControlCharacters(output()),
+        );
+        port = printed ? Number(printed[1]) : undefined;
+      }
+      secure = { child, port, output };
+    });
+
+    afterAll(async () => {
+      if (secure) {
+        await killChild(secure.child);
+      }
+      await new Promise((resolve) => {
+        elsewhere?.close(resolve);
+      });
+    });
+
+    it('gives the Worker https: URLs, as the Cloudflare preview does', async () => {
+      const seen = await seenByWorker();
+      expect(seen.url).toBe(`https://localhost:${secure.port}/api/request/over-tls?q=1`);
+      // workerd gets plain HTTP from the preview, which names the scheme of its client.
+      expect(seen.headers['x-forwarded-proto']).toBe('https');
+    });
+
+    it('keeps the scheme that a request names itself, as one from a proxy in front does', async () => {
+      const seen = await seenByWorker({ 'x-forwarded-proto': 'http' });
+      expect(seen.url).toBe(`http://localhost:${secure.port}/api/request/over-tls?q=1`);
+    });
+
+    it('leaves a request for a proxy rule to Vite, with its body', async () => {
+      const answer = await send(
+        secure.port,
+        {
+          method: 'PUT',
+          path: '/elsewhere/items?q=1',
+          headers: { host: `localhost:${secure.port}`, 'content-length': '4' },
+          tls: true,
+        },
+        [new TextEncoder().encode('body')],
+      );
+      expect(answer.status).toBe(200);
+      expect(answer.body.toString()).toBe('answered elsewhere');
+      expect(elsewhereRequests).toEqual([
+        { method: 'PUT', url: '/elsewhere/items?q=1', body: 'body' },
+      ]);
+    });
+
+    it('still passes every other request on to workerd', async () => {
+      // The path of the rule, not at the start of the URL.
+      const answer = await send(secure.port, {
+        method: 'GET',
+        path: '/api/request/elsewhere',
+        headers: { host: `localhost:${secure.port}` },
+        tls: true,
+      });
+      expect(answer.status).toBe(201);
+      expect(headerValues(answer.rawHeaders, 'x-from-worker')).toEqual(['yes']);
+      expect(elsewhereRequests.filter(({ url }) => url === '/api/request/elsewhere')).toEqual([]);
     });
   });
 });

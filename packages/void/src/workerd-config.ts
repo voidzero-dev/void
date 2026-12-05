@@ -139,18 +139,22 @@ function isStringArray(value: unknown): value is Array<string> {
 /**
  * The key of each entry of these fields under which workerd keeps data: that of a KV namespace
  * under its `id`, that of an R2 bucket under its `bucket_name`, and the instances of a Workflow
- * under its `name`.
+ * under its `name`. `area` and `resource` name the entries in a message.
  */
-const LOCAL_IDENTIFIER_KEYS = {
-  kv_namespaces: 'id',
-  r2_buckets: 'bucket_name',
-  workflows: 'name',
+const LOCAL_IDENTIFIERS = {
+  kv_namespaces: { key: 'id', area: 'kv', resource: 'KV namespace' },
+  r2_buckets: { key: 'bucket_name', area: 'storage', resource: 'R2 bucket' },
+  workflows: { key: 'name', area: 'workflows', resource: 'Workflow' },
 } as const;
 
+type LocalIdentifierKey = (typeof LOCAL_IDENTIFIERS)[keyof typeof LOCAL_IDENTIFIERS]['key'];
+
 /** True for a field whose entries get the name of their binding as their identifier. */
-function hasLocalIdentifier(field: string): field is keyof typeof LOCAL_IDENTIFIER_KEYS {
-  return Object.hasOwn(LOCAL_IDENTIFIER_KEYS, field);
+function hasLocalIdentifier(field: string): field is keyof typeof LOCAL_IDENTIFIERS {
+  return Object.hasOwn(LOCAL_IDENTIFIERS, field);
 }
+
+const list = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
 
 /**
  * A KV namespace, R2 bucket or Workflow of a config, with the name of its binding as the
@@ -163,7 +167,7 @@ function hasLocalIdentifier(field: string): field is keyof typeof LOCAL_IDENTIFI
  */
 function withLocalIdentifier(
   resource: Readonly<WorkerConfigFields>,
-  key: (typeof LOCAL_IDENTIFIER_KEYS)[keyof typeof LOCAL_IDENTIFIER_KEYS],
+  key: LocalIdentifierKey,
 ): WorkerConfigFields {
   return { ...structuredClone(resource), [key]: resource.binding };
 }
@@ -268,6 +272,86 @@ export function findWorkerdWorkflowNameProblems(
 }
 
 /**
+ * Why a build could not keep the data that bindings of `config` share, one message each. Two KV
+ * bindings with one `id`, two R2 bindings with one `bucket_name` and two Workflow bindings with
+ * one `name` are one resource on Cloudflare and in the dev server. A build names each resource
+ * after its own binding (`withLocalIdentifier`), so each binding would get data of its own,
+ * without an error. Entries without an identifier share nothing.
+ */
+export function findWorkerdSharedDataProblems(config: Readonly<WorkerConfigFields>): Array<string> {
+  const problems: Array<string> = [];
+  for (const [field, { key, area, resource }] of Object.entries(LOCAL_IDENTIFIERS)) {
+    const entries: unknown = config[field];
+    if (!Array.isArray(entries)) {
+      continue;
+    }
+    const bindingsByIdentifier = new Map<string, Array<string>>();
+    for (const entry of entries as Array<unknown>) {
+      const identifier = isRecord(entry) ? entry[key] : undefined;
+      if (!isRecord(entry) || typeof entry.binding !== 'string' || typeof identifier !== 'string') {
+        continue;
+      }
+      const bindings = bindingsByIdentifier.get(identifier) ?? [];
+      // An entry that the config lists twice is still one binding.
+      if (!bindings.includes(entry.binding)) {
+        bindings.push(entry.binding);
+      }
+      bindingsByIdentifier.set(identifier, bindings);
+    }
+    for (const [identifier, bindings] of bindingsByIdentifier) {
+      if (bindings.length > 1) {
+        const names = list.format(bindings.map((binding) => JSON.stringify(binding)));
+        problems.push(
+          `${area}: target: 'workerd' cannot give the bindings ${names} the one ${resource} that they share (${JSON.stringify(identifier)}). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the ${resource}.`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * Why workerd could not start with the queue consumers of `config`, one message each. It does
+ * not start when a queue has more than one consumer (`queue "jobs" has more than one consumer`),
+ * and neither does the dev server. A build adds the consumer of each queue in `queues/` to those
+ * of the app's own Cloudflare config, so a consumer there for the same queue is a second one.
+ */
+export function findWorkerdQueueConsumerProblems(
+  config: Readonly<WorkerConfigFields>,
+): Array<string> {
+  const consumers: unknown = isRecord(config.queues) ? config.queues.consumers : undefined;
+  if (!Array.isArray(consumers)) {
+    return [];
+  }
+  const counts = new Map<string, number>();
+  for (const consumer of consumers as Array<unknown>) {
+    if (isRecord(consumer) && typeof consumer.queue === 'string') {
+      counts.set(consumer.queue, (counts.get(consumer.queue) ?? 0) + 1);
+    }
+  }
+  return [...counts].flatMap(([queue, count]) =>
+    count > 1
+      ? [
+          `queues: target: 'workerd' cannot run the queue ${JSON.stringify(queue)} with ${count} consumers. workerd does not start with more than one consumer of a queue. A file in queues/ is the consumer of its queue: remove the other consumer of ${JSON.stringify(queue)} from the "cloudflare" settings in void.config.ts.`,
+        ]
+      : [],
+  );
+}
+
+/**
+ * Why workerd could not run the KV namespaces, R2 buckets, queues and Workflows of `config` as a
+ * build writes them, one message each. No list of fields or keys finds these: each field is one
+ * that workerd reads.
+ */
+export function findWorkerdResourceProblems(config: Readonly<WorkerConfigFields>): Array<string> {
+  return [
+    ...findWorkerdSharedDataProblems(config),
+    ...findWorkerdQueueConsumerProblems(config),
+    ...findWorkerdWorkflowNameProblems(config),
+  ];
+}
+
+/**
  * The environment variable from which standalone workerd reads the server env value `key`: the
  * name of its secret, in upper case, after a fixed prefix.
  */
@@ -338,7 +422,8 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
  * replaces such a binding with its value before the app reads it (`createServerEnvLoader`).
  *
  * Throws when the config has a field that would be lost: the error names every such field.
- * Throws too when workerd could not read a server env value or name a Workflow.
+ * Throws too when workerd could not read a server env value, or could not run a resource as it
+ * is written (`findWorkerdResourceProblems`).
  */
 export function deriveWorkerdConfig(
   config: Readonly<WorkerConfigFields>,
@@ -367,7 +452,7 @@ export function deriveWorkerdConfig(
   const keys = workerdServerEnvKeys(config, serverEnvKeys).map(({ key }) => key);
   const problems = [
     ...findWorkerdServerEnvKeyProblems(keys),
-    ...findWorkerdWorkflowNameProblems(config),
+    ...findWorkerdResourceProblems(config),
   ];
   if (problems.length > 0) {
     throw new Error(problems.join('\n'));
@@ -393,7 +478,7 @@ export function deriveWorkerdConfig(
         ),
       );
     } else if (hasLocalIdentifier(field)) {
-      const key = LOCAL_IDENTIFIER_KEYS[field];
+      const { key } = LOCAL_IDENTIFIERS[field];
       const resources = config[field];
       derived[field] = Array.isArray(resources)
         ? resources.map((resource: unknown) =>

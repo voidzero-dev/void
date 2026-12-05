@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { join, resolve } from 'pathslash';
+import { join, relative, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
-import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
+import {
+  analyzeApplicationBindings,
+  analyzeApplicationSync,
+  getNativeWorkerSourceFiles,
+} from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
 import {
@@ -93,12 +97,14 @@ import { workerdPreviewPlugin } from './plugin-workerd-preview.ts';
 import {
   findWorkerdBuildProblems,
   workerdDevWarningPlugin,
+  workerdInferredFields,
   workerdOutputPlugin,
   workerdTargetGuardPlugin,
 } from './plugin-workerd-target.ts';
 import type {
   WorkerdBuildSource,
   WorkerdDevWorkerConfig,
+  WorkerdOutputDirectory,
   WorkerdTargetFacts,
 } from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
@@ -109,6 +115,7 @@ import { resolveSandboxConfig } from './sandbox/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
 import { workerdServerEnvKeys } from './workerd-config.ts';
+import type { WorkerdServerEnvKey } from './workerd-config.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
 const scheduledPointerCleanups = new Set<string>();
@@ -316,27 +323,47 @@ export function voidPlugin(options?: {
   // fails for its framework first.
   const workerdTarget = (sources?: {
     readServerEnvKeys?: () => ReadonlyArray<string>;
-    readDevWorkerConfig?: () => WorkerdDevWorkerConfig | undefined;
+    readOutputDirectories?: () => ReadonlyArray<WorkerdOutputDirectory>;
+    /** The Worker config of the dev server, for an app whose build has the bindings `built`. */
+    readDevWorkerConfig?: (
+      built: ApplicationAnalysis['bindings'],
+    ) => WorkerdDevWorkerConfig | undefined;
   }): Array<Plugin> => {
     if (config.target !== 'workerd') {
       return [];
     }
-    const getFacts = (): WorkerdTargetFacts => ({
+    // `used` are the features of the files that a build reads. A build is the running command
+    // of the guard, so the features of that command are the ones it checks.
+    const getFacts = (
+      used: Pick<ApplicationAnalysis, 'bindings' | 'authEnabled'> = { bindings, authEnabled },
+    ): WorkerdTargetFacts => ({
       framework: detected?.name,
       output: config.output,
-      usesDatabase: bindings.needsD1,
+      usesDatabase: used.bindings.needsD1,
       hasDatabaseDirectory: existsSync(paths.dbDir),
       dialect,
-      authEnabled,
-      usesEmail: bindings.needsEmail === true,
+      authEnabled: used.authEnabled,
+      usesEmail: used.bindings.needsEmail === true,
       hasInboundEmail,
       serverEnvKeys: sources?.readServerEnvKeys?.() ?? [],
+      outputDirectories: sources?.readOutputDirectories?.() ?? [],
     });
     return [
-      workerdTargetGuardPlugin(getFacts),
-      workerdDevWarningPlugin(() =>
-        findWorkerdBuildProblems(getFacts(), sources?.readDevWorkerConfig?.()),
-      ),
+      workerdTargetGuardPlugin(() => getFacts()),
+      workerdDevWarningPlugin(() => {
+        // The dev server reads the routes and pages of its own environment (`.dev.ts`), and a
+        // build those of production (`.prod.ts`). The warning gives the reasons of a build, so
+        // it reads the files of one.
+        const built = analyzeApplicationBindings(root, {
+          config,
+          environment: 'prod',
+          hasWorkflows: application.workflows.length > 0,
+        });
+        return findWorkerdBuildProblems(
+          getFacts(built),
+          sources?.readDevWorkerConfig?.(built.bindings),
+        );
+      }),
     ];
   };
 
@@ -474,13 +501,12 @@ export function voidPlugin(options?: {
   // The secrets that the Worker config requires, known once `mergeBindings` ran.
   let requiredSecrets: ReadonlyArray<string> = [];
   // The server env values that workerd passes to a `target: "workerd"` app: its build binds
-  // them, and its Worker entry loads them. Complete after the `config` hooks, which read
-  // `env.ts` and merge the bindings.
+  // them, and its Worker entry loads them and does not run the app without a required one.
+  // Complete after the `config` hooks, which read `env.ts` and merge the bindings.
+  const readWorkerdServerEnv = (): Array<WorkerdServerEnvKey> =>
+    workerdServerEnvKeys({ secrets: { required: requiredSecrets } }, envSchemaFacts?.serverKeys);
   const readWorkerdServerEnvKeys = (): Array<string> =>
-    workerdServerEnvKeys(
-      { secrets: { required: requiredSecrets } },
-      envSchemaFacts?.serverKeys,
-    ).map(({ key }) => key);
+    readWorkerdServerEnv().map(({ key }) => key);
   let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
     workerConfig.vars = { ...config.worker.vars };
@@ -1217,7 +1243,8 @@ export function voidPlugin(options?: {
   const ssrEntry = validateSsrEntry(root, paths);
   const hasPages = existsSync(paths.pagesDir);
   let workerdBuildSource: WorkerdBuildSource | undefined;
-  let workerdDevConfig: Omit<WorkerdDevWorkerConfig, 'usesWorkersAi'> | undefined;
+  let workerdDevConfig: Omit<WorkerdDevWorkerConfig, 'inferred'> | undefined;
+  let workerdOutputDirectories: ReadonlyArray<WorkerdOutputDirectory> = [];
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
 
@@ -1303,7 +1330,7 @@ export function voidPlugin(options?: {
     isAuthEnabled: () => authEnabled,
     getVersionMetadataBinding: () => versionMetadataBinding,
     ...(config.target === 'workerd' && {
-      getWorkerdServerEnvKeys: readWorkerdServerEnvKeys,
+      getWorkerdServerEnv: readWorkerdServerEnv,
       standaloneWorkerd: true,
     }),
     devTriggerToken,
@@ -1391,6 +1418,12 @@ export function voidPlugin(options?: {
         onDevConfig(devConfig: Readonly<WorkerConfig>, declared: ReadonlySet<string>) {
           workerdDevConfig = { config: devConfig, declared };
         },
+        onOutputDirectories(directories: ReadonlyMap<string, string>) {
+          workerdOutputDirectories = Array.from(directories, ([environment, directory]) => ({
+            environment,
+            directory: relative(root, directory),
+          }));
+        },
       }),
       preview: !previewsWithWorkerd,
     }),
@@ -1400,8 +1433,9 @@ export function voidPlugin(options?: {
       ? [
           ...workerdTarget({
             readServerEnvKeys: readWorkerdServerEnvKeys,
-            readDevWorkerConfig: () =>
-              workerdDevConfig && { ...workerdDevConfig, usesWorkersAi: bindings.needsAI },
+            readOutputDirectories: () => workerdOutputDirectories,
+            readDevWorkerConfig: (built) =>
+              workerdDevConfig && { ...workerdDevConfig, inferred: workerdInferredFields(built) },
           }),
           workerdOutputPlugin(root, () => workerdBuildSource, readWorkerdServerEnvKeys),
           workerdPreviewPlugin(root, () => envSchemaFacts?.requiredServerKeys ?? []),

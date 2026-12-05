@@ -16,19 +16,18 @@
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
-  collectServerOutput,
   createIsolatedPlayground,
   killChild,
   spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
+import { startWorkerdWithoutRequest } from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
@@ -133,18 +132,6 @@ function write(root: string, path: string, content: string): void {
 
 function readJson(path: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-}
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = server.address() as { port: number };
-  await new Promise((resolve) => {
-    server.close(resolve);
-  });
-  return port;
 }
 
 /** Asks again until `done` accepts the answer, for at most `ms`. Returns the last answer. */
@@ -256,15 +243,17 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
     let stoppedData: string;
     let stoppedAt: number;
 
-    /** The command of the docs, on a free port, with the server env value in its environment. */
-    function spawnWorkerd(port: number, dataDir?: string): Workerd['child'] {
+    /**
+     * `workerd serve` on the build, listening as `socket` says, with the server env value in
+     * its environment.
+     */
+    function spawnWorkerd(socket: ReadonlyArray<string>, dataDir?: string): Workerd['child'] {
       const child = spawnTestServer(
         binary,
         [
           'serve',
           '--experimental',
-          '--socket-addr',
-          `http=127.0.0.1:${port}`,
+          ...socket,
           ...(dataDir === undefined ? [] : ['--data-dir', dataDir]),
           '.void/workerd/',
         ],
@@ -274,24 +263,19 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
       return child;
     }
 
-    /** Starts workerd and waits until it answers. */
+    /** Starts workerd with the command of the docs, on a free port, and waits until it answers. */
     async function start(dataDir?: string): Promise<Workerd> {
-      const server = await startServer((port) => spawnWorkerd(port, dataDir), 20_000);
+      const server = await startServer(
+        (port) => spawnWorkerd(['--socket-addr', `http=127.0.0.1:${port}`], dataDir),
+        20_000,
+      );
       return { child: server.child, base: server.base, output: server.output };
     }
 
     /** Starts workerd and waits until it listens, without a request: `startServer` sends some. */
     async function startWithoutRequest(dataDir?: string): Promise<Workerd> {
-      const port = await freePort();
-      const child = spawnWorkerd(port, dataDir);
-      const output = collectServerOutput(child);
-      const startedAt = Date.now();
-      while (!output().includes(`Listening on http://127.0.0.1:${port}`)) {
-        expect(child.exitCode, output()).toBeNull();
-        expect(Date.now() - startedAt, output()).toBeLessThan(20_000);
-        await delay(50);
-      }
-      return { child, base: `http://127.0.0.1:${port}`, output };
+      const server = await startWorkerdWithoutRequest((socket) => spawnWorkerd(socket, dataDir));
+      return { child: server.child, base: server.base, output: server.output };
     }
 
     /** SIGTERM asks workerd to finish open requests and exit. Returns its exit code. */

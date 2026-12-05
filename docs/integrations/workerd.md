@@ -105,7 +105,7 @@ The `maxConcurrency` option of a queue has not been verified on workerd.
 
 `vite dev` runs your app with hot module replacement as for the Cloudflare target, and keeps its own data. When the app uses a feature that this target does not support, the dev server still starts, and prints a warning that names the feature, because `vite build` would fail.
 
-`vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, and `--open` work as for any app, and stopping the preview stops workerd.
+`vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, `--open`, [`preview.https`](https://vite.dev/config/preview-options#preview-https), and [`preview.proxy`](https://vite.dev/config/preview-options#preview-proxy) work as for any app, and stopping the preview stops workerd.
 
 ### Differences from `vite dev`
 
@@ -201,6 +201,12 @@ The build fails when an app uses one of these. The error names the feature:
 | [Meta frameworks](./frameworks/overview.md) and [`output: "static"`](../reference/config.md#output) | The target needs the Worker of a Void app  |
 
 The build also fails when the Worker config has a setting that the target does not pass to workerd, such as `worker.limits`, the `schedules` of a Workflow, or a binding declared in [`cloudflare`](../reference/config.md#cloudflare). The error names the field.
+
+Three more settings fail the build, and the error says what to change:
+
+- Two bindings in `cloudflare` for the same KV namespace or R2 bucket. On workerd, each binding has data of its own.
+- A consumer in `cloudflare` for a queue that a file in `queues/` already consumes.
+- A build output directory in the Vite config, such as `build.outDir`, that is `.void/workerd/`, lies in it, or contains it.
 
 Other features, such as [WebSocket routes](../guide/websockets.md), [`void/live`](../guide/live.md), and [revalidation](../guide/edge/revalidation.md), have not been verified on workerd.
 

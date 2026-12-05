@@ -859,11 +859,17 @@ function secret(value: string | undefined) {
   return {
     get: vi.fn(async () => {
       if (value === undefined) {
-        throw new Error('Secret "NAME" not found');
+        // What workerd 1.20261127.1 throws, across the RPC call that `get()` is.
+        throw Object.assign(new Error('Secret "NAME" not found'), { remote: true });
       }
       return value;
     }),
   };
+}
+
+/** The server env values `keys`, none of them required. */
+function optional(...keys: Array<string>): Array<{ key: string }> {
+  return keys.map((key) => ({ key }));
 }
 
 describe('server env values of standalone workerd', () => {
@@ -876,7 +882,7 @@ describe('server env values of standalone workerd', () => {
       PUBLIC: 'plain',
       KV: kv,
     };
-    await createServerEnvLoader(['API_TOKEN', 'EMPTY', 'REGION', 'ABSENT'])(env);
+    await createServerEnvLoader(optional('API_TOKEN', 'EMPTY', 'REGION', 'ABSENT'))(env);
 
     expect(env).toEqual({ API_TOKEN: 's3cret', EMPTY: '', PUBLIC: 'plain', KV: kv });
     expect('REGION' in env).toBe(false);
@@ -888,7 +894,7 @@ describe('server env values of standalone workerd', () => {
     const token = secret('s3cret');
     const region = secret(undefined);
     const env: RuntimeEnvironment = { API_TOKEN: token, REGION: region };
-    const load = createServerEnvLoader(['API_TOKEN', 'REGION']);
+    const load = createServerEnvLoader(optional('API_TOKEN', 'REGION'));
     await load(env);
     await load(env);
     await Promise.all([load(env), load(env)]);
@@ -900,7 +906,14 @@ describe('server env values of standalone workerd', () => {
 
   it('leaves the values that the dev server and Cloudflare put in env themselves', async () => {
     const env: RuntimeEnvironment = { API_TOKEN: 'from-dotenv', COUNT: 3, NOTHING: null };
-    await createServerEnvLoader(['API_TOKEN', 'COUNT', 'NOTHING', 'ABSENT'])(env);
+    await createServerEnvLoader([
+      { key: 'API_TOKEN', required: true },
+      { key: 'COUNT' },
+      { key: 'NOTHING' },
+      // Required, and no binding says that it has no variable: the build-time prerender runs
+      // the Worker without the values, and whether one is missing is not for this loader to say.
+      { key: 'ABSENT', required: true },
+    ])(env);
     expect(env).toEqual({ API_TOKEN: 'from-dotenv', COUNT: 3, NOTHING: null });
   });
 
@@ -916,7 +929,7 @@ describe('server env values of standalone workerd', () => {
             }),
     };
     const env: RuntimeEnvironment = { API_TOKEN: binding };
-    const load = createServerEnvLoader(['API_TOKEN']);
+    const load = createServerEnvLoader(optional('API_TOKEN'));
     const first = load(env);
     const second = load(env);
     await first;
@@ -924,6 +937,171 @@ describe('server env values of standalone workerd', () => {
     fail(new Error('interrupted'));
     await second;
     expect(env.API_TOKEN).toBe('s3cret');
+  });
+
+  it('keeps the value when a concurrent read of the same binding failed first', async () => {
+    let succeed: (value: string) => void = () => {};
+    let calls = 0;
+    const binding = {
+      get: () =>
+        ++calls === 1
+          ? Promise.reject(new Error('interrupted'))
+          : new Promise<string>((resolve) => {
+              succeed = resolve;
+            }),
+    };
+    const env: RuntimeEnvironment = { API_TOKEN: binding };
+    const load = createServerEnvLoader(optional('API_TOKEN'));
+    const first = load(env);
+    const second = load(env);
+    // The call whose read failed fails, and leaves the binding to the other call.
+    await expect(first).rejects.toThrow('interrupted');
+    expect(env.API_TOKEN).toBe(binding);
+    succeed('s3cret');
+    await second;
+    expect(env.API_TOKEN).toBe('s3cret');
+  });
+
+  it('reads a value again after a read that failed for another reason than a variable that is not set', async () => {
+    let calls = 0;
+    const binding = {
+      get: vi.fn(async () => {
+        if (++calls === 1) {
+          throw new Error('Network connection lost.');
+        }
+        return 's3cret';
+      }),
+    };
+    const validate = vi.fn(async () => {});
+    const env: RuntimeEnvironment = { API_TOKEN: binding, REGION: secret('tokyo') };
+    const load = createServerEnvLoader(optional('API_TOKEN', 'REGION'));
+
+    await expect(load(env, validate)).rejects.toThrow('Network connection lost.');
+    // The binding stays: without it, the app would run without the value until a restart. No
+    // schema validates an env that still has a binding where a value belongs.
+    expect(env.API_TOKEN).toBe(binding);
+    expect(validate).not.toHaveBeenCalled();
+
+    await load(env, validate);
+    expect(env).toEqual({ API_TOKEN: 's3cret', REGION: 'tokyo' });
+    expect(binding.get).toHaveBeenCalledTimes(2);
+    expect(validate).toHaveBeenCalledExactlyOnceWith(env);
+  });
+
+  it('takes any error that says "not found" for a variable that is not set', async () => {
+    const env: RuntimeEnvironment = {
+      REGION: {
+        get: async () => {
+          throw new Error('secret REGION was Not Found');
+        },
+      },
+      LEVEL: {
+        get: async () => {
+          throw new TypeError('Secret "LEVEL" not found');
+        },
+      },
+    };
+    await createServerEnvLoader(optional('REGION', 'LEVEL'))(env);
+    expect(env).toEqual({});
+  });
+
+  describe('a required value', () => {
+    const values = [
+      { key: 'API_TOKEN', required: true },
+      { key: 'SIGNING_KEY', required: true },
+      { key: 'REGION', required: false },
+    ];
+    const message = [
+      'Env validation failed at worker boot:',
+      '  • API_TOKEN is required but missing',
+      '  • SIGNING_KEY is required but missing',
+    ].join('\n');
+
+    it('fails every call while its variable is not set, and is read once', async () => {
+      const token = secret(undefined);
+      const env: RuntimeEnvironment = {
+        // Read last, and named first: the error lists the values in their own order.
+        API_TOKEN: {
+          get: async () => {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 5);
+            });
+            return token.get();
+          },
+        },
+        SIGNING_KEY: secret(undefined),
+        REGION: secret(undefined),
+      };
+      const load = createServerEnvLoader(values);
+
+      await expect(load(env)).rejects.toThrow(new Error(message));
+      // No key keeps a binding, which an app would read as a value.
+      expect(env).toEqual({});
+      // Every later call fails too, for a request, an event or a Durable Object.
+      await expect(load(env)).rejects.toThrow(new Error(message));
+      await expect(Promise.all([load(env), load(env)])).rejects.toThrow(new Error(message));
+      expect(token.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes with a value, also an empty one', async () => {
+      const env: RuntimeEnvironment = {
+        API_TOKEN: secret('s3cret'),
+        SIGNING_KEY: secret(''),
+        REGION: secret(undefined),
+      };
+      await createServerEnvLoader(values)(env);
+      expect(env).toEqual({ API_TOKEN: 's3cret', SIGNING_KEY: '' });
+    });
+
+    it('lets the env schema report first, which names what is missing and what is invalid', async () => {
+      const env: RuntimeEnvironment = {
+        API_TOKEN: secret(undefined),
+        SIGNING_KEY: secret('k'),
+        REGION: secret('nowhere'),
+      };
+      const seen: Array<RuntimeEnvironment> = [];
+      const validate = async (loaded: RuntimeEnvironment) => {
+        // The schema validates the values, never the bindings.
+        seen.push({ ...loaded });
+        throw new Error('Env validation failed at worker boot:\n  • API_TOKEN …\n  • REGION …');
+      };
+      await expect(createServerEnvLoader(values)(env, validate)).rejects.toThrow('• REGION …');
+      expect(seen).toEqual([{ SIGNING_KEY: 'k', REGION: 'nowhere' }]);
+    });
+
+    it('fails the readiness check and every other request of the Worker', async () => {
+      const load = createServerEnvLoader(values);
+      // As the entry of a workerd build without an env schema composes them.
+      const fetch = worker({ validateEnv: (bindings) => load(bindings) });
+      const bindings = { API_TOKEN: secret(undefined), SIGNING_KEY: secret(undefined) };
+      for (const path of ['/__void/ready', '/app', '/__void/ready']) {
+        // workerd answers a request whose handler rejects with status 500.
+        await expect(
+          fetch(new Request(`https://app.test${path}`), bindings, context),
+        ).rejects.toThrow(new Error(message));
+      }
+
+      const set = { API_TOKEN: secret('s3cret'), SIGNING_KEY: secret('k') };
+      const ready = await worker({
+        validateEnv: (loaded) => createServerEnvLoader(values)(loaded),
+      })(new Request('https://app.test/__void/ready'), set, context);
+      expect(await ready.json()).toEqual({ ready: true });
+    });
+
+    it('fails after a schema that accepts the env, for a value that only the Worker config requires', async () => {
+      const env: RuntimeEnvironment = {
+        API_TOKEN: secret('s3cret'),
+        SIGNING_KEY: secret(undefined),
+      };
+      const validate = vi.fn(async () => {});
+      const load = createServerEnvLoader(values);
+      const expected = new Error(
+        'Env validation failed at worker boot:\n  • SIGNING_KEY is required but missing',
+      );
+      await expect(load(env, validate)).rejects.toThrow(expected);
+      await expect(load(env, validate)).rejects.toThrow(expected);
+      expect(validate).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('lets the app read validated values and defaults, from void/env and from c.env', async () => {
@@ -952,15 +1130,15 @@ describe('server env values of standalone workerd', () => {
         raw: { token: c.env.SECRET_TOKEN, hasLevel: 'SECRET_LEVEL' in c.env },
       }),
     );
-    const load = createServerEnvLoader(['SECRET_TOKEN', 'SECRET_LEVEL']);
+    const load = createServerEnvLoader([
+      { key: 'SECRET_TOKEN', required: true },
+      { key: 'SECRET_LEVEL', required: false },
+    ]);
     const fetch = worker({
       app,
       withRuntimeEnv,
       // As the entry of a workerd build composes them.
-      validateEnv: async (bindings) => {
-        await load(bindings);
-        await _validateEnvOnce(bindings);
-      },
+      validateEnv: (bindings) => load(bindings, _validateEnvOnce),
     });
     const bindings = { SECRET_TOKEN: secret('s3cret'), SECRET_LEVEL: secret(undefined) };
 
@@ -1003,7 +1181,7 @@ describe('server env values of standalone workerd', () => {
           return this.env.API_TOKEN;
         }
       }
-      const Loaded = loadServerEnvFirst(Counter, createServerEnvLoader(['API_TOKEN']));
+      const Loaded = loadServerEnvFirst(Counter, createServerEnvLoader(optional('API_TOKEN')));
       const state = createState();
       const env: RuntimeEnvironment = { API_TOKEN: secret('s3cret') };
       const instance = new Loaded(state, env) as Counter;
@@ -1014,6 +1192,17 @@ describe('server env values of standalone workerd', () => {
       expect(instance).toBeInstanceOf(Counter);
       expect(instance.read()).toBe('s3cret');
       expect(Loaded.name).toBe('Counter');
+    });
+
+    it('rejects the first critical section while a required value is not set, which ends the object', async () => {
+      class Counter {}
+      const Loaded = loadServerEnvFirst(
+        Counter,
+        createServerEnvLoader([{ key: 'API_TOKEN', required: true }]),
+      );
+      const state = createState();
+      void new Loaded(state, { API_TOKEN: secret(undefined) });
+      await expect(state.settled()).rejects.toThrow('API_TOKEN is required but missing');
     });
   });
 });

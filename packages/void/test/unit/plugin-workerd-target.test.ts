@@ -17,9 +17,11 @@ import type { ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   findWorkerdBuildProblems,
+  findWorkerdOutputDirectoryProblems,
   findWorkerdUnsupportedDevFields,
   findWorkerdUnsupportedFeatures,
   workerdDevWarningPlugin,
+  workerdInferredFields,
   workerdServerEnvHint,
   writeWorkerdOutput,
 } from '../../src/plugin-workerd-target.ts';
@@ -39,6 +41,11 @@ const supported: WorkerdTargetFacts = {
   usesEmail: false,
   hasInboundEmail: false,
   serverEnvKeys: [],
+  // Where a Void app is built unless its Vite config says otherwise.
+  outputDirectories: [
+    { environment: 'void_worker', directory: 'dist/ssr' },
+    { environment: 'client', directory: 'dist/client' },
+  ],
 };
 
 describe('findWorkerdUnsupportedFeatures', () => {
@@ -108,6 +115,11 @@ describe('findWorkerdUnsupportedFeatures', () => {
       `env: target: 'workerd' cannot pass the server value "api-key" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
     ],
     [
+      'an output directory in which the build of the target would be written',
+      { outputDirectories: [{ environment: 'void_worker', directory: '.void/workerd/worker' }] },
+      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "void_worker" environment (".void/workerd/worker") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.void_worker.build.outDir in the Vite config.`,
+    ],
+    [
       'a framework app',
       { framework: 'sveltekit' },
       `framework: framework adapter mode (sveltekit) requires target: "cloudflare". It is not available with target: 'workerd'.`,
@@ -132,6 +144,10 @@ describe('findWorkerdUnsupportedFeatures', () => {
       usesEmail: true,
       hasInboundEmail: false,
       serverEnvKeys: ['api.key', 'TOKEN', 'token'],
+      outputDirectories: [
+        { environment: 'void_worker', directory: '.void/workerd' },
+        { environment: 'client', directory: 'dist/client' },
+      ],
     });
     expect(problems.map((problem) => problem.slice(0, problem.indexOf(':')))).toEqual([
       'framework',
@@ -141,13 +157,61 @@ describe('findWorkerdUnsupportedFeatures', () => {
       'email',
       'env',
       'env',
+      'output',
     ]);
     for (const problem of problems.slice(0, 5)) {
       expect(problem).toMatch(/not available with target: 'workerd'\.$/);
     }
-    for (const problem of problems.slice(5)) {
+    for (const problem of problems.slice(5, 7)) {
       expect(problem).toMatch(/^env: target: 'workerd' cannot /);
     }
+  });
+});
+
+describe('findWorkerdOutputDirectoryProblems', () => {
+  const directory = (path: string) => [{ environment: 'void_worker', directory: path }];
+
+  it.each([
+    'dist/ssr',
+    'dist/client',
+    'build',
+    // Next to the build of the target, not in it.
+    '.void/ssr',
+    '.void/workerd-build',
+    '../outside/dist',
+  ])('accepts the output directory %j', (path) => {
+    expect(findWorkerdOutputDirectoryProblems(directory(path))).toEqual([]);
+  });
+
+  it.each([
+    // The Cloudflare build empties its output directory: the data of the app would be gone.
+    ['.void/workerd', '.void/workerd'],
+    ['.void', '.void'],
+    ['the app root', ''],
+    ['a directory above the app root', '..'],
+    // The target replaces these with a copy of the output: of itself, here.
+    ['.void/workerd/worker', '.void/workerd/worker'],
+    ['.void/workerd/assets', '.void/workerd/assets'],
+    ['.void/workerd/.wrangler', '.void/workerd/.wrangler/state'],
+    ['a directory of its own in .void/workerd', '.void/workerd/dist/ssr'],
+    ['a path that is not normalized', 'dist/../.void/workerd/worker/'],
+  ])('refuses %s as an output directory', (_title, path) => {
+    const problems = findWorkerdOutputDirectoryProblems(directory(path));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(
+      `The output directory of the "void_worker" environment (${JSON.stringify(path === '' ? '.' : path)}) must neither hold that directory nor lie in it.`,
+    );
+  });
+
+  it('names each environment whose output directory it refuses, and the setting to change', () => {
+    expect(
+      findWorkerdOutputDirectoryProblems([
+        { environment: 'void_worker', directory: 'dist/ssr' },
+        { environment: 'client', directory: '.void/workerd/client' },
+      ]),
+    ).toEqual([
+      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd/client") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
+    ]);
   });
 });
 
@@ -172,16 +236,29 @@ const devConfig = {
   r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
 };
 
-/** The dev server's view of an app whose own Cloudflare config sets `declared`. */
+/**
+ * The dev server's view of an app whose own Cloudflare config sets `declared`, and to whose
+ * build Void adds the fields `inferred`.
+ */
 function dev(
   config: Record<string, unknown>,
-  {
-    declared = [],
-    usesWorkersAi = false,
-  }: { declared?: Array<string>; usesWorkersAi?: boolean } = {},
+  { declared = [], inferred = [] }: { declared?: Array<string>; inferred?: Array<string> } = {},
 ): WorkerdDevWorkerConfig {
-  return { config, declared: new Set(declared), usesWorkersAi };
+  return { config, declared: new Set(declared), inferred: new Set(inferred) };
 }
+
+describe('workerdInferredFields', () => {
+  it('names the field that Void adds for each feature of the files of an app', () => {
+    expect([...workerdInferredFields({})]).toEqual([]);
+    expect([...workerdInferredFields({ needsAI: false, needsBrowser: false })]).toEqual([]);
+    expect([...workerdInferredFields({ needsAI: true })]).toEqual(['ai']);
+    expect([...workerdInferredFields({ needsBrowser: true })]).toEqual(['browser']);
+    expect([...workerdInferredFields({ needsSandbox: true })]).toEqual(['containers']);
+    expect([
+      ...workerdInferredFields({ needsAI: true, needsBrowser: true, needsSandbox: true }),
+    ]).toEqual(['ai', 'browser', 'containers']);
+  });
+});
 
 describe('findWorkerdUnsupportedDevFields', () => {
   it('finds nothing in the dev config of a supported app', () => {
@@ -240,14 +317,43 @@ describe('findWorkerdUnsupportedDevFields', () => {
   });
 
   it.each<[string, unknown]>([
-    ['ai', { binding: 'AI', remote: true }],
-    ['browser', { binding: 'BROWSER' }],
-    ['containers', [{ class_name: 'SandboxV1' }]],
     ['limits', { cpu_ms: 50 }],
     ['send_email', [{ name: 'MAILER' }]],
     ['version_metadata', { binding: 'VERSION' }],
   ])('reports %s, which the build refuses', (field, value) => {
     expect(findWorkerdUnsupportedDevFields(dev({ ...devConfig, [field]: value }))).toEqual([field]);
+  });
+
+  // Void adds these for a feature that the files of the app use. The dev server reads the files
+  // of the dev environment and a build those of production (`.dev.ts`, `.prod.ts`).
+  describe.each<[string, unknown]>([
+    ['ai', { binding: 'AI', remote: true }],
+    ['browser', { binding: 'BROWSER' }],
+    ['containers', [{ class_name: 'SandboxV1' }]],
+  ])('%s, which Void adds for a feature of the files of an app', (field, value) => {
+    const withField = { ...devConfig, [field]: value };
+
+    it('is reported when the files of a build use the feature', () => {
+      expect(findWorkerdUnsupportedDevFields(dev(withField, { inferred: [field] }))).toEqual([
+        field,
+      ]);
+    });
+
+    it('is reported when only the files of a build use the feature', () => {
+      expect(findWorkerdUnsupportedDevFields(dev(devConfig, { inferred: [field] }))).toEqual([
+        field,
+      ]);
+    });
+
+    it('is not reported when only the files of the dev server use the feature', () => {
+      expect(findWorkerdUnsupportedDevFields(dev(withField))).toEqual([]);
+    });
+
+    it('is reported when the config of the app sets it, whatever the files use', () => {
+      expect(findWorkerdUnsupportedDevFields(dev(withField, { declared: [field] }))).toEqual([
+        field,
+      ]);
+    });
   });
 
   it('reports the assets keys that workerd does not read', () => {
@@ -256,11 +362,9 @@ describe('findWorkerdUnsupportedDevFields', () => {
   });
 
   it('counts Workers AI, which only a build binds when Void reaches it in dev', () => {
-    expect(findWorkerdUnsupportedDevFields(dev(devConfig, { usesWorkersAi: true }))).toEqual([
-      'ai',
-    ]);
+    expect(findWorkerdUnsupportedDevFields(dev(devConfig, { inferred: ['ai'] }))).toEqual(['ai']);
     const bound = { ...devConfig, ai: { binding: 'AI', remote: true } };
-    expect(findWorkerdUnsupportedDevFields(dev(bound, { usesWorkersAi: true }))).toEqual(['ai']);
+    expect(findWorkerdUnsupportedDevFields(dev(bound, { inferred: ['ai'] }))).toEqual(['ai']);
   });
 
   it('reports d1_databases only when the app declares it, since Void adds it for a feature named apart', () => {
@@ -298,7 +402,7 @@ describe('findWorkerdBuildProblems', () => {
     expect(
       findWorkerdBuildProblems(
         { ...supported, usesDatabase: true, hasDatabaseDirectory: true },
-        dev({ ...browser, limits: { cpu_ms: 50 } }),
+        dev({ ...browser, limits: { cpu_ms: 50 } }, { inferred: ['browser'] }),
       ),
     ).toEqual([
       `db: void/db and db/ require target: "cloudflare". They are not available with target: 'workerd'.`,
@@ -310,16 +414,49 @@ describe('findWorkerdBuildProblems', () => {
     const binding = `WORKFLOW_${'A'.repeat(56)}`;
     const problems = findWorkerdBuildProblems(
       supported,
-      dev({
-        ...browser,
-        workflows: [{ name: 'my-app_a', binding, class_name: 'AWorkflow' }],
-      }),
+      dev(
+        { ...browser, workflows: [{ name: 'my-app_a', binding, class_name: 'AWorkflow' }] },
+        { inferred: ['browser'] },
+      ),
     );
     expect(problems).toHaveLength(2);
     expect(problems[0]).toContain('the Worker config field "browser"');
     expect(problems[1]).toBe(
       `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding "${binding}". workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
     );
+  });
+
+  it('names the bindings that share data and the queue with two consumers, which the build refuses', () => {
+    const problems = findWorkerdBuildProblems(
+      supported,
+      dev({
+        ...devConfig,
+        kv_namespaces: [
+          { binding: 'KV', id: 'shared' },
+          { binding: 'CACHE', id: 'shared' },
+        ],
+        queues: {
+          producers: [{ queue: 'jobs', binding: 'QUEUE_JOBS' }],
+          consumers: [{ queue: 'jobs' }, { queue: 'jobs', dead_letter_queue: 'jobs-dlq' }],
+        },
+      }),
+    );
+    expect(problems.map((problem) => problem.slice(0, problem.indexOf('.')))).toEqual([
+      `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("shared")`,
+      `queues: target: 'workerd' cannot run the queue "jobs" with 2 consumers`,
+    ]);
+  });
+
+  it('names an output directory that the build refuses', () => {
+    const problems = findWorkerdBuildProblems(
+      {
+        ...supported,
+        outputDirectories: [{ environment: 'void_worker', directory: '.void/workerd' }],
+      },
+      dev(devConfig),
+    );
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^output: target: 'workerd' keeps its build/);
   });
 
   it('names a server env value that workerd cannot read, which the dev server still serves', () => {
@@ -590,6 +727,38 @@ describe('writeWorkerdOutput', () => {
     expect(readdirSync(join(build.output, 'assets'))).toEqual([]);
     expect(files(join(build.output, 'worker'))).toContain('index.js');
   });
+
+  it.each([
+    ['the output itself', '.void/workerd', 'dist/client'],
+    ['the directory of the Worker in the output', '.void/workerd/worker', 'dist/client'],
+    ['the directory of the assets in the output', 'dist/ssr', '.void/workerd/assets'],
+    ['a directory that holds the output', '.void', 'dist/client'],
+  ])(
+    'writes nothing from a build in %s, and keeps the output and the state workerd wrote',
+    (_title, workerPath, clientPath) => {
+      const build = createBuild();
+      writeWorkerdOutput(build.root, build);
+      const state = join(build.output, '.wrangler/state/workerd/kv/KVNamespace/metadata.sqlite');
+      write(state, 'stored data');
+      const before = files(build.output);
+
+      const source = {
+        workerDir: join(build.root, workerPath),
+        clientDir: join(build.root, clientPath),
+      };
+      // What a build would have left where it wrote its Worker.
+      write(join(source.workerDir, 'wrangler.json'), JSON.stringify(builtConfig));
+      write(join(source.workerDir, 'index.js'), 'export default {};');
+      const withBuild = files(build.output);
+      expect(() => writeWorkerdOutput(build.root, source)).toThrow(
+        'workerd: cannot write .void/workerd/ from a build output that holds it or lies in it: ',
+      );
+      // No file is removed, and none is copied into itself.
+      expect(files(build.output)).toEqual(withBuild);
+      expect(withBuild).toEqual(expect.arrayContaining(before));
+      expect(readFileSync(state, 'utf8')).toBe('stored data');
+    },
+  );
 
   // Creating a symbolic link needs a privilege on Windows.
   it.skipIf(process.platform === 'win32')('copies the files that links point to', () => {

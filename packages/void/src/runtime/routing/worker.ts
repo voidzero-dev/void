@@ -183,39 +183,88 @@ function isSecretBinding(value: unknown): value is { get: () => Promise<string> 
 }
 
 /**
+ * True for what `get()` of a Secrets Store binding throws when workerd has no value for the
+ * secret, because its variable is not set: an error with the message `Secret "<name>" not
+ * found`. Another error says nothing about the value.
+ */
+function isSecretNotFound(error: unknown): boolean {
+  return error instanceof Error && /\bnot found\b/i.test(error.message);
+}
+
+/** A server env value of a workerd build. The app does not run while a `required` one is unset. */
+export type ServerEnvValue = { key: string; required?: boolean };
+
+/** Loads the server env values into `env`, then calls `validate`, the check of an env schema. */
+export type ServerEnvLoader = (
+  env: RuntimeEnvironment,
+  validate?: (env: RuntimeEnvironment) => Promise<void>,
+) => Promise<void>;
+
+/**
  * For a Worker that standalone workerd serves (`target: "workerd"`). There, a server env value
  * reaches the Worker as a Secrets Store binding: an object whose `get()` reads an environment
  * variable of the workerd process, where Cloudflare puts the value itself in `env`. The returned
- * function replaces the binding of each key in `keys` with its value, and removes a key whose
- * variable is not set, so the app reads from `env` what it reads on Cloudflare.
+ * function replaces the binding of each value with what `get()` resolves to, and removes the key
+ * of a value whose variable is not set, so the app reads from `env` what it reads on Cloudflare.
+ *
+ * It rejects while a `required` value has no variable: Cloudflare deploys no Worker without a
+ * secret that its config requires, and workerd starts without one. `validate` runs before that
+ * check, since the error of an env schema names every key that is missing or invalid.
+ *
+ * `get()` can also fail for another reason than a variable that is not set. The function then
+ * rejects before `validate` and leaves the binding in place, so the next call reads it again. A
+ * key removed for such a failure would be gone until workerd starts again.
  *
  * `get()` cannot run while the Worker's modules load, so every entry point awaits this function
  * before it validates `env` or runs app code. workerd passes one `env` object to every request
  * and Durable Object, so only the first calls find a binding to replace.
  */
-export function createServerEnvLoader(
-  keys: ReadonlyArray<string>,
-): (env: RuntimeEnvironment) => Promise<void> {
-  return async (env) => {
+export function createServerEnvLoader(values: ReadonlyArray<ServerEnvValue>): ServerEnvLoader {
+  // The required values without a variable. workerd reads its environment when it starts, so
+  // they stay without one for as long as this Worker runs.
+  const unset = new Set<string>();
+  return async (env, validate) => {
     await Promise.all(
-      keys.map(async (key) => {
+      values.map(async ({ key, required }) => {
         const binding = env[key];
         if (!isSecretBinding(binding)) {
           return;
         }
-        // `get()` rejects when the variable of the secret is not set.
-        const value = await binding.get().catch(() => undefined);
+        let value: string | undefined;
+        try {
+          value = await binding.get();
+        } catch (error) {
+          // Not when a concurrent call settled the key in the meantime.
+          if (env[key] === binding && !isSecretNotFound(error)) {
+            throw error;
+          }
+        }
         if (env[key] !== binding) {
           // A concurrent call replaced the binding first.
           return;
         }
         if (value === undefined) {
           delete env[key];
+          if (required) {
+            unset.add(key);
+          }
         } else {
           env[key] = value;
         }
       }),
     );
+    await validate?.(env);
+    const missing = values.filter(({ key }) => unset.has(key));
+    if (missing.length > 0) {
+      // In the words of the env schema's error, which has no say over a value that only the
+      // Worker config requires.
+      throw new Error(
+        [
+          'Env validation failed at worker boot:',
+          ...missing.map(({ key }) => `  • ${key} is required but missing`),
+        ].join('\n'),
+      );
+    }
   };
 }
 
@@ -228,7 +277,9 @@ type DurableObjectClass = new (state: DurableObjectGate, env: RuntimeEnvironment
  * A Durable Object can run before any request, for an alarm or after a restart. The returned
  * class loads the server env values before `Base` handles an event and before a
  * `blockConcurrencyWhile` callback that `Base` starts in its constructor, since workerd runs
- * those callbacks in order. Code in the constructor itself still runs first.
+ * those callbacks in order. Code in the constructor itself still runs first. workerd ends an
+ * object whose callback rejects, so no event runs without a value that could not be loaded, or
+ * without a required one: the next event creates the object and loads the values again.
  */
 export function loadServerEnvFirst(
   Base: DurableObjectClass,

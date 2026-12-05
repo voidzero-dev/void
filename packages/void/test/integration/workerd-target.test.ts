@@ -618,6 +618,84 @@ describe('target workerd with a feature it does not support', () => {
     expect(built.output).toContain(`static: output: "static" requires target:`);
     expect(built.output).toContain('auth: Void-managed auth (void/auth) requires target:');
   });
+
+  // Each field is one that workerd reads, so no list of fields refuses these. The dev server
+  // shares the data of the two bindings, and does not start with the two consumers either.
+  it('fails the build of an app whose bindings share a KV namespace, and whose queue has a second consumer', () => {
+    const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    playgrounds.push(playground);
+    configure(
+      playground.root,
+      "cloudflare: {\n    kv_namespaces: [{ binding: 'KV', id: 'shared' }, { binding: 'CACHE', id: 'shared' }],\n    queues: { consumers: [{ queue: 'jobs', dead_letter_queue: 'jobs-dlq' }] },\n  },",
+    );
+
+    const built = build(playground.root);
+    expect(built.status, built.output).not.toBe(0);
+    // A build would give each binding a namespace of its own, without an error.
+    expect(built.output).toContain(
+      `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("shared"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
+    );
+    // workerd would exit with `queue "jobs" has more than one consumer`.
+    expect(built.output).toContain(
+      `queues: target: 'workerd' cannot run the queue "jobs" with 2 consumers. workerd does not start with more than one consumer of a queue. A file in queues/ is the consumer of its queue: remove the other consumer of "jobs" from the "cloudflare" settings in void.config.ts.`,
+    );
+    expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
+  });
+});
+
+describe('target workerd with an output directory that its build would overwrite', () => {
+  const VITE_CONFIG = (settings: string) =>
+    `import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  ${settings}\n});\n`;
+
+  it.each([
+    // The Cloudflare build empties this directory: the data of the app would be gone.
+    [
+      'the output of the target itself',
+      "environments: { void_worker: { build: { outDir: '.void/workerd' } } },",
+      'void_worker',
+      '.void/workerd',
+    ],
+    // The target replaces this directory with a copy of the Worker: of nothing, here.
+    [
+      'the Worker directory in the output of the target',
+      "environments: { void_worker: { build: { outDir: '.void/workerd/worker' } } },",
+      'void_worker',
+      '.void/workerd/worker',
+    ],
+    [
+      'a directory of the client build below build.outDir',
+      "build: { outDir: '.void/workerd' },",
+      'client',
+      '.void/workerd/client',
+    ],
+  ])(
+    'fails the build before it writes anything, for %s',
+    (_title, settings, environment, directory) => {
+      const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+      try {
+        // What workerd keeps of an app that ran before, and the build that it ran.
+        const state = join(playground.root, '.void/workerd/.wrangler/state/workerd/kv/data.sqlite');
+        const worker = join(playground.root, '.void/workerd/worker/index.js');
+        for (const path of [state, worker]) {
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, 'kept');
+        }
+        writeFileSync(join(playground.root, 'vite.config.ts'), VITE_CONFIG(settings));
+
+        const built = build(playground.root);
+        expect(built.status, built.output).not.toBe(0);
+        expect(built.output).toContain(
+          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
+        );
+        expect(readFileSync(state, 'utf8')).toBe('kept');
+        expect(readFileSync(worker, 'utf8')).toBe('kept');
+        // No environment was built: the build stops while Vite resolves its config.
+        expect(existsSync(join(playground.root, 'dist'))).toBe(false);
+      } finally {
+        playground.cleanup();
+      }
+    },
+  );
 });
 
 describe('an app without target workerd', () => {

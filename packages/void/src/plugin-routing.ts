@@ -94,7 +94,7 @@ type RoutingPluginOptions = {
    * The server env values of a `target: "workerd"` app (`workerdServerEnvKeys`). A build
    * compiles the Worker entry to load them, see `WorkerEntryOptions`.
    */
-  getWorkerdServerEnvKeys?: () => ReadonlyArray<string>;
+  getWorkerdServerEnv?: () => ReadonlyArray<{ key: string; required: boolean }>;
   /**
    * The app builds for standalone workerd (`target: "workerd"`). A build compiles the Worker
    * entry to take the scheme of a request from `X-Forwarded-Proto`, see `WorkerEntryOptions`.
@@ -731,8 +731,8 @@ export function routingPlugin(
         durableObjects: options.durableObjects,
         workflows: options.workflows,
         // The dev server runs on Miniflare, which gives the Worker the values themselves.
-        workerdServerEnvKeys:
-          resolvedConfig?.command === 'build' ? options.getWorkerdServerEnvKeys?.() : undefined,
+        workerdServerEnv:
+          resolvedConfig?.command === 'build' ? options.getWorkerdServerEnv?.() : undefined,
         // The dev server takes the scheme from the same header before the Worker runs.
         forwardedProto: options.standaloneWorkerd === true && resolvedConfig?.command === 'build',
       }),

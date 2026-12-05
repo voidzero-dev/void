@@ -54,12 +54,28 @@ function listedConnectionHeaders(value: string | Array<string> | undefined): Set
   );
 }
 
+/** The scheme that `X-Forwarded-Proto` names: its first value, when it is `http` or `https`. */
+function forwardedProto(value: string | Array<string> | undefined): 'http' | 'https' | undefined {
+  const first = [value ?? []].flat()[0]?.split(',')[0].trim().toLowerCase();
+  return first === 'http' || first === 'https' ? first : undefined;
+}
+
 /**
  * The headers of a request that the preview passes on to workerd: every header, `Host` included,
  * so the Worker sees the URL the client asked for. Headers of the connection and HTTP/2
  * pseudo-headers stay behind; HTTP/2 names the host in `:authority`.
+ *
+ * `encrypted` says that the request came over TLS, which the preview ends when `preview.https`
+ * is set. workerd gets plain HTTP from the preview, so a request over HTTPS is passed on with
+ * `X-Forwarded-Proto: https`, from which the Worker of a workerd build takes the scheme of its
+ * URL (`withForwardedProto`). The scheme is the one that the Cloudflare preview gives a Worker:
+ * what the request names in `X-Forwarded-Proto`, or else in the `:scheme` of HTTP/2, or else
+ * that of the connection.
  */
-export function forwardedRequestHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
+export function forwardedRequestHeaders(
+  headers: IncomingHttpHeaders,
+  encrypted = false,
+): OutgoingHttpHeaders {
   const listed = listedConnectionHeaders(headers.connection);
   const forwarded: OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(headers)) {
@@ -77,7 +93,24 @@ export function forwardedRequestHeaders(headers: IncomingHttpHeaders): OutgoingH
   if (forwarded.host === undefined && typeof authority === 'string') {
     forwarded.host = authority;
   }
+  const scheme = headers[':scheme'];
+  const secure = scheme === 'http' || scheme === 'https' ? scheme === 'https' : encrypted;
+  if (secure && forwardedProto(headers['x-forwarded-proto']) === undefined) {
+    forwarded['x-forwarded-proto'] = 'https';
+  }
   return forwarded;
+}
+
+/**
+ * True when a request for `url` is one for Vite's proxy: `url` matches one of `contexts`, the
+ * keys of `preview.proxy`, as Vite matches them. A key that starts with `^` is a regular
+ * expression, and any other key the start of the URL.
+ */
+export function matchesProxyRule(contexts: ReadonlyArray<string>, url: string): boolean {
+  return contexts.some(
+    (context) =>
+      (context.startsWith('^') && new RegExp(context).test(url)) || url.startsWith(context),
+  );
 }
 
 /**
@@ -400,7 +433,10 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
       badGateway(res, 'workerd is not running.');
       return;
     }
-    const headers = forwardedRequestHeaders(req.headers);
+    const headers = forwardedRequestHeaders(
+      req.headers,
+      (req.socket as { encrypted?: boolean }).encrypted === true,
+    );
     // Without a length or `Transfer-Encoding: chunked`, Node.js passes a body on only for some
     // methods. HTTP/2 has neither header, so name the encoding when the request has a body.
     if (
@@ -451,7 +487,8 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
  * Serves `vite preview` of a `target: "workerd"` app with standalone workerd: the build in
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
  * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
- * as for any app, and passes every request on to workerd.
+ * as for any app, and passes every request on to workerd, apart from those for a rule of
+ * `preview.proxy`. With `preview.https` it ends TLS, and names the scheme for the Worker.
  *
  * The build is served as it is. The server env values that it reads come from the shell and the
  * local `.env` file, as in the dev server, through the variables that workerd reads them from.
@@ -491,8 +528,19 @@ export function workerdPreviewPlugin(
       workerd = started;
       server.httpServer.once('close', () => void started.stop());
       voidLog(`Serving ${WORKERD_OUTPUT_DIR}/ with workerd ${started.version}.`);
-      // Ahead of Vite's own middleware, which would serve the client build from `dist/`.
-      server.middlewares.use(forwardToWorkerd(() => workerd));
+      const forward = forwardToWorkerd(() => workerd);
+      const proxied = Object.keys(server.config.preview.proxy ?? {});
+      // Ahead of Vite's own middleware, which would serve the client build from `dist/`. Vite's
+      // proxy is among it, so a request for a rule of `preview.proxy` goes on to it, as such a
+      // request never reaches the Worker in the dev server. A rule's `bypass` then leaves the
+      // request to Vite, not to workerd.
+      server.middlewares.use((req, res, next) => {
+        if (matchesProxyRule(proxied, req.url ?? '')) {
+          next();
+        } else {
+          forward(req, res);
+        }
+      });
     },
     async closePreviewServer() {
       await workerd?.stop();

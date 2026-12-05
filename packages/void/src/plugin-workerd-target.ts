@@ -7,7 +7,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { join } from 'pathslash';
+import { isAbsolute, join, relative } from 'pathslash';
 import type { Plugin } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
@@ -17,8 +17,8 @@ import { writeFileAtomic } from './shared/atomic-write.ts';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
+  findWorkerdResourceProblems,
   findWorkerdServerEnvKeyProblems,
-  findWorkerdWorkflowNameProblems,
   unsupportedWorkerdFieldsMessage,
   WORKERD_ASSETS_DIR,
   WORKERD_OUTPUT_DIR,
@@ -45,7 +45,15 @@ export type WorkerdTargetFacts = {
   hasInboundEmail: boolean;
   /** The server env values that workerd passes to the app (`workerdServerEnvKeys`). */
   serverEnvKeys: ReadonlyArray<string>;
+  /**
+   * Where a build writes the output of each Vite environment, relative to the app root. Empty
+   * where the Cloudflare plugin of a Void app does not run.
+   */
+  outputDirectories: ReadonlyArray<WorkerdOutputDirectory>;
 };
+
+/** The directory that a build writes the output of the Vite environment `environment` to. */
+export type WorkerdOutputDirectory = { environment: string; directory: string };
 
 /** The directories of a finished Cloudflare build. `workerDir` holds its `wrangler.json`. */
 export type WorkerdBuildSource = { workerDir: string; clientDir: string };
@@ -57,11 +65,42 @@ function unavailable(subject: string, plural = false): string {
   return `${subject} ${plural ? 'require' : 'requires'} target: "cloudflare". ${plural ? 'They are' : 'It is'} not available with target: 'workerd'.`;
 }
 
+/** True when `path` is `directory`, or lies in it. */
+function holds(directory: string, path: string): boolean {
+  const child = relative(directory, path);
+  return child !== '..' && !child.startsWith('../') && !isAbsolute(child);
+}
+
+/** True when one of the two directories is the other, or lies in it. */
+function overlap(first: string, second: string): boolean {
+  return holds(first, second) || holds(second, first);
+}
+
+/**
+ * Why a build cannot write `.void/workerd/` next to the output of the Vite environments, one
+ * message each. The Cloudflare build empties the output directory of each environment and fills
+ * it again, and this target then replaces `worker/` and `assets/` in `.void/workerd/` with a
+ * copy of them. An output directory that holds `.void/workerd/` or lies in it would so lose the
+ * data that workerd keeps there, or the Worker that was just built, or be copied into itself.
+ */
+export function findWorkerdOutputDirectoryProblems(
+  directories: ReadonlyArray<WorkerdOutputDirectory>,
+): Array<string> {
+  return directories.flatMap(({ environment, directory }) =>
+    overlap(WORKERD_OUTPUT_DIR, directory)
+      ? [
+          `output: target: 'workerd' keeps its build and the data of the app in ${WORKERD_OUTPUT_DIR}/. The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
+        ]
+      : [],
+  );
+}
+
 /**
  * The features of an app that `target: "workerd"` cannot run, one message each. workerd applies
  * no database migrations and neither sends nor receives email, and only a Void app with a Worker
  * has the output that the target rearranges. It reads each server env value from an environment
- * variable that it names after the value, so a name it cannot use is a problem too.
+ * variable that it names after the value, so a name it cannot use is a problem too, and so is
+ * an output directory that the build of the target would overwrite.
  *
  * A feature that adds a field to the built Worker config that workerd is not given (Workers AI,
  * Browser Run, a Sandbox and others) is refused later, by `deriveWorkerdConfig`. Email is
@@ -97,7 +136,10 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
     // "handlers" is plural on its own.
     problems.push(`email: ${unavailable(list.format(email), facts.hasInboundEmail)}`);
   }
-  problems.push(...findWorkerdServerEnvKeyProblems(facts.serverEnvKeys));
+  problems.push(
+    ...findWorkerdServerEnvKeyProblems(facts.serverEnvKeys),
+    ...findWorkerdOutputDirectoryProblems(facts.outputDirectories),
+  );
   return problems;
 }
 
@@ -124,8 +166,8 @@ export type WorkerdDevWorkerConfig = {
   config: Readonly<WorkerConfigFields>;
   /** The fields that the app's own Cloudflare config sets, before Void adds its settings. */
   declared: ReadonlySet<string>;
-  /** The app uses Workers AI. */
-  usesWorkersAi: boolean;
+  /** The fields that Void adds to the Worker config of a build (`workerdInferredFields`). */
+  inferred: ReadonlySet<string>;
 };
 
 /**
@@ -136,17 +178,41 @@ export type WorkerdDevWorkerConfig = {
 const FIELDS_OF_NAMED_FEATURES = new Set(['d1_databases']);
 
 /**
+ * The Worker config fields that Void adds for a feature when the files of the app use it, and
+ * that workerd is not given: the bindings of Workers AI and Browser Run, and the Container of a
+ * Sandbox. The dev server and a build do not always agree on them: each reads the files of its
+ * own environment (`.dev.ts`, `.prod.ts`), and a build binds Workers AI for every app that uses
+ * it, where the dev server can reach Workers AI through Void instead.
+ */
+const INFERRED_FIELDS = ['ai', 'browser', 'containers'] as const;
+
+/** The features of an app's files for which Void adds one of `INFERRED_FIELDS`. */
+type InferredFeatures = { needsAI?: boolean; needsBrowser?: boolean; needsSandbox?: boolean };
+
+/** The fields that Void adds to the Worker config of an app whose files use `features`. */
+export function workerdInferredFields(features: InferredFeatures): Set<string> {
+  const used: Record<(typeof INFERRED_FIELDS)[number], boolean | undefined> = {
+    ai: features.needsAI,
+    browser: features.needsBrowser,
+    containers: features.needsSandbox,
+  };
+  return new Set(INFERRED_FIELDS.filter((field) => used[field] === true));
+}
+
+/**
  * The Worker config fields that a build for `target: "workerd"` will refuse, judged from the
  * Worker config of the dev server with the lists the build uses. A build drops `env`, writes
- * its own `rules`, and binds Workers AI for every app that uses it, where the dev server can
- * reach Workers AI through Void instead. Values differ between the two (`main`, `vars`, asset
- * routing), but the checked fields do not depend on them.
+ * its own `rules`, and has the fields of `INFERRED_FIELDS` that `dev.inferred` names, whatever
+ * the dev server has, unless the app's own config sets them. Values differ between the two
+ * (`main`, `vars`, asset routing), but the checked fields do not depend on them.
  */
 export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Array<string> {
   // A field without a value counts as absent.
   const built: WorkerConfigFields = { ...dev.config, env: undefined, rules: undefined };
-  if (dev.usesWorkersAi) {
-    built.ai ??= { binding: 'AI' };
+  for (const field of INFERRED_FIELDS) {
+    if (!dev.declared.has(field)) {
+      built[field] = dev.inferred.has(field) ? (built[field] ?? {}) : undefined;
+    }
   }
   return findUnsupportedWorkerdFields(built).filter(
     (field) => !FIELDS_OF_NAMED_FEATURES.has(field) || dev.declared.has(field),
@@ -156,7 +222,11 @@ export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Ar
 /**
  * The reasons a build for `target: "workerd"` will fail, in the sentences of the build's errors.
  * Pass the dev server's Worker config to include the fields that the build would refuse, and the
- * Workflows that it could not name: the dev server binds the Workflows that a build binds.
+ * resources that workerd could not run as the build writes them: the dev server has the KV
+ * namespaces, R2 buckets, queues and Workflows of a build.
+ *
+ * `facts` and `dev.inferred` describe the files of a build. The dev server reads other files
+ * when the app has routes or pages for one environment only (`.dev.ts`, `.prod.ts`).
  */
 export function findWorkerdBuildProblems(
   facts: WorkerdTargetFacts,
@@ -168,7 +238,7 @@ export function findWorkerdBuildProblems(
     problems.push(unsupportedWorkerdFieldsMessage(fields));
   }
   if (dev) {
-    problems.push(...findWorkerdWorkflowNameProblems(dev.config));
+    problems.push(...findWorkerdResourceProblems(dev.config));
   }
   return problems;
 }
@@ -233,6 +303,9 @@ function copyFiles(source: string, destination: string, skip?: ReadonlySet<strin
  *
  * workerd loads every module file below the directory of `main` into the Worker, so the assets
  * must not sit below `worker/`. A rebuild replaces the three entries above and nothing else.
+ * Nothing is written from a build whose directories hold `.void/workerd/` or lie in it: the
+ * guard refuses such a build before it starts (`findWorkerdOutputDirectoryProblems`), and here
+ * the copy would remove its own source or copy a directory into itself.
  *
  * `loadedServerEnvKeys` are the server env values that the Worker entry of this build loads
  * (`WorkerEntryOptions.workerdServerEnvKeys`). The config binds them, and no other: the app
@@ -259,6 +332,14 @@ export function writeWorkerdOutput(
   const outputDir = join(root, WORKERD_OUTPUT_DIR);
   const workerDir = join(outputDir, WORKERD_WORKER_DIR);
   const assetsDir = join(outputDir, WORKERD_ASSETS_DIR);
+  const overlapping = [source.workerDir, source.clientDir].filter((directory) =>
+    overlap(outputDir, directory),
+  );
+  if (overlapping.length > 0) {
+    throw new Error(
+      `workerd: cannot write ${WORKERD_OUTPUT_DIR}/ from a build output that holds it or lies in it: ${overlapping.join(', ')}.`,
+    );
+  }
 
   // The config goes first and comes back last, so workerd cannot start a half-written build.
   rmSync(join(outputDir, 'wrangler.json'), { force: true });

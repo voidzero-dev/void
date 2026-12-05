@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
+  findWorkerdQueueConsumerProblems,
+  findWorkerdResourceProblems,
   findWorkerdServerEnvKeyProblems,
+  findWorkerdSharedDataProblems,
   findWorkerdWorkflowNameProblems,
   unsupportedWorkerdFieldsMessage,
   workerdServerEnvKeys,
@@ -178,6 +181,32 @@ describe('deriveWorkerdConfig', () => {
             name: 'WORKFLOW_IMPORT',
           },
         ]),
+      );
+    });
+
+    it('fails on two bindings with one KV namespace or R2 bucket, which would no longer share data', () => {
+      // On Cloudflare and in the dev server, what one binding writes the other reads.
+      expect(() =>
+        deriveWorkerdConfig({
+          ...minimal,
+          kv_namespaces: [
+            { binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' },
+            { binding: 'CACHE', id: '0f2ac74b498b48028cb68387c421e279' },
+          ],
+        }),
+      ).toThrow(
+        `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("0f2ac74b498b48028cb68387c421e279"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
+      );
+      expect(() =>
+        deriveWorkerdConfig({
+          ...minimal,
+          r2_buckets: [
+            { binding: 'STORAGE', bucket_name: 'files' },
+            { binding: 'UPLOADS', bucket_name: 'files' },
+          ],
+        }),
+      ).toThrow(
+        `storage: target: 'workerd' cannot give the bindings "STORAGE" and "UPLOADS" the one R2 bucket that they share ("files").`,
       );
     });
 
@@ -682,6 +711,170 @@ describe('findWorkerdServerEnvKeyProblems', () => {
         `env: target: 'workerd' cannot tell the server values KEY, key apart. workerd reads each of them from the environment variable WORKERD_SECRET_KEY.`,
         `env: target: 'workerd' cannot tell the server values Other, OTHER apart. workerd reads each of them from the environment variable WORKERD_SECRET_OTHER.`,
       ],
+    );
+  });
+});
+
+describe('findWorkerdSharedDataProblems', () => {
+  it('finds nothing in bindings that each have a resource of their own', () => {
+    expect(findWorkerdSharedDataProblems({})).toEqual([]);
+    expect(
+      findWorkerdSharedDataProblems({
+        kv_namespaces: [
+          { binding: 'KV', id: 'local' },
+          { binding: 'CACHE', id: 'cache-id' },
+        ],
+        r2_buckets: [
+          { binding: 'STORAGE', bucket_name: 'default' },
+          { binding: 'UPLOADS', bucket_name: 'uploads' },
+        ],
+        workflows: [
+          { binding: 'WORKFLOW_GREET', name: 'app_greet', class_name: 'GreetWorkflow' },
+          { binding: 'WORKFLOW_IMPORT', name: 'app_import', class_name: 'ImportWorkflow' },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it('keeps the kinds of resource apart: a namespace and a bucket can have one identifier', () => {
+    expect(
+      findWorkerdSharedDataProblems({
+        kv_namespaces: [{ binding: 'KV', id: 'app' }],
+        r2_buckets: [{ binding: 'STORAGE', bucket_name: 'app' }],
+        workflows: [{ binding: 'WORKFLOW_APP', name: 'app', class_name: 'AppWorkflow' }],
+      }),
+    ).toEqual([]);
+  });
+
+  it('names the bindings of each resource that several bindings share', () => {
+    expect(
+      findWorkerdSharedDataProblems({
+        kv_namespaces: [
+          { binding: 'KV', id: 'shared' },
+          { binding: 'SESSIONS', id: 'sessions' },
+          { binding: 'CACHE', id: 'shared' },
+          { binding: 'PAGES', id: 'shared' },
+        ],
+        r2_buckets: [
+          { binding: 'STORAGE', bucket_name: 'files' },
+          { binding: 'UPLOADS', bucket_name: 'files' },
+        ],
+        workflows: [
+          { binding: 'WORKFLOW_GREET', name: 'greet', class_name: 'GreetWorkflow' },
+          { binding: 'WORKFLOW_HELLO', name: 'greet', class_name: 'GreetWorkflow' },
+        ],
+      }),
+    ).toEqual([
+      `kv: target: 'workerd' cannot give the bindings "KV", "CACHE", and "PAGES" the one KV namespace that they share ("shared"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
+      `storage: target: 'workerd' cannot give the bindings "STORAGE" and "UPLOADS" the one R2 bucket that they share ("files"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the R2 bucket.`,
+      `workflows: target: 'workerd' cannot give the bindings "WORKFLOW_GREET" and "WORKFLOW_HELLO" the one Workflow that they share ("greet"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the Workflow.`,
+    ]);
+  });
+
+  it('counts a binding once that the config lists twice', () => {
+    expect(
+      findWorkerdSharedDataProblems({
+        kv_namespaces: [
+          { binding: 'KV', id: 'shared' },
+          { binding: 'KV', id: 'shared' },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it('finds nothing to share in entries without an identifier, or of another shape', () => {
+    expect(
+      findWorkerdSharedDataProblems({
+        // Void binds each of these to a resource of its own.
+        kv_namespaces: [{ binding: 'KV' }, { binding: 'CACHE' }, { id: 'shared' }, 'KV', null],
+        r2_buckets: 'files',
+        workflows: [
+          { binding: 'WORKFLOW_GREET', name: 1 },
+          { binding: 2, name: 'greet' },
+        ],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('findWorkerdQueueConsumerProblems', () => {
+  it('finds nothing in queues with one consumer each', () => {
+    expect(findWorkerdQueueConsumerProblems({})).toEqual([]);
+    expect(findWorkerdQueueConsumerProblems({ queues: {} })).toEqual([]);
+    expect(
+      findWorkerdQueueConsumerProblems({
+        queues: {
+          // Two producers of one queue are two bindings to it, with which workerd starts.
+          producers: [
+            { queue: 'jobs', binding: 'QUEUE_JOBS' },
+            { queue: 'jobs', binding: 'JOBS' },
+          ],
+          consumers: [{ queue: 'jobs', max_batch_timeout: 1 }, { queue: 'emails' }],
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it('names each queue with more than one consumer, with which workerd does not start', () => {
+    expect(
+      findWorkerdQueueConsumerProblems({
+        queues: {
+          consumers: [
+            // What Void writes for queues/jobs.ts, then what the config of the app adds.
+            { queue: 'jobs', max_batch_timeout: 1 },
+            { queue: 'emails' },
+            { queue: 'jobs', dead_letter_queue: 'jobs-dlq' },
+            { queue: 'jobs' },
+          ],
+        },
+      }),
+    ).toEqual([
+      `queues: target: 'workerd' cannot run the queue "jobs" with 3 consumers. workerd does not start with more than one consumer of a queue. A file in queues/ is the consumer of its queue: remove the other consumer of "jobs" from the "cloudflare" settings in void.config.ts.`,
+    ]);
+  });
+
+  it('leaves a value of another shape to workerd, which refuses it', () => {
+    expect(findWorkerdQueueConsumerProblems({ queues: 'jobs' })).toEqual([]);
+    expect(findWorkerdQueueConsumerProblems({ queues: { consumers: 'jobs' } })).toEqual([]);
+    expect(
+      findWorkerdQueueConsumerProblems({ queues: { consumers: ['jobs', 'jobs', { queue: 1 }] } }),
+    ).toEqual([]);
+  });
+});
+
+describe('findWorkerdResourceProblems', () => {
+  it('names what several bindings share, then the queues, then the names of Workflows', () => {
+    const binding = `WORKFLOW_${'A'.repeat(56)}`;
+    const problems = findWorkerdResourceProblems({
+      workflows: [{ name: 'app_a', binding, class_name: 'AWorkflow' }],
+      queues: { consumers: [{ queue: 'jobs' }, { queue: 'jobs' }] },
+      r2_buckets: [
+        { binding: 'STORAGE', bucket_name: 'files' },
+        { binding: 'UPLOADS', bucket_name: 'files' },
+      ],
+    });
+    expect(problems.map((problem) => problem.slice(0, problem.indexOf(':')))).toEqual([
+      'storage',
+      'queues',
+      'workflows',
+    ]);
+    expect(findWorkerdResourceProblems({})).toEqual([]);
+  });
+
+  it('fails a build with every problem, one on each line', () => {
+    expect(() =>
+      deriveWorkerdConfig({
+        name: 'app',
+        main: 'index.js',
+        no_bundle: true,
+        queues: { consumers: [{ queue: 'jobs' }, { queue: 'jobs', dead_letter_queue: 'dlq' }] },
+        kv_namespaces: [
+          { binding: 'KV', id: 'shared' },
+          { binding: 'CACHE', id: 'shared' },
+        ],
+      }),
+    ).toThrow(
+      /^kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" .+\nqueues: target: 'workerd' cannot run the queue "jobs" with 2 consumers\. .+$/,
     );
   });
 });

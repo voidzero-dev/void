@@ -1327,10 +1327,11 @@ export interface WorkerEntryOptions {
   /**
    * The server env values that standalone workerd passes to the Worker as Secrets Store
    * bindings (`workerdServerEnvKeys`). Every entry point then replaces those bindings with
-   * their values before it validates the env or runs app code. Set for a `target: "workerd"`
-   * build only: Cloudflare and the dev server put the values themselves in `env`.
+   * their values before it validates the env or runs app code, and fails while a `required`
+   * one has no value. Set for a `target: "workerd"` build only: Cloudflare and the dev server
+   * put the values themselves in `env`.
    */
-  workerdServerEnvKeys?: ReadonlyArray<string>;
+  workerdServerEnv?: ReadonlyArray<{ key: string; required: boolean }>;
   /**
    * Take the scheme of each request from `X-Forwarded-Proto` (`withForwardedProto`). Set for a
    * `target: "workerd"` build only: standalone workerd gives the Worker an `http:` URL behind a
@@ -1382,7 +1383,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     notFound = 'none',
     durableObjects = [],
     workflows = [],
-    workerdServerEnvKeys = [],
+    workerdServerEnv = [],
     forwardedProto = false,
   } = options;
   const remotePath = remote?.remotePath;
@@ -1424,7 +1425,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   // A workerd build loads the server env values at every entry point: each request and event
   // ahead of validation, and each Durable Object class of the app that the entry exports. The
   // Sandbox class is left out, since a build for workerd has none.
-  const loadsServerEnv = workerdServerEnvKeys.length > 0;
+  const loadsServerEnv = workerdServerEnv.length > 0;
   const validateEnv = loadsServerEnv
     ? '__voidPrepareEnv'
     : envSchemaModule
@@ -1485,8 +1486,8 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
   const envValidateCall = validateEnv ? `  await ${validateEnv}(env);\n` : '';
   const serverEnvHelper = loadsServerEnv
     ? `import { createServerEnvLoader as __createServerEnvLoader, loadServerEnvFirst as __loadServerEnvFirst } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
-const __voidLoadServerEnv = __createServerEnvLoader(${JSON.stringify(workerdServerEnvKeys)});
-const __voidPrepareEnv = ${envSchemaModule ? 'async (env) => { await __voidLoadServerEnv(env); await _validateEnvOnce(env); }' : '__voidLoadServerEnv'};
+const __voidLoadServerEnv = __createServerEnvLoader(${JSON.stringify(workerdServerEnv.map(({ key, required }) => ({ key, required })))});
+const __voidPrepareEnv = (env) => __voidLoadServerEnv(env${envSchemaModule ? ', _validateEnvOnce' : ''});
 `
     : '';
   // Discovery reads route metadata in a build-time worker without remote
