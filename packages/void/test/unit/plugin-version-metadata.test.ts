@@ -59,7 +59,10 @@ async function generate(resolved: Record<string, unknown>, command: 'build' | 's
   if (!buildStart) {
     throw new Error('Void routing hook missing');
   }
-  await (buildStart as () => Promise<void>)();
+  await buildStart.call(
+    { meta: { watchMode: false } } as ThisParameterType<typeof buildStart>,
+    {} as Parameters<typeof buildStart>[0],
+  );
   return { patch, entry: readFileSync(join(root, '.void/entry.ts'), 'utf8') };
 }
 
