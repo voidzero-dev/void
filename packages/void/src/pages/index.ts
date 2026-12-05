@@ -15,6 +15,7 @@ export { resolveHead, renderHeadToString, renderHtmlAttrs, renderBodyAttrs } fro
 export type { HeadDescriptor, HeadConfig } from './head.ts';
 export { generateComponentManifest } from './manifest.ts';
 export { createPagesPlugin, resolvePrefetchConfig } from './plugin.ts';
+export type { PagesClientExtension } from './client-extensions.ts';
 export type { PagesPluginOptions, PrefetchConfig } from './plugin.ts';
 export { resolveStaticPageDataBuildOptions } from './static-data.ts';
 export type { StaticPageDataBuildOptions } from './static-data.ts';

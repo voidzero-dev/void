@@ -11,7 +11,7 @@ import { pagesPlugin as vuePagesPlugin } from '../../../vue/src/plugin-pages.ts'
 type Hook<T> = T | { handler: T; filter?: { id: RegExp } };
 type PagesPluginHooks = {
   config: Hook<(config: object, env: { command: 'serve' | 'build' }) => unknown>;
-  configResolved: (config: { publicDir: string | false }) => void;
+  configResolved: (config: { publicDir: string | false; plugins: Array<object> }) => void;
   buildStart: Hook<() => Promise<void>>;
   resolveId: Hook<(id: string) => string | undefined>;
   load: Hook<(id: string) => Promise<string | undefined>>;
@@ -137,7 +137,11 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     mkdirSync(publicDir);
     writeFileSync(join(publicDir, '_redirects'), '/old /new 302');
     await handler(plugin.config)({}, { command: 'build' });
-    plugin.configResolved({ publicDir });
+    const extension = {
+      name: 'extension',
+      api: { voidPagesClient: { module: 'extension/client' } },
+    };
+    plugin.configResolved({ publicDir, plugins: [plugin, extension] });
     await handler(plugin.buildStart)();
 
     const client = await handler(plugin.load)('\0virtual:void-pages-client');
@@ -147,8 +151,10 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     expect(client).toContain('prefetchHoverDelay: 123');
     expect(client).toContain('parseCacheFor("45s")');
     expect(client).toContain('prefetchDefaultStrategy: ["hover","click"]');
+    expect(client).toContain('__voidPagesClientContext(router, matchRoute, [{"path":"/"}])');
+    expect(client).toContain('__voidClientExtension0(__voidClientContext, null);');
 
-    plugin.configResolved({ publicDir: false });
+    plugin.configResolved({ publicDir: false, plugins: [] });
     expect(await handler(plugin.load)('\0virtual:void-pages-client')).toContain(
       'staticPageDataFastPath: true',
     );

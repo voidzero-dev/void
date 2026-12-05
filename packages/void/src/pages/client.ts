@@ -663,6 +663,11 @@ export {
 
 export type { PageError, ErrorPageProps } from './types.ts';
 export {
+  createPagesClientContext,
+  type ClientPage,
+  type PagesClientContext,
+} from './client-context.ts';
+export {
   pageBoundarySlots,
   clientPageError,
   showTerminalPageError,

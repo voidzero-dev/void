@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { dirname } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
+import { collectClientExtensions, generateClientExtensionCode } from './client-extensions.ts';
+import type { PagesClientExtension } from './client-extensions.ts';
 import { assertLinkPrefetchValue } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
 import { scanPages } from './scan.ts';
@@ -64,6 +66,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   let pageScan: PageScanResult | null = null;
   let isDev = false;
   let viteConfig: ResolvedConfig | undefined;
+  let clientExtensions: Array<PagesClientExtension> = [];
   const root = options.root ?? dirname(pagesDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   let pendingRescan: Promise<void> | null = null;
@@ -118,7 +121,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           const staticPageData = isDev
             ? { enabled: false, fastPath: false }
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
-          return options.generateClient(pageScan, staticPageData);
+          return (
+            options.generateClient(pageScan, staticPageData) +
+            generateClientExtensionCode(pageScan, clientExtensions)
+          );
         }
       },
     },
@@ -165,6 +171,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
 
     configResolved(config) {
       viteConfig = config;
+      clientExtensions = collectClientExtensions(config.plugins);
     },
 
     config(_, env) {
