@@ -7,15 +7,39 @@ outline: deep
 
 [WebMCP](https://webmachinelearning.github.io/webmcp/) lets a page offer tools to AI agents running in the browser, such as a browser assistant. A tool has a name, a description, and a JSON Schema for its input. The agent calls it instead of clicking through the page. Tools run in the page, with the user's session, and change the same UI the user sees.
 
-Void Pages can offer three kinds of tools:
+The `@void/webmcp` package offers three kinds of tools for Void Pages:
 
-- **Form tools**: add `tool` to `useForm()`. An agent fills in the form and submits it through the page action.
+- **Form tools**: `useFormTool()` lets an agent fill in a `useForm()` form and submit it through the page action.
 - **Component tools**: `useAgentTool()` registers a tool while a component is mounted.
 - **A `navigate` tool**: opens any page in your app.
 
 ::: warning Experimental
 WebMCP is an early web standard. Chrome supports it behind a flag and in an origin trial; other browsers do not support it yet. Where WebMCP is unavailable, these APIs do nothing, so you can ship them now.
 :::
+
+## Setup
+
+Install the package:
+
+```sh
+npm install @void/webmcp
+```
+
+Add `voidWebMcp()` to your Vite plugins:
+
+```ts
+// vite.config.ts
+import { voidReact } from '@void/react/plugin'; // or voidVue, voidSvelte, voidSolid
+import { voidWebMcp } from '@void/webmcp/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact(), voidWebMcp()],
+});
+```
+
+The plugin offers the [`navigate` tool](#navigation-tool). Form and component tools come from the framework entries: `@void/webmcp/react`, `@void/webmcp/vue`, `@void/webmcp/svelte`, and `@void/webmcp/solid`.
 
 ## Trying it locally
 
@@ -25,27 +49,23 @@ To offer tools to visitors before WebMCP ships, register your origin for the [We
 
 ## Form tools
 
-Pass `tool` to `useForm()` to let agents submit the form:
+Pass a `useForm()` form to `useFormTool()` to let agents submit it:
 
 ```ts
 import { useForm } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+import { useFormTool } from '@void/webmcp/react'; // or /vue, /svelte, /solid
 
-const form = useForm(
-  '/users',
-  { name: '', email: '' },
-  {
-    tool: {
-      name: 'add_user',
-      description: 'Add a person to the user directory. Use when the user asks to add someone.',
-    },
-  },
-);
+const form = useForm('/users', { name: '', email: '' });
+useFormTool(form, {
+  name: 'add_user',
+  description: 'Add a person to the user directory. Use when the user asks to add someone.',
+});
 ```
 
 When an agent calls `add_user`:
 
-1. Void fills in the form with the agent's values, so the user sees them.
-2. Void submits the form through the page action, like a user submit. `pending`, `onSuccess`, and `onError` behave the same way.
+1. The form is filled in with the agent's values, so the user sees them.
+2. The form is submitted through the page action, like a user submit. `pending`, `onSuccess`, and `onError` behave the same way.
 3. The agent receives the result. Validation errors from the action appear in the form and are sent to the agent, so it can correct its input and try again.
 
 The tool's input schema comes from the form's defaults. Strings, numbers, booleans, arrays, and objects are described; file fields are left out, so agents cannot fill them in. Agents can send only some fields; the others keep their current values.
@@ -65,17 +85,12 @@ The tool's input schema comes from the form's defaults. Strings, numbers, boolea
 Use `confirm: true` for forms whose effects the user should approve, such as payments or deleting data:
 
 ```ts
-const form = useForm(
-  '/checkout',
-  { address: '', quantity: 1 },
-  {
-    tool: {
-      name: 'prepare_order',
-      description: 'Fill in the checkout form for the user to review.',
-      confirm: true,
-    },
-  },
-);
+const form = useForm('/checkout', { address: '', quantity: 1 });
+useFormTool(form, {
+  name: 'prepare_order',
+  description: 'Fill in the checkout form for the user to review.',
+  confirm: true,
+});
 ```
 
 ::: tip
@@ -89,7 +104,7 @@ An agent acts with the signed-in user's permissions, through the same action as 
 ::: code-group
 
 ```tsx [React]
-import { useAgentTool } from '@void/react';
+import { useAgentTool } from '@void/webmcp/react';
 import type { Props } from './index.server.ts';
 
 export default function UsersPage({ users }: Props) {
@@ -105,7 +120,7 @@ export default function UsersPage({ users }: Props) {
 
 ```vue [Vue]
 <script setup lang="ts">
-import { useAgentTool } from '@void/vue';
+import { useAgentTool } from '@void/webmcp/vue';
 import type { Props } from './index.server.ts';
 
 const props = defineProps<Props>();
@@ -121,7 +136,7 @@ useAgentTool({
 
 ```svelte [Svelte]
 <script lang="ts">
-  import { useAgentTool } from '@void/svelte';
+  import { useAgentTool } from '@void/webmcp/svelte';
   import type { Props } from './index.server.ts';
 
   let { users }: Props = $props();
@@ -136,7 +151,7 @@ useAgentTool({
 ```
 
 ```tsx [Solid]
-import { useAgentTool } from '@void/solid';
+import { useAgentTool } from '@void/webmcp/solid';
 import type { Props } from './index.server.ts';
 
 export default function UsersPage(props: Props) {
@@ -159,7 +174,8 @@ export default function UsersPage(props: Props) {
 Pass a Standard Schema as `input` to validate calls. Schemas that support [Standard JSON Schema](https://standardschema.dev/json-schema), such as Zod and ArkType, also describe the tool's parameters to the agent. Otherwise, set `inputSchema` to a JSON Schema yourself.
 
 ```ts
-import { useAgentTool, useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+import { useAgentTool } from '@void/webmcp/react'; // or /vue, /svelte, /solid
 import { z } from 'zod';
 
 const router = useRouter();
@@ -189,43 +205,15 @@ What `execute` returns is sent to the agent:
 | `{ content, isError? }` | The [MCP tool result](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-result) as is. |
 | A thrown error          | An error result with the error's message.                                                                       |
 
-Use `defineAgentTool()` to declare a tool outside a component and pass it to `useAgentTool()` later. It checks the name and infers the input type from `input`.
+Use `defineAgentTool()` to declare a tool outside a component and pass it to `useAgentTool()` later. It checks the name and infers the input type from `input`. To offer a tool outside components, call `registerAgentTool()` from `@void/webmcp`; it returns a function that removes the tool.
 
 ## Navigation tool
 
-Set `webmcp.navigate` in the adapter plugin to offer a `navigate` tool that opens a page in your app:
+`voidWebMcp()` offers a `navigate` tool that opens a page in your app. Pass `navigate: false` to leave it out:
 
-::: code-group
-
-```ts [React]
-// vite.config.ts
-export default defineConfig({
-  plugins: [voidPlugin(), voidReact({ webmcp: { navigate: true } })],
-});
+```ts
+voidWebMcp({ navigate: false });
 ```
-
-```ts [Vue]
-// vite.config.ts
-export default defineConfig({
-  plugins: [voidPlugin(), voidVue({ webmcp: { navigate: true } })],
-});
-```
-
-```ts [Svelte]
-// vite.config.ts
-export default defineConfig({
-  plugins: [voidPlugin(), voidSvelte({ webmcp: { navigate: true } })],
-});
-```
-
-```ts [Solid]
-// vite.config.ts
-export default defineConfig({
-  plugins: [voidPlugin(), voidSolid({ webmcp: { navigate: true } })],
-});
-```
-
-:::
 
 The tool takes a `path`. Its description lists your pages, such as `/users/[id]`, with their Markdown titles. It navigates on the client like a `Link` and returns the new URL and title. Paths that match no page, and other origins, are rejected.
 
