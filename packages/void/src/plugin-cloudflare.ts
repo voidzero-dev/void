@@ -10,6 +10,7 @@ import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
+import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
 import {
   addLocalQueueProducers,
@@ -18,13 +19,15 @@ import {
   restoreLocalContainerBindings,
   restoreLocalD1Binding,
   toNativeCloudflareConfig,
+  applyLocalD1PreviewIds,
 } from './plugin-cloudflare-config.ts';
 import type {
   AuxiliaryWorkerConfig,
   LocalQueueProducers,
   WorkerConfig,
 } from './plugin-cloudflare-config.ts';
-import { withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
+import type { D1PreviewIds } from './plugin-cloudflare-config.ts';
+import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
@@ -73,10 +76,34 @@ export function cloudflare(options: {
   let pluginNative: ReturnType<typeof toNativeCloudflareConfig>;
   let localQueueBindings: Array<string> | undefined;
   let localQueueWarnings: Array<string> | undefined;
+  const previewIdsByWorker = new Map<string, D1PreviewIds>();
+  let serving = false;
+  function configureD1(worker: typeof native.worker, settings: WorkerConfig) {
+    const ids: D1PreviewIds = [];
+    for (const { binding, preview_database_id } of configuredD1Databases(settings, root, {
+      allowMissingEnvironment: true,
+    })) {
+      if (
+        typeof binding === 'string' &&
+        typeof preview_database_id === 'string' &&
+        preview_database_id
+      ) {
+        ids.push([binding, preview_database_id]);
+      }
+    }
+    if (ids.length) {
+      previewIdsByWorker.set(worker.name, ids);
+      if (serving) {
+        applyLocalD1PreviewIds(worker, ids);
+      }
+    }
+  }
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
     config(_userConfig, environment) {
+      serving = environment.command === 'serve';
+      previewIdsByWorker.clear();
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
       if (environment.isPreview) {
@@ -85,6 +112,7 @@ export function cloudflare(options: {
       let base = (
         options.configPath ? readGeneratedWranglerConfigFile(options.configPath) : {}
       ) as WorkerConfig;
+      const raw = base;
       if (process.env.CLOUDFLARE_ENV && base.env) {
         const selected = base.env[process.env.CLOUDFLARE_ENV];
         if (!selected) {
@@ -104,6 +132,7 @@ export function cloudflare(options: {
       workerConfig = mergeCloudflareConfig(options.config(base), base);
       native = toNativeCloudflareConfig(workerConfig, root, environment.command);
       pluginNative = structuredClone(native);
+      configureD1(pluginNative.worker, process.env.CLOUDFLARE_ENV && raw.env ? raw : workerConfig);
       if (environment.command === 'build' && (native.containers?.length ?? 0) > 0) {
         // Void builds images during deployment preparation. Managed builds consume
         // the Worker bundle and must not acquire a local Docker prerequisite.
@@ -175,6 +204,12 @@ export function cloudflare(options: {
           mkdirSync(getWorkerAssetsDir(root), { recursive: true });
         }
         const built = await readBuildOutput(root);
+        if (previewIdsByWorker.size) {
+          writeFileAtomic(
+            join(dirname(getRootConfigPath(root)), D1_PREVIEW_FILE),
+            JSON.stringify([...previewIdsByWorker]),
+          );
+        }
         const worker = built.workers.default;
         const environment = options.viteEnvironment.name ?? 'ssr';
         const destination = outputDirectories.get(environment);
@@ -298,6 +333,21 @@ export function cloudflare(options: {
           options.auxiliaryWorkers,
           root,
           () => localQueueBindings,
+          {
+            configure: configureD1,
+            restoreEntryPreviewIds(entryConfig) {
+              // Auxiliary callbacks may forward the entry's D1 declaration. Keep
+              // both IDs without replacing unrelated bindings' local defaults.
+              for (const [name, id] of previewIdsByWorker.get(native.worker.name) ?? []) {
+                const entry = entryConfig.d1_databases?.find((db) => db.binding === name);
+                const deployed = native.worker.env?.[name];
+                if (entry && deployed?.type === 'd1') {
+                  entry.database_id = deployed.id;
+                  entry.preview_database_id = id;
+                }
+              }
+            },
+          },
         ),
         types: { generate: false },
         config() {

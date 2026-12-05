@@ -166,6 +166,20 @@ export function toNativeCloudflareConfig(
   return { ...config, worker: config.worker };
 }
 
+export type D1PreviewIds = Array<[binding: string, id: string]>;
+
+export function applyLocalD1PreviewIds(
+  worker: Pick<CloudflareConfig['worker'], 'env'>,
+  ids: D1PreviewIds,
+): void {
+  for (const [name, id] of ids) {
+    const binding = worker.env?.[name];
+    if (binding?.type === 'd1') {
+      binding.id = id;
+    }
+  }
+}
+
 /**
  * Give Container Durable Objects a regular binding in the dev server. Their unsafe
  * binding from `migrateBuiltWranglerConfig()` exists only for the Worker upload, and
@@ -209,6 +223,10 @@ export function nativeAuxiliaryWorkers(
   workers: Array<AuxiliaryWorkerConfig> | undefined,
   root: string,
   readLocalQueueBindings?: () => ReadonlyArray<string> | undefined,
+  d1?: {
+    configure: (worker: CloudflareConfig['worker'], settings: WorkerConfig) => void;
+    restoreEntryPreviewIds: (entryConfig: WorkerConfig) => void;
+  },
 ): PluginConfig['auxiliaryWorkers'] {
   return workers?.map(({ configPath, config, ...options }) => ({
     ...options,
@@ -221,28 +239,26 @@ export function nativeAuxiliaryWorkers(
             : readGeneratedWranglerConfigFile(path)
           : {}
       ) as WorkerConfig;
-      let worker = entryWorkerConfig;
-      const localBindings = readLocalQueueBindings?.();
-      if (localBindings && typeof config === 'function') {
-        const env = { ...entryWorkerConfig.env };
-        for (const name of localBindings) {
-          delete env[name];
+      let patch: Partial<WorkerConfig> | void;
+      if (typeof config === 'function') {
+        let worker = entryWorkerConfig;
+        const localBindings = readLocalQueueBindings?.();
+        if (localBindings) {
+          const env = { ...worker.env };
+          for (const name of localBindings) {
+            delete env[name];
+          }
+          worker = { ...worker, env };
         }
-        worker = { ...entryWorkerConfig, env };
+        const entry = convertToWranglerConfig({ worker, containers: [] });
+        d1?.restoreEntryPreviewIds(entry);
+        patch = config(base, { entryWorkerConfig: entry });
+      } else {
+        patch = config;
       }
-      const patch =
-        typeof config === 'function'
-          ? config(base, {
-              entryWorkerConfig: convertToWranglerConfig({
-                worker,
-                containers: [],
-              }),
-            })
-          : config;
-      const native = toNativeCloudflareConfig(
-        mergeCloudflareConfig(patch ?? {}, base),
-        path ? dirname(path) : root,
-      );
+      const settings = mergeCloudflareConfig(patch ?? {}, base);
+      const native = toNativeCloudflareConfig(settings, path ? dirname(path) : root);
+      d1?.configure(native.worker, settings);
       return native.worker;
     },
   }));

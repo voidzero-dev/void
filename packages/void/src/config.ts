@@ -143,6 +143,7 @@ export type CloudflareConfig = Record<string, unknown> & {
       binding: string;
       database_name?: string;
       database_id?: string;
+      preview_database_id?: string;
       migrations_dir?: string;
       migrations_table?: string;
     }>
