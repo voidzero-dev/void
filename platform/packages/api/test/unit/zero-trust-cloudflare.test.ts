@@ -725,11 +725,26 @@ describe('ZeroTrustCloudflareClient', () => {
     ]);
   });
 
-  it('stops reading an inventory that never returns a short page', async () => {
+  it('reconciles a full twentieth page after confirming the inventory ends there', async () => {
     const fetcher = pagedInventoryFetcher((page, perPage) =>
-      Array.from({ length: perPage }, (_, index) => ({
+      page > 20
+        ? []
+        : Array.from({ length: perPage }, (_, index) => ({
+            id: `app-${page}-${index}`,
+            name: page === 20 && index === perPage - 1 ? 'owned-app' : 'unrelated',
+          })),
+    );
+    const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+    await client.deleteApplication(null, 'owned-app');
+    expect(fetcher.mock.calls.at(-1)?.[1]?.method).toBe('DELETE');
+    expect(new URL(String(fetcher.mock.calls.at(-1)?.[0])).pathname).toMatch(/\/apps\/app-20-999$/);
+  });
+
+  it.each([1, 1000])('refuses an inventory with %i more apps past the limit', async (extra) => {
+    const fetcher = pagedInventoryFetcher((page, perPage) =>
+      Array.from({ length: page > 20 ? extra : perPage }, (_, index) => ({
         id: `app-${page}-${index}`,
-        name: `unrelated-${page}-${index}`,
+        name: page === 1 && index === 0 ? 'void-installation-public-project' : 'unrelated',
       })),
     );
     const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
@@ -737,6 +752,7 @@ describe('ZeroTrustCloudflareClient', () => {
     await expect(
       client.deleteApplication(null, 'void-installation-public-project'),
     ).rejects.toThrow('cannot read a complete inventory');
-    expect(fetcher).toHaveBeenCalledTimes(20);
+    expect(fetcher).toHaveBeenCalledTimes(21);
+    expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
   });
 });

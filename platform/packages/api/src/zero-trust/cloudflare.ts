@@ -5,11 +5,8 @@ type ObjectValue = Record<string, unknown>;
 
 /** The largest page the Access applications list accepts. */
 const APPLICATIONS_PAGE_SIZE = 1000;
-/**
- * Stops a provider that never returns a short page. Far above any Access
- * application limit Cloudflare grants, which varies by account.
- */
-const APPLICATIONS_MAX_PAGES = 20;
+/** Bound the inventory even if the provider never returns a short page. */
+const MAX_APPLICATIONS = 20_000;
 
 type CloudflareEnvelope<T> = Readonly<{
   success?: boolean;
@@ -335,14 +332,14 @@ export class ZeroTrustCloudflareClient {
     // Always refresh before using a name to recover ownership or establish absence.
     const entries: Array<ObjectValue> = [];
     for (let page = 1; ; page++) {
-      if (page > APPLICATIONS_MAX_PAGES) {
-        throw new Error(
-          `Cloudflare Access returned more than ${APPLICATIONS_MAX_PAGES} full pages of applications; Void cannot read a complete inventory.`,
-        );
-      }
       const result = await this.request<ReadonlyArray<unknown>>(
         `apps?page=${page}&per_page=${APPLICATIONS_PAGE_SIZE}`,
       );
+      if (entries.length + result.length > MAX_APPLICATIONS) {
+        throw new Error(
+          `Cloudflare Access has more than ${MAX_APPLICATIONS} applications. Void cannot read a complete inventory.`,
+        );
+      }
       const parsed = result.map((entry) => object(entry, 'Access application'));
       entries.push(...parsed);
       if (parsed.length < APPLICATIONS_PAGE_SIZE) {
