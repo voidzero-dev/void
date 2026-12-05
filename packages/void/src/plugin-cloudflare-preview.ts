@@ -7,7 +7,11 @@ import {
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
 import { dirname, join } from 'pathslash';
 import type { Plugin } from 'vite';
-import { addLocalQueueProducers, applyLocalD1PreviewIds } from './plugin-cloudflare-config.ts';
+import {
+  addLocalQueueProducers,
+  applyLocalD1PreviewIds,
+  restoreLocalD1Binding,
+} from './plugin-cloudflare-config.ts';
 import type { D1PreviewIds, LocalQueueProducers } from './plugin-cloudflare-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { loadLocalEnv } from './shared/env.ts';
@@ -18,6 +22,7 @@ export const D1_PREVIEW_FILE = 'void-d1-preview.json';
 export function withLocalPreviewBindings(
   plugins: Array<Plugin>,
   root: string,
+  d1BindingName: string,
   localQueueProducers?: LocalQueueProducers,
 ): Array<Plugin> {
   let directory: string | undefined;
@@ -74,6 +79,7 @@ export function withLocalPreviewBindings(
           worker.env[name] = { type: 'secret' };
         }
       }
+      restoreLocalD1Binding(worker, d1BindingName);
       addLocalQueueProducers(worker, localQueueProducers);
       writeFileAtomic(path, JSON.stringify(worker));
       // The upstream preview resolves declared secrets from this env directory.

@@ -207,6 +207,18 @@ export function restoreLocalContainerBindings(worker: CloudflareConfig['worker']
   }
 }
 
+/** Match the local migration target while leaving other D1 bindings scoped to their Worker. */
+export function restoreLocalD1Binding(
+  worker: Pick<CloudflareConfig['worker'], 'env'>,
+  bindingName: string,
+): void {
+  const env = worker.env;
+  const binding = env?.[bindingName];
+  if (env && binding?.type === 'd1' && !binding.id) {
+    env[bindingName] = { ...binding, id: bindingName };
+  }
+}
+
 export function nativeAuxiliaryWorkers(
   workers: Array<AuxiliaryWorkerConfig> | undefined,
   root: string,
