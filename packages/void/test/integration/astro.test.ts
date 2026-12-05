@@ -13,12 +13,13 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { createServer } from 'pglite-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
@@ -47,7 +48,7 @@ describe('playground/astro dev', () => {
 
   const startDev = async () => {
     const server = await startServer((port) => {
-      child = spawn(
+      child = spawnTestServer(
         process.execPath,
         [
           join(playground.root, 'node_modules/astro/bin/astro.mjs'),
@@ -59,7 +60,6 @@ describe('playground/astro dev', () => {
         ],
         {
           cwd: playground.root,
-          stdio: ['ignore', 'pipe', 'pipe'],
           env: {
             ...process.env,
             ASTRO_DEV_BACKGROUND: 'false',
@@ -172,7 +172,7 @@ export const onRequest = defineMiddleware((_context, next) => next());
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {
     const root = playground.root;
     return startServer((port) => {
-      child = spawn(
+      child = spawnTestServer(
         process.execPath,
         [
           join(root, 'node_modules/astro/bin/astro.mjs'),
@@ -184,7 +184,6 @@ export const onRequest = defineMiddleware((_context, next) => next());
         ],
         {
           cwd: root,
-          stdio: ['ignore', 'pipe', 'pipe'],
           env: {
             ...process.env,
             ASTRO_DEV_BACKGROUND: 'false',
@@ -478,10 +477,10 @@ export const GET = () =>
   it('serves .env values from the Worker env and public values as Vite defines them', async () => {
     const server = await startServer(
       (port) =>
-        spawn(
+        spawnTestServer(
           process.execPath,
           [astro(), 'preview', '--host', '127.0.0.1', '--port', String(port)],
-          { cwd: playground.root, stdio: ['ignore', 'pipe', 'pipe'], env: env() },
+          { cwd: playground.root, env: env() },
         ),
       20_000,
     );

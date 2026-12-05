@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -37,14 +38,17 @@ describe(
         // URL under Vitest, so only the page body shows that the answer comes from this app.
         const server = await startServer(
           (port) => {
-            child = spawn('vp', ['run', 'dev', '--host', '127.0.0.1', '--port', String(port)], {
-              cwd: fixture.root,
-              stdio: ['ignore', 'pipe', 'pipe'],
-              env: {
-                ...process.env,
-                VOID_INSPECTOR_PORT: 'false',
+            child = spawnTestServer(
+              'vp',
+              ['run', 'dev', '--host', '127.0.0.1', '--port', String(port)],
+              {
+                cwd: fixture.root,
+                env: {
+                  ...process.env,
+                  VOID_INSPECTOR_PORT: 'false',
+                },
               },
-            });
+            );
             return child;
           },
           30_000,

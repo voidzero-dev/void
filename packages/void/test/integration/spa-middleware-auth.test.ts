@@ -1,11 +1,12 @@
 import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -111,14 +112,17 @@ function writeProtectedAsset(): void {
 
 async function startSpaDevServer(): Promise<string> {
   const server = await startServer((port) => {
-    child = spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-      cwd: playground.root,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        VOID_INSPECTOR_PORT: 'false',
+    child = spawnTestServer(
+      'vp',
+      ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+      {
+        cwd: playground.root,
+        env: {
+          ...process.env,
+          VOID_INSPECTOR_PORT: 'false',
+        },
       },
-    });
+    );
     return child;
   }, 30_000);
   return server.base;
@@ -126,12 +130,11 @@ async function startSpaDevServer(): Promise<string> {
 
 async function startSpaPreviewServer(): Promise<string> {
   const server = await startServer((port) => {
-    child = spawn(
+    child = spawnTestServer(
       'vp',
       ['preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
       {
         cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
       },
     );

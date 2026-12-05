@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -77,9 +78,8 @@ export default function Home() {
       writeFileSync(join(root, 'public/health.txt'), 'public asset');
       execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       const server = await startServer((port) => {
-        child = spawn(command, [...args, 'dist/ssr/index.js'], {
+        child = spawnTestServer(command, [...args, 'dist/ssr/index.js'], {
           cwd: root,
-          stdio: ['ignore', 'pipe', 'pipe'],
           env: { ...process.env, PORT: String(port) },
         });
         return child;
@@ -132,9 +132,8 @@ export default function Home() {
       mkdirSync(elsewhere);
       const relocated = await startServer(
         (port) =>
-          spawn(command, [...args, join(root, 'dist/ssr/index.js')], {
+          spawnTestServer(command, [...args, join(root, 'dist/ssr/index.js')], {
             cwd: elsewhere,
-            stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, PORT: String(port) },
           }),
         20_000,
@@ -196,9 +195,8 @@ ${serve}
         try {
           const server = await startServer(
             (port) =>
-              spawn(command, [...args, 'supplied-server.mjs'], {
+              spawnTestServer(command, [...args, 'supplied-server.mjs'], {
                 cwd: root,
-                stdio: ['ignore', 'pipe', 'pipe'],
                 env: { ...process.env, PORT: String(port) },
               }),
             20_000,
