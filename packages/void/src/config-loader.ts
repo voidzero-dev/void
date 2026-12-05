@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createJiti } from 'jiti';
 import { dirname, join } from 'pathslash';
@@ -9,6 +10,20 @@ export const TYPED_CONFIG_FILE = 'void.config.ts';
 
 export type LoadedVoidConfig = { source: string; value: unknown };
 
+type EvaluatedConfig = {
+  env: string;
+  sources: Array<readonly [file: string, source: string | null]>;
+  value: unknown;
+};
+
+const NODE_MODULES_SEGMENT = /[\\/]node_modules[\\/]/;
+const requireCache = createRequire(import.meta.url).cache;
+
+// Vite resolves the config once per environment during a build, and each resolution reads
+// void.config.ts about twenty times. Keep the last evaluation of each config and hand out
+// copies until the environment, the config, or a project module it imports changes.
+const evaluatedConfigs = new Map<string, EvaluatedConfig>();
+
 /** The file to name in messages about a project's settings. Only legacy projects use JSON. */
 export function getConfigFileName(root: string): string {
   return existsSync(join(root, LEGACY_CONFIG_FILE)) ? LEGACY_CONFIG_FILE : TYPED_CONFIG_FILE;
@@ -17,18 +32,22 @@ export function getConfigFileName(root: string): string {
 /** Evaluate a TypeScript config without requiring Void to be installed in the target project. */
 // oxlint-disable-next-line quality/no-unknown-returns -- Callers validate the project's default export after loading it.
 export function loadTypedVoidConfigFile(path: string): unknown {
+  return evaluateTypedConfig(path, false);
+}
+
+// oxlint-disable-next-line quality/no-unknown-returns -- Callers validate the project's default export after loading it.
+function evaluateTypedConfig(path: string, moduleCache: boolean): unknown {
   const sourceEntry = fileURLToPath(new URL('./config-entry.ts', import.meta.url));
   const configEntry = existsSync(sourceEntry)
     ? sourceEntry
     : fileURLToPath(import.meta.resolve('void/config'));
   // Transpiling costs about 50ms the first time in a process and a few more on each later load,
-  // and one build or dev start loads the config more than ten times. The cache holds only the
-  // transpiled source, keyed by the content of each file, so every load still evaluates the
-  // config. It lives in the project's own node_modules, never in a shared temporary directory.
+  // so keep the transpiled source, keyed by the content of each file. It lives in the
+  // project's own node_modules, never in a shared temporary directory.
   const nodeModules = join(dirname(path), 'node_modules');
   const jiti = createJiti(import.meta.url, {
     fsCache: existsSync(nodeModules) ? join(nodeModules, '.cache', 'void', 'config') : false,
-    moduleCache: false,
+    moduleCache,
     interopDefault: false,
     alias: { 'void/config': configEntry },
   });
@@ -37,6 +56,57 @@ export function loadTypedVoidConfigFile(path: string): unknown {
     throw new Error('expected a default export');
   }
   return module.default;
+}
+
+function readSource(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function isCurrent(evaluated: EvaluatedConfig, env: string): boolean {
+  return (
+    evaluated.env === env &&
+    evaluated.sources.every(([file, source]) => readSource(file) === source)
+  );
+}
+
+// oxlint-disable-next-line quality/no-unknown-returns -- Callers validate the project's default export after loading it.
+function loadTypedVoidConfig(path: string): unknown {
+  const env = JSON.stringify(process.env);
+  const cached = evaluatedConfigs.get(path);
+  if (cached && isCurrent(cached, env)) {
+    return structuredClone(cached.value);
+  }
+  evaluatedConfigs.delete(path);
+
+  // jiti's module cache records every module the config loads. Read the project modules from
+  // it, then remove them so that the next evaluation loads them from disk again.
+  const loadedBefore = new Set(Object.keys(requireCache));
+  const sources: Array<readonly [file: string, source: string | null]> = [[path, readSource(path)]];
+  let value: unknown;
+  try {
+    value = evaluateTypedConfig(path, true);
+  } finally {
+    for (const file of Object.keys(requireCache)) {
+      if (loadedBefore.has(file) || NODE_MODULES_SEGMENT.test(file)) {
+        continue;
+      }
+      delete requireCache[file];
+      if (file !== path) {
+        sources.push([file, readSource(file)]);
+      }
+    }
+  }
+
+  try {
+    evaluatedConfigs.set(path, { env, sources, value: structuredClone(value) });
+  } catch {
+    // A config holding values that cannot be copied, such as functions, is evaluated on every load.
+  }
+  return value;
 }
 
 /** Load project-authored configuration before runtime validation. */
@@ -56,7 +126,7 @@ export function loadVoidConfig(root: string): LoadedVoidConfig | null {
 
   if (hasTyped) {
     try {
-      return { source: TYPED_CONFIG_FILE, value: loadTypedVoidConfigFile(typedPath) };
+      return { source: TYPED_CONFIG_FILE, value: loadTypedVoidConfig(typedPath) };
     } catch (error) {
       const base = `config: Could not load ${TYPED_CONFIG_FILE}: ${error instanceof Error ? error.message : String(error)}`;
       const hint = aliasHint(error, TYPED_CONFIG_FILE);
