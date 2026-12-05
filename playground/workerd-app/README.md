@@ -94,6 +94,8 @@ The counter answers `{"name":"visits","count":3}`, and the KV entry and the R2 o
 
 workerd keeps the data of the Durable Object, KV and R2 in `.void/workerd/.wrangler/`. A build replaces `wrangler.json`, `worker/` and `assets/` and leaves that directory alone. Delete `.void/workerd/.wrangler/` to start again with no data.
 
+To run an app like this one on a server, see [Run in a Container](../../docs/integrations/workerd.md#run-in-a-container).
+
 ## Development
 
 `vp dev` runs the app on the local Cloudflare runtime that Void starts, with hot module replacement and data of its own in `.void/`. If the app uses a feature that a build for this target refuses (see [Unsupported features](#unsupported-features)), `vp dev` still starts, and prints a warning that names the feature.

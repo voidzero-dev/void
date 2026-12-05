@@ -1208,6 +1208,24 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
   });
 });
 
+describe('compileWorkerEntry — the scheme of a request in a workerd build', () => {
+  it('reads X-Forwarded-Proto only when the build asks for it', () => {
+    const options = { hasQueues: true, alwaysUseHttps: true };
+    const code = compileWorkerEntry(options);
+    expect(code).not.toContain('forwardedProto');
+    expect(compileWorkerEntry({ ...options, forwardedProto: false })).toBe(code);
+
+    const forwarded = compileWorkerEntry({ ...options, forwardedProto: true });
+    expect(
+      parseSync('entry.js', forwarded, { sourceType: 'module', showSemanticErrors: true }).errors,
+    ).toEqual([]);
+    // One more option of the fetch handler, and nothing else.
+    expect(forwarded).toBe(
+      code.replace(', alwaysUseHttps: true', ', alwaysUseHttps: true, forwardedProto: true'),
+    );
+  });
+});
+
 describe('compileNodeApp', () => {
   it.each(['node', 'bun', 'deno'] as const)(
     'distinguishes files from directory indexes on Windows for %s',

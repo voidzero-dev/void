@@ -15,7 +15,11 @@ export const WORKERD_ASSETS_DIR = 'assets';
 // (`findUnsupportedWorkerdFields`). Add a field only after checking how workerd treats it
 // (`workerd -h` lists the fields the installed binary reads).
 
-/** Written as they are, in this order. `main` and `assets` are rewritten for the new layout. */
+/**
+ * Written in this order, and as they are but for these: `main` and `assets` are rewritten for
+ * the new layout, and `name`, `kv_namespaces` and `r2_buckets` get the identifiers under which
+ * workerd keeps data (`WORKER_NAME`, `withLocalIdentifier`).
+ */
 const WRITTEN_FIELDS = [
   'name',
   'main',
@@ -39,6 +43,14 @@ const DEPLOY_ONLY_FIELDS = new Set([
   'observability',
   'targetEnvironment',
 ]);
+
+/**
+ * The name of the Worker in every workerd build. workerd keeps the data of a Durable Object class
+ * under the name of its Worker. In the build's config that is the name of the Worker on
+ * Cloudflare (`cloudflare.name`, or else the name of the package), and an app whose name changes
+ * would start with empty Durable Objects, without an error.
+ */
+const WORKER_NAME = 'app';
 
 /** The `assets` keys workerd reads, in the order they are written. */
 const ASSET_KEYS = [
@@ -85,6 +97,21 @@ function isDefaultEsModuleRule(rule: unknown): boolean {
 
 function isStringArray(value: unknown): value is Array<string> {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/**
+ * A KV namespace or R2 bucket of a config, with the name of its binding as the identifier
+ * `key`. workerd keeps the data of a namespace under its `id` and that of a bucket under its
+ * `bucket_name`. In the build's config, both identify resources of a Cloudflare account, or are
+ * placeholders until the app has such resources. Data that followed them would be gone, without
+ * an error, once the app is also deployed to Cloudflare. The name of the binding changes only
+ * with the code that uses it.
+ */
+function withLocalIdentifier(
+  resource: Readonly<WorkerConfigFields>,
+  key: 'id' | 'bucket_name',
+): WorkerConfigFields {
+  return { ...structuredClone(resource), [key]: resource.binding };
 }
 
 /** The sentence that names the fields a build for `target: "workerd"` refuses. */
@@ -205,6 +232,9 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
  * writes. The result belongs next to a `worker/` directory with the Worker modules and an
  * `assets/` directory with the static assets.
  *
+ * The data of the app does not follow its Cloudflare config: the Worker gets one name in every
+ * build, and each KV namespace and R2 bucket the name of its binding as its identifier.
+ *
  * `serverEnvKeys` are the server keys of the app's `env.ts`. Each of them, and each secret that
  * the config requires, becomes a Secrets Store binding (`workerdServerEnvKeys`). The Worker
  * replaces such a binding with its value before the app reads it (`createServerEnvLoader`).
@@ -243,6 +273,11 @@ export function deriveWorkerdConfig(
 
   const derived: WorkerConfigFields = {};
   for (const field of WRITTEN_FIELDS) {
+    if (field === 'name') {
+      // Also for a config without a name, where workerd would choose one.
+      derived.name = WORKER_NAME;
+      continue;
+    }
     if (config[field] === undefined) {
       continue;
     }
@@ -255,6 +290,17 @@ export function deriveWorkerdConfig(
           written[key] === undefined ? [] : [[key, structuredClone(written[key])]],
         ),
       );
+    } else if (field === 'kv_namespaces' || field === 'r2_buckets') {
+      const key = field === 'kv_namespaces' ? 'id' : 'bucket_name';
+      const resources = config[field];
+      derived[field] = Array.isArray(resources)
+        ? resources.map((resource: unknown) =>
+            // An entry without a binding is left to workerd, which refuses it.
+            isRecord(resource) && typeof resource.binding === 'string'
+              ? withLocalIdentifier(resource, key)
+              : structuredClone(resource),
+          )
+        : structuredClone(resources);
     } else {
       derived[field] = structuredClone(config[field]);
     }

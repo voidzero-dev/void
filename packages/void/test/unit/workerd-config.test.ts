@@ -36,7 +36,7 @@ describe('deriveWorkerdConfig', () => {
     expect(JSON.stringify(deriveWorkerdConfig(built), null, 2)).toBe(
       JSON.stringify(
         {
-          name: 'playground-workerd-app',
+          name: 'app',
           main: 'worker/index.js',
           compatibility_date: '2026-03-24',
           compatibility_flags: ['nodejs_als'],
@@ -53,8 +53,8 @@ describe('deriveWorkerdConfig', () => {
           migrations: [
             { tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] },
           ],
-          kv_namespaces: [{ binding: 'KV', id: 'local' }],
-          r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+          kv_namespaces: [{ binding: 'KV', id: 'KV' }],
+          r2_buckets: [{ binding: 'STORAGE', bucket_name: 'STORAGE' }],
         },
         null,
         2,
@@ -64,18 +64,79 @@ describe('deriveWorkerdConfig', () => {
 
   it('writes the fields workerd reads without changing them', () => {
     const fields = {
-      name: 'app',
       compatibility_date: '2026-03-24',
       compatibility_flags: ['nodejs_compat'],
       no_bundle: true,
       vars: { GREETING: 'hello', NESTED: { a: [1, 2] } },
       durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room' }] },
       migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
-      kv_namespaces: [{ binding: 'CACHE', id: 'cache-id', preview_id: 'preview' }],
-      r2_buckets: [{ binding: 'FILES', bucket_name: 'files', jurisdiction: 'eu' }],
     };
-    const derived = deriveWorkerdConfig({ ...fields, main: 'index.js' });
-    expect(derived).toEqual({ ...fields, main: 'worker/index.js' });
+    const derived = deriveWorkerdConfig({ ...fields, name: 'app', main: 'index.js' });
+    expect(derived).toEqual({ ...fields, name: 'app', main: 'worker/index.js' });
+  });
+
+  describe('the identifiers under which workerd keeps data', () => {
+    it('gives the Worker one name, whatever the app is called on Cloudflare', () => {
+      // workerd keeps the data of a Durable Object class under the name of the Worker.
+      for (const name of ['my-app', 'renamed-for-cloudflare', undefined]) {
+        expect(deriveWorkerdConfig({ ...minimal, name }).name).toBe('app');
+      }
+      expect(Object.keys(deriveWorkerdConfig({ main: 'index.js', no_bundle: true }))).toEqual([
+        'name',
+        'main',
+        'no_bundle',
+      ]);
+    });
+
+    it('names each KV namespace and R2 bucket after its binding, not its Cloudflare resource', () => {
+      const placeholders = deriveWorkerdConfig({
+        ...minimal,
+        kv_namespaces: [{ binding: 'KV', id: 'local' }],
+        r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+      });
+      // The same app, once it has resources on Cloudflare.
+      const deployed = deriveWorkerdConfig({
+        ...minimal,
+        kv_namespaces: [{ binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' }],
+        r2_buckets: [{ binding: 'STORAGE', bucket_name: 'my-app-production' }],
+      });
+      const local = {
+        kv_namespaces: [{ binding: 'KV', id: 'KV' }],
+        r2_buckets: [{ binding: 'STORAGE', bucket_name: 'STORAGE' }],
+      };
+      expect(placeholders).toMatchObject(local);
+      expect(deployed).toMatchObject(local);
+    });
+
+    it('keeps the bindings apart and their other keys, in the order of the config', () => {
+      const derived = deriveWorkerdConfig({
+        ...minimal,
+        kv_namespaces: [
+          { binding: 'CACHE', id: 'cache-id', preview_id: 'preview' },
+          { binding: 'SESSIONS', remote: true },
+        ],
+        r2_buckets: [{ jurisdiction: 'eu', bucket_name: 'files', binding: 'FILES' }],
+      });
+      expect(JSON.stringify(derived.kv_namespaces)).toBe(
+        JSON.stringify([
+          { binding: 'CACHE', id: 'CACHE', preview_id: 'preview' },
+          { binding: 'SESSIONS', remote: true, id: 'SESSIONS' },
+        ]),
+      );
+      expect(JSON.stringify(derived.r2_buckets)).toBe(
+        JSON.stringify([{ jurisdiction: 'eu', bucket_name: 'FILES', binding: 'FILES' }]),
+      );
+    });
+
+    it('leaves an entry without a binding to workerd, which refuses it', () => {
+      const derived = deriveWorkerdConfig({
+        ...minimal,
+        kv_namespaces: [{ id: 'cache-id' }, 'KV'],
+        r2_buckets: 'files',
+      });
+      expect(derived.kv_namespaces).toEqual([{ id: 'cache-id' }, 'KV']);
+      expect(derived.r2_buckets).toBe('files');
+    });
   });
 
   it('does not change the config it reads, and shares no object with it', () => {

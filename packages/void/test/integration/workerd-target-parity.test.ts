@@ -635,15 +635,23 @@ describe('vp dev and vp preview of target workerd', () => {
     expect(seen.headers).toMatchObject({ host: SERVER, 'x-test': 'kept' });
   });
 
-  it('take the scheme of a URL from X-Forwarded-Proto in dev, and not on workerd', async () => {
-    // What a proxy that ends TLS sends. The dev server then gives the Worker an `https:` URL.
-    // workerd ignores the header, so behind such a proxy the app sees `http:` URLs.
-    const answers = await both({
-      path: '/api/parity/request',
-      headers: { 'x-forwarded-proto': 'https' },
-    });
-    expect(answers.dev.json).toMatchObject({ url: `https://${SERVER}/api/parity/request` });
-    expect(answers.workerd.json).toMatchObject({ url: `http://${SERVER}/api/parity/request` });
+  it('take the scheme of a URL from X-Forwarded-Proto, which a proxy that ends TLS sends', async () => {
+    // workerd itself ignores the header and gives the Worker an `http:` URL. The Worker of a
+    // build reads the header as the dev server does, so behind such a proxy the app sees the
+    // `https:` URL of the client, and `routing.alwaysUseHttps` does not redirect it again.
+    for (const [proto, scheme] of [
+      ['https', 'https'],
+      ['https, http', 'https'],
+      ['http', 'http'],
+    ]) {
+      const answers = await both({
+        path: '/api/parity/request?x=1',
+        headers: { 'x-forwarded-proto': proto },
+      });
+      const url = `${scheme}://${SERVER}/api/parity/request?x=1`;
+      expect(answers.dev.json, proto).toMatchObject({ url });
+      expect(answers.workerd.json, proto).toMatchObject({ url });
+    }
   });
 
   it('let the Worker fetch from this machine in dev, and not on workerd', async () => {

@@ -95,6 +95,11 @@ type RoutingPluginOptions = {
    * compiles the Worker entry to load them, see `WorkerEntryOptions`.
    */
   getWorkerdServerEnvKeys?: () => ReadonlyArray<string>;
+  /**
+   * The app builds for standalone workerd (`target: "workerd"`). A build compiles the Worker
+   * entry to take the scheme of a request from `X-Forwarded-Proto`, see `WorkerEntryOptions`.
+   */
+  standaloneWorkerd?: boolean;
   devTriggerToken?: string;
   headConfig?: import('./pages/head.ts').HeadConfig;
   prerenderPaths?: Array<string>;
@@ -728,6 +733,8 @@ export function routingPlugin(
         // The dev server runs on Miniflare, which gives the Worker the values themselves.
         workerdServerEnvKeys:
           resolvedConfig?.command === 'build' ? options.getWorkerdServerEnvKeys?.() : undefined,
+        // The dev server takes the scheme from the same header before the Worker runs.
+        forwardedProto: options.standaloneWorkerd === true && resolvedConfig?.command === 'build',
       }),
     );
   }

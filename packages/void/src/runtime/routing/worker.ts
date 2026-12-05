@@ -245,6 +245,30 @@ export function loadServerEnvFirst(
   return Loaded;
 }
 
+/**
+ * For a Worker that standalone workerd serves (`target: "workerd"`). workerd listens on plain
+ * HTTP and gives the Worker an `http:` URL, also behind a proxy that serves HTTPS. Such a proxy
+ * names the scheme of its client in `X-Forwarded-Proto`. Returns the request with that scheme in
+ * its URL: the first value of the header, when it is `http` or `https`.
+ *
+ * The dev server reads the header in the same way (the Cloudflare plugin and Miniflare), and
+ * Cloudflare gives a Worker the scheme of the client. Without this, `routing.alwaysUseHttps`
+ * redirects every request behind such a proxy to itself, and a redirect that Void writes from
+ * the URL of the request leaves HTTPS.
+ */
+export function withForwardedProto(request: Request): Request {
+  const scheme = request.headers.get('X-Forwarded-Proto')?.split(',')[0].trim().toLowerCase();
+  if (scheme !== 'http' && scheme !== 'https') {
+    return request;
+  }
+  const url = new URL(request.url);
+  if (url.protocol === `${scheme}:`) {
+    return request;
+  }
+  url.protocol = `${scheme}:`;
+  return new Request(url.toString(), request);
+}
+
 export type WorkerFetchOptions = {
   app: {
     fetch: (
@@ -260,6 +284,8 @@ export type WorkerFetchOptions = {
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
   alwaysUseHttps?: boolean;
+  /** Take the scheme of each request from `X-Forwarded-Proto` (`withForwardedProto`). */
+  forwardedProto?: boolean;
   /** Authored/generated version metadata binding used to prove the served native version. */
   versionMetadataBinding?: string;
   remoteEnv?: (env: RuntimeEnvironment) => RuntimeEnvironment;
@@ -305,7 +331,8 @@ export async function prerenderPathsResponse(
 export function createWorkerFetch(
   options: WorkerFetchOptions,
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
-  return async (request, originalEnv, ctx) => {
+  return async (incoming, originalEnv, ctx) => {
+    const request = options.forwardedProto ? withForwardedProto(incoming) : incoming;
     const url = new URL(request.url);
     // Only the build-time prerender runner skips env validation for discovery.
     const discovery =

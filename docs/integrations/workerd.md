@@ -64,9 +64,9 @@ Each build replaces `wrangler.json`, `worker/`, and `assets/`.
 
 ## Data
 
-workerd keeps the data of Durable Objects, KV, and R2 in `.void/workerd/.wrangler/`. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data.
+workerd keeps the data of Durable Objects, KV, and R2 in `.void/workerd/.wrangler/`. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data. To keep the data elsewhere, pass `--data-dir <directory>` before the build directory.
 
-Durable Object data belongs to the app's name: the `name` in `package.json`, or `cloudflare.name` in `void.config.ts`. After you change the name, the app starts with empty Durable Objects.
+The data stays with your app when you rename the app or add [`cloudflare`](../reference/config.md#cloudflare) settings to `void.config.ts`, such as the ID of a KV namespace.
 
 ## Environment Variables
 
@@ -104,10 +104,64 @@ Some code that works in `vite dev` behaves differently on workerd:
 
 - **Requests to your own machine or network fail.** A `fetch()` to `localhost` or to a private address throws `Network connection failed: connecting to <address> is not allowed`. Requests to public addresses work.
 - **Less is known about the client.** `request.cf` has only `clientIp`, the address and port of the client. It has no location fields such as `country`, and a request has no `CF-Connecting-IP` header.
-- **`X-Forwarded-Proto` is ignored.** `request.url` starts with `http://`, also when a proxy in front of workerd serves HTTPS.
 - **A `Range` request for a static file gets the whole file**, with status `200`.
 
 `vite preview` runs your app on workerd, so use it to check code that depends on one of these.
+
+## Run in a Container
+
+To run your app on a server, put the build and workerd into a container image. Your app needs `workerd` in its `devDependencies`, as in [Getting Started](#_2-install-workerd).
+
+```dockerfile
+# Dockerfile
+# The slim Node.js image lacks build tools that `npm ci` runs for this app.
+FROM node:24-bookworm AS build
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npx vite build
+RUN cp "$(node -p "require('workerd').default")" /usr/local/bin/workerd
+
+FROM debian:bookworm-slim
+# workerd does not start without CA certificates.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/workerd /usr/local/bin/workerd
+COPY --from=build /src/.void/workerd /app
+EXPOSE 8080
+VOLUME /data
+CMD ["workerd", "serve", "--experimental", "--socket-addr", "http=*:8080", "--data-dir", "/data", "/app"]
+```
+
+Keep local files out of the build. Without this file, the image contains the data of your local runs from `.void/`, and the build reads your local `.env`:
+
+```
+# .dockerignore
+node_modules
+dist
+.void
+.env
+```
+
+Build the image and run it:
+
+```bash
+docker build -t my-app .
+docker run -p 8080:8080 -v my-app-data:/data -e WORKERD_SECRET_STRIPE_KEY=sk_live_example my-app
+```
+
+- **Data:** workerd keeps your app's data in `/data`. Mount a volume there, or the data is gone with the container. Run one container per volume. To back the data up, stop the container and copy the volume. Back it up before you deploy a build made with a newer Void, which can bring a newer workerd.
+- **Server values:** pass each one with `-e`, under the name in [Environment Variables](#environment-variables).
+- **Health check:** `GET /__void/ready` answers with status `200` once your app can serve requests.
+- **Stopping:** `docker stop` lets workerd finish open requests. It then exits with code `0`.
+
+### HTTPS
+
+workerd serves plain HTTP. To serve HTTPS, put a reverse proxy in front of the container. The proxy must pass the `Host` header on and set `X-Forwarded-Proto`, as Caddy's `reverse_proxy` does by default. Your app then sees `https://` URLs, and [`routing.alwaysUseHttps`](../reference/config.md#routing-alwaysusehttps) redirects only requests that came over HTTP.
+
+Your app takes the scheme from `X-Forwarded-Proto` whoever sends it, so let only the proxy reach the container.
 
 ## What Works
 

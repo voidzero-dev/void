@@ -8,6 +8,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
+import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
@@ -69,6 +70,10 @@ describe('playground/workerd-app build', () => {
     const config = readJson(join(output, 'wrangler.json'));
     expect(config).not.toHaveProperty('rules');
     expect(config).toMatchObject({
+      // workerd keeps data under these three: they do not follow the app's Cloudflare config.
+      name: 'app',
+      kv_namespaces: [{ binding: 'KV', id: 'KV' }],
+      r2_buckets: [{ binding: 'STORAGE', bucket_name: 'STORAGE' }],
       main: 'worker/index.js',
       no_bundle: true,
       compatibility_date: '2026-03-24',
@@ -77,8 +82,6 @@ describe('playground/workerd-app build', () => {
       migrations: [
         { tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] },
       ],
-      kv_namespaces: [{ binding: 'KV', id: 'local' }],
-      r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
     });
     // workerd refuses a field it does not know, so the config has these fields and no other.
     expect(Object.keys(config)).toEqual([
@@ -105,11 +108,24 @@ describe('playground/workerd-app build', () => {
     );
   });
 
+  it('compiles the Worker to take the scheme of a request from X-Forwarded-Proto', () => {
+    // The parity test sends the header to a build. This reads what the build compiled.
+    expect(readFileSync(join(playground.root, '.void/entry.ts'), 'utf8')).toContain(
+      'forwardedProto: true',
+    );
+  });
+
   it('leaves the regular build output as it is', () => {
     const built = readJson(join(playground.root, 'dist/ssr/wrangler.json'));
     expect(built.rules).toEqual([{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }]);
-    expect(built).toMatchObject({ main: 'index.js', assets: { directory: '../client' } });
-    expect(readJson(join(output, 'wrangler.json')).name).toBe(built.name);
+    expect(built).toMatchObject({
+      main: 'index.js',
+      assets: { directory: '../client' },
+      kv_namespaces: [{ binding: 'KV', id: 'local' }],
+      r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+    });
+    // The name of the package, as a Worker on Cloudflare may be called.
+    expect(built.name).toMatch(/^playground-workerd-app-/);
     expect(readFileSync(join(output, 'worker/index.js'))).toEqual(
       readFileSync(join(playground.root, 'dist/ssr/index.js')),
     );
@@ -301,10 +317,28 @@ describe('playground/workerd-app build', () => {
       // workerd keeps its state next to the config it was given.
       const state = join(output, '.wrangler/state/workerd');
       const stored = readdirSync(state).sort();
-      expect(stored).toEqual(expect.arrayContaining(['kv', 'r2']));
+      expect(stored).toEqual(expect.arrayContaining(['kv', 'r2', 'app-CounterDurableObject']));
 
+      // The app gets a name and resources on Cloudflare, as when it is also deployed there.
+      // workerd keeps data under the name of a Worker, the id of a KV namespace and the name
+      // of a bucket, so data that followed these would be gone after this build.
+      const cloudflare = {
+        name: 'workerd-app-on-cloudflare',
+        kv_namespaces: [{ binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' }],
+        r2_buckets: [{ binding: 'STORAGE', bucket_name: 'workerd-app-files' }],
+      };
+      writeFileSync(
+        join(playground.root, 'void.config.ts'),
+        `import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  cloudflare: ${JSON.stringify(cloudflare)},\n});\n`,
+      );
+      const before = readJson(join(output, 'wrangler.json'));
       const rebuilt = build(playground.root);
       expect(rebuilt.status, rebuilt.output).toBe(0);
+      expect(readJson(join(playground.root, 'dist/ssr/wrangler.json'))).toMatchObject(cloudflare);
+      const after = readJson(join(output, 'wrangler.json'));
+      for (const field of ['name', 'kv_namespaces', 'r2_buckets']) {
+        expect(after[field], field).toEqual(before[field]);
+      }
       expect(readdirSync(state).sort()).toEqual(stored);
       expect(readdirSync(output).sort()).toEqual([
         '.wrangler',
@@ -326,6 +360,92 @@ describe('playground/workerd-app build', () => {
     });
   });
 });
+
+// Run on Linux and macOS only, as the other tests that serve the build with workerd itself.
+describe.skipIf(process.platform === 'win32')(
+  'target workerd behind a proxy that serves HTTPS',
+  () => {
+    let playground: IsolatedPlayground | undefined;
+    let running: ReturnType<typeof spawn> | undefined;
+
+    afterAll(async () => {
+      if (running) {
+        await killChild(running);
+      }
+      playground?.cleanup();
+    });
+
+    /** A GET with exactly these headers, Host included, as a proxy in front of workerd sends it. */
+    function get(
+      port: number,
+      path: string,
+      headers: Record<string, string>,
+    ): Promise<{ status: number; location: string | undefined; body: string }> {
+      return new Promise((resolve, reject) => {
+        const outgoing = request(
+          { host: '127.0.0.1', port, path, setHost: false, headers },
+          (response) => {
+            let body = '';
+            response.setEncoding('utf8');
+            response.on('data', (chunk: string) => {
+              body += chunk;
+            });
+            response.on('end', () =>
+              resolve({
+                status: response.statusCode ?? 0,
+                location: response.headers.location,
+                body,
+              }),
+            );
+            response.on('error', reject);
+          },
+        );
+        outgoing.on('error', reject);
+        outgoing.end();
+      });
+    }
+
+    it('redirects to HTTPS only the requests that the proxy got over HTTP', async () => {
+      playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+      writeFileSync(
+        join(playground.root, 'void.config.ts'),
+        "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  routing: { alwaysUseHttps: true },\n});\n",
+      );
+      const built = build(playground.root);
+      expect(built.status, built.output).toBe(0);
+      const { root } = playground;
+      const workerd = createRequire(join(root, 'package.json'))('workerd') as { default: string };
+      const server = await startServer((port) => {
+        running = spawnTestServer(
+          workerd.default,
+          ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
+          { cwd: root },
+        );
+        return running;
+      }, 20_000);
+
+      // workerd gets plain HTTP from the proxy, with the host that the client asked for and, in
+      // X-Forwarded-Proto, the scheme that the client used.
+      const ask = (proto?: string) =>
+        get(server.port, '/api/health?x=1', {
+          host: 'app.test',
+          ...(proto === undefined ? {} : { 'x-forwarded-proto': proto }),
+        });
+      // Over HTTPS: served. A redirect here would lead the client back to this request.
+      expect(await ask('https')).toMatchObject({
+        status: 200,
+        body: JSON.stringify({ status: 'ok', app: 'workerd-app' }),
+      });
+      // Over HTTP, or from a client that names no scheme: sent to HTTPS.
+      for (const proto of ['http', undefined]) {
+        expect(await ask(proto), String(proto)).toMatchObject({
+          status: 308,
+          location: 'https://app.test/api/health?x=1',
+        });
+      }
+    });
+  },
+);
 
 describe('target workerd with a feature it does not support', () => {
   const playgrounds: Array<IsolatedPlayground> = [];
@@ -464,6 +584,10 @@ describe('an app without target workerd', () => {
       expect(built.status, built.output).toBe(0);
       expect(existsSync(join(playground.root, 'dist/ssr/wrangler.json'))).toBe(true);
       expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
+      // Cloudflare gives a Worker the scheme of the client: its entry reads no header for it.
+      expect(readFileSync(join(playground.root, '.void/entry.ts'), 'utf8')).not.toContain(
+        'forwardedProto',
+      );
     } finally {
       playground.cleanup();
     }

@@ -43,6 +43,7 @@ import {
   createAssetFallback,
   createServerEnvLoader,
   createWorkerFetch,
+  withForwardedProto,
   filterInternalBindings,
   loadServerEnvFirst,
 } from '../../src/runtime/routing/worker.ts';
@@ -1014,6 +1015,84 @@ describe('server env values of standalone workerd', () => {
       expect(instance.read()).toBe('s3cret');
       expect(Loaded.name).toBe('Counter');
     });
+  });
+});
+
+describe('the scheme of a request to standalone workerd', () => {
+  function forwarded(url: string, proto?: string, init: RequestInit = {}): Request {
+    const headers = new Headers(init.headers);
+    if (proto !== undefined) {
+      headers.set('x-forwarded-proto', proto);
+    }
+    return new Request(url, { ...init, headers });
+  }
+
+  it.each([
+    ['https', 'http://app.test/docs?q=1', 'https://app.test/docs?q=1'],
+    // The first value is the scheme of the client, the others those of proxies behind it.
+    ['https, http', 'http://app.test/docs', 'https://app.test/docs'],
+    [' HTTPS ', 'http://app.test/docs', 'https://app.test/docs'],
+    ['https', 'http://app.test:8080/docs', 'https://app.test:8080/docs'],
+    ['http', 'https://app.test/docs', 'http://app.test/docs'],
+  ])('takes %j from X-Forwarded-Proto for %s', async (proto, url, expected) => {
+    const request = withForwardedProto(
+      forwarded(url, proto, { method: 'POST', body: 'kept', headers: { 'x-test': 'kept' } }),
+    );
+    expect(request.url).toBe(expected);
+    // The rest of the request stays as it came.
+    expect(request.method).toBe('POST');
+    expect(request.headers.get('x-test')).toBe('kept');
+    expect(request.headers.get('x-forwarded-proto')).toBe(proto.trim());
+    expect(await request.text()).toBe('kept');
+  });
+
+  it.each([
+    ['no header', undefined],
+    ['the scheme it has', 'http'],
+    ['a scheme that is not of HTTP', 'wss'],
+    ['an empty header', ''],
+    ['a first value that is empty', ', https'],
+  ])('returns the request itself for %s', (_title, proto) => {
+    const request = forwarded('http://app.test/docs', proto);
+    expect(withForwardedProto(request)).toBe(request);
+  });
+
+  /** A Worker whose app answers with the URL that it was given. */
+  function echo(overrides: Parameters<typeof worker>[0] = {}) {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.all('*', async (c) => c.json({ url: c.req.url, body: await c.req.text() }));
+    return worker({ app, ...overrides });
+  }
+
+  it('gives the app the scheme that the proxy names, with the option on', async () => {
+    const fetch = echo({ forwardedProto: true });
+    const response = await fetch(
+      forwarded('http://app.test/docs?q=1', 'https', { method: 'POST', body: 'kept' }),
+      {},
+      context,
+    );
+    expect(await response.json()).toEqual({ url: 'https://app.test/docs?q=1', body: 'kept' });
+    const direct = await fetch(forwarded('http://app.test/docs'), {}, context);
+    expect(await direct.json()).toMatchObject({ url: 'http://app.test/docs' });
+  });
+
+  it('leaves the scheme alone without the option, as on Cloudflare', async () => {
+    const response = await echo()(forwarded('http://app.test/docs', 'https'), {}, context);
+    expect(await response.json()).toMatchObject({ url: 'http://app.test/docs' });
+  });
+
+  it('does not redirect a request to HTTPS that the proxy already got over HTTPS', async () => {
+    const fetch = echo({ forwardedProto: true, alwaysUseHttps: true });
+    // Without the scheme of the client, this redirect would lead back to itself.
+    const secure = await fetch(forwarded('http://app.test/docs', 'https'), {}, context);
+    expect(secure.status).toBe(200);
+    expect(await secure.json()).toMatchObject({ url: 'https://app.test/docs' });
+
+    for (const proto of ['http', undefined]) {
+      const plain = await fetch(forwarded('http://app.test/docs', proto), {}, context);
+      expect(plain.status).toBe(308);
+      expect(plain.headers.get('Location')).toBe('https://app.test/docs');
+    }
   });
 });
 
