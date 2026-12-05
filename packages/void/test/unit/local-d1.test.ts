@@ -286,7 +286,7 @@ describe('local D1 identity', () => {
     writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', name: 'd1-repro' }));
     writeFileSync(
       join(root, 'void.config.ts'),
-      "export default { cloudflare: { d1_databases: [{ binding: 'DB', database_name: 'repro' }] } };\n",
+      "export default { cloudflare: { d1_databases: [{ binding: 'DB', database_name: 'repro' },{ binding: 'OTHER', database_name:'other', database_id:'other-prod', preview_database_id:'other-preview' }] } };\n",
     );
     mkdirSync(join(root, 'src'), { recursive: true });
     writeFileSync(
@@ -326,11 +326,20 @@ describe('local D1 identity', () => {
       return seenD1;
     };
 
+    const other = expect.objectContaining({
+      binding: 'OTHER',
+      database_id: 'other-prod',
+      preview_database_id: 'other-preview',
+    });
     expect(await resolveEntryD1('serve')).toEqual([
       expect.objectContaining({ binding: 'DB', database_name: 'repro', database_id: 'DB' }),
+      other,
     ]);
     const buildD1 = await resolveEntryD1('build');
-    expect(buildD1).toEqual([expect.objectContaining({ binding: 'DB', database_name: 'repro' })]);
+    expect(buildD1).toEqual([
+      expect.objectContaining({ binding: 'DB', database_name: 'repro' }),
+      other,
+    ]);
     expect(buildD1?.[0]?.database_id).toBeUndefined();
   });
 });

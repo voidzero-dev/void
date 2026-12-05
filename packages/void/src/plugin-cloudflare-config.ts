@@ -225,7 +225,7 @@ export function nativeAuxiliaryWorkers(
   readLocalQueueBindings?: () => ReadonlyArray<string> | undefined,
   d1?: {
     configure: (worker: CloudflareConfig['worker'], settings: WorkerConfig) => void;
-    entryDatabases: () => WorkerConfig['d1_databases'];
+    restoreEntryPreviewIds: (entryConfig: WorkerConfig) => void;
   },
 ): PluginConfig['auxiliaryWorkers'] {
   return workers?.map(({ configPath, config, ...options }) => ({
@@ -239,25 +239,23 @@ export function nativeAuxiliaryWorkers(
             : readGeneratedWranglerConfigFile(path)
           : {}
       ) as WorkerConfig;
-      let worker = entryWorkerConfig;
-      const localBindings = readLocalQueueBindings?.();
-      if (localBindings && typeof config === 'function') {
-        const env = { ...entryWorkerConfig.env };
-        for (const name of localBindings) {
-          delete env[name];
+      let patch: Partial<WorkerConfig> | void;
+      if (typeof config === 'function') {
+        let worker = entryWorkerConfig;
+        const localBindings = readLocalQueueBindings?.();
+        if (localBindings) {
+          const env = { ...worker.env };
+          for (const name of localBindings) {
+            delete env[name];
+          }
+          worker = { ...worker, env };
         }
-        worker = { ...entryWorkerConfig, env };
+        const entry = convertToWranglerConfig({ worker, containers: [] });
+        d1?.restoreEntryPreviewIds(entry);
+        patch = config(base, { entryWorkerConfig: entry });
+      } else {
+        patch = config;
       }
-      const entryDatabases = typeof config === 'function' ? d1?.entryDatabases() : undefined;
-      const patch =
-        typeof config === 'function'
-          ? config(base, {
-              entryWorkerConfig: {
-                ...convertToWranglerConfig({ worker, containers: [] }),
-                ...(entryDatabases ? { d1_databases: entryDatabases } : {}),
-              },
-            })
-          : config;
       const settings = mergeCloudflareConfig(patch ?? {}, base);
       const native = toNativeCloudflareConfig(settings, path ? dirname(path) : root);
       d1?.configure(native.worker, settings);

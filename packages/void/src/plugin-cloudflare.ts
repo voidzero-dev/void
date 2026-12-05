@@ -335,21 +335,17 @@ export function cloudflare(options: {
           () => localQueueBindings,
           {
             configure: configureD1,
-            entryDatabases() {
-              const ids = previewIdsByWorker.get(native.worker.name);
-              if (!ids) {
-                return;
-              }
-              // Public auxiliary callbacks can share the entry's D1 declaration.
-              // Keep both the deploy ID and the local override in that fresh copy.
-              const databases = convertToWranglerConfig(native).d1_databases;
-              for (const [name, id] of ids) {
-                const binding = databases?.find((db) => db.binding === name);
-                if (binding) {
-                  binding.preview_database_id = id;
+            restoreEntryPreviewIds(entryConfig) {
+              // Auxiliary callbacks may forward the entry's D1 declaration. Keep
+              // both IDs without replacing unrelated bindings' local defaults.
+              for (const [name, id] of previewIdsByWorker.get(native.worker.name) ?? []) {
+                const entry = entryConfig.d1_databases?.find((db) => db.binding === name);
+                const deployed = native.worker.env?.[name];
+                if (entry && deployed?.type === 'd1') {
+                  entry.database_id = deployed.id;
+                  entry.preview_database_id = id;
                 }
               }
-              return databases;
             },
           },
         ),
