@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
@@ -150,13 +151,15 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
     server = await startServer(
       (port) =>
         mode === 'dev'
-          ? spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+          ? spawnTestServer(
+              'vp',
+              ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+              {
+                cwd: playground.root,
+              },
+            )
+          : spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
               cwd: playground.root,
-              stdio: ['ignore', 'pipe', 'pipe'],
-            })
-          : spawn(process.execPath, ['dist/ssr/index.js'], {
-              cwd: playground.root,
-              stdio: ['ignore', 'pipe', 'pipe'],
               env: { ...process.env, PORT: String(port), NODE_ENV: 'production' },
             }),
       30_000,

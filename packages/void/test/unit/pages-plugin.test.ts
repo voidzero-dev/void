@@ -138,6 +138,53 @@ describe('shared Pages plugin scan lifecycle', () => {
   });
 });
 
+describe('shared Pages plugin dev dependencies', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = normalizePath(mkdtempSync(join(tmpdir(), 'void-pages-plugin-')));
+    mkdirSync(join(root, 'pages'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function setup(adapterConfig: () => import('vite').UserConfig | void) {
+    return createPagesPlugin(join(root, 'pages'), {
+      name: 'test:pages',
+      generateRenderer: () => '',
+      generateClient: () => '',
+      config: adapterConfig,
+    }) as unknown as PagesPluginHooks;
+  }
+
+  it("prebundles the pages client's devalue import with the adapter's dev config", () => {
+    const plugin = setup(() => ({
+      optimizeDeps: { include: ['react'] },
+      environments: { client: { optimizeDeps: { include: ['react-dom/client'] } } },
+    }));
+
+    expect(plugin.config({}, { command: 'serve' })).toEqual({
+      optimizeDeps: { include: ['react'] },
+      environments: {
+        client: { optimizeDeps: { include: ['react-dom/client', 'void > devalue'] } },
+      },
+    });
+    expect(setup(() => {}).config({}, { command: 'serve' })).toEqual({
+      environments: { client: { optimizeDeps: { include: ['void > devalue'] } } },
+    });
+  });
+
+  it('leaves build config to the adapter', () => {
+    const plugin = setup(() => ({ optimizeDeps: { include: ['react'] } }));
+
+    expect(plugin.config({}, { command: 'build' })).toEqual(
+      expect.not.objectContaining({ environments: expect.anything() }),
+    );
+  });
+});
+
 describe('resolvePrefetchConfig', () => {
   it('leaves Links without a prefetch prop off by default', () => {
     expect(resolvePrefetchConfig(undefined)).toEqual({

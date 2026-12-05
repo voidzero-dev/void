@@ -296,6 +296,10 @@ export function voidPlugin(options?: {
     detected || isNodeTarget(config.target)
       ? undefined
       : { root, scan: () => getNativeWorkerSourceFiles(application) },
+    () => ({
+      authContext: authEnabled || bindings.needsLive === true || application.websockets.length > 0,
+      database: application.needsDatabase,
+    }),
   );
   // Scan queues/websocket routes early so both framework-mode and default-mode
   // branches can safely close over these bindings.

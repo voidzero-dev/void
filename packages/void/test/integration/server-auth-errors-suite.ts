@@ -1,11 +1,11 @@
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
 import type { Browser, BrowserContext, Page, Response } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
@@ -44,11 +44,14 @@ beforeAll(async () => {
   playground = createIsolatedPlayground(ROOT, PLAYGROUND);
   server = await startServer(
     (port) =>
-      spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
-      }),
+      spawnTestServer(
+        'vp',
+        ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: playground.root,
+          env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        },
+      ),
     60_000,
     { expectStatus: 200, expectBody: 'Server Auth Errors Example' },
   );

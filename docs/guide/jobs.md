@@ -60,7 +60,7 @@ Content-Type: application/json
 { "cron": "<expression>", "scheduledTime": <unix_ms> }
 ```
 
-Set `cron` to an expression exported by your job. A successful call returns `{ "ok": true }`.
+Set `cron` to an expression exported by your job. A successful call returns `{ "ok": true }`. An expression that no job exports returns `404`.
 
 Start the dev server and copy the `curl` command it prints. It includes the port and trigger token. You can run the job from a native Void app or a supported framework this way. The trigger is available only on the dev server.
 

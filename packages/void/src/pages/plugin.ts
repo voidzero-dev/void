@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'pathslash';
-import { loadEnv, normalizePath } from 'vite';
+import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
@@ -14,6 +14,13 @@ import type { PageScanResult } from './types.ts';
 
 const RENDERER_ID = 'virtual:void-pages-renderer';
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
+
+// The generated client entry reaches void/pages-client, which imports devalue, through a virtual
+// module and the adapter package, so the client scan does not find it. A linked void is served as
+// source, and the first page load would find devalue and run the optimizer again.
+const DEV_CLIENT_CONFIG: UserConfig = {
+  environments: { client: { optimizeDeps: { include: ['void > devalue'] } } },
+};
 
 type PagesPluginContext = {
   isDev: boolean;
@@ -263,12 +270,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         // The dev server serves a single build, so a tab never outlives the chunks
         // it imported, and an app without a client entry has no tab to recover.
         // Leaving the id undefined keeps every build check a no-op there.
-        if (
-          dev ||
-          resolved === null ||
-          resolved === undefined ||
-          options.deployRecovery === false
-        ) {
+        if (dev) {
+          return mergeConfig(resolved ?? {}, DEV_CLIENT_CONFIG);
+        }
+        if (resolved === null || resolved === undefined || options.deployRecovery === false) {
           return resolved;
         }
         // An explicit app define pins the id, for a fixture or for one that

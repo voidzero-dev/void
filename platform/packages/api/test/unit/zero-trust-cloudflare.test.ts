@@ -683,4 +683,76 @@ describe('ZeroTrustCloudflareClient', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(applications.size).toBe(2);
   });
+
+  function pagedInventoryFetcher(pageOf: (page: number, perPage: number) => Array<unknown>) {
+    return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.pathname.endsWith('/apps') && !init?.method) {
+        return envelope(
+          pageOf(Number(url.searchParams.get('page')), Number(url.searchParams.get('per_page'))),
+        );
+      }
+      const id = url.pathname.match(/\/apps\/([^/]+)$/)?.[1];
+      if (id && init?.method === 'DELETE') {
+        return envelope({ id });
+      }
+      throw new Error(`unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`);
+    });
+  }
+
+  it('finds a named application beyond the first 500 in a paged inventory', async () => {
+    const applications = Array.from({ length: 2500 }, (_, index) => ({
+      id: `app-${index}`,
+      name: `unrelated-${index}`,
+    }));
+    applications[2300] = { id: 'owned-app', name: 'void-installation-public-project' };
+    const fetcher = pagedInventoryFetcher((page, perPage) =>
+      applications.slice((page - 1) * perPage, page * perPage),
+    );
+    const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+    await client.deleteApplication(null, 'void-installation-public-project');
+
+    const calls = fetcher.mock.calls.map(([input, init]) => {
+      const url = new URL(input.toString());
+      return `${init?.method ?? 'GET'} ${url.pathname.split('/access/')[1]}${url.search}`;
+    });
+    expect(calls).toEqual([
+      'GET apps?page=1&per_page=1000',
+      'GET apps?page=2&per_page=1000',
+      'GET apps?page=3&per_page=1000',
+      'DELETE apps/owned-app',
+    ]);
+  });
+
+  it('reconciles a full twentieth page after confirming the inventory ends there', async () => {
+    const fetcher = pagedInventoryFetcher((page, perPage) =>
+      page > 20
+        ? []
+        : Array.from({ length: perPage }, (_, index) => ({
+            id: `app-${page}-${index}`,
+            name: page === 20 && index === perPage - 1 ? 'owned-app' : 'unrelated',
+          })),
+    );
+    const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+    await client.deleteApplication(null, 'owned-app');
+    expect(fetcher.mock.calls.at(-1)?.[1]?.method).toBe('DELETE');
+    expect(new URL(String(fetcher.mock.calls.at(-1)?.[0])).pathname).toMatch(/\/apps\/app-20-999$/);
+  });
+
+  it.each([1, 1000])('refuses an inventory with %i more apps past the limit', async (extra) => {
+    const fetcher = pagedInventoryFetcher((page, perPage) =>
+      Array.from({ length: page > 20 ? extra : perPage }, (_, index) => ({
+        id: `app-${page}-${index}`,
+        name: page === 1 && index === 0 ? 'void-installation-public-project' : 'unrelated',
+      })),
+    );
+    const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+    await expect(
+      client.deleteApplication(null, 'void-installation-public-project'),
+    ).rejects.toThrow('cannot read a complete inventory');
+    expect(fetcher).toHaveBeenCalledTimes(21);
+    expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+  });
 });

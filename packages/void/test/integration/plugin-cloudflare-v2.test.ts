@@ -110,6 +110,39 @@ describe('Cloudflare v2 compatibility', () => {
     ).toThrow(`Worker var ${name} conflicts with a Cloudflare binding of the same name.`);
   });
 
+  it('lets local vars supply required secrets only in development', async () => {
+    const root = project();
+    const raw = {
+      name: 'app',
+      main: 'virtual:entry',
+      vars: { TOKEN: 'local-only' },
+      secrets: { required: ['TOKEN', 'OTHER_SECRET'] },
+    };
+    expect(toNativeCloudflareConfig(raw, root, 'serve').worker.env).toMatchObject({
+      TOKEN: { type: 'text', value: 'local-only' },
+      OTHER_SECRET: { type: 'secret' },
+    });
+    expect(() =>
+      toNativeCloudflareConfig(
+        { vars: { CACHE: 'local-only' }, kv_namespaces: [{ binding: 'CACHE', id: 'cache' }] },
+        root,
+        'serve',
+      ),
+    ).toThrow('Worker var CACHE conflicts with a Cloudflare binding of the same name.');
+
+    await expect(
+      resolveConfig(
+        {
+          root,
+          configFile: false,
+          mode: 'development',
+          plugins: cloudflare({ config: () => raw, viteEnvironment: { name: 'ssr' } }),
+        },
+        'build',
+      ),
+    ).rejects.toThrow('Worker var TOKEN conflicts with a Cloudflare binding of the same name.');
+  });
+
   it('selects named environments explicitly without letting production mode select one', () => {
     const root = project();
     expect(toNativeCloudflareConfig({}, root).worker?.name).toBe('void-cf-v2');
