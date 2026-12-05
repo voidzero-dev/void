@@ -1,9 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, toSlash } from 'pathslash';
+import { dirname, join, relative, toSlash } from 'pathslash';
 import { globSync } from 'tinyglobby';
+import { parseSync } from 'vite';
 import { applyBindingOverrides } from './application-features.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
 import type { InferredBindings } from './inference/walk.ts';
+import { relativeImports } from './installed-packages.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { ProjectPaths } from './project-paths.ts';
@@ -16,6 +18,7 @@ import {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { isWebSocketPatternFile } from './router/websocket.ts';
 import { conventionFileGlobs, isRouteFile } from './shared/convention-files.ts';
+import { ROUTE_EXTENSIONS } from './shared/route-extensions.ts';
 import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
 import { scanWorkflowModules } from './workflows/scan.ts';
@@ -163,6 +166,12 @@ export function inferProjectBindings(
   ];
   const allBindings: Array<InferredBindings> = [];
   const scannedFiles = new Set<string>();
+  const entryFiles = new Set<string>();
+  const inactiveGuards: Array<string> = [];
+  const addBindings = (file: string) =>
+    allBindings.push(
+      deriveFromSource(file, 'bindings', (code) => inferBindingsFromFile(file, code)),
+    );
   const routesPrefix = `${toSlash(paths.routesDir).replace(/\/$/, '')}/`;
   const pagesDir = toSlash(paths.pagesDir);
   const pagesPrefix = pagesDir.endsWith('/') ? pagesDir : `${pagesDir}/`;
@@ -189,15 +198,17 @@ export function inferProjectBindings(
     const routePath = normalizedFile.startsWith(routesPrefix)
       ? normalizedFile.slice(routesPrefix.length)
       : undefined;
+    const isRoute = routePath !== undefined && isRouteFile(routePath);
+    const isGuard = routePath !== undefined && isDirectoryMiddlewareFile(routePath);
     if (
-      routePath !== undefined &&
+      isGuard &&
       options?.activeDirectoryGuards &&
-      isDirectoryMiddlewareFile(routePath) &&
       !options.activeDirectoryGuards.has(routePath)
     ) {
+      inactiveGuards.push(normalizedFile);
       return;
     }
-    if (options?.environment && routePath !== undefined && isRouteFile(routePath)) {
+    if (options?.environment && isRoute) {
       const route = isWebSocketPatternFile(routePath)
         ? parseWebSocketFilename(routePath)
         : parseRouteFilename(routePath);
@@ -212,9 +223,10 @@ export function inferProjectBindings(
       }
     }
 
-    allBindings.push(
-      deriveFromSource(file, 'bindings', (code) => inferBindingsFromFile(file, code)),
-    );
+    if (options?.activeDirectoryGuards && (routePath === undefined || isRoute || isGuard)) {
+      entryFiles.add(normalizedFile);
+    }
+    addBindings(file);
   };
 
   for (const dir of dirs) {
@@ -251,6 +263,25 @@ export function inferProjectBindings(
     for (const file of srcFiles) {
       addFile(file);
     }
+  }
+
+  // Route helpers only introduce guards when an enabled entry reaches them.
+  if (inactiveGuards.length) {
+    for (const file of entryFiles) {
+      const imports = deriveFromSource(file, 'relative-imports', (code) =>
+        relativeImports(code, parseSync(file, code)),
+      );
+      for (const specifier of imports) {
+        const path = join(dirname(file), specifier);
+        const imported = [path, ...ROUTE_EXTENSIONS.map((ext) => `${path}.${ext}`)].find(
+          (candidate) => scannedFiles.has(candidate),
+        );
+        if (imported) {
+          entryFiles.add(imported);
+        }
+      }
+    }
+    inactiveGuards.filter((file) => entryFiles.has(file)).forEach(addBindings);
   }
 
   // Overrides apply to their named binding only. Setting KV must not suppress

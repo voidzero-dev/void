@@ -67,6 +67,60 @@ describe('directory middleware on actual Node dev requests', () => {
     );
   });
 
+  it.each([
+    ['c.text()', "c.text('nope', 404)"],
+    [
+      'new Response()',
+      "new Response('nope', { status: 404, headers: { 'Cache-Control': 'no-store' } })",
+    ],
+  ])('matches global middleware when returning %s after next', async (_label, replacement) => {
+    await withServer(
+      (write) => {
+        write(
+          'app/after-next.ts',
+          `export default async (c, next) => {
+  await next();
+  return ${replacement};
+};`,
+        );
+        write(
+          'app/middleware/01.after-next.ts',
+          `import guard from '../after-next.ts';
+export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`,
+        );
+        write(
+          'app/routes/directory/_middleware.ts',
+          'export { default } from "../../after-next.ts";',
+        );
+        const route = `export const GET = c => c.text('discarded endpoint body', 200, {
+  'Cache-Control': 'public, max-age=60',
+  'Content-Length': '23',
+});`;
+        write('app/routes/global.ts', route);
+        write('app/routes/directory/index.ts', route);
+      },
+      async (load) => {
+        const read = async (path: string) => {
+          const response = await load(path, { signal: AbortSignal.timeout(2500) });
+          return {
+            status: response.status,
+            cacheControl: response.headers.get('Cache-Control'),
+            contentLength: response.headers.get('Content-Length'),
+            body: await response.text().catch(() => null),
+          };
+        };
+        const globalResponse = await read('/global');
+        expect(globalResponse).toEqual({
+          status: 200,
+          cacheControl: 'public, max-age=60',
+          contentLength: '23',
+          body: 'discarded endpoint body',
+        });
+        expect(await read('/directory')).toEqual(globalResponse);
+      },
+    );
+  });
+
   it('resumes the outer directory middleware with the rendered error response', async () => {
     await withServer(
       (write) => {

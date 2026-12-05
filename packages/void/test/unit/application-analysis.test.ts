@@ -209,6 +209,51 @@ describe('shared application analysis', () => {
     expect(prod.websockets[0]?.className).toBe(dev.websockets[0]?.className);
   });
 
+  it.each(['./admin/_middleware.ts', './admin/_middleware', './_bridge.ts'])(
+    'infers production bindings from explicitly imported directory middleware via %s',
+    (specifier) => {
+      const applicationRoot = root();
+      source(
+        applicationRoot,
+        'app/routes/admin/_middleware.ts',
+        'import { kv } from "void/kv"; export const check = () => kv.get("key");',
+      );
+      source(
+        applicationRoot,
+        'app/routes/_bridge.ts',
+        'export { check } from "./admin/_middleware.ts";',
+      );
+      source(
+        applicationRoot,
+        'app/routes/ready.prod.ts',
+        `import { check } from ${JSON.stringify(specifier)}; export const GET = () => check();`,
+      );
+      source(
+        applicationRoot,
+        'app/routes/lab/_middleware.ts',
+        'import { storage } from "void/storage"; export const check = () => storage.get("key");',
+      );
+      source(
+        applicationRoot,
+        'app/routes/lab/_bridge.ts',
+        'export { check } from "./_middleware.ts";',
+      );
+      source(
+        applicationRoot,
+        'app/routes/lab.dev.ts',
+        'import { check } from "./lab/_bridge.ts"; export const GET = () => check();',
+      );
+
+      const config: VoidConfig = { sourceDir: 'app' };
+      expect(
+        analyzeApplicationSync(applicationRoot, { config, environment: 'prod' }).bindings,
+      ).toMatchObject({ needsKV: true, needsR2: false });
+      expect(
+        analyzeApplicationSync(applicationRoot, { config, environment: 'dev' }).bindings,
+      ).toMatchObject({ needsKV: false, needsR2: true });
+    },
+  );
+
   it('uses framework directories by default and honors custom directories without losing src helpers', () => {
     const applicationRoot = root();
     source(applicationRoot, 'package.json', JSON.stringify({ dependencies: { astro: '*' } }));

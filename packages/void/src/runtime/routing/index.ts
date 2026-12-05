@@ -114,6 +114,8 @@ export function createRoutingRuntime(
   const intentionalResponses = new WeakSet<Response>();
   const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
   const bodyOrigins = new WeakMap<Context, WeakMap<ReadableStream, NotFoundOrigin>>();
+  const responseContext = new AsyncLocalStorage<Context>();
+  const trackedCopies = new WeakSet<Response | ReadableStream>();
   const compressedHeadCandidates = new WeakSet<Response>();
   const guardErrors = new WeakMap<Context, Error>();
   let onError = defaultDirectoryError;
@@ -131,7 +133,8 @@ export function createRoutingRuntime(
     }
     bodies.set(body, origin);
     // Compression can transform the same body into a new stream.
-    if (Object.isExtensible(body)) {
+    if (Object.isExtensible(body) && !trackedCopies.has(body)) {
+      trackedCopies.add(body);
       // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
       const pipeThrough = body.pipeThrough;
       Object.defineProperty(body, 'pipeThrough', {
@@ -139,8 +142,10 @@ export function createRoutingRuntime(
         writable: true,
         value(this: ReadableStream, ...args: Parameters<ReadableStream['pipeThrough']>) {
           const transformed = pipeThrough.apply(this, args);
-          if (this === body) {
-            trackBody(c, transformed, origin);
+          const current = responseContext.getStore();
+          const source = current && bodyOrigins.get(current)?.get(this);
+          if (current && source) {
+            trackBody(current, transformed, source);
           }
           return transformed;
         },
@@ -160,7 +165,8 @@ export function createRoutingRuntime(
     trackBody(c, response.body, origin);
     trackResponseCopies(c);
     // Fetch's clone tees the body, so neither clone shares its former stream.
-    if (Object.isExtensible(response)) {
+    if (Object.isExtensible(response) && !trackedCopies.has(response)) {
+      trackedCopies.add(response);
       // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
       const clone = response.clone;
       Object.defineProperty(response, 'clone', {
@@ -168,9 +174,11 @@ export function createRoutingRuntime(
         writable: true,
         value(this: Response) {
           const copy = clone.call(this);
-          if (this === response) {
-            trackBody(c, this.body, origin);
-            markOrigin(c, copy, origin);
+          const current = responseContext.getStore();
+          const source = current && responseOrigins.get(current)?.get(this);
+          if (current && source) {
+            trackBody(current, this.body, source);
+            markOrigin(current, copy, source);
           }
           return copy;
         },
@@ -417,7 +425,7 @@ export function createRoutingRuntime(
     };
     c.originalUrl = () => originalUrls.get(c.req.raw) ?? null;
     c.isRewritten = () => originalUrls.has(c.req.raw);
-    await next();
+    await responseContext.run(c, next);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
@@ -527,10 +535,11 @@ export function createRoutingRuntime(
               }
             });
             if (response instanceof Response) {
-              if (response.status === 404 && !originOf(c, response)) {
-                markOrigin(c, response, 'guard');
-              }
-              if (!c.finalized || response !== c.res) {
+              // Hono keeps the response once the context is finalized.
+              if (!c.finalized) {
+                if (response.status === 404 && !originOf(c, response)) {
+                  markOrigin(c, response, 'guard');
+                }
                 c.res = response;
               }
             } else if (!c.finalized || (!nextCalled && c.res === before)) {

@@ -20,6 +20,7 @@ import {
   createHttpRouteHandler,
   createModuleLoader,
   createRoutingRuntime,
+  isDirectoryDenial,
 } from '../../src/runtime/routing/index.ts';
 import type {
   RoutingContext,
@@ -82,6 +83,36 @@ describe('typed HTTP execution', () => {
     expect((await read('/private', 'HEAD')).status).toBe(404);
     expect(files).not.toHaveBeenCalled();
     expect(await (await read('/missing', 'GET')).text()).toBe('same-path asset');
+  });
+
+  it('keeps a reused bodyless denial from accumulating clone wrappers', async () => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app);
+    const denial = new Response(null, { status: 404 });
+    app.use(routing.contextMiddleware);
+    app.use(async (c, next) => {
+      await next();
+      c.res = c.res.clone();
+    });
+    app.get(
+      '/private',
+      routing.directoryMiddleware(
+        [['_middleware.ts', () => denial]],
+        (c) => c.text('private'),
+        (c) => c.text('not found', 404),
+      ),
+    );
+    const request = async () => {
+      const req = new Request('https://app.test/private');
+      const response = await app.fetch(req);
+      expect(response.status).toBe(404);
+      expect(response.body).toBeNull();
+      expect(isDirectoryDenial(req)).toBe(true);
+    };
+    await request();
+    const clone = Object.getOwnPropertyDescriptor(denial, 'clone');
+    await Promise.all(Array.from({ length: 4 }, request));
+    expect(Object.getOwnPropertyDescriptor(denial, 'clone')).toEqual(clone);
   });
 
   it.each([undefined, 301, 303, 307, 308] as const)(
