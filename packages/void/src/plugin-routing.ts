@@ -90,6 +90,11 @@ type RoutingPluginOptions = {
   getApplicationAnalysis: (environment: RouteEnvironment, refresh?: boolean) => ApplicationAnalysis;
   isAuthEnabled: () => boolean;
   getVersionMetadataBinding?: () => string | undefined;
+  /**
+   * The server env values of a `target: "workerd"` app (`workerdServerEnvKeys`). A build
+   * compiles the Worker entry to load them, see `WorkerEntryOptions`.
+   */
+  getWorkerdServerEnvKeys?: () => ReadonlyArray<string>;
   devTriggerToken?: string;
   headConfig?: import('./pages/head.ts').HeadConfig;
   prerenderPaths?: Array<string>;
@@ -720,6 +725,9 @@ export function routingPlugin(
         notFound: policy.assetConfig.not_found_handling ?? 'none',
         durableObjects: options.durableObjects,
         workflows: options.workflows,
+        // The dev server runs on Miniflare, which gives the Worker the values themselves.
+        workerdServerEnvKeys:
+          resolvedConfig?.command === 'build' ? options.getWorkerdServerEnvKeys?.() : undefined,
       }),
     );
   }

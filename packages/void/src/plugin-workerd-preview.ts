@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { Agent, request } from 'node:http';
 import type {
   IncomingHttpHeaders,
@@ -16,8 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import type { Plugin } from 'vite';
-import { voidError, voidLog } from './log.ts';
-import { WORKERD_OUTPUT_DIR } from './workerd-config.ts';
+import { voidError, voidLog, voidWarn } from './log.ts';
+import { envValidationIssues } from './plugin-env-schema.ts';
+import { loadLocalEnv } from './shared/env.ts';
+import { WORKERD_OUTPUT_DIR, workerdServerEnvVariable } from './workerd-config.ts';
 
 /** How long workerd may take to finish after SIGTERM before it is killed. */
 const STOP_TIMEOUT_MS = 5000;
@@ -131,6 +133,46 @@ export function readListenPort(line: string): number | undefined {
     : undefined;
 }
 
+/** The server env values that a workerd build lets workerd pass to the app, from its config. */
+export function readBoundServerEnvKeys(config: unknown): Array<string> {
+  const bindings = isRecord(config) ? config.secrets_store_secrets : undefined;
+  return Array.isArray(bindings)
+    ? bindings.flatMap((binding) =>
+        isRecord(binding) && typeof binding.secret_name === 'string' ? [binding.secret_name] : [],
+      )
+    : [];
+}
+
+/** Variables to add to the environment of workerd, and the server env values without a value. */
+type LocalServerEnv = { variables: Record<string, string>; missing: Array<string> };
+
+/**
+ * The variables that give workerd the local values of the server env values `keys`. A value
+ * comes from where the dev server takes it: the shell, then the `.env` file (`local`). A
+ * variable that the shell already sets for workerd wins over both.
+ */
+export function localServerEnvVariables(
+  keys: ReadonlyArray<string>,
+  local: Readonly<Record<string, string>>,
+  shell: Readonly<Record<string, string | undefined>>,
+): LocalServerEnv {
+  const variables: Record<string, string> = {};
+  const missing: Array<string> = [];
+  for (const key of keys) {
+    const variable = workerdServerEnvVariable(key);
+    if (shell[variable] !== undefined) {
+      continue;
+    }
+    const value = shell[key] ?? local[key];
+    if (value === undefined) {
+      missing.push(key);
+    } else {
+      variables[variable] = value;
+    }
+  }
+  return { variables, missing };
+}
+
 /** How a process ended, for a message. */
 function describeExit(code: number | null, signal: NodeJS.Signals | null): string {
   return signal === null ? `exited with code ${code}` : `was ended by ${signal}`;
@@ -158,12 +200,17 @@ type RunningWorkerd = {
 
 /**
  * Start workerd on the build in `.void/workerd/`, as `workerd serve --experimental .void/workerd/`
- * does, on a port that the OS chooses. State stays where that command keeps it.
+ * does, on a port that the OS chooses. State stays where that command keeps it. workerd gets the
+ * environment of this process and `variables`.
  *
  * Resolves once workerd listens. Rejects with workerd's output when it ends before that. After
  * the start, `onExit` reports an exit that `stop` did not ask for, once workerd's output is shown.
  */
-async function startWorkerd(root: string, onExit: (exit: string) => void): Promise<RunningWorkerd> {
+async function startWorkerd(
+  root: string,
+  variables: Readonly<Record<string, string>>,
+  onExit: (exit: string) => void,
+): Promise<RunningWorkerd> {
   let workerd: WorkerdPackage;
   try {
     workerd = resolveWorkerd();
@@ -186,6 +233,7 @@ async function startWorkerd(root: string, onExit: (exit: string) => void): Promi
     ],
     {
       cwd: root,
+      env: { ...process.env, ...variables },
       stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
       // Not detached: in Vite's process group, workerd gets every signal sent to the group, so a
@@ -384,21 +432,40 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
  * Serves `vite preview` of a `target: "workerd"` app with standalone workerd: the build in
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
  * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
- * as for any app, and passes every request on to workerd. The local `.env` file is not read:
- * the build is served as it is.
+ * as for any app, and passes every request on to workerd.
+ *
+ * The build is served as it is. The server env values that it reads come from the shell and the
+ * local `.env` file, as in the dev server, through the variables that workerd reads them from.
+ * `readRequiredServerEnvKeys` returns the server keys that `env.ts` requires: the preview warns
+ * about one without a value, as the dev server does, and starts.
  */
-export function workerdPreviewPlugin(root: string): Plugin {
+export function workerdPreviewPlugin(
+  root: string,
+  readRequiredServerEnvKeys: () => ReadonlyArray<string> = () => [],
+): Plugin {
   let workerd: RunningWorkerd | undefined;
   return {
     name: 'void:workerd-preview',
     apply: (_config, environment) => environment.isPreview === true,
     async configurePreviewServer(server) {
-      if (!existsSync(join(root, WORKERD_OUTPUT_DIR, 'wrangler.json'))) {
+      const configPath = join(root, WORKERD_OUTPUT_DIR, 'wrangler.json');
+      if (!existsSync(configPath)) {
         throw new Error(
           `workerd: there is no build to preview: ${WORKERD_OUTPUT_DIR}/wrangler.json does not exist. Run vite build first.`,
         );
       }
-      const started = await startWorkerd(root, (exit) => {
+      const { variables, missing } = localServerEnvVariables(
+        readBoundServerEnvKeys(JSON.parse(readFileSync(configPath, 'utf8'))),
+        // `void:env` has already reported what it could not read in the file.
+        loadLocalEnv(root),
+        process.env,
+      );
+      const required = new Set(readRequiredServerEnvKeys());
+      const missingRequired = missing.filter((key) => required.has(key));
+      if (missingRequired.length > 0) {
+        voidWarn(envValidationIssues(missingRequired));
+      }
+      const started = await startWorkerd(root, variables, (exit) => {
         voidError(`workerd ${exit}. The preview stops.`);
         void server.close().finally(() => process.exit(1));
       });

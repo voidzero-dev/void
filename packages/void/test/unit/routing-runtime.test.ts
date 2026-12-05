@@ -41,8 +41,10 @@ import {
   applyAssetCachePolicy,
   createAssetCachePolicy,
   createAssetFallback,
+  createServerEnvLoader,
   createWorkerFetch,
   filterInternalBindings,
+  loadServerEnvFirst,
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
@@ -848,6 +850,170 @@ describe('typed Worker fetch execution', () => {
     expect('ISR_CACHE' in hidden).toBe(false);
     expect(Object.keys(hidden)).toEqual(['VOID_NORMAL']);
     expect(Object.getOwnPropertyDescriptor(hidden, '__VOID_TOKEN')).toBeUndefined();
+  });
+});
+
+/** A Secrets Store binding of standalone workerd: `get()` rejects for a variable that is not set. */
+function secret(value: string | undefined) {
+  return {
+    get: vi.fn(async () => {
+      if (value === undefined) {
+        throw new Error('Secret "NAME" not found');
+      }
+      return value;
+    }),
+  };
+}
+
+describe('server env values of standalone workerd', () => {
+  it('puts each value in the place of its binding and removes a key without a value', async () => {
+    const kv = { get: vi.fn(async () => 'stored') };
+    const env: RuntimeEnvironment = {
+      API_TOKEN: secret('s3cret'),
+      EMPTY: secret(''),
+      REGION: secret(undefined),
+      PUBLIC: 'plain',
+      KV: kv,
+    };
+    await createServerEnvLoader(['API_TOKEN', 'EMPTY', 'REGION', 'ABSENT'])(env);
+
+    expect(env).toEqual({ API_TOKEN: 's3cret', EMPTY: '', PUBLIC: 'plain', KV: kv });
+    expect('REGION' in env).toBe(false);
+    // A binding of the app with a `get` of its own is not a server env value.
+    expect(kv.get).not.toHaveBeenCalled();
+  });
+
+  it('reads each value once for the env object that every request shares', async () => {
+    const token = secret('s3cret');
+    const region = secret(undefined);
+    const env: RuntimeEnvironment = { API_TOKEN: token, REGION: region };
+    const load = createServerEnvLoader(['API_TOKEN', 'REGION']);
+    await load(env);
+    await load(env);
+    await Promise.all([load(env), load(env)]);
+
+    expect(token.get).toHaveBeenCalledTimes(1);
+    expect(region.get).toHaveBeenCalledTimes(1);
+    expect(env).toEqual({ API_TOKEN: 's3cret' });
+  });
+
+  it('leaves the values that the dev server and Cloudflare put in env themselves', async () => {
+    const env: RuntimeEnvironment = { API_TOKEN: 'from-dotenv', COUNT: 3, NOTHING: null };
+    await createServerEnvLoader(['API_TOKEN', 'COUNT', 'NOTHING', 'ABSENT'])(env);
+    expect(env).toEqual({ API_TOKEN: 'from-dotenv', COUNT: 3, NOTHING: null });
+  });
+
+  it('keeps the value when a concurrent read of the same binding fails later', async () => {
+    let fail: (error: Error) => void = () => {};
+    let calls = 0;
+    const binding = {
+      get: () =>
+        ++calls === 1
+          ? Promise.resolve('s3cret')
+          : new Promise<string>((_resolve, reject) => {
+              fail = reject;
+            }),
+    };
+    const env: RuntimeEnvironment = { API_TOKEN: binding };
+    const load = createServerEnvLoader(['API_TOKEN']);
+    const first = load(env);
+    const second = load(env);
+    await first;
+    expect(env.API_TOKEN).toBe('s3cret');
+    fail(new Error('interrupted'));
+    await second;
+    expect(env.API_TOKEN).toBe('s3cret');
+  });
+
+  it('lets the app read validated values and defaults, from void/env and from c.env', async () => {
+    defineEnv({
+      SECRET_TOKEN: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          // What the built-in `string()` does with any value: a binding would pass as text.
+          validate: (value) =>
+            value === undefined ? { issues: [{ message: 'Required' }] } : { value: String(value) },
+        },
+      } satisfies StandardSchemaV1<unknown, string>,
+      SECRET_LEVEL: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: (value) => ({ value: value === undefined ? 'info' : String(value) }),
+        },
+      } satisfies StandardSchemaV1<unknown, string>,
+    });
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/app', (c) =>
+      c.json({
+        validated: { token: env.SECRET_TOKEN, level: env.SECRET_LEVEL },
+        raw: { token: c.env.SECRET_TOKEN, hasLevel: 'SECRET_LEVEL' in c.env },
+      }),
+    );
+    const load = createServerEnvLoader(['SECRET_TOKEN', 'SECRET_LEVEL']);
+    const fetch = worker({
+      app,
+      withRuntimeEnv,
+      // As the entry of a workerd build composes them.
+      validateEnv: async (bindings) => {
+        await load(bindings);
+        await _validateEnvOnce(bindings);
+      },
+    });
+    const bindings = { SECRET_TOKEN: secret('s3cret'), SECRET_LEVEL: secret(undefined) };
+
+    const response = await fetch(new Request('https://app.test/app'), bindings, context);
+    expect(await response.json()).toEqual({
+      validated: { token: 's3cret', level: 'info' },
+      raw: { token: 's3cret', hasLevel: false },
+    });
+    defineEnv({});
+  });
+
+  describe('loadServerEnvFirst', () => {
+    /** A Durable Object state whose `blockConcurrencyWhile` callbacks run in order, as in workerd. */
+    function createState() {
+      let queue = Promise.resolve();
+      return {
+        blockConcurrencyWhile(callback: () => Promise<void>): Promise<void> {
+          queue = queue.then(callback);
+          return queue;
+        },
+        settled: () => queue,
+      };
+    }
+
+    it('loads the values before the critical section and the events of the class', async () => {
+      const seen: Array<string> = [];
+      class Counter {
+        readonly env: RuntimeEnvironment;
+        constructor(
+          state: Pick<ReturnType<typeof createState>, 'blockConcurrencyWhile'>,
+          env: RuntimeEnvironment,
+        ) {
+          this.env = env;
+          seen.push(`constructor: ${typeof env.API_TOKEN}`);
+          void state.blockConcurrencyWhile(async () => {
+            seen.push(`critical section: ${typeof env.API_TOKEN}`);
+          });
+        }
+        read(): unknown {
+          return this.env.API_TOKEN;
+        }
+      }
+      const Loaded = loadServerEnvFirst(Counter, createServerEnvLoader(['API_TOKEN']));
+      const state = createState();
+      const env: RuntimeEnvironment = { API_TOKEN: secret('s3cret') };
+      const instance = new Loaded(state, env) as Counter;
+      await state.settled();
+
+      // Only the constructor body runs before the values are loaded.
+      expect(seen).toEqual(['constructor: object', 'critical section: string']);
+      expect(instance).toBeInstanceOf(Counter);
+      expect(instance.read()).toBe('s3cret');
+      expect(Loaded.name).toBe('Counter');
+    });
   });
 });
 

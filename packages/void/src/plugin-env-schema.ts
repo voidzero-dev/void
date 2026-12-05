@@ -108,6 +108,20 @@ function stripLocalClientEnv(
   }
 }
 
+/** The warning that names the `env.ts` keys without a usable local value. */
+export function envValidationIssues(
+  missing: ReadonlyArray<string>,
+  invalid: ReadonlyArray<{ key: string; messages: ReadonlyArray<string> }> = [],
+): string {
+  return [
+    'Env validation issues:',
+    ...missing.map(
+      (key) => `  • ${key} is required but missing — add it to .env or set it in your shell`,
+    ),
+    ...invalid.map(({ key, messages }) => `  • ${key}: ${messages.join('; ')}`),
+  ].join('\n');
+}
+
 /** Match Vite's canonical paths, including Windows short names and filesystem casing. */
 function realPath(path: string): string {
   try {
@@ -269,14 +283,7 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
     if (report.valid) {
       return;
     }
-    const lines: Array<string> = ['Env validation issues:'];
-    for (const key of report.missing) {
-      lines.push(`  • ${key} is required but missing — add it to .env or set it in your shell`);
-    }
-    for (const { key, messages } of report.invalid) {
-      lines.push(`  • ${key}: ${messages.join('; ')}`);
-    }
-    voidWarn(lines.join('\n'));
+    voidWarn(envValidationIssues(report.missing, report.invalid));
   }
 
   async function applyClientValuesToViteEnv(config: ResolvedConfig) {

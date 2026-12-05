@@ -1095,6 +1095,119 @@ describe('compileWorkerEntry', () => {
   });
 });
 
+describe('compileWorkerEntry — server env values of a workerd build', () => {
+  const envSchemaModule = { importPath: '/app/env.ts', helperPath: '/resolved/env-public.mjs' };
+  const keys = ['API_TOKEN', 'LOG_LEVEL'];
+
+  function parses(code: string): void {
+    const parsed = parseSync('entry.js', code, { sourceType: 'module', showSemanticErrors: true });
+    expect(parsed.errors).toEqual([]);
+  }
+
+  it('changes nothing for a build without server env values', () => {
+    const options = { envSchemaModule, hasQueues: true, live: true, webSocketClasses: ['ChatWs'] };
+    const code = compileWorkerEntry(options);
+    expect(compileWorkerEntry({ ...options, workerdServerEnvKeys: [] })).toBe(code);
+    expect(compileWorkerEntry({ ...options, workerdServerEnvKeys: undefined })).toBe(code);
+    expect(code).not.toContain('ServerEnv');
+    expect(code).not.toContain('__voidPrepareEnv');
+  });
+
+  it('loads the values ahead of validation at every entry point', () => {
+    const code = compileWorkerEntry({
+      envSchemaModule,
+      hasQueues: true,
+      hasEmail: true,
+      workerdServerEnvKeys: keys,
+    });
+    parses(code);
+    expect(code).toContain(
+      'import { createServerEnvLoader as __createServerEnvLoader, loadServerEnvFirst as __loadServerEnvFirst } from ',
+    );
+    expect(code).toContain(
+      'const __voidLoadServerEnv = __createServerEnvLoader(["API_TOKEN","LOG_LEVEL"]);\n' +
+        'const __voidPrepareEnv = async (env) => { await __voidLoadServerEnv(env); await _validateEnvOnce(env); };',
+    );
+    // The fetch handler validates before it runs anything else.
+    expect(code).toContain(', validateEnv: __voidPrepareEnv');
+    for (const handler of [
+      'async function handleScheduled(controller, env, ctx) {',
+      'async function __voidQueue(batch, env, ctx) {',
+      'async function handleEmail(envelope, env, ctx) {',
+    ]) {
+      expect(code).toContain(`${handler}\n  await __voidPrepareEnv(env);\n`);
+    }
+    // Validation never runs on its own, where it would read the bindings.
+    expect(code).not.toContain('validateEnv: _validateEnvOnce');
+    expect(code).not.toContain('  await _validateEnvOnce(env);\n');
+  });
+
+  it('loads the values for an app without env.ts, whose config requires a secret', () => {
+    const code = compileWorkerEntry({ hasQueues: true, workerdServerEnvKeys: ['API_TOKEN'] });
+    parses(code);
+    expect(code).toContain('const __voidPrepareEnv = __voidLoadServerEnv;');
+    expect(code).toContain(', validateEnv: __voidPrepareEnv');
+    expect(code).toContain(
+      'async function handleScheduled(controller, env, ctx) {\n  await __voidPrepareEnv(env);\n',
+    );
+    expect(code).not.toContain('_validateEnvOnce');
+  });
+
+  it('exports every Durable Object class so that it loads the values first', () => {
+    const code = compileWorkerEntry({
+      envSchemaModule,
+      workerdServerEnvKeys: keys,
+      webSocketClasses: ['ChatWs', 'RemovedRoomWs'],
+      live: {
+        bindingName: 'VOID_LIVE_abcd1234',
+        className: 'VoidLiveStreamDurableObject_abcd1234',
+      },
+      durableObjects: [
+        {
+          bindingName: 'COUNTER',
+          className: 'CounterDurableObject',
+          filePath: '/app/durable-objects/counter.ts',
+        },
+      ],
+    });
+    parses(code);
+    expect(code).toContain(
+      'export const CounterDurableObject = __loadServerEnvFirst(__voidDurableObject0.class, __voidLoadServerEnv);',
+    );
+    expect(code).toContain(
+      'const __voidWebSocket0 = __loadServerEnvFirst(ChatWs, __voidLoadServerEnv);\nexport { __voidWebSocket0 as ChatWs };',
+    );
+    expect(code).toContain(
+      'const __voidWebSocket1 = __loadServerEnvFirst(RemovedRoomWs, __voidLoadServerEnv);\nexport { __voidWebSocket1 as RemovedRoomWs };',
+    );
+    expect(code).toContain(
+      'const __voidLive = __loadServerEnvFirst(VoidLiveStreamDurableObject, __voidLoadServerEnv);\nexport { __voidLive as VoidLiveStreamDurableObject_abcd1234 };',
+    );
+    expect(code).not.toContain('export { ChatWs };');
+    expect(code).not.toContain('= __voidDurableObject0.class;');
+  });
+
+  it('keeps the default name of the live class', () => {
+    const code = compileWorkerEntry({ live: true, workerdServerEnvKeys: keys });
+    parses(code);
+    expect(code).toContain('export { __voidLive as VoidLiveStreamDurableObject };');
+  });
+
+  it('gives a Workflow the same preparation as a request', () => {
+    const code = compileWorkerEntry({
+      envSchemaModule,
+      workerdServerEnvKeys: keys,
+      workflows: [
+        { bindingName: 'FLOW', className: 'FlowWorkflow', filePath: '/app/workflows/flow.ts' },
+      ],
+    });
+    parses(code);
+    expect(code).toContain(
+      'export const FlowWorkflow = __createWorkflowEntrypoint(__voidWorkflow0.class, { validateEnv: __voidPrepareEnv });',
+    );
+  });
+});
+
 describe('compileNodeApp', () => {
   it.each(['node', 'bun', 'deno'] as const)(
     'distinguishes files from directory indexes on Windows for %s',

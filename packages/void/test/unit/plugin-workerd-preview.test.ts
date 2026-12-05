@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   forwardedRequestHeaders,
   forwardedResponseHeaders,
+  localServerEnvVariables,
+  readBoundServerEnvKeys,
   readListenPort,
   workerdPreviewPlugin,
 } from '../../src/plugin-workerd-preview.ts';
@@ -116,6 +118,75 @@ describe('readListenPort', () => {
     '',
   ])('ignores %j', (line) => {
     expect(readListenPort(line)).toBeUndefined();
+  });
+});
+
+describe('readBoundServerEnvKeys', () => {
+  it('reads the server env values that a workerd build binds', () => {
+    expect(
+      readBoundServerEnvKeys({
+        name: 'app',
+        secrets_store_secrets: [
+          { binding: 'API_TOKEN', store_id: 'local', secret_name: 'API_TOKEN' },
+          { binding: 'LOG_LEVEL', store_id: 'local', secret_name: 'LOG_LEVEL' },
+        ],
+      }),
+    ).toEqual(['API_TOKEN', 'LOG_LEVEL']);
+  });
+
+  it.each([
+    ['a build without server env values', { name: 'app' }],
+    ['a field of another shape', { secrets_store_secrets: { binding: 'API_TOKEN' } }],
+    ['entries without a secret name', { secrets_store_secrets: [{ binding: 'A' }, 'B', null] }],
+    ['a config that is not an object', 'wrangler'],
+  ])('reads nothing from %s', (_title, config) => {
+    expect(readBoundServerEnvKeys(config)).toEqual([]);
+  });
+});
+
+describe('localServerEnvVariables', () => {
+  it('names each value as workerd reads it, the shell ahead of the .env file', () => {
+    expect(
+      localServerEnvVariables(
+        ['API_TOKEN', 'LOG_LEVEL', 'region'],
+        { API_TOKEN: 'from-dotenv', LOG_LEVEL: 'from-dotenv' },
+        { API_TOKEN: 'from-shell', region: 'from-shell' },
+      ),
+    ).toEqual({
+      variables: {
+        WORKERD_SECRET_API_TOKEN: 'from-shell',
+        WORKERD_SECRET_LOG_LEVEL: 'from-dotenv',
+        WORKERD_SECRET_REGION: 'from-shell',
+      },
+      missing: [],
+    });
+  });
+
+  it('leaves a variable that the shell already sets for workerd, also an empty one', () => {
+    expect(
+      localServerEnvVariables(
+        ['API_TOKEN', 'LOG_LEVEL'],
+        { API_TOKEN: 'from-dotenv', LOG_LEVEL: 'from-dotenv' },
+        { API_TOKEN: 'from-shell', WORKERD_SECRET_API_TOKEN: 'set', WORKERD_SECRET_LOG_LEVEL: '' },
+      ),
+    ).toEqual({ variables: {}, missing: [] });
+  });
+
+  it('passes on only the values that the build binds', () => {
+    expect(
+      localServerEnvVariables(
+        ['API_TOKEN'],
+        { API_TOKEN: 'local', UNRELATED: 'dotenv' },
+        { HOME: '/home/me', AWS_SECRET_ACCESS_KEY: 'host-secret' },
+      ),
+    ).toEqual({ variables: { WORKERD_SECRET_API_TOKEN: 'local' }, missing: [] });
+  });
+
+  it('reports the values that are set nowhere, and keeps an empty one', () => {
+    expect(localServerEnvVariables(['API_TOKEN', 'REGION', 'EMPTY'], { EMPTY: '' }, {})).toEqual({
+      variables: { WORKERD_SECRET_EMPTY: '' },
+      missing: ['API_TOKEN', 'REGION'],
+    });
   });
 });
 

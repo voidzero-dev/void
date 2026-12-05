@@ -68,13 +68,35 @@ workerd keeps the data of Durable Objects, KV, and R2 in `.void/workerd/.wrangle
 
 Durable Object data belongs to the app's name: the `name` in `package.json`, or `cloudflare.name` in `void.config.ts`. After you change the name, the app starts with empty Durable Objects.
 
+## Environment Variables
+
+Declare the values your app needs in [`env.ts`](../guide/env-vars.md) and read them from `void/env`, as for the Cloudflare target.
+
+When you run the build yourself, workerd takes each server value from its own environment. The variable is named `WORKERD_SECRET_` followed by the name of the value in upper case:
+
+```bash
+WORKERD_SECRET_STRIPE_KEY=sk_live_example npx workerd serve --experimental .void/workerd/
+```
+
+The build prints these variables and marks the required ones. It writes no value to its output.
+
+workerd also starts when a required value is not set. Your app then answers every request with status 500, `/__void/ready` included, and the output of workerd names the missing value.
+
+A value that is optional or has a default can stay unset. For each one, workerd prints a line at startup such as `secrets_store_secrets: WORKERD_SECRET_PORT is not set; "PORT" is not found`.
+
+`vite dev` and `vite preview` take the values from `.env` and the shell under their own names, such as `STRIPE_KEY`, as described in [Local development](../guide/env-vars.md#local-development).
+
+Three things differ from the Cloudflare target:
+
+- Your app receives only the server values that `env.ts` declares.
+- A server value is available while your app handles a request or an event. It is not available at the top level of a module or in the constructor of a Durable Object class.
+- The name of a server value can have only letters, digits, and underscores, and two names must differ in more than case. The build fails otherwise.
+
 ## Development
 
 `vite dev` runs your app with hot module replacement as for the Cloudflare target, and keeps its own data. When the app uses a feature that this target does not support, the dev server still starts, and prints a warning that names the feature, because `vite build` would fail.
 
 `vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, and `--open` work as for any app, and stopping the preview stops workerd.
-
-The preview serves the build as it is: values in your `.env` file do not reach the app.
 
 ## What Works
 
@@ -84,21 +106,19 @@ The preview serves the build as it is: values in your `.env` file do not reach t
 - [Durable State](../guide/durable-state.md) (`void/durable`)
 - [Key-value storage](../guide/kv.md) (`void/kv`)
 - [Object storage](../guide/storage.md) (`void/storage`)
+- [Environment variables](../guide/env-vars.md) (`void/env`), with the differences in [Environment Variables](#environment-variables)
 
 ## What Is Not Supported
 
 The build fails when an app uses one of these. The error names the feature:
 
-| Feature                                                                                             | Why                                                 |
-| --------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| A database: `void/db`, a `db/` directory, or PostgreSQL or MySQL                                    | Nothing applies your migrations on workerd          |
-| [Auth](../guide/auth.md) (`void/auth`)                                                              | It needs a database                                 |
-| A required server value in [`env.ts`](../guide/env-vars.md)                                         | The target has no way to pass the value to your app |
-| [Email](../guide/email.md) (`void/email`, `email/`)                                                 | workerd neither sends nor receives email            |
-| Cron jobs, queues, Workflows, Workers AI, image generation with Browser Run, and Sandboxes          | The target does not configure them                  |
-| [Meta frameworks](./frameworks/overview.md) and [`output: "static"`](../reference/config.md#output) | The target needs the Worker of a Void app           |
-
-A server value in `env.ts` that is optional or has a default does not fail the build.
+| Feature                                                                                             | Why                                        |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| A database: `void/db`, a `db/` directory, or PostgreSQL or MySQL                                    | Nothing applies your migrations on workerd |
+| [Auth](../guide/auth.md) (`void/auth`)                                                              | It needs a database                        |
+| [Email](../guide/email.md) (`void/email`, `email/`)                                                 | workerd neither sends nor receives email   |
+| Cron jobs, queues, Workflows, Workers AI, image generation with Browser Run, and Sandboxes          | The target does not configure them         |
+| [Meta frameworks](./frameworks/overview.md) and [`output: "static"`](../reference/config.md#output) | The target needs the Worker of a Void app  |
 
 The build also fails when the Worker config has a setting that the target does not pass to workerd, such as `worker.limits` or a binding declared in [`cloudflare`](../reference/config.md#cloudflare). The error names the field.
 

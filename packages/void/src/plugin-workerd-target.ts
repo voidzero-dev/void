@@ -17,11 +17,15 @@ import { writeFileAtomic } from './shared/atomic-write.ts';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
+  findWorkerdServerEnvKeyProblems,
   unsupportedWorkerdFieldsMessage,
   WORKERD_ASSETS_DIR,
   WORKERD_OUTPUT_DIR,
   WORKERD_WORKER_DIR,
+  workerdServerEnvKeys,
+  workerdServerEnvVariable,
 } from './workerd-config.ts';
+import type { WorkerdServerEnvKey } from './workerd-config.ts';
 
 /** What decides whether an app can be built for `target: "workerd"`. */
 export type WorkerdTargetFacts = {
@@ -38,8 +42,8 @@ export type WorkerdTargetFacts = {
   usesEmail: boolean;
   /** The app has handlers in `email/`. */
   hasInboundEmail: boolean;
-  /** The server values that `env.ts` requires. */
-  requiredServerEnvKeys: ReadonlyArray<string>;
+  /** The server env values that workerd passes to the app (`workerdServerEnvKeys`). */
+  serverEnvKeys: ReadonlyArray<string>;
 };
 
 /** The directories of a finished Cloudflare build. `workerDir` holds its `wrangler.json`. */
@@ -54,8 +58,9 @@ function unavailable(subject: string, plural = false): string {
 
 /**
  * The features of an app that `target: "workerd"` cannot run, one message each. workerd applies
- * no database migrations, has no way to receive the values of secrets and neither sends nor
- * receives email, and only a Void app with a Worker has the output that the target rearranges.
+ * no database migrations and neither sends nor receives email, and only a Void app with a Worker
+ * has the output that the target rearranges. It reads each server env value from an environment
+ * variable that it names after the value, so a name it cannot use is a problem too.
  *
  * A feature that adds a field to the built Worker config (cron triggers, queues, Workers AI and
  * others) is refused later, by `deriveWorkerdConfig`. Email is checked here because a build
@@ -91,11 +96,7 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
     // "handlers" is plural on its own.
     problems.push(`email: ${unavailable(list.format(email), facts.hasInboundEmail)}`);
   }
-  if (facts.requiredServerEnvKeys.length > 0) {
-    problems.push(
-      `env: ${unavailable(`required server values in env.ts (${facts.requiredServerEnvKeys.join(', ')})`, true)}`,
-    );
-  }
+  problems.push(...findWorkerdServerEnvKeyProblems(facts.serverEnvKeys));
   return problems;
 }
 
@@ -127,11 +128,11 @@ export type WorkerdDevWorkerConfig = {
 };
 
 /**
- * Void adds these fields for a feature that `findWorkerdUnsupportedFeatures` already names: the
- * D1 binding of a database or auth, and the secrets that `env.ts` requires. They are counted only
- * when the app's own config sets them, since they stay in the build when the feature goes.
+ * Void adds this field for a feature that `findWorkerdUnsupportedFeatures` already names: the D1
+ * binding of a database or auth. It is counted only when the app's own config sets it, since it
+ * stays in the build when the feature goes.
  */
-const FIELDS_OF_NAMED_FEATURES = new Set(['d1_databases', 'secrets']);
+const FIELDS_OF_NAMED_FEATURES = new Set(['d1_databases']);
 
 /**
  * The Worker config fields that a build for `target: "workerd"` will refuse, judged from the
@@ -227,13 +228,29 @@ function copyFiles(source: string, destination: string, skip?: ReadonlySet<strin
  *
  * workerd loads every module file below the directory of `main` into the Worker, so the assets
  * must not sit below `worker/`. A rebuild replaces the three entries above and nothing else.
+ *
+ * `loadedServerEnvKeys` are the server env values that the Worker entry of this build loads
+ * (`WorkerEntryOptions.workerdServerEnvKeys`). The config binds them, and no other: the app
+ * would read the binding of a value that the entry does not load in place of the value, and
+ * nothing else would report it. Returns the values that the written config binds.
  */
-export function writeWorkerdOutput(root: string, source: WorkerdBuildSource): void {
+export function writeWorkerdOutput(
+  root: string,
+  source: WorkerdBuildSource,
+  loadedServerEnvKeys: ReadonlyArray<string> = [],
+): Array<WorkerdServerEnvKey> {
   const built = JSON.parse(
     readFileSync(join(source.workerDir, 'wrangler.json'), 'utf8'),
   ) as WorkerConfigFields;
   // Derive first: a config that cannot be written must leave the previous output alone.
-  const config = deriveWorkerdConfig(built);
+  const config = deriveWorkerdConfig(built, loadedServerEnvKeys);
+  const values = workerdServerEnvKeys(built, loadedServerEnvKeys);
+  const unloaded = values.flatMap(({ key }) => (loadedServerEnvKeys.includes(key) ? [] : [key]));
+  if (unloaded.length > 0) {
+    throw new Error(
+      `workerd: the Worker entry of this build does not load the server env values that its config requires: ${unloaded.join(', ')}.`,
+    );
+  }
   const outputDir = join(root, WORKERD_OUTPUT_DIR);
   const workerDir = join(outputDir, WORKERD_WORKER_DIR);
   const assetsDir = join(outputDir, WORKERD_ASSETS_DIR);
@@ -252,12 +269,34 @@ export function writeWorkerdOutput(root: string, source: WorkerdBuildSource): vo
   }
 
   writeFileAtomic(join(outputDir, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
+  return values;
 }
 
-/** Writes `.void/workerd/` once the Cloudflare build output is complete. */
+/**
+ * The line of a build's log that names the environment variables from which workerd reads the
+ * server env values, since `wrangler.json` shows neither the variables nor which are required.
+ */
+export function workerdServerEnvHint(
+  values: ReadonlyArray<WorkerdServerEnvKey>,
+): string | undefined {
+  if (values.length === 0) {
+    return undefined;
+  }
+  const variables = values.map(
+    ({ key, required }) => `${workerdServerEnvVariable(key)}${required ? ' (required)' : ''}`,
+  );
+  return `workerd reads the server values of the app from its environment: ${variables.join(', ')}`;
+}
+
+/**
+ * Writes `.void/workerd/` once the Cloudflare build output is complete.
+ * `getLoadedServerEnvKeys` returns the server env values that the Worker entry of the build
+ * loads.
+ */
 export function workerdOutputPlugin(
   root: string,
   getBuildSource: () => WorkerdBuildSource | undefined,
+  getLoadedServerEnvKeys: () => ReadonlyArray<string> = () => [],
 ): Plugin {
   return {
     name: 'void:workerd-output',
@@ -270,10 +309,14 @@ export function workerdOutputPlugin(
         if (!source) {
           throw new Error(`workerd: the build wrote no Worker for target: 'workerd'.`);
         }
-        writeWorkerdOutput(root, source);
+        const values = writeWorkerdOutput(root, source, getLoadedServerEnvKeys());
         voidLog(
           `Wrote ${WORKERD_OUTPUT_DIR}/. Run it with: workerd serve --experimental ${WORKERD_OUTPUT_DIR}/`,
         );
+        const hint = workerdServerEnvHint(values);
+        if (hint) {
+          voidLog(hint);
+        }
       },
     },
   };

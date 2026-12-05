@@ -63,9 +63,12 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   'packages/void/test/integration/websockets-playground.test.ts': 16_783,
   // Twice its local macOS duration: two dev servers.
   'packages/void/test/integration/workerd-target-dev.test.ts': 8000,
+  // Twice its local macOS duration: two builds, three previews and a dev server, and four workerd
+  // runs outside Windows, one of which waits two seconds for an alarm.
+  'packages/void/test/integration/workerd-target-env.test.ts': 19_000,
   // Twice its local macOS duration: one build, and four previews and a workerd run outside Windows.
   'packages/void/test/integration/workerd-target-preview.test.ts': 8000,
-  // Twice its local macOS duration: twelve builds, and two workerd runs outside Windows.
+  // Twice its local macOS duration: eleven builds, and two workerd runs outside Windows.
   'packages/void/test/integration/workerd-target.test.ts': 13_000,
   'packages/vue/test/integration/vue-pages-client.test.ts': 34_000,
 };

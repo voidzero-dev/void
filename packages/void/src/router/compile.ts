@@ -1324,6 +1324,13 @@ export interface WorkerEntryOptions {
    * the Cloudflare `workflows` config can find it.
    */
   workflows?: Array<ResourceModuleEntry>;
+  /**
+   * The server env values that standalone workerd passes to the Worker as Secrets Store
+   * bindings (`workerdServerEnvKeys`). Every entry point then replaces those bindings with
+   * their values before it validates the env or runs app code. Set for a `target: "workerd"`
+   * build only: Cloudflare and the dev server put the values themselves in `env`.
+   */
+  workerdServerEnvKeys?: ReadonlyArray<string>;
 }
 
 type ResourceModuleEntry = {
@@ -1369,6 +1376,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     notFound = 'none',
     durableObjects = [],
     workflows = [],
+    workerdServerEnvKeys = [],
   } = options;
   const remotePath = remote?.remotePath;
   const remoteBindingNames = JSON.stringify(remote?.bindingNames);
@@ -1406,14 +1414,28 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     ? `import { __setLiveBindingName${liveDev ? ', __setLiveDev' : ''} } from "void/live";\n`
     : '';
   const liveDevCall = liveDev ? '__setLiveDev(true);\n' : '';
+  // A workerd build loads the server env values at every entry point: each request and event
+  // ahead of validation, and each Durable Object class of the app that the entry exports. The
+  // Sandbox class is left out, since a build for workerd has none.
+  const loadsServerEnv = workerdServerEnvKeys.length > 0;
+  const validateEnv = loadsServerEnv
+    ? '__voidPrepareEnv'
+    : envSchemaModule
+      ? '_validateEnvOnce'
+      : undefined;
+  /** Export the Durable Object class `local`, a name in scope, as `exported`. */
+  function exportDurableClass(local: string, exported: string, wrapper: string): string {
+    if (!loadsServerEnv) {
+      return local === exported ? `export { ${local} };` : `export { ${local} as ${exported} };`;
+    }
+    return `const ${wrapper} = __loadServerEnvFirst(${local}, __voidLoadServerEnv);\nexport { ${wrapper} as ${exported} };`;
+  }
   const liveExport = hasLive
-    ? liveClassName === 'VoidLiveStreamDurableObject'
-      ? `export { VoidLiveStreamDurableObject };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
-      : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
+    ? `${exportDurableClass('VoidLiveStreamDurableObject', liveClassName, '__voidLive')}\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
     : '';
   const workflowOptions = [
     isr && 'isrDeploymentId: __VOID_ISR_DEPLOYMENT_ID',
-    envSchemaModule && 'validateEnv: _validateEnvOnce',
+    validateEnv && `validateEnv: ${validateEnv}`,
     remotePath && `remoteEnv: (env) => ${createRemoteEnvCall}`,
   ]
     .filter(Boolean)
@@ -1441,7 +1463,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
 const ${local} = ${local}Module.default;
 if (typeof ${local}?.__bind !== "function") throw new Error(${JSON.stringify(message)});
 ${local}.__bind(${JSON.stringify(bindingName)}${name === undefined ? '' : ', ' + JSON.stringify(name)});
-export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceClass}, { ${workflowOptions} })` : resourceClass};`;
+export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceClass}, { ${workflowOptions} })` : loadsServerEnv ? `__loadServerEnvFirst(${resourceClass}, __voidLoadServerEnv)` : resourceClass};`;
       })
       .join('\n');
   }
@@ -1453,7 +1475,13 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
   const envSchemaImport = envSchemaModule
     ? `import ${JSON.stringify(envSchemaModule.importPath)};\nimport { _validateEnvOnce } from ${JSON.stringify(envSchemaModule.helperPath)};\n`
     : '';
-  const envValidateCall = envSchemaModule ? '  await _validateEnvOnce(env);\n' : '';
+  const envValidateCall = validateEnv ? `  await ${validateEnv}(env);\n` : '';
+  const serverEnvHelper = loadsServerEnv
+    ? `import { createServerEnvLoader as __createServerEnvLoader, loadServerEnvFirst as __loadServerEnvFirst } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+const __voidLoadServerEnv = __createServerEnvLoader(${JSON.stringify(workerdServerEnvKeys)});
+const __voidPrepareEnv = ${envSchemaModule ? 'async (env) => { await __voidLoadServerEnv(env); await _validateEnvOnce(env); }' : '__voidLoadServerEnv'};
+`
+    : '';
   // Discovery reads route metadata in a build-time worker without remote
   // secrets. Readiness and application requests must still validate at boot.
   const exactNames = isr ? INTERNAL_BINDING_EXACT_NAMES : [];
@@ -1476,7 +1504,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
     internalRoute: __voidHandleInternalRoute,
-    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __VOID_ISR_DEPLOYMENT_ID, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __VOID_ISR_DEPLOYMENT_ID, queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
+    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${validateEnv ? ', validateEnv: ' + validateEnv : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __VOID_ISR_DEPLOYMENT_ID, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __VOID_ISR_DEPLOYMENT_ID, queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
     ? `  if (env.__VOID_REMOTE === "1") env = ${createRemoteEnvCall};\n`
@@ -1591,12 +1619,12 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 `
     : '';
   return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
-${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
+${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${serverEnvHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
 ${emailHandler}
 ${emailReceiptHandler}
-${queueFunction}${webSocketClasses.map((name) => `export { ${name} };`).join('\n')}
+${queueFunction}${webSocketClasses.map((name, index) => exportDurableClass(name, name, `__voidWebSocket${index}`)).join('\n')}
 ${liveExport}
 ${sandboxExport}
 ${resourceExports(durableObjects, 'durable-objects')}

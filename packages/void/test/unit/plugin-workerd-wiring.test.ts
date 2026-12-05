@@ -179,6 +179,38 @@ describe('voidPlugin() with target "workerd"', () => {
     expect(printed[0]).not.toContain('d1_databases');
   });
 
+  it('warns in dev about required secrets that workerd could not tell apart', async () => {
+    const plugins = await loadPlugins(createApp('workerd'));
+    runConfigHook(plugins, 'void:env', SERVE);
+    const options = cloudflareOptions(plugins);
+    // What the app's own Cloudflare config declares.
+    const declared = { secrets: { required: ['TOKEN', 'token'] } };
+    options.onDevConfig?.(
+      mergeCloudflareConfig(options.config(declared), declared),
+      new Set(Object.keys(declared)),
+    );
+
+    const printed = devWarnings(plugins);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toContain(
+      `• env: target: 'workerd' cannot tell the server values TOKEN, token apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
+    );
+    // The field itself is one that a build converts.
+    expect(printed[0]).not.toContain('Worker config field');
+  });
+
+  it('prints nothing in dev for an app whose config requires a secret', async () => {
+    const plugins = await loadPlugins(createApp('workerd'));
+    runConfigHook(plugins, 'void:env', SERVE);
+    const options = cloudflareOptions(plugins);
+    const declared = { secrets: { required: ['API_TOKEN'] } };
+    options.onDevConfig?.(
+      mergeCloudflareConfig(options.config(declared), declared),
+      new Set(Object.keys(declared)),
+    );
+    expect(devWarnings(plugins)).toEqual([]);
+  });
+
   it('prints nothing in dev for an app that the build accepts', async () => {
     const plugins = await loadPlugins(createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);

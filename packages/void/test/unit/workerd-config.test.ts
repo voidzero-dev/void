@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
+  findWorkerdServerEnvKeyProblems,
   unsupportedWorkerdFieldsMessage,
+  workerdServerEnvKeys,
+  workerdServerEnvVariable,
 } from '../../src/workerd-config.ts';
 
 /** The `dist/ssr/wrangler.json` of an app with a Durable Object, KV and R2. */
@@ -187,9 +190,99 @@ describe('deriveWorkerdConfig', () => {
     ).toEqual({ ...minimal, main: 'worker/index.js' });
   });
 
+  describe('server env values', () => {
+    const bindings = (...keys: Array<string>) =>
+      keys.map((key) => ({ binding: key, store_id: 'local', secret_name: key }));
+
+    it('binds the secrets that the config requires, after the other fields', () => {
+      const derived = deriveWorkerdConfig({ ...built, secrets: { required: ['API_TOKEN'] } });
+      expect(derived).not.toHaveProperty('secrets');
+      expect(derived.secrets_store_secrets).toEqual(bindings('API_TOKEN'));
+      expect(Object.keys(derived).at(-1)).toBe('secrets_store_secrets');
+    });
+
+    it('binds the other server keys of env.ts too, so each can be set where the app runs', () => {
+      expect(
+        deriveWorkerdConfig({ ...minimal, secrets: { required: ['API_TOKEN', 'SESSION_KEY'] } }, [
+          'LOG_LEVEL',
+          'SESSION_KEY',
+          'API_TOKEN',
+          'REGION',
+        ]).secrets_store_secrets,
+      ).toEqual(bindings('API_TOKEN', 'SESSION_KEY', 'LOG_LEVEL', 'REGION'));
+      // An app without required values still has the optional ones.
+      expect(deriveWorkerdConfig(minimal, ['LOG_LEVEL']).secrets_store_secrets).toEqual(
+        bindings('LOG_LEVEL'),
+      );
+    });
+
+    it('binds a name once that the config lists twice', () => {
+      expect(
+        deriveWorkerdConfig({ ...minimal, secrets: { required: ['A', 'B', 'A'] } }, ['B'])
+          .secrets_store_secrets,
+      ).toEqual(bindings('A', 'B'));
+    });
+
+    it('binds nothing without server env values', () => {
+      expect(deriveWorkerdConfig(minimal)).not.toHaveProperty('secrets_store_secrets');
+      expect(deriveWorkerdConfig({ ...minimal, secrets: { required: [] } })).not.toHaveProperty(
+        'secrets_store_secrets',
+      );
+      expect(deriveWorkerdConfig({ ...minimal, secrets: {} }, [])).not.toHaveProperty(
+        'secrets_store_secrets',
+      );
+    });
+
+    it('never writes a value', () => {
+      const derived = deriveWorkerdConfig(
+        { ...minimal, vars: { PUBLIC: 'shown' }, secrets: { required: ['API_TOKEN'] } },
+        ['LOG_LEVEL'],
+      );
+      expect(derived.vars).toEqual({ PUBLIC: 'shown' });
+      expect(JSON.stringify(derived.secrets_store_secrets)).toBe(
+        JSON.stringify(bindings('API_TOKEN', 'LOG_LEVEL')),
+      );
+    });
+
+    it('fails on names that workerd reads from one variable', () => {
+      expect(() =>
+        deriveWorkerdConfig({ ...minimal, secrets: { required: ['Api_Key'] } }, ['API_KEY']),
+      ).toThrow(
+        `env: target: 'workerd' cannot tell the server values Api_Key, API_KEY apart. workerd reads each of them from the environment variable WORKERD_SECRET_API_KEY.`,
+      );
+    });
+
+    it('fails on a name that no environment variable can have', () => {
+      expect(() => deriveWorkerdConfig(minimal, ['api.key'])).toThrow(
+        `env: target: 'workerd' cannot pass the server value "api.key" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
+      );
+    });
+
+    it.each([
+      ['a list', ['API_TOKEN'], 'secrets'],
+      ['required names that are not text', { required: ['API_TOKEN', 1] }, 'secrets'],
+      ['required names that are not a list', { required: 'API_TOKEN' }, 'secrets'],
+      ['another key', { required: ['API_TOKEN'], optional: ['REGION'] }, 'secrets.optional'],
+    ])('fails on secrets with %s, which it cannot convert', (_title, secrets, field) => {
+      expect(() => deriveWorkerdConfig({ ...minimal, secrets })).toThrow(
+        `workerd: the Worker config field "${field}" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      );
+    });
+
+    it('fails on a Secrets Store binding of the app, which is not a server env value', () => {
+      expect(() =>
+        deriveWorkerdConfig({
+          ...minimal,
+          secrets_store_secrets: [{ binding: 'KEY', store_id: 'store', secret_name: 'key' }],
+        }),
+      ).toThrow(
+        `workerd: the Worker config field "secrets_store_secrets" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      );
+    });
+  });
+
   it.each([
     ['d1_databases', [{ binding: 'DB', database_name: 'default', database_id: 'local' }]],
-    ['secrets', { required: ['API_TOKEN'] }],
     ['queues', { producers: [{ queue: 'jobs', binding: 'JOBS' }] }],
     ['triggers', { crons: ['* * * * *'] }],
     ['workflows', [{ binding: 'FLOW', name: 'flow', class_name: 'Flow' }]],
@@ -269,6 +362,69 @@ describe('findUnsupportedWorkerdFields', () => {
 
   it('leaves an assets value that is not an object to deriveWorkerdConfig', () => {
     expect(findUnsupportedWorkerdFields({ ...minimal, assets: '../client' })).toEqual([]);
+  });
+
+  it('lets the required secrets through, and lists what it cannot convert', () => {
+    expect(
+      findUnsupportedWorkerdFields({ ...minimal, secrets: { required: ['API_TOKEN'] } }),
+    ).toEqual([]);
+    expect(
+      findUnsupportedWorkerdFields({
+        ...minimal,
+        secrets: { required: ['API_TOKEN'], optional: ['REGION'] },
+        assets: { binding: 'ASSETS', jurisdiction: 'eu' },
+      }),
+    ).toEqual(['secrets.optional', 'assets.jurisdiction']);
+  });
+});
+
+describe('workerdServerEnvKeys', () => {
+  it('lists the required secrets, then the other server keys, each once', () => {
+    expect(
+      workerdServerEnvKeys({ secrets: { required: ['API_TOKEN', 'SESSION_KEY'] } }, [
+        'LOG_LEVEL',
+        'API_TOKEN',
+      ]),
+    ).toEqual([
+      { key: 'API_TOKEN', required: true },
+      { key: 'SESSION_KEY', required: true },
+      { key: 'LOG_LEVEL', required: false },
+    ]);
+  });
+
+  it('is empty for a config without secrets and an app without env.ts', () => {
+    expect(workerdServerEnvKeys({})).toEqual([]);
+    expect(workerdServerEnvKeys({ secrets: undefined }, [])).toEqual([]);
+  });
+});
+
+describe('workerdServerEnvVariable', () => {
+  it.each([
+    ['API_TOKEN', 'WORKERD_SECRET_API_TOKEN'],
+    ['logLevel', 'WORKERD_SECRET_LOGLEVEL'],
+    ['_key2', 'WORKERD_SECRET__KEY2'],
+  ])('names the variable that workerd reads for %s', (key, variable) => {
+    expect(workerdServerEnvVariable(key)).toBe(variable);
+  });
+});
+
+describe('findWorkerdServerEnvKeyProblems', () => {
+  it('finds nothing in names of letters, digits and underscores that differ beyond case', () => {
+    expect(findWorkerdServerEnvKeyProblems([])).toEqual([]);
+    expect(
+      findWorkerdServerEnvKeyProblems(['API_TOKEN', 'apiToken', 'API_TOKEN_2', '_API', '2FA']),
+    ).toEqual([]);
+  });
+
+  it('names every problem: each unusable name, then each shared variable', () => {
+    expect(findWorkerdServerEnvKeyProblems(['a-b', 'KEY', 'x y', 'key', 'Other', 'OTHER'])).toEqual(
+      [
+        `env: target: 'workerd' cannot pass the server value "a-b" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
+        `env: target: 'workerd' cannot pass the server value "x y" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
+        `env: target: 'workerd' cannot tell the server values KEY, key apart. workerd reads each of them from the environment variable WORKERD_SECRET_KEY.`,
+        `env: target: 'workerd' cannot tell the server values Other, OTHER apart. workerd reads each of them from the environment variable WORKERD_SECRET_OTHER.`,
+      ],
+    );
   });
 });
 

@@ -110,7 +110,17 @@ vp preview
 curl -X POST http://localhost:4173/api/counter/visits
 ```
 
-Stopping the preview stops workerd. The preview does not read a `.env` file: it serves the build as it is.
+Stopping the preview stops workerd.
+
+## Environment variables
+
+This app has no `env.ts`. An app that declares server values there gets them from the environment of workerd, where the variable of `API_TOKEN` is `WORKERD_SECRET_API_TOKEN`:
+
+```sh
+WORKERD_SECRET_API_TOKEN=... vp run start
+```
+
+`vp dev` and `vp preview` read `API_TOKEN` itself from `.env` and the shell. See [workerd](../../docs/integrations/workerd.md#environment-variables).
 
 ## Supported features
 
@@ -129,7 +139,6 @@ A build of an app that uses one of these fails with a message that names the fea
 
 - A database: `void/db`, a `db/` directory, or a PostgreSQL or MySQL database
 - Void-managed auth (`void/auth`)
-- A required server value in `env.ts`
 - Email (`void/email`, `email/`)
 - Cron jobs, queues, Workflows, Workers AI, image generation with Browser Run, and Sandboxes
 - Framework apps and `output: "static"`

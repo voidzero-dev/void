@@ -383,17 +383,6 @@ describe('target workerd with a feature it does not support', () => {
       `auth: Void-managed auth (void/auth) requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
     [
-      'a required server value in env.ts',
-      'playground/workerd-app',
-      (root) =>
-        write(
-          root,
-          'env.ts',
-          "import { defineEnv, string } from 'void/env';\n\nexport default defineEnv({\n  API_TOKEN: string(),\n  LOG_LEVEL: string().default('info'),\n});\n",
-        ),
-      `env: required server values in env.ts (API_TOKEN) require target: "cloudflare". They are not available with target: 'workerd'.`,
-    ],
-    [
       'email, for which a build adds no config field',
       'playground/workerd-app',
       (root) => {

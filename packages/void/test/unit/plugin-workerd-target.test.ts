@@ -20,6 +20,7 @@ import {
   findWorkerdUnsupportedDevFields,
   findWorkerdUnsupportedFeatures,
   workerdDevWarningPlugin,
+  workerdServerEnvHint,
   writeWorkerdOutput,
 } from '../../src/plugin-workerd-target.ts';
 import type {
@@ -37,13 +38,22 @@ const supported: WorkerdTargetFacts = {
   authEnabled: false,
   usesEmail: false,
   hasInboundEmail: false,
-  requiredServerEnvKeys: [],
+  serverEnvKeys: [],
 };
 
 describe('findWorkerdUnsupportedFeatures', () => {
   it('accepts an app of API routes, pages, Durable Objects, KV and R2', () => {
     expect(findWorkerdUnsupportedFeatures(supported)).toEqual([]);
     expect(findWorkerdUnsupportedFeatures({ ...supported, output: 'server' })).toEqual([]);
+  });
+
+  it('accepts server env values, required or not', () => {
+    expect(
+      findWorkerdUnsupportedFeatures({
+        ...supported,
+        serverEnvKeys: ['API_TOKEN', 'LOG_LEVEL', 'apiUrl', '_PRIVATE', 'KEY_2'],
+      }),
+    ).toEqual([]);
   });
 
   it.each<[string, Partial<WorkerdTargetFacts>, string]>([
@@ -88,9 +98,14 @@ describe('findWorkerdUnsupportedFeatures', () => {
       `email: void/email and inbound email handlers (email/) require target: "cloudflare". They are not available with target: 'workerd'.`,
     ],
     [
-      'required server values',
-      { requiredServerEnvKeys: ['API_TOKEN', 'SESSION_KEY'] },
-      `env: required server values in env.ts (API_TOKEN, SESSION_KEY) require target: "cloudflare". They are not available with target: 'workerd'.`,
+      'server env values whose names differ only in case',
+      { serverEnvKeys: ['API_KEY', 'LOG_LEVEL', 'Api_Key', 'api_key'] },
+      `env: target: 'workerd' cannot tell the server values API_KEY, Api_Key, api_key apart. workerd reads each of them from the environment variable WORKERD_SECRET_API_KEY.`,
+    ],
+    [
+      'a server env value that no environment variable can name',
+      { serverEnvKeys: ['API_TOKEN', 'api-key'] },
+      `env: target: 'workerd' cannot pass the server value "api-key" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
     ],
     [
       'a framework app',
@@ -116,7 +131,7 @@ describe('findWorkerdUnsupportedFeatures', () => {
       authEnabled: true,
       usesEmail: true,
       hasInboundEmail: false,
-      requiredServerEnvKeys: ['API_TOKEN'],
+      serverEnvKeys: ['api.key', 'TOKEN', 'token'],
     });
     expect(problems.map((problem) => problem.slice(0, problem.indexOf(':')))).toEqual([
       'framework',
@@ -125,9 +140,13 @@ describe('findWorkerdUnsupportedFeatures', () => {
       'auth',
       'email',
       'env',
+      'env',
     ]);
-    for (const problem of problems) {
+    for (const problem of problems.slice(0, 5)) {
       expect(problem).toMatch(/not available with target: 'workerd'\.$/);
+    }
+    for (const problem of problems.slice(5)) {
+      expect(problem).toMatch(/^env: target: 'workerd' cannot /);
     }
   });
 });
@@ -216,17 +235,32 @@ describe('findWorkerdUnsupportedDevFields', () => {
     expect(findWorkerdUnsupportedDevFields(dev(bound, { usesWorkersAi: true }))).toEqual(['ai']);
   });
 
-  it.each<[string, unknown]>([
-    ['d1_databases', [{ binding: 'DB', database_name: 'default', database_id: 'local' }]],
-    ['secrets', { required: ['API_TOKEN'] }],
-  ])(
-    'reports %s only when the app declares it, since Void adds it for a feature named apart',
-    (field, value) => {
-      const config = { ...devConfig, [field]: value };
-      expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
-      expect(findWorkerdUnsupportedDevFields(dev(config, { declared: [field] }))).toEqual([field]);
-    },
-  );
+  it('reports d1_databases only when the app declares it, since Void adds it for a feature named apart', () => {
+    const config = {
+      ...devConfig,
+      d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
+    };
+    expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
+    expect(findWorkerdUnsupportedDevFields(dev(config, { declared: ['d1_databases'] }))).toEqual([
+      'd1_databases',
+    ]);
+  });
+
+  it('accepts the secrets that a Worker requires, which a build passes through workerd', () => {
+    const config = { ...devConfig, secrets: { required: ['API_TOKEN'] } };
+    expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
+    expect(findWorkerdUnsupportedDevFields(dev(config, { declared: ['secrets'] }))).toEqual([]);
+  });
+
+  it('reports a Secrets Store binding that the app declares', () => {
+    const config = {
+      ...devConfig,
+      secrets_store_secrets: [{ binding: 'KEY', store_id: 'store', secret_name: 'key' }],
+    };
+    expect(
+      findWorkerdUnsupportedDevFields(dev(config, { declared: ['secrets_store_secrets'] })),
+    ).toEqual(['secrets_store_secrets']);
+  });
 });
 
 describe('findWorkerdBuildProblems', () => {
@@ -241,6 +275,17 @@ describe('findWorkerdBuildProblems', () => {
     ).toEqual([
       `db: void/db and db/ require target: "cloudflare". They are not available with target: 'workerd'.`,
       `workerd: the Worker config fields "triggers", "limits" require target: "cloudflare". They are not available with target: 'workerd'.`,
+    ]);
+  });
+
+  it('names a server env value that workerd cannot read, which the dev server still serves', () => {
+    expect(
+      findWorkerdBuildProblems(
+        { ...supported, serverEnvKeys: ['TOKEN', 'token'] },
+        dev({ ...devConfig, secrets: { required: ['TOKEN', 'token'] } }),
+      ),
+    ).toEqual([
+      `env: target: 'workerd' cannot tell the server values TOKEN, token apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
     ]);
   });
 
@@ -370,6 +415,62 @@ describe('writeWorkerdOutput', () => {
     expect(readFileSync(join(build.output, 'assets/hello.txt'), 'utf8')).toBe('hello');
   });
 
+  it('binds the server env values that the Worker entry loads, the required ones first', () => {
+    const build = createBuild({ ...builtConfig, secrets: { required: ['API_TOKEN'] } });
+    const values = writeWorkerdOutput(build.root, build, ['LOG_LEVEL', 'API_TOKEN', 'REGION']);
+
+    expect(values).toEqual([
+      { key: 'API_TOKEN', required: true },
+      { key: 'LOG_LEVEL', required: false },
+      { key: 'REGION', required: false },
+    ]);
+    const written = JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8'));
+    expect(written.secrets).toBeUndefined();
+    expect(written.secrets_store_secrets).toEqual([
+      { binding: 'API_TOKEN', store_id: 'local', secret_name: 'API_TOKEN' },
+      { binding: 'LOG_LEVEL', store_id: 'local', secret_name: 'LOG_LEVEL' },
+      { binding: 'REGION', store_id: 'local', secret_name: 'REGION' },
+    ]);
+  });
+
+  it('binds nothing for an app without server env values', () => {
+    const build = createBuild();
+    expect(writeWorkerdOutput(build.root, build)).toEqual([]);
+    expect(
+      JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8')),
+    ).not.toHaveProperty('secrets_store_secrets');
+  });
+
+  it('keeps the previous output when the config requires a secret that the entry does not load', () => {
+    const build = createBuild();
+    writeWorkerdOutput(build.root, build);
+    const before = files(build.output);
+
+    write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
+    write(
+      join(build.workerDir, 'wrangler.json'),
+      JSON.stringify({ ...builtConfig, secrets: { required: ['API_TOKEN', 'SESSION_KEY'] } }),
+    );
+    // The app would read a binding where it expects the value.
+    expect(() => writeWorkerdOutput(build.root, build, ['API_TOKEN', 'LOG_LEVEL'])).toThrow(
+      'workerd: the Worker entry of this build does not load the server env values that its config requires: SESSION_KEY.',
+    );
+    expect(() => writeWorkerdOutput(build.root, build)).toThrow('API_TOKEN, SESSION_KEY.');
+    expect(files(build.output)).toEqual(before);
+  });
+
+  it('keeps the previous output when workerd could not tell two server env values apart', () => {
+    const build = createBuild();
+    writeWorkerdOutput(build.root, build);
+    const before = files(build.output);
+
+    write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
+    expect(() => writeWorkerdOutput(build.root, build, ['Token', 'TOKEN'])).toThrow(
+      `env: target: 'workerd' cannot tell the server values Token, TOKEN apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
+    );
+    expect(files(build.output)).toEqual(before);
+  });
+
   it('leaves the build it reads unchanged', () => {
     const build = createBuild();
     const before = files(join(build.root, 'dist'));
@@ -458,5 +559,22 @@ describe('writeWorkerdOutput', () => {
       expect(lstatSync(join(build.output, path)).isSymbolicLink(), path).toBe(false);
     }
     expect(readFileSync(join(build.output, 'assets/shared/logo.svg'), 'utf8')).toBe('<svg/>');
+  });
+});
+
+describe('workerdServerEnvHint', () => {
+  it('names the variable of each server env value and marks the required ones', () => {
+    expect(
+      workerdServerEnvHint([
+        { key: 'API_TOKEN', required: true },
+        { key: 'logLevel', required: false },
+      ]),
+    ).toBe(
+      'workerd reads the server values of the app from its environment: WORKERD_SECRET_API_TOKEN (required), WORKERD_SECRET_LOGLEVEL',
+    );
+  });
+
+  it('is absent for an app without server env values', () => {
+    expect(workerdServerEnvHint([])).toBeUndefined();
   });
 });

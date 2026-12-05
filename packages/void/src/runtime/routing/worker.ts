@@ -173,6 +173,78 @@ export function filterInternalBindings<E extends Record<string, unknown>>(
   });
 }
 
+/** A Secrets Store binding: `get()` resolves to the value of the secret. */
+function isSecretBinding(value: unknown): value is { get: () => Promise<string> } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function'
+  );
+}
+
+/**
+ * For a Worker that standalone workerd serves (`target: "workerd"`). There, a server env value
+ * reaches the Worker as a Secrets Store binding: an object whose `get()` reads an environment
+ * variable of the workerd process, where Cloudflare puts the value itself in `env`. The returned
+ * function replaces the binding of each key in `keys` with its value, and removes a key whose
+ * variable is not set, so the app reads from `env` what it reads on Cloudflare.
+ *
+ * `get()` cannot run while the Worker's modules load, so every entry point awaits this function
+ * before it validates `env` or runs app code. workerd passes one `env` object to every request
+ * and Durable Object, so only the first calls find a binding to replace.
+ */
+export function createServerEnvLoader(
+  keys: ReadonlyArray<string>,
+): (env: RuntimeEnvironment) => Promise<void> {
+  return async (env) => {
+    await Promise.all(
+      keys.map(async (key) => {
+        const binding = env[key];
+        if (!isSecretBinding(binding)) {
+          return;
+        }
+        // `get()` rejects when the variable of the secret is not set.
+        const value = await binding.get().catch(() => undefined);
+        if (env[key] !== binding) {
+          // A concurrent call replaced the binding first.
+          return;
+        }
+        if (value === undefined) {
+          delete env[key];
+        } else {
+          env[key] = value;
+        }
+      }),
+    );
+  };
+}
+
+type DurableObjectGate = {
+  blockConcurrencyWhile: (callback: () => Promise<void>) => Promise<void>;
+};
+type DurableObjectClass = new (state: DurableObjectGate, env: RuntimeEnvironment) => object;
+
+/**
+ * A Durable Object can run before any request, for an alarm or after a restart. The returned
+ * class loads the server env values before `Base` handles an event and before a
+ * `blockConcurrencyWhile` callback that `Base` starts in its constructor, since workerd runs
+ * those callbacks in order. Code in the constructor itself still runs first.
+ */
+export function loadServerEnvFirst(
+  Base: DurableObjectClass,
+  loadServerEnv: (env: RuntimeEnvironment) => Promise<void>,
+): DurableObjectClass {
+  const Loaded = class extends Base {
+    constructor(state: DurableObjectGate, env: RuntimeEnvironment) {
+      void state.blockConcurrencyWhile(() => loadServerEnv(env));
+      super(state, env);
+    }
+  };
+  // The class keeps its name in logs and in the debugger.
+  Object.defineProperty(Loaded, 'name', { value: Base.name });
+  return Loaded;
+}
+
 export type WorkerFetchOptions = {
   app: {
     fetch: (
