@@ -269,7 +269,7 @@ describe('Workers Builds placeholder Worker', () => {
     deployments: unknown;
     version: Record<string, unknown>;
     domains: unknown;
-    scripts: unknown;
+    routes: unknown;
   };
 
   function placeholder(): Fixture {
@@ -291,7 +291,7 @@ describe('Workers Builds placeholder Worker', () => {
         },
       },
       domains: [],
-      scripts: [{ id: 'my-app', routes: null }],
+      routes: [],
     };
   }
 
@@ -305,8 +305,8 @@ describe('Workers Builds placeholder Worker', () => {
             ? fixture.version
             : url === `${ACCOUNT}/domains?service=my-app`
               ? fixture.domains
-              : url === `${ACCOUNT}/scripts`
-                ? fixture.scripts
+              : url === `${ACCOUNT}/services/my-app/environments/production/routes`
+                ? fixture.routes
                 : undefined;
       return result === undefined
         ? Response.json({ success: false }, { status: 404 })
@@ -386,10 +386,10 @@ describe('Workers Builds placeholder Worker', () => {
         fixture.domains = [{ hostname: 'app.example.com', service: 'my-app' }];
       },
       (fixture) => {
-        fixture.scripts = [{ id: 'my-app', routes: [{ pattern: 'example.com/*' }] }];
+        fixture.routes = [{ pattern: 'example.com/*' }];
       },
       (fixture) => {
-        fixture.scripts = [{ id: 'another-app', routes: null }];
+        fixture.routes = undefined;
       },
     ];
     for (const change of variants) {

@@ -14172,6 +14172,36 @@ describe('Workers Builds', () => {
     expect(errors).toContain('Workers Builds runs in account builds-account');
   });
 
+  it('uses the recorded Builds account when the project does not specify one', async () => {
+    const reads = stubWorkersBuilds(
+      { CLOUDFLARE_ACCOUNT_ID: 'different-account' },
+      { status: 403 },
+    );
+    const root = d1Project({ ...PROVISIONED_D1, account_id: undefined });
+    const { deps } = harness();
+    await expect(
+      runCloudflareDeploy(
+        root,
+        {
+          platform: 'cloudflare',
+          workersBuilds: {
+            buildId: null,
+            branch: null,
+            commit: null,
+            matchTag: BUILDS_TAG,
+            workerName: 'myapp',
+            accountId: 'recorded-account',
+          },
+        },
+        silentCliLog,
+        deps,
+      ),
+    ).rejects.toBeInstanceOf(ExitError);
+    expect(reads).toEqual([
+      expect.stringContaining('/accounts/recorded-account/workers/services/myapp'),
+    ]);
+  });
+
   it('checks the Builds Worker before building a static site', async () => {
     stubWorkersBuilds({ WRANGLER_CI_OVERRIDE_NAME: 'builds-site' });
     const root = makeProject({
@@ -14235,8 +14265,8 @@ describe('Workers Builds', () => {
                 }
               : href === `${account}/domains?service=myapp`
                 ? domains()
-                : href === `${account}/scripts`
-                  ? [{ id: 'myapp', routes: null }]
+                : href === `${account}/services/myapp/environments/production/routes`
+                  ? []
                   : undefined;
         return result === undefined
           ? servicesFetch(url, init)

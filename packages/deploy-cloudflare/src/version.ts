@@ -227,8 +227,9 @@ const MAX_VERSION_MESSAGE_BYTES = 1000;
 export function encodeCloudflareVersionMessage(
   history: ReadonlyArray<string> | MigrationSummary | null,
   triggerConfig?: CloudflareTriggerConfig,
-  extra: Readonly<{ contentHash?: string; source?: CloudflareVersionSource }> = {},
+  options: string | Readonly<{ contentHash?: string; source?: CloudflareVersionSource }> = {},
 ): string {
+  const extra = typeof options === 'string' ? { contentHash: options } : options;
   const source = parseVersionSource(extra.source);
   const migrationState =
     history && 'digest' in history

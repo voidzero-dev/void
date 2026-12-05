@@ -3122,6 +3122,9 @@ describe('Cloudflare version activation', () => {
     const triggers = triggersWith({ preview_urls: false });
     const digest = 'a'.repeat(64);
     expect(
+      parseCloudflareVersionMessage(encodeCloudflareVersionMessage([], triggers, digest)),
+    ).toMatchObject({ contentHash: digest });
+    expect(
       parseCloudflareVersionMessage(
         encodeCloudflareVersionMessage([], triggers, { contentHash: digest }),
       ),

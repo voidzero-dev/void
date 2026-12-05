@@ -267,19 +267,10 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
   if (!Array.isArray(domains) || domains.length !== 0) {
     return null;
   }
-  const scripts = await read<Array<{ id?: unknown; routes?: unknown }>>(`${account}/scripts`);
-  const listed = Array.isArray(scripts)
-    ? scripts.find((entry) => entry.id === input.workerName)
-    : undefined;
-  if (
-    !listed ||
-    (listed.routes !== null &&
-      listed.routes !== undefined &&
-      (!Array.isArray(listed.routes) || listed.routes.length !== 0))
-  ) {
-    return null;
-  }
-  return versionId;
+  const routes = await read<Array<unknown>>(
+    `${account}/services/${encodeURIComponent(input.workerName)}/environments/production/routes`,
+  );
+  return Array.isArray(routes) && routes.length === 0 ? versionId : null;
 }
 
 function isOnlyFetchHandler(handlers: unknown): boolean {

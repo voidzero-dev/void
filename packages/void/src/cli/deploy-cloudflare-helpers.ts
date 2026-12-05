@@ -195,7 +195,10 @@ export async function connectCloudflareDeployAccount(options: {
     log.error(accountMismatch);
     return null;
   }
-  let accountId = configAccountId ?? (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || undefined);
+  let accountId =
+    configAccountId ??
+    options.workersBuilds?.accountId ??
+    (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || undefined);
   if (!accountId) {
     const accountRunner = observeCloudflareRunner(
       deps.runWrangler ?? createDeployWranglerRunner(root, undefined, apiBaseUrl),
