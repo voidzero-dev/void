@@ -1,10 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -38,11 +39,14 @@ describe('invalid frontmatter on the dev server', () => {
     }
 
     const server = await startServer((port) => {
-      child = spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
-      });
+      child = spawnTestServer(
+        'vp',
+        ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: playground.root,
+          env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        },
+      );
       return child;
     }, 30_000);
     base = server.base;

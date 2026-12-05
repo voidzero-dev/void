@@ -6,6 +6,7 @@ import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -83,7 +84,7 @@ export function checkSchema() {
     // even when the smart runner puts the workspace's binaries first on PATH.
     const server = await startServer(
       (port) => {
-        child = spawn(
+        child = spawnTestServer(
           process.execPath,
           [
             join(pg, 'node_modules/vite-plus/bin/vp'),
@@ -96,7 +97,6 @@ export function checkSchema() {
           ],
           {
             cwd: pg,
-            stdio: ['ignore', 'pipe', 'pipe'],
             env: {
               ...process.env,
               VOID_INSPECTOR_PORT: 'false',

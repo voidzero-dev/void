@@ -37,7 +37,9 @@ holding its name is Void's own replacement and is adopted:
   `healthApplication`).
 
 Footprint: 1 + (1 with a zone) + public projects + protected projects with
-custom domains, against Cloudflare's default 500 applications per account.
+custom domains, against the account's Access application limit (500 by
+default; Cloudflare can raise it). Void reads up to 20,000 applications in
+pages of 1000. If the inventory is larger, reconciliation stops before making changes.
 
 Health probes (admin system health, installer verification, domain
 activation) send the probe token to `/health` on the health hostname. Access

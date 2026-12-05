@@ -218,6 +218,33 @@ const DATABASE_DRIVER_DEPS: Record<DatabaseDialect, Array<string>> = {
   mysql: ['void > mysql2'],
 };
 
+// The generated entry loads Void's routing runtime, which imports these for itself and for the
+// generated routes.
+const ROUTING_RUNTIME_DEPS = [
+  'void > devalue',
+  'void > hono',
+  'void > hono/route',
+  'void > hono/utils/url',
+];
+
+// Void's request auth context, which void/auth, void/live and WebSocket routes load.
+const AUTH_CONTEXT_DEPS = ['void > hono/http-exception'];
+
+// void/schema-* re-exports the dialect's Drizzle schema builders. App schemas and the generated
+// auth schema import it.
+const DATABASE_SCHEMA_DEPS: Record<DatabaseDialect, Array<string>> = {
+  sqlite: ['void > drizzle-orm/sqlite-core'],
+  postgresql: ['void > drizzle-orm/pg-core'],
+  mysql: ['void > drizzle-orm/mysql-core'],
+};
+
+/** The parts of Void's runtime that an app loads beyond the routing runtime. */
+export type WorkerRuntimeFeatures = {
+  /** Auth, void/live or a WebSocket route. */
+  authContext: boolean;
+  database: boolean;
+};
+
 const NODE_BUILTIN = new RegExp(`^(?:node:)?(?:${builtinModules.join('|')})$`);
 const NODE_BUILTIN_REQUIRE_PREFIX = '\0void:node-require:';
 
@@ -255,6 +282,7 @@ export function createServerRuntimeOptimizerPlugin(
   readCompat: () => WranglerCompat,
   ssrEntry: string | null = null,
   nativeWorker?: { root: string; scan: () => Promise<Array<string>> },
+  readFeatures: () => WorkerRuntimeFeatures = () => ({ authContext: false, database: false }),
 ): Plugin {
   let workerdNodeBuiltins: Promise<Set<string>> | undefined;
   let scanNativeWorker = false;
@@ -299,6 +327,7 @@ export function createServerRuntimeOptimizerPlugin(
           entries.push(...(await nativeWorker.scan()));
         }
       }
+      const features = readFeatures();
       return {
         optimizeDeps: {
           // `better-auth` keeps OAuth request state on a module-local ref. Prebundling an app
@@ -313,14 +342,16 @@ export function createServerRuntimeOptimizerPlugin(
           // Excluding void also skips converting its CommonJS dependencies, which workerd cannot
           // evaluate: an installed void/email fails with "exports is not defined".
           //
-          // Void's routing runtime imports Hono for itself and for the generated routes. Naming
-          // it here prebundles it before the Worker starts, not on its first request.
+          // The Worker reaches Void's runtime through generated modules and this excluded
+          // package, so the scan never sees the runtime's own imports. Naming them here
+          // prebundles them before the Worker starts. Each one found during a request instead
+          // reloads the Worker.
           include: [
-            'void > devalue',
             'void > email-validator',
-            'void > hono',
-            'void > hono/route',
+            ...ROUTING_RUNTIME_DEPS,
+            ...(features.authContext ? AUTH_CONTEXT_DEPS : []),
             ...DATABASE_DRIVER_DEPS[dialect],
+            ...(features.database ? DATABASE_SCHEMA_DEPS[dialect] : []),
           ],
         },
       };
