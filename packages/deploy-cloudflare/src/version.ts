@@ -57,6 +57,8 @@ export type CloudflareVersionMetadata =
       triggerConfig: CloudflareTriggerConfig;
       /** Digest of the complete Worker upload input, when supplied by the caller. */
       contentHash?: string;
+      /** The commit and branch this version was built from, when CI reports them. */
+      source?: CloudflareVersionSource;
     }>;
 
 export function cloudflareMigrationSummary(
@@ -66,6 +68,12 @@ export function cloudflareMigrationSummary(
     ? summarizeCloudflareMigrations(metadata.migrations)
     : metadata?.migrationSummary;
 }
+
+export type CloudflareVersionSource = Readonly<{
+  /** Full 40-character commit SHA. */
+  commit?: string;
+  branch?: string;
+}>;
 
 export type CloudflareTriggerConfig = Readonly<{
   /** This version retained the existing triggers instead of publishing a snapshot. */
@@ -219,14 +227,33 @@ const MAX_VERSION_MESSAGE_BYTES = 1000;
 export function encodeCloudflareVersionMessage(
   history: ReadonlyArray<string> | MigrationSummary | null,
   triggerConfig?: CloudflareTriggerConfig,
-  contentHash?: string,
+  options?: Readonly<{ contentHash?: string; source?: CloudflareVersionSource }>,
+): string;
+/** @deprecated Pass `{ contentHash }` as the third argument instead of a string. */
+export function encodeCloudflareVersionMessage(
+  history: ReadonlyArray<string> | MigrationSummary | null,
+  triggerConfig: CloudflareTriggerConfig | undefined,
+  contentHash: string,
+): string;
+export function encodeCloudflareVersionMessage(
+  history: ReadonlyArray<string> | MigrationSummary | null,
+  triggerConfig?: CloudflareTriggerConfig,
+  options: string | Readonly<{ contentHash?: string; source?: CloudflareVersionSource }> = {},
 ): string {
+  const extra = typeof options === 'string' ? { contentHash: options } : options;
+  const source = parseVersionSource(extra.source);
   const migrationState =
     history && 'digest' in history
       ? { migrations: null, migrationSummary: history }
       : { migrations: history };
   const metadata: CloudflareVersionMetadata = triggerConfig
-    ? { schema: 2, ...migrationState, triggerConfig, ...(contentHash ? { contentHash } : {}) }
+    ? {
+        schema: 2,
+        ...migrationState,
+        triggerConfig,
+        ...(extra.contentHash ? { contentHash: extra.contentHash } : {}),
+        ...(source ? { source } : {}),
+      }
     : { schema: 1, ...migrationState };
   return `void:${JSON.stringify(metadata)}`;
 }
@@ -370,6 +397,7 @@ export function parseCloudflareVersionMessage(
     if (!triggerConfig) {
       return null;
     }
+    const source = parseVersionSource(value.source);
     return {
       schema: 2,
       ...migrationState,
@@ -377,10 +405,29 @@ export function parseCloudflareVersionMessage(
       ...(typeof value.contentHash === 'string' && /^[a-f0-9]{64}$/.test(value.contentHash)
         ? { contentHash: value.contentHash }
         : {}),
+      ...(source ? { source } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Keep only a full commit SHA and a bounded branch name; drop anything else. */
+function parseVersionSource(value: unknown): CloudflareVersionSource | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const commit =
+    typeof value.commit === 'string' && /^[a-f0-9]{40}$/.test(value.commit)
+      ? value.commit
+      : undefined;
+  const branch =
+    typeof value.branch === 'string' && value.branch.length > 0 && value.branch.length <= 255
+      ? value.branch
+      : undefined;
+  return commit || branch
+    ? { ...(commit ? { commit } : {}), ...(branch ? { branch } : {}) }
+    : undefined;
 }
 
 /**
@@ -1093,8 +1140,8 @@ export type CloudflareVersionActivationOptions = {
   /** Account workers.dev subdomain used when this Worker cannot expose version preview URLs. */
   workersDevSubdomain?: string;
   /**
-   * Look up the account workers.dev subdomain when a first publish reports no URL and
-   * `workersDevSubdomain` is not set. The subdomain includes the compliance-region label, for
+   * Look up the account workers.dev subdomain when an upload reports no URL, workers.dev is
+   * configured and `workersDevSubdomain` is not set. The subdomain includes the compliance-region label, for
    * example `team.fed` for FedRAMP High. A thrown error counts as `unavailable`.
    */
   resolveWorkersDevSubdomain?: () => Promise<CloudflareWorkersDevSubdomainLookup>;
@@ -1125,6 +1172,14 @@ export type CloudflareVersionActivationOptions = {
    * read below can legitimately observe a version even though no application was ever deployed.
    */
   allowFirstDeploymentBootstrap?: boolean;
+  /**
+   * Production version that the caller proved is a disposable placeholder with no traffic to
+   * keep, such as the hello-world Worker the Cloudflare dashboard creates before the first
+   * Workers Builds deploy. While it still serves all traffic, activation publishes over it as a
+   * first deployment. When another version owns traffic, activation stops with
+   * `deployment-changed`.
+   */
+  adoptPlaceholderVersionId?: string;
   fetch?: typeof globalThis.fetch;
   sleep?: (milliseconds: number) => Promise<void>;
   /**
@@ -1157,6 +1212,45 @@ export type CloudflareVersionActivationOptions = {
 type InternalCloudflareVersionActivationOptions = CloudflareVersionActivationOptions & {
   candidateSecretsFilePath?: string;
 };
+
+/**
+ * Report, before remote changes such as database migrations, whether activation can keep the
+ * live traffic settings. It is false only when the authored config leaves `routes`,
+ * `workers_dev`, or `preview_urls` unset, nothing recorded their published values, and the
+ * active version is neither a Void deployment, an empty secret draft, nor the adopted
+ * placeholder. A failed read returns true, so activation still decides.
+ */
+export async function canPreserveCloudflareTraffic(options: {
+  runWrangler: CloudflareCommandRunner;
+  workerName: string;
+  configPath: string;
+  sourceConfigPath: string;
+  previousTrafficConfig?: CloudflareTrafficConfig;
+  adoptPlaceholderVersionId?: string;
+}): Promise<boolean> {
+  const desired = readCloudflareTriggerConfig(options.configPath, options.sourceConfigPath);
+  if (
+    (!desired.preserveRoutes && !desired.preserveWorkersDev && !desired.preservePreviewUrls) ||
+    options.previousTrafficConfig
+  ) {
+    return true;
+  }
+  const current = await readCurrentProductionVersion(options);
+  if (
+    current.kind !== 'ok' ||
+    current.versionId === null ||
+    current.versionId === options.adoptPlaceholderVersionId
+  ) {
+    return true;
+  }
+  const inspection = await readCloudflareVersionInspection(options, current.versionId);
+  return (
+    !inspection ||
+    inspection.metadata?.schema === 2 ||
+    inspection.isSecretOnlyDraft ||
+    inspection.draftUnknown
+  );
+}
 
 /** Upload, probe, and atomically activate a verified Worker Version. */
 export async function activateCloudflareVersion(
@@ -1211,6 +1305,18 @@ async function activateCloudflareVersionWithSecretsFile(
     return { ok: false, reason: 'uploader-changed' };
   }
   const previousVersionId = previous.versionId;
+  const adoptsPlaceholder =
+    options.adoptPlaceholderVersionId !== undefined &&
+    !options.preserveTriggers &&
+    !options.requirePreviewForReadiness;
+  if (adoptsPlaceholder && previousVersionId !== options.adoptPlaceholderVersionId) {
+    return {
+      ok: false,
+      reason: 'deployment-changed',
+      activeVersionId: previousVersionId,
+      rollback: 'not-needed',
+    };
+  }
   if (options.atomic && options.requirePreviewForReadiness) {
     return {
       ok: false,
@@ -1437,7 +1543,7 @@ async function activateCloudflareVersionWithSecretsFile(
     const resolved = resolvePreservedTraffic(
       desiredTriggerConfig,
       previousTrafficConfig,
-      previous.versionId !== null && !(await previousIsSecretOnlyDraft()),
+      previous.versionId !== null && !adoptsPlaceholder && !(await previousIsSecretOnlyDraft()),
     );
     if (!resolved) {
       return {
@@ -1467,7 +1573,7 @@ async function activateCloudflareVersionWithSecretsFile(
       ? encodeCloudflareVersionMessage(
           desiredMetadata.migrations ?? desiredMetadata.migrationSummary ?? null,
           desiredTriggerConfig,
-          desiredMetadata.contentHash,
+          { contentHash: desiredMetadata.contentHash, source: desiredMetadata.source },
         )
       : options.message;
   const versionedPreviousTriggerConfigWithTraffic =
@@ -1480,6 +1586,22 @@ async function activateCloudflareVersionWithSecretsFile(
   );
 
   const alias = `void-ready-${Date.now().toString(36)}`;
+  if (adoptsPlaceholder) {
+    if (options.beforeUpload) {
+      if (!options.verifyUploader()) {
+        return { ok: false, reason: 'uploader-changed' };
+      }
+      await options.beforeUpload();
+    }
+    // The placeholder serves nothing to keep, so publish over it as a new Worker would be.
+    return bootstrapFirstDeployment(
+      { ...options, message },
+      previous.versionId,
+      options.atomic === true,
+      previousTriggerConfig,
+      previousIsRestorePlaceholder,
+    );
+  }
   const bootstrapVoidDraft =
     !options.preserveTriggers &&
     !options.requirePreviewForReadiness &&
@@ -1839,8 +1961,41 @@ async function activateCloudflareVersionWithSecretsFile(
         previousIsRestorePlaceholder,
       );
     }
+    let workersDevSubdomain = options.workersDevSubdomain;
+    if (
+      desiredTriggerConfig.workers_dev &&
+      !workersDevSubdomain &&
+      options.resolveWorkersDevSubdomain
+    ) {
+      // A fresh checkout, such as a Workers Builds clone, has no cached account subdomain.
+      if (!options.verifyUploader()) {
+        return {
+          ok: false,
+          reason: 'uploader-changed',
+          versionId,
+          previousVersionId,
+          rollback: 'not-needed',
+        };
+      }
+      let lookup: CloudflareWorkersDevSubdomainLookup;
+      try {
+        lookup = await options.resolveWorkersDevSubdomain();
+      } catch {
+        lookup = { ok: false, reason: 'unavailable' };
+      }
+      if (!lookup.ok && lookup.reason === 'uploader-changed') {
+        return {
+          ok: false,
+          reason: 'uploader-changed',
+          versionId,
+          previousVersionId,
+          rollback: 'not-needed',
+        };
+      }
+      workersDevSubdomain = lookup.ok ? lookup.subdomain : undefined;
+    }
     readinessUrl = desiredTriggerConfig.workers_dev
-      ? workersDevReadinessUrl(options.workerName, options.workersDevSubdomain)
+      ? workersDevReadinessUrl(options.workerName, workersDevSubdomain)
       : customRouteReadinessUrl(desiredTriggerConfig.routes);
     readinessUsesCustomRoute = !desiredTriggerConfig.workers_dev && readinessUrl !== undefined;
     if (readinessUrl) {

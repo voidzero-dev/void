@@ -622,7 +622,7 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
 
   const receivesEmail = usageHandlers.length > 0;
   const permissions = receivesEmail
-    ? 'Email Routing Edit + Email Sending Edit'
+    ? 'Zone Read + Zone Settings Edit + Email Routing Rules Edit + Email Routing Account Rules Read + Email Sending Edit'
     : 'Zone Read + Email Sending Edit';
 
   const pre: EmailPreflight = {

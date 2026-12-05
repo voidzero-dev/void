@@ -37,6 +37,7 @@ export {
 export {
   activateCloudflareVersion,
   STALE_VERSION_HISTORY_DELAYS_MS,
+  canPreserveCloudflareTraffic,
   deployCloudflareVersionTriggers,
   deployCloudflareVersionTraffic,
   encodeCloudflareVersionMessage,
@@ -58,6 +59,7 @@ export {
   type CloudflareVersionActivation,
   type CloudflareVersionActivationOptions,
   type CloudflareVersionMetadata,
+  type CloudflareVersionSource,
   type CloudflareWorkersDevSubdomainLookup,
 } from './version.ts';
 export {

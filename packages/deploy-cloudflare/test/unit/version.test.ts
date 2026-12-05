@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   activateCloudflareVersion,
   assertCloudflareDurableObjectLifecycleSupported,
+  canPreserveCloudflareTraffic,
   deployCloudflareVersionTriggers,
   encodeCloudflareVersionMessage,
   summarizeCloudflareMigrations,
@@ -2580,11 +2581,16 @@ describe('Cloudflare version activation', () => {
 
   it('uses the last published traffic values while adding an ordinary cron', async () => {
     let applied: Record<string, unknown> | undefined;
+    const uploadedMessages: Array<string | undefined> = [];
     const base = runner();
     const runWrangler = operationFixture((args: Array<string>) => {
       if (args[0] === 'triggers') {
         applied = readConfigArg(args);
         return ok();
+      }
+      if (args[0] === 'versions' && args[1] === 'upload') {
+        const index = args.indexOf('--message');
+        uploadedMessages.push(index === -1 ? undefined : args[index + 1]);
       }
       return base(args);
     });
@@ -2604,7 +2610,7 @@ describe('Cloudflare version activation', () => {
           preview_urls: true,
           routes: [{ pattern: 'app.example.com', custom_domain: true }],
         },
-        message: encodeCloudflareVersionMessage([], desired),
+        message: encodeCloudflareVersionMessage([], desired, { source: { branch: 'main' } }),
         fetch: async () => Response.json({ ready: true }),
       }),
     ).resolves.toMatchObject({ ok: true });
@@ -2613,6 +2619,12 @@ describe('Cloudflare version activation', () => {
       preview_urls: true,
       routes: [{ pattern: 'app.example.com', custom_domain: true }],
       triggers: { crons: ['0 * * * *'] },
+    });
+    // Resolving the preserved traffic re-encodes the message and keeps its source.
+    expect(uploadedMessages).toHaveLength(1);
+    expect(parseCloudflareVersionMessage(uploadedMessages[0])).toMatchObject({
+      source: { branch: 'main' },
+      triggerConfig: { workers_dev: false },
     });
   });
 
@@ -3114,9 +3126,53 @@ describe('Cloudflare version activation', () => {
     ).toMatchObject({ contentHash: digest });
     expect(
       parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], triggers, { contentHash: digest }),
+      ),
+    ).toMatchObject({ contentHash: digest });
+    expect(
+      parseCloudflareVersionMessage(
         `void:${JSON.stringify({ schema: 2, migrations: [], triggerConfig: triggers, contentHash: 'bad' })}`,
       ),
     ).not.toHaveProperty('contentHash');
+  });
+
+  it('round-trips the source commit and branch, dropping invalid values', () => {
+    const triggers = triggersWith({ preview_urls: false });
+    const commit = '0123456789abcdef0123456789abcdef01234567';
+    expect(
+      parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], triggers, { source: { commit, branch: 'main' } }),
+      ),
+    ).toMatchObject({ source: { commit, branch: 'main' } });
+    expect(
+      parseCloudflareVersionMessage(
+        encodeCloudflareVersionMessage([], triggers, { source: { commit: 'main' } }),
+      ),
+    ).not.toHaveProperty('source');
+    expect(
+      parseCloudflareVersionMessage(
+        `void:${JSON.stringify({ schema: 2, migrations: [], triggerConfig: triggers, source: { commit: 'x', branch: 7 } })}`,
+      ),
+    ).not.toHaveProperty('source');
+    expect(encodeCloudflareVersionMessage([], undefined, { source: { branch: 'main' } })).toBe(
+      'void:{"schema":1,"migrations":[]}',
+    );
+  });
+
+  it('keeps the source in a long message, which then needs a recovery reference', () => {
+    const triggers = triggersWith({ preview_urls: false });
+    const migrations = Array.from(
+      { length: 30 },
+      (_, index) => `${String(index).padStart(4, '0')}_create_table.sql`,
+    );
+    const branch = `feature/${'x'.repeat(240)}`;
+    const message = encodeCloudflareVersionMessage(migrations, triggers, { source: { branch } });
+    expect(new TextEncoder().encode(message).length).toBeGreaterThan(1000);
+    expect(parseCloudflareVersionMessage(message)).toMatchObject({
+      migrations,
+      source: { branch },
+    });
+    expect(cloudflareVersionMessageReference(message)).toMatch(/^void:ref:[a-f0-9]{64}:30:/);
   });
 
   // The Cloudflare CLI applies its Email Routing plan inside `triggers deploy`, reading the
@@ -6754,5 +6810,287 @@ describe('Cloudflare trigger synchronization recovery', () => {
     });
     expect(fixture.deploys).toEqual([[`${NEXT}@100`], [`${CURRENT}@100`]]);
     expect(fixture.triggerCalls()).toBe(1);
+  });
+});
+
+describe('Workers Builds placeholder adoption', () => {
+  const omittedTraffic = triggersWith({
+    preserveRoutes: true,
+    preserveWorkersDev: true,
+    preservePreviewUrls: true,
+  });
+  const placeholderVersions = ok(
+    JSON.stringify([{ id: CURRENT, number: 1, annotations: { 'workers/triggered_by': 'upload' } }]),
+  );
+
+  it('publishes over the placeholder as a first deployment despite omitted traffic settings', async () => {
+    const runWrangler = runner({
+      versions: placeholderVersions,
+      bootstrap: ok(`Worker Version ID: ${NEXT}\nhttps://my-worker.example.workers.dev`),
+    });
+    const result = await activateCloudflareVersion({
+      runWrangler,
+      workerName: 'my-worker',
+      verifyUploader: () => true,
+      verifyInheritedSecrets: true,
+      adoptPlaceholderVersionId: CURRENT,
+      message: encodeCloudflareVersionMessage([], omittedTraffic),
+      fetch: async () => Response.json({ ready: true }),
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      versionId: NEXT,
+      previousVersionId: CURRENT,
+    });
+    expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'deploy')).toHaveLength(1);
+    expect(
+      runWrangler.mock.calls.some(([args]) => args[0] === 'versions' && args[1] === 'upload'),
+    ).toBe(false);
+  });
+
+  it.each([false, true])(
+    'prepares migrations before publishing over the placeholder (atomic=%s)',
+    async (atomic) => {
+      const order: Array<string> = [];
+      const runWrangler = runner({
+        versions: placeholderVersions,
+        bootstrap: ok(`Worker Version ID: ${NEXT}\nhttps://my-worker.example.workers.dev`),
+      });
+      const beforeUpload = vi.fn(async () => {
+        order.push('migrations');
+      });
+      const result = await activateCloudflareVersion({
+        runWrangler: async (operation, options) => {
+          if (operation.type === 'worker.deploy') {
+            order.push('deploy');
+          }
+          return runWrangler(operation, options);
+        },
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CURRENT,
+        ...(atomic ? { atomic: true } : {}),
+        beforeUpload,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+        fetch: async () => Response.json({ ready: true }),
+      });
+      expect(result).toMatchObject({ ok: true, versionId: NEXT, previousVersionId: CURRENT });
+      expect(beforeUpload).toHaveBeenCalledOnce();
+      expect(order).toEqual(['migrations', 'deploy']);
+    },
+  );
+
+  it('does not prepare migrations once the uploader changed', async () => {
+    const runWrangler = runner({ versions: placeholderVersions });
+    const beforeUpload = vi.fn(async () => {});
+    let checks = 0;
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => ++checks === 1,
+        adoptPlaceholderVersionId: CURRENT,
+        beforeUpload,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: 'uploader-changed' });
+    expect(beforeUpload).not.toHaveBeenCalled();
+    expect(runWrangler.mock.calls.some(([args]) => args[0] === 'deploy')).toBe(false);
+  });
+
+  it('stops when another version replaced the placeholder', async () => {
+    const runWrangler = runner({ versions: placeholderVersions });
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CONCURRENT,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: 'deployment-changed',
+      activeVersionId: CURRENT,
+      rollback: 'not-needed',
+    });
+    expect(
+      runWrangler.mock.calls.some(([args]) => args[1] === 'upload' || args[0] === 'deploy'),
+    ).toBe(false);
+  });
+
+  it('does not adopt when triggers are preserved', async () => {
+    const runWrangler = runner({ versions: placeholderVersions });
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CONCURRENT,
+        preserveTriggers: true,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+        fetch: async () => Response.json({ ready: true }),
+        sleep: async () => {},
+        readinessAttempts: 1,
+      }),
+    ).resolves.not.toMatchObject({ reason: 'deployment-changed' });
+  });
+
+  it('publishes over the placeholder atomically when the deploy is atomic', async () => {
+    const runWrangler = runner({
+      versions: placeholderVersions,
+      bootstrap: ok(`Worker Version ID: ${NEXT}\nhttps://my-worker.example.workers.dev`),
+    });
+    const onProgress = vi.fn();
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        adoptPlaceholderVersionId: CURRENT,
+        atomic: true,
+        onProgress,
+        message: encodeCloudflareVersionMessage([], omittedTraffic),
+        fetch: async () => Response.json({ ready: true }),
+      }),
+    ).resolves.toMatchObject({ ok: true, versionId: NEXT, previousVersionId: CURRENT });
+    expect(onProgress).toHaveBeenCalledWith('Publishing the Worker atomically...');
+    expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'deploy')).toHaveLength(1);
+  });
+
+  it('looks up the workers.dev subdomain for a staged candidate without a preview URL', async () => {
+    const runWrangler = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
+    const resolveWorkersDevSubdomain = vi.fn(async () => ({
+      ok: true as const,
+      subdomain: 'example',
+    }));
+    const fetcher = vi.fn(async () => Response.json({ ready: true }));
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        resolveWorkersDevSubdomain,
+        message: encodeCloudflareVersionMessage([]),
+        fetch: fetcher,
+      }),
+    ).resolves.toMatchObject({ ok: true, versionId: NEXT });
+    expect(resolveWorkersDevSubdomain).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://my-worker.example.workers.dev/__void/ready',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'Cloudflare-Workers-Version-Overrides': `my-worker="${NEXT}"`,
+        }),
+      }),
+    );
+  });
+
+  it('stops before the subdomain lookup when the uploader changed', async () => {
+    const runWrangler = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
+    const resolveWorkersDevSubdomain = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'uploader-changed' as const,
+    }));
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        workerName: 'my-worker',
+        verifyUploader: () => true,
+        resolveWorkersDevSubdomain,
+        message: encodeCloudflareVersionMessage([]),
+        fetch: async () => Response.json({ ready: true }),
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: 'uploader-changed',
+      versionId: NEXT,
+      rollback: 'not-needed',
+    });
+    expect(deployRequests(runWrangler)).toEqual([]);
+  });
+});
+
+describe('traffic preservation precheck', () => {
+  function configs(source: Record<string, unknown>) {
+    const directory = mkdtempSync(join(tmpdir(), 'void-traffic-precheck-'));
+    const sourceConfigPath = join(directory, 'wrangler.json');
+    const configPath = join(directory, 'generated.json');
+    writeFileSync(sourceConfigPath, JSON.stringify({ name: 'my-worker', ...source }));
+    writeFileSync(configPath, JSON.stringify({ name: 'my-worker', ...source }));
+    return { directory, sourceConfigPath, configPath };
+  }
+
+  function activeVersion(version: Record<string, unknown> | null) {
+    return operationFixture((args: Array<string>) => {
+      if (args[0] === 'deployments') {
+        return version
+          ? ok(JSON.stringify({ versions: [{ version_id: CURRENT, percentage: 100 }] }))
+          : {
+              stdout: '',
+              stderr: 'This Worker does not exist on your account. [code: 10007]',
+              status: 1,
+            };
+      }
+      if (args[0] === 'versions' && args[1] === 'list') {
+        return ok(JSON.stringify([{ number: 1, ...version }]));
+      }
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+  }
+
+  const foreignVersion = {
+    id: CURRENT,
+    annotations: { 'workers/triggered_by': 'upload' },
+    resources: { bindings: [], script: { last_deployed_from: 'dash' } },
+  };
+
+  it('refuses a foreign Worker whose traffic settings the config omits', async () => {
+    const paths = configs({});
+    try {
+      await expect(
+        canPreserveCloudflareTraffic({
+          ...paths,
+          runWrangler: activeVersion(foreignVersion),
+          workerName: 'my-worker',
+        }),
+      ).resolves.toBe(false);
+    } finally {
+      rmSync(paths.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('allows declared traffic, recorded values, Void versions, placeholders and new Workers', async () => {
+    const declared = configs({ workers_dev: true, preview_urls: false, routes: [] });
+    const omitted = configs({});
+    try {
+      const runWrangler = activeVersion(foreignVersion);
+      const check = (options: Partial<Parameters<typeof canPreserveCloudflareTraffic>[0]>) =>
+        canPreserveCloudflareTraffic({
+          ...omitted,
+          runWrangler,
+          workerName: 'my-worker',
+          ...options,
+        });
+      await expect(check(declared)).resolves.toBe(true);
+      await expect(
+        check({ previousTrafficConfig: { workers_dev: true, preview_urls: true, routes: [] } }),
+      ).resolves.toBe(true);
+      await expect(check({ adoptPlaceholderVersionId: CURRENT })).resolves.toBe(true);
+      await expect(
+        check({
+          runWrangler: activeVersion({
+            ...foreignVersion,
+            annotations: {
+              'workers/message': encodeCloudflareVersionMessage([], triggersWith()),
+            },
+          }),
+        }),
+      ).resolves.toBe(true);
+      await expect(check({ runWrangler: activeVersion(null) })).resolves.toBe(true);
+    } finally {
+      rmSync(declared.directory, { recursive: true, force: true });
+      rmSync(omitted.directory, { recursive: true, force: true });
+    }
   });
 });

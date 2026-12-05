@@ -26,6 +26,7 @@ import {
 } from './env-validation.ts';
 import { isCancel, select } from './interactive-prompts.ts';
 import { getErrorMessage } from './output.ts';
+import { canPromptInTerminal } from './workers-builds.ts';
 import { writeProvisionedWranglerConfig } from './wrangler.ts';
 
 /** Run typed provider operations in the pinned account and API context. */
@@ -96,7 +97,7 @@ export async function prepareExistingCloudflareDeployWithAuth(
         `Cloudflare credentials from ${overrides.join(', ')} were rejected or cannot access account ${options.accountId}. Correct or unset them, then retry the deploy.`,
       );
     }
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    if (!canPromptInTerminal()) {
       // oxlint-disable-next-line preserve-caught-error -- Provider credential and session failures are translated to a safe user-facing message.
       throw new Error(
         wrongAccount
@@ -148,7 +149,7 @@ export async function chooseCloudflareDeployAccount(options: {
   const accounts = session.accounts;
   let account = accounts[0];
   if (accounts.length > 1) {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    if (!canPromptInTerminal()) {
       throw new Error(
         'Multiple Cloudflare accounts are available. Set CLOUDFLARE_ACCOUNT_ID in CI, or run `void init` interactively to choose one.',
       );
@@ -178,9 +179,9 @@ export async function chooseCloudflareDeployAccount(options: {
   return account.id;
 }
 
-/** Non-interactive when CI is detected or stdin/stdout is not a TTY. */
+/** Non-interactive in CI, including Workers Builds, or when stdin/stdout is not a TTY. */
 export function isWranglerNonInteractiveOrCI(): boolean {
-  return ciInfoIsCI || !(process.stdin.isTTY && process.stdout.isTTY);
+  return ciInfoIsCI || !canPromptInTerminal();
 }
 
 const GLOBAL_API_KEY_SESSION =
@@ -260,6 +261,8 @@ export async function runWranglerAuthToken(
  * once, streamed to `wrangler secret put` over stdin (never argv), then verified
  * by listing names again. A not-yet-deployed Worker is the one safe list failure
  * treated as absence because Wrangler can attach a secret to its draft Worker.
+ * A Worker that is still a replaceable placeholder gets the secret with its first deploy too,
+ * because a standalone `secret put` would publish a new version over the placeholder.
  */
 export async function ensureCloudflareAuthSecret(options: {
   root: string;
@@ -268,6 +271,7 @@ export async function ensureCloudflareAuthSecret(options: {
   workerName: string;
   runWrangler: DeployWranglerRun;
   beforeWranglerRun?: () => boolean;
+  replacesPlaceholder?: boolean;
 }): Promise<{ created: boolean; workerWasMissing?: true; candidateSecret?: string }> {
   let workerWasMissing = false;
   const beforeRun = (): void => {
@@ -314,6 +318,9 @@ export async function ensureCloudflareAuthSecret(options: {
     // cf uploads secrets with the initial Worker version. The API's standalone
     // secret endpoints reject a Worker that has not been created yet.
     return { created: true, workerWasMissing: true, candidateSecret: secret };
+  }
+  if (options.replacesPlaceholder) {
+    return { created: true, candidateSecret: secret };
   }
   beforeRun();
   let put: DeployWranglerRunResult;

@@ -100,19 +100,19 @@ void deploy --platform cloudflare
 void deploy --platform cloudflare --require-email   # fail instead of deploying without email
 ```
 
-Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`.
+Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`. In [Workers Builds](../../guide/deployment.md#workers-builds), Void uses the build's token and account and never prompts.
 
-| Option or setting              | Cloudflare behavior                                                                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dir`, `--spa`               | Deploy static output through a small Worker and Workers Assets                                                                                |
-| `--skip-build`                 | Reuse existing static, SPA, or SSG output; unavailable for Worker apps                                                                        |
-| `--skip-migrations`            | Skip database migrations; existing PostgreSQL/MySQL Hyperdrive bindings do not require `DATABASE_URL` just to skip SQL                        |
-| `--project`                    | Unavailable; the Worker and account come from `void.config.ts` and `void.lock.json`                                                           |
-| Named environments             | Unavailable; use the top-level `cloudflare` config                                                                                            |
-| `CLOUDFLARE_WORKERS_SUBDOMAIN` | Needed in fresh CI when a workers.dev Worker has no preview URL; cached locally after a deploy. It does not apply when `workers_dev` is false |
-| `CF_ACCESS_READINESS_ORIGIN`   | Lets Access credentials reach the readiness check on a route or Custom Domain, for example `https://app.example.com`                          |
-| `--require-email`              | Fail instead of deploying without email when the email step cannot run, as in CI                                                              |
-| `DATABASE_URL`                 | Required in the deploy environment for PostgreSQL or MySQL provisioning and migrations                                                        |
+| Option or setting              | Cloudflare behavior                                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dir`, `--spa`               | Deploy static output through a small Worker and Workers Assets                                                                                                       |
+| `--skip-build`                 | Reuse existing static, SPA, or SSG output; unavailable for Worker apps                                                                                               |
+| `--skip-migrations`            | Skip database migrations; existing PostgreSQL/MySQL Hyperdrive bindings do not require `DATABASE_URL` just to skip SQL                                               |
+| `--project`                    | Unavailable; the Worker and account come from `void.config.ts` and `void.lock.json`                                                                                  |
+| Named environments             | Unavailable; use the top-level `cloudflare` config                                                                                                                   |
+| `CLOUDFLARE_WORKERS_SUBDOMAIN` | Account workers.dev subdomain for the readiness check, when Void cannot look it up and the version has no preview URL. It does not apply when `workers_dev` is false |
+| `CF_ACCESS_READINESS_ORIGIN`   | Lets Access credentials reach the readiness check on a route or Custom Domain, for example `https://app.example.com`                                                 |
+| `--require-email`              | Fail instead of deploying without email when the email step cannot run, as in CI                                                                                     |
+| `DATABASE_URL`                 | Required in the deploy environment for PostgreSQL or MySQL provisioning and migrations                                                                               |
 
 After `--skip-migrations`, direct Cloudflare deployment history shows the applied migration state as unknown. Rolling back code doesn't reverse database changes.
 

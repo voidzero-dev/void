@@ -756,7 +756,9 @@ export async function deployPlatformWorker(
     const operation: CloudflareOperation = {
       type: options.workerExisted ? 'versions.upload' : 'worker.deploy',
       configPath,
-      message: encodeCloudflareVersionMessage([], nextTriggers, uploadedContentHash ?? undefined),
+      message: encodeCloudflareVersionMessage([], nextTriggers, {
+        contentHash: uploadedContentHash ?? undefined,
+      }),
     };
     if (secrets) {
       const secretsPath = join(directory, 'secrets.json');

@@ -42,19 +42,28 @@ export function scrubManagedDeployBuildMarkers(env: NodeJS.ProcessEnv): NodeJS.P
 }
 
 /**
+ * CI Worker-name overrides: Wrangler reads `WRANGLER_CI_OVERRIDE_NAME` and the `cf` CLI
+ * reads `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME`. Workers Builds sets both.
+ */
+export const CI_WORKER_NAME_OVERRIDE_ENV_VARS = [
+  'WRANGLER_CI_OVERRIDE_NAME',
+  'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME',
+] as const;
+
+/**
  * Deploy-time env selectors that pin the WRONG worker/config out from under the
  * top-level config this flow provisions + preflights. Scrubbed from every child env
  * and fenced in the project dotenv (see below), on top of the provisioner's transport
  * scrub/fence which owns the endpoint-redirect + `CLOUDFLARE_ENV` vars:
- *   - `WRANGLER_CI_OVERRIDE_NAME` — the Cloudflare tooling (wrangler and the `cf` CLI)
- *     applies it AFTER config load (`getCIOverrideName()`), REPLACING the upload name, so a
- *     bare deploy uploads a worker whose name the generated-config check never validated.
+ *   - the CI Worker-name overrides ({@link CI_WORKER_NAME_OVERRIDE_ENV_VARS}) — Wrangler
+ *     and the `cf` CLI apply them AFTER config load, REPLACING the upload name, so a bare
+ *     deploy uploads a worker whose name the generated-config check never validated.
  *   - `CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH` — the CF Vite plugin points the build at an
  *     ALTERNATE wrangler config, flattening a different binding set into
  *     `dist/ssr/wrangler.json`.
  */
 const DEPLOY_CONFIG_OVERRIDE_ENV_VARS = [
-  'WRANGLER_CI_OVERRIDE_NAME',
+  ...CI_WORKER_NAME_OVERRIDE_ENV_VARS,
   'CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH',
 ] as const;
 
@@ -63,7 +72,7 @@ const DEPLOY_CONFIG_OVERRIDE_ENV_VARS = [
  * `--env` is named (`getDefaultEnvFiles("")`). Void runs its deploy steps through the
  * `cf` CLI, not wrangler, but this set is kept for a user who runs `wrangler deploy` on
  * the same config. It also covers the `.env` / `.env.local` files `cf` reads. A repo
- * dotenv here would bring back `WRANGLER_CI_OVERRIDE_NAME` after the child-env scrub
+ * dotenv here would bring back a CI Worker-name override after the child-env scrub
  * removed it.
  */
 const DEPLOY_WRANGLER_DOTENV_FILES = ['.env', '.env.local', '.env.', '.env..local'];
@@ -120,14 +129,18 @@ function findDotenvDeclaration(
   return names.find((name) => keys.has(caseInsensitive ? name.toLowerCase() : name));
 }
 
-/** The first dotenv file wrangler reloads that declares `WRANGLER_CI_OVERRIDE_NAME`. */
+/** The first Wrangler or `cf` dotenv file that declares a CI Worker-name override. */
 export function findWranglerCiOverrideDotenvFile(
   root: string,
   platform: NodeJS.Platform = process.platform,
-): string | undefined {
-  return DEPLOY_WRANGLER_DOTENV_FILES.find((file) =>
-    findDotenvDeclaration(root, file, ['WRANGLER_CI_OVERRIDE_NAME'], platform),
-  );
+): { file: string; name: string } | undefined {
+  for (const file of DEPLOY_WRANGLER_DOTENV_FILES) {
+    const name = findDotenvDeclaration(root, file, CI_WORKER_NAME_OVERRIDE_ENV_VARS, platform);
+    if (name) {
+      return { file, name };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -144,14 +157,14 @@ export function assertNoConfigOverrideInProjectDotenv(
   root: string,
   platform: NodeJS.Platform = process.platform,
 ): void {
-  // WRANGLER_CI_OVERRIDE_NAME reaches a deploy through the wrangler dotenv reload.
-  const ciOverrideFile = findWranglerCiOverrideDotenvFile(root, platform);
-  if (ciOverrideFile) {
+  // A CI Worker-name override reaches a deploy through the Wrangler and cf dotenv reload.
+  const ciOverride = findWranglerCiOverrideDotenvFile(root, platform);
+  if (ciOverride) {
     throw new Error(
-      `the project file "${ciOverrideFile}" sets WRANGLER_CI_OVERRIDE_NAME, which wrangler reloads on ` +
+      `the project file "${ciOverride.file}" sets ${ciOverride.name}, which the Cloudflare CLI reloads on ` +
         `every command and applies AFTER config load to REPLACE the deployed worker name — so ` +
-        `\`wrangler deploy\` would upload a worker whose name was never validated. Remove it from ` +
-        `"${ciOverrideFile}" (set it in your shell/CI only if you truly need a CI name override).`,
+        `a deploy would upload a worker whose name was never validated. Remove it from ` +
+        `"${ciOverride.file}" (set it in your shell/CI only if you truly need a CI name override).`,
     );
   }
   // CLOUDFLARE_ENV / CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH reach the BUILD via Vite's

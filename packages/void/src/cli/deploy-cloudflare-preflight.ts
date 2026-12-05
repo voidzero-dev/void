@@ -50,6 +50,11 @@ import {
   discoverRootWranglerConfig,
 } from './deploy-cloudflare-helpers.ts';
 import { chooseCloudflareQueueNames } from './deploy-cloudflare-queues.ts';
+import {
+  planCloudflareTokenProbes,
+  readCloudflareEnvApiToken,
+  verifyCloudflareTokenPermissions,
+} from './deploy-cloudflare-token.ts';
 import { log } from './deploy-helpers.ts';
 import {
   resolveWranglerMigrationPattern,
@@ -78,6 +83,7 @@ import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
+import { confirmWorkersBuildsWorker, workersBuildsTargetMismatch } from './workers-builds.ts';
 import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
@@ -199,6 +205,10 @@ export type CloudflareDeploySource = NonNullable<
 
 export type CloudflarePreflight = Omit<CloudflareDeployConnection, 'rootConfig'> & {
   workerName: string;
+  /** The Worker tag Workers Builds confirmed for this deploy, or null. */
+  workersBuildsWorkerTag: string | null;
+  /** The dashboard placeholder version this Workers Builds deploy may replace, or null. */
+  workersBuildsPlaceholderVersionId: string | null;
   emailMap: EmailAddressMapInput | null;
   schemaFacts: SelfHostSchemaFacts;
   existingWorker: ExistingCloudflareWorker | null;
@@ -269,6 +279,7 @@ export async function preflightCloudflareWorker(input: {
     persistAccount: !(options.reuseExistingWorker || initialCloudflareLink),
     readinessAccessOrigin: options.readinessAccessOrigin,
     reporter,
+    workersBuilds: options.workersBuilds,
   });
   if (!connection) {
     return exit(1);
@@ -277,12 +288,33 @@ export async function preflightCloudflareWorker(input: {
   const { apiBaseUrl, complianceRegion, accountId, runWrangler, assertUploaderStillPinned } =
     target;
   rootConfig = connectedConfig;
-  const workerName = readWranglerTopLevelString(rootConfig, 'name') ?? deriveWorkerName(root);
+  const configuredWorkerName = readWranglerTopLevelString(rootConfig, 'name');
+  const workerName = configuredWorkerName ?? deriveWorkerName(root);
+  const buildsMismatch = workersBuildsTargetMismatch(options.workersBuilds, {
+    workerName,
+    workerNameSource: configuredWorkerName ? 'config' : 'package',
+  });
+  if (buildsMismatch) {
+    log.error(buildsMismatch);
+    return exit(1);
+  }
   const { entries: expectedWorkflows } = planWorkflows(
     rootConfig,
     source.analysis.workflows,
     workerName,
   );
+  const buildsWorker = await confirmWorkersBuildsWorker({
+    builds: options.workersBuilds,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if ('error' in buildsWorker) {
+    log.error(buildsWorker.error);
+    return exit(1);
+  }
   printDeployContext(workerName, 'Cloudflare');
 
   const localWorkflows = readWorkflowDeclarations({
@@ -527,6 +559,41 @@ export async function preflightCloudflareWorker(input: {
     }
   }
 
+  // An API token can lack a product this app uses: older Workers Builds tokens have no D1,
+  // Queues or Hyperdrive permission. Read-only probes name every missing permission before provisioning
+  // or the build. A browser session and an app without these products run no probe.
+  const apiToken = readCloudflareEnvApiToken();
+  const tokenProbes =
+    apiToken && !existingWorker
+      ? planCloudflareTokenProbes({
+          desired,
+          configPath,
+          provision: options.provision === true,
+          appliesD1Migrations: preBuildMigrations.length > 0 && options.skipMigrations !== true,
+        })
+      : [];
+  if (apiToken && tokenProbes.length > 0) {
+    if (!assertUploaderStillPinned()) {
+      return exit(1);
+    }
+    const tokenFailure = await verifyCloudflareTokenPermissions({
+      probes: tokenProbes,
+      accountId,
+      apiBaseUrl,
+      token: apiToken,
+      runWrangler,
+      fetchImpl: deps.tokenProbeFetch,
+      workersBuilds: Boolean(options.workersBuilds),
+    });
+    if (tokenFailure) {
+      log.error(tokenFailure);
+      return exit(1);
+    }
+    cliLog.info('cloudflare_token_permissions', {
+      products: tokenProbes.map((probe) => probe.kind),
+    });
+  }
+
   // Sandbox needs Workers Paid. A read-only Containers probe checks the plan and token before
   // provisioning; its failure cannot tell the two apart, so the message covers both. Apps
   // without Sandbox never run it.
@@ -722,6 +789,8 @@ export async function preflightCloudflareWorker(input: {
   return {
     ...target,
     workerName,
+    workersBuildsWorkerTag: buildsWorker.workerTag,
+    workersBuildsPlaceholderVersionId: buildsWorker.placeholderVersionId,
     emailMap,
     schemaFacts,
     existingWorker,

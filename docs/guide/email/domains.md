@@ -53,7 +53,7 @@ Use a mail subdomain to keep existing mail on `acme.com` with its current provid
 
 ### Setup {#setup-1}
 
-Sign in with `void cloudflare login`, or use a `CLOUDFLARE_API_TOKEN` with **Zone Read** and **Email Sending Edit** in addition to deploy permissions. Apps with `email/` handlers also need **Email Routing Edit**. If your browser session lacks email permissions, log out and sign in again. Global API Keys aren't supported.
+Sign in with `void cloudflare login`, or use a `CLOUDFLARE_API_TOKEN` with **Zone Read** and **Email Sending Edit** in addition to deploy permissions. Apps with `email/` handlers also need **Zone Settings Edit**, **Email Routing Rules Edit**, and **Email Routing Account Rules Read**. If your browser session lacks email permissions, log out and sign in again. Global API Keys aren't supported.
 
 Run `void deploy --platform cloudflare`. Void shows the domain, routing, sending, DNS, and handler addresses it would configure. Accept to set up email and deploy. Later deploys reuse the setup. If you decline the initial setup, the app deploys without email.
 

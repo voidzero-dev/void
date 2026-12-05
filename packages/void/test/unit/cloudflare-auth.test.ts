@@ -12,6 +12,7 @@ const SESSION = {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('Cloudflare authentication', () => {
@@ -65,6 +66,30 @@ describe('Cloudflare authentication', () => {
         runWrangler: () => ({ status: 1, stderr: '', stdout: '', data: '' }),
       }),
     ).rejects.toThrow('CLOUDFLARE_API_TOKEN');
+  });
+
+  it('never opens browser login in Workers Builds, even on a terminal', async () => {
+    vi.stubEnv('WORKERS_CI', '1');
+    const descriptors = [process.stdin, process.stdout].map((stream) => {
+      const descriptor = Object.getOwnPropertyDescriptor(stream, 'isTTY');
+      Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+      return { stream, descriptor };
+    });
+    const runWrangler = vi.fn(() => ({ status: 1, stderr: '', stdout: '', data: '' }));
+    try {
+      await expect(ensureCloudflareAuthentication({ runWrangler })).rejects.toThrow(
+        'CLOUDFLARE_API_TOKEN',
+      );
+    } finally {
+      for (const { stream, descriptor } of descriptors) {
+        if (descriptor) {
+          Object.defineProperty(stream, 'isTTY', descriptor);
+        } else {
+          Reflect.deleteProperty(stream, 'isTTY');
+        }
+      }
+    }
+    expect(runWrangler).toHaveBeenCalledExactlyOnceWith({ type: 'auth.whoami' }, true);
   });
 
   it('accepts an explicit API token for a pinned operation without account discovery', async () => {
