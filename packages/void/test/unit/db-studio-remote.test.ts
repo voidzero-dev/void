@@ -93,11 +93,11 @@ function expectDrizzleKitRunWithPrivateConfig(command: 'push' | 'studio'): void 
   expect(cliArgs.slice(1)).toEqual([command, '--config', PRIVATE_CONFIG_PATH]);
 }
 
-function createProjectRoot(options: { database?: 'pg' } = {}): string {
+function createProjectRoot(options: { database?: 'pg' | 'mysql' } = {}): string {
   const root = mkdtempSync(join(tmpdir(), 'void-db-studio-remote-'));
   roots.push(root);
 
-  const voidConfig = options.database === 'pg' ? { database: 'pg' } : {};
+  const voidConfig = options.database ? { database: options.database } : {};
   writeFileSync(join(root, 'void.json'), JSON.stringify(voidConfig));
 
   return root;
@@ -290,32 +290,45 @@ describe('void db studio and push (local)', () => {
     expectDrizzleKitRunWithPrivateConfig('studio');
   });
 
-  it('PG push passes the .env database URL and Void table filter through a private config', async () => {
-    const root = createProjectRoot({ database: 'pg' });
-    const dbUrl = 'postgres://local:pass@localhost:5432/dev';
-    writeFileSync(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
+  it.each([
+    { database: 'pg', dialect: 'postgresql', dbUrl: 'postgres://local:pass@localhost:5432/dev' },
+    { database: 'mysql', dialect: 'mysql', dbUrl: 'mysql://local:pass@localhost:3306/dev' },
+  ] as const)(
+    '$database push passes the .env database URL without D1 filters through a private config',
+    async ({ database, dialect, dbUrl }) => {
+      const root = createProjectRoot({ database });
+      writeFileSync(join(root, '.env'), `DATABASE_URL=${dbUrl}\n`);
+
+      await runDbCommand(root, { action: 'push' });
+
+      expect(mockWithPrivateDrizzleConfig).toHaveBeenCalledWith(
+        root,
+        dbUrl,
+        dialect,
+        expect.any(Function),
+        { additionalSchemas: undefined },
+      );
+      expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
+      expectDrizzleKitRunWithPrivateConfig('push');
+      expect(outro).not.toHaveBeenCalled();
+    },
+  );
+
+  it('local D1 push retains its existing bookkeeping table filter', async () => {
+    const root = createProjectRoot();
 
     await runDbCommand(root, { action: 'push' });
 
-    expect(mockWithPrivateDrizzleConfig).toHaveBeenCalledWith(
-      root,
-      dbUrl,
-      'postgresql',
-      expect.any(Function),
-      {
-        additionalSchemas: undefined,
-        tablesFilter: [
-          '!_void_migrations',
-          '!_void_migration_lock',
-          '!_migrations',
-          '!_cf_KV',
-          '!d1_migrations',
-        ],
-      },
-    );
-    expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
-    expectDrizzleKitRunWithPrivateConfig('push');
-    expect(outro).not.toHaveBeenCalled();
+    expect(mockWriteDrizzleConfig).toHaveBeenCalledWith(root, expect.any(String), 'sqlite', {
+      additionalSchemas: undefined,
+      tablesFilter: [
+        '!_void_migrations',
+        '!_void_migration_lock',
+        '!_migrations',
+        '!_cf_KV',
+        '!d1_migrations',
+      ],
+    });
   });
 
   it('wraps both terminal and piped pushes', async () => {
@@ -342,13 +355,22 @@ describe('void db studio and push (local)', () => {
       label: 'declined prompt',
       output: '[\u001b[31mx\u001b[39m] All changes were aborted\n',
       stream: 'stdout',
+      expectedStatus: 1,
     },
     {
       label: 'non-TTY prompt error',
-      output: 'Error: Interactive prompts require a TTY terminal (process.stdin.isTTY is false).\n',
+      output:
+        'Error: Interactive prompts require a TTY terminal (process.stdin.isTTY or process.stdout.isTTY is false). This can happen when running in CI, piped input, or non-interactive shells.\n',
       stream: 'stderr',
+      expectedStatus: 1,
     },
-  ])('exits 1 when drizzle-kit exits 0 after $label', async ({ output, stream }) => {
+    {
+      label: 'an application log containing the abort phrase',
+      output: 'App message: [x] All changes were aborted last week\n',
+      stream: 'stdout',
+      expectedStatus: 0,
+    },
+  ])('returns the right status for $label', async ({ output, stream, expectedStatus }) => {
     const root = createProjectRoot();
     const kit = join(root, 'fake-kit-abort.cjs');
     writeFileSync(kit, `process.${stream}.write(${JSON.stringify(output)});\nprocess.exit(0);\n`);
@@ -361,7 +383,7 @@ describe('void db studio and push (local)', () => {
       await vi.importActual<typeof import('node:child_process')>('node:child_process');
     const result = spawnSync(executable, childArgs, { cwd: root, encoding: 'utf8', timeout: 5000 });
     expect(result.error).toBeUndefined();
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(expectedStatus);
   });
 
   it.each([

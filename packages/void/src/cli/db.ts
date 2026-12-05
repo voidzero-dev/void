@@ -108,12 +108,14 @@ const DRIZZLE_PUSH_SCRIPT = String.raw`
 const { writeSync } = require('node:fs');
 const { stdin, stdout, stderr } = process;
 let pushAborted = false;
+const noTTY =
+  'Interactive prompts require a TTY terminal (process.stdin.isTTY or process.stdout.isTTY is false). ' +
+  'This can happen when running in CI, piped input, or non-interactive shells.';
 const checkAbort = (chunk) => {
   const text = String(chunk).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-  if (
-    text.includes('All changes were aborted') ||
-    text.includes('Interactive prompts require a TTY terminal')
-  ) {
+  if (text.split(/\r?\n/).some((line) =>
+    line === '[x] All changes were aborted' || line === noTTY || line === 'Error: ' + noTTY
+  )) {
     pushAborted = true;
   }
 };
@@ -127,7 +129,7 @@ for (const stream of [stdout, stderr]) {
 const origExit = process.exit.bind(process);
 process.exit = (code = 0) => origExit(pushAborted && (code === 0 || code === undefined) ? 1 : code);
 process.on('beforeExit', () => {
-  if (pushAborted) {
+  if (pushAborted && !process.exitCode) {
     process.exitCode = 1;
   }
 });
@@ -144,7 +146,10 @@ stdin.pause();
 require(process.argv[1]);
 `;
 
-const VOID_PUSH_TABLES_FILTER = [
+// These local D1 tables are not owned by the application's Drizzle schema.
+// Drizzle Kit only applies this filter to the live database, not the schema
+// exports, so don't apply it to external databases with application-owned names.
+const D1_PUSH_TABLES_FILTER = [
   '!_void_migrations',
   '!_void_migration_lock',
   '!_migrations',
@@ -477,10 +482,7 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   // Drizzle Kit prints the result itself. It exits 0 after a write, no changes, an abort and some errors, so Void adds no success line.
   if (dialect !== 'sqlite') {
     const url = getLocalDatabaseUrl(root, dialect);
-    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', {
-      additionalSchemas,
-      tablesFilter: VOID_PUSH_TABLES_FILTER,
-    });
+    await runDrizzleKitWithDatabaseUrl(root, url, dialect, 'push', { additionalSchemas });
     return;
   }
 
@@ -489,7 +491,7 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   mkdirSync(dirname(dbPath), { recursive: true });
   const configPath = writeDrizzleConfig(root, dbPath, dialect, {
     additionalSchemas,
-    tablesFilter: VOID_PUSH_TABLES_FILTER,
+    tablesFilter: D1_PUSH_TABLES_FILTER,
   });
 
   try {
