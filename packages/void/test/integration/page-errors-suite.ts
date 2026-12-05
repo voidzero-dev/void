@@ -9,13 +9,14 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -276,9 +277,8 @@ export const loader = defineHandler(c => {
     });
     const server = await startServer(
       (port) =>
-        (child = spawn(process.execPath, ['dist/ssr/index.js'], {
+        (child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
           cwd: fixture.root,
-          stdio: ['ignore', 'pipe', 'pipe'],
           env: { ...process.env, PORT: String(port) },
         })),
       30_000,
@@ -604,12 +604,11 @@ export const loader = defineHandler(c => {
     write('public/download', 'Download bytes');
     const dev = await startServer(
       (port) =>
-        (child = spawn(
+        (child = spawnTestServer(
           'vp',
           ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
           {
             cwd: fixture.root,
-            stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, NODE_ENV: 'development' },
           },
         )),
@@ -646,12 +645,11 @@ export const loader = defineHandler(c => {
     );
     const trailing = await startServer(
       (port) =>
-        (child = spawn(
+        (child = spawnTestServer(
           'vp',
           ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
           {
             cwd: fixture.root,
-            stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, NODE_ENV: 'development' },
           },
         )),
