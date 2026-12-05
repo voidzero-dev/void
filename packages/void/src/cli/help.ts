@@ -195,6 +195,11 @@ const HELP_TREE = {
           'Publish a Worker with Durable Objects or Workflows before checking readiness (Cloudflare only)',
       },
       {
+        command: '--readiness-attempts <count>',
+        description:
+          'Maximum /__void/ready probe attempts before failing or rolling back (Cloudflare only)',
+      },
+      {
         command: '--preview <name>',
         description:
           'Deploy a static site or SPA to a Cloudflare Preview with its own URL; production is unchanged (needs --platform cloudflare)',
