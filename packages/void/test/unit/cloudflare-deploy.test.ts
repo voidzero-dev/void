@@ -14215,7 +14215,8 @@ describe('Workers Builds', () => {
     stubWorkersBuilds({ CLOUDFLARE_API_TOKEN: '', CF_API_TOKEN: '' });
     const { deps, trace } = harness();
     const errors = await failedDeploy(d1Project(PROVISIONED_D1), deps);
-    expect(errors).toContain('build token is missing');
+    expect(errors).toContain('Workers Builds supplied a Worker tag but no API token');
+    expect(errors).toContain('Settings > Build > API token');
     expect(trace).not.toContain('build');
   });
 

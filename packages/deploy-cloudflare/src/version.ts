@@ -227,6 +227,17 @@ const MAX_VERSION_MESSAGE_BYTES = 1000;
 export function encodeCloudflareVersionMessage(
   history: ReadonlyArray<string> | MigrationSummary | null,
   triggerConfig?: CloudflareTriggerConfig,
+  options?: Readonly<{ contentHash?: string; source?: CloudflareVersionSource }>,
+): string;
+/** @deprecated Pass `{ contentHash }` as the third argument instead of a string. */
+export function encodeCloudflareVersionMessage(
+  history: ReadonlyArray<string> | MigrationSummary | null,
+  triggerConfig: CloudflareTriggerConfig | undefined,
+  contentHash: string,
+): string;
+export function encodeCloudflareVersionMessage(
+  history: ReadonlyArray<string> | MigrationSummary | null,
+  triggerConfig?: CloudflareTriggerConfig,
   options: string | Readonly<{ contentHash?: string; source?: CloudflareVersionSource }> = {},
 ): string {
   const extra = typeof options === 'string' ? { contentHash: options } : options;

@@ -27,7 +27,10 @@ export type CloudflareTokenProbe = Readonly<{
   operation: CloudflareOperation | null;
 }>;
 
-/** The API token this deploy uses from the environment, or undefined for a browser session. */
+/**
+ * The API token this deploy uses from the environment, or undefined for a browser session.
+ * Read at call time like every other deploy step, so a check and the step it guards use one token.
+ */
 export function readCloudflareEnvApiToken(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {

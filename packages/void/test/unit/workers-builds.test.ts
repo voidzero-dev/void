@@ -208,7 +208,7 @@ describe('Workers Builds Worker tag check', () => {
     ).resolves.toEqual({ workerTag: null, placeholderVersionId: null });
     await expect(
       confirmWorkersBuildsWorker({ ...base, builds, token: undefined }),
-    ).resolves.toMatchObject({ error: expect.stringContaining('CLOUDFLARE_API_TOKEN') });
+    ).resolves.toMatchObject({ error: expect.stringContaining('Settings > Build > API token') });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

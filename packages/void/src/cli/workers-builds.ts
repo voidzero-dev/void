@@ -298,8 +298,10 @@ export async function confirmWorkersBuildsWorker(input: {
   }
   if (!input.token) {
     return {
-      error:
-        'deploy: Workers Builds supplied a Worker tag, but its build token is missing. Set CLOUDFLARE_API_TOKEN in the build environment and retry.',
+      error: [
+        'deploy: Workers Builds supplied a Worker tag but no API token, so Void cannot confirm which Worker this build may deploy.',
+        'Choose an API token in your Worker under Settings > Build > API token, then retry the build.',
+      ].join('\n'),
     };
   }
   const retry = (reason: string) => ({
