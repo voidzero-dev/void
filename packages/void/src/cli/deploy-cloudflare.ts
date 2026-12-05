@@ -72,6 +72,8 @@ export async function runCloudflareDeploy(
     !initialCloudflareLink && !options.reuseExistingWorker && !hasDeployConfigSource(root);
   const voidConfig = readConfig(root);
   const atomic = options.atomic === true || voidConfig.deploy?.cloudflare?.mode === 'atomic';
+  const readinessAttempts =
+    options.readinessAttempts ?? voidConfig.deploy?.cloudflare?.readinessAttempts;
   if (atomic && (options.reuseExistingWorker || initialCloudflareLink)) {
     log.error(
       'deploy: atomic deployment is unavailable during the existing Worker handoff. Complete the handoff first.',
@@ -127,7 +129,7 @@ export async function runCloudflareDeploy(
     }
     return runCloudflareStaticDeploy(
       root,
-      { ...options, atomic },
+      { ...options, atomic, readinessAttempts },
       voidConfig,
       staticPreset,
       cliLog,
@@ -222,6 +224,7 @@ export async function runCloudflareDeploy(
       ...deployment,
       reporter,
       atomic,
+      readinessAttempts,
       detectedFramework,
       initialCloudflareCandidate,
       migration,

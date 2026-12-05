@@ -194,4 +194,19 @@ describe('parseDeployArgs --preview', () => {
       '--json is available only with --preview',
     );
   });
+
+  it('parses --readiness-attempts for Cloudflare deploys and validates positive integers', () => {
+    expect(
+      parseDeployArgs(['--platform', 'cloudflare', '--readiness-attempts', '25']).readinessAttempts,
+    ).toBe(25);
+    expect(() => parseDeployArgs(['--readiness-attempts', '5'])).toThrow(
+      '--readiness-attempts requires --platform cloudflare',
+    );
+    expect(() => parseDeployArgs(['--platform', 'cloudflare', '--readiness-attempts'])).toThrow(
+      '--readiness-attempts must be a positive integer',
+    );
+    expect(() =>
+      parseDeployArgs(['--platform', 'cloudflare', '--readiness-attempts', '0']),
+    ).toThrow('--readiness-attempts must be a positive integer');
+  });
 });

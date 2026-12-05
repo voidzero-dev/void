@@ -3705,6 +3705,7 @@ describe('Cloudflare version activation', () => {
       reason: 'readiness-failed',
       versionId: NEXT,
       rollback: 'not-needed',
+      diagnostic: expect.stringContaining('1. HTTP 503\n  2. HTTP 503'),
     });
     expect(uploadedSecrets).toEqual({ API_TOKEN: 'next-secret' });
     expect(runWrangler.mock.calls.flatMap(([args]) => args)).not.toContain('next-secret');
@@ -5363,6 +5364,33 @@ describe('Cloudflare version activation', () => {
     }
   });
 
+  it('retains a version mismatch when the final readiness probe returns 503', async () => {
+    let attempts = 0;
+    const result = await activateCloudflareVersion({
+      runWrangler: runner(),
+      verifyUploader: () => true,
+      workerName: 'private-app',
+      requireVersionMetadata: true,
+      message: encodeCloudflareVersionMessage([], customDomainTriggers('app.example.com')),
+      readinessAttempts: 12,
+      sleep: async () => {},
+      fetch: async () =>
+        ++attempts === 12
+          ? new Response(null, { status: 503 })
+          : Response.json({ ready: true, versionId: CURRENT }),
+    });
+    expect(result).toMatchObject({
+      reason: 'readiness-failed',
+      diagnostic: expect.stringContaining(`expected versionId ${NEXT}`),
+    });
+    expect(result).toMatchObject({
+      diagnostic: expect.stringContaining(
+        `11. HTTP 200 (ready=true, versionId="${CURRENT}")\n  12. HTTP 503`,
+      ),
+    });
+    expect(result).toMatchObject({ diagnostic: expect.not.stringContaining('  1. ') });
+  });
+
   it('bounds a staged readiness wait by elapsed time and restores the previous version', async () => {
     const runWrangler = runner();
     let time = 0;
@@ -5384,7 +5412,11 @@ describe('Cloudflare version activation', () => {
           return Response.json({ ready: true, versionId: CURRENT });
         },
       });
-      expect(result).toMatchObject({ ok: false, reason: 'readiness-failed' });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'readiness-failed',
+        diagnostic: expect.stringContaining(`HTTP 200 (ready=true, versionId="${CURRENT}")`),
+      });
       expect(probes).toBeLessThanOrEqual(6);
       expect(time).toBeLessThanOrEqual(70_000);
       const deployments = runWrangler.mock.calls.filter(

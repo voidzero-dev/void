@@ -260,6 +260,26 @@ describe('readConfig', () => {
     cleanup();
   });
 
+  it('accepts deploy.cloudflare.readinessAttempts', () => {
+    setup(JSON.stringify({ deploy: { cloudflare: { mode: 'staged', readinessAttempts: 24 } } }));
+    expect(readConfig(tmpDir).deploy?.cloudflare).toEqual({
+      mode: 'staged',
+      readinessAttempts: 24,
+    });
+    cleanup();
+  });
+
+  it.each([0, -1, 1.5, '12', null])(
+    'rejects invalid deploy.cloudflare.readinessAttempts: %j',
+    (readinessAttempts) => {
+      setup(JSON.stringify({ deploy: { cloudflare: { readinessAttempts } } }));
+      expect(() => readConfig(tmpDir)).toThrow(
+        '"deploy.cloudflare.readinessAttempts" in void.json must be a positive integer',
+      );
+      cleanup();
+    },
+  );
+
   it.each([true, false])('accepts routing.isr: %s', (isr) => {
     setup(JSON.stringify({ routing: { isr } }));
     expect(readConfig(tmpDir).routing?.isr).toBe(isr);
