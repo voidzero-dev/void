@@ -657,6 +657,7 @@ export {
   type FormMethod,
   type FormState,
   type FormSubmitOptions,
+  type FormSubmitResult,
   type IslandFormState,
 } from './form-presentation.ts';
 
@@ -682,6 +683,5 @@ export {
   type AgentToolResult,
   type FormToolHost,
   type FormToolOptions,
-  type FormToolOutcome,
   type NavigateToolPage,
 } from './webmcp.ts';

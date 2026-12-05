@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { z } from 'zod';
 import { VoidActionError } from '../../src/pages/action-result.ts';
+import type { FormSubmitResult } from '../../src/pages/form-presentation.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
 import { generateWebMcpClientCode, navigateToolPages } from '../../src/pages/webmcp-codegen.ts';
 import {
@@ -10,7 +11,7 @@ import {
   registerAgentTool,
   registerNavigateTool,
 } from '../../src/pages/webmcp.ts';
-import type { AgentToolResult, FormToolHost, FormToolOutcome } from '../../src/pages/webmcp.ts';
+import type { AgentToolResult, FormToolHost } from '../../src/pages/webmcp.ts';
 
 type RegisteredTool = {
   name: string;
@@ -232,7 +233,7 @@ describe('registerAgentTool', () => {
 
 function formHost(
   values: Record<string, unknown>,
-  outcome: FormToolOutcome = { status: 'success' },
+  outcome: FormSubmitResult = { status: 'success' },
 ): FormToolHost & { submitted: Array<string> } {
   const submitted: Array<string> = [];
   return {

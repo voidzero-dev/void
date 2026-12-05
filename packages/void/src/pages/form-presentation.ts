@@ -12,6 +12,12 @@ export type FormModel<Args extends Array<unknown> = []> = Pick<FormStatus, 'pend
 export type FormSubmitOptions = Omit<VisitOptions, 'method' | 'data'> & {
   data?: Record<string, unknown>;
 };
+/** How a `useForm()` submission ended. */
+export type FormSubmitResult =
+  | { status: 'success' }
+  | { status: 'invalid'; errors: Record<string, string> }
+  | { status: 'error'; error: VoidActionError }
+  | { status: 'cancelled' };
 /** Submission state that `useForm()` and `useIslandForm()` report in every adapter. */
 export type FormStatus = {
   readonly error: VoidActionError | null;
@@ -43,6 +49,11 @@ export type FormState<TData, TEditing extends FormEditing> = FormStatus &
     setError(field: keyof TData & string, message: string): void;
     clearErrors(...fields: ReadonlyArray<keyof TData & string>): void;
     clearError(): void;
+    /**
+     * Submit the current values and resolve with how the submission ended. Validation and action
+     * errors resolve; with `throwOnError` on, other HTTP failures reject.
+     */
+    submit(method?: FormMethod): Promise<FormSubmitResult>;
   }>;
 /**
  * The `useIslandForm()` contract every adapter shares. Errors are keyed by whatever names the

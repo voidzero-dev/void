@@ -15,9 +15,9 @@ import type {
   FormMethod,
   FormResetOptions,
   FormToolOptions,
-  FormToolOutcome,
   FormState,
   FormSubmitOptions,
+  FormSubmitResult,
   VoidActionError,
 } from 'void/pages-client';
 import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
@@ -139,7 +139,7 @@ export function useForm(
     await run(method, opts);
   }
 
-  async function run(method: string, opts: FormSubmitOptions = {}): Promise<FormToolOutcome> {
+  async function run(method: string, opts: FormSubmitOptions = {}): Promise<FormSubmitResult> {
     const requestId = ++latestRequestId;
     // Edits made while this request is in flight stay unsaved.
     const submittedData = cloneFormValue(data);
@@ -257,6 +257,7 @@ export function useForm(
     setError: setFieldError,
     clearErrors,
     clearError,
+    submit: (method: FormMethod = 'post') => run(method.toUpperCase()),
     post: (opts?: FormSubmitOptions) => submit('POST', opts),
     put: (opts?: FormSubmitOptions) => submit('PUT', opts),
     patch: (opts?: FormSubmitOptions) => submit('PATCH', opts),

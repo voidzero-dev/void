@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import type { VoidRouter } from 'void/pages-client';
+import { VoidActionError } from 'void/pages-client';
+import type { FormSubmitResult, VoidRouter } from 'void/pages-client';
 import { createSSRApp, defineComponent, h, nextTick } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { useForm as typedUseForm } from '../../src/runtime/use-form.ts';
@@ -13,6 +14,7 @@ type TestForm = {
   pending: boolean;
   wasSuccessful: boolean;
   post(): Promise<void>;
+  submit(method?: 'post' | 'put' | 'patch' | 'delete'): Promise<FormSubmitResult>;
   reset: (...args: Array<string | { initial?: boolean }>) => void;
 };
 
@@ -115,6 +117,34 @@ describe('useForm reset', () => {
     form.data.title = 'Hello';
     form.reset({});
     expect(form.data).toEqual({ title: '' });
+  });
+});
+
+describe('useForm submit()', () => {
+  it('resolves with how the submission ended', async () => {
+    const visit = vi.fn(async () => ({}));
+    const form = await mountForm({ title: '' }, undefined, { visit } as unknown as VoidRouter);
+    form.data.title = 'Hello';
+
+    await expect(form.submit('put')).resolves.toEqual({ status: 'success' });
+    expect(visit).toHaveBeenCalledWith(
+      '/notes?create',
+      expect.objectContaining({ method: 'PUT', data: { title: 'Hello' } }),
+    );
+
+    visit.mockRejectedValueOnce(
+      new VoidActionError({
+        body: { errors: { title: 'Title is required' } },
+        status: 422,
+        statusText: '',
+        url: '/notes?create',
+      }),
+    );
+    await expect(form.submit()).resolves.toEqual({
+      status: 'invalid',
+      errors: { title: 'Title is required' },
+    });
+    expect(form.errors.title).toBe('Title is required');
   });
 });
 

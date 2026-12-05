@@ -811,6 +811,28 @@ describe('useForm state derivation and error management', () => {
   });
 });
 
+describe('useForm submit()', () => {
+  it('resolves with how the submission ended', async () => {
+    const visit = vi.fn(async () => ({}));
+    const { formRef } = await mountForm(visit);
+    await act(async () => {
+      formRef.current!.setData('title', 'Hello');
+    });
+
+    let result: unknown;
+    await act(async () => {
+      result = await formRef.current!.submit('put');
+    });
+
+    expect(result).toEqual({ status: 'success' });
+    expect(visit).toHaveBeenCalledWith(
+      actionUrl,
+      expect.objectContaining({ method: 'PUT', data: { title: 'Hello' } }),
+    );
+    expect(formRef.current!.wasSuccessful).toBe(true);
+  });
+});
+
 describe('useForm agent tool', () => {
   type RegisteredTool = {
     name: string;

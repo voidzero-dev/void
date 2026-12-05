@@ -1,8 +1,7 @@
 /// <reference lib="dom" />
 
 import type { StandardSchemaV1 } from '../standard-schema.ts';
-import type { VoidActionError } from './action-result.ts';
-import type { FormMethod } from './form-presentation.ts';
+import type { FormMethod, FormSubmitResult } from './form-presentation.ts';
 import { decodePagePath } from './url.ts';
 
 /** Hints that tell the browser or agent how a tool behaves. */
@@ -70,19 +69,12 @@ export type FormToolOptions = {
   enabled?: boolean | (() => boolean);
 };
 
-/** How a form submission started by an agent ended. */
-export type FormToolOutcome =
-  | { status: 'success' }
-  | { status: 'invalid'; errors: Record<string, string> }
-  | { status: 'error'; error: VoidActionError }
-  | { status: 'cancelled' };
-
 /** The parts of an adapter's `useForm()` that its form tool drives. */
 export type FormToolHost = {
   isPending(): boolean;
   values(): Record<string, unknown>;
   fill(values: Record<string, unknown>): void;
-  submit(method: FormMethod): Promise<FormToolOutcome>;
+  submit(method: FormMethod): Promise<FormSubmitResult>;
 };
 
 /** A page the `navigate` tool can open. `path` uses `[param]` for each route param. */

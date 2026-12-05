@@ -23,8 +23,9 @@ import {
 import type {
   FormResetOptions,
   FormState,
+  FormMethod,
+  FormSubmitResult,
   FormToolOptions,
-  FormToolOutcome,
   VoidActionError,
 } from 'void/pages-client';
 import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
@@ -34,7 +35,7 @@ type SubmitPayload = {
   method: string;
   snapshot: Record<string, unknown>;
   dispatchData: Record<string, unknown>;
-  /** Set for a submission an agent started through the form tool. */
+  /** Set for a submission started with `submit()`, which resolves with its result. */
   settle?: (outcome: SubmissionOutcome) => void;
   fail?: (error: unknown) => void;
 };
@@ -326,6 +327,22 @@ export function useForm(
     [dispatchAction],
   );
 
+  const submit = useCallback(
+    (method: FormMethod = 'post') =>
+      new Promise<FormSubmitResult>((resolve, reject) => {
+        startTransition(() => {
+          dispatchAction({
+            method: method.toUpperCase(),
+            snapshot: cloneFormValue(dataRef.current),
+            dispatchData: dataRef.current,
+            settle: (next) => resolve(toSubmitResult(next)),
+            fail: reject,
+          });
+        });
+      }),
+    [dispatchAction],
+  );
+
   const tool = options?.tool;
   const toolKey = tool
     ? JSON.stringify([
@@ -364,21 +381,10 @@ export function useForm(
             latestToolState.current.setData(field, cloneFormValue(value));
           }
         },
-        submit: (method) =>
-          new Promise<FormToolOutcome>((resolve, reject) => {
-            startTransition(() => {
-              dispatchAction({
-                method: method.toUpperCase(),
-                snapshot: cloneFormValue(dataRef.current),
-                dispatchData: dataRef.current,
-                settle: (next) => resolve(toToolOutcome(next)),
-                fail: reject,
-              });
-            });
-          }),
+        submit,
       },
     );
-  }, [toolKey, dispatchAction, initialDefaults]);
+  }, [toolKey, submit, initialDefaults]);
 
   const post = useMemo(() => dispatchMethodAction('POST'), [dispatchMethodAction]);
   const put = useMemo(() => dispatchMethodAction('PUT'), [dispatchMethodAction]);
@@ -394,6 +400,7 @@ export function useForm(
     hasChanges,
     wasSuccessful,
     recentlySuccessful,
+    submit,
     post,
     put,
     patch,
@@ -405,7 +412,7 @@ export function useForm(
   };
 }
 
-function toToolOutcome(outcome: SubmissionOutcome): FormToolOutcome {
+function toSubmitResult(outcome: SubmissionOutcome): FormSubmitResult {
   switch (outcome.status) {
     case 'success':
       return { status: 'success' };
