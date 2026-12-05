@@ -2294,6 +2294,30 @@ describe('existing Cloudflare site handoff', () => {
     expect(publishes).toEqual([[`${live}@100`, `${next}@0`], [`${next}@100`]]);
   });
 
+  it.each([undefined, 35])(
+    'passes the effective readiness budget to a static deploy (CLI %s)',
+    async (readinessAttempts) => {
+      const root = site();
+      mkdirSync(join(root, 'dist'));
+      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+      writeFileSync(
+        join(root, 'void.json'),
+        JSON.stringify({ deploy: { cloudflare: { readinessAttempts: 40 } } }),
+      );
+      const { deps } = harness({});
+      const activate = vi.spyOn(deps, 'activateVersion');
+      await runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', dir: 'dist', readinessAttempts },
+        silentCliLog,
+        deps,
+      );
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ readinessAttempts: readinessAttempts ?? 40 }),
+      );
+    },
+  );
+
   it('uses the project Cloudflare deploy mode on subsequent plain deploys', async () => {
     const root = site();
     const configPath = join(root, 'wrangler.jsonc');

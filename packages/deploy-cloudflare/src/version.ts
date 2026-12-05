@@ -3357,8 +3357,6 @@ async function verifyReadinessStagingOwner(
   return { ok: true, previousDeploymentId: owner.deploymentId };
 }
 
-type ReadinessProbeBody = { ready?: unknown; versionId?: unknown };
-
 type ReadinessProbeResult =
   | { status: 'ready' }
   | { status: 'access-denied' }
@@ -3366,9 +3364,9 @@ type ReadinessProbeResult =
 
 function formatReadinessProbeValue(value: unknown): string {
   if (typeof value === 'string') {
-    return value;
+    return JSON.stringify(value.slice(0, 128));
   }
-  return value === undefined ? 'undefined' : JSON.stringify(value);
+  return value === null || typeof value !== 'object' ? String(value) : '[invalid]';
 }
 
 async function probeReadiness(
@@ -3395,12 +3393,13 @@ async function probeReadiness(
     return { status: 'failed' };
   }
   const deadline = Date.now() + timeoutMs;
-  let lastReply: string | undefined;
+  const history: Array<string> = [];
   for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       break;
     }
+    let reply: string;
     let response: Response | undefined;
     try {
       response = await fetcher(url, {
@@ -3417,35 +3416,34 @@ async function probeReadiness(
         signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining))),
       });
       if (response.ok) {
-        let body: ReadinessProbeBody | undefined;
-        try {
-          body = await response.json<ReadinessProbeBody>();
-        } catch {
-          lastReply = `Last readiness reply from ${url}: HTTP ${response.status} (invalid JSON body).`;
-        }
-        if (body !== undefined) {
+        const body = await response.json<unknown>().catch(() => undefined);
+        if (isRecord(body)) {
           if (
             body.ready === true &&
             (expectedVersionId === undefined || body.versionId === expectedVersionId)
           ) {
             return { status: 'ready' };
           }
-          const expectedNote =
-            expectedVersionId !== undefined ? ` (expected versionId ${expectedVersionId})` : '';
-          lastReply = `Last readiness reply from ${url}: HTTP ${response.status} (ready=${formatReadinessProbeValue(body.ready)}, versionId=${formatReadinessProbeValue(body.versionId)})${expectedNote}.`;
+          reply = `HTTP ${response.status} (ready=${formatReadinessProbeValue(body.ready)}, versionId=${formatReadinessProbeValue(body.versionId)})`;
+        } else {
+          reply = `HTTP ${response.status} (invalid readiness body)`;
         }
       } else if (await isCloudflareAccessDenial(response)) {
         return { status: 'access-denied' };
       } else {
-        lastReply = `Last readiness reply from ${url}: HTTP ${response.status}.`;
+        reply = `HTTP ${response.status}`;
       }
     } catch (error) {
       // Preview propagation is eventually consistent; retry below.
-      lastReply = `Last readiness probe to ${url} failed: ${error instanceof Error ? error.message : String(error)}.`;
+      reply = `Request failed: ${formatReadinessProbeValue(error instanceof Error ? error.message : String(error))}`;
     } finally {
       if (response && !response.bodyUsed) {
         await response.body?.cancel().catch(() => {});
       }
+    }
+    history.push(`  ${attempt + 1}. ${reply}`);
+    if (history.length > 10) {
+      history.shift();
     }
     if (attempt + 1 < attempts) {
       const waitMs = Math.min(250 * 2 ** attempt, 2000, deadline - Date.now());
@@ -3454,7 +3452,14 @@ async function probeReadiness(
       }
     }
   }
-  return { status: 'failed', ...(lastReply ? { diagnostic: lastReply } : {}) };
+  const expected =
+    expectedVersionId === undefined ? '' : ` (expected versionId ${expectedVersionId})`;
+  return {
+    status: 'failed',
+    ...(history.length && {
+      diagnostic: `Readiness probes to ${url}${expected}:\n${history.join('\n')}`,
+    }),
+  };
 }
 
 /**

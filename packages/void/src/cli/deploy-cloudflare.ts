@@ -129,7 +129,7 @@ export async function runCloudflareDeploy(
     }
     return runCloudflareStaticDeploy(
       root,
-      { ...options, atomic },
+      { ...options, atomic, readinessAttempts },
       voidConfig,
       staticPreset,
       cliLog,

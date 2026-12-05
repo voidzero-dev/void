@@ -978,7 +978,7 @@ function validateConfigObject(obj: unknown): VoidConfig {
       if (
         cloudflareDeploy.readinessAttempts !== undefined &&
         (typeof cloudflareDeploy.readinessAttempts !== 'number' ||
-          !Number.isInteger(cloudflareDeploy.readinessAttempts) ||
+          !Number.isSafeInteger(cloudflareDeploy.readinessAttempts) ||
           cloudflareDeploy.readinessAttempts < 1)
       ) {
         throw new Error(
