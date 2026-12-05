@@ -13,5 +13,5 @@
     "types": ["void/env"],
     "allowImportingTsExtensions": true
   },
-  "include": ["pages", "routes", "durable-objects"]
+  "include": ["pages", "routes", "durable-objects", "crons", "queues", "workflows"]
 }

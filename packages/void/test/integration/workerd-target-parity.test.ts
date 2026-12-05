@@ -1,8 +1,8 @@
 /**
  * `vp dev` runs a `target: "workerd"` app on Miniflare. The build runs on standalone workerd,
- * which `vp preview` serves. KV, R2, static files and what a Worker learns about its client come
- * from different code on each side, and Cloudflare keeps only Miniflare in step with its
- * platform. This test is what tells when the two sides drift apart.
+ * which `vp preview` serves. KV, R2, queues, Workflows, static files and what a Worker learns
+ * about its client come from different code on each side, and Cloudflare keeps only Miniflare in
+ * step with its platform. This test is what tells when the two sides drift apart.
  *
  * Every request goes to both servers, and `differences()` names all that differs between the two
  * answers: the status, each header and the body. A test expects either no difference, or exactly
@@ -22,6 +22,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -36,11 +37,12 @@ import type { IsolatedPlayground, StartedServer } from '../../../../test/integra
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
 /**
- * Routes added to the copy of the app. The app's own routes use KV and R2 in the simplest way;
- * these use the options of `void/kv` and `void/storage`, and report what a Worker sees of a
- * request and whether it reaches an address.
+ * Files added to the copy of the app. The app's own routes use KV and R2 in the simplest way;
+ * these routes use the options of `void/kv` and `void/storage`, and report what a Worker sees
+ * of a request, whether it reaches an address, and all that an instance of a Workflow says about
+ * itself.
  */
-const ROUTES: Record<string, string> = {
+const FILES: Record<string, string> = {
   'routes/api/parity/kv.ts': `import { defineHandler } from 'void';
 import { kv } from 'void/kv';
 
@@ -150,6 +152,28 @@ export const GET = defineHandler(async (c) => {
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+});
+`,
+  'workflows/parity.ts': `import { defineWorkflow } from 'void/workflows';
+
+export default defineWorkflow({
+  async run(event, step) {
+    const answer = await step.do('multiply', async () => 6 * 7);
+    return { answer, name: event.workflowName, event: Object.keys(event).sort() };
+  },
+});
+`,
+  'routes/api/parity/workflow.ts': `import { defineHandler } from 'void';
+import Parity from '../../../workflows/parity.ts';
+
+export const POST = defineHandler(async (c) => {
+  const instance = await Parity.create({ id: c.req.query('id') });
+  return { id: instance.id };
+});
+
+export const GET = defineHandler(async (c) => {
+  const instance = await Parity.get(c.req.query('id') ?? '');
+  return instance.status();
 });
 `,
 };
@@ -311,6 +335,27 @@ describe('vp dev and vp preview of target workerd', () => {
     return differences(answers.dev, answers.workerd);
   }
 
+  /**
+   * Asks both servers again until `done` accepts the JSON of each answer: a queue and a Workflow
+   * do their work after the request that started it. Returns the last two answers.
+   */
+  async function eventually(
+    request: Sent,
+    done: (json: Record<string, unknown>) => boolean,
+  ): Promise<{ dev: Answer; workerd: Answer }> {
+    const settled = (answer: Answer) =>
+      typeof answer.json === 'object' &&
+      answer.json !== null &&
+      done(answer.json as Record<string, unknown>);
+    const deadline = Date.now() + 20_000;
+    let answers = await both(request);
+    while (!(settled(answers.dev) && settled(answers.workerd)) && Date.now() < deadline) {
+      await delay(100);
+      answers = await both(request);
+    }
+    return answers;
+  }
+
   /** Expects both servers to give one answer to a request, and returns it. */
   async function same(request: Sent): Promise<Answer> {
     const answers = await both(request);
@@ -323,7 +368,7 @@ describe('vp dev and vp preview of target workerd', () => {
 
   beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    for (const [path, content] of Object.entries(ROUTES)) {
+    for (const [path, content] of Object.entries(FILES)) {
       write(playground.root, path, content);
     }
     const built = spawn.sync('vp', ['build'], {
@@ -673,5 +718,90 @@ describe('vp dev and vp preview of target workerd', () => {
     } finally {
       local.close();
     }
+  });
+
+  it('deliver a job to the consumer of its queue the same, and again when it asks for a retry', async () => {
+    expect((await same({ path: '/api/jobs/parity-first' })).json).toEqual({
+      id: 'parity-first',
+      done: false,
+    });
+    for (const [id, query] of [
+      ['parity-first', ''],
+      ['parity-again', '?retryAfter=1'],
+    ]) {
+      expect((await same({ method: 'POST', path: `/api/jobs/${id}${query}` })).json).toEqual({
+        id,
+        queued: true,
+      });
+    }
+    for (const [id, attempts] of [
+      ['parity-first', 1],
+      // The consumer asked for a retry of this job at its first delivery.
+      ['parity-again', 2],
+    ] as const) {
+      const answers = await eventually({ path: `/api/jobs/${id}` }, (job) => job.done === true);
+      expect(answers.workerd.json, id).toEqual({
+        id,
+        done: true,
+        attempts,
+        processedAt: expect.any(Number),
+      });
+      // Each side processed the job at a time of its own, which can be the same millisecond.
+      const { 'body.processedAt': _processedAt, ...others } = differences(
+        answers.dev,
+        answers.workerd,
+      );
+      expect(others, id).toEqual({});
+    }
+  });
+
+  it('run a Workflow to the same end, under another name', async () => {
+    const path = '/api/parity/workflow?id=parity-1';
+    expect((await same({ method: 'POST', path })).json).toEqual({ id: 'parity-1' });
+    const answers = await eventually({ path }, (instance) => instance.status === 'complete');
+    expect(answers.workerd.json).toEqual({
+      status: 'complete',
+      output: {
+        answer: 42,
+        name: 'WORKFLOW_PARITY',
+        event: ['instanceId', 'payload', 'timestamp', 'workflowName'],
+      },
+    });
+    expect(differences(answers.dev, answers.workerd)).toEqual({
+      // A Workflow sees its name. Dev names it as a build for Cloudflare does, after the Worker
+      // and the file. A build for workerd names it after its binding, so that workerd keeps
+      // its instances in one place when the app gets another name.
+      'body.output.name': {
+        dev: expect.stringMatching(/^playground-workerd-app-.+_parity$/),
+        workerd: 'WORKFLOW_PARITY',
+      },
+      // Miniflare adds the output of each step to what an instance says about itself.
+      'body.__LOCAL_DEV_STEP_OUTPUTS': { dev: [42], workerd: undefined },
+    });
+  });
+
+  it('run a cron job in dev when its trigger is called, and on workerd when its minute begins', async () => {
+    const heartbeats = async (server: StartedServer) =>
+      (await send(server, { path: '/api/counter/heartbeat' })).json;
+    // No schedule runs in dev.
+    expect(await heartbeats(dev)).toEqual({ name: 'heartbeat', count: 0 });
+    const answers = await both({
+      method: 'POST',
+      path: '/__void/scheduled',
+      headers: {
+        'content-type': 'application/json',
+        'x-void-dev-trigger': readFileSync(
+          join(playground.root, '.void/dev-trigger-token'),
+          'utf8',
+        ).trim(),
+      },
+      body: JSON.stringify({ cron: '* * * * *', scheduledTime: Date.now() }),
+    });
+    // A job runs in dev when this trigger of the dev server is called.
+    expect(answers.dev).toMatchObject({ status: 200, json: { ok: true } });
+    expect(await heartbeats(dev)).toEqual({ name: 'heartbeat', count: 1 });
+    // A build refuses the trigger of the dev server. workerd runs each job when its minute
+    // begins, which `workerd-target-events.test.ts` waits for.
+    expect(answers.workerd).toMatchObject({ status: 401, json: { error: 'unauthorized' } });
   });
 });

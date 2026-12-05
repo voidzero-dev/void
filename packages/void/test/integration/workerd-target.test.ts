@@ -11,6 +11,7 @@ import {
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -70,10 +71,18 @@ describe('playground/workerd-app build', () => {
     const config = readJson(join(output, 'wrangler.json'));
     expect(config).not.toHaveProperty('rules');
     expect(config).toMatchObject({
-      // workerd keeps data under these three: they do not follow the app's Cloudflare config.
+      // workerd keeps data under these four: they do not follow the app's Cloudflare config.
       name: 'app',
       kv_namespaces: [{ binding: 'KV', id: 'KV' }],
       r2_buckets: [{ binding: 'STORAGE', bucket_name: 'STORAGE' }],
+      workflows: [
+        { name: 'WORKFLOW_GREET', binding: 'WORKFLOW_GREET', class_name: 'GreetWorkflow' },
+      ],
+      triggers: { crons: ['* * * * *'] },
+      queues: {
+        producers: [{ queue: 'jobs', binding: 'QUEUE_JOBS' }],
+        consumers: [{ queue: 'jobs', max_batch_timeout: 1 }],
+      },
       main: 'worker/index.js',
       no_bundle: true,
       compatibility_date: '2026-03-24',
@@ -95,6 +104,9 @@ describe('playground/workerd-app build', () => {
       'migrations',
       'kv_namespaces',
       'r2_buckets',
+      'triggers',
+      'queues',
+      'workflows',
     ]);
 
     // workerd loads every module file below the directory of `main` into the Worker.
@@ -124,8 +136,10 @@ describe('playground/workerd-app build', () => {
       kv_namespaces: [{ binding: 'KV', id: 'local' }],
       r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
     });
-    // The name of the package, as a Worker on Cloudflare may be called.
+    // The name of the package, as a Worker on Cloudflare may be called. Its Workflows have it
+    // in their names.
     expect(built.name).toMatch(/^playground-workerd-app-/);
+    expect(built.workflows).toMatchObject([{ name: `${String(built.name)}_greet` }]);
     expect(readFileSync(join(output, 'worker/index.js'))).toEqual(
       readFileSync(join(playground.root, 'dist/ssr/index.js')),
     );
@@ -312,16 +326,35 @@ describe('playground/workerd-app build', () => {
           body: 'kept object',
         })
       ).text();
+      // An instance of a Workflow that sleeps until long after this test.
+      const created = await fetch(`${base}/api/greetings`, {
+        method: 'POST',
+        ...json({ name: 'kept', seconds: 3600 }),
+      });
+      const { id } = await created.json<{ id: string }>();
+      const greeting = async () => {
+        const response = await fetch(`${base}/api/greetings/${id}`);
+        return { status: response.status, body: await response.json<{ status?: string }>() };
+      };
+      const sleeping = { status: 200, body: { id, status: 'waiting', output: null } };
+      // The instance sleeps once it has run its first step.
+      for (let tries = 0; (await greeting()).body.status !== 'waiting' && tries < 50; tries++) {
+        await delay(100);
+      }
+      expect(await greeting()).toEqual(sleeping);
 
       expect(await stop()).toBe(0);
       // workerd keeps its state next to the config it was given.
       const state = join(output, '.wrangler/state/workerd');
       const stored = readdirSync(state).sort();
-      expect(stored).toEqual(expect.arrayContaining(['kv', 'r2', 'app-CounterDurableObject']));
+      expect(stored).toEqual(
+        expect.arrayContaining(['kv', 'r2', 'app-CounterDurableObject', 'workflows']),
+      );
 
       // The app gets a name and resources on Cloudflare, as when it is also deployed there.
-      // workerd keeps data under the name of a Worker, the id of a KV namespace and the name
-      // of a bucket, so data that followed these would be gone after this build.
+      // workerd keeps data under the name of a Worker, the id of a KV namespace, the name of a
+      // bucket and the name of a Workflow, which a build starts with the name of the Worker. So
+      // data that followed these would be gone after this build.
       const cloudflare = {
         name: 'workerd-app-on-cloudflare',
         kv_namespaces: [{ binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' }],
@@ -334,9 +367,12 @@ describe('playground/workerd-app build', () => {
       const before = readJson(join(output, 'wrangler.json'));
       const rebuilt = build(playground.root);
       expect(rebuilt.status, rebuilt.output).toBe(0);
-      expect(readJson(join(playground.root, 'dist/ssr/wrangler.json'))).toMatchObject(cloudflare);
+      expect(readJson(join(playground.root, 'dist/ssr/wrangler.json'))).toMatchObject({
+        ...cloudflare,
+        workflows: [{ name: 'workerd-app-on-cloudflare_greet', binding: 'WORKFLOW_GREET' }],
+      });
       const after = readJson(join(output, 'wrangler.json'));
-      for (const field of ['name', 'kv_namespaces', 'r2_buckets']) {
+      for (const field of ['name', 'kv_namespaces', 'r2_buckets', 'workflows']) {
         expect(after[field], field).toEqual(before[field]);
       }
       expect(readdirSync(state).sort()).toEqual(stored);
@@ -355,6 +391,8 @@ describe('playground/workerd-app build', () => {
       const object = await fetch(`${base}/api/files/kept.txt`);
       expect(object.status).toBe(200);
       expect(await object.text()).toBe('kept object');
+      // workerd does not find an instance of a Workflow that has got another name.
+      expect(await greeting()).toEqual(sleeping);
 
       expect(await stop()).toBe(0);
     });
@@ -526,15 +564,25 @@ describe('target workerd with a feature it does not support', () => {
       `static: output: "static" requires target: "cloudflare", "node", "bun" or "deno". It is not available with target: 'workerd'.`,
     ],
     [
-      'a cron job, which adds a config field that workerd is not given',
+      'a CPU limit, which adds a config field that workerd is not given',
       'playground/workerd-app',
       (root) =>
         write(
           root,
-          'crons/heartbeat.ts',
-          "import { defineScheduled } from 'void';\n\nexport const cron = '* * * * *';\n\nexport default defineScheduled(async () => {});\n",
+          'void.config.ts',
+          "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24', limits: { cpu_ms: 50 } },\n});\n",
         ),
-      `workerd: the Worker config field "triggers" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    ],
+    [
+      'a queue setting that workerd does not read',
+      'playground/workerd-app',
+      (root) =>
+        configure(
+          root,
+          "cloudflare: { queues: { producers: [{ queue: 'audit', binding: 'AUDIT', delivery_delay: 60 }] } },",
+        ),
+      `workerd: the Worker config field "queues.producers.delivery_delay" requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
     [
       'a framework whose Worker Void wraps',

@@ -18,6 +18,7 @@ import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
   findWorkerdServerEnvKeyProblems,
+  findWorkerdWorkflowNameProblems,
   unsupportedWorkerdFieldsMessage,
   WORKERD_ASSETS_DIR,
   WORKERD_OUTPUT_DIR,
@@ -62,9 +63,9 @@ function unavailable(subject: string, plural = false): string {
  * has the output that the target rearranges. It reads each server env value from an environment
  * variable that it names after the value, so a name it cannot use is a problem too.
  *
- * A feature that adds a field to the built Worker config (cron triggers, queues, Workers AI and
- * others) is refused later, by `deriveWorkerdConfig`. Email is checked here because a build
- * adds no field for it.
+ * A feature that adds a field to the built Worker config that workerd is not given (Workers AI,
+ * Browser Run, a Sandbox and others) is refused later, by `deriveWorkerdConfig`. Email is
+ * checked here because a build adds no field for it.
  */
 export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array<string> {
   const problems: Array<string> = [];
@@ -154,7 +155,8 @@ export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Ar
 
 /**
  * The reasons a build for `target: "workerd"` will fail, in the sentences of the build's errors.
- * Pass the dev server's Worker config to include the fields that the build would refuse.
+ * Pass the dev server's Worker config to include the fields that the build would refuse, and the
+ * Workflows that it could not name: the dev server binds the Workflows that a build binds.
  */
 export function findWorkerdBuildProblems(
   facts: WorkerdTargetFacts,
@@ -164,6 +166,9 @@ export function findWorkerdBuildProblems(
   const fields = dev ? findWorkerdUnsupportedDevFields(dev) : [];
   if (fields.length > 0) {
     problems.push(unsupportedWorkerdFieldsMessage(fields));
+  }
+  if (dev) {
+    problems.push(...findWorkerdWorkflowNameProblems(dev.config));
   }
   return problems;
 }
@@ -224,7 +229,7 @@ function copyFiles(source: string, destination: string, skip?: ReadonlySet<strin
  *     wrangler.json   derived from the build's `wrangler.json`
  *     worker/         the Worker modules
  *     assets/         the static assets
- *     .wrangler/      written by workerd: Durable Object, KV and R2 data
+ *     .wrangler/      written by workerd: the data of the app
  *
  * workerd loads every module file below the directory of `main` into the Worker, so the assets
  * must not sit below `worker/`. A rebuild replaces the three entries above and nothing else.

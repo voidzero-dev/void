@@ -3,6 +3,7 @@ import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
   findWorkerdServerEnvKeyProblems,
+  findWorkerdWorkflowNameProblems,
   unsupportedWorkerdFieldsMessage,
   workerdServerEnvKeys,
   workerdServerEnvVariable,
@@ -133,9 +134,197 @@ describe('deriveWorkerdConfig', () => {
         ...minimal,
         kv_namespaces: [{ id: 'cache-id' }, 'KV'],
         r2_buckets: 'files',
+        workflows: [{ name: 'my-app_greet', class_name: 'GreetWorkflow' }, 'greet'],
       });
       expect(derived.kv_namespaces).toEqual([{ id: 'cache-id' }, 'KV']);
       expect(derived.r2_buckets).toBe('files');
+      expect(derived.workflows).toEqual([
+        { name: 'my-app_greet', class_name: 'GreetWorkflow' },
+        'greet',
+      ]);
+    });
+
+    it('names each Workflow after its binding, not after the Worker on Cloudflare', () => {
+      const workflow = { binding: 'WORKFLOW_GREET', class_name: 'GreetWorkflow' };
+      // workerd keeps the instances of a Workflow under its name.
+      for (const name of [
+        // What a build writes: the name of the Worker, then the name of the file.
+        'my-app_greet',
+        'renamed-for-cloudflare_greet',
+        // What `cloudflare.workflows` sets, to use a Workflow that the account already has.
+        'greet-production',
+      ]) {
+        expect(
+          deriveWorkerdConfig({ ...minimal, workflows: [{ name, ...workflow }] }).workflows,
+        ).toEqual([{ name: 'WORKFLOW_GREET', ...workflow }]);
+      }
+    });
+
+    it('keeps the Workflows apart and their other keys, in the order of the config', () => {
+      const derived = deriveWorkerdConfig({
+        ...minimal,
+        workflows: [
+          { binding: 'WORKFLOW_GREET', name: 'app_greet', class_name: 'GreetWorkflow' },
+          { class_name: 'ImportWorkflow', limits: { steps: 2000 }, binding: 'WORKFLOW_IMPORT' },
+        ],
+      });
+      expect(JSON.stringify(derived.workflows)).toBe(
+        JSON.stringify([
+          { binding: 'WORKFLOW_GREET', name: 'WORKFLOW_GREET', class_name: 'GreetWorkflow' },
+          {
+            class_name: 'ImportWorkflow',
+            limits: { steps: 2000 },
+            binding: 'WORKFLOW_IMPORT',
+            name: 'WORKFLOW_IMPORT',
+          },
+        ]),
+      );
+    });
+
+    it.each([
+      ['longer than 64 characters', `WORKFLOW_${'A'.repeat(56)}`],
+      ['with a character that no Workflow name has', 'WORKFLOW_$GREET'],
+    ])('fails on a binding %s, which workerd refuses as a name', (_title, binding) => {
+      expect(() =>
+        deriveWorkerdConfig({
+          ...minimal,
+          workflows: [{ name: 'my-app_greet', binding, class_name: 'GreetWorkflow' }],
+        }),
+      ).toThrow(
+        `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding "${binding}". workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
+      );
+    });
+  });
+
+  describe('cron triggers, queues and Workflows', () => {
+    const triggers = { crons: ['* * * * *', '0 3 * * 1'] };
+    const queues = {
+      producers: [
+        { queue: 'jobs', binding: 'QUEUE_JOBS' },
+        { queue: 'mail', binding: 'QUEUE_MAIL', remote: false },
+      ],
+      consumers: [
+        {
+          queue: 'jobs',
+          max_batch_size: 5,
+          max_batch_timeout: 1,
+          max_concurrency: 2,
+          max_retries: 3,
+          retry_delay: 1,
+        },
+        { queue: 'mail', dead_letter_queue: 'mail-failed' },
+      ],
+    };
+    const workflows = [
+      {
+        name: 'my-app_greet',
+        binding: 'WORKFLOW_GREET',
+        class_name: 'GreetWorkflow',
+        limits: { steps: 2000 },
+        concurrency: 10,
+        default_retention: { success_retention: '1 day', error_retention: 86_400_000 },
+        jurisdiction: 'eu',
+      },
+    ];
+
+    it('writes them after the other fields, with every key that workerd reads', () => {
+      const derived = deriveWorkerdConfig({ ...built, workflows, queues, triggers }, ['API_TOKEN']);
+      expect(Object.keys(derived).slice(-5)).toEqual([
+        'r2_buckets',
+        'triggers',
+        'queues',
+        'workflows',
+        'secrets_store_secrets',
+      ]);
+      expect(derived.triggers).toEqual(triggers);
+      expect(derived.queues).toEqual(queues);
+      expect(derived.workflows).toEqual([{ ...workflows[0], name: 'WORKFLOW_GREET' }]);
+    });
+
+    it('shares no object with the config it reads', () => {
+      const input = structuredClone({ ...minimal, triggers, queues, workflows });
+      const derived = deriveWorkerdConfig(input);
+      (derived.triggers as typeof triggers).crons.push('changed');
+      (derived.queues as typeof queues).consumers[0].queue = 'changed';
+      (derived.workflows as typeof workflows)[0].limits.steps = 1;
+      expect(input).toEqual({ ...minimal, triggers, queues, workflows });
+    });
+
+    it.each<[string, Record<string, unknown>, Array<string>]>([
+      ['triggers', { triggers: { crons: [], timezone: 'UTC' } }, ['triggers.timezone']],
+      ['queues', { queues: { producers: [], pull: [] } }, ['queues.pull']],
+      [
+        'a queue producer',
+        { queues: { producers: [{ queue: 'jobs', binding: 'JOBS', delivery_delay: 60 }] } },
+        ['queues.producers.delivery_delay'],
+      ],
+      [
+        'a queue consumer',
+        { queues: { consumers: [{ queue: 'jobs', type: 'worker', visibility_timeout_ms: 100 }] } },
+        ['queues.consumers.type', 'queues.consumers.visibility_timeout_ms'],
+      ],
+      [
+        // workerd reads these two keys, and then does not start.
+        'a Workflow',
+        {
+          workflows: [
+            {
+              ...workflows[0],
+              script_name: 'other-worker',
+              schedules: ['0 * * * *'],
+              remote: true,
+            },
+          ],
+        },
+        ['workflows.script_name', 'workflows.schedules', 'workflows.remote'],
+      ],
+      [
+        'the limits of a Workflow',
+        { workflows: [{ ...workflows[0], limits: { steps: 5, cpu_ms: 50 } }] },
+        ['workflows.limits.cpu_ms'],
+      ],
+      [
+        'the retention of a Workflow',
+        { workflows: [{ ...workflows[0], default_retention: { retention: '1 day' } }] },
+        ['workflows.default_retention.retention'],
+      ],
+    ])('fails on a key of %s that workerd does not read', (_title, fields, names) => {
+      expect(findUnsupportedWorkerdFields({ ...minimal, ...fields })).toEqual(names);
+      expect(() => deriveWorkerdConfig({ ...minimal, ...fields })).toThrow(
+        unsupportedWorkerdFieldsMessage(names),
+      );
+    });
+
+    it('names a key once that several entries of a list have, after the list', () => {
+      expect(
+        findUnsupportedWorkerdFields({
+          ...minimal,
+          queues: {
+            consumers: [
+              { queue: 'jobs', visibility_timeout_ms: 100 },
+              { queue: 'mail' },
+              { queue: 'audit', visibility_timeout_ms: 200, type: 'http_pull' },
+            ],
+          },
+        }),
+      ).toEqual(['queues.consumers.visibility_timeout_ms', 'queues.consumers.type']);
+    });
+
+    it('treats a key without a value as absent', () => {
+      const derived = deriveWorkerdConfig({
+        ...minimal,
+        triggers: { crons: ['* * * * *'], timezone: undefined },
+        queues: { consumers: [{ queue: 'jobs', visibility_timeout_ms: undefined }] },
+        workflows: [{ ...workflows[0], script_name: undefined }],
+      });
+      expect(derived.queues).toEqual({ consumers: [{ queue: 'jobs' }] });
+      expect(derived.workflows).toEqual([{ ...workflows[0], name: 'WORKFLOW_GREET' }]);
+    });
+
+    it('leaves a value of another shape to workerd, which refuses it', () => {
+      const fields = { triggers: ['* * * * *'], queues: 'jobs', workflows: 'greet' };
+      expect(findUnsupportedWorkerdFields({ ...minimal, ...fields })).toEqual([]);
+      expect(deriveWorkerdConfig({ ...minimal, ...fields })).toMatchObject(fields);
     });
   });
 
@@ -344,15 +533,15 @@ describe('deriveWorkerdConfig', () => {
 
   it.each([
     ['d1_databases', [{ binding: 'DB', database_name: 'default', database_id: 'local' }]],
-    ['queues', { producers: [{ queue: 'jobs', binding: 'JOBS' }] }],
-    ['triggers', { crons: ['* * * * *'] }],
-    ['workflows', [{ binding: 'FLOW', name: 'flow', class_name: 'Flow' }]],
     ['ai', { binding: 'AI' }],
     ['browser', { binding: 'BROWSER' }],
     ['send_email', [{ name: 'SEND_EMAIL' }]],
     ['containers', [{ class_name: 'SandboxV1' }]],
     ['version_metadata', { binding: '__VOID_VERSION_METADATA' }],
     ['limits', { cpu_ms: 50 }],
+    // workerd reads these two, but nothing has checked what it does with them.
+    ['exports', { GreetWorkflow: { type: 'workflow' } }],
+    ['ratelimits', [{ name: 'LIMITER', namespace_id: '1' }]],
     ['$schema', 'node_modules/wrangler/config-schema.json'],
     ['not_a_wrangler_field', true],
   ])('fails on %s, which no list classifies', (field, value) => {
@@ -367,12 +556,13 @@ describe('deriveWorkerdConfig', () => {
         ...minimal,
         d1_databases: [{ binding: 'DB' }],
         account_id: '0123456789abcdef',
-        triggers: { crons: ['0 * * * *'] },
+        limits: { cpu_ms: 50 },
         rules: [{ type: 'Text', globs: ['**/*.md'] }],
         assets: { binding: 'ASSETS', jurisdiction: 'eu' },
+        queues: { consumers: [{ queue: 'jobs', visibility_timeout_ms: 1000 }] },
       }),
     ).toThrow(
-      `workerd: the Worker config fields "d1_databases", "triggers", "rules", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
+      `workerd: the Worker config fields "d1_databases", "limits", "rules", "assets.jurisdiction", "queues.consumers.visibility_timeout_ms" require target: "cloudflare". They are not available with target: 'workerd'.`,
     );
   });
 
@@ -404,12 +594,19 @@ describe('findUnsupportedWorkerdFields', () => {
       ...minimal,
       d1_databases: [{ binding: 'DB' }],
       account_id: '0123456789abcdef',
-      triggers: { crons: ['0 * * * *'] },
+      limits: { cpu_ms: 50 },
       rules: [{ type: 'Text', globs: ['**/*.md'] }],
       assets: { binding: 'ASSETS', jurisdiction: 'eu', html_handling: undefined },
       secrets: undefined,
+      workflows: [{ binding: 'FLOW', name: 'flow', class_name: 'Flow', schedules: ['0 * * * *'] }],
     };
-    const fields = ['d1_databases', 'triggers', 'rules', 'assets.jurisdiction'];
+    const fields = [
+      'd1_databases',
+      'limits',
+      'rules',
+      'assets.jurisdiction',
+      'workflows.schedules',
+    ];
     expect(findUnsupportedWorkerdFields(config)).toEqual(fields);
     expect(() => deriveWorkerdConfig(config)).toThrow(unsupportedWorkerdFieldsMessage(fields));
   });
@@ -489,13 +686,51 @@ describe('findWorkerdServerEnvKeyProblems', () => {
   });
 });
 
+describe('findWorkerdWorkflowNameProblems', () => {
+  const workflow = (binding: unknown) => ({ name: 'app_greet', binding, class_name: 'Greet' });
+
+  it('finds nothing in bindings that workerd accepts as the name of a Workflow', () => {
+    expect(findWorkerdWorkflowNameProblems({})).toEqual([]);
+    expect(findWorkerdWorkflowNameProblems({ workflows: [] })).toEqual([]);
+    expect(
+      findWorkerdWorkflowNameProblems({
+        workflows: [
+          workflow('WORKFLOW_GREET'),
+          workflow('workflow-greet'),
+          workflow('_2'),
+          // The longest name that workerd starts with.
+          workflow(`WORKFLOW_${'A'.repeat(55)}`),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it('names each binding that workerd refuses as a name', () => {
+    const tooLong = `WORKFLOW_${'A'.repeat(56)}`;
+    const problems = findWorkerdWorkflowNameProblems({
+      workflows: [workflow('WORKFLOW_GREET'), workflow(tooLong), workflow('-greet'), workflow('')],
+    });
+    expect(problems).toHaveLength(3);
+    expect(problems[0]).toContain(`the Workflow with the binding "${tooLong}"`);
+    expect(problems[1]).toContain('the Workflow with the binding "-greet"');
+    expect(problems[2]).toContain('the Workflow with the binding ""');
+  });
+
+  it('leaves what is not a Workflow with a binding to workerd', () => {
+    expect(findWorkerdWorkflowNameProblems({ workflows: 'greet' })).toEqual([]);
+    expect(
+      findWorkerdWorkflowNameProblems({ workflows: ['greet', workflow(undefined), workflow(1)] }),
+    ).toEqual([]);
+  });
+});
+
 describe('unsupportedWorkerdFieldsMessage', () => {
   it('names one field or several', () => {
-    expect(unsupportedWorkerdFieldsMessage(['triggers'])).toBe(
-      `workerd: the Worker config field "triggers" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    expect(unsupportedWorkerdFieldsMessage(['limits'])).toBe(
+      `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
     );
-    expect(unsupportedWorkerdFieldsMessage(['triggers', 'assets.jurisdiction'])).toBe(
-      `workerd: the Worker config fields "triggers", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
+    expect(unsupportedWorkerdFieldsMessage(['limits', 'assets.jurisdiction'])).toBe(
+      `workerd: the Worker config fields "limits", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
     );
   });
 });

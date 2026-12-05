@@ -208,10 +208,38 @@ describe('findWorkerdUnsupportedDevFields', () => {
     expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
   });
 
+  it('finds nothing in the dev config of an app with a cron job, a queue and a Workflow', () => {
+    const config = {
+      ...devConfig,
+      triggers: { crons: ['* * * * *'] },
+      queues: {
+        producers: [{ queue: 'jobs', binding: 'QUEUE_JOBS' }],
+        consumers: [{ queue: 'jobs', max_batch_timeout: 1 }],
+      },
+      // In dev as in a build, the name starts with the name of the package.
+      workflows: [{ name: 'my-app_greet', binding: 'WORKFLOW_GREET', class_name: 'GreetWorkflow' }],
+    };
+    expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
+    expect(
+      findWorkerdUnsupportedDevFields(
+        dev(config, { declared: ['triggers', 'queues', 'workflows'] }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('reports the keys of a queue and of a Workflow that workerd does not read', () => {
+    const config = {
+      ...devConfig,
+      queues: { consumers: [{ queue: 'jobs', visibility_timeout_ms: 1000 }] },
+      workflows: [{ name: 'flow', binding: 'FLOW', class_name: 'Flow', schedules: ['0 * * * *'] }],
+    };
+    expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([
+      'queues.consumers.visibility_timeout_ms',
+      'workflows.schedules',
+    ]);
+  });
+
   it.each<[string, unknown]>([
-    ['triggers', { crons: ['* * * * *'] }],
-    ['queues', { producers: [{ queue: 'jobs', binding: 'JOBS' }], consumers: [{ queue: 'jobs' }] }],
-    ['workflows', [{ binding: 'FLOW', name: 'flow', class_name: 'Flow' }]],
     ['ai', { binding: 'AI', remote: true }],
     ['browser', { binding: 'BROWSER' }],
     ['containers', [{ class_name: 'SandboxV1' }]],
@@ -264,18 +292,34 @@ describe('findWorkerdUnsupportedDevFields', () => {
 });
 
 describe('findWorkerdBuildProblems', () => {
-  const cron = { ...devConfig, triggers: { crons: ['* * * * *'] } };
+  const browser = { ...devConfig, browser: { binding: 'BROWSER' } };
 
   it('names the features, then the Worker config fields, as the build does', () => {
     expect(
       findWorkerdBuildProblems(
         { ...supported, usesDatabase: true, hasDatabaseDirectory: true },
-        dev({ ...cron, limits: { cpu_ms: 50 } }),
+        dev({ ...browser, limits: { cpu_ms: 50 } }),
       ),
     ).toEqual([
       `db: void/db and db/ require target: "cloudflare". They are not available with target: 'workerd'.`,
-      `workerd: the Worker config fields "triggers", "limits" require target: "cloudflare". They are not available with target: 'workerd'.`,
+      `workerd: the Worker config fields "browser", "limits" require target: "cloudflare". They are not available with target: 'workerd'.`,
     ]);
+  });
+
+  it('names a Workflow that workerd could not name after its binding, last', () => {
+    const binding = `WORKFLOW_${'A'.repeat(56)}`;
+    const problems = findWorkerdBuildProblems(
+      supported,
+      dev({
+        ...browser,
+        workflows: [{ name: 'my-app_a', binding, class_name: 'AWorkflow' }],
+      }),
+    );
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain('the Worker config field "browser"');
+    expect(problems[1]).toBe(
+      `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding "${binding}". workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
+    );
   });
 
   it('names a server env value that workerd cannot read, which the dev server still serves', () => {
@@ -525,10 +569,10 @@ describe('writeWorkerdOutput', () => {
     write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
     write(
       join(build.workerDir, 'wrangler.json'),
-      JSON.stringify({ ...builtConfig, triggers: { crons: ['* * * * *'] } }),
+      JSON.stringify({ ...builtConfig, limits: { cpu_ms: 50 } }),
     );
     expect(() => writeWorkerdOutput(build.root, build)).toThrow(
-      `workerd: the Worker config field "triggers" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
     );
     expect(files(build.output)).toEqual(before);
   });

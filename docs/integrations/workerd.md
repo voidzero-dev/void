@@ -44,7 +44,7 @@ The build writes `dist/` as for any Void app, and `.void/workerd/` for workerd.
 npx workerd serve --experimental .void/workerd/
 ```
 
-workerd listens on `http://localhost:8787`. Pass `--socket-addr http=127.0.0.1:3000` before the directory to listen elsewhere. The `--experimental` flag is required, because workerd marks static assets, KV, and R2 as experimental.
+workerd listens on `http://localhost:8787`. Pass `--socket-addr http=127.0.0.1:3000` before the directory to listen elsewhere. The `--experimental` flag is required, because workerd marks static assets, KV, R2, cron jobs, queues, and Workflows as experimental.
 
 Ctrl-C stops workerd at once. To let it finish open requests first, send it `SIGTERM`.
 
@@ -64,7 +64,7 @@ Each build replaces `wrangler.json`, `worker/`, and `assets/`.
 
 ## Data
 
-workerd keeps the data of Durable Objects, KV, and R2 in `.void/workerd/.wrangler/`. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data. To keep the data elsewhere, pass `--data-dir <directory>` before the build directory.
+workerd keeps your app's data in `.void/workerd/.wrangler/`: Durable Objects, KV, R2, the messages that wait in a queue, and the instances of your Workflows. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data. To keep the data elsewhere, pass `--data-dir <directory>` before the build directory.
 
 The data stays with your app when you rename the app or add [`cloudflare`](../reference/config.md#cloudflare) settings to `void.config.ts`, such as the ID of a KV namespace.
 
@@ -92,6 +92,15 @@ Three things differ from the Cloudflare target:
 - A server value is available while your app handles a request or an event. It is not available at the top level of a module or in the constructor of a Durable Object class.
 - The name of a server value can have only letters, digits, and underscores, and two names must differ in more than case. The build fails otherwise.
 
+## Cron Jobs, Queues, and Workflows
+
+[Cron jobs](../guide/jobs.md), [queues](../guide/queues.md), and [Workflows](../guide/workflows.md) run in the workerd process that serves your app. No other service takes part.
+
+- **Cron jobs** run on their schedule while workerd runs. When the time of a job passes while workerd is stopped, the job runs once as soon as workerd starts again. To run a job by hand, use the [trigger of the dev server](../guide/jobs.md#local-development): a build has none.
+- **Queued messages** and **Workflow instances** are part of your app's [data](#data). After a restart, workerd delivers the messages that waited, and a Workflow that slept goes on.
+
+The `maxConcurrency` option of a queue has not been verified on workerd.
+
 ## Development
 
 `vite dev` runs your app with hot module replacement as for the Cloudflare target, and keeps its own data. When the app uses a feature that this target does not support, the dev server still starts, and prints a warning that names the feature, because `vite build` would fail.
@@ -105,6 +114,8 @@ Some code that works in `vite dev` behaves differently on workerd:
 - **Requests to your own machine or network fail.** A `fetch()` to `localhost` or to a private address throws `Network connection failed: connecting to <address> is not allowed`. Requests to public addresses work.
 - **Less is known about the client.** `request.cf` has only `clientIp`, the address and port of the client. It has no location fields such as `country`, and a request has no `CF-Connecting-IP` header.
 - **A `Range` request for a static file gets the whole file**, with status `200`.
+- **Cron jobs run on their own.** `vite dev` runs a job only when you call its trigger. workerd runs each job on its schedule, in `vite preview` too.
+- **A Workflow has another name.** `event.workflowName` is the name of the Workflow's binding, such as `WORKFLOW_PUBLISH_POST`. In `vite dev` it starts with the name of your app, as it does on Cloudflare.
 
 `vite preview` runs your app on workerd, so use it to check code that depends on one of these.
 
@@ -153,6 +164,7 @@ docker run -p 8080:8080 -v my-app-data:/data -e WORKERD_SECRET_STRIPE_KEY=sk_liv
 ```
 
 - **Data:** workerd keeps your app's data in `/data`. Mount a volume there, or the data is gone with the container. Run one container per volume. To back the data up, stop the container and copy the volume. Back it up before you deploy a build made with a newer Void, which can bring a newer workerd.
+- **Cron jobs:** each container runs every cron job of your app. Run one container, or each job runs once per container.
 - **Server values:** pass each one with `-e`, under the name in [Environment Variables](#environment-variables).
 - **Health check:** `GET /__void/ready` answers with status `200` once your app can serve requests.
 - **Stopping:** `docker stop` lets workerd finish open requests. It then exits with code `0`.
@@ -172,6 +184,9 @@ Your app takes the scheme from `X-Forwarded-Proto` whoever sends it, so let only
 - [Key-value storage](../guide/kv.md) (`void/kv`)
 - [Object storage](../guide/storage.md) (`void/storage`)
 - [Environment variables](../guide/env-vars.md) (`void/env`), with the differences in [Environment Variables](#environment-variables)
+- [Cron jobs](../guide/jobs.md) (`crons/`)
+- [Queues](../guide/queues.md) (`queues/`, `void/queues`)
+- [Workflows](../guide/workflows.md) (`workflows/`, `void/workflows`)
 
 ## What Is Not Supported
 
@@ -182,10 +197,10 @@ The build fails when an app uses one of these. The error names the feature:
 | A database: `void/db`, a `db/` directory, or PostgreSQL or MySQL                                    | Nothing applies your migrations on workerd |
 | [Auth](../guide/auth.md) (`void/auth`)                                                              | It needs a database                        |
 | [Email](../guide/email.md) (`void/email`, `email/`)                                                 | workerd neither sends nor receives email   |
-| Cron jobs, queues, Workflows, Workers AI, image generation with Browser Run, and Sandboxes          | The target does not configure them         |
+| Workers AI, image generation with Browser Run, and Sandboxes                                        | The target does not configure them         |
 | [Meta frameworks](./frameworks/overview.md) and [`output: "static"`](../reference/config.md#output) | The target needs the Worker of a Void app  |
 
-The build also fails when the Worker config has a setting that the target does not pass to workerd, such as `worker.limits` or a binding declared in [`cloudflare`](../reference/config.md#cloudflare). The error names the field.
+The build also fails when the Worker config has a setting that the target does not pass to workerd, such as `worker.limits`, the `schedules` of a Workflow, or a binding declared in [`cloudflare`](../reference/config.md#cloudflare). The error names the field.
 
 Other features, such as [WebSocket routes](../guide/websockets.md), [`void/live`](../guide/live.md), and [revalidation](../guide/edge/revalidation.md), have not been verified on workerd.
 

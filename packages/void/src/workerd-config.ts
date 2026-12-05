@@ -17,8 +17,8 @@ export const WORKERD_ASSETS_DIR = 'assets';
 
 /**
  * Written in this order, and as they are but for these: `main` and `assets` are rewritten for
- * the new layout, and `name`, `kv_namespaces` and `r2_buckets` get the identifiers under which
- * workerd keeps data (`WORKER_NAME`, `withLocalIdentifier`).
+ * the new layout, and `name`, `kv_namespaces`, `r2_buckets` and `workflows` get the identifiers
+ * under which workerd keeps data (`WORKER_NAME`, `withLocalIdentifier`).
  */
 const WRITTEN_FIELDS = [
   'name',
@@ -32,6 +32,9 @@ const WRITTEN_FIELDS = [
   'migrations',
   'kv_namespaces',
   'r2_buckets',
+  'triggers',
+  'queues',
+  'workflows',
 ];
 
 /** Settings of a deployment to Cloudflare. Nothing reads them at run time. */
@@ -61,6 +64,40 @@ const ASSET_KEYS = [
   'run_worker_first',
   'base_path',
 ];
+
+/**
+ * The keys workerd reads in `triggers`, `queues` and `workflows`, by the path of the record that
+ * has them. A record in a list has the path of the list. workerd does not start with another
+ * key, such as the `delivery_delay` of a queue producer, and then names the keys that it reads
+ * there. It does not start either with a key that it reads only to refuse it: the `script_name`
+ * and the `schedules` of a Workflow.
+ */
+const NESTED_KEYS: ReadonlyArray<readonly [path: string, keys: ReadonlyArray<string>]> = [
+  ['triggers', ['crons']],
+  ['queues', ['producers', 'consumers']],
+  ['queues.producers', ['binding', 'queue', 'remote']],
+  [
+    'queues.consumers',
+    [
+      'queue',
+      'max_batch_size',
+      'max_batch_timeout',
+      'max_retries',
+      'dead_letter_queue',
+      'retry_delay',
+      'max_concurrency',
+    ],
+  ],
+  [
+    'workflows',
+    ['binding', 'name', 'class_name', 'limits', 'concurrency', 'default_retention', 'jurisdiction'],
+  ],
+  ['workflows.limits', ['steps']],
+  ['workflows.default_retention', ['success_retention', 'error_retention']],
+];
+
+/** The names that workerd accepts for a Workflow. It does not start with another. */
+const WORKFLOW_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 
 /**
  * The `secrets` keys that are converted. workerd does not read `secrets`, where a build names
@@ -100,16 +137,33 @@ function isStringArray(value: unknown): value is Array<string> {
 }
 
 /**
- * A KV namespace or R2 bucket of a config, with the name of its binding as the identifier
- * `key`. workerd keeps the data of a namespace under its `id` and that of a bucket under its
- * `bucket_name`. In the build's config, both identify resources of a Cloudflare account, or are
- * placeholders until the app has such resources. Data that followed them would be gone, without
- * an error, once the app is also deployed to Cloudflare. The name of the binding changes only
- * with the code that uses it.
+ * The key of each entry of these fields under which workerd keeps data: that of a KV namespace
+ * under its `id`, that of an R2 bucket under its `bucket_name`, and the instances of a Workflow
+ * under its `name`.
+ */
+const LOCAL_IDENTIFIER_KEYS = {
+  kv_namespaces: 'id',
+  r2_buckets: 'bucket_name',
+  workflows: 'name',
+} as const;
+
+/** True for a field whose entries get the name of their binding as their identifier. */
+function hasLocalIdentifier(field: string): field is keyof typeof LOCAL_IDENTIFIER_KEYS {
+  return Object.hasOwn(LOCAL_IDENTIFIER_KEYS, field);
+}
+
+/**
+ * A KV namespace, R2 bucket or Workflow of a config, with the name of its binding as the
+ * identifier `key`. In the build's config, the `id` of a namespace and the `bucket_name` of a
+ * bucket identify resources of a Cloudflare account, or are placeholders until the app has such
+ * resources. The `name` of a Workflow is its name in that account: the name of the Worker and of
+ * its file, or the one that the app's Cloudflare config sets. Data that followed them would be
+ * gone, without an error, once the app is also deployed to Cloudflare or gets another name
+ * there. The name of the binding changes only with the code that uses it.
  */
 function withLocalIdentifier(
   resource: Readonly<WorkerConfigFields>,
-  key: 'id' | 'bucket_name',
+  key: (typeof LOCAL_IDENTIFIER_KEYS)[keyof typeof LOCAL_IDENTIFIER_KEYS],
 ): WorkerConfigFields {
   return { ...structuredClone(resource), [key]: resource.binding };
 }
@@ -122,25 +176,44 @@ export function unsupportedWorkerdFieldsMessage(fields: ReadonlyArray<string>): 
     : `workerd: the Worker config fields ${names} require target: "cloudflare". They are not available with target: 'workerd'.`;
 }
 
-/** The keys of the record `config[field]` that are not in `known`, as `<field>.<key>`. */
+/** The records at `path` in `config`. A list on the way stands for each of its entries. */
+function recordsAt(config: Readonly<WorkerConfigFields>, path: string): Array<WorkerConfigFields> {
+  let values: Array<unknown> = [config];
+  for (const key of path.split('.')) {
+    values = values.flatMap((value) => {
+      const next: unknown = isRecord(value) ? value[key] : undefined;
+      return Array.isArray(next) ? (next as Array<unknown>) : [next];
+    });
+  }
+  return values.filter(isRecord);
+}
+
+/**
+ * The keys of the records at `path` in `config` that are not in `known`, as `<path>.<key>`. A
+ * key that several entries of a list have is named once.
+ */
 function unknownKeys(
   config: Readonly<WorkerConfigFields>,
-  field: string,
+  path: string,
   known: ReadonlyArray<string>,
 ): Array<string> {
-  const record = config[field];
-  return isRecord(record)
-    ? Object.keys(record)
-        .filter((key) => record[key] !== undefined && !known.includes(key))
-        .map((key) => `${field}.${key}`)
-    : [];
+  return [
+    ...new Set(
+      recordsAt(config, path).flatMap((record) =>
+        Object.keys(record)
+          .filter((key) => record[key] !== undefined && !known.includes(key))
+          .map((key) => `${path}.${key}`),
+      ),
+    ),
+  ];
 }
 
 /**
  * The fields of a Worker config that the lists above do not let through, in the order of the
- * config, then the `secrets` keys that are not converted and the `assets` keys that workerd
- * does not read, as `secrets.<key>` and `assets.<key>`. A field without a value counts as
- * absent.
+ * config. Then the keys below a field that workerd does not read, as `<field>.<key>`: those of
+ * `secrets` that are not converted, those of `assets`, and those of `NESTED_KEYS`, where a key
+ * of an entry of a list is named after the list, as `queues.consumers.<key>`. A field without a
+ * value counts as absent.
  */
 export function findUnsupportedWorkerdFields(config: Readonly<WorkerConfigFields>): Array<string> {
   const unsupported: Array<string> = [];
@@ -165,8 +238,33 @@ export function findUnsupportedWorkerdFields(config: Readonly<WorkerConfigFields
   unsupported.push(
     ...unknownKeys(config, 'secrets', SECRETS_KEYS),
     ...unknownKeys(config, 'assets', ASSET_KEYS),
+    ...NESTED_KEYS.flatMap(([path, known]) => unknownKeys(config, path, known)),
   );
   return unsupported;
+}
+
+/**
+ * Why workerd could not keep the instances of a Workflow of `config` under the name of its
+ * binding, one message each. A build names every Workflow after its binding
+ * (`withLocalIdentifier`), and workerd does not start with a Workflow name that is longer than
+ * 64 characters or has a character other than letters, digits, underscores and hyphens.
+ */
+export function findWorkerdWorkflowNameProblems(
+  config: Readonly<WorkerConfigFields>,
+): Array<string> {
+  const { workflows } = config;
+  if (!Array.isArray(workflows)) {
+    return [];
+  }
+  return workflows.flatMap((workflow: unknown) =>
+    isRecord(workflow) &&
+    typeof workflow.binding === 'string' &&
+    !WORKFLOW_NAME.test(workflow.binding)
+      ? [
+          `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding ${JSON.stringify(workflow.binding)}. workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
+        ]
+      : [],
+  );
 }
 
 /**
@@ -233,13 +331,14 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
  * `assets/` directory with the static assets.
  *
  * The data of the app does not follow its Cloudflare config: the Worker gets one name in every
- * build, and each KV namespace and R2 bucket the name of its binding as its identifier.
+ * build, and each KV namespace, R2 bucket and Workflow the name of its binding as its identifier.
  *
  * `serverEnvKeys` are the server keys of the app's `env.ts`. Each of them, and each secret that
  * the config requires, becomes a Secrets Store binding (`workerdServerEnvKeys`). The Worker
  * replaces such a binding with its value before the app reads it (`createServerEnvLoader`).
  *
  * Throws when the config has a field that would be lost: the error names every such field.
+ * Throws too when workerd could not read a server env value or name a Workflow.
  */
 export function deriveWorkerdConfig(
   config: Readonly<WorkerConfigFields>,
@@ -266,9 +365,12 @@ export function deriveWorkerdConfig(
     throw new Error(unsupportedWorkerdFieldsMessage(unsupported));
   }
   const keys = workerdServerEnvKeys(config, serverEnvKeys).map(({ key }) => key);
-  const keyProblems = findWorkerdServerEnvKeyProblems(keys);
-  if (keyProblems.length > 0) {
-    throw new Error(keyProblems.join('\n'));
+  const problems = [
+    ...findWorkerdServerEnvKeyProblems(keys),
+    ...findWorkerdWorkflowNameProblems(config),
+  ];
+  if (problems.length > 0) {
+    throw new Error(problems.join('\n'));
   }
 
   const derived: WorkerConfigFields = {};
@@ -290,8 +392,8 @@ export function deriveWorkerdConfig(
           written[key] === undefined ? [] : [[key, structuredClone(written[key])]],
         ),
       );
-    } else if (field === 'kv_namespaces' || field === 'r2_buckets') {
-      const key = field === 'kv_namespaces' ? 'id' : 'bucket_name';
+    } else if (hasLocalIdentifier(field)) {
+      const key = LOCAL_IDENTIFIER_KEYS[field];
       const resources = config[field];
       derived[field] = Array.isArray(resources)
         ? resources.map((resource: unknown) =>

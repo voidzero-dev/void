@@ -7,7 +7,7 @@ A Void app that runs on [workerd](https://github.com/cloudflare/workerd), the op
 > [!WARNING]
 > The `workerd` target is experimental. It relies on workerd features that workerd itself marks as experimental, and it is not intended for production use.
 
-The app has a server-rendered page (`@void/react`), static files in `public/`, API routes with validated input, a Durable Object (`void/durable`), KV (`void/kv`) and R2 (`void/storage`).
+The app has a server-rendered page (`@void/react`), static files in `public/`, API routes with validated input, a Durable Object (`void/durable`), KV (`void/kv`), R2 (`void/storage`), a queue (`void/queues`), a Workflow (`void/workflows`) and a cron job.
 
 ## Run it
 
@@ -67,9 +67,24 @@ curl http://localhost:8787/api/kv/greeting
 # R2
 curl -X PUT -H 'content-type: text/plain' --data-binary 'file body' http://localhost:8787/api/files/notes.txt
 curl http://localhost:8787/api/files/notes.txt
+
+# Queue: send a job, then read what the consumer stored about it a second later
+curl -X POST http://localhost:8787/api/jobs/report
+curl http://localhost:8787/api/jobs/report
+
+# Workflow: start an instance that sleeps for 30 seconds, then read its status by the ID in the answer
+curl -X POST -H 'content-type: application/json' -d '{"name":"Ada","seconds":30}' http://localhost:8787/api/greetings
+curl http://localhost:8787/api/greetings/<id>
+
+# Cron job: the number of minutes that have begun since workerd started
+curl http://localhost:8787/api/counter/heartbeat
 ```
 
 The second `POST /api/counter/visits` answers `{"name":"visits","count":2}`.
+
+The job answers `{"id":"report","done":true,"attempts":1,…}` once the queue has delivered it. A job sent with `?retryAfter=2` fails its first delivery, and the queue delivers it again two seconds later, so its answer has `"attempts":2`.
+
+The Workflow instance answers `"status":"waiting"` while it sleeps, and `"status":"complete"` with its greeting afterwards.
 
 ### 4. Stop
 
@@ -90,9 +105,9 @@ curl http://localhost:8787/api/kv/greeting
 curl http://localhost:8787/api/files/notes.txt
 ```
 
-The counter answers `{"name":"visits","count":3}`, and the KV entry and the R2 object have the values stored before.
+The counter answers `{"name":"visits","count":3}`, and the KV entry and the R2 object have the values stored before. A Workflow instance that slept when workerd stopped goes on: `GET /api/greetings/<id>` still answers for it.
 
-workerd keeps the data of the Durable Object, KV and R2 in `.void/workerd/.wrangler/`. A build replaces `wrangler.json`, `worker/` and `assets/` and leaves that directory alone. Delete `.void/workerd/.wrangler/` to start again with no data.
+workerd keeps the data of the Durable Object, KV, R2, the queue and the Workflow in `.void/workerd/.wrangler/`. A build replaces `wrangler.json`, `worker/` and `assets/` and leaves that directory alone. Delete `.void/workerd/.wrangler/` to start again with no data.
 
 To run an app like this one on a server, see [Run in a Container](../../docs/integrations/workerd.md#run-in-a-container).
 
@@ -114,7 +129,7 @@ curl -X POST http://localhost:4173/api/counter/visits
 
 Stopping the preview stops workerd.
 
-Some code behaves differently in `vp dev` than on workerd, such as a `fetch()` to `localhost`. See [Differences from `vite dev`](../../docs/integrations/workerd.md#differences-from-vite-dev).
+Some code behaves differently in `vp dev` than on workerd, such as a `fetch()` to `localhost`. The cron job is one case: workerd runs it every minute, in `vp preview` too, and `vp dev` only when you call the trigger that it prints at startup. See [Differences from `vite dev`](../../docs/integrations/workerd.md#differences-from-vite-dev).
 
 ## Environment variables
 
@@ -136,6 +151,9 @@ WORKERD_SECRET_API_TOKEN=... vp run start
 | Durable Objects       | `durable-objects/counter.ts`, `routes/api/counter/[name].ts` |
 | KV                    | `routes/api/kv/`                                             |
 | R2                    | `routes/api/files/`                                          |
+| Queues                | `queues/jobs.ts`, `routes/api/jobs/[id].ts`                  |
+| Workflows             | `workflows/greet.ts`, `routes/api/greetings/`                |
+| Cron jobs             | `crons/heartbeat.ts`                                         |
 
 ## Unsupported features
 
@@ -144,7 +162,7 @@ A build of an app that uses one of these fails with a message that names the fea
 - A database: `void/db`, a `db/` directory, or a PostgreSQL or MySQL database
 - Void-managed auth (`void/auth`)
 - Email (`void/email`, `email/`)
-- Cron jobs, queues, Workflows, Workers AI, image generation with Browser Run, and Sandboxes
+- Workers AI, image generation with Browser Run, and Sandboxes
 - Framework apps and `output: "static"`
 
 Other features, such as WebSocket routes, `void/live` and revalidation, have not been tried on workerd.

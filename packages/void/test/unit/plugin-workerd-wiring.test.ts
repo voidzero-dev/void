@@ -153,8 +153,8 @@ describe('voidPlugin() with target "workerd"', () => {
     const root = createApp('workerd', {
       'routes/api/notes.ts':
         "import { db } from 'void/db';\n\nexport const GET = () => db.run('select 1');\n",
-      'crons/heartbeat.ts':
-        "import { defineScheduled } from 'void';\n\nexport const cron = '* * * * *';\n\nexport default defineScheduled(async () => {});\n",
+      'routes/api/card.ts':
+        "import { renderImage } from 'void/image';\n\nexport const GET = () => renderImage('<p>Hello</p>', { width: 600, height: 315 });\n",
     });
     const plugins = await loadPlugins(root);
     runConfigHook(plugins, 'void:env', SERVE);
@@ -172,11 +172,41 @@ describe('voidPlugin() with target "workerd"', () => {
     expect(printed[0]).toContain(
       `• db: void/db requires target: "cloudflare". It is not available with target: 'workerd'.`,
     );
-    // The D1 binding that Void adds for void/db is not a reason of its own.
+    // The Browser Run binding that Void adds for void/image is a field that workerd is not
+    // given. The D1 binding that Void adds for void/db is not a reason of its own.
     expect(printed[0]).toContain(
-      `• workerd: the Worker config field "triggers" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      `• workerd: the Worker config field "browser" requires target: "cloudflare". It is not available with target: 'workerd'.`,
     );
     expect(printed[0]).not.toContain('d1_databases');
+  });
+
+  it('prints nothing in dev for an app with a cron job, a queue and a Workflow', async () => {
+    const root = createApp('workerd', {
+      'crons/heartbeat.ts':
+        "import { defineScheduled } from 'void';\n\nexport const cron = '* * * * *';\n\nexport default defineScheduled(async () => {});\n",
+      'queues/jobs.ts':
+        "import { defineQueue } from 'void';\n\nexport const maxBatchTimeout = 1;\nexport const maxRetries = 2;\n\nexport default defineQueue<{ id: string }>(async () => {});\n",
+      'workflows/greet.ts':
+        "import { defineWorkflow } from 'void/workflows';\n\nexport default defineWorkflow({ async run() {} });\n",
+    });
+    const plugins = await loadPlugins(root);
+    runConfigHook(plugins, 'void:env', SERVE);
+    const options = cloudflareOptions(plugins);
+    const devConfig = mergeCloudflareConfig(options.config({}), {});
+    options.onDevConfig?.(devConfig, new Set());
+
+    // The fields that a build writes for the three, with the keys that workerd reads.
+    expect(devConfig).toMatchObject({
+      triggers: { crons: ['* * * * *'] },
+      queues: {
+        producers: [{ queue: 'jobs', binding: 'QUEUE_JOBS' }],
+        consumers: [{ queue: 'jobs', max_batch_timeout: 1, max_retries: 2 }],
+      },
+      workflows: [
+        { name: 'wiring-app_greet', binding: 'WORKFLOW_GREET', class_name: 'GreetWorkflow' },
+      ],
+    });
+    expect(devWarnings(plugins)).toEqual([]);
   });
 
   it('warns in dev about required secrets that workerd could not tell apart', async () => {

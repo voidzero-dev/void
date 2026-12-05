@@ -6,6 +6,9 @@ const endpoints = [
   ['POST', '/api/counter/visits', 'Durable Object'],
   ['PUT', '/api/kv/greeting', 'KV'],
   ['PUT', '/api/files/notes.txt', 'R2'],
+  ['POST', '/api/jobs/report', 'Queue'],
+  ['POST', '/api/greetings', 'Workflow'],
+  ['GET', '/api/counter/heartbeat', 'Cron job'],
   ['GET', '/hello.txt', 'Static file'],
 ] as const;
 

@@ -66,11 +66,15 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   // Twice its local macOS duration: two builds, three previews and a dev server, and four workerd
   // runs outside Windows, one of which waits two seconds for an alarm.
   'packages/void/test/integration/workerd-target-env.test.ts': 19_000,
-  // Twice its local macOS duration: one build, a dev server and a preview.
-  'packages/void/test/integration/workerd-target-parity.test.ts': 5000,
+  // One build and five workerd runs outside Windows, two of which wait for the next full
+  // minute, when workerd runs a cron job: between 10 and 70 seconds on macOS.
+  'packages/void/test/integration/workerd-target-events.test.ts': 70_000,
+  // Twice its local macOS duration: one build, a dev server and a preview, and a queue that
+  // delivers a message again after a second.
+  'packages/void/test/integration/workerd-target-parity.test.ts': 12_000,
   // Twice its local macOS duration: one build, and four previews and a workerd run outside Windows.
   'packages/void/test/integration/workerd-target-preview.test.ts': 8000,
-  // Twice its local macOS duration: twelve builds, and three workerd runs outside Windows.
+  // Twice its local macOS duration: thirteen builds, and three workerd runs outside Windows.
   'packages/void/test/integration/workerd-target.test.ts': 15_000,
   'packages/vue/test/integration/vue-pages-client.test.ts': 34_000,
 };
