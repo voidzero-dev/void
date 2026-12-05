@@ -1011,6 +1011,9 @@ export async function createPageNavigationEngine<Component>(
             throw new Error('pages: Invalid action result payload.');
           }
           options._onActionResult(payload.result);
+          if (_pendingResource?.id === id) {
+            _pendingResource = null;
+          }
           return undefined;
         }
       }

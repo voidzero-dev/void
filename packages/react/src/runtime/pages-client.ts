@@ -665,6 +665,9 @@ function App({
                 activePendingNavigationId = null;
               }
               // The response has no destination page. Keep the current page.
+              if (terminalResource === next) {
+                terminalResource = null;
+              }
               dispatch({ type: 'abandon', resource: prepared, location: currentUrl() });
               resolveVisit(undefined);
             } else if (resolveOnData) {

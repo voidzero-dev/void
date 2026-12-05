@@ -415,9 +415,12 @@ describe('generateRouteTypes', () => {
       [
         '    "/users/[id]": {',
         `      body: ExtractInput<${dev}["__validators"]> extends { body: infer B } ? B : Record<string, unknown>;`,
+        `      result: PageActionValueOf<${dev}>;`,
         '      params: { id: string };',
         '    } | {',
         `      actions: { [K in keyof ${prod}]: {`,
+        `        body: ExtractInput<${prod}[K]["__validators"]> extends { body: infer B } ? B : Record<string, unknown>;`,
+        `        result: PageActionValueOf<${prod}[K]>;`,
       ].join('\n'),
     );
     expect(actionMap).toContain('    "/users/:id": PageActionMap["/users/[id]"];');

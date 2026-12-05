@@ -3473,6 +3473,48 @@ it.each(['native', 'hosted'] as const)(
   },
 );
 
+it('releases a result-only navigation resource when its shell settles', async () => {
+  stubClientGlobals();
+  const target = '/preview/2?save';
+  const result = new Response('[{"result":1},42]', {
+    headers: {
+      'Content-Type': 'application/vnd.void.action-result+json',
+      'X-VoidPages-Action-Result': pageActionTargetId(new URL(target, window.location.origin)),
+    },
+  });
+  const page = { component: 'home', props: {}, errors: null, url: '/next' };
+  const fetch = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce(pageJson(page));
+  vi.stubGlobal('fetch', fetch);
+  const engine = await createPageNavigationEngine({
+    adapter: {
+      createDeferred: () => ({}),
+      resolveDeferred: (_ref, value) => value,
+      rejectDeferred: (_ref, error) => error,
+      isLoading: () => false,
+    },
+    components: { home: loadComponent },
+    layoutTree: {},
+    routeMeta: {},
+    matchRoute: () => 'home',
+    viewTransitions: false,
+    prefetchHoverDelay: 75,
+    prefetchDefaultCacheFor: parseCacheFor('30s'),
+  });
+  const onResult = vi.fn();
+  const resource = engine.prepareVisit(target, {
+    method: 'POST',
+    data: { draft: 'preview' },
+    _onActionResult: onResult,
+  });
+  const abort = vi.spyOn(resource, 'abort');
+  await expect(resource.shell).resolves.toBeUndefined();
+  expect(onResult).toHaveBeenCalledWith(42);
+
+  const next = engine.prepareVisit('/next');
+  await expect(next.shell).resolves.toMatchObject({ pageData: page });
+  expect(abort).not.toHaveBeenCalled();
+});
+
 it('settles result-only actions without a page commit and preserves newer visits', async () => {
   stubClientGlobals();
   const resultHeader = 'X-VoidPages-Action-Result';
