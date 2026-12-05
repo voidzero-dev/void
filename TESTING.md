@@ -85,6 +85,12 @@ app or directory that a test writes from scratch with `createPackageFixtureDir()
 `packageFixturePath()`, not inside a test directory or a package root: Vitest lists those
 directories, and an entry that comes and goes there reruns every cached test task.
 
+Start every server that a test stops later, such as `vp dev`, `vp preview` or a built app, with
+`spawnFixtureServer()` or `spawnTestServer()` rather than `spawn`. They run the server under
+`test/server-supervisor.ts`, which stops its whole process tree when the test process exits, also
+when the task runner or Vitest kills it with SIGKILL. A server left running would keep `vp run test`
+waiting for it: every Vite+ process in a task's tree holds the task runner's IPC channel open.
+
 For a leaf-module edit with known import-based consumers, Vitest's native related command is useful:
 
 ```sh
