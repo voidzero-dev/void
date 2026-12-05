@@ -16,6 +16,7 @@ import {
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
   restoreLocalContainerBindings,
+  restoreLocalD1Binding,
   toNativeCloudflareConfig,
 } from './plugin-cloudflare-config.ts';
 import type {
@@ -59,12 +60,14 @@ export function cloudflare(options: {
   config: (resolved: WorkerConfig) => Partial<WorkerConfig>;
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig>;
   inspectorPort?: PluginConfig['inspectorPort'];
+  d1BindingName?: string;
   persistState?: PluginConfig['persistState'];
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
 }): Array<Plugin> {
   const root = process.cwd();
+  const d1BindingName = options.d1BindingName ?? 'DB';
   let workerConfig: WorkerConfig;
   let native: ReturnType<typeof toNativeCloudflareConfig>;
   let pluginNative: ReturnType<typeof toNativeCloudflareConfig>;
@@ -112,6 +115,7 @@ export function cloudflare(options: {
         }
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
+        restoreLocalD1Binding(pluginNative.worker, d1BindingName);
         localQueueBindings = addLocalQueueProducers(
           pluginNative.worker,
           options.localQueueProducers,
@@ -303,6 +307,7 @@ export function cloudflare(options: {
         },
       }),
       root,
+      d1BindingName,
       options.localQueueProducers,
     ),
     output,
