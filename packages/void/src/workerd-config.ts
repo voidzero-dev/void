@@ -48,10 +48,9 @@ const DEPLOY_ONLY_FIELDS = new Set([
 ]);
 
 /**
- * The name of the Worker in every workerd build. workerd keeps the data of a Durable Object class
- * under the name of its Worker. In the build's config that is the name of the Worker on
- * Cloudflare (`cloudflare.name`, or else the name of the package), and an app whose name changes
- * would start with empty Durable Objects, without an error.
+ * The name of the Worker in every workerd build. workerd keeps Durable Object data under the
+ * name of the Worker, so an app whose name on Cloudflare changes would start with empty Durable
+ * Objects, without an error.
  */
 const WORKER_NAME = 'app';
 
@@ -68,9 +67,8 @@ const ASSET_KEYS = [
 /**
  * The keys workerd reads in `triggers`, `queues` and `workflows`, by the path of the record that
  * has them. A record in a list has the path of the list. workerd does not start with another
- * key, such as the `delivery_delay` of a queue producer, and then names the keys that it reads
- * there. It does not start either with a key that it reads only to refuse it: the `script_name`
- * and the `schedules` of a Workflow.
+ * key, nor with the `script_name` and the `schedules` of a Workflow, which it reads only to
+ * refuse them.
  */
 const NESTED_KEYS: ReadonlyArray<readonly [path: string, keys: ReadonlyArray<string>]> = [
   ['triggers', ['crons']],
@@ -96,23 +94,17 @@ const NESTED_KEYS: ReadonlyArray<readonly [path: string, keys: ReadonlyArray<str
   ['workflows.default_retention', ['success_retention', 'error_retention']],
 ];
 
-/** The names that workerd accepts for a Workflow. It does not start with another. */
-const WORKFLOW_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
-
 /**
- * The `secrets` keys that are converted. workerd does not read `secrets`, where a build names
- * the secrets that the Worker requires. Each name is written as a Secrets Store binding instead
- * (`secrets_store_secrets`), the one binding whose value workerd takes from its environment.
+ * The `secrets` keys that are converted. workerd does not read `secrets`, so each required name
+ * is written as a Secrets Store binding (`secrets_store_secrets`), the one binding whose value
+ * workerd takes from its environment.
  */
 const SECRETS_KEYS = ['required'];
 
 /** workerd reads the secret `<name>` from the environment variable `WORKERD_SECRET_<NAME>`. */
 const SECRET_VARIABLE_PREFIX = 'WORKERD_SECRET_';
 
-/**
- * A name that workerd turns into a variable name by changing only the case of its letters. It
- * replaces every other character with `_`.
- */
+/** A name that workerd turns into a variable name by changing only the case of its letters. */
 const SERVER_ENV_KEY = /^[A-Za-z0-9_]+$/;
 
 /** With `no_bundle`, workerd loads these files as ES modules without a rule. */
@@ -158,12 +150,9 @@ const list = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
 
 /**
  * A KV namespace, R2 bucket or Workflow of a config, with the name of its binding as the
- * identifier `key`. In the build's config, the `id` of a namespace and the `bucket_name` of a
- * bucket identify resources of a Cloudflare account, or are placeholders until the app has such
- * resources. The `name` of a Workflow is its name in that account: the name of the Worker and of
- * its file, or the one that the app's Cloudflare config sets. Data that followed them would be
- * gone, without an error, once the app is also deployed to Cloudflare or gets another name
- * there. The name of the binding changes only with the code that uses it.
+ * identifier `key`. The identifiers of the build's config belong to a Cloudflare account, and
+ * data that followed them would be gone, without an error, once the app is deployed there or
+ * gets another name. The name of the binding changes only with the code that uses it.
  */
 function withLocalIdentifier(
   resource: Readonly<WorkerConfigFields>,
@@ -215,9 +204,7 @@ function unknownKeys(
 /**
  * The fields of a Worker config that the lists above do not let through, in the order of the
  * config. Then the keys below a field that workerd does not read, as `<field>.<key>`: those of
- * `secrets` that are not converted, those of `assets`, and those of `NESTED_KEYS`, where a key
- * of an entry of a list is named after the list, as `queues.consumers.<key>`. A field without a
- * value counts as absent.
+ * `secrets`, `assets` and `NESTED_KEYS`. A field without a value counts as absent.
  */
 export function findUnsupportedWorkerdFields(config: Readonly<WorkerConfigFields>): Array<string> {
   const unsupported: Array<string> = [];
@@ -248,35 +235,11 @@ export function findUnsupportedWorkerdFields(config: Readonly<WorkerConfigFields
 }
 
 /**
- * Why workerd could not keep the instances of a Workflow of `config` under the name of its
- * binding, one message each. A build names every Workflow after its binding
- * (`withLocalIdentifier`), and workerd does not start with a Workflow name that is longer than
- * 64 characters or has a character other than letters, digits, underscores and hyphens.
- */
-export function findWorkerdWorkflowNameProblems(
-  config: Readonly<WorkerConfigFields>,
-): Array<string> {
-  const { workflows } = config;
-  if (!Array.isArray(workflows)) {
-    return [];
-  }
-  return workflows.flatMap((workflow: unknown) =>
-    isRecord(workflow) &&
-    typeof workflow.binding === 'string' &&
-    !WORKFLOW_NAME.test(workflow.binding)
-      ? [
-          `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding ${JSON.stringify(workflow.binding)}. workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
-        ]
-      : [],
-  );
-}
-
-/**
  * Why a build could not keep the data that bindings of `config` share, one message each. Two KV
  * bindings with one `id`, two R2 bindings with one `bucket_name` and two Workflow bindings with
  * one `name` are one resource on Cloudflare and in the dev server. A build names each resource
  * after its own binding (`withLocalIdentifier`), so each binding would get data of its own,
- * without an error. Entries without an identifier share nothing.
+ * without an error.
  */
 export function findWorkerdSharedDataProblems(config: Readonly<WorkerConfigFields>): Array<string> {
   const problems: Array<string> = [];
@@ -310,51 +273,7 @@ export function findWorkerdSharedDataProblems(config: Readonly<WorkerConfigField
   return problems;
 }
 
-/**
- * Why workerd could not start with the queue consumers of `config`, one message each. It does
- * not start when a queue has more than one consumer (`queue "jobs" has more than one consumer`),
- * and neither does the dev server. A build adds the consumer of each queue in `queues/` to those
- * of the app's own Cloudflare config, so a consumer there for the same queue is a second one.
- */
-export function findWorkerdQueueConsumerProblems(
-  config: Readonly<WorkerConfigFields>,
-): Array<string> {
-  const consumers: unknown = isRecord(config.queues) ? config.queues.consumers : undefined;
-  if (!Array.isArray(consumers)) {
-    return [];
-  }
-  const counts = new Map<string, number>();
-  for (const consumer of consumers as Array<unknown>) {
-    if (isRecord(consumer) && typeof consumer.queue === 'string') {
-      counts.set(consumer.queue, (counts.get(consumer.queue) ?? 0) + 1);
-    }
-  }
-  return [...counts].flatMap(([queue, count]) =>
-    count > 1
-      ? [
-          `queues: target: 'workerd' cannot run the queue ${JSON.stringify(queue)} with ${count} consumers. workerd does not start with more than one consumer of a queue. A file in queues/ is the consumer of its queue: remove the other consumer of ${JSON.stringify(queue)} from the "cloudflare" settings in void.config.ts.`,
-        ]
-      : [],
-  );
-}
-
-/**
- * Why workerd could not run the KV namespaces, R2 buckets, queues and Workflows of `config` as a
- * build writes them, one message each. No list of fields or keys finds these: each field is one
- * that workerd reads.
- */
-export function findWorkerdResourceProblems(config: Readonly<WorkerConfigFields>): Array<string> {
-  return [
-    ...findWorkerdSharedDataProblems(config),
-    ...findWorkerdQueueConsumerProblems(config),
-    ...findWorkerdWorkflowNameProblems(config),
-  ];
-}
-
-/**
- * The environment variable from which standalone workerd reads the server env value `key`: the
- * name of its secret, in upper case, after a fixed prefix.
- */
+/** The environment variable from which standalone workerd reads the server env value `key`. */
 export function workerdServerEnvVariable(key: string): string {
   return `${SECRET_VARIABLE_PREFIX}${key.toUpperCase()}`;
 }
@@ -414,16 +333,12 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
  * writes. The result belongs next to a `worker/` directory with the Worker modules and an
  * `assets/` directory with the static assets.
  *
- * The data of the app does not follow its Cloudflare config: the Worker gets one name in every
- * build, and each KV namespace, R2 bucket and Workflow the name of its binding as its identifier.
- *
  * `serverEnvKeys` are the server keys of the app's `env.ts`. Each of them, and each secret that
  * the config requires, becomes a Secrets Store binding (`workerdServerEnvKeys`). The Worker
  * replaces such a binding with its value before the app reads it (`createServerEnvLoader`).
  *
  * Throws when the config has a field that would be lost: the error names every such field.
- * Throws too when workerd could not read a server env value, or could not run a resource as it
- * is written (`findWorkerdResourceProblems`).
+ * Throws too when workerd could not read a server env value, or when bindings share data.
  */
 export function deriveWorkerdConfig(
   config: Readonly<WorkerConfigFields>,
@@ -452,7 +367,7 @@ export function deriveWorkerdConfig(
   const keys = workerdServerEnvKeys(config, serverEnvKeys).map(({ key }) => key);
   const problems = [
     ...findWorkerdServerEnvKeyProblems(keys),
-    ...findWorkerdResourceProblems(config),
+    ...findWorkerdSharedDataProblems(config),
   ];
   if (problems.length > 0) {
     throw new Error(problems.join('\n'));

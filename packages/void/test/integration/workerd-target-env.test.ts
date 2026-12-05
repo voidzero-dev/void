@@ -1,18 +1,22 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import spawn from 'cross-spawn';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
-  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
-import { startWorkerdWithoutRequest } from '../helpers/workerd-server.ts';
+import {
+  build,
+  readJson,
+  startWorkerd,
+  startWorkerdWithoutRequest,
+  workerdConfig,
+  write,
+} from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
@@ -106,25 +110,6 @@ export const POST = defineHandler(async (c) => ({
 `,
 };
 
-function write(root: string, path: string, content: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), content);
-}
-
-function build(root: string): { status: number | null; output: string } {
-  const result = spawn.sync('vp', ['build'], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 60_000,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-  return { status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
-}
-
-function readJson(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-}
-
 describe('target workerd with server values in env.ts', () => {
   let playground: IsolatedPlayground;
   let output: string;
@@ -201,30 +186,12 @@ describe('target workerd with server values in env.ts', () => {
 
   // Run on Linux and macOS only, as the other tests that serve the build with workerd itself.
   describe.skipIf(process.platform === 'win32')('served by standalone workerd', () => {
-    let workerd: { default: string };
-
-    /** `workerd serve` on the build, listening as `socket` says, with `variables` set. */
-    function spawnWorkerd(socket: ReadonlyArray<string>, variables: Record<string, string>) {
-      running = spawnTestServer(
-        workerd.default,
-        ['serve', '--experimental', ...socket, '.void/workerd/'],
-        { cwd: playground.root, env: { ...process.env, ...variables } },
-      );
-      return running;
-    }
-
     /** The command of the docs, with `variables` in its environment. */
-    function start(variables: Record<string, string>): Promise<StartedServer> {
-      return startServer(
-        (port) => spawnWorkerd(['--socket-addr', `http=127.0.0.1:${port}`], variables),
-        20_000,
-      );
+    async function start(variables: Record<string, string>): Promise<StartedServer> {
+      const server = await startWorkerd(playground.root, { env: variables });
+      running = server.child;
+      return server;
     }
-
-    beforeAll(() => {
-      const playgroundRequire = createRequire(join(playground.root, 'package.json'));
-      workerd = playgroundRequire('workerd') as typeof workerd;
-    });
 
     it('gives the app the values of its environment, as text, and not those of .env', async () => {
       const server = await start({
@@ -283,9 +250,8 @@ describe('target workerd with server values in env.ts', () => {
 
       // Started without a request: one would load the values on its way to the Durable Object.
       const restartedAt = Date.now();
-      const restarted = await startWorkerdWithoutRequest((socket) =>
-        spawnWorkerd(socket, variables),
-      );
+      const restarted = await startWorkerdWithoutRequest(playground.root, { env: variables });
+      running = restarted.child;
       await delay(Math.max(0, rangAt + alarmDelay + 1000 - Date.now()));
 
       const firstRequestAt = Date.now();
@@ -424,7 +390,7 @@ describe('target workerd with a secret that only the Worker config requires', ()
     write(
       playground.root,
       'void.config.ts',
-      "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  cloudflare: { secrets: { required: ['SIGNING_KEY'] } },\n});\n",
+      workerdConfig("cloudflare: { secrets: { required: ['SIGNING_KEY'] } },"),
     );
     write(
       playground.root,
@@ -455,17 +421,9 @@ describe('target workerd with a secret that only the Worker config requires', ()
     let running: StartedServer['child'] | undefined;
 
     async function start(variables: Record<string, string>): Promise<StartedServer> {
-      const { default: binary } = createRequire(join(playground.root, 'package.json'))(
-        'workerd',
-      ) as { default: string };
-      return startServer((port) => {
-        running = spawnTestServer(
-          binary,
-          ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
-          { cwd: playground.root, env: { ...process.env, ...variables } },
-        );
-        return running;
-      }, 20_000);
+      const server = await startWorkerd(playground.root, { env: variables });
+      running = server.child;
+      return server;
     }
 
     afterEach(async () => {

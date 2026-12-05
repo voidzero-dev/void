@@ -13,21 +13,21 @@
  * they still run, and whether a cron time that passes while workerd is stopped still runs once
  * at the next start, as the guide says.
  */
-import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
-import {
-  createIsolatedPlayground,
-  killChild,
-  spawnTestServer,
-  startServer,
-} from '../../../../test/integration-helpers.ts';
+import { createIsolatedPlayground, killChild } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
-import { startWorkerdWithoutRequest } from '../helpers/workerd-server.ts';
+import {
+  build,
+  eventually,
+  json,
+  readJson,
+  startWorkerd,
+  startWorkerdWithoutRequest,
+  stopWorkerd,
+  write,
+} from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
@@ -125,30 +125,6 @@ export const GET = defineHandler(async () => {
 `,
 };
 
-function write(root: string, path: string, content: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), content);
-}
-
-function readJson(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-}
-
-/** Asks again until `done` accepts the answer, for at most `ms`. Returns the last answer. */
-async function eventually<T>(
-  ask: () => Promise<T>,
-  done: (answer: T) => boolean,
-  ms = 20_000,
-): Promise<T> {
-  const deadline = Date.now() + ms;
-  let answer = await ask();
-  while (!done(answer) && Date.now() < deadline) {
-    await delay(100);
-    answer = await ask();
-  }
-  return answer;
-}
-
 /** The first full minute after `time`: when workerd next runs a job with the cron `* * * * *`. */
 function nextMinute(time: number): number {
   return (Math.floor(time / MINUTE) + 1) * MINUTE;
@@ -177,13 +153,8 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
     for (const [path, content] of Object.entries(FILES)) {
       write(playground.root, path, content);
     }
-    const built = spawn.sync('vp', ['build'], {
-      cwd: playground.root,
-      encoding: 'utf8',
-      timeout: 60_000,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    expect(built.status, `${built.stdout ?? ''}${built.stderr ?? ''}`).toBe(0);
+    const built = build(playground.root);
+    expect(built.status, built.output).toBe(0);
   });
 
   afterAll(() => {
@@ -226,71 +197,26 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
 
   // Run on Linux and macOS only: Windows has no SIGTERM, which is how workerd is asked to stop.
   describe.skipIf(process.platform === 'win32')('served by standalone workerd', () => {
-    type Workerd = {
-      child: StartedServer['child'];
-      base: string;
-      /** What workerd printed, the lines of the Worker's `console.log` included. */
-      output: () => string;
-    };
-
-    let binary: string;
-    const started: Array<Workerd['child']> = [];
+    /** The server env value, in the environment of every workerd that the tests start. */
+    const env = { WORKERD_SECRET_API_TOKEN: TOKEN };
+    const started: Array<StartedServer['child']> = [];
     /** Serves the requests of the tests, with its data where workerd keeps it by default. */
-    let main: Workerd;
+    let main: StartedServer;
     /** Gets no request before its first cron job ran. */
-    let untouched: Workerd;
+    let untouched: StartedServer;
     /** Where the workerd that is stopped while a cron time passes keeps its data. */
     let stoppedData: string;
     let stoppedAt: number;
 
-    /**
-     * `workerd serve` on the build, listening as `socket` says, with the server env value in
-     * its environment.
-     */
-    function spawnWorkerd(socket: ReadonlyArray<string>, dataDir?: string): Workerd['child'] {
-      const child = spawnTestServer(
-        binary,
-        [
-          'serve',
-          '--experimental',
-          ...socket,
-          ...(dataDir === undefined ? [] : ['--data-dir', dataDir]),
-          '.void/workerd/',
-        ],
-        { cwd: playground.root, env: { ...process.env, WORKERD_SECRET_API_TOKEN: TOKEN } },
-      );
-      started.push(child);
-      return child;
-    }
-
-    /** Starts workerd with the command of the docs, on a free port, and waits until it answers. */
-    async function start(dataDir?: string): Promise<Workerd> {
-      const server = await startServer(
-        (port) => spawnWorkerd(['--socket-addr', `http=127.0.0.1:${port}`], dataDir),
-        20_000,
-      );
-      return { child: server.child, base: server.base, output: server.output };
-    }
-
-    /** Starts workerd and waits until it listens, without a request: `startServer` sends some. */
-    async function startWithoutRequest(dataDir?: string): Promise<Workerd> {
-      const server = await startWorkerdWithoutRequest((socket) => spawnWorkerd(socket, dataDir));
-      return { child: server.child, base: server.base, output: server.output };
-    }
-
-    /** SIGTERM asks workerd to finish open requests and exit. Returns its exit code. */
-    async function stop(server: Workerd): Promise<number | null> {
-      const { child } = server;
-      if (child.exitCode === null && child.signalCode === null) {
-        const exited = once(child, 'exit');
-        child.kill('SIGTERM');
-        await exited;
-      }
-      return child.exitCode;
+    /** Starts workerd and waits until it listens, without a request to it. */
+    async function startWithoutRequest(dataDir?: string): Promise<StartedServer> {
+      const server = await startWorkerdWithoutRequest(playground.root, { env, dataDir });
+      started.push(server.child);
+      return server;
     }
 
     /** Waits until the Worker printed `line`, without a request to workerd. */
-    async function printed(server: Workerd, line: string, ms = 20_000): Promise<void> {
+    async function printed(server: StartedServer, line: string, ms = 20_000): Promise<void> {
       const deadline = Date.now() + ms;
       while (!server.output().includes(line) && Date.now() < deadline) {
         expect(server.child.exitCode, server.output()).toBeNull();
@@ -300,7 +226,9 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
     }
 
     /** What the added files recorded, by the key of each record. */
-    async function records(server: Workerd): Promise<Record<string, Record<string, unknown>>> {
+    async function records(
+      server: StartedServer,
+    ): Promise<Record<string, Record<string, unknown>>> {
       const response = await fetch(`${server.base}/api/probe`);
       expect(response.status, await response.clone().text()).toBe(200);
       return response.json<Record<string, Record<string, unknown>>>();
@@ -309,17 +237,15 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
     const values = { binding: TOKEN, validated: TOKEN };
 
     beforeAll(async () => {
-      // The binary of the playground's own dependency, never one found on PATH.
-      binary = (
-        createRequire(join(playground.root, 'package.json'))('workerd') as { default: string }
-      ).default;
       // First, the two that wait for a cron time: the other tests run in that time.
       untouched = await startWithoutRequest(join(playground.root, '.void/untouched-data'));
       // workerd has planned its next cron job by the time it listens.
       stoppedData = join(playground.root, '.void/stopped-data');
-      expect(await stop(await startWithoutRequest(stoppedData))).toBe(0);
+      expect(await stopWorkerd((await startWithoutRequest(stoppedData)).child)).toBe(0);
       stoppedAt = Date.now();
-      main = await start();
+      // With the command of the docs, which waits until workerd answers a request.
+      main = await startWorkerd(playground.root, { env });
+      started.push(main.child);
     });
 
     afterAll(async () => {
@@ -363,8 +289,7 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
       const createdAt = Date.now();
       const created = await fetch(`${main.base}/api/greetings`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'Ada', seconds: 1 }),
+        ...json({ name: 'Ada', seconds: 1 }),
       });
       const { id } = await created.json<{ id: string }>();
       const greeting = async () =>
@@ -396,7 +321,7 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
       expect(await sent.json()).toEqual({ id: 'kept' });
       // The consumer has asked for a second delivery. It and the Workflow now wait.
       await printed(main, 'probe queue ran kept 1');
-      expect(await stop(main)).toBe(0);
+      expect(await stopWorkerd(main.child)).toBe(0);
 
       // Started without a request: one would load the server values on its way to the app.
       main = await startWithoutRequest();

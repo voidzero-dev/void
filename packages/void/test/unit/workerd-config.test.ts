@@ -2,11 +2,8 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
-  findWorkerdQueueConsumerProblems,
-  findWorkerdResourceProblems,
   findWorkerdServerEnvKeyProblems,
   findWorkerdSharedDataProblems,
-  findWorkerdWorkflowNameProblems,
   unsupportedWorkerdFieldsMessage,
   workerdServerEnvKeys,
   workerdServerEnvVariable,
@@ -33,6 +30,37 @@ const built = {
 };
 
 const minimal = { name: 'app', main: 'index.js', no_bundle: true };
+
+/** What a build writes for cron jobs, queues and Workflows, with every key that workerd reads. */
+const triggers = { crons: ['* * * * *', '0 3 * * 1'] };
+const queues = {
+  producers: [
+    { queue: 'jobs', binding: 'QUEUE_JOBS' },
+    { queue: 'mail', binding: 'QUEUE_MAIL', remote: false },
+  ],
+  consumers: [
+    {
+      queue: 'jobs',
+      max_batch_size: 5,
+      max_batch_timeout: 1,
+      max_concurrency: 2,
+      max_retries: 3,
+      retry_delay: 1,
+    },
+    { queue: 'mail', dead_letter_queue: 'mail-failed' },
+  ],
+};
+const workflows = [
+  {
+    name: 'my-app_greet',
+    binding: 'WORKFLOW_GREET',
+    class_name: 'GreetWorkflow',
+    limits: { steps: 2000 },
+    concurrency: 10,
+    default_retention: { success_retention: '1 day', error_retention: 86_400_000 },
+    jurisdiction: 'eu',
+  },
+];
 
 describe('deriveWorkerdConfig', () => {
   it('derives the config of a built app, in a stable field order', () => {
@@ -77,6 +105,33 @@ describe('deriveWorkerdConfig', () => {
     };
     const derived = deriveWorkerdConfig({ ...fields, name: 'app', main: 'index.js' });
     expect(derived).toEqual({ ...fields, name: 'app', main: 'worker/index.js' });
+  });
+
+  it('writes cron triggers, queues and Workflows after the other fields, with every key that workerd reads', () => {
+    const derived = deriveWorkerdConfig({ ...built, workflows, queues, triggers }, ['API_TOKEN']);
+    expect(Object.keys(derived).slice(-5)).toEqual([
+      'r2_buckets',
+      'triggers',
+      'queues',
+      'workflows',
+      'secrets_store_secrets',
+    ]);
+    expect(derived.triggers).toEqual(triggers);
+    expect(derived.queues).toEqual(queues);
+    expect(derived.workflows).toEqual([{ ...workflows[0], name: 'WORKFLOW_GREET' }]);
+  });
+
+  it('does not change the config it reads, and shares no object with it', () => {
+    const config = { ...built, triggers, queues, workflows };
+    const input = structuredClone(config);
+    const derived = deriveWorkerdConfig(input);
+    expect(input).toEqual(config);
+    (derived.kv_namespaces as Array<{ id: string }>)[0].id = 'changed';
+    (derived.assets as { run_worker_first: Array<string> }).run_worker_first.push('/more');
+    (derived.triggers as typeof triggers).crons.push('changed');
+    (derived.queues as typeof queues).consumers[0].queue = 'changed';
+    (derived.workflows as typeof workflows)[0].limits.steps = 1;
+    expect(input).toEqual(config);
   });
 
   describe('the identifiers under which workerd keeps data', () => {
@@ -132,21 +187,6 @@ describe('deriveWorkerdConfig', () => {
       );
     });
 
-    it('leaves an entry without a binding to workerd, which refuses it', () => {
-      const derived = deriveWorkerdConfig({
-        ...minimal,
-        kv_namespaces: [{ id: 'cache-id' }, 'KV'],
-        r2_buckets: 'files',
-        workflows: [{ name: 'my-app_greet', class_name: 'GreetWorkflow' }, 'greet'],
-      });
-      expect(derived.kv_namespaces).toEqual([{ id: 'cache-id' }, 'KV']);
-      expect(derived.r2_buckets).toBe('files');
-      expect(derived.workflows).toEqual([
-        { name: 'my-app_greet', class_name: 'GreetWorkflow' },
-        'greet',
-      ]);
-    });
-
     it('names each Workflow after its binding, not after the Worker on Cloudflare', () => {
       const workflow = { binding: 'WORKFLOW_GREET', class_name: 'GreetWorkflow' };
       // workerd keeps the instances of a Workflow under its name.
@@ -184,186 +224,116 @@ describe('deriveWorkerdConfig', () => {
       );
     });
 
-    it('fails on two bindings with one KV namespace or R2 bucket, which would no longer share data', () => {
+    it('fails on bindings that share data, with each problem on a line of its own', () => {
       // On Cloudflare and in the dev server, what one binding writes the other reads.
-      expect(() =>
-        deriveWorkerdConfig({
-          ...minimal,
-          kv_namespaces: [
-            { binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' },
-            { binding: 'CACHE', id: '0f2ac74b498b48028cb68387c421e279' },
-          ],
-        }),
-      ).toThrow(
-        `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("0f2ac74b498b48028cb68387c421e279"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
-      );
-      expect(() =>
-        deriveWorkerdConfig({
-          ...minimal,
-          r2_buckets: [
-            { binding: 'STORAGE', bucket_name: 'files' },
-            { binding: 'UPLOADS', bucket_name: 'files' },
-          ],
-        }),
-      ).toThrow(
-        `storage: target: 'workerd' cannot give the bindings "STORAGE" and "UPLOADS" the one R2 bucket that they share ("files").`,
-      );
-    });
-
-    it.each([
-      ['longer than 64 characters', `WORKFLOW_${'A'.repeat(56)}`],
-      ['with a character that no Workflow name has', 'WORKFLOW_$GREET'],
-    ])('fails on a binding %s, which workerd refuses as a name', (_title, binding) => {
-      expect(() =>
-        deriveWorkerdConfig({
-          ...minimal,
-          workflows: [{ name: 'my-app_greet', binding, class_name: 'GreetWorkflow' }],
-        }),
-      ).toThrow(
-        `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding "${binding}". workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
-      );
+      const config = {
+        ...minimal,
+        kv_namespaces: [
+          { binding: 'KV', id: 'shared' },
+          { binding: 'CACHE', id: 'shared' },
+        ],
+        r2_buckets: [
+          { binding: 'STORAGE', bucket_name: 'files' },
+          { binding: 'UPLOADS', bucket_name: 'files' },
+        ],
+      };
+      const problems = findWorkerdSharedDataProblems(config);
+      expect(problems).toHaveLength(2);
+      expect(() => deriveWorkerdConfig(config)).toThrow(new Error(problems.join('\n')));
     });
   });
 
-  describe('cron triggers, queues and Workflows', () => {
-    const triggers = { crons: ['* * * * *', '0 3 * * 1'] };
-    const queues = {
-      producers: [
-        { queue: 'jobs', binding: 'QUEUE_JOBS' },
-        { queue: 'mail', binding: 'QUEUE_MAIL', remote: false },
-      ],
-      consumers: [
-        {
-          queue: 'jobs',
-          max_batch_size: 5,
-          max_batch_timeout: 1,
-          max_concurrency: 2,
-          max_retries: 3,
-          retry_delay: 1,
-        },
-        { queue: 'mail', dead_letter_queue: 'mail-failed' },
-      ],
-    };
-    const workflows = [
+  it.each<[string, Record<string, unknown>, Array<string>]>([
+    ['triggers', { triggers: { crons: [], timezone: 'UTC' } }, ['triggers.timezone']],
+    ['queues', { queues: { producers: [], pull: [] } }, ['queues.pull']],
+    [
+      'a queue producer',
+      { queues: { producers: [{ queue: 'jobs', binding: 'JOBS', delivery_delay: 60 }] } },
+      ['queues.producers.delivery_delay'],
+    ],
+    [
+      'a queue consumer',
+      { queues: { consumers: [{ queue: 'jobs', type: 'worker', visibility_timeout_ms: 100 }] } },
+      ['queues.consumers.type', 'queues.consumers.visibility_timeout_ms'],
+    ],
+    [
+      // workerd reads these two keys, and then does not start.
+      'a Workflow',
       {
-        name: 'my-app_greet',
-        binding: 'WORKFLOW_GREET',
-        class_name: 'GreetWorkflow',
-        limits: { steps: 2000 },
-        concurrency: 10,
-        default_retention: { success_retention: '1 day', error_retention: 86_400_000 },
-        jurisdiction: 'eu',
+        workflows: [
+          {
+            ...workflows[0],
+            script_name: 'other-worker',
+            schedules: ['0 * * * *'],
+            remote: true,
+          },
+        ],
       },
-    ];
+      ['workflows.script_name', 'workflows.schedules', 'workflows.remote'],
+    ],
+    [
+      'the limits of a Workflow',
+      { workflows: [{ ...workflows[0], limits: { steps: 5, cpu_ms: 50 } }] },
+      ['workflows.limits.cpu_ms'],
+    ],
+    [
+      'the retention of a Workflow',
+      { workflows: [{ ...workflows[0], default_retention: { retention: '1 day' } }] },
+      ['workflows.default_retention.retention'],
+    ],
+  ])('fails on a key of %s that workerd does not read', (_title, fields, names) => {
+    expect(findUnsupportedWorkerdFields({ ...minimal, ...fields })).toEqual(names);
+    expect(() => deriveWorkerdConfig({ ...minimal, ...fields })).toThrow(
+      unsupportedWorkerdFieldsMessage(names),
+    );
+  });
 
-    it('writes them after the other fields, with every key that workerd reads', () => {
-      const derived = deriveWorkerdConfig({ ...built, workflows, queues, triggers }, ['API_TOKEN']);
-      expect(Object.keys(derived).slice(-5)).toEqual([
-        'r2_buckets',
-        'triggers',
-        'queues',
-        'workflows',
-        'secrets_store_secrets',
-      ]);
-      expect(derived.triggers).toEqual(triggers);
-      expect(derived.queues).toEqual(queues);
-      expect(derived.workflows).toEqual([{ ...workflows[0], name: 'WORKFLOW_GREET' }]);
-    });
-
-    it('shares no object with the config it reads', () => {
-      const input = structuredClone({ ...minimal, triggers, queues, workflows });
-      const derived = deriveWorkerdConfig(input);
-      (derived.triggers as typeof triggers).crons.push('changed');
-      (derived.queues as typeof queues).consumers[0].queue = 'changed';
-      (derived.workflows as typeof workflows)[0].limits.steps = 1;
-      expect(input).toEqual({ ...minimal, triggers, queues, workflows });
-    });
-
-    it.each<[string, Record<string, unknown>, Array<string>]>([
-      ['triggers', { triggers: { crons: [], timezone: 'UTC' } }, ['triggers.timezone']],
-      ['queues', { queues: { producers: [], pull: [] } }, ['queues.pull']],
-      [
-        'a queue producer',
-        { queues: { producers: [{ queue: 'jobs', binding: 'JOBS', delivery_delay: 60 }] } },
-        ['queues.producers.delivery_delay'],
-      ],
-      [
-        'a queue consumer',
-        { queues: { consumers: [{ queue: 'jobs', type: 'worker', visibility_timeout_ms: 100 }] } },
-        ['queues.consumers.type', 'queues.consumers.visibility_timeout_ms'],
-      ],
-      [
-        // workerd reads these two keys, and then does not start.
-        'a Workflow',
-        {
-          workflows: [
-            {
-              ...workflows[0],
-              script_name: 'other-worker',
-              schedules: ['0 * * * *'],
-              remote: true,
-            },
+  it('names a key once that several entries of a list have, after the list', () => {
+    expect(
+      findUnsupportedWorkerdFields({
+        ...minimal,
+        queues: {
+          consumers: [
+            { queue: 'jobs', visibility_timeout_ms: 100 },
+            { queue: 'mail' },
+            { queue: 'audit', visibility_timeout_ms: 200, type: 'http_pull' },
           ],
         },
-        ['workflows.script_name', 'workflows.schedules', 'workflows.remote'],
-      ],
-      [
-        'the limits of a Workflow',
-        { workflows: [{ ...workflows[0], limits: { steps: 5, cpu_ms: 50 } }] },
-        ['workflows.limits.cpu_ms'],
-      ],
-      [
-        'the retention of a Workflow',
-        { workflows: [{ ...workflows[0], default_retention: { retention: '1 day' } }] },
-        ['workflows.default_retention.retention'],
-      ],
-    ])('fails on a key of %s that workerd does not read', (_title, fields, names) => {
-      expect(findUnsupportedWorkerdFields({ ...minimal, ...fields })).toEqual(names);
-      expect(() => deriveWorkerdConfig({ ...minimal, ...fields })).toThrow(
-        unsupportedWorkerdFieldsMessage(names),
-      );
-    });
+      }),
+    ).toEqual(['queues.consumers.visibility_timeout_ms', 'queues.consumers.type']);
+  });
 
-    it('names a key once that several entries of a list have, after the list', () => {
-      expect(
-        findUnsupportedWorkerdFields({
-          ...minimal,
-          queues: {
-            consumers: [
-              { queue: 'jobs', visibility_timeout_ms: 100 },
-              { queue: 'mail' },
-              { queue: 'audit', visibility_timeout_ms: 200, type: 'http_pull' },
-            ],
-          },
-        }),
-      ).toEqual(['queues.consumers.visibility_timeout_ms', 'queues.consumers.type']);
-    });
-
-    it('treats a key without a value as absent', () => {
-      const derived = deriveWorkerdConfig({
+  it('treats a field or a key without a value as absent', () => {
+    expect(
+      deriveWorkerdConfig({
         ...minimal,
+        secrets: undefined,
+        vars: undefined,
+        assets: { binding: 'ASSETS', jurisdiction: undefined, html_handling: undefined },
         triggers: { crons: ['* * * * *'], timezone: undefined },
         queues: { consumers: [{ queue: 'jobs', visibility_timeout_ms: undefined }] },
         workflows: [{ ...workflows[0], script_name: undefined }],
-      });
-      expect(derived.queues).toEqual({ consumers: [{ queue: 'jobs' }] });
-      expect(derived.workflows).toEqual([{ ...workflows[0], name: 'WORKFLOW_GREET' }]);
-    });
-
-    it('leaves a value of another shape to workerd, which refuses it', () => {
-      const fields = { triggers: ['* * * * *'], queues: 'jobs', workflows: 'greet' };
-      expect(findUnsupportedWorkerdFields({ ...minimal, ...fields })).toEqual([]);
-      expect(deriveWorkerdConfig({ ...minimal, ...fields })).toMatchObject(fields);
+      }),
+    ).toEqual({
+      ...minimal,
+      main: 'worker/index.js',
+      assets: { binding: 'ASSETS', directory: 'assets' },
+      triggers: { crons: ['* * * * *'] },
+      queues: { consumers: [{ queue: 'jobs' }] },
+      workflows: [{ ...workflows[0], name: 'WORKFLOW_GREET' }],
     });
   });
 
-  it('does not change the config it reads, and shares no object with it', () => {
-    const input = structuredClone(built);
-    const derived = deriveWorkerdConfig(input);
-    expect(input).toEqual(built);
-    (derived.kv_namespaces as Array<{ id: string }>)[0].id = 'changed';
-    (derived.assets as { run_worker_first: Array<string> }).run_worker_first.push('/more');
-    expect(input).toEqual(built);
+  it('leaves a value of another shape to workerd, which refuses it', () => {
+    const fields = {
+      kv_namespaces: [{ id: 'cache-id' }, 'KV'],
+      r2_buckets: 'files',
+      workflows: [{ name: 'my-app_greet', class_name: 'GreetWorkflow' }, 'greet'],
+      triggers: ['* * * * *'],
+      queues: 'jobs',
+    };
+    expect(findUnsupportedWorkerdFields({ ...minimal, ...fields })).toEqual([]);
+    expect(deriveWorkerdConfig({ ...minimal, ...fields })).toMatchObject(fields);
   });
 
   it.each([
@@ -404,15 +374,15 @@ describe('deriveWorkerdConfig', () => {
     expect(deriveWorkerdConfig(minimal)).not.toHaveProperty('assets');
   });
 
-  it('rejects assets keys that workerd does not read', () => {
+  it('rejects assets keys that workerd does not read, and assets that are not an object', () => {
     expect(() =>
       deriveWorkerdConfig({
         ...minimal,
         assets: { binding: 'ASSETS', directory: '../client', jurisdiction: 'eu' },
       }),
-    ).toThrow(
-      `workerd: the Worker config field "assets.jurisdiction" requires target: "cloudflare". It is not available with target: 'workerd'.`,
-    );
+    ).toThrow(unsupportedWorkerdFieldsMessage(['assets.jurisdiction']));
+    // No list of keys applies to such a value.
+    expect(findUnsupportedWorkerdFields({ ...minimal, assets: '../client' })).toEqual([]);
     expect(() => deriveWorkerdConfig({ ...minimal, assets: '../client' })).toThrow(
       `needs "assets" in the Worker config to be an object`,
     );
@@ -450,7 +420,7 @@ describe('deriveWorkerdConfig', () => {
       ['a config without no_bundle', undefined, built.rules],
     ])('keeps the build from losing %s', (_title, noBundle, rules) => {
       expect(() => deriveWorkerdConfig({ ...minimal, no_bundle: noBundle, rules })).toThrow(
-        `workerd: the Worker config field "rules" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+        unsupportedWorkerdFieldsMessage(['rules']),
       );
     });
   });
@@ -495,13 +465,6 @@ describe('deriveWorkerdConfig', () => {
       );
     });
 
-    it('binds a name once that the config lists twice', () => {
-      expect(
-        deriveWorkerdConfig({ ...minimal, secrets: { required: ['A', 'B', 'A'] } }, ['B'])
-          .secrets_store_secrets,
-      ).toEqual(bindings('A', 'B'));
-    });
-
     it('binds nothing without server env values', () => {
       expect(deriveWorkerdConfig(minimal)).not.toHaveProperty('secrets_store_secrets');
       expect(deriveWorkerdConfig({ ...minimal, secrets: { required: [] } })).not.toHaveProperty(
@@ -523,18 +486,15 @@ describe('deriveWorkerdConfig', () => {
       );
     });
 
-    it('fails on names that workerd reads from one variable', () => {
+    it('fails on names that workerd could not read, with each problem on a line of its own', () => {
+      const problems = findWorkerdServerEnvKeyProblems(['Api_Key', 'API_KEY', 'api.key']);
+      expect(problems).toHaveLength(2);
       expect(() =>
-        deriveWorkerdConfig({ ...minimal, secrets: { required: ['Api_Key'] } }, ['API_KEY']),
-      ).toThrow(
-        `env: target: 'workerd' cannot tell the server values Api_Key, API_KEY apart. workerd reads each of them from the environment variable WORKERD_SECRET_API_KEY.`,
-      );
-    });
-
-    it('fails on a name that no environment variable can have', () => {
-      expect(() => deriveWorkerdConfig(minimal, ['api.key'])).toThrow(
-        `env: target: 'workerd' cannot pass the server value "api.key" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
-      );
+        deriveWorkerdConfig({ ...minimal, secrets: { required: ['Api_Key'] } }, [
+          'API_KEY',
+          'api.key',
+        ]),
+      ).toThrow(new Error(problems.join('\n')));
     });
 
     it.each([
@@ -544,18 +504,7 @@ describe('deriveWorkerdConfig', () => {
       ['another key', { required: ['API_TOKEN'], optional: ['REGION'] }, 'secrets.optional'],
     ])('fails on secrets with %s, which it cannot convert', (_title, secrets, field) => {
       expect(() => deriveWorkerdConfig({ ...minimal, secrets })).toThrow(
-        `workerd: the Worker config field "${field}" requires target: "cloudflare". It is not available with target: 'workerd'.`,
-      );
-    });
-
-    it('fails on a Secrets Store binding of the app, which is not a server env value', () => {
-      expect(() =>
-        deriveWorkerdConfig({
-          ...minimal,
-          secrets_store_secrets: [{ binding: 'KEY', store_id: 'store', secret_name: 'key' }],
-        }),
-      ).toThrow(
-        `workerd: the Worker config field "secrets_store_secrets" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+        unsupportedWorkerdFieldsMessage([field]),
       );
     });
   });
@@ -568,6 +517,8 @@ describe('deriveWorkerdConfig', () => {
     ['containers', [{ class_name: 'SandboxV1' }]],
     ['version_metadata', { binding: '__VOID_VERSION_METADATA' }],
     ['limits', { cpu_ms: 50 }],
+    // A Secrets Store binding of the app is not a server env value, which a build binds itself.
+    ['secrets_store_secrets', [{ binding: 'KEY', store_id: 'store', secret_name: 'key' }]],
     // workerd reads these two, but nothing has checked what it does with them.
     ['exports', { GreetWorkflow: { type: 'workflow' } }],
     ['ratelimits', [{ name: 'LIMITER', namespace_id: '1' }]],
@@ -575,39 +526,8 @@ describe('deriveWorkerdConfig', () => {
     ['not_a_wrangler_field', true],
   ])('fails on %s, which no list classifies', (field, value) => {
     expect(() => deriveWorkerdConfig({ ...minimal, [field]: value })).toThrow(
-      `workerd: the Worker config field "${field}" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      unsupportedWorkerdFieldsMessage([field]),
     );
-  });
-
-  it('names every field it cannot write in one error', () => {
-    expect(() =>
-      deriveWorkerdConfig({
-        ...minimal,
-        d1_databases: [{ binding: 'DB' }],
-        account_id: '0123456789abcdef',
-        limits: { cpu_ms: 50 },
-        rules: [{ type: 'Text', globs: ['**/*.md'] }],
-        assets: { binding: 'ASSETS', jurisdiction: 'eu' },
-        queues: { consumers: [{ queue: 'jobs', visibility_timeout_ms: 1000 }] },
-      }),
-    ).toThrow(
-      `workerd: the Worker config fields "d1_databases", "limits", "rules", "assets.jurisdiction", "queues.consumers.visibility_timeout_ms" require target: "cloudflare". They are not available with target: 'workerd'.`,
-    );
-  });
-
-  it('treats a field without a value as absent', () => {
-    expect(
-      deriveWorkerdConfig({
-        ...minimal,
-        secrets: undefined,
-        vars: undefined,
-        assets: { binding: 'ASSETS', jurisdiction: undefined, html_handling: undefined },
-      }),
-    ).toEqual({
-      ...minimal,
-      main: 'worker/index.js',
-      assets: { binding: 'ASSETS', directory: 'assets' },
-    });
   });
 });
 
@@ -618,7 +538,7 @@ describe('findUnsupportedWorkerdFields', () => {
     expect(findUnsupportedWorkerdFields(minimal)).toEqual([]);
   });
 
-  it('lists the fields that deriveWorkerdConfig refuses, in its order', () => {
+  it('lists the fields that deriveWorkerdConfig refuses, in its order, in one error', () => {
     const config = {
       ...minimal,
       d1_databases: [{ binding: 'DB' }],
@@ -639,36 +559,23 @@ describe('findUnsupportedWorkerdFields', () => {
     expect(findUnsupportedWorkerdFields(config)).toEqual(fields);
     expect(() => deriveWorkerdConfig(config)).toThrow(unsupportedWorkerdFieldsMessage(fields));
   });
+});
 
-  it('keeps the default ES module rule only beside no_bundle', () => {
-    expect(findUnsupportedWorkerdFields({ ...minimal, rules: built.rules })).toEqual([]);
-    expect(
-      findUnsupportedWorkerdFields({ ...minimal, no_bundle: undefined, rules: built.rules }),
-    ).toEqual(['rules']);
-  });
-
-  it('leaves an assets value that is not an object to deriveWorkerdConfig', () => {
-    expect(findUnsupportedWorkerdFields({ ...minimal, assets: '../client' })).toEqual([]);
-  });
-
-  it('lets the required secrets through, and lists what it cannot convert', () => {
-    expect(
-      findUnsupportedWorkerdFields({ ...minimal, secrets: { required: ['API_TOKEN'] } }),
-    ).toEqual([]);
-    expect(
-      findUnsupportedWorkerdFields({
-        ...minimal,
-        secrets: { required: ['API_TOKEN'], optional: ['REGION'] },
-        assets: { binding: 'ASSETS', jurisdiction: 'eu' },
-      }),
-    ).toEqual(['secrets.optional', 'assets.jurisdiction']);
+describe('unsupportedWorkerdFieldsMessage', () => {
+  it('names one field or several', () => {
+    expect(unsupportedWorkerdFieldsMessage(['limits'])).toBe(
+      `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    );
+    expect(unsupportedWorkerdFieldsMessage(['limits', 'assets.jurisdiction'])).toBe(
+      `workerd: the Worker config fields "limits", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
+    );
   });
 });
 
 describe('workerdServerEnvKeys', () => {
   it('lists the required secrets, then the other server keys, each once', () => {
     expect(
-      workerdServerEnvKeys({ secrets: { required: ['API_TOKEN', 'SESSION_KEY'] } }, [
+      workerdServerEnvKeys({ secrets: { required: ['API_TOKEN', 'SESSION_KEY', 'API_TOKEN'] } }, [
         'LOG_LEVEL',
         'API_TOKEN',
       ]),
@@ -677,11 +584,7 @@ describe('workerdServerEnvKeys', () => {
       { key: 'SESSION_KEY', required: true },
       { key: 'LOG_LEVEL', required: false },
     ]);
-  });
-
-  it('is empty for a config without secrets and an app without env.ts', () => {
     expect(workerdServerEnvKeys({})).toEqual([]);
-    expect(workerdServerEnvKeys({ secrets: undefined }, [])).toEqual([]);
   });
 });
 
@@ -794,136 +697,5 @@ describe('findWorkerdSharedDataProblems', () => {
         ],
       }),
     ).toEqual([]);
-  });
-});
-
-describe('findWorkerdQueueConsumerProblems', () => {
-  it('finds nothing in queues with one consumer each', () => {
-    expect(findWorkerdQueueConsumerProblems({})).toEqual([]);
-    expect(findWorkerdQueueConsumerProblems({ queues: {} })).toEqual([]);
-    expect(
-      findWorkerdQueueConsumerProblems({
-        queues: {
-          // Two producers of one queue are two bindings to it, with which workerd starts.
-          producers: [
-            { queue: 'jobs', binding: 'QUEUE_JOBS' },
-            { queue: 'jobs', binding: 'JOBS' },
-          ],
-          consumers: [{ queue: 'jobs', max_batch_timeout: 1 }, { queue: 'emails' }],
-        },
-      }),
-    ).toEqual([]);
-  });
-
-  it('names each queue with more than one consumer, with which workerd does not start', () => {
-    expect(
-      findWorkerdQueueConsumerProblems({
-        queues: {
-          consumers: [
-            // What Void writes for queues/jobs.ts, then what the config of the app adds.
-            { queue: 'jobs', max_batch_timeout: 1 },
-            { queue: 'emails' },
-            { queue: 'jobs', dead_letter_queue: 'jobs-dlq' },
-            { queue: 'jobs' },
-          ],
-        },
-      }),
-    ).toEqual([
-      `queues: target: 'workerd' cannot run the queue "jobs" with 3 consumers. workerd does not start with more than one consumer of a queue. A file in queues/ is the consumer of its queue: remove the other consumer of "jobs" from the "cloudflare" settings in void.config.ts.`,
-    ]);
-  });
-
-  it('leaves a value of another shape to workerd, which refuses it', () => {
-    expect(findWorkerdQueueConsumerProblems({ queues: 'jobs' })).toEqual([]);
-    expect(findWorkerdQueueConsumerProblems({ queues: { consumers: 'jobs' } })).toEqual([]);
-    expect(
-      findWorkerdQueueConsumerProblems({ queues: { consumers: ['jobs', 'jobs', { queue: 1 }] } }),
-    ).toEqual([]);
-  });
-});
-
-describe('findWorkerdResourceProblems', () => {
-  it('names what several bindings share, then the queues, then the names of Workflows', () => {
-    const binding = `WORKFLOW_${'A'.repeat(56)}`;
-    const problems = findWorkerdResourceProblems({
-      workflows: [{ name: 'app_a', binding, class_name: 'AWorkflow' }],
-      queues: { consumers: [{ queue: 'jobs' }, { queue: 'jobs' }] },
-      r2_buckets: [
-        { binding: 'STORAGE', bucket_name: 'files' },
-        { binding: 'UPLOADS', bucket_name: 'files' },
-      ],
-    });
-    expect(problems.map((problem) => problem.slice(0, problem.indexOf(':')))).toEqual([
-      'storage',
-      'queues',
-      'workflows',
-    ]);
-    expect(findWorkerdResourceProblems({})).toEqual([]);
-  });
-
-  it('fails a build with every problem, one on each line', () => {
-    expect(() =>
-      deriveWorkerdConfig({
-        name: 'app',
-        main: 'index.js',
-        no_bundle: true,
-        queues: { consumers: [{ queue: 'jobs' }, { queue: 'jobs', dead_letter_queue: 'dlq' }] },
-        kv_namespaces: [
-          { binding: 'KV', id: 'shared' },
-          { binding: 'CACHE', id: 'shared' },
-        ],
-      }),
-    ).toThrow(
-      /^kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" .+\nqueues: target: 'workerd' cannot run the queue "jobs" with 2 consumers\. .+$/,
-    );
-  });
-});
-
-describe('findWorkerdWorkflowNameProblems', () => {
-  const workflow = (binding: unknown) => ({ name: 'app_greet', binding, class_name: 'Greet' });
-
-  it('finds nothing in bindings that workerd accepts as the name of a Workflow', () => {
-    expect(findWorkerdWorkflowNameProblems({})).toEqual([]);
-    expect(findWorkerdWorkflowNameProblems({ workflows: [] })).toEqual([]);
-    expect(
-      findWorkerdWorkflowNameProblems({
-        workflows: [
-          workflow('WORKFLOW_GREET'),
-          workflow('workflow-greet'),
-          workflow('_2'),
-          // The longest name that workerd starts with.
-          workflow(`WORKFLOW_${'A'.repeat(55)}`),
-        ],
-      }),
-    ).toEqual([]);
-  });
-
-  it('names each binding that workerd refuses as a name', () => {
-    const tooLong = `WORKFLOW_${'A'.repeat(56)}`;
-    const problems = findWorkerdWorkflowNameProblems({
-      workflows: [workflow('WORKFLOW_GREET'), workflow(tooLong), workflow('-greet'), workflow('')],
-    });
-    expect(problems).toHaveLength(3);
-    expect(problems[0]).toContain(`the Workflow with the binding "${tooLong}"`);
-    expect(problems[1]).toContain('the Workflow with the binding "-greet"');
-    expect(problems[2]).toContain('the Workflow with the binding ""');
-  });
-
-  it('leaves what is not a Workflow with a binding to workerd', () => {
-    expect(findWorkerdWorkflowNameProblems({ workflows: 'greet' })).toEqual([]);
-    expect(
-      findWorkerdWorkflowNameProblems({ workflows: ['greet', workflow(undefined), workflow(1)] }),
-    ).toEqual([]);
-  });
-});
-
-describe('unsupportedWorkerdFieldsMessage', () => {
-  it('names one field or several', () => {
-    expect(unsupportedWorkerdFieldsMessage(['limits'])).toBe(
-      `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
-    );
-    expect(unsupportedWorkerdFieldsMessage(['limits', 'assets.jurisdiction'])).toBe(
-      `workerd: the Worker config fields "limits", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
-    );
   });
 });

@@ -18,13 +18,11 @@
  */
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { dirname, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -33,6 +31,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
+import { build, eventually, json, write } from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
@@ -217,16 +216,6 @@ function md5(content: string | Uint8Array): string {
   return createHash('md5').update(content).digest('hex');
 }
 
-const json = (value: unknown) => ({
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(value),
-});
-
-function write(root: string, path: string, content: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), content);
-}
-
 async function send(server: StartedServer, request: Sent): Promise<Answer> {
   const response = await fetch(`${server.base}${request.path}`, {
     method: request.method ?? 'GET',
@@ -339,7 +328,7 @@ describe('vp dev and vp preview of target workerd', () => {
    * Asks both servers again until `done` accepts the JSON of each answer: a queue and a Workflow
    * do their work after the request that started it. Returns the last two answers.
    */
-  async function eventually(
+  function bothEventually(
     request: Sent,
     done: (json: Record<string, unknown>) => boolean,
   ): Promise<{ dev: Answer; workerd: Answer }> {
@@ -347,13 +336,10 @@ describe('vp dev and vp preview of target workerd', () => {
       typeof answer.json === 'object' &&
       answer.json !== null &&
       done(answer.json as Record<string, unknown>);
-    const deadline = Date.now() + 20_000;
-    let answers = await both(request);
-    while (!(settled(answers.dev) && settled(answers.workerd)) && Date.now() < deadline) {
-      await delay(100);
-      answers = await both(request);
-    }
-    return answers;
+    return eventually(
+      () => both(request),
+      (answers) => settled(answers.dev) && settled(answers.workerd),
+    );
   }
 
   /** Expects both servers to give one answer to a request, and returns it. */
@@ -371,13 +357,8 @@ describe('vp dev and vp preview of target workerd', () => {
     for (const [path, content] of Object.entries(FILES)) {
       write(playground.root, path, content);
     }
-    const built = spawn.sync('vp', ['build'], {
-      cwd: playground.root,
-      encoding: 'utf8',
-      timeout: 60_000,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    expect(built.status, `${built.stdout ?? ''}${built.stderr ?? ''}`).toBe(0);
+    const built = build(playground.root);
+    expect(built.status, built.output).toBe(0);
     // Both run in the one copy, as they do for a developer. Each keeps its own data: dev in
     // `.void/v3/`, workerd in `.void/workerd/.wrangler/`. Both start with none.
     [dev, workerd] = await Promise.all([serve('dev', 60_000), serve('preview', 30_000)]);
@@ -739,7 +720,7 @@ describe('vp dev and vp preview of target workerd', () => {
       // The consumer asked for a retry of this job at its first delivery.
       ['parity-again', 2],
     ] as const) {
-      const answers = await eventually({ path: `/api/jobs/${id}` }, (job) => job.done === true);
+      const answers = await bothEventually({ path: `/api/jobs/${id}` }, (job) => job.done === true);
       expect(answers.workerd.json, id).toEqual({
         id,
         done: true,
@@ -758,7 +739,7 @@ describe('vp dev and vp preview of target workerd', () => {
   it('run a Workflow to the same end, under another name', async () => {
     const path = '/api/parity/workflow?id=parity-1';
     expect((await same({ method: 'POST', path })).json).toEqual({ id: 'parity-1' });
-    const answers = await eventually({ path }, (instance) => instance.status === 'complete');
+    const answers = await bothEventually({ path }, (instance) => instance.status === 'complete');
     expect(answers.workerd.json).toEqual({
       status: 'complete',
       output: {

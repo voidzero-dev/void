@@ -1,21 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { Server } from 'node:http';
 import { request as requestOverTls } from 'node:https';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
@@ -29,27 +20,16 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
+import {
+  build,
+  json,
+  sha256,
+  startWorkerd,
+  stopWorkerd,
+  write,
+} from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
-
-function build(root: string): { status: number | null; output: string } {
-  const result = spawn.sync('vp', ['build'], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 60_000,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-  return { status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
-}
-
-function write(root: string, path: string, content: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), content);
-}
-
-function sha256(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
 
 /**
  * Every path below `dir`, relative to it, without the paths in `skip` and what is below them.
@@ -132,9 +112,8 @@ export const GET = defineHandler(() => {
 
 /**
  * A second Vite config for the same build: the preview serves HTTPS itself, and leaves one path
- * to another server. Three more rules hand each request back to the app (`bypass`). TLS uses a
- * pre-shared key, so the test needs no certificate: Node.js has no API to create one.
- * `__PROXY_TARGET__` stands for the address of the other server.
+ * to another server. TLS uses a pre-shared key, so the test needs no certificate: Node.js has no
+ * API to create one. `__PROXY_TARGET__` stands for the address of the other server.
  */
 const HTTPS_CONFIG = 'vite.https.config.ts';
 const PRE_SHARED_KEY = '6b9d1f4e2a7c8053b1e4d7a90c3f5e62';
@@ -156,9 +135,6 @@ export default defineConfig({
     },
     proxy: {
       '/elsewhere': '__PROXY_TARGET__',
-      '/api/request/handed-back': { target: '__PROXY_TARGET__', bypass: (req) => req.url },
-      '/moved': { target: '__PROXY_TARGET__', bypass: () => '/hello.txt' },
-      '/in-dist': { target: '__PROXY_TARGET__', bypass: () => '/client/hello.txt' },
     },
   },
 });
@@ -219,11 +195,6 @@ function headerValues(rawHeaders: Array<string>, name: string): Array<string> {
     index % 2 === 1 && rawHeaders[index - 1].toLowerCase() === name ? [value] : [],
   );
 }
-
-const json = (value: unknown) => ({
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(value),
-});
 
 describe('vp preview of target workerd', () => {
   let playground: IsolatedPlayground;
@@ -331,20 +302,6 @@ describe('vp preview of target workerd', () => {
       expect(preview!.output()).toContain(`Serving .void/workerd/ with workerd ${workerdVersion}.`);
     });
 
-    it('serves API routes', async () => {
-      const health = await fetch(`${base()}/api/health`);
-      expect(health.status).toBe(200);
-      expect(health.headers.get('content-type')).toContain('application/json');
-      expect(await health.json()).toEqual({ status: 'ok', app: 'workerd-app' });
-
-      const echo = await fetch(`${base()}/api/echo/alice?q=1`);
-      expect(await echo.json()).toEqual({ name: 'alice', query: '1' });
-
-      const missing = await fetch(`${base()}/api/does-not-exist`);
-      expect(missing.status).toBe(404);
-      await missing.text();
-    });
-
     it('passes the method, path, query, headers, Host and body on, and the answer back', async () => {
       const bytes = Uint8Array.from({ length: 100_000 }, (_, index) => (index * 7) % 251);
       const host = `localhost:${preview!.port}`;
@@ -428,34 +385,6 @@ describe('vp preview of target workerd', () => {
       expect(preview!.output()).toContain('workerd-preview stderr marker');
     });
 
-    it('serves the server-rendered page', async () => {
-      const response = await fetch(`${base()}/`);
-      expect(response.status).toBe(200);
-      const html = await response.text();
-      expect(html).toContain('<h1 id="ssr-title">Void on workerd</h1>');
-      expect(html).toContain('<p id="ssr-answer">loader-answer:<!-- -->42</p>');
-    });
-
-    it('serves static files, and fingerprinted assets with an immutable cache policy', async () => {
-      const hello = await fetch(`${base()}/hello.txt`);
-      expect(hello.status).toBe(200);
-      expect(hello.headers.get('content-type')).toContain('text/plain');
-      expect(await hello.text()).toBe(
-        readFileSync(join(playground.root, 'public/hello.txt'), 'utf8'),
-      );
-
-      const script = readdirSync(join(output, 'assets/assets')).find((file) =>
-        /^pages-client-.+\.js$/.test(file),
-      );
-      expect(script).toBeDefined();
-      const asset = await fetch(`${base()}/assets/${script}`);
-      expect(asset.status).toBe(200);
-      expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-      expect(sha256(new Uint8Array(await asset.arrayBuffer()))).toBe(
-        sha256(readFileSync(join(output, 'assets/assets', script!))),
-      );
-    });
-
     it('counts in a Durable Object, and writes KV and R2', async () => {
       const count = async (method: 'GET' | 'POST') =>
         (await fetch(`${base()}/api/counter/shared`, { method })).json();
@@ -511,16 +440,8 @@ describe('vp preview of target workerd', () => {
     });
 
     it('shares data with workerd serve, which reads what the preview wrote', async () => {
-      const playgroundRequire = createRequire(join(playground.root, 'package.json'));
-      const binary = (playgroundRequire('workerd') as { default: string }).default;
-      const server = await startServer((port) => {
-        direct = spawnTestServer(
-          binary,
-          ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
-          { cwd: playground.root },
-        );
-        return direct;
-      }, 20_000);
+      const server = await startWorkerd(playground.root);
+      direct = server.child;
       const count = async (method: 'GET' | 'POST') =>
         (await fetch(`${server.base}/api/counter/shared`, { method })).json();
       expect(await count('GET')).toEqual({ name: 'shared', count: 2 });
@@ -533,10 +454,7 @@ describe('vp preview of target workerd', () => {
         'object written through the preview',
       );
 
-      const exited = once(direct!, 'exit');
-      direct!.kill('SIGTERM');
-      await exited;
-      expect(direct!.exitCode).toBe(0);
+      expect(await stopWorkerd(server.child)).toBe(0);
       direct = undefined;
     });
 
@@ -666,55 +584,6 @@ describe('vp preview of target workerd', () => {
       expect(elsewhereRequests).toEqual([
         { method: 'PUT', url: '/elsewhere/items?q=1', body: 'body' },
       ]);
-    });
-
-    // A rule can hand a request back to the app, under a URL that its `bypass` returns. In the
-    // dev server the Worker answers both of these.
-    it('passes a request that a proxy rule hands back on to workerd, with its body', async () => {
-      const body = new TextEncoder().encode('handed back');
-      const own = await send(
-        secure.port,
-        {
-          method: 'PUT',
-          path: '/api/request/handed-back?q=1',
-          headers: { host: `localhost:${secure.port}`, 'content-length': String(body.length) },
-          tls: true,
-        },
-        [body],
-      );
-      expect(own.status, own.body.toString()).toBe(201);
-      expect(headerValues(own.rawHeaders, 'x-from-worker')).toEqual(['yes']);
-      expect(JSON.parse(own.body.toString())).toMatchObject({
-        method: 'PUT',
-        url: `https://localhost:${secure.port}/api/request/handed-back?q=1`,
-        bodyLength: body.length,
-        bodySha256: sha256(body),
-      });
-
-      const moved = await send(secure.port, {
-        method: 'GET',
-        path: '/moved/anywhere',
-        headers: { host: `localhost:${secure.port}` },
-        tls: true,
-      });
-      expect(moved.status).toBe(200);
-      expect(moved.body.toString()).toBe(
-        readFileSync(join(playground.root, 'public/hello.txt'), 'utf8'),
-      );
-      expect(elsewhereRequests.filter(({ url }) => !url?.startsWith('/elsewhere'))).toEqual([]);
-    });
-
-    it('gives workerd such a request ahead of the files in dist/, which are not the app', async () => {
-      // Vite's own preview serves `dist/`, where this file is. The app has no such URL.
-      expect(existsSync(join(playground.root, 'dist/client/hello.txt'))).toBe(true);
-      const answer = await send(secure.port, {
-        method: 'GET',
-        path: '/in-dist',
-        headers: { host: `localhost:${secure.port}` },
-        tls: true,
-      });
-      expect(answer.status).toBe(404);
-      expect(answer.body.toString()).not.toContain('Hello from a static file');
     });
 
     it('still passes every other request on to workerd', async () => {

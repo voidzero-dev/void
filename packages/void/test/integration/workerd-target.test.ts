@@ -1,52 +1,30 @@
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import spawn from 'cross-spawn';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { createIsolatedPlayground, killChild } from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 import {
-  createIsolatedPlayground,
-  killChild,
-  spawnTestServer,
-  startServer,
-} from '../../../../test/integration-helpers.ts';
-import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+  appWorkerd,
+  build,
+  eventually,
+  json,
+  readJson,
+  sha256,
+  startWorkerd,
+  stopWorkerd,
+  workerdConfig,
+  write,
+} from '../helpers/workerd-server.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
-
-function build(root: string): { status: number | null; output: string } {
-  const result = spawn.sync('vp', ['build'], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 60_000,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-  return { status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
-}
-
-function readJson(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-}
-
-function sha256(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
 
 describe('playground/workerd-app build', () => {
   let playground: IsolatedPlayground;
   let output: string;
-  let running: ReturnType<typeof spawn> | undefined;
+  let running: StartedServer['child'] | undefined;
 
   beforeAll(() => {
     playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
@@ -151,51 +129,25 @@ describe('playground/workerd-app build', () => {
 
   // Run on Linux and macOS only: Windows has no SIGTERM, which is how workerd is asked to stop.
   describe.skipIf(process.platform === 'win32')('served by standalone workerd', () => {
-    let workerd: { default: string; version: string };
     let base: string;
 
     /** The command of the docs, on a free port. State stays where workerd puts it by default. */
     async function start(): Promise<void> {
-      const server = await startServer((port) => {
-        running = spawnTestServer(
-          workerd.default,
-          ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
-          { cwd: playground.root },
-        );
-        return running;
-      }, 20_000);
+      const server = await startWorkerd(playground.root);
+      running = server.child;
       base = server.base;
     }
 
-    /**
-     * SIGTERM asks workerd to finish open requests and exit. Returns its exit code: the supervisor
-     * of the test server passes the signal on to workerd, and exits with the code of workerd.
-     */
     async function stop(): Promise<number | null> {
-      const child = running;
-      if (!child) {
+      if (!running) {
         throw new Error('workerd is not running.');
       }
-      if (child.exitCode === null && child.signalCode === null) {
-        const exited = once(child, 'exit');
-        child.kill('SIGTERM');
-        await exited;
-      }
+      const child = running;
       running = undefined;
-      return child.exitCode;
+      return stopWorkerd(child);
     }
 
-    const json = (value: unknown) => ({
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(value),
-    });
-
-    beforeAll(async () => {
-      // The binary of the playground's own dependency, never one found on PATH.
-      const playgroundRequire = createRequire(join(playground.root, 'package.json'));
-      workerd = playgroundRequire('workerd') as typeof workerd;
-      await start();
-    });
+    beforeAll(start);
 
     it('uses the workerd that Miniflare depends on, so an install has one binary', () => {
       const voidRequire = createRequire(join(ROOT, 'packages/void/package.json'));
@@ -203,7 +155,7 @@ describe('playground/workerd-app build', () => {
         dependencies: Record<string, string>;
       };
       // When this fails after a Miniflare update, set `workerd` in the pnpm catalog to its version.
-      expect(workerd.version).toBe(miniflare.dependencies.workerd);
+      expect(appWorkerd(playground.root).version).toBe(miniflare.dependencies.workerd);
     });
 
     it('serves API routes', async () => {
@@ -339,10 +291,9 @@ describe('playground/workerd-app build', () => {
       };
       const sleeping = { status: 200, body: { id, status: 'waiting', output: null } };
       // The instance sleeps once it has run its first step.
-      for (let tries = 0; (await greeting()).body.status !== 'waiting' && tries < 50; tries++) {
-        await delay(100);
-      }
-      expect(await greeting()).toEqual(sleeping);
+      expect(await eventually(greeting, ({ body }) => body.status === 'waiting', 5000)).toEqual(
+        sleeping,
+      );
 
       expect(await stop()).toBe(0);
       // workerd keeps its state next to the config it was given.
@@ -361,9 +312,10 @@ describe('playground/workerd-app build', () => {
         kv_namespaces: [{ binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' }],
         r2_buckets: [{ binding: 'STORAGE', bucket_name: 'workerd-app-files' }],
       };
-      writeFileSync(
-        join(playground.root, 'void.config.ts'),
-        `import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  cloudflare: ${JSON.stringify(cloudflare)},\n});\n`,
+      write(
+        playground.root,
+        'void.config.ts',
+        workerdConfig(`cloudflare: ${JSON.stringify(cloudflare)},`),
       );
       const before = readJson(join(output, 'wrangler.json'));
       const rebuilt = build(playground.root);
@@ -405,7 +357,7 @@ describe.skipIf(process.platform === 'win32')(
   'target workerd behind a proxy that serves HTTPS',
   () => {
     let playground: IsolatedPlayground | undefined;
-    let running: ReturnType<typeof spawn> | undefined;
+    let running: StartedServer['child'] | undefined;
 
     afterAll(async () => {
       if (running) {
@@ -446,22 +398,11 @@ describe.skipIf(process.platform === 'win32')(
 
     it('redirects to HTTPS only the requests that the proxy got over HTTP', async () => {
       playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-      writeFileSync(
-        join(playground.root, 'void.config.ts'),
-        "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  routing: { alwaysUseHttps: true },\n});\n",
-      );
+      write(playground.root, 'void.config.ts', workerdConfig('routing: { alwaysUseHttps: true },'));
       const built = build(playground.root);
       expect(built.status, built.output).toBe(0);
-      const { root } = playground;
-      const workerd = createRequire(join(root, 'package.json'))('workerd') as { default: string };
-      const server = await startServer((port) => {
-        running = spawnTestServer(
-          workerd.default,
-          ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
-          { cwd: root },
-        );
-        return running;
-      }, 20_000);
+      const server = await startWorkerd(playground.root);
+      running = server.child;
 
       // workerd gets plain HTTP from the proxy, with the host that the client asked for and, in
       // X-Forwarded-Proto, the scheme that the client used.
@@ -486,6 +427,9 @@ describe.skipIf(process.platform === 'win32')(
   },
 );
 
+// `plugin-workerd-target.test.ts` checks the message of every feature. These builds show that a
+// real build stops for a fact of the app, for a field or a resource of its Worker config, and
+// for a framework that brings its own Cloudflare adapter.
 describe('target workerd with a feature it does not support', () => {
   const playgrounds: Array<IsolatedPlayground> = [];
 
@@ -494,28 +438,6 @@ describe('target workerd with a feature it does not support', () => {
       playground.cleanup();
     }
   });
-
-  function write(root: string, path: string, content: string): void {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
-
-  /** Replace the config of a copy of `playground/workerd-app`. */
-  function configure(root: string, fields: string): void {
-    write(
-      root,
-      'void.config.ts',
-      `import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24' },\n  ${fields}\n});\n`,
-    );
-  }
-
-  /** Select the target in the config of a copied framework playground. */
-  function selectWorkerd(root: string): void {
-    const path = join(root, 'void.config.ts');
-    const config = readFileSync(path, 'utf8');
-    expect(config).toContain('defineConfig({');
-    writeFileSync(path, config.replace('defineConfig({', "defineConfig({\n  target: 'workerd',"));
-  }
 
   it.each<[string, string, (root: string) => void, string]>([
     [
@@ -536,35 +458,6 @@ describe('target workerd with a feature it does not support', () => {
       `db: void/db and db/ require target: "cloudflare". They are not available with target: 'workerd'.`,
     ],
     [
-      'Void-managed auth',
-      'playground/workerd-app',
-      (root) => configure(root, "auth: { providers: ['email'] },"),
-      `auth: Void-managed auth (void/auth) requires target: "cloudflare". It is not available with target: 'workerd'.`,
-    ],
-    [
-      'email, for which a build adds no config field',
-      'playground/workerd-app',
-      (root) => {
-        write(
-          root,
-          'routes/api/mail.ts',
-          "import { defineHandler } from 'void';\nimport { sendEmail } from 'void/email';\n\nexport const POST = defineHandler(async () => {\n  await sendEmail({ to: 'a@example.com', from: 'b@example.com', subject: 'Hi', text: 'Hi' });\n  return { sent: true };\n});\n",
-        );
-        write(
-          root,
-          'email/_default.ts',
-          "import { defineEmail } from 'void/email';\n\nexport default defineEmail(async (message) => {\n  message.setReject('No handler');\n});\n",
-        );
-      },
-      `email: void/email and inbound email handlers (email/) require target: "cloudflare". They are not available with target: 'workerd'.`,
-    ],
-    [
-      'static output',
-      'playground/workerd-app',
-      (root) => configure(root, "output: 'static',"),
-      `static: output: "static" requires target: "cloudflare", "node", "bun" or "deno". It is not available with target: 'workerd'.`,
-    ],
-    [
       'a CPU limit, which adds a config field that workerd is not given',
       'playground/workerd-app',
       (root) =>
@@ -576,25 +469,32 @@ describe('target workerd with a feature it does not support', () => {
       `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
     [
-      'a queue setting that workerd does not read',
+      // The dev server shares the data of the two bindings. A build would give each a namespace
+      // of its own, without an error.
+      'bindings that share a KV namespace',
       'playground/workerd-app',
       (root) =>
-        configure(
+        write(
           root,
-          "cloudflare: { queues: { producers: [{ queue: 'audit', binding: 'AUDIT', delivery_delay: 60 }] } },",
+          'void.config.ts',
+          workerdConfig(
+            "cloudflare: { kv_namespaces: [{ binding: 'KV', id: 'shared' }, { binding: 'CACHE', id: 'shared' }] },",
+          ),
         ),
-      `workerd: the Worker config field "queues.producers.delivery_delay" requires target: "cloudflare". It is not available with target: 'workerd'.`,
-    ],
-    [
-      'a framework whose Worker Void wraps',
-      'playground/tanstack-start',
-      selectWorkerd,
-      `framework: framework adapter mode (tanstack-start) requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("shared"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
     ],
     [
       'a framework with its own Cloudflare adapter',
       'playground/sveltekit',
-      selectWorkerd,
+      (root) => {
+        const config = readFileSync(join(root, 'void.config.ts'), 'utf8');
+        expect(config).toContain('defineConfig({');
+        write(
+          root,
+          'void.config.ts',
+          config.replace('defineConfig({', "defineConfig({\n  target: 'workerd',"),
+        );
+      },
       `framework: framework adapter mode (sveltekit) requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
   ])('fails the build of an app with %s', (_title, source, change, message) => {
@@ -608,62 +508,10 @@ describe('target workerd with a feature it does not support', () => {
     // No output that looks ready to run.
     expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
   });
-
-  it('names every unsupported feature of an app in one failed build', () => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    playgrounds.push(playground);
-    configure(playground.root, "output: 'static',\n  auth: { providers: ['email'] },");
-
-    const built = build(playground.root);
-    expect(built.status, built.output).not.toBe(0);
-    expect(built.output).toContain(`static: output: "static" requires target:`);
-    expect(built.output).toContain('auth: Void-managed auth (void/auth) requires target:');
-  });
-
-  // Each field is one that workerd reads, so no list of fields refuses these. The dev server
-  // shares the data of the two bindings, and does not start with the two consumers either.
-  it('fails the build of an app whose bindings share a KV namespace, and whose queue has a second consumer', () => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    playgrounds.push(playground);
-    configure(
-      playground.root,
-      "cloudflare: {\n    kv_namespaces: [{ binding: 'KV', id: 'shared' }, { binding: 'CACHE', id: 'shared' }],\n    queues: { consumers: [{ queue: 'jobs', dead_letter_queue: 'jobs-dlq' }] },\n  },",
-    );
-
-    const built = build(playground.root);
-    expect(built.status, built.output).not.toBe(0);
-    // A build would give each binding a namespace of its own, without an error.
-    expect(built.output).toContain(
-      `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("shared"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
-    );
-    // workerd would exit with `queue "jobs" has more than one consumer`.
-    expect(built.output).toContain(
-      `queues: target: 'workerd' cannot run the queue "jobs" with 2 consumers. workerd does not start with more than one consumer of a queue. A file in queues/ is the consumer of its queue: remove the other consumer of "jobs" from the "cloudflare" settings in void.config.ts.`,
-    );
-    expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
-  });
 });
 
 describe('target workerd with an output directory that its build would overwrite', () => {
-  const VITE_CONFIG = (settings: string) =>
-    `import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  ${settings}\n});\n`;
-
-  /**
-   * False where the file system of the fixtures takes names that differ only in the case of
-   * their letters for one name, as the default volumes of macOS and Windows do.
-   */
-  const caseCounts = !existsSync(join(ROOT, 'PACKAGE.JSON'));
-
-  type Case = [
-    title: string,
-    settings: string,
-    environment: string,
-    directory: string,
-    /** The option below `build` that names the directory, and what the app needs besides. */
-    more?: { setting?: string; prepare?: (root: string) => void },
-  ];
-
-  it.each<Case>([
+  it.each([
     // The Cloudflare build empties this directory: the data of the app would be gone.
     [
       'the output of the target itself',
@@ -671,74 +519,35 @@ describe('target workerd with an output directory that its build would overwrite
       'void_worker',
       '.void/workerd',
     ],
-    // The target replaces this directory with a copy of the Worker: of nothing, here.
-    [
-      'the Worker directory in the output of the target',
-      "environments: { void_worker: { build: { outDir: '.void/workerd/worker' } } },",
-      'void_worker',
-      '.void/workerd/worker',
-    ],
     [
       'a directory of the client build below build.outDir',
       "build: { outDir: '.void/workerd' },",
       'client',
       '.void/workerd/client',
     ],
-    // Vite itself empties this directory and writes the client build there. Such a build
-    // passed, and the data of the app was gone.
-    [
-      'a directory that the output options of an environment name',
-      "environments: { client: { build: { rolldownOptions: { output: { dir: '.void/workerd' } } } } },",
-      'client',
-      '.void/workerd',
-      { setting: 'rolldownOptions.output.dir' },
-    ],
-    // Two paths that do not look like the output, and name it. Creating a symbolic link needs
-    // a privilege on Windows.
-    ...(process.platform === 'win32'
-      ? []
-      : ([
-          [
-            'a directory that a link leads into the output of the target',
-            "environments: { void_worker: { build: { outDir: 'state/workerd' } } },",
-            'void_worker',
-            'state/workerd',
-            { prepare: (root) => symlinkSync(join(root, '.void'), join(root, 'state')) },
-          ],
-        ] satisfies Array<Case>)),
-    ...(caseCounts
-      ? []
-      : ([
-          [
-            'the output of the target under a name in another case',
-            "environments: { void_worker: { build: { outDir: '.void/WORKERD' } } },",
-            'void_worker',
-            '.void/WORKERD',
-          ],
-        ] satisfies Array<Case>)),
   ])(
     'fails the build before it writes anything, for %s',
-    (_title, settings, environment, directory, more) => {
-      const setting = more?.setting ?? 'outDir';
+    (_title, settings, environment, directory) => {
       const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
         // What workerd keeps of an app that ran before, and the build that it ran.
-        const state = join(playground.root, '.void/workerd/.wrangler/state/workerd/kv/data.sqlite');
-        const worker = join(playground.root, '.void/workerd/worker/index.js');
-        for (const path of [state, worker]) {
-          mkdirSync(dirname(path), { recursive: true });
-          writeFileSync(path, 'kept');
-        }
-        more?.prepare?.(playground.root);
-        writeFileSync(join(playground.root, 'vite.config.ts'), VITE_CONFIG(settings));
+        const state = '.void/workerd/.wrangler/state/workerd/kv/data.sqlite';
+        const worker = '.void/workerd/worker/index.js';
+        write(playground.root, state, 'kept');
+        write(playground.root, worker, 'kept');
+        write(
+          playground.root,
+          'vite.config.ts',
+          `import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  ${settings}\n});\n`,
+        );
 
         const built = build(playground.root);
         expect(built.status, built.output).not.toBe(0);
         expect(built.output).toContain(
-          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
+          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
         );
-        expect(readFileSync(state, 'utf8')).toBe('kept');
-        expect(readFileSync(worker, 'utf8')).toBe('kept');
+        expect(readFileSync(join(playground.root, state), 'utf8')).toBe('kept');
+        expect(readFileSync(join(playground.root, worker), 'utf8')).toBe('kept');
         // No environment was built: the build stops while Vite resolves its config.
         expect(existsSync(join(playground.root, 'dist'))).toBe(false);
       } finally {
@@ -752,8 +561,9 @@ describe('an app without target workerd', () => {
   it('gets no .void/workerd/ from a build', () => {
     const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
     try {
-      writeFileSync(
-        join(playground.root, 'void.config.ts'),
+      write(
+        playground.root,
+        'void.config.ts',
         "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  worker: { compatibility_date: '2026-03-24' },\n});\n",
       );
       const built = build(playground.root);

@@ -71,38 +71,6 @@ type WorkerBindingPatch = {
   versionMetadataBinding: string | undefined;
 };
 
-/** The KV namespace and the R2 bucket that Void adds to a Worker config. */
-export type InferredStorageBindings = {
-  kv_namespaces?: Array<{ binding: string; id: string }>;
-  r2_buckets?: Array<{ binding: string; bucket_name: string }>;
-};
-
-/**
- * The KV namespace and the R2 bucket that Void adds to the Worker config of an app whose files
- * use `void/kv` and `void/storage` (`bindings`), each unless `resolved`, the app's own config,
- * already has its binding. The identifiers are placeholders until the app has such resources.
- *
- * The files that use the two differ between the dev server and a build when the app has routes
- * or pages for one of them only, so the dev warning of `target: "workerd"` asks for those of a
- * build.
- */
-export function inferredStorageBindings(
-  resolved: Pick<WorkerConfig, 'kv_namespaces' | 'r2_buckets'>,
-  bindings: Pick<ApplicationAnalysis['bindings'], 'needsKV' | 'needsR2'>,
-  bindingNames: ApplicationAnalysis['bindingNames'],
-): InferredStorageBindings {
-  const inferred: InferredStorageBindings = {};
-  const kvName = bindingNames?.kv ?? 'KV';
-  if (bindings.needsKV && !hasBinding(resolved.kv_namespaces, kvName)) {
-    inferred.kv_namespaces = [{ binding: kvName, id: 'local' }];
-  }
-  const r2Name = bindingNames?.r2 ?? 'STORAGE';
-  if (bindings.needsR2 && !hasBinding(resolved.r2_buckets, r2Name)) {
-    inferred.r2_buckets = [{ binding: r2Name, bucket_name: 'default' }];
-  }
-  return inferred;
-}
-
 export function mergeWorkerBindings(
   resolved: WorkerConfig,
   input: {
@@ -221,7 +189,19 @@ export function mergeWorkerBindings(
     result.d1_databases = d1;
   }
 
-  Object.assign(result, inferredStorageBindings(resolved, bindings, bindingNames));
+  const kvName = bindingNames?.kv ?? 'KV';
+  const kv: Array<{ binding: string; id: string }> = [];
+  if (bindings.needsKV && !hasBinding(resolved.kv_namespaces, kvName)) {
+    kv.push({ binding: kvName, id: 'local' });
+  }
+  if (kv.length > 0) {
+    result.kv_namespaces = kv;
+  }
+
+  const r2Name = bindingNames?.r2 ?? 'STORAGE';
+  if (bindings.needsR2 && !hasBinding(resolved.r2_buckets, r2Name)) {
+    result.r2_buckets = [{ binding: r2Name, bucket_name: 'default' }];
+  }
 
   // Workers AI has no local simulator, so direct Cloudflare dev uses the remote
   // binding; an authored root binding only gains `remote: true`. Managed and

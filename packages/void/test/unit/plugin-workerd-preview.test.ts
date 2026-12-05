@@ -1,9 +1,5 @@
-import { EventEmitter } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { ConfigEnv, PreviewServer } from 'vite';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { ConfigEnv } from 'vite';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   endBySignal,
   forwardedRequestHeaders,
@@ -12,10 +8,8 @@ import {
   matchesProxyRule,
   readBoundServerEnvKeys,
   readListenPort,
-  useBehindViteProxy,
   workerdPreviewPlugin,
 } from '../../src/plugin-workerd-preview.ts';
-import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 describe('forwardedRequestHeaders', () => {
   it('passes every header of the request on, Host included', () => {
@@ -142,52 +136,6 @@ describe('matchesProxyRule', () => {
 
   it('passes every request on to workerd without a proxy', () => {
     expect(matchesProxyRule([], '/api/users')).toBe(false);
-  });
-});
-
-describe('useBehindViteProxy', () => {
-  type Stack = Parameters<typeof useBehindViteProxy>[0];
-  const handle = () => {};
-  const names = (stack: Stack) =>
-    stack.map((layer) => (typeof layer.handle === 'function' ? layer.handle.name : 'server'));
-
-  /** The middleware of Vite's preview server, as it is once Vite has added its own. */
-  function previewStack(proxy = 'viteProxyMiddleware'): Stack {
-    const layer = (name: string) => ({
-      route: '',
-      handle: Object.defineProperty(() => {}, 'name', { value: name }),
-    });
-    return [
-      layer('corsMiddleware'),
-      layer('workerdPreview'),
-      layer(proxy),
-      layer('compression'),
-      layer('viteAssetMiddleware'),
-      layer('viteHtmlFallbackMiddleware'),
-    ];
-  }
-
-  it('gets what the proxy passes on before any other middleware of Vite', () => {
-    const stack = previewStack();
-    useBehindViteProxy(stack, handle);
-    expect(names(stack)).toEqual([
-      'corsMiddleware',
-      'workerdPreview',
-      'viteProxyMiddleware',
-      'handle',
-      'compression',
-      'viteAssetMiddleware',
-      'viteHtmlFallbackMiddleware',
-    ]);
-    // On every path, as `use()` adds a middleware without a route.
-    expect(stack[3]).toEqual({ route: '', handle });
-  });
-
-  it('still gets what Vite did not answer when the proxy has another name', () => {
-    const stack = previewStack('proxyOfALaterVite');
-    useBehindViteProxy(stack, handle);
-    expect(names(stack).at(-1)).toBe('handle');
-    expect(names(stack)).toHaveLength(7);
   });
 });
 
@@ -352,13 +300,6 @@ describe('endBySignal', () => {
 });
 
 describe('workerdPreviewPlugin', () => {
-  const roots: Array<string> = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it.each<[string, ConfigEnv, boolean]>([
     ['vite preview', { command: 'serve', mode: 'production', isPreview: true }, true],
     ['vite dev', { command: 'serve', mode: 'development', isPreview: false }, false],
@@ -366,24 +307,5 @@ describe('workerdPreviewPlugin', () => {
   ])('applies to vite preview only: %s', (_title, environment, applies) => {
     const { apply } = workerdPreviewPlugin('/app');
     expect(typeof apply === 'function' && apply({}, environment)).toBe(applies);
-  });
-
-  it('fails with one error that asks for a build when there is none, and starts nothing', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-workerd-preview-'));
-    roots.push(root);
-    const middlewares = { use: vi.fn() };
-    const server = { middlewares, httpServer: new EventEmitter() } as unknown as PreviewServer;
-    const configurePreviewServer = getHookHandler(
-      workerdPreviewPlugin(root).configurePreviewServer,
-    );
-    await expect(
-      configurePreviewServer.call({} as ThisParameterType<typeof configurePreviewServer>, server),
-    ).rejects.toThrow(
-      new Error(
-        'workerd: there is no build to preview: .void/workerd/wrangler.json does not exist. Run vite build first.',
-      ),
-    );
-    expect(middlewares.use).not.toHaveBeenCalled();
-    expect(readdirSync(root)).toEqual([]);
   });
 });

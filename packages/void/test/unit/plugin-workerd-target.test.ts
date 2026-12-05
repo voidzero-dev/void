@@ -20,7 +20,6 @@ import {
   findWorkerdOutputDirectoryProblems,
   findWorkerdUnsupportedDevFields,
   findWorkerdUnsupportedFeatures,
-  rolldownOutputDirectories,
   workerdDevWarningPlugin,
   workerdInferredFields,
   workerdServerEnvHint,
@@ -32,24 +31,8 @@ import type {
 } from '../../src/plugin-workerd-target.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
-/**
- * The root of an app that does not exist, so its paths are compared as they are written. It is
- * below the temporary directory: macOS mounts `/home` on demand, and looks every name up there.
- */
+/** The root of an app that does not exist: output directories are compared as they are written. */
 const APP = join(tmpdir(), 'void-workerd-app-that-does-not-exist');
-
-/**
- * False where the file system takes names that differ only in the case of their letters for one
- * name, as the default volumes of macOS and Windows do.
- */
-const CASE_COUNTS = (() => {
-  const probe = mkdtempSync(join(tmpdir(), 'void-workerd-CASE-'));
-  try {
-    return !existsSync(probe.replace('void-workerd-CASE-', 'VOID-WORKERD-case-'));
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
 
 const supported: WorkerdTargetFacts = {
   root: APP,
@@ -235,171 +218,6 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd/client") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
     ]);
   });
-
-  it('names the setting of a directory that build.outDir does not name', () => {
-    expect(
-      findWorkerdOutputDirectoryProblems(APP, [
-        {
-          environment: 'client',
-          directory: '.void/workerd',
-          setting: 'rolldownOptions.output.dir',
-        },
-      ]),
-    ).toEqual([
-      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd") must neither hold that directory nor lie in it. Set another directory as build.rolldownOptions.output.dir or environments.client.build.rolldownOptions.output.dir in the Vite config.`,
-    ]);
-  });
-
-  // A path can name the directory of the output without looking like it. The directories are
-  // then compared as the file system has them, which only a real one can tell.
-  describe('in a file system', () => {
-    const roots: Array<string> = [];
-    afterEach(() =>
-      roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })),
-    );
-
-    /** An app root, with the data of an app that ran before unless `ran` is false. */
-    function createApp(ran = true): string {
-      const root = mkdtempSync(join(tmpdir(), 'void-workerd-directories-'));
-      roots.push(root);
-      mkdirSync(join(root, ran ? '.void/workerd/.wrangler/state' : '.void'), { recursive: true });
-      mkdirSync(join(root, 'dist'));
-      return root;
-    }
-
-    const refused = (path: string): Array<unknown> => [
-      expect.stringContaining(
-        `The output directory of the "void_worker" environment (${JSON.stringify(path)}) must neither hold that directory nor lie in it.`,
-      ),
-    ];
-
-    it('accepts the usual directories of an app, also below a root that is itself a link', () => {
-      // The temporary directory of macOS is a link (/var to /private/var).
-      const root = createApp();
-      for (const path of ['dist/ssr', 'dist/client', '.void/ssr', 'missing/deeper/dist']) {
-        expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual([]);
-      }
-    });
-
-    // Creating a symbolic link needs a privilege on Windows.
-    describe.skipIf(process.platform === 'win32')('with links', () => {
-      it('refuses a directory that a link leads into the output', () => {
-        const root = createApp();
-        symlinkSync(join(root, '.void'), join(root, 'state'));
-        symlinkSync(join(root, '.void/workerd'), join(root, 'served'));
-        for (const path of ['state/workerd', 'state/workerd/worker', 'served', 'served/assets']) {
-          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
-            refused(path),
-          );
-        }
-        // A link to another directory of the app leads nowhere near the output.
-        symlinkSync(join(root, 'dist'), join(root, 'out'));
-        expect(findWorkerdOutputDirectoryProblems(root, directory('out/ssr'))).toEqual([]);
-        expect(findWorkerdOutputDirectoryProblems(root, directory('state/ssr'))).toEqual([]);
-      });
-
-      it('refuses such a directory before the first build, when only .void/ exists', () => {
-        const root = createApp(false);
-        symlinkSync(join(root, '.void'), join(root, 'state'));
-        expect(findWorkerdOutputDirectoryProblems(root, directory('state/workerd'))).toEqual(
-          refused('state/workerd'),
-        );
-      });
-
-      it('refuses the directory that the output is a link to, and one that holds the link', () => {
-        const root = createApp(false);
-        mkdirSync(join(root, 'volume/app/.wrangler'), { recursive: true });
-        symlinkSync(join(root, 'volume/app'), join(root, '.void/workerd'));
-        for (const path of ['volume/app', 'volume/app/worker', 'volume', '.void']) {
-          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
-            refused(path),
-          );
-        }
-        expect(findWorkerdOutputDirectoryProblems(root, directory('volume/other'))).toEqual([]);
-      });
-    });
-
-    // The default volumes of macOS and Windows take names that differ in case for one name.
-    describe('with a name in another case', () => {
-      it.skipIf(CASE_COUNTS)('refuses it where the file system takes it for the output', () => {
-        const root = createApp();
-        for (const path of ['.void/WORKERD', '.VOID/workerd/worker', '.Void/Workerd/Assets/x']) {
-          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
-            refused(path),
-          );
-        }
-        expect(findWorkerdOutputDirectoryProblems(root, directory('.VOID/ssr'))).toEqual([]);
-      });
-
-      it.skipIf(!CASE_COUNTS)('accepts it where it names a directory of its own', () => {
-        const root = createApp();
-        mkdirSync(join(root, '.void/WORKERD'));
-        expect(findWorkerdOutputDirectoryProblems(root, directory('.void/WORKERD'))).toEqual([]);
-      });
-    });
-  });
-});
-
-describe('rolldownOutputDirectories', () => {
-  /** Vite's resolved config of an app at `root`, with the output options of each environment. */
-  function resolved(outputs: Record<string, unknown>, root = APP) {
-    return {
-      root,
-      environments: Object.fromEntries(
-        Object.entries(outputs).map(([name, output]) => [
-          name,
-          { build: { outDir: `.cloudflare/output/${name}`, rolldownOptions: { output } } },
-        ]),
-      ),
-    } as unknown as Parameters<typeof rolldownOutputDirectories>[1];
-  }
-
-  it('finds none in a config that leaves each build in build.outDir', () => {
-    const config = resolved({
-      client: undefined,
-      void_worker: { entryFileNames: '[name].js' },
-      ssr: [{ format: 'es' }, { format: 'cjs' }],
-    });
-    expect(rolldownOutputDirectories(APP, config, ['client', 'void_worker', 'ssr'])).toEqual([]);
-  });
-
-  it('names the dir of each output of an environment, relative to the app root', () => {
-    const config = resolved({
-      client: { dir: '.void/workerd' },
-      void_worker: [
-        { dir: 'out/a' },
-        { format: 'cjs' },
-        { dir: `${APP}/out/b/` },
-        { dir: 'out/a' },
-        { dir: '../outside' },
-      ],
-    });
-    expect(rolldownOutputDirectories(APP, config, ['void_worker', 'client'])).toEqual([
-      { environment: 'void_worker', directory: 'out/a', setting: 'rolldownOptions.output.dir' },
-      { environment: 'void_worker', directory: 'out/b', setting: 'rolldownOptions.output.dir' },
-      {
-        environment: 'void_worker',
-        directory: '../outside',
-        setting: 'rolldownOptions.output.dir',
-      },
-      { environment: 'client', directory: '.void/workerd', setting: 'rolldownOptions.output.dir' },
-    ]);
-  });
-
-  it('reads only the environments that are asked for, each once', () => {
-    const config = resolved({ client: { dir: 'out/client' }, ssr: { dir: '.void/workerd' } });
-    // A build of a Void app does not build the `ssr` environment.
-    expect(rolldownOutputDirectories(APP, config, ['client', 'client', 'missing'])).toEqual([
-      { environment: 'client', directory: 'out/client', setting: 'rolldownOptions.output.dir' },
-    ]);
-  });
-
-  it('resolves a dir from the root of the Vite config, as Vite does', () => {
-    const config = resolved({ client: { dir: '../.void/workerd' } }, `${APP}/web`);
-    expect(rolldownOutputDirectories(APP, config, ['client'])).toEqual([
-      { environment: 'client', directory: '.void/workerd', setting: 'rolldownOptions.output.dir' },
-    ]);
-  });
 });
 
 /**
@@ -425,32 +243,16 @@ const devConfig = {
 
 /**
  * The dev server's view of an app whose own Cloudflare config sets the fields `declared`, to
- * the values that `config` has for them, and to whose build Void adds the fields `inferred` and
- * the KV namespace and R2 bucket `storage`. Unless `storage` is given, a build adds the ones
- * that the dev server has and the app's own config does not set: the files of both use them.
+ * the values that `config` has for them, and to whose build Void adds the fields `inferred`.
  */
 function dev(
   config: Record<string, unknown>,
-  {
-    declared = [],
-    inferred = [],
-    storage,
-  }: {
-    declared?: Array<string>;
-    inferred?: Array<string>;
-    storage?: WorkerdDevWorkerConfig['storage'];
-  } = {},
+  { declared = [], inferred = [] }: { declared?: Array<string>; inferred?: Array<string> } = {},
 ): WorkerdDevWorkerConfig {
-  const added = Object.fromEntries(
-    ['kv_namespaces', 'r2_buckets'].flatMap((field) =>
-      declared.includes(field) || config[field] === undefined ? [] : [[field, config[field]]],
-    ),
-  );
   return {
     config,
     declared: Object.fromEntries(declared.map((field) => [field, config[field]])),
     inferred: new Set(inferred),
-    storage: storage ?? added,
   };
 }
 
@@ -596,7 +398,6 @@ describe('findWorkerdUnsupportedDevFields', () => {
         config: devConfig,
         declared: { send_email: sendEmail },
         inferred: new Set(),
-        storage: {},
       }),
     ).toEqual(['send_email']);
     // Named once when the dev server keeps it.
@@ -614,7 +415,6 @@ describe('findWorkerdUnsupportedDevFields', () => {
         config: devConfig,
         declared: { env: config.env, rules: config.rules },
         inferred: new Set(),
-        storage: {},
       }),
     ).toEqual([]);
   });
@@ -651,23 +451,7 @@ describe('findWorkerdBuildProblems', () => {
     ]);
   });
 
-  it('names a Workflow that workerd could not name after its binding, last', () => {
-    const binding = `WORKFLOW_${'A'.repeat(56)}`;
-    const problems = findWorkerdBuildProblems(
-      supported,
-      dev(
-        { ...browser, workflows: [{ name: 'my-app_a', binding, class_name: 'AWorkflow' }] },
-        { inferred: ['browser'] },
-      ),
-    );
-    expect(problems).toHaveLength(2);
-    expect(problems[0]).toContain('the Worker config field "browser"');
-    expect(problems[1]).toBe(
-      `workflows: target: 'workerd' cannot keep the instances of the Workflow with the binding "${binding}". workerd keeps them under the name of the binding, which can have up to 64 letters, digits, underscores and hyphens. Rename the file of the Workflow in workflows/, or set a shorter name in its definition.`,
-    );
-  });
-
-  it('names the bindings that share data and the queue with two consumers, which the build refuses', () => {
+  it('names the bindings that share data, which the build refuses', () => {
     const problems = findWorkerdBuildProblems(
       supported,
       dev(
@@ -677,85 +461,13 @@ describe('findWorkerdBuildProblems', () => {
             { binding: 'KV', id: 'shared' },
             { binding: 'CACHE', id: 'shared' },
           ],
-          queues: {
-            producers: [{ queue: 'jobs', binding: 'QUEUE_JOBS' }],
-            consumers: [{ queue: 'jobs' }, { queue: 'jobs', dead_letter_queue: 'jobs-dlq' }],
-          },
         },
         { declared: ['kv_namespaces'] },
       ),
     );
     expect(problems.map((problem) => problem.slice(0, problem.indexOf('.')))).toEqual([
       `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("shared")`,
-      `queues: target: 'workerd' cannot run the queue "jobs" with 2 consumers`,
     ]);
-  });
-
-  // Void adds a KV namespace and an R2 bucket for the files that use `void/kv` and
-  // `void/storage`, with the identifiers `local` and `default`. The dev server reads the files
-  // of the dev environment and a build those of production (`.dev.ts`, `.prod.ts`).
-  describe('with a binding of the app that shares the data of one that Void adds', () => {
-    const archive = { binding: 'ARCHIVE', bucket_name: 'default' };
-    const storage = { binding: 'STORAGE', bucket_name: 'default' };
-    const cache = { binding: 'CACHE', id: 'local' };
-    const kv = { binding: 'KV', id: 'local' };
-    const shared = [
-      `storage: target: 'workerd' cannot give the bindings "STORAGE" and "ARCHIVE" the one R2 bucket that they share ("default")`,
-      `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("local")`,
-    ];
-    const starts = (problems: Array<string>) =>
-      problems.map((problem) => problem.slice(0, problem.indexOf('.'))).sort();
-
-    it('names them when the files of the dev server and of a build use the binding', () => {
-      const config = { ...devConfig, kv_namespaces: [kv, cache], r2_buckets: [storage, archive] };
-      const problems = findWorkerdBuildProblems(
-        supported,
-        dev(config, {
-          declared: ['kv_namespaces', 'r2_buckets'],
-          storage: { kv_namespaces: [kv], r2_buckets: [storage] },
-        }),
-      );
-      // The app's own config has only its own bindings.
-      expect(starts(problems)).toEqual([...shared].sort());
-    });
-
-    it('names them when only the files of a build use the binding, which the dev server lacks', () => {
-      const problems = findWorkerdBuildProblems(supported, {
-        config: { ...devConfig, kv_namespaces: [cache], r2_buckets: [archive] },
-        declared: { kv_namespaces: [cache], r2_buckets: [archive] },
-        inferred: new Set(),
-        storage: { kv_namespaces: [kv], r2_buckets: [storage] },
-      });
-      expect(starts(problems)).toEqual([...shared].sort());
-    });
-
-    it('names nothing when only the files of the dev server use the binding, which a build lacks', () => {
-      expect(
-        findWorkerdBuildProblems(supported, {
-          config: { ...devConfig, kv_namespaces: [kv, cache], r2_buckets: [storage, archive] },
-          declared: { kv_namespaces: [cache], r2_buckets: [archive] },
-          inferred: new Set(),
-          storage: {},
-        }),
-      ).toEqual([]);
-    });
-
-    it('names nothing for an app without bindings of its own, whoever uses the two', () => {
-      for (const added of [
-        {},
-        { kv_namespaces: [kv] },
-        { kv_namespaces: [kv], r2_buckets: [storage] },
-      ]) {
-        expect(
-          findWorkerdBuildProblems(supported, {
-            config: devConfig,
-            declared: {},
-            inferred: new Set(),
-            storage: added,
-          }),
-        ).toEqual([]);
-      }
-    });
   });
 
   it('names an output directory that the build refuses', () => {
@@ -802,19 +514,13 @@ describe('workerdDevWarningPlugin', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const httpServer = new EventEmitter();
     const server = { config: { plugins }, httpServer } as unknown as ViteDevServer;
-    const resolved: Array<unknown> = [];
-    const plugin = workerdDevWarningPlugin((config) => {
-      resolved.push(config);
-      return problems;
-    });
+    const plugin = workerdDevWarningPlugin(() => problems);
     expect(plugin.apply).toBe('serve');
     const configureServer = getHookHandler(plugin.configureServer);
     void configureServer.call({} as ThisParameterType<typeof configureServer>, server);
     expect(log).not.toHaveBeenCalled();
     httpServer.emit('listening');
     vi.runAllTimers();
-    // The problems are those of the config that Vite resolved for this server.
-    expect(resolved).toEqual(plugins.length === 0 ? [server.config] : []);
     return log.mock.calls.map((args) => stripVTControlCharacters(args.join(' ')));
   }
 
@@ -1044,56 +750,6 @@ describe('writeWorkerdOutput', () => {
     expect(readdirSync(join(build.output, 'assets'))).toEqual([]);
     expect(files(join(build.output, 'worker'))).toContain('index.js');
   });
-
-  it.each<[string, string, string, ((root: string) => void)?]>([
-    ['the output itself', '.void/workerd', 'dist/client'],
-    ['the directory of the Worker in the output', '.void/workerd/worker', 'dist/client'],
-    ['the directory of the assets in the output', 'dist/ssr', '.void/workerd/assets'],
-    ['a directory that holds the output', '.void', 'dist/client'],
-    // The paths below do not look like the output, and the file system has them in it. The
-    // guard of a build cannot tell while such a directory does not exist yet.
-    ...(process.platform === 'win32'
-      ? []
-      : ([
-          [
-            'a directory that a link leads into the output',
-            'state/workerd/worker',
-            'dist/client',
-            (root) => symlinkSync(join(root, '.void'), join(root, 'state')),
-          ],
-        ] satisfies Array<[string, string, string, (root: string) => void]>)),
-    ...(CASE_COUNTS
-      ? []
-      : ([
-          ['the output under a name in another case', '.void/WORKERD/worker', 'dist/client'],
-        ] satisfies Array<[string, string, string]>)),
-  ])(
-    'writes nothing from a build in %s, and keeps the output and the state workerd wrote',
-    (_title, workerPath, clientPath, prepare) => {
-      const build = createBuild();
-      writeWorkerdOutput(build.root, build);
-      const state = join(build.output, '.wrangler/state/workerd/kv/KVNamespace/metadata.sqlite');
-      write(state, 'stored data');
-      const before = files(build.output);
-      prepare?.(build.root);
-
-      const source = {
-        workerDir: join(build.root, workerPath),
-        clientDir: join(build.root, clientPath),
-      };
-      // What a build would have left where it wrote its Worker.
-      write(join(source.workerDir, 'wrangler.json'), JSON.stringify(builtConfig));
-      write(join(source.workerDir, 'index.js'), 'export default {};');
-      const withBuild = files(build.output);
-      expect(() => writeWorkerdOutput(build.root, source)).toThrow(
-        'workerd: cannot write .void/workerd/ from a build output that holds it or lies in it: ',
-      );
-      // No file is removed, and none is copied into itself.
-      expect(files(build.output)).toEqual(withBuild);
-      expect(withBuild).toEqual(expect.arrayContaining(before));
-      expect(readFileSync(state, 'utf8')).toBe('stored data');
-    },
-  );
 
   // Creating a symbolic link needs a privilege on Windows.
   it.skipIf(process.platform === 'win32')('copies the files that links point to', () => {

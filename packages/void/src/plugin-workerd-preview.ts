@@ -16,7 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
-import type { Connect, Plugin } from 'vite';
+import type { Plugin } from 'vite';
 import { voidError, voidLog, voidWarn } from './log.ts';
 import { envValidationIssues } from './plugin-env-schema.ts';
 import { loadLocalEnv } from './shared/env.ts';
@@ -24,9 +24,6 @@ import { WORKERD_OUTPUT_DIR, workerdServerEnvVariable } from './workerd-config.t
 
 /** How long workerd may take to finish after SIGTERM before it is killed. */
 const STOP_TIMEOUT_MS = 5000;
-
-/** The most output of workerd that the error of a failed start repeats. */
-const STARTUP_OUTPUT_LIMIT = 16_000;
 
 /**
  * Signals that end the Vite process without closing the preview server. SIGTERM is missing:
@@ -66,11 +63,10 @@ function forwardedProto(value: string | Array<string> | undefined): 'http' | 'ht
  * pseudo-headers stay behind; HTTP/2 names the host in `:authority`.
  *
  * `encrypted` says that the request came over TLS, which the preview ends when `preview.https`
- * is set. workerd gets plain HTTP from the preview, so a request over HTTPS is passed on with
- * `X-Forwarded-Proto: https`, from which the Worker of a workerd build takes the scheme of its
- * URL (`withForwardedProto`). The scheme is the one that the Cloudflare preview gives a Worker:
- * what the request names in `X-Forwarded-Proto`, or else in the `:scheme` of HTTP/2, or else
- * that of the connection.
+ * is set. workerd gets plain HTTP, so such a request is passed on with `X-Forwarded-Proto:
+ * https`, from which the Worker takes the scheme of its URL (`withForwardedProto`). The scheme
+ * is chosen as the Cloudflare preview chooses it: `X-Forwarded-Proto` of the request, or else
+ * the `:scheme` of HTTP/2, or else the connection.
  */
 export function forwardedRequestHeaders(
   headers: IncomingHttpHeaders,
@@ -253,10 +249,10 @@ type RunningWorkerd = {
 /**
  * Start workerd on the build in `.void/workerd/`, as `workerd serve --experimental .void/workerd/`
  * does, on a port that the OS chooses. State stays where that command keeps it. workerd gets the
- * environment of this process and `variables`.
+ * environment of this process and `variables`, and writes its output to the terminal itself.
  *
- * Resolves once workerd listens. Rejects with workerd's output when it ends before that. After
- * the start, `onExit` reports an exit that `stop` did not ask for, once workerd's output is shown.
+ * Resolves once workerd listens, and rejects when it ends before that. After the start, `onExit`
+ * reports an exit that `stop` did not ask for.
  */
 async function startWorkerd(
   root: string,
@@ -286,7 +282,7 @@ async function startWorkerd(
     {
       cwd: root,
       env: { ...process.env, ...variables },
-      stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'inherit', 'inherit', 'pipe'],
       windowsHide: true,
       // Not detached: in Vite's process group, workerd gets every signal sent to the group, so a
       // closed terminal or a kill of the group cannot leave it running. Ctrl-C in a terminal
@@ -295,25 +291,7 @@ async function startWorkerd(
   );
   const agent = new Agent({ keepAlive: false });
 
-  // Output waits until workerd listens: a failed start repeats it in its error instead.
   let started = false;
-  let startupOutput: Array<[stream: NodeJS.WriteStream, chunk: Buffer]> = [];
-  let startupOutputSize = 0;
-  const show = (stream: NodeJS.WriteStream) => (chunk: Buffer) => {
-    if (started) {
-      stream.write(chunk);
-      return;
-    }
-    startupOutput.push([stream, chunk]);
-    startupOutputSize += chunk.length;
-    while (startupOutputSize > STARTUP_OUTPUT_LIMIT && startupOutput.length > 1) {
-      const [, dropped] = startupOutput.shift() ?? [];
-      startupOutputSize -= dropped?.length ?? 0;
-    }
-  };
-  child.stdout?.on('data', show(process.stdout));
-  child.stderr?.on('data', show(process.stderr));
-
   let stopping = false;
   let stopped: Promise<void> | undefined;
   const ended = new Promise<void>((resolve) => {
@@ -378,10 +356,6 @@ async function startWorkerd(
         return;
       }
       started = true;
-      for (const [stream, chunk] of startupOutput) {
-        stream.write(chunk);
-      }
-      startupOutput = [];
       resolve(listening);
     });
     // The binary could not run. After the start, only a failed kill reports here.
@@ -392,7 +366,6 @@ async function startWorkerd(
         reject(new Error(`workerd: could not run workerd: ${error.message}`, { cause: error }));
       }
     });
-    // 'close' comes after the last output.
     child.once('close', (code, signal) => {
       removeProcessListeners();
       if (started) {
@@ -401,17 +374,11 @@ async function startWorkerd(
         }
         return;
       }
-      if (stopping) {
-        reject(new Error(`workerd: the preview stopped before workerd started.`));
-        return;
-      }
-      const output = startupOutput
-        .map(([, chunk]) => chunk.toString())
-        .join('')
-        .trim();
       reject(
         new Error(
-          `workerd ${describeExit(code, signal)} before it served ${WORKERD_OUTPUT_DIR}/.${output === '' ? '' : `\n${output}`}`,
+          stopping
+            ? `workerd: the preview stopped before workerd started.`
+            : `workerd ${describeExit(code, signal)} before it served ${WORKERD_OUTPUT_DIR}/.`,
         ),
       );
     });
@@ -425,39 +392,9 @@ function badGateway(res: ServerResponse, message: string): void {
   res.end(`502 Bad Gateway\n\n${message}\n`);
 }
 
-/** The name of the function with which Vite answers the rules of `preview.proxy`. */
-const VITE_PROXY_MIDDLEWARE = 'viteProxyMiddleware';
-
-/**
- * Adds `handle` to the middleware of the preview server, right behind Vite's proxy: it gets the
- * requests that the proxy passes on, before any other middleware of Vite does. A rule of
- * `preview.proxy` passes a request on when its `bypass` returns a URL, which is then `req.url`.
- *
- * Vite offers a plugin a place ahead of all of its own middleware or behind all of it, and
- * between the proxy and the end are its static files, which would answer from `dist/`. So the
- * proxy is found in the stack, by the name that Vite gives its function. Should a later Vite
- * name it otherwise, `handle` goes to the end, where it still gets what Vite did not answer.
- */
-export function useBehindViteProxy(
-  stack: Connect.Server['stack'],
-  handle: Connect.NextHandleFunction,
-): void {
-  const proxy = stack.findIndex(
-    (layer) => typeof layer.handle === 'function' && layer.handle.name === VITE_PROXY_MIDDLEWARE,
-  );
-  stack.splice(proxy === -1 ? stack.length : proxy + 1, 0, { route: '', handle });
-}
-
-/**
- * Passes a request on to workerd, and workerd's response back as it is sent. The request goes
- * on as it came, unless `path` names another URL for it.
- */
+/** Passes a request on to workerd, and workerd's response back as it is sent. */
 function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
-  return (
-    req: IncomingMessage & { originalUrl?: string },
-    res: ServerResponse,
-    path = req.originalUrl ?? req.url,
-  ): void => {
+  return (req: IncomingMessage & { originalUrl?: string }, res: ServerResponse): void => {
     const workerd = getWorkerd();
     if (!workerd) {
       badGateway(res, 'workerd is not running.');
@@ -481,7 +418,7 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
       port: workerd.port,
       agent: workerd.agent,
       method: req.method,
-      path,
+      path: req.originalUrl ?? req.url,
       headers,
     });
     upstream.on('response', (response) => {
@@ -518,11 +455,10 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
  * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
  * as for any app, and passes every request on to workerd, apart from those for a rule of
- * `preview.proxy`. A request that such a rule hands back (`bypass`) goes on to workerd too. With
- * `preview.https` it ends TLS, and names the scheme for the Worker.
+ * `preview.proxy`. With `preview.https` it ends TLS, and names the scheme for the Worker.
  *
- * The build is served as it is. The server env values that it reads come from the shell and the
- * local `.env` file, as in the dev server, through the variables that workerd reads them from.
+ * The server env values that the build reads come from the shell and the local `.env` file, as
+ * in the dev server, through the variables that workerd reads them from.
  * `readRequiredServerEnvKeys` returns the server keys that `env.ts` requires: the preview warns
  * about one without a value, as the dev server does, and starts.
  */
@@ -570,15 +506,6 @@ export function workerdPreviewPlugin(
           forward(req, res);
         }
       });
-      if (proxied.length === 0) {
-        return;
-      }
-      // Vite calls the returned function once its own middleware is in place. A rule can hand a
-      // request back to the app (`bypass`), under the URL that it returns. The app is workerd,
-      // not the files in `dist/`, so workerd gets that request, under that URL.
-      return () => {
-        useBehindViteProxy(server.middlewares.stack, (req, res) => forward(req, res, req.url));
-      };
     },
     async closePreviewServer() {
       await workerd?.stop();

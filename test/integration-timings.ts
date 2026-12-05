@@ -75,9 +75,8 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   // Twice its local macOS duration: one build, a preview and one over HTTPS, and two more
   // previews and a workerd run outside Windows.
   'packages/void/test/integration/workerd-target-preview.test.ts': 9000,
-  // Twice its local macOS duration: fourteen builds, six more that stop before they build
-  // anything (one of them only outside Windows, and one only where the file system ignores the
-  // case of letters), and three workerd runs outside Windows.
-  'packages/void/test/integration/workerd-target.test.ts': 21_000,
+  // Twice its local macOS duration: six builds, four more that stop before they build anything,
+  // and three workerd runs outside Windows.
+  'packages/void/test/integration/workerd-target.test.ts': 14_000,
   'packages/vue/test/integration/vue-pages-client.test.ts': 34_000,
 };

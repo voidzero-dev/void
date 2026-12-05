@@ -86,29 +86,12 @@ function cloudflareOptions(plugins: Array<Plugin>): CloudflareOptions {
   return plugin.api.pluginConfig;
 }
 
-/**
- * What the plugins read of the config that Vite resolved for an app at `root`: `outputs` are the
- * output options of the build of each environment (`build.rolldownOptions.output`).
- */
-function resolvedConfig(root: string, outputs: Record<string, unknown> = {}) {
-  return {
-    root,
-    plugins: [],
-    environments: Object.fromEntries(
-      ['client', 'void_worker', 'ssr'].map((name) => [
-        name,
-        { build: { outDir: `dist/${name}`, rolldownOptions: { output: outputs[name] } } },
-      ]),
-    ),
-  };
-}
-
 /** Runs the guard of a build as Vite does once it resolved the config. */
-function runGuard(plugins: Array<Plugin>, resolved: ReturnType<typeof resolvedConfig>): void {
+function runGuard(plugins: Array<Plugin>): void {
   const plugin = plugins.find(({ name }) => name === 'void:workerd-target-guard');
   getHookHandler<(config: unknown) => void>(
     plugin?.configResolved as ((config: unknown) => void) | undefined,
-  )(resolved);
+  )({});
 }
 
 /**
@@ -134,11 +117,8 @@ function runConfigHook(plugins: Array<Plugin>, name: string, environment: Config
   config({}, environment);
 }
 
-/** What the dev warning prints once a stand-in dev server with the config `resolved` listens. */
-function devWarnings(
-  plugins: Array<Plugin>,
-  resolved: ReturnType<typeof resolvedConfig> = resolvedConfig(process.cwd()),
-): Array<string> {
+/** What the dev warning prints once a stand-in dev server listens. */
+function devWarnings(plugins: Array<Plugin>): Array<string> {
   const plugin = plugins.find((candidate) => candidate.name === 'void:workerd-target-dev-warning');
   vi.useFakeTimers();
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -146,7 +126,7 @@ function devWarnings(
   const configureServer = getHookHandler(plugin?.configureServer);
   void configureServer.call(
     {} as ThisParameterType<typeof configureServer>,
-    { config: resolved, httpServer } as unknown as ViteDevServer,
+    { config: { plugins: [] }, httpServer } as unknown as ViteDevServer,
   );
   httpServer.emit('listening');
   vi.runAllTimers();
@@ -265,7 +245,7 @@ describe('voidPlugin() with target "workerd"', () => {
         const root = createApp('workerd', files);
         const plugins = await loadPlugins(root);
         runConfigHook(plugins, 'void:env', BUILD);
-        return () => runGuard(plugins, resolvedConfig(root));
+        return () => runGuard(plugins);
       };
       expect(await guard({ 'routes/api/mail.dev.ts': mail })).not.toThrow();
       expect(await guard({ 'routes/api/mail.prod.ts': mail })).toThrow(
@@ -284,66 +264,6 @@ describe('voidPlugin() with target "workerd"', () => {
       );
       // No file of a build uses void/email.
       expect(printed[0]).not.toContain('email: void/email');
-    });
-
-    // Void adds the `STORAGE` bucket and the `KV` namespace for the files that use them, with
-    // the identifiers `default` and `local`. A build fails when a binding of the app's own
-    // config shares one of them: workerd would give each binding data of its own.
-    describe('and a binding of the app for the bucket and the namespace that Void adds', () => {
-      const files =
-        "import { storage } from 'void/storage';\n\nexport const GET = () => storage.list();\n";
-      const cache = "import { kv } from 'void/kv';\n\nexport const GET = () => kv.list();\n";
-      const declared = {
-        r2_buckets: [{ binding: 'ARCHIVE', bucket_name: 'default' }],
-        kv_namespaces: [{ binding: 'CACHE', id: 'local' }],
-      };
-      const shared = [
-        `• storage: target: 'workerd' cannot give the bindings "STORAGE" and "ARCHIVE" the one R2 bucket that they share ("default").`,
-        `• kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("local").`,
-      ];
-
-      it('warns in dev when only a build reads the files, whose bindings the dev server lacks', async () => {
-        const printed = await devWarningsOf(
-          { 'routes/api/files.prod.ts': files, 'routes/api/cache.prod.ts': cache },
-          declared,
-        );
-        expect(printed).toHaveLength(1);
-        for (const problem of shared) {
-          expect(printed[0]).toContain(problem);
-        }
-      });
-
-      it('prints nothing in dev when only the dev server reads the files', async () => {
-        expect(
-          await devWarningsOf(
-            { 'routes/api/files.dev.ts': files, 'routes/api/cache.dev.ts': cache },
-            declared,
-          ),
-        ).toEqual([]);
-      });
-
-      it('warns in dev when both read the files', async () => {
-        const printed = await devWarningsOf(
-          { 'routes/api/files.ts': files, 'routes/api/cache.ts': cache },
-          declared,
-        );
-        expect(printed).toHaveLength(1);
-        for (const problem of shared) {
-          expect(printed[0]).toContain(problem);
-        }
-      });
-
-      it('prints nothing in dev when the app binds the two under the names that Void uses', async () => {
-        expect(
-          await devWarningsOf(
-            { 'routes/api/files.prod.ts': files, 'routes/api/cache.prod.ts': cache },
-            {
-              r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
-              kv_namespaces: [{ binding: 'KV', id: 'local' }],
-            },
-          ),
-        ).toEqual([]);
-      });
     });
   });
 
@@ -371,7 +291,7 @@ describe('voidPlugin() with target "workerd"', () => {
         client: 'dist/client',
       });
       // The guard runs when the config is resolved: no environment has been built by then.
-      expect(() => runGuard(plugins, resolvedConfig(root))).toThrow(new Error(message));
+      expect(() => runGuard(plugins)).toThrow(new Error(message));
     });
 
     it('builds an app whose output directories are apart from .void/workerd/', async () => {
@@ -380,12 +300,7 @@ describe('voidPlugin() with target "workerd"', () => {
         void_worker: 'dist/ssr',
         client: 'build/client',
       });
-      expect(() =>
-        runGuard(
-          plugins,
-          resolvedConfig(root, { client: { dir: 'build/assets' }, void_worker: [{ dir: 'out' }] }),
-        ),
-      ).not.toThrow();
+      expect(() => runGuard(plugins)).not.toThrow();
     });
 
     it('warns in dev that the build will fail', async () => {
@@ -395,53 +310,9 @@ describe('voidPlugin() with target "workerd"', () => {
         client: 'dist/client',
       });
       reportDevConfig(plugins);
-      const printed = devWarnings(plugins, resolvedConfig(root));
+      const printed = devWarnings(plugins);
       expect(printed).toHaveLength(1);
       expect(printed[0]).toContain(`• ${message}`);
-    });
-
-    // Vite writes the build of an environment to the `dir` of its output options in place of
-    // `build.outDir`, and empties that directory first.
-    describe('named by build.rolldownOptions.output.dir', () => {
-      const directories = { void_worker: 'dist/ssr', client: 'dist/client' };
-      const rolldownMessage = (environment: string, directory: string) =>
-        `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.rolldownOptions.output.dir or environments.${environment}.build.rolldownOptions.output.dir in the Vite config.`;
-
-      it('fails a build before anything is written', async () => {
-        const root = createApp('workerd');
-        const plugins = await withOutputDirectories(root, BUILD, directories);
-        expect(() =>
-          runGuard(plugins, resolvedConfig(root, { client: { dir: '.void/workerd' } })),
-        ).toThrow(new Error(rolldownMessage('client', '.void/workerd')));
-        expect(() =>
-          runGuard(
-            plugins,
-            resolvedConfig(root, {
-              void_worker: [{ dir: 'out' }, { dir: join(root, '.void/workerd/worker') }],
-            }),
-          ),
-        ).toThrow(new Error(rolldownMessage('void_worker', '.void/workerd/worker')));
-      });
-
-      it('leaves an environment that a build of a Void app does not build', async () => {
-        const root = createApp('workerd');
-        const plugins = await withOutputDirectories(root, BUILD, directories);
-        expect(() =>
-          runGuard(plugins, resolvedConfig(root, { ssr: { dir: '.void/workerd' } })),
-        ).not.toThrow();
-      });
-
-      it('warns in dev that the build will fail', async () => {
-        const root = createApp('workerd');
-        const plugins = await withOutputDirectories(root, SERVE, directories);
-        reportDevConfig(plugins);
-        const printed = devWarnings(
-          plugins,
-          resolvedConfig(root, { client: { dir: '.void/workerd' } }),
-        );
-        expect(printed).toHaveLength(1);
-        expect(printed[0]).toContain(`• ${rolldownMessage('client', '.void/workerd')}`);
-      });
     });
   });
 
