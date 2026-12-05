@@ -1,10 +1,13 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
 import { createServer } from 'vite';
 import { expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
-import { collectServerOutput, killChild } from '../../../../test/integration-helpers.ts';
+import {
+  collectServerOutput,
+  killChild,
+  spawnTestServer,
+} from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
 
 const phases = ['startup', 'live add', 'Cloudflare startup', 'late config'];
@@ -56,9 +59,12 @@ it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) =>
         return { status: response.status, body: await response.text() };
       };
       const waitOptions = { timeout: 5000 };
+      const diagnostic =
+        'Directory middleware is unsupported in Void Pages ("src/pages/admin/_middleware.prod.d.ts")';
+      const logError = vi.spyOn(server.config.logger, 'error');
+      const logInfo = vi.spyOn(server.config.logger, 'info');
       if (phase === 'live add') {
         expect(await request('/ready')).toEqual({ status: 200, body: 'ready' });
-        const logError = vi.spyOn(server.config.logger, 'error');
         writeFileSync(broken, 'export const HEAD = () => new Response("broken");');
         await vi.waitFor(
           () =>
@@ -69,6 +75,14 @@ it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) =>
           waitOptions,
         );
         writeFileSync(misplaced, 'export {};');
+        await vi.waitFor(
+          () =>
+            expect(logError).toHaveBeenCalledWith(
+              expect.stringContaining(diagnostic),
+              expect.anything(),
+            ),
+          waitOptions,
+        );
       }
 
       const assertDiagnostic = async () => {
@@ -81,6 +95,9 @@ it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) =>
         await assertDiagnostic();
       } else {
         await vi.waitFor(assertDiagnostic, waitOptions);
+      }
+      if (phase === 'live add') {
+        await assertDiagnostic();
       }
 
       await vi.waitFor(
@@ -96,6 +113,14 @@ it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) =>
         waitOptions,
       );
       if (phase === 'live add') {
+        expect(
+          logError.mock.calls.filter(([message]) => message.includes(diagnostic)),
+        ).toHaveLength(1);
+        expect(
+          logInfo.mock.calls.filter(
+            ([message]) => message === 'Void Pages middleware error cleared.',
+          ),
+        ).toHaveLength(1);
         writeFileSync(broken, 'export const GET = () => new Response("repaired");');
         await vi.waitFor(
           async () => expect(await request('/broken')).toEqual({ status: 200, body: 'repaired' }),
@@ -133,10 +158,9 @@ it.each(['add after success', 'remove after failure'])(
         writeFileSync(misplaced, 'export {};');
       }
 
-      const child = spawn('vp', ['build', '--watch', '--configLoader', 'native'], {
+      const child = spawnTestServer('vp', ['build', '--watch', '--configLoader', 'native'], {
         cwd: root,
         env: { ...process.env, NO_COLOR: '1' },
-        stdio: ['ignore', 'pipe', 'pipe'],
       });
       const output = collectServerOutput(child);
       const built = /built in \d+ms\./g;

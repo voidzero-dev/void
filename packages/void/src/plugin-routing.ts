@@ -1075,6 +1075,13 @@ export function routingPlugin(
         const diagnostic = pageMiddlewareMessage();
         if (diagnostic !== compileOptions.pageMiddlewareDiagnostic) {
           compileOptions.pageMiddlewareDiagnostic = diagnostic;
+          if (diagnostic) {
+            devServer.config.logger.error(diagnostic, { timestamp: true });
+          } else {
+            devServer.config.logger.info('Void Pages middleware error cleared.', {
+              timestamp: true,
+            });
+          }
           for (const environment of Object.values(devServer.environments)) {
             invalidateRouteModule(environment, true);
           }
