@@ -29,7 +29,7 @@ The generated routes automatically detect your validation library from `package.
 
 Column format: `name:type` or `name:type?` (nullable). Types: `string`, `text`, `datetime`, `integer`, `boolean`, `real`, `blob`.
 
-Model names must be lowercase alphanumeric with underscores (e.g. `posts`, `user_roles`). Existing files are never overwritten.
+Model names must start with a lowercase letter and can contain lowercase letters, digits, and underscores (e.g. `posts`, `user_roles`). Choose a name that can be used as a TypeScript variable. Existing files are never overwritten.
 
 ## `void gen migration` {#void-gen-migration}
 
