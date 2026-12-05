@@ -183,12 +183,14 @@ function isSecretBinding(value: unknown): value is { get: () => Promise<string> 
 }
 
 /**
- * True for what `get()` of a Secrets Store binding throws when workerd has no value for the
- * secret, because its variable is not set: an error with the message `Secret "<name>" not
- * found`. Another error says nothing about the value.
+ * True for what `get()` of the Secrets Store binding of the server env value `key` throws when
+ * workerd has no value for the secret, because its variable is not set: an error with exactly
+ * the message `Secret "<name>" not found`, where a workerd build names the secret after the
+ * value. Another error says nothing about the value, also one that says `not found` about
+ * something else.
  */
-function isSecretNotFound(error: unknown): boolean {
-  return error instanceof Error && /\bnot found\b/i.test(error.message);
+function isSecretNotFound(error: unknown, key: string): boolean {
+  return error instanceof Error && error.message === `Secret "${key}" not found`;
 }
 
 /** A server env value of a workerd build. The app does not run while a `required` one is unset. */
@@ -235,7 +237,7 @@ export function createServerEnvLoader(values: ReadonlyArray<ServerEnvValue>): Se
           value = await binding.get();
         } catch (error) {
           // Not when a concurrent call settled the key in the meantime.
-          if (env[key] === binding && !isSecretNotFound(error)) {
+          if (env[key] === binding && !isSecretNotFound(error, key)) {
             throw error;
           }
         }

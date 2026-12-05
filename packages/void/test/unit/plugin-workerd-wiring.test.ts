@@ -14,7 +14,7 @@ vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vi
 type CloudflareOptions = {
   config: (resolved: Record<string, unknown>) => Record<string, unknown>;
   preview?: boolean;
-  onDevConfig?: (config: Record<string, unknown>, declared: ReadonlySet<string>) => void;
+  onDevConfig?: (config: Record<string, unknown>, declared: Record<string, unknown>) => void;
   onOutputDirectories?: (directories: ReadonlyMap<string, string>) => void;
 };
 
@@ -86,6 +86,46 @@ function cloudflareOptions(plugins: Array<Plugin>): CloudflareOptions {
   return plugin.api.pluginConfig;
 }
 
+/**
+ * What the plugins read of the config that Vite resolved for an app at `root`: `outputs` are the
+ * output options of the build of each environment (`build.rolldownOptions.output`).
+ */
+function resolvedConfig(root: string, outputs: Record<string, unknown> = {}) {
+  return {
+    root,
+    plugins: [],
+    environments: Object.fromEntries(
+      ['client', 'void_worker', 'ssr'].map((name) => [
+        name,
+        { build: { outDir: `dist/${name}`, rolldownOptions: { output: outputs[name] } } },
+      ]),
+    ),
+  };
+}
+
+/** Runs the guard of a build as Vite does once it resolved the config. */
+function runGuard(plugins: Array<Plugin>, resolved: ReturnType<typeof resolvedConfig>): void {
+  const plugin = plugins.find(({ name }) => name === 'void:workerd-target-guard');
+  getHookHandler<(config: unknown) => void>(
+    plugin?.configResolved as ((config: unknown) => void) | undefined,
+  )(resolved);
+}
+
+/**
+ * What the Cloudflare plugin does with the callback in dev: it reports the Worker config of the
+ * dev server, and a copy of the app's own config `declared` from before Void changed it.
+ */
+function reportDevConfig(
+  plugins: Array<Plugin>,
+  declared: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const options = cloudflareOptions(plugins);
+  const own = structuredClone(declared);
+  const devConfig = mergeCloudflareConfig(options.config(declared), declared);
+  options.onDevConfig?.(devConfig, own);
+  return devConfig;
+}
+
 function runConfigHook(plugins: Array<Plugin>, name: string, environment: ConfigEnv): void {
   const plugin = plugins.find((candidate) => candidate.name === name);
   const config = getHookHandler<(config: UserConfig, environment: ConfigEnv) => void>(
@@ -94,8 +134,11 @@ function runConfigHook(plugins: Array<Plugin>, name: string, environment: Config
   config({}, environment);
 }
 
-/** What the dev warning prints once a stand-in dev server listens. */
-function devWarnings(plugins: Array<Plugin>): Array<string> {
+/** What the dev warning prints once a stand-in dev server with the config `resolved` listens. */
+function devWarnings(
+  plugins: Array<Plugin>,
+  resolved: ReturnType<typeof resolvedConfig> = resolvedConfig(process.cwd()),
+): Array<string> {
   const plugin = plugins.find((candidate) => candidate.name === 'void:workerd-target-dev-warning');
   vi.useFakeTimers();
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -103,10 +146,7 @@ function devWarnings(plugins: Array<Plugin>): Array<string> {
   const configureServer = getHookHandler(plugin?.configureServer);
   void configureServer.call(
     {} as ThisParameterType<typeof configureServer>,
-    {
-      config: { plugins: [] },
-      httpServer,
-    } as unknown as ViteDevServer,
+    { config: resolved, httpServer } as unknown as ViteDevServer,
   );
   httpServer.emit('listening');
   vi.runAllTimers();
@@ -162,13 +202,7 @@ describe('voidPlugin() with target "workerd"', () => {
     });
     const plugins = await loadPlugins(root);
     runConfigHook(plugins, 'void:env', SERVE);
-    // What the Cloudflare plugin does with the callback in dev.
-    const options = cloudflareOptions(plugins);
-    const declared = {};
-    options.onDevConfig?.(
-      mergeCloudflareConfig(options.config(declared), declared),
-      new Set(Object.keys(declared)),
-    );
+    reportDevConfig(plugins);
 
     const printed = devWarnings(plugins);
     expect(printed).toHaveLength(1);
@@ -191,12 +225,17 @@ describe('voidPlugin() with target "workerd"', () => {
     const card =
       "import { renderImage } from 'void/image';\n\nexport const GET = () => renderImage('<p>Hello</p>', { width: 600, height: 315 });\n";
 
-    /** The dev warning of an app with `files`, after the dev server took its Worker config. */
-    async function devWarningsOf(files: Record<string, string>): Promise<Array<string>> {
+    /**
+     * The dev warning of an app with `files`, after the dev server took its Worker config.
+     * `declared` is the app's own Cloudflare config.
+     */
+    async function devWarningsOf(
+      files: Record<string, string>,
+      declared: Record<string, unknown> = {},
+    ): Promise<Array<string>> {
       const plugins = await loadPlugins(createApp('workerd', files));
       runConfigHook(plugins, 'void:env', SERVE);
-      const options = cloudflareOptions(plugins);
-      options.onDevConfig?.(mergeCloudflareConfig(options.config({}), {}), new Set());
+      reportDevConfig(plugins, declared);
       return devWarnings(plugins);
     }
 
@@ -223,15 +262,88 @@ describe('voidPlugin() with target "workerd"', () => {
 
     it('fails a build for what a build reads, and not for what only the dev server reads', async () => {
       const guard = async (files: Record<string, string>) => {
-        const plugins = await loadPlugins(createApp('workerd', files));
+        const root = createApp('workerd', files);
+        const plugins = await loadPlugins(root);
         runConfigHook(plugins, 'void:env', BUILD);
-        const plugin = plugins.find(({ name }) => name === 'void:workerd-target-guard');
-        return getHookHandler<() => void>(plugin?.configResolved as (() => void) | undefined);
+        return () => runGuard(plugins, resolvedConfig(root));
       };
       expect(await guard({ 'routes/api/mail.dev.ts': mail })).not.toThrow();
       expect(await guard({ 'routes/api/mail.prod.ts': mail })).toThrow(
         `email: void/email requires target: "cloudflare". It is not available with target: 'workerd'.`,
       );
+    });
+
+    it('warns in dev about a send binding of the app that the dev server takes out for its own files', async () => {
+      // The binding that Void reserves, as `void deploy` writes it. The dev server removes it
+      // while a file that it reads uses void/email, and a build keeps it.
+      const sendEmail = { send_email: [{ name: 'SEND_EMAIL' }] };
+      const printed = await devWarningsOf({ 'routes/api/mail.dev.ts': mail }, sendEmail);
+      expect(printed).toHaveLength(1);
+      expect(printed[0]).toContain(
+        `• workerd: the Worker config field "send_email" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+      );
+      // No file of a build uses void/email.
+      expect(printed[0]).not.toContain('email: void/email');
+    });
+
+    // Void adds the `STORAGE` bucket and the `KV` namespace for the files that use them, with
+    // the identifiers `default` and `local`. A build fails when a binding of the app's own
+    // config shares one of them: workerd would give each binding data of its own.
+    describe('and a binding of the app for the bucket and the namespace that Void adds', () => {
+      const files =
+        "import { storage } from 'void/storage';\n\nexport const GET = () => storage.list();\n";
+      const cache = "import { kv } from 'void/kv';\n\nexport const GET = () => kv.list();\n";
+      const declared = {
+        r2_buckets: [{ binding: 'ARCHIVE', bucket_name: 'default' }],
+        kv_namespaces: [{ binding: 'CACHE', id: 'local' }],
+      };
+      const shared = [
+        `• storage: target: 'workerd' cannot give the bindings "STORAGE" and "ARCHIVE" the one R2 bucket that they share ("default").`,
+        `• kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("local").`,
+      ];
+
+      it('warns in dev when only a build reads the files, whose bindings the dev server lacks', async () => {
+        const printed = await devWarningsOf(
+          { 'routes/api/files.prod.ts': files, 'routes/api/cache.prod.ts': cache },
+          declared,
+        );
+        expect(printed).toHaveLength(1);
+        for (const problem of shared) {
+          expect(printed[0]).toContain(problem);
+        }
+      });
+
+      it('prints nothing in dev when only the dev server reads the files', async () => {
+        expect(
+          await devWarningsOf(
+            { 'routes/api/files.dev.ts': files, 'routes/api/cache.dev.ts': cache },
+            declared,
+          ),
+        ).toEqual([]);
+      });
+
+      it('warns in dev when both read the files', async () => {
+        const printed = await devWarningsOf(
+          { 'routes/api/files.ts': files, 'routes/api/cache.ts': cache },
+          declared,
+        );
+        expect(printed).toHaveLength(1);
+        for (const problem of shared) {
+          expect(printed[0]).toContain(problem);
+        }
+      });
+
+      it('prints nothing in dev when the app binds the two under the names that Void uses', async () => {
+        expect(
+          await devWarningsOf(
+            { 'routes/api/files.prod.ts': files, 'routes/api/cache.prod.ts': cache },
+            {
+              r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+              kv_namespaces: [{ binding: 'KV', id: 'local' }],
+            },
+          ),
+        ).toEqual([]);
+      });
     });
   });
 
@@ -258,12 +370,8 @@ describe('voidPlugin() with target "workerd"', () => {
         void_worker: '.void/workerd/worker',
         client: 'dist/client',
       });
-      const plugin = plugins.find(({ name }) => name === 'void:workerd-target-guard');
       // The guard runs when the config is resolved: no environment has been built by then.
-      const configResolved = getHookHandler<() => void>(
-        plugin?.configResolved as (() => void) | undefined,
-      );
-      expect(configResolved).toThrow(new Error(message));
+      expect(() => runGuard(plugins, resolvedConfig(root))).toThrow(new Error(message));
     });
 
     it('builds an app whose output directories are apart from .void/workerd/', async () => {
@@ -272,9 +380,11 @@ describe('voidPlugin() with target "workerd"', () => {
         void_worker: 'dist/ssr',
         client: 'build/client',
       });
-      const plugin = plugins.find(({ name }) => name === 'void:workerd-target-guard');
-      expect(
-        getHookHandler<() => void>(plugin?.configResolved as (() => void) | undefined),
+      expect(() =>
+        runGuard(
+          plugins,
+          resolvedConfig(root, { client: { dir: 'build/assets' }, void_worker: [{ dir: 'out' }] }),
+        ),
       ).not.toThrow();
     });
 
@@ -284,11 +394,54 @@ describe('voidPlugin() with target "workerd"', () => {
         void_worker: '.void/workerd/worker',
         client: 'dist/client',
       });
-      const options = cloudflareOptions(plugins);
-      options.onDevConfig?.(mergeCloudflareConfig(options.config({}), {}), new Set());
-      const printed = devWarnings(plugins);
+      reportDevConfig(plugins);
+      const printed = devWarnings(plugins, resolvedConfig(root));
       expect(printed).toHaveLength(1);
       expect(printed[0]).toContain(`• ${message}`);
+    });
+
+    // Vite writes the build of an environment to the `dir` of its output options in place of
+    // `build.outDir`, and empties that directory first.
+    describe('named by build.rolldownOptions.output.dir', () => {
+      const directories = { void_worker: 'dist/ssr', client: 'dist/client' };
+      const rolldownMessage = (environment: string, directory: string) =>
+        `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.rolldownOptions.output.dir or environments.${environment}.build.rolldownOptions.output.dir in the Vite config.`;
+
+      it('fails a build before anything is written', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, BUILD, directories);
+        expect(() =>
+          runGuard(plugins, resolvedConfig(root, { client: { dir: '.void/workerd' } })),
+        ).toThrow(new Error(rolldownMessage('client', '.void/workerd')));
+        expect(() =>
+          runGuard(
+            plugins,
+            resolvedConfig(root, {
+              void_worker: [{ dir: 'out' }, { dir: join(root, '.void/workerd/worker') }],
+            }),
+          ),
+        ).toThrow(new Error(rolldownMessage('void_worker', '.void/workerd/worker')));
+      });
+
+      it('leaves an environment that a build of a Void app does not build', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, BUILD, directories);
+        expect(() =>
+          runGuard(plugins, resolvedConfig(root, { ssr: { dir: '.void/workerd' } })),
+        ).not.toThrow();
+      });
+
+      it('warns in dev that the build will fail', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, SERVE, directories);
+        reportDevConfig(plugins);
+        const printed = devWarnings(
+          plugins,
+          resolvedConfig(root, { client: { dir: '.void/workerd' } }),
+        );
+        expect(printed).toHaveLength(1);
+        expect(printed[0]).toContain(`• ${rolldownMessage('client', '.void/workerd')}`);
+      });
     });
   });
 
@@ -303,9 +456,7 @@ describe('voidPlugin() with target "workerd"', () => {
     });
     const plugins = await loadPlugins(root);
     runConfigHook(plugins, 'void:env', SERVE);
-    const options = cloudflareOptions(plugins);
-    const devConfig = mergeCloudflareConfig(options.config({}), {});
-    options.onDevConfig?.(devConfig, new Set());
+    const devConfig = reportDevConfig(plugins);
 
     // The fields that a build writes for the three, with the keys that workerd reads.
     expect(devConfig).toMatchObject({
@@ -324,13 +475,8 @@ describe('voidPlugin() with target "workerd"', () => {
   it('warns in dev about required secrets that workerd could not tell apart', async () => {
     const plugins = await loadPlugins(createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);
-    const options = cloudflareOptions(plugins);
     // What the app's own Cloudflare config declares.
-    const declared = { secrets: { required: ['TOKEN', 'token'] } };
-    options.onDevConfig?.(
-      mergeCloudflareConfig(options.config(declared), declared),
-      new Set(Object.keys(declared)),
-    );
+    reportDevConfig(plugins, { secrets: { required: ['TOKEN', 'token'] } });
 
     const printed = devWarnings(plugins);
     expect(printed).toHaveLength(1);
@@ -344,20 +490,14 @@ describe('voidPlugin() with target "workerd"', () => {
   it('prints nothing in dev for an app whose config requires a secret', async () => {
     const plugins = await loadPlugins(createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);
-    const options = cloudflareOptions(plugins);
-    const declared = { secrets: { required: ['API_TOKEN'] } };
-    options.onDevConfig?.(
-      mergeCloudflareConfig(options.config(declared), declared),
-      new Set(Object.keys(declared)),
-    );
+    reportDevConfig(plugins, { secrets: { required: ['API_TOKEN'] } });
     expect(devWarnings(plugins)).toEqual([]);
   });
 
   it('prints nothing in dev for an app that the build accepts', async () => {
     const plugins = await loadPlugins(createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);
-    const options = cloudflareOptions(plugins);
-    options.onDevConfig?.(mergeCloudflareConfig(options.config({}), {}), new Set());
+    reportDevConfig(plugins);
     expect(devWarnings(plugins)).toEqual([]);
   });
 

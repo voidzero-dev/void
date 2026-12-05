@@ -4,15 +4,17 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
 } from 'node:fs';
-import { isAbsolute, join, relative } from 'pathslash';
-import type { Plugin } from 'vite';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
+import type { Plugin, ResolvedConfig } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import type { WorkerConfigFields } from './plugin-cloudflare-config.ts';
 import { afterServerReady, isVitestServer } from './plugin-dev-config.ts';
+import type { InferredStorageBindings } from './plugin-worker-bindings.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import {
   deriveWorkerdConfig,
@@ -30,6 +32,8 @@ import type { WorkerdServerEnvKey } from './workerd-config.ts';
 
 /** What decides whether an app can be built for `target: "workerd"`. */
 export type WorkerdTargetFacts = {
+  /** The root of the app, in which a build writes `.void/workerd/`. */
+  root: string;
   /** The detected framework, for an app in framework adapter mode. */
   framework: string | undefined;
   output: VoidConfig['output'];
@@ -52,8 +56,12 @@ export type WorkerdTargetFacts = {
   outputDirectories: ReadonlyArray<WorkerdOutputDirectory>;
 };
 
-/** The directory that a build writes the output of the Vite environment `environment` to. */
-export type WorkerdOutputDirectory = { environment: string; directory: string };
+/**
+ * A directory that a build writes the output of the Vite environment `environment` to, and
+ * empties first. `setting` is the option below `build` in the Vite config that names it:
+ * `outDir`, unless it is given.
+ */
+export type WorkerdOutputDirectory = { environment: string; directory: string; setting?: string };
 
 /** The directories of a finished Cloudflare build. `workerDir` holds its `wrangler.json`. */
 export type WorkerdBuildSource = { workerDir: string; clientDir: string };
@@ -65,31 +73,98 @@ function unavailable(subject: string, plural = false): string {
   return `${subject} ${plural ? 'require' : 'requires'} target: "cloudflare". ${plural ? 'They are' : 'It is'} not available with target: 'workerd'.`;
 }
 
-/** True when `path` is `directory`, or lies in it. */
+/** True when `path` is `directory`, or lies in it. Compares the names as they are written. */
 function holds(directory: string, path: string): boolean {
   const child = relative(directory, path);
   return child !== '..' && !child.startsWith('../') && !isAbsolute(child);
 }
 
-/** True when one of the two directories is the other, or lies in it. */
-function overlap(first: string, second: string): boolean {
-  return holds(first, second) || holds(second, first);
+/**
+ * Where `path` is in the file system: links on the way are followed, and each name is spelled
+ * as it is stored. The second matters where names that differ only in the case of their letters
+ * are one name, as on the default volumes of macOS and Windows. Only what exists has such a
+ * path, so the end of `path` that does not exist yet stays as it is written.
+ */
+function storedPath(path: string): string {
+  const missing: Array<string> = [];
+  let existing = resolve(path);
+  while (true) {
+    try {
+      // `realpathSync` itself follows links, and keeps the case in which each name is given.
+      return join(realpathSync.native(existing), ...missing);
+    } catch {
+      const parent = dirname(existing);
+      if (parent === existing) {
+        return resolve(path);
+      }
+      missing.unshift(basename(existing));
+      existing = parent;
+    }
+  }
 }
 
 /**
- * Why a build cannot write `.void/workerd/` next to the output of the Vite environments, one
- * message each. The Cloudflare build empties the output directory of each environment and fills
- * it again, and this target then replaces `worker/` and `assets/` in `.void/workerd/` with a
- * copy of them. An output directory that holds `.void/workerd/` or lies in it would so lose the
- * data that workerd keeps there, or the Worker that was just built, or be copied into itself.
+ * True when one of the two directories is the other, or lies in it. Each is compared as it is
+ * written and as the file system has it (`storedPath`): `.void/WORKERD`, or a link to `.void`,
+ * can name the directory that `.void/workerd` names. The written path counts too, since removing
+ * a directory removes a link in it, with the path that led through the link.
+ */
+function overlap(first: string, second: string): boolean {
+  const [ones, others] = [first, second].map((path) => [
+    ...new Set([resolve(path), storedPath(path)]),
+  ]);
+  return ones.some((one) => others.some((other) => holds(one, other) || holds(other, one)));
+}
+
+/** The option of the Vite config that names an output directory, when `build.outDir` does not. */
+const ROLLDOWN_OUTPUT_DIRECTORY = 'rolldownOptions.output.dir';
+
+/**
+ * The directories that the Vite config names with `build.rolldownOptions.output.dir` for the
+ * output of `environments`, relative to `root`. Vite writes the build of an environment to the
+ * `dir` of each of its outputs in place of `build.outDir`, and empties that directory first.
+ * `build.rollupOptions` is the older name of the same option, and the config of an environment
+ * has the outputs of the top-level `build` too.
+ *
+ * `build.outDir` is not read here. The Cloudflare plugin sets that of each environment that it
+ * builds to a directory of its own (`.cloudflare/output/`). Void copies the output from there to
+ * the `outDir` of the app's Vite config, and reports those directories apart
+ * (`cloudflare({ onOutputDirectories })`).
+ */
+export function rolldownOutputDirectories(
+  root: string,
+  config: Pick<ResolvedConfig, 'root' | 'environments'>,
+  environments: Iterable<string>,
+): Array<WorkerdOutputDirectory> {
+  return [...new Set(environments)].flatMap((environment) => {
+    const output = config.environments[environment]?.build.rolldownOptions.output;
+    const named = [output ?? []].flat().flatMap(({ dir }) => (dir ? [dir] : []));
+    return [...new Set(named)].map((directory) => ({
+      environment,
+      directory: relative(root, resolve(config.root, directory)),
+      setting: ROLLDOWN_OUTPUT_DIRECTORY,
+    }));
+  });
+}
+
+/**
+ * Why a build cannot write `.void/workerd/` in the app at `root` next to the output of the Vite
+ * environments, one message each. A build empties the output directory of each environment and
+ * fills it again: Vite does for a directory that `build.rolldownOptions.output.dir` names, and
+ * the Cloudflare build for the others. This target then replaces `worker/` and `assets/` in
+ * `.void/workerd/` with a copy of them. An output directory that holds `.void/workerd/` or lies
+ * in it would so lose the data that workerd keeps there, or the Worker that was just built, or
+ * be copied into itself.
  */
 export function findWorkerdOutputDirectoryProblems(
+  root: string,
   directories: ReadonlyArray<WorkerdOutputDirectory>,
 ): Array<string> {
-  return directories.flatMap(({ environment, directory }) =>
-    overlap(WORKERD_OUTPUT_DIR, directory)
+  const output = join(root, WORKERD_OUTPUT_DIR);
+  return directories.flatMap(({ environment, directory, setting = 'outDir' }) =>
+    overlap(output, resolve(root, directory))
       ? [
-          `output: target: 'workerd' keeps its build and the data of the app in ${WORKERD_OUTPUT_DIR}/. The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
+          `output: target: 'workerd' keeps its build and the data of the app in ${WORKERD_OUTPUT_DIR}/. The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         ]
       : [],
   );
@@ -138,22 +213,28 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
   }
   problems.push(
     ...findWorkerdServerEnvKeyProblems(facts.serverEnvKeys),
-    ...findWorkerdOutputDirectoryProblems(facts.outputDirectories),
+    ...findWorkerdOutputDirectoryProblems(facts.root, facts.outputDirectories),
   );
   return problems;
 }
+
+/** The part of Vite's resolved config from which the facts of an app are read. */
+export type WorkerdResolvedViteConfig = Pick<ResolvedConfig, 'root' | 'environments'>;
 
 /**
  * Fails a build of an app that uses a feature `target: "workerd"` cannot run. A build that passes
  * can still fail later, on a Worker config field that `deriveWorkerdConfig` refuses.
  */
-export function workerdTargetGuardPlugin(getFacts: () => WorkerdTargetFacts): Plugin {
+export function workerdTargetGuardPlugin(
+  getFacts: (resolved: WorkerdResolvedViteConfig) => WorkerdTargetFacts,
+): Plugin {
   return {
     name: 'void:workerd-target-guard',
     apply: 'build',
-    // Every `config` hook has run by now, so the facts read from `env.ts` are complete.
-    configResolved() {
-      const problems = findWorkerdUnsupportedFeatures(getFacts());
+    // Every `config` hook has run by now, so the facts read from `env.ts` are complete, and Vite
+    // has resolved where each environment is built. Nothing is built or removed before this.
+    configResolved(resolved) {
+      const problems = findWorkerdUnsupportedFeatures(getFacts(resolved));
       if (problems.length > 0) {
         throw new Error(problems.join('\n'));
       }
@@ -164,10 +245,15 @@ export function workerdTargetGuardPlugin(getFacts: () => WorkerdTargetFacts): Pl
 /** The Worker config of the dev server, as the Cloudflare plugin resolved it. */
 export type WorkerdDevWorkerConfig = {
   config: Readonly<WorkerConfigFields>;
-  /** The fields that the app's own Cloudflare config sets, before Void adds its settings. */
-  declared: ReadonlySet<string>;
+  /** The app's own Cloudflare config, as it was before Void added its settings. */
+  declared: Readonly<WorkerConfigFields>;
   /** The fields that Void adds to the Worker config of a build (`workerdInferredFields`). */
   inferred: ReadonlySet<string>;
+  /**
+   * The KV namespace and the R2 bucket that Void adds to the Worker config of a build
+   * (`inferredStorageBindings`, for the files that a build reads).
+   */
+  storage: Readonly<InferredStorageBindings>;
 };
 
 /**
@@ -200,33 +286,68 @@ export function workerdInferredFields(features: InferredFeatures): Set<string> {
 }
 
 /**
- * The Worker config fields that a build for `target: "workerd"` will refuse, judged from the
- * Worker config of the dev server with the lists the build uses. A build drops `env`, writes
- * its own `rules`, and has the fields of `INFERRED_FIELDS` that `dev.inferred` names, whatever
- * the dev server has, unless the app's own config sets them. Values differ between the two
- * (`main`, `vars`, asset routing), but the checked fields do not depend on them.
+ * The Worker config fields to which Void adds a binding when the files of the app use
+ * `void/kv` or `void/storage`, next to the bindings of the app's own config. workerd is given
+ * both fields. Which bindings they have decides whether two of them share data, and the dev
+ * server and a build do not always agree on that either.
  */
-export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Array<string> {
+const STORAGE_FIELDS = ['kv_namespaces', 'r2_buckets'] as const;
+
+/**
+ * The Worker config of a build, as far as the target checks it, made from that of the dev
+ * server. A build drops `env` and writes its own `rules`. It has what Void adds for the files
+ * that a build reads, whatever the dev server has: the fields of `INFERRED_FIELDS` that
+ * `dev.inferred` names, unless the app's own config sets them, and the KV namespace and the R2
+ * bucket of `dev.storage`, ahead of those of the app's own config. The queues and Workflows are
+ * those of the dev server: no file of one environment adds to them. Other values differ between
+ * the two (`main`, `vars`, asset routing), and no check depends on them.
+ *
+ * A build also has every field of the app's own config. The dev server takes one out while its
+ * files use `void/email`: a `send_email` that has only the binding that Void reserves.
+ */
+function builtWorkerConfig(dev: WorkerdDevWorkerConfig): WorkerConfigFields {
   // A field without a value counts as absent.
-  const built: WorkerConfigFields = { ...dev.config, env: undefined, rules: undefined };
+  const built: WorkerConfigFields = {
+    ...dev.declared,
+    ...dev.config,
+    env: undefined,
+    rules: undefined,
+  };
   for (const field of INFERRED_FIELDS) {
-    if (!dev.declared.has(field)) {
+    if (dev.declared[field] === undefined) {
       built[field] = dev.inferred.has(field) ? (built[field] ?? {}) : undefined;
     }
   }
-  return findUnsupportedWorkerdFields(built).filter(
-    (field) => !FIELDS_OF_NAMED_FEATURES.has(field) || dev.declared.has(field),
+  for (const field of STORAGE_FIELDS) {
+    const own: unknown = dev.declared[field];
+    // A list of another shape is left as the dev server has it.
+    if (own === undefined || Array.isArray(own)) {
+      // In the order of the Cloudflare plugin: what Void adds, then the app's own.
+      const bindings = [...(dev.storage[field] ?? []), ...((own as Array<unknown>) ?? [])];
+      built[field] = bindings.length > 0 ? bindings : undefined;
+    }
+  }
+  return built;
+}
+
+/**
+ * The Worker config fields that a build for `target: "workerd"` will refuse, judged from the
+ * Worker config of the dev server (`builtWorkerConfig`) with the lists the build uses.
+ */
+export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Array<string> {
+  return findUnsupportedWorkerdFields(builtWorkerConfig(dev)).filter(
+    (field) => !FIELDS_OF_NAMED_FEATURES.has(field) || dev.declared[field] !== undefined,
   );
 }
 
 /**
  * The reasons a build for `target: "workerd"` will fail, in the sentences of the build's errors.
  * Pass the dev server's Worker config to include the fields that the build would refuse, and the
- * resources that workerd could not run as the build writes them: the dev server has the KV
- * namespaces, R2 buckets, queues and Workflows of a build.
+ * resources that workerd could not run as the build writes them.
  *
- * `facts` and `dev.inferred` describe the files of a build. The dev server reads other files
- * when the app has routes or pages for one environment only (`.dev.ts`, `.prod.ts`).
+ * `facts`, `dev.inferred` and `dev.storage` describe the files of a build. The dev server reads
+ * other files when the app has routes or pages for one environment only (`.dev.ts`, `.prod.ts`),
+ * so its own Worker config can have a binding that a build lacks, or lack one that a build has.
  */
 export function findWorkerdBuildProblems(
   facts: WorkerdTargetFacts,
@@ -238,7 +359,7 @@ export function findWorkerdBuildProblems(
     problems.push(unsupportedWorkerdFieldsMessage(fields));
   }
   if (dev) {
-    problems.push(...findWorkerdResourceProblems(dev.config));
+    problems.push(...findWorkerdResourceProblems(builtWorkerConfig(dev)));
   }
   return problems;
 }
@@ -247,7 +368,9 @@ export function findWorkerdBuildProblems(
  * Warns in `vp dev` when a build for `target: "workerd"` will fail. The dev server keeps running
  * on Miniflare as for a Cloudflare app. Vitest's server gets no warning.
  */
-export function workerdDevWarningPlugin(getProblems: () => Array<string>): Plugin {
+export function workerdDevWarningPlugin(
+  getProblems: (resolved: WorkerdResolvedViteConfig) => Array<string>,
+): Plugin {
   return {
     name: 'void:workerd-target-dev-warning',
     apply: 'serve',
@@ -257,7 +380,7 @@ export function workerdDevWarningPlugin(getProblems: () => Array<string>): Plugi
         return;
       }
       afterServerReady(server, () => {
-        const problems = getProblems();
+        const problems = getProblems(server.config);
         if (problems.length > 0) {
           voidWarn(
             [
@@ -305,7 +428,9 @@ function copyFiles(source: string, destination: string, skip?: ReadonlySet<strin
  * must not sit below `worker/`. A rebuild replaces the three entries above and nothing else.
  * Nothing is written from a build whose directories hold `.void/workerd/` or lie in it: the
  * guard refuses such a build before it starts (`findWorkerdOutputDirectoryProblems`), and here
- * the copy would remove its own source or copy a directory into itself.
+ * the copy would remove its own source or copy a directory into itself. The guard cannot tell
+ * for a directory that did not exist yet, such as `.void/WORKERD` in a first build where the
+ * case of letters does not count. The build has created it by now, so this check can.
  *
  * `loadedServerEnvKeys` are the server env values that the Worker entry of this build loads
  * (`WorkerEntryOptions.workerdServerEnvKeys`). The config binds them, and no other: the app

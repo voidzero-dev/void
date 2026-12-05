@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { request } from 'node:http';
@@ -647,7 +648,22 @@ describe('target workerd with an output directory that its build would overwrite
   const VITE_CONFIG = (settings: string) =>
     `import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  ${settings}\n});\n`;
 
-  it.each([
+  /**
+   * False where the file system of the fixtures takes names that differ only in the case of
+   * their letters for one name, as the default volumes of macOS and Windows do.
+   */
+  const caseCounts = !existsSync(join(ROOT, 'PACKAGE.JSON'));
+
+  type Case = [
+    title: string,
+    settings: string,
+    environment: string,
+    directory: string,
+    /** The option below `build` that names the directory, and what the app needs besides. */
+    more?: { setting?: string; prepare?: (root: string) => void },
+  ];
+
+  it.each<Case>([
     // The Cloudflare build empties this directory: the data of the app would be gone.
     [
       'the output of the target itself',
@@ -668,9 +684,42 @@ describe('target workerd with an output directory that its build would overwrite
       'client',
       '.void/workerd/client',
     ],
+    // Vite itself empties this directory and writes the client build there. Such a build
+    // passed, and the data of the app was gone.
+    [
+      'a directory that the output options of an environment name',
+      "environments: { client: { build: { rolldownOptions: { output: { dir: '.void/workerd' } } } } },",
+      'client',
+      '.void/workerd',
+      { setting: 'rolldownOptions.output.dir' },
+    ],
+    // Two paths that do not look like the output, and name it. Creating a symbolic link needs
+    // a privilege on Windows.
+    ...(process.platform === 'win32'
+      ? []
+      : ([
+          [
+            'a directory that a link leads into the output of the target',
+            "environments: { void_worker: { build: { outDir: 'state/workerd' } } },",
+            'void_worker',
+            'state/workerd',
+            { prepare: (root) => symlinkSync(join(root, '.void'), join(root, 'state')) },
+          ],
+        ] satisfies Array<Case>)),
+    ...(caseCounts
+      ? []
+      : ([
+          [
+            'the output of the target under a name in another case',
+            "environments: { void_worker: { build: { outDir: '.void/WORKERD' } } },",
+            'void_worker',
+            '.void/WORKERD',
+          ],
+        ] satisfies Array<Case>)),
   ])(
     'fails the build before it writes anything, for %s',
-    (_title, settings, environment, directory) => {
+    (_title, settings, environment, directory, more) => {
+      const setting = more?.setting ?? 'outDir';
       const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
         // What workerd keeps of an app that ran before, and the build that it ran.
@@ -680,12 +729,13 @@ describe('target workerd with an output directory that its build would overwrite
           mkdirSync(dirname(path), { recursive: true });
           writeFileSync(path, 'kept');
         }
+        more?.prepare?.(playground.root);
         writeFileSync(join(playground.root, 'vite.config.ts'), VITE_CONFIG(settings));
 
         const built = build(playground.root);
         expect(built.status, built.output).not.toBe(0);
         expect(built.output).toContain(
-          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
+          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         );
         expect(readFileSync(state, 'utf8')).toBe('kept');
         expect(readFileSync(worker, 'utf8')).toBe('kept');

@@ -16,7 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
-import type { Plugin } from 'vite';
+import type { Connect, Plugin } from 'vite';
 import { voidError, voidLog, voidWarn } from './log.ts';
 import { envValidationIssues } from './plugin-env-schema.ts';
 import { loadLocalEnv } from './shared/env.ts';
@@ -425,9 +425,39 @@ function badGateway(res: ServerResponse, message: string): void {
   res.end(`502 Bad Gateway\n\n${message}\n`);
 }
 
-/** Passes every request on to workerd as it came, and workerd's response back as it is sent. */
+/** The name of the function with which Vite answers the rules of `preview.proxy`. */
+const VITE_PROXY_MIDDLEWARE = 'viteProxyMiddleware';
+
+/**
+ * Adds `handle` to the middleware of the preview server, right behind Vite's proxy: it gets the
+ * requests that the proxy passes on, before any other middleware of Vite does. A rule of
+ * `preview.proxy` passes a request on when its `bypass` returns a URL, which is then `req.url`.
+ *
+ * Vite offers a plugin a place ahead of all of its own middleware or behind all of it, and
+ * between the proxy and the end are its static files, which would answer from `dist/`. So the
+ * proxy is found in the stack, by the name that Vite gives its function. Should a later Vite
+ * name it otherwise, `handle` goes to the end, where it still gets what Vite did not answer.
+ */
+export function useBehindViteProxy(
+  stack: Connect.Server['stack'],
+  handle: Connect.NextHandleFunction,
+): void {
+  const proxy = stack.findIndex(
+    (layer) => typeof layer.handle === 'function' && layer.handle.name === VITE_PROXY_MIDDLEWARE,
+  );
+  stack.splice(proxy === -1 ? stack.length : proxy + 1, 0, { route: '', handle });
+}
+
+/**
+ * Passes a request on to workerd, and workerd's response back as it is sent. The request goes
+ * on as it came, unless `path` names another URL for it.
+ */
 function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
-  return (req: IncomingMessage & { originalUrl?: string }, res: ServerResponse): void => {
+  return (
+    req: IncomingMessage & { originalUrl?: string },
+    res: ServerResponse,
+    path = req.originalUrl ?? req.url,
+  ): void => {
     const workerd = getWorkerd();
     if (!workerd) {
       badGateway(res, 'workerd is not running.');
@@ -451,7 +481,7 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
       port: workerd.port,
       agent: workerd.agent,
       method: req.method,
-      path: req.originalUrl ?? req.url,
+      path,
       headers,
     });
     upstream.on('response', (response) => {
@@ -488,7 +518,8 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
  * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
  * as for any app, and passes every request on to workerd, apart from those for a rule of
- * `preview.proxy`. With `preview.https` it ends TLS, and names the scheme for the Worker.
+ * `preview.proxy`. A request that such a rule hands back (`bypass`) goes on to workerd too. With
+ * `preview.https` it ends TLS, and names the scheme for the Worker.
  *
  * The build is served as it is. The server env values that it reads come from the shell and the
  * local `.env` file, as in the dev server, through the variables that workerd reads them from.
@@ -531,9 +562,7 @@ export function workerdPreviewPlugin(
       const forward = forwardToWorkerd(() => workerd);
       const proxied = Object.keys(server.config.preview.proxy ?? {});
       // Ahead of Vite's own middleware, which would serve the client build from `dist/`. Vite's
-      // proxy is among it, so a request for a rule of `preview.proxy` goes on to it, as such a
-      // request never reaches the Worker in the dev server. A rule's `bypass` then leaves the
-      // request to Vite, not to workerd.
+      // proxy is among it, so a request for a rule of `preview.proxy` goes on to it.
       server.middlewares.use((req, res, next) => {
         if (matchesProxyRule(proxied, req.url ?? '')) {
           next();
@@ -541,6 +570,15 @@ export function workerdPreviewPlugin(
           forward(req, res);
         }
       });
+      if (proxied.length === 0) {
+        return;
+      }
+      // Vite calls the returned function once its own middleware is in place. A rule can hand a
+      // request back to the app (`bypass`), under the URL that it returns. The app is workerd,
+      // not the files in `dist/`, so workerd gets that request, under that URL.
+      return () => {
+        useBehindViteProxy(server.middlewares.stack, (req, res) => forward(req, res, req.url));
+      };
     },
     async closePreviewServer() {
       await workerd?.stop();

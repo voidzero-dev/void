@@ -80,7 +80,7 @@ WORKERD_SECRET_STRIPE_KEY=sk_live_example npx workerd serve --experimental .void
 
 The build prints these variables and marks the required ones. It writes no value to its output.
 
-workerd also starts when a required value is not set. Your app then answers every request with status 500, `/__void/ready` included, and the output of workerd names the missing value.
+workerd also starts when a required value is not set. Every request that reaches your Worker then gets status 500, `/__void/ready` included, and the output of workerd names the missing value. A static file that is [served without your Worker](../guide/edge/static-assets.md#navigation-and-middleware) still gets its normal response.
 
 A value that is optional or has a default can stay unset. For each one, workerd prints a line at startup such as `secrets_store_secrets: WORKERD_SECRET_PORT is not set; "PORT" is not found`.
 
@@ -88,7 +88,7 @@ A value that is optional or has a default can stay unset. For each one, workerd 
 
 Three things differ from the Cloudflare target:
 
-- Your app receives only the server values that `env.ts` declares.
+- Your app receives only the server values that `env.ts` declares, and the secrets that `secrets.required` lists in the [`cloudflare`](../reference/config.md#cloudflare) settings.
 - A server value is available while your app handles a request or an event. It is not available at the top level of a module or in the constructor of a Durable Object class.
 - The name of a server value can have only letters, digits, and underscores, and two names must differ in more than case. The build fails otherwise.
 

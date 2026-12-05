@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it } from 'vite-plus/test';
@@ -46,6 +46,25 @@ function writeMailRoute(root: string, path: string): void {
   );
 }
 
+/**
+ * Gives the app a bucket binding of its own for the bucket that Void adds for `void/storage`,
+ * and leaves the routes that use `void/storage` to one environment: `dev` or `prod`. A build
+ * fails when both bindings are in its Worker config, since workerd would give each data of its own.
+ */
+function shareStorageBucket(root: string, environment: 'dev' | 'prod', settings = ''): void {
+  write(
+    root,
+    'void.config.ts',
+    `import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24'${settings} },\n  cloudflare: { r2_buckets: [{ binding: 'ARCHIVE', bucket_name: 'default' }] },\n});\n`,
+  );
+  for (const route of ['[key]', 'index']) {
+    renameSync(
+      join(root, `routes/api/files/${route}.ts`),
+      join(root, `routes/api/files/${route}.${environment}.ts`),
+    );
+  }
+}
+
 async function expectHealthy(server: StartedServer): Promise<void> {
   const health = await fetch(`${server.base}/api/health`);
   expect(health.status).toBe(200);
@@ -55,9 +74,14 @@ async function expectHealthy(server: StartedServer): Promise<void> {
 describe('vp dev with target workerd', () => {
   it('starts a supported app, with its cron job, queue and Workflow, without a warning', async () => {
     await withDevServer(
-      // Only the dev server reads this route. A build leaves it out, so it is no reason for a
-      // build to fail.
-      (root) => writeMailRoute(root, 'routes/api/mail.dev.ts'),
+      (root) => {
+        // Only the dev server reads this route. A build leaves it out, so it is no reason for a
+        // build to fail.
+        writeMailRoute(root, 'routes/api/mail.dev.ts');
+        // Nor is the bucket that Void adds for routes of the dev server alone, next to a
+        // binding of the app for the same bucket: a build has only the binding of the app.
+        shareStorageBucket(root, 'dev');
+      },
       async (server) => {
         await expectHealthy(server);
         // The warning comes shortly after Vite prints its URL.
@@ -67,7 +91,7 @@ describe('vp dev with target workerd', () => {
     );
   });
 
-  it('warns that the build will fail for a database, a CPU limit and a route of a build only, and keeps serving', async () => {
+  it('warns that the build will fail for a database, a CPU limit, a route and a binding of a build only and an output directory, and keeps serving', async () => {
     await withDevServer(
       (root) => {
         write(
@@ -80,13 +104,17 @@ describe('vp dev with target workerd', () => {
           'routes/api/notes.ts',
           "import { notes } from '@schema';\nimport { defineHandler } from 'void';\nimport { db } from 'void/db';\n\nexport const GET = defineHandler(async () => db.select().from(notes));\n",
         );
-        write(
-          root,
-          'void.config.ts',
-          "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24', limits: { cpu_ms: 50 } },\n});\n",
-        );
+        // The dev server does not read the routes that use `void/storage`, and a build does:
+        // only a build has the bucket that Void adds for them, which the app binds as well.
+        shareStorageBucket(root, 'prod', ', limits: { cpu_ms: 50 }');
         // The dev server does not read this route, and a build does.
         writeMailRoute(root, 'routes/api/mail.prod.ts');
+        // Vite would empty this directory for the client build, with the data of the app.
+        write(
+          root,
+          'vite.config.ts',
+          "import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  environments: { client: { build: { rolldownOptions: { output: { dir: '.void/workerd' } } } } },\n});\n",
+        );
       },
       async (server) => {
         const deadline = Date.now() + 10_000;
@@ -105,6 +133,12 @@ describe('vp dev with target workerd', () => {
         );
         expect(printed).toContain(
           `• workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+        );
+        expect(printed).toContain(
+          `• storage: target: 'workerd' cannot give the bindings "STORAGE" and "ARCHIVE" the one R2 bucket that they share ("default").`,
+        );
+        expect(printed).toContain(
+          `• output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd") must neither hold that directory nor lie in it. Set another directory as build.rolldownOptions.output.dir or environments.client.build.rolldownOptions.output.dir in the Vite config.`,
         );
         expect(printed).not.toContain('d1_databases');
         expect(printed.split(WARNING)).toHaveLength(2);

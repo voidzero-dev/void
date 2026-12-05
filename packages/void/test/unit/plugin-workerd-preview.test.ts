@@ -12,6 +12,7 @@ import {
   matchesProxyRule,
   readBoundServerEnvKeys,
   readListenPort,
+  useBehindViteProxy,
   workerdPreviewPlugin,
 } from '../../src/plugin-workerd-preview.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
@@ -141,6 +142,52 @@ describe('matchesProxyRule', () => {
 
   it('passes every request on to workerd without a proxy', () => {
     expect(matchesProxyRule([], '/api/users')).toBe(false);
+  });
+});
+
+describe('useBehindViteProxy', () => {
+  type Stack = Parameters<typeof useBehindViteProxy>[0];
+  const handle = () => {};
+  const names = (stack: Stack) =>
+    stack.map((layer) => (typeof layer.handle === 'function' ? layer.handle.name : 'server'));
+
+  /** The middleware of Vite's preview server, as it is once Vite has added its own. */
+  function previewStack(proxy = 'viteProxyMiddleware'): Stack {
+    const layer = (name: string) => ({
+      route: '',
+      handle: Object.defineProperty(() => {}, 'name', { value: name }),
+    });
+    return [
+      layer('corsMiddleware'),
+      layer('workerdPreview'),
+      layer(proxy),
+      layer('compression'),
+      layer('viteAssetMiddleware'),
+      layer('viteHtmlFallbackMiddleware'),
+    ];
+  }
+
+  it('gets what the proxy passes on before any other middleware of Vite', () => {
+    const stack = previewStack();
+    useBehindViteProxy(stack, handle);
+    expect(names(stack)).toEqual([
+      'corsMiddleware',
+      'workerdPreview',
+      'viteProxyMiddleware',
+      'handle',
+      'compression',
+      'viteAssetMiddleware',
+      'viteHtmlFallbackMiddleware',
+    ]);
+    // On every path, as `use()` adds a middleware without a route.
+    expect(stack[3]).toEqual({ route: '', handle });
+  });
+
+  it('still gets what Vite did not answer when the proxy has another name', () => {
+    const stack = previewStack('proxyOfALaterVite');
+    useBehindViteProxy(stack, handle);
+    expect(names(stack).at(-1)).toBe('handle');
+    expect(names(stack)).toHaveLength(7);
   });
 });
 

@@ -89,10 +89,10 @@ export function cloudflare(options: {
   /** Called with the directories of the finished build. `workerDir` holds its `wrangler.json`. */
   onBuildOutput?: (output: { workerDir: string; clientDir: string }) => void;
   /**
-   * Called with the Worker config of the dev server, and the fields of the generated Cloudflare
-   * config before the `config` callback added to it.
+   * Called with the Worker config of the dev server, and a copy of the generated Cloudflare
+   * config as it was before the `config` callback added to it and changed it.
    */
-  onDevConfig?: (config: Readonly<WorkerConfig>, declared: ReadonlySet<string>) => void;
+  onDevConfig?: (config: Readonly<WorkerConfig>, declared: Readonly<WorkerConfig>) => void;
   /** Pass false when another plugin serves `vite preview`: the Cloudflare preview stays off. */
   preview?: boolean;
 }): Array<Plugin> {
@@ -156,12 +156,11 @@ export function cloudflare(options: {
           directory: selected.assets?.directory ?? original.assets?.directory,
         };
       }
-      // Before `options.config` changes `base`.
-      const declared = new Set(
-        Object.entries(base).flatMap(([field, value]) => (value === undefined ? [] : [field])),
-      );
+      // A copy, taken before `options.config` changes `base`.
+      const declared =
+        environment.command === 'serve' && options.onDevConfig ? structuredClone(base) : undefined;
       workerConfig = mergeCloudflareConfig(options.config(base), base);
-      if (environment.command === 'serve') {
+      if (declared) {
         options.onDevConfig?.(workerConfig, declared);
       }
       native = toNativeCloudflareConfig(workerConfig, root, environment.command);

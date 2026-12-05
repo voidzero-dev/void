@@ -132,8 +132,9 @@ export const GET = defineHandler(() => {
 
 /**
  * A second Vite config for the same build: the preview serves HTTPS itself, and leaves one path
- * to another server. TLS uses a pre-shared key, so the test needs no certificate: Node.js has no
- * API to create one. `__PROXY_TARGET__` stands for the address of the other server.
+ * to another server. Three more rules hand each request back to the app (`bypass`). TLS uses a
+ * pre-shared key, so the test needs no certificate: Node.js has no API to create one.
+ * `__PROXY_TARGET__` stands for the address of the other server.
  */
 const HTTPS_CONFIG = 'vite.https.config.ts';
 const PRE_SHARED_KEY = '6b9d1f4e2a7c8053b1e4d7a90c3f5e62';
@@ -153,7 +154,12 @@ export default defineConfig({
       ...${JSON.stringify(TLS_WITH_PRE_SHARED_KEY)},
       pskCallback: () => Buffer.from('${PRE_SHARED_KEY}', 'hex'),
     },
-    proxy: { '/elsewhere': '__PROXY_TARGET__' },
+    proxy: {
+      '/elsewhere': '__PROXY_TARGET__',
+      '/api/request/handed-back': { target: '__PROXY_TARGET__', bypass: (req) => req.url },
+      '/moved': { target: '__PROXY_TARGET__', bypass: () => '/hello.txt' },
+      '/in-dist': { target: '__PROXY_TARGET__', bypass: () => '/client/hello.txt' },
+    },
   },
 });
 `;
@@ -660,6 +666,55 @@ describe('vp preview of target workerd', () => {
       expect(elsewhereRequests).toEqual([
         { method: 'PUT', url: '/elsewhere/items?q=1', body: 'body' },
       ]);
+    });
+
+    // A rule can hand a request back to the app, under a URL that its `bypass` returns. In the
+    // dev server the Worker answers both of these.
+    it('passes a request that a proxy rule hands back on to workerd, with its body', async () => {
+      const body = new TextEncoder().encode('handed back');
+      const own = await send(
+        secure.port,
+        {
+          method: 'PUT',
+          path: '/api/request/handed-back?q=1',
+          headers: { host: `localhost:${secure.port}`, 'content-length': String(body.length) },
+          tls: true,
+        },
+        [body],
+      );
+      expect(own.status, own.body.toString()).toBe(201);
+      expect(headerValues(own.rawHeaders, 'x-from-worker')).toEqual(['yes']);
+      expect(JSON.parse(own.body.toString())).toMatchObject({
+        method: 'PUT',
+        url: `https://localhost:${secure.port}/api/request/handed-back?q=1`,
+        bodyLength: body.length,
+        bodySha256: sha256(body),
+      });
+
+      const moved = await send(secure.port, {
+        method: 'GET',
+        path: '/moved/anywhere',
+        headers: { host: `localhost:${secure.port}` },
+        tls: true,
+      });
+      expect(moved.status).toBe(200);
+      expect(moved.body.toString()).toBe(
+        readFileSync(join(playground.root, 'public/hello.txt'), 'utf8'),
+      );
+      expect(elsewhereRequests.filter(({ url }) => !url?.startsWith('/elsewhere'))).toEqual([]);
+    });
+
+    it('gives workerd such a request ahead of the files in dist/, which are not the app', async () => {
+      // Vite's own preview serves `dist/`, where this file is. The app has no such URL.
+      expect(existsSync(join(playground.root, 'dist/client/hello.txt'))).toBe(true);
+      const answer = await send(secure.port, {
+        method: 'GET',
+        path: '/in-dist',
+        headers: { host: `localhost:${secure.port}` },
+        tls: true,
+      });
+      expect(answer.status).toBe(404);
+      expect(answer.body.toString()).not.toContain('Hello from a static file');
     });
 
     it('still passes every other request on to workerd', async () => {

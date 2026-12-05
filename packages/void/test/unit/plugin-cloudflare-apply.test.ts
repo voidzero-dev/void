@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { toSlash } from 'pathslash';
 import type { ConfigEnv, Plugin, UserConfig } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
@@ -57,6 +59,64 @@ describe('cloudflare({ preview: false })', () => {
     expect(names).toEqual(
       expect.arrayContaining(['vite-plugin-cloudflare', 'void:cloudflare-preview-cleanup']),
     );
+  });
+});
+
+describe('cloudflare({ onDevConfig })', () => {
+  type Reported = { config: Record<string, unknown>; declared: Record<string, unknown> };
+
+  /** What the plugin reports for an app whose own Cloudflare config is `own`. */
+  function devConfigs(own: Record<string, unknown>, environment: ConfigEnv): Array<Reported> {
+    const directory = mkdtempSync(join(tmpdir(), 'void-cloudflare-dev-config-'));
+    try {
+      const configPath = join(directory, 'wrangler.jsonc');
+      writeFileSync(configPath, JSON.stringify(own));
+      const reported: Array<Reported> = [];
+      const bridge = cloudflare({
+        configPath,
+        // As Void's callback does: it adds a binding, and takes one out of the config it gets.
+        config(resolved) {
+          delete (resolved as Record<string, unknown>).send_email;
+          return { kv_namespaces: [{ binding: 'KV', id: 'local' }] };
+        },
+        viteEnvironment: { name: 'void_worker' },
+        onDevConfig: (config, declared) => reported.push({ config, declared }),
+      }).find(({ name }) => name === 'void:cloudflare-config');
+      getHookHandler<(config: UserConfig, environment: ConfigEnv) => void>(bridge?.config)(
+        {},
+        environment,
+      );
+      return reported;
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  const own = {
+    name: 'app',
+    compatibility_date: '2026-03-24',
+    send_email: [{ name: 'SEND_EMAIL' }],
+    kv_namespaces: [{ binding: 'CACHE', id: 'cache-id' }],
+  };
+
+  it('reports the Worker config of the dev server, and the config of the app from before the callback changed it', () => {
+    expect(devConfigs(own, SERVE)).toEqual([
+      {
+        config: {
+          name: 'app',
+          compatibility_date: '2026-03-24',
+          kv_namespaces: [
+            { binding: 'KV', id: 'local' },
+            { binding: 'CACHE', id: 'cache-id' },
+          ],
+        },
+        declared: own,
+      },
+    ]);
+  });
+
+  it('reports nothing for a build, whose config is checked when it is written', () => {
+    expect(devConfigs(own, BUILD)).toEqual([]);
   });
 });
 
