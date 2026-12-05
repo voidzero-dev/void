@@ -19,7 +19,6 @@ import {
   createPackageFixtureDir,
   killChild,
 } from '../../../../test/integration-helpers.ts';
-import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { readGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { readConfig } from '../../src/config.ts';
@@ -149,20 +148,12 @@ function readJson(root: string, path: string) {
   return JSON.parse(readFileSync(join(root, path), 'utf8')) as Record<string, unknown>;
 }
 
-it('builds a Worker with no Containers probe for a dev-only directory guard', async () => {
-  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-dev-only-guard-');
+it('builds a Worker with a plain directory guard and no Containers probe', async () => {
+  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-directory-guard-');
   roots.push(parent);
-  const name = 'dev-only-guard';
+  const name = 'directory-guard';
   const root = project(parent, name);
-  mkdirSync(join(root, 'routes/debug'));
-  writeFileSync(join(root, 'routes/debug/index.dev.ts'), 'export const GET = c => c.text("ok");');
-  writeFileSync(
-    join(root, 'routes/debug/_middleware.ts'),
-    "import { getSandbox } from 'void/sandbox'; export default async (c, next) => { c.set('sandboxForDebug', getSandbox); await next(); };",
-  );
-  expect(
-    analyzeApplicationSync(root, { config: {}, environment: 'dev' }).bindings.needsSandbox,
-  ).toBe(true);
+  writeFileSync(join(root, 'routes/_middleware.ts'), 'export default (_c, next) => next();');
 
   await withProvider(async (api, requests) => {
     const output = await deploy(root, api);

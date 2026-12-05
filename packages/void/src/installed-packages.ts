@@ -144,7 +144,7 @@ function isEsmFile(file: string, dir: string, manifest: PackageManifest): boolea
 const RELATIVE_LITERAL = /^(["'])(\.{1,2}\/[^"']*)\1$/;
 
 /** The relative files that a module's imports, re-exports and `import()` calls name. */
-export function relativeImports(code: string, parsed: ReturnType<typeof parseSync>): Array<string> {
+function relativeImports(code: string, parsed: ReturnType<typeof parseSync>): Array<string> {
   const specifiers = staticModuleReferences(parsed, code).map((reference) => reference.source);
   for (const { moduleRequest } of parsed.module.dynamicImports) {
     const literal = RELATIVE_LITERAL.exec(code.slice(moduleRequest.start, moduleRequest.end));

@@ -1,12 +1,8 @@
 import { statSync } from 'node:fs';
-import { basename, dirname, join } from 'pathslash';
+import { dirname, join } from 'pathslash';
 import type { ProjectPaths } from '../project-paths.ts';
 
 const GUARD_NAMES = ['_middleware.ts', '_middleware.mts', '_middleware.js', '_middleware.mjs'];
-
-export function isDirectoryMiddlewareFile(file: string): boolean {
-  return GUARD_NAMES.includes(basename(file));
-}
 
 export type DirectoryMiddlewareScan = {
   chains: Record<string, Array<string>>;

@@ -100,16 +100,13 @@ export async function getNativeWorkerSourceFiles(
 export function analyzeApplicationBindings(
   root: string,
   options: { config: VoidConfig; environment?: RouteEnvironment; hasWorkflows?: boolean },
-  inventory?: Pick<ApplicationAnalysis, 'paths' | 'framework' | 'directoryMiddleware'>,
 ): Pick<
   ApplicationAnalysis,
   'paths' | 'framework' | 'bindings' | 'authConfigPath' | 'authEnabled'
 > {
   const { config, environment } = options;
-  const { paths, framework } = inventory ?? {
-    paths: resolveProjectPaths(root, config),
-    framework: detectFramework(root),
-  };
+  const paths = resolveProjectPaths(root, config);
+  const framework = detectFramework(root);
   const scanDirs = config.inference?.scanDirs ?? (framework ? FRAMEWORK_SCAN_DIRS : undefined);
   const inferred = inferProjectBindings(
     root,
@@ -117,10 +114,6 @@ export function analyzeApplicationBindings(
       paths,
       environment,
       filterPages: !framework,
-      activeDirectoryGuards:
-        inventory && !framework
-          ? new Set(Object.values(inventory.directoryMiddleware?.chains ?? {}).flat())
-          : undefined,
       bindings: config.inference?.bindings,
       hasWorkflows: options.hasWorkflows,
     },
@@ -147,8 +140,10 @@ export function analyzeApplicationSync(
 ): ApplicationAnalysis {
   const { config, environment } = options;
   const workflows = scanWorkflowModules(root);
-  const paths = resolveProjectPaths(root, config);
-  const framework = detectFramework(root);
+  const { paths, framework, bindings, authConfigPath, authEnabled } = analyzeApplicationBindings(
+    root,
+    { ...options, hasWorkflows: workflows.length > 0 },
+  );
   const dialect = getDatabaseDialect(config);
   const migrations = collectMigrations(paths.migrationsDir);
   const jobs = scanJobsSync(paths.cronsDir);
@@ -161,11 +156,6 @@ export function analyzeApplicationSync(
   const directoryMiddleware = framework
     ? undefined
     : scanDirectoryMiddleware(paths, [...routes, ...websockets]);
-  const { bindings, authConfigPath, authEnabled } = analyzeApplicationBindings(
-    root,
-    { ...options, hasWorkflows: workflows.length > 0 },
-    { paths, framework, directoryMiddleware },
-  );
   // Typed durable modules currently use the root convention on every target.
   const durableObjects = scanDurableObjectModules(root);
   const email = scanEmailHandlersSync(paths.sourceRoot);
