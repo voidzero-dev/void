@@ -192,6 +192,51 @@ afterEach(() => {
 });
 
 describe('gen model', () => {
+  it.each([
+    { description: 'a missing collection route', sourceDir: '', hasRoute: false },
+    { description: 'an existing collection route', sourceDir: 'src', hasRoute: true },
+  ])(
+    'rejects a model rerun with $description before prompting or writing',
+    async ({ sourceDir, hasRoute }) => {
+      const schemaPath = join(TMP, sourceDir, 'db/schema/posts.ts');
+      const routePath = join(TMP, sourceDir, 'routes/api/posts/index.ts');
+      const schema = 'export const posts = { title: "original" };\n';
+      const route = '// Existing collection route\n';
+      mkdirSync(dirname(schemaPath), { recursive: true });
+      mkdirSync(join(TMP, 'node_modules'));
+      writeFileSync(schemaPath, schema);
+      writeFileSync(
+        join(TMP, 'void.config.ts'),
+        `export default ${JSON.stringify(sourceDir ? { sourceDir } : {})};\n`,
+      );
+      if (hasRoute) {
+        mkdirSync(dirname(routePath), { recursive: true });
+        writeFileSync(routePath, route);
+      }
+      const filesBefore = new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }));
+      mockSelect.mockResolvedValueOnce('none');
+      vi.mocked(outro).mockClear();
+
+      await expect(
+        runGenCommand(TMP, {
+          subcommand: 'model',
+          name: 'posts',
+          columns: [{ name: 'body', type: 'text', nullable: false }],
+        }),
+      ).rejects.toThrow(
+        /Model 'posts' already exists at .+\. Edit the schema and update any affected routes\./,
+      );
+
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(outro).not.toHaveBeenCalled();
+      expect(new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }))).toEqual(filesBefore);
+      expect(readFileSync(schemaPath, 'utf8')).toBe(schema);
+      if (hasRoute) {
+        expect(readFileSync(routePath, 'utf8')).toBe(route);
+      }
+    },
+  );
+
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
     'detects the %s starter validator and generates matching routes without prompting',
     async (starterMode) => {

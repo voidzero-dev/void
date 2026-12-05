@@ -31,6 +31,8 @@ Column format: `name:type` or `name:type?` (nullable). Types: `string`, `text`, 
 
 Model names must be lowercase alphanumeric with underscores (e.g. `posts`, `user_roles`). Existing files are never overwritten.
 
+If the model's schema file already exists, the command exits with an error before creating any files. Edit the schema and use `void db generate` to create a migration for column changes.
+
 ## `void gen migration` {#void-gen-migration}
 
 ```

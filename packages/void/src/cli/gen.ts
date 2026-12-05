@@ -1,5 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, dirname, relative } from 'pathslash';
 import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
@@ -7,7 +14,7 @@ import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
 import { collectMigrations, readJournal } from '../migrations/collect.ts';
 import { assertJournalCoherence } from '../migrations/validate.ts';
-import { readProjectPaths } from '../project-paths.ts';
+import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { GenArgs } from './gen-args.ts';
 import { log, select, isCancel, cancel } from './interactive-prompts.ts';
@@ -403,14 +410,19 @@ export const GET = defineHandler.withValidator({
 // ---------------------------------------------------------------------------
 
 async function runModel(root: string, name: string, columns: Array<ColumnSpec>): Promise<void> {
-  const validator = await resolveValidator(root);
-
-  const dialect = getDatabaseDialect(readConfig(root));
-  const paths = readProjectPaths(root);
-
+  const config = readConfig(root, { fsCache: false });
+  const paths = resolveProjectPaths(root, config);
   const schemaDir = paths.schemaDir;
   const barrelPath = paths.schemaFile;
   const modelPath = join(schemaDir, `${name}.ts`);
+  const modelFile = relative(root, modelPath);
+  const modelExistsMessage = `gen: Model '${name}' already exists at ${modelFile}. Edit the schema and update any affected routes.`;
+  if (lstatSync(modelPath, { throwIfNoEntry: false })) {
+    throw new Error(modelExistsMessage);
+  }
+
+  const validator = await resolveValidator(root);
+  const dialect = getDatabaseDialect(config);
 
   // 1. Generate Drizzle table definition
   const colDefs = columns.map((col) => drizzleColumnDef(dialect, col));
@@ -456,7 +468,14 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
   }
 
   mkdirSync(schemaDir, { recursive: true });
-  writeIfNotExists(modelPath, content);
+  try {
+    writeFileSync(modelPath, content, { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(modelExistsMessage, { cause: error });
+    }
+    throw error;
+  }
 
   // 2. Update or create barrel export
   const exportLine = `export * from "./schema/${name}";`;
@@ -473,7 +492,7 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
   const { prepareProject } = await import('../codegen/prepare.ts');
   await prepareProject(root);
 
-  log.step(`Created ${relative(root, modelPath)}`);
+  log.step(`Created ${modelFile}`);
   log.step(`Updated ${relative(root, barrelPath)}`);
 
   // 4. Routes: routes/api/<name>/index.ts
