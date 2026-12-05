@@ -166,36 +166,16 @@ export function toNativeCloudflareConfig(
   return { ...config, worker: config.worker };
 }
 
-/**
- * Give the dev server the same local D1 database as `void db` commands. Like Wrangler, they
- * use a binding's `preview_database_id` locally; the deployable config keeps `database_id`.
- * The first settings that declare a binding decide its local ID, so a selected environment
- * comes before the top-level settings.
- */
+export type D1PreviewIds = Array<[binding: string, id: string]>;
+
 export function applyLocalD1PreviewIds(
   worker: Pick<CloudflareConfig['worker'], 'env'>,
-  settings: ReadonlyArray<{ d1_databases?: unknown } | undefined>,
+  ids: D1PreviewIds,
 ): void {
-  const env = worker.env;
-  if (!env) {
-    return;
-  }
-  const declared = new Set<string>();
-  for (const databases of settings.map((item) => item?.d1_databases)) {
-    if (!Array.isArray(databases)) {
-      continue;
-    }
-    for (const database of databases as Array<Record<string, unknown> | null>) {
-      const name = database?.binding;
-      if (typeof name !== 'string' || declared.has(name)) {
-        continue;
-      }
-      declared.add(name);
-      const binding = env[name];
-      const previewId = database?.preview_database_id;
-      if (binding?.type === 'd1' && typeof previewId === 'string' && previewId.length > 0) {
-        binding.id = previewId;
-      }
+  for (const [name, id] of ids) {
+    const binding = worker.env?.[name];
+    if (binding?.type === 'd1') {
+      binding.id = id;
     }
   }
 }
@@ -231,6 +211,10 @@ export function nativeAuxiliaryWorkers(
   workers: Array<AuxiliaryWorkerConfig> | undefined,
   root: string,
   readLocalQueueBindings?: () => ReadonlyArray<string> | undefined,
+  d1?: {
+    configure: (worker: CloudflareConfig['worker'], settings: WorkerConfig) => void;
+    entryDatabases: () => WorkerConfig['d1_databases'];
+  },
 ): PluginConfig['auxiliaryWorkers'] {
   return workers?.map(({ configPath, config, ...options }) => ({
     ...options,
@@ -252,19 +236,19 @@ export function nativeAuxiliaryWorkers(
         }
         worker = { ...entryWorkerConfig, env };
       }
+      const entryDatabases = typeof config === 'function' ? d1?.entryDatabases() : undefined;
       const patch =
         typeof config === 'function'
           ? config(base, {
-              entryWorkerConfig: convertToWranglerConfig({
-                worker,
-                containers: [],
-              }),
+              entryWorkerConfig: {
+                ...convertToWranglerConfig({ worker, containers: [] }),
+                ...(entryDatabases ? { d1_databases: entryDatabases } : {}),
+              },
             })
           : config;
-      const native = toNativeCloudflareConfig(
-        mergeCloudflareConfig(patch ?? {}, base),
-        path ? dirname(path) : root,
-      );
+      const settings = mergeCloudflareConfig(patch ?? {}, base);
+      const native = toNativeCloudflareConfig(settings, path ? dirname(path) : root);
+      d1?.configure(native.worker, settings);
       return native.worker;
     },
   }));

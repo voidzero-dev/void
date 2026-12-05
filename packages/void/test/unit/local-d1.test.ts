@@ -46,6 +46,7 @@ async function runGeneratedMigrationPlugin(plugins: ReturnType<typeof voidPlugin
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0, roots.length)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -82,6 +83,28 @@ describe('local D1 identity', () => {
       bindingName: 'APP_DATABASE',
       databaseId: 'preview-database',
     });
+  });
+
+  it('selects the named environment without inheriting top-level D1 bindings', () => {
+    const root = createRoot();
+    vi.stubEnv('CLOUDFLARE_ENV', 'staging');
+    for (const [stagingD1, expected] of [
+      [[{ binding: 'DB', database_id: 'staging', preview_database_id: 'preview' }], 'preview'],
+      [[{ binding: 'DB', database_id: 'staging' }], 'staging'],
+      [[{ binding: 'OTHER', database_id: 'secondary' }], 'local'],
+      [undefined, 'local'],
+    ] as const) {
+      writeFileSync(
+        join(root, 'wrangler.jsonc'),
+        JSON.stringify({
+          d1_databases: [
+            { binding: 'DB', database_id: 'production', preview_database_id: 'top-preview' },
+          ],
+          env: { staging: { d1_databases: stagingD1 } },
+        }),
+      );
+      expect(getLocalD1Target(root).databaseId).toBe(expected);
+    }
   });
 
   it('fails instead of choosing among duplicate configured bindings', () => {

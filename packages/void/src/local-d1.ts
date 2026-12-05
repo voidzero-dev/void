@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { isRecord } from '@void/deploy-core';
 import { isAbsolute, join, resolve } from 'pathslash';
 import { readRootWranglerConfig } from './cli/wrangler.ts';
 import { getMiniflareDatabasePath } from './migrations/runner.ts';
@@ -28,22 +29,25 @@ export type LocalD1Target = {
   databasePath: string;
 };
 
-function readConfiguredDatabaseId(root: string, bindingName: string): string | undefined {
-  let rootConfig: ReturnType<typeof readRootWranglerConfig>;
-  try {
-    rootConfig = readRootWranglerConfig(root);
-  } catch (error) {
-    throw new Error(`db: cannot read malformed Wrangler configuration in ${root}.`, {
-      cause: error,
-    });
+/** D1 bindings are not inherited by a named Wrangler environment. */
+export function configuredD1Databases(
+  config: { env?: unknown; d1_databases?: unknown },
+  configPath: string,
+  options: { allowMissingEnvironment?: boolean } = {},
+): Array<Record<string, unknown>> {
+  const environment = process.env.CLOUDFLARE_ENV;
+  let settings = config;
+  if (environment && isRecord(config.env)) {
+    const selected = config.env[environment];
+    if (isRecord(selected)) {
+      settings = selected;
+    } else if (!options.allowMissingEnvironment) {
+      throw new Error(`Cloudflare environment ${environment} is not configured.`);
+    }
   }
-  if (!rootConfig) {
-    return undefined;
-  }
-  const { configPath, config } = rootConfig;
-  const rawDatabases = config.d1_databases;
+  const rawDatabases = settings.d1_databases;
   if (rawDatabases === undefined) {
-    return undefined;
+    return [];
   }
   if (!Array.isArray(rawDatabases)) {
     throw new Error(`db: cannot read ${configPath}: "d1_databases" must be an array.`);
@@ -63,7 +67,23 @@ function readConfiguredDatabaseId(root: string, bindingName: string): string | u
     );
   }
 
-  const matches = (rawDatabases as Array<Record<string, unknown>>).filter(
+  return rawDatabases as Array<Record<string, unknown>>;
+}
+
+function readConfiguredDatabaseId(root: string, bindingName: string): string | undefined {
+  let rootConfig: ReturnType<typeof readRootWranglerConfig>;
+  try {
+    rootConfig = readRootWranglerConfig(root);
+  } catch (error) {
+    throw new Error(`db: cannot read malformed Wrangler configuration in ${root}.`, {
+      cause: error,
+    });
+  }
+  if (!rootConfig) {
+    return undefined;
+  }
+  const { configPath, config } = rootConfig;
+  const matches = configuredD1Databases(config, configPath).filter(
     (entry) => entry.binding === bindingName,
   );
   if (matches.length > 1) {

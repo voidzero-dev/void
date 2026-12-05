@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
+import { getMiniflareDatabasePath, runMigrations } from '../../src/migrations/runner.ts';
 import {
   nativeAuxiliaryWorkers,
   toNativeCloudflareConfig,
@@ -46,6 +47,117 @@ afterEach(() => {
 });
 
 describe('Cloudflare v2 compatibility', () => {
+  it('uses local D1 IDs in dev and preview for entry and auxiliary Workers', async () => {
+    const root = project();
+    const configPath = join(root, 'worker-config.json');
+    const migrations = join(root, 'migrations');
+    mkdirSync(migrations);
+    const persistRoot = join(root, '.void');
+    const query =
+      "return Response.json(await env.DB.prepare('SELECT name FROM users').first('name'));";
+    writeFileSync(
+      join(root, 'entry.js'),
+      `export default { async fetch(req, env) { if (new URL(req.url).pathname.startsWith('/lookup/')) return env.HELPER.fetch(req); ${query} } };`,
+    );
+    writeFileSync(
+      join(root, 'helper.js'),
+      `export default { async fetch(req, env) { if (new URL(req.url).pathname === '/lookup/shared') return Response.json(await env.SHARED.prepare('SELECT name FROM users').first('name')); ${query} } };`,
+    );
+    for (const name of ['entry', 'helper']) {
+      writeFileSync(
+        join(migrations, '0001_users.sql'),
+        `CREATE TABLE users (name TEXT);
+INSERT INTO users VALUES ('${name}');`,
+      );
+      await runMigrations(migrations, getMiniflareDatabasePath(persistRoot, name + '-preview'));
+    }
+    let usePreviewIds = true;
+    const database = (name: string) => ({
+      binding: 'DB',
+      database_name: name,
+      database_id: name + '-deploy',
+      ...(usePreviewIds ? { preview_database_id: name + '-preview' } : {}),
+    });
+    const config = (): InlineConfig => {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          name: 'entry',
+          main: './entry.js',
+          compatibility_date: '2026-02-24',
+          d1_databases: [database('entry')],
+          services: [{ binding: 'HELPER', service: 'helper' }],
+        }),
+      );
+      return {
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: cloudflare({
+          configPath,
+          config: () => ({}),
+          inspectorPort: false,
+          persistState: { path: persistRoot },
+          viteEnvironment: { name: 'ssr' },
+          auxiliaryWorkers: [
+            {
+              config: (_, { entryWorkerConfig }) => ({
+                name: 'helper',
+                main: './helper.js',
+                compatibility_date: '2026-02-24',
+                d1_databases: [
+                  database('helper'),
+                  { ...entryWorkerConfig.d1_databases![0], binding: 'SHARED' },
+                ],
+              }),
+            },
+          ],
+        }),
+      };
+    };
+    async function checkResponses(base: string) {
+      for (const [path, name] of [
+        ['/', 'entry'],
+        ['/lookup/auxiliary', 'helper'],
+        ['/lookup/shared', 'entry'],
+      ]) {
+        const response = await fetch(new URL(path, base));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toBe(name);
+      }
+    }
+    const dev = await createServer({ ...config(), server: { port: 0 } });
+    try {
+      await dev.listen();
+      await checkResponses(dev.resolvedUrls!.local[0]);
+    } finally {
+      await dev.close();
+    }
+    await (await createBuilder(config())).buildApp();
+    const server = await preview({ ...config(), preview: { port: 0 } });
+    try {
+      await checkResponses(server.resolvedUrls!.local[0]);
+    } finally {
+      await server.close();
+    }
+    const upload = await prepareCfBuildOutput(root);
+    expect(upload).not.toBeNull();
+    try {
+      const { workers } = await readBuildOutput(upload!.directory);
+      expect(workers.default.config.env?.DB).toMatchObject({ id: 'entry-deploy' });
+      expect(workers.helper.config.env?.SHARED).toMatchObject({ id: 'entry-deploy' });
+      expect(workers.helper.config.env?.DB).toMatchObject({ id: 'helper-deploy' });
+      expect(
+        existsSync(join(dirname(getRootConfigPath(upload!.directory)), 'void-d1-preview.json')),
+      ).toBe(false);
+    } finally {
+      await upload?.dispose();
+    }
+    usePreviewIds = false;
+    await (await createBuilder(config())).buildApp();
+    expect(existsSync(join(dirname(getRootConfigPath(root)), 'void-d1-preview.json'))).toBe(false);
+  }, 15_000);
+
   it('includes split Worker modules in a Wrangler deployment', async () => {
     const root = project();
     writeFileSync(

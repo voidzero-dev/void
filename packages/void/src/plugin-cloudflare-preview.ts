@@ -1,12 +1,18 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { getRootConfigPath, getWorkerConfigPath } from '@cloudflare/build-output-utils';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  getRootConfigPath,
+  getWorkerConfigPath,
+  readBuildOutput,
+} from '@cloudflare/build-output-utils';
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
 import { dirname, join } from 'pathslash';
 import type { Plugin } from 'vite';
-import { addLocalQueueProducers } from './plugin-cloudflare-config.ts';
-import type { LocalQueueProducers } from './plugin-cloudflare-config.ts';
+import { addLocalQueueProducers, applyLocalD1PreviewIds } from './plugin-cloudflare-config.ts';
+import type { D1PreviewIds, LocalQueueProducers } from './plugin-cloudflare-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { loadLocalEnv } from './shared/env.ts';
+
+export const D1_PREVIEW_FILE = 'void-d1-preview.json';
 
 /** Give preview local bindings without changing the deployable build or storing their values. */
 export function withLocalPreviewBindings(
@@ -41,6 +47,20 @@ export function withLocalPreviewBindings(
     try {
       const output = dirname(getRootConfigPath(root));
       cpSync(output, dirname(getRootConfigPath(directory)), { recursive: true });
+      const d1Overrides = join(output, D1_PREVIEW_FILE);
+      if (existsSync(d1Overrides)) {
+        const ids = new Map(
+          JSON.parse(readFileSync(d1Overrides, 'utf8')) as Array<[string, D1PreviewIds]>,
+        );
+        const { workers } = await readBuildOutput(directory);
+        for (const { config, configPath } of Object.values(workers)) {
+          const overrides = config.name && ids.get(config.name);
+          if (overrides) {
+            applyLocalD1PreviewIds(config, overrides);
+            writeFileAtomic(configPath, JSON.stringify(config));
+          }
+        }
+      }
       const path = getWorkerConfigPath(directory);
       const worker = JSON.parse(readFileSync(path, 'utf8')) as Pick<
         CloudflareConfig['worker'],
