@@ -94,7 +94,7 @@ export function cloudflare(options: {
         }
         const original = base;
         localD1Settings.push(selected, original);
-        base = convertToWranglerConfig(toNativeCloudflareConfig(base, root));
+        base = convertToWranglerConfig(toNativeCloudflareConfig(base, root, environment.command));
         base.main = selected.main ?? original.main;
         base.migrations = selected.migrations ?? original.migrations;
         base.assets = {
@@ -103,7 +103,7 @@ export function cloudflare(options: {
         };
       }
       workerConfig = mergeCloudflareConfig(options.config(base), base);
-      native = toNativeCloudflareConfig(workerConfig, root);
+      native = toNativeCloudflareConfig(workerConfig, root, environment.command);
       pluginNative = structuredClone(native);
       if (environment.command === 'build' && (native.containers?.length ?? 0) > 0) {
         // Void builds images during deployment preparation. Managed builds consume

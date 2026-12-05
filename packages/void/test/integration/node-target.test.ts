@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -23,10 +24,13 @@ describe('playground/node-app dev', () => {
   beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, 'playground/node-app');
     const server = await startServer((port) => {
-      child = spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      child = spawnTestServer(
+        'vp',
+        ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: playground.root,
+        },
+      );
       return child;
     }, 20_000);
     DEV_BASE = server.base;
@@ -93,9 +97,8 @@ describe('playground/node-app build + production', () => {
     expect(build.status, `${build.stdout ?? ''}${build.stderr ?? ''}`).toBe(0);
 
     const server = await startServer((port) => {
-      child = spawn('node', ['dist/ssr/index.js'], {
+      child = spawnTestServer('node', ['dist/ssr/index.js'], {
         cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, PORT: String(port) },
       });
       return child;
