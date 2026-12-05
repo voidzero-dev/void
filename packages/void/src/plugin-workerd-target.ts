@@ -10,13 +10,18 @@ import {
 import { join } from 'pathslash';
 import type { Plugin } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
-import { voidLog } from './log.ts';
+import { voidLog, voidWarn } from './log.ts';
 import type { WorkerConfigFields } from './plugin-cloudflare-config.ts';
+import { afterServerReady, isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
-import { deriveWorkerdConfig, WORKERD_ASSETS_DIR, WORKERD_WORKER_DIR } from './workerd-config.ts';
-
-/** Where a `target: "workerd"` build is written, relative to the app root. */
-const WORKERD_OUTPUT_DIR = '.void/workerd';
+import {
+  deriveWorkerdConfig,
+  findUnsupportedWorkerdFields,
+  unsupportedWorkerdFieldsMessage,
+  WORKERD_ASSETS_DIR,
+  WORKERD_OUTPUT_DIR,
+  WORKERD_WORKER_DIR,
+} from './workerd-config.ts';
 
 /** What decides whether an app can be built for `target: "workerd"`. */
 export type WorkerdTargetFacts = {
@@ -95,8 +100,8 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
 }
 
 /**
- * Fails a build of an app that uses a feature `target: "workerd"` cannot run. Only a build is
- * refused: `vp dev` and `vp preview` run the app on Miniflare, as they do for a Cloudflare app.
+ * Fails a build of an app that uses a feature `target: "workerd"` cannot run. A build that passes
+ * can still fail later, on a Worker config field that `deriveWorkerdConfig` refuses.
  */
 export function workerdTargetGuardPlugin(getFacts: () => WorkerdTargetFacts): Plugin {
   return {
@@ -108,6 +113,84 @@ export function workerdTargetGuardPlugin(getFacts: () => WorkerdTargetFacts): Pl
       if (problems.length > 0) {
         throw new Error(problems.join('\n'));
       }
+    },
+  };
+}
+
+/** The Worker config of the dev server, as the Cloudflare plugin resolved it. */
+export type WorkerdDevWorkerConfig = {
+  config: Readonly<WorkerConfigFields>;
+  /** The fields that the app's own Cloudflare config sets, before Void adds its settings. */
+  declared: ReadonlySet<string>;
+  /** The app uses Workers AI. */
+  usesWorkersAi: boolean;
+};
+
+/**
+ * Void adds these fields for a feature that `findWorkerdUnsupportedFeatures` already names: the
+ * D1 binding of a database or auth, and the secrets that `env.ts` requires. They are counted only
+ * when the app's own config sets them, since they stay in the build when the feature goes.
+ */
+const FIELDS_OF_NAMED_FEATURES = new Set(['d1_databases', 'secrets']);
+
+/**
+ * The Worker config fields that a build for `target: "workerd"` will refuse, judged from the
+ * Worker config of the dev server with the lists the build uses. A build drops `env`, writes
+ * its own `rules`, and binds Workers AI for every app that uses it, where the dev server can
+ * reach Workers AI through Void instead. Values differ between the two (`main`, `vars`, asset
+ * routing), but the checked fields do not depend on them.
+ */
+export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Array<string> {
+  // A field without a value counts as absent.
+  const built: WorkerConfigFields = { ...dev.config, env: undefined, rules: undefined };
+  if (dev.usesWorkersAi) {
+    built.ai ??= { binding: 'AI' };
+  }
+  return findUnsupportedWorkerdFields(built).filter(
+    (field) => !FIELDS_OF_NAMED_FEATURES.has(field) || dev.declared.has(field),
+  );
+}
+
+/**
+ * The reasons a build for `target: "workerd"` will fail, in the sentences of the build's errors.
+ * Pass the dev server's Worker config to include the fields that the build would refuse.
+ */
+export function findWorkerdBuildProblems(
+  facts: WorkerdTargetFacts,
+  dev?: WorkerdDevWorkerConfig,
+): Array<string> {
+  const problems = findWorkerdUnsupportedFeatures(facts);
+  const fields = dev ? findWorkerdUnsupportedDevFields(dev) : [];
+  if (fields.length > 0) {
+    problems.push(unsupportedWorkerdFieldsMessage(fields));
+  }
+  return problems;
+}
+
+/**
+ * Warns in `vp dev` when a build for `target: "workerd"` will fail. The dev server keeps running
+ * on Miniflare as for a Cloudflare app. Vitest's server gets no warning.
+ */
+export function workerdDevWarningPlugin(getProblems: () => Array<string>): Plugin {
+  return {
+    name: 'void:workerd-target-dev-warning',
+    apply: 'serve',
+    // Vite calls this hook for the dev server only, never for `vp preview`.
+    configureServer(server) {
+      if (isVitestServer(server.config)) {
+        return;
+      }
+      afterServerReady(server, () => {
+        const problems = getProblems();
+        if (problems.length > 0) {
+          voidWarn(
+            [
+              `A build for target: 'workerd' will fail:`,
+              ...problems.map((problem) => `  • ${problem}`),
+            ].join('\n'),
+          );
+        }
+      });
     },
   };
 }

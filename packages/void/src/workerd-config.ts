@@ -2,6 +2,8 @@ import { isRecord } from '@void/deploy-core';
 import { isAbsolute, join, normalize } from 'pathslash';
 import type { WorkerConfigFields } from './plugin-cloudflare-config.ts';
 
+/** Where a `target: "workerd"` build is written, relative to the app root. */
+export const WORKERD_OUTPUT_DIR = '.void/workerd';
 /** Directory of the Worker modules in a workerd build, relative to its `wrangler.json`. */
 export const WORKERD_WORKER_DIR = 'worker';
 /** Directory of the static assets in a workerd build, relative to its `wrangler.json`. */
@@ -9,8 +11,9 @@ export const WORKERD_ASSETS_DIR = 'assets';
 
 // workerd stops at a config field it does not know, and a field dropped here is a setting the app
 // loses without notice. So every field of the build's `wrangler.json` belongs to one of these
-// lists, and a field in none of them fails the build. Add a field only after checking how
-// workerd treats it (`workerd -h` lists the fields the installed binary reads).
+// lists, and a field in none of them fails the build. The dev server warns with the same lists
+// (`findUnsupportedWorkerdFields`). Add a field only after checking how workerd treats it
+// (`workerd -h` lists the fields the installed binary reads).
 
 /** Written as they are, in this order. `main` and `assets` are rewritten for the new layout. */
 const WRITTEN_FIELDS = [
@@ -64,23 +67,20 @@ function isDefaultEsModuleRule(rule: unknown): boolean {
   );
 }
 
-function unsupportedFieldsError(fields: ReadonlyArray<string>): Error {
+/** The sentence that names the fields a build for `target: "workerd"` refuses. */
+export function unsupportedWorkerdFieldsMessage(fields: ReadonlyArray<string>): string {
   const names = fields.map((field) => `"${field}"`).join(', ');
-  return new Error(
-    fields.length === 1
-      ? `workerd: the Worker config field ${names} requires target: "cloudflare". It is not available with target: 'workerd'.`
-      : `workerd: the Worker config fields ${names} require target: "cloudflare". They are not available with target: 'workerd'.`,
-  );
+  return fields.length === 1
+    ? `workerd: the Worker config field ${names} requires target: "cloudflare". It is not available with target: 'workerd'.`
+    : `workerd: the Worker config fields ${names} require target: "cloudflare". They are not available with target: 'workerd'.`;
 }
 
 /**
- * Derive the config that standalone workerd reads from the `wrangler.json` a Cloudflare build
- * writes. The result belongs next to a `worker/` directory with the Worker modules and an
- * `assets/` directory with the static assets.
- *
- * Throws when the config has a field that would be lost: the error names every such field.
+ * The fields of a Worker config that the lists above do not let through, in the order of the
+ * config, then the `assets` keys that workerd does not read, as `assets.<key>`. A field without
+ * a value counts as absent.
  */
-export function deriveWorkerdConfig(config: Readonly<WorkerConfigFields>): WorkerConfigFields {
+export function findUnsupportedWorkerdFields(config: Readonly<WorkerConfigFields>): Array<string> {
   const unsupported: Array<string> = [];
   for (const [field, value] of Object.entries(config)) {
     if (value === undefined || WRITTEN_FIELDS.includes(field) || DEPLOY_ONLY_FIELDS.has(field)) {
@@ -96,7 +96,26 @@ export function deriveWorkerdConfig(config: Readonly<WorkerConfigFields>): Worke
       unsupported.push(field);
     }
   }
+  const { assets } = config;
+  if (isRecord(assets)) {
+    unsupported.push(
+      ...Object.keys(assets)
+        .filter((key) => assets[key] !== undefined && !ASSET_KEYS.includes(key))
+        .map((key) => `assets.${key}`),
+    );
+  }
+  return unsupported;
+}
 
+/**
+ * Derive the config that standalone workerd reads from the `wrangler.json` a Cloudflare build
+ * writes. The result belongs next to a `worker/` directory with the Worker modules and an
+ * `assets/` directory with the static assets.
+ *
+ * Throws when the config has a field that would be lost: the error names every such field.
+ */
+export function deriveWorkerdConfig(config: Readonly<WorkerConfigFields>): WorkerConfigFields {
+  const unsupported = findUnsupportedWorkerdFields(config);
   const { main, assets } = config;
   if (
     typeof main !== 'string' ||
@@ -108,20 +127,13 @@ export function deriveWorkerdConfig(config: Readonly<WorkerConfigFields>): Worke
       `workerd: target: 'workerd' needs "main" in the Worker config to be a path inside the Worker output, not ${JSON.stringify(main)}.`,
     );
   }
-  if (assets !== undefined) {
-    if (!isRecord(assets)) {
-      throw new Error(
-        `workerd: target: 'workerd' needs "assets" in the Worker config to be an object, not ${JSON.stringify(assets)}.`,
-      );
-    }
-    unsupported.push(
-      ...Object.keys(assets)
-        .filter((key) => assets[key] !== undefined && !ASSET_KEYS.includes(key))
-        .map((key) => `assets.${key}`),
+  if (assets !== undefined && !isRecord(assets)) {
+    throw new Error(
+      `workerd: target: 'workerd' needs "assets" in the Worker config to be an object, not ${JSON.stringify(assets)}.`,
     );
   }
   if (unsupported.length > 0) {
-    throw unsupportedFieldsError(unsupported);
+    throw new Error(unsupportedWorkerdFieldsMessage(unsupported));
   }
 
   const derived: WorkerConfigFields = {};

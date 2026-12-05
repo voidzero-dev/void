@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import {
   existsSync,
   lstatSync,
@@ -11,12 +12,21 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { stripVTControlCharacters } from 'node:util';
+import type { ViteDevServer } from 'vite';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
+  findWorkerdBuildProblems,
+  findWorkerdUnsupportedDevFields,
   findWorkerdUnsupportedFeatures,
+  workerdDevWarningPlugin,
   writeWorkerdOutput,
 } from '../../src/plugin-workerd-target.ts';
-import type { WorkerdTargetFacts } from '../../src/plugin-workerd-target.ts';
+import type {
+  WorkerdDevWorkerConfig,
+  WorkerdTargetFacts,
+} from '../../src/plugin-workerd-target.ts';
+import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const supported: WorkerdTargetFacts = {
   framework: undefined,
@@ -119,6 +129,166 @@ describe('findWorkerdUnsupportedFeatures', () => {
     for (const problem of problems) {
       expect(problem).toMatch(/not available with target: 'workerd'\.$/);
     }
+  });
+});
+
+/**
+ * The Worker config of `vp dev` for playground/workerd-app. Unlike the build's, `main` is the
+ * absolute path of the generated entry, `vars` holds the `.env` values and dev-only `__VOID_*`
+ * values, asset routing lets Vite's own URLs through, and there is no `name` or `no_bundle`.
+ */
+const devConfig = {
+  durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }] },
+  migrations: [{ tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] }],
+  compatibility_date: '2026-03-24',
+  compatibility_flags: ['nodejs_als'],
+  vars: { GREETING: 'from .env', __VOID_EMAIL_FROM: 'Acme <noreply@example.com>' },
+  main: '/home/me/app/.void/entry.ts',
+  assets: {
+    binding: 'ASSETS',
+    not_found_handling: 'none',
+    run_worker_first: ['!/@vite/*', '!/@id/*', '!/@fs/*', '!/node_modules/*', '/**'],
+  },
+  kv_namespaces: [{ binding: 'KV', id: 'local' }],
+  r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }],
+};
+
+/** The dev server's view of an app whose own Cloudflare config sets `declared`. */
+function dev(
+  config: Record<string, unknown>,
+  {
+    declared = [],
+    usesWorkersAi = false,
+  }: { declared?: Array<string>; usesWorkersAi?: boolean } = {},
+): WorkerdDevWorkerConfig {
+  return { config, declared: new Set(declared), usesWorkersAi };
+}
+
+describe('findWorkerdUnsupportedDevFields', () => {
+  it('finds nothing in the dev config of a supported app', () => {
+    expect(findWorkerdUnsupportedDevFields(dev(devConfig))).toEqual([]);
+  });
+
+  it('ignores what a build replaces: Wrangler environments and module rules', () => {
+    const config = {
+      ...devConfig,
+      env: { staging: { vars: { STAGE: 'staging' } } },
+      rules: [{ type: 'Text', globs: ['**/*.md'] }],
+    };
+    expect(findWorkerdUnsupportedDevFields(dev(config, { declared: ['env', 'rules'] }))).toEqual(
+      [],
+    );
+  });
+
+  it('does not look into the values of the fields a build writes', () => {
+    const config = {
+      ...devConfig,
+      kv_namespaces: [{ binding: 'KV', id: 'remote-id', remote: true }],
+      r2_buckets: [{ binding: 'STORAGE', bucket_name: 'files', remote: true }],
+    };
+    expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
+  });
+
+  it.each<[string, unknown]>([
+    ['triggers', { crons: ['* * * * *'] }],
+    ['queues', { producers: [{ queue: 'jobs', binding: 'JOBS' }], consumers: [{ queue: 'jobs' }] }],
+    ['workflows', [{ binding: 'FLOW', name: 'flow', class_name: 'Flow' }]],
+    ['ai', { binding: 'AI', remote: true }],
+    ['browser', { binding: 'BROWSER' }],
+    ['containers', [{ class_name: 'SandboxV1' }]],
+    ['limits', { cpu_ms: 50 }],
+    ['send_email', [{ name: 'MAILER' }]],
+    ['version_metadata', { binding: 'VERSION' }],
+  ])('reports %s, which the build refuses', (field, value) => {
+    expect(findWorkerdUnsupportedDevFields(dev({ ...devConfig, [field]: value }))).toEqual([field]);
+  });
+
+  it('reports the assets keys that workerd does not read', () => {
+    const config = { ...devConfig, assets: { ...devConfig.assets, jurisdiction: 'eu' } };
+    expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual(['assets.jurisdiction']);
+  });
+
+  it('counts Workers AI, which only a build binds when Void reaches it in dev', () => {
+    expect(findWorkerdUnsupportedDevFields(dev(devConfig, { usesWorkersAi: true }))).toEqual([
+      'ai',
+    ]);
+    const bound = { ...devConfig, ai: { binding: 'AI', remote: true } };
+    expect(findWorkerdUnsupportedDevFields(dev(bound, { usesWorkersAi: true }))).toEqual(['ai']);
+  });
+
+  it.each<[string, unknown]>([
+    ['d1_databases', [{ binding: 'DB', database_name: 'default', database_id: 'local' }]],
+    ['secrets', { required: ['API_TOKEN'] }],
+  ])(
+    'reports %s only when the app declares it, since Void adds it for a feature named apart',
+    (field, value) => {
+      const config = { ...devConfig, [field]: value };
+      expect(findWorkerdUnsupportedDevFields(dev(config))).toEqual([]);
+      expect(findWorkerdUnsupportedDevFields(dev(config, { declared: [field] }))).toEqual([field]);
+    },
+  );
+});
+
+describe('findWorkerdBuildProblems', () => {
+  const cron = { ...devConfig, triggers: { crons: ['* * * * *'] } };
+
+  it('names the features, then the Worker config fields, as the build does', () => {
+    expect(
+      findWorkerdBuildProblems(
+        { ...supported, usesDatabase: true, hasDatabaseDirectory: true },
+        dev({ ...cron, limits: { cpu_ms: 50 } }),
+      ),
+    ).toEqual([
+      `db: void/db and db/ require target: "cloudflare". They are not available with target: 'workerd'.`,
+      `workerd: the Worker config fields "triggers", "limits" require target: "cloudflare". They are not available with target: 'workerd'.`,
+    ]);
+  });
+
+  it('names the features alone without a Worker config', () => {
+    expect(findWorkerdBuildProblems({ ...supported, framework: 'tanstack-start' })).toEqual(
+      findWorkerdUnsupportedFeatures({ ...supported, framework: 'tanstack-start' }),
+    );
+    expect(findWorkerdBuildProblems(supported)).toEqual([]);
+    expect(findWorkerdBuildProblems(supported, dev(devConfig))).toEqual([]);
+  });
+});
+
+describe('workerdDevWarningPlugin', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** Starts the plugin on a stand-in dev server and returns what it printed once ready. */
+  function warnings(problems: Array<string>, plugins: Array<{ name: string }> = []): Array<string> {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const httpServer = new EventEmitter();
+    const server = { config: { plugins }, httpServer } as unknown as ViteDevServer;
+    const plugin = workerdDevWarningPlugin(() => problems);
+    expect(plugin.apply).toBe('serve');
+    const configureServer = getHookHandler(plugin.configureServer);
+    void configureServer.call({} as ThisParameterType<typeof configureServer>, server);
+    expect(log).not.toHaveBeenCalled();
+    httpServer.emit('listening');
+    vi.runAllTimers();
+    return log.mock.calls.map((args) => stripVTControlCharacters(args.join(' ')));
+  }
+
+  it('warns once the server is ready that the build will fail, with each reason', () => {
+    const printed = warnings(['db: first reason.', 'workerd: second reason.']);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toMatch(
+      /\[void\] A build for target: 'workerd' will fail:\n {2}• db: first reason\.\n {2}• workerd: second reason\.$/,
+    );
+  });
+
+  it('stays quiet for an app that the build accepts', () => {
+    expect(warnings([])).toEqual([]);
+  });
+
+  it("stays quiet in Vitest's server", () => {
+    expect(warnings(['db: a reason.'], [{ name: 'vitest' }])).toEqual([]);
   });
 });
 

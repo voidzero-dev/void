@@ -96,7 +96,21 @@ workerd keeps the data of the Durable Object, KV and R2 in `.void/workerd/.wrang
 
 ## Development
 
-`vp dev` and `vp preview` work as in any Void app: they run the app on the local Cloudflare runtime that Void starts, with data of their own in `.void/`.
+`vp dev` runs the app on the local Cloudflare runtime that Void starts, with hot module replacement and data of its own in `.void/`. If the app uses a feature that a build for this target refuses (see [Unsupported features](#unsupported-features)), `vp dev` still starts, and prints a warning that names the feature.
+
+`vp preview` serves the last build with workerd, as `vp run start` does, on the port that Vite prints (4173 unless you pass `--port`). It uses the same data in `.void/workerd/.wrangler/`:
+
+```sh
+vp build
+vp preview
+```
+
+```sh
+# In another terminal: the counter goes on from the value that `vp run start` left
+curl -X POST http://localhost:4173/api/counter/visits
+```
+
+Stopping the preview stops workerd. The preview does not read a `.env` file: it serves the build as it is.
 
 ## Supported features
 

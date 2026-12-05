@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { deriveWorkerdConfig } from '../../src/workerd-config.ts';
+import {
+  deriveWorkerdConfig,
+  findUnsupportedWorkerdFields,
+  unsupportedWorkerdFieldsMessage,
+} from '../../src/workerd-config.ts';
 
 /** The `dist/ssr/wrangler.json` of an app with a Durable Object, KV and R2. */
 const built = {
@@ -231,5 +235,50 @@ describe('deriveWorkerdConfig', () => {
       main: 'worker/index.js',
       assets: { binding: 'ASSETS', directory: 'assets' },
     });
+  });
+});
+
+// The dev server warns with the same lists, so the build and the warning cannot disagree.
+describe('findUnsupportedWorkerdFields', () => {
+  it('lets the config of a built app through', () => {
+    expect(findUnsupportedWorkerdFields(built)).toEqual([]);
+    expect(findUnsupportedWorkerdFields(minimal)).toEqual([]);
+  });
+
+  it('lists the fields that deriveWorkerdConfig refuses, in its order', () => {
+    const config = {
+      ...minimal,
+      d1_databases: [{ binding: 'DB' }],
+      account_id: '0123456789abcdef',
+      triggers: { crons: ['0 * * * *'] },
+      rules: [{ type: 'Text', globs: ['**/*.md'] }],
+      assets: { binding: 'ASSETS', jurisdiction: 'eu', html_handling: undefined },
+      secrets: undefined,
+    };
+    const fields = ['d1_databases', 'triggers', 'rules', 'assets.jurisdiction'];
+    expect(findUnsupportedWorkerdFields(config)).toEqual(fields);
+    expect(() => deriveWorkerdConfig(config)).toThrow(unsupportedWorkerdFieldsMessage(fields));
+  });
+
+  it('keeps the default ES module rule only beside no_bundle', () => {
+    expect(findUnsupportedWorkerdFields({ ...minimal, rules: built.rules })).toEqual([]);
+    expect(
+      findUnsupportedWorkerdFields({ ...minimal, no_bundle: undefined, rules: built.rules }),
+    ).toEqual(['rules']);
+  });
+
+  it('leaves an assets value that is not an object to deriveWorkerdConfig', () => {
+    expect(findUnsupportedWorkerdFields({ ...minimal, assets: '../client' })).toEqual([]);
+  });
+});
+
+describe('unsupportedWorkerdFieldsMessage', () => {
+  it('names one field or several', () => {
+    expect(unsupportedWorkerdFieldsMessage(['triggers'])).toBe(
+      `workerd: the Worker config field "triggers" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    );
+    expect(unsupportedWorkerdFieldsMessage(['triggers', 'assets.jurisdiction'])).toBe(
+      `workerd: the Worker config fields "triggers", "assets.jurisdiction" require target: "cloudflare". They are not available with target: 'workerd'.`,
+    );
   });
 });

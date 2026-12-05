@@ -48,6 +48,8 @@ workerd listens on `http://localhost:8787`. Pass `--socket-addr http=127.0.0.1:3
 
 Ctrl-C stops workerd at once. To let it finish open requests first, send it `SIGTERM`.
 
+You can also run the build with `npx vite preview`, as described in [Development](#development).
+
 ## Build Output
 
 ```
@@ -68,7 +70,11 @@ Durable Object data belongs to the app's name: the `name` in `package.json`, or 
 
 ## Development
 
-`vite dev` and `vite preview` work as for the Cloudflare target, and keep their own data.
+`vite dev` runs your app with hot module replacement as for the Cloudflare target, and keeps its own data. When the app uses a feature that this target does not support, the dev server still starts, and prints a warning that names the feature, because `vite build` would fail.
+
+`vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, and `--open` work as for any app, and stopping the preview stops workerd.
+
+The preview serves the build as it is: values in your `.env` file do not reach the app.
 
 ## What Works
 

@@ -89,8 +89,18 @@ import {
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
-import { workerdOutputPlugin, workerdTargetGuardPlugin } from './plugin-workerd-target.ts';
-import type { WorkerdBuildSource, WorkerdTargetFacts } from './plugin-workerd-target.ts';
+import { workerdPreviewPlugin } from './plugin-workerd-preview.ts';
+import {
+  findWorkerdBuildProblems,
+  workerdDevWarningPlugin,
+  workerdOutputPlugin,
+  workerdTargetGuardPlugin,
+} from './plugin-workerd-target.ts';
+import type {
+  WorkerdBuildSource,
+  WorkerdDevWorkerConfig,
+  WorkerdTargetFacts,
+} from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
@@ -208,7 +218,8 @@ export function voidPlugin(options?: {
         syncBindingTypes(root, config, workflows, bindings.needsFlags);
         syncTypeInProjectTsconfig(root, 'bindings.d.ts');
       }
-      if (previewing) {
+      // A workerd preview reads only `.void/workerd/` and writes no file.
+      if (previewing && !previewsWithWorkerd) {
         restorePreviewPointer();
       }
     },
@@ -258,6 +269,9 @@ export function voidPlugin(options?: {
   const scanDirs = config.inference?.scanDirs ?? (detected ? FRAMEWORK_SCAN_DIRS : undefined);
   const frameworkOwnsCloudflareRuntime =
     detected !== undefined && (detected.class === 'b' || detected.class === 'c');
+  // `vite preview` of a `target: "workerd"` app serves `.void/workerd/` with standalone workerd,
+  // wherever Void runs the Cloudflare plugin.
+  const previewsWithWorkerd = config.target === 'workerd' && !frameworkOwnsCloudflareRuntime;
   const localD1PersistRoot = frameworkOwnsCloudflareRuntime
     ? join(root, '.wrangler', 'state')
     : (options?.persistTo ?? join(root, '.void'));
@@ -296,25 +310,34 @@ export function voidPlugin(options?: {
   }
 
   // `target: "workerd"` rearranges the Cloudflare build for standalone workerd. A build of an
-  // app that uses a feature workerd cannot run fails; dev and preview stay on Miniflare.
-  const workerdTargetGuard = (
-    readRequiredServerEnvKeys?: () => ReadonlyArray<string> | undefined,
-  ): Array<Plugin> =>
-    config.target === 'workerd'
-      ? [
-          workerdTargetGuardPlugin((): WorkerdTargetFacts => ({
-            framework: detected?.name,
-            output: config.output,
-            usesDatabase: bindings.needsD1,
-            hasDatabaseDirectory: existsSync(paths.dbDir),
-            dialect,
-            authEnabled,
-            usesEmail: bindings.needsEmail === true,
-            hasInboundEmail,
-            requiredServerEnvKeys: readRequiredServerEnvKeys?.() ?? [],
-          })),
-        ]
-      : [];
+  // app that uses a feature workerd cannot run fails, and `vp dev`, which stays on Miniflare,
+  // warns about it. The Worker config fields are checked only in a Void app: a framework app
+  // fails for its framework first.
+  const workerdTarget = (sources?: {
+    readRequiredServerEnvKeys?: () => ReadonlyArray<string> | undefined;
+    readDevWorkerConfig?: () => WorkerdDevWorkerConfig | undefined;
+  }): Array<Plugin> => {
+    if (config.target !== 'workerd') {
+      return [];
+    }
+    const getFacts = (): WorkerdTargetFacts => ({
+      framework: detected?.name,
+      output: config.output,
+      usesDatabase: bindings.needsD1,
+      hasDatabaseDirectory: existsSync(paths.dbDir),
+      dialect,
+      authEnabled,
+      usesEmail: bindings.needsEmail === true,
+      hasInboundEmail,
+      requiredServerEnvKeys: sources?.readRequiredServerEnvKeys?.() ?? [],
+    });
+    return [
+      workerdTargetGuardPlugin(getFacts),
+      workerdDevWarningPlugin(() =>
+        findWorkerdBuildProblems(getFacts(), sources?.readDevWorkerConfig?.()),
+      ),
+    ];
+  };
 
   // Server-only void/* imports (db, kv, ai, etc.) must not pull in
   // cloudflare:workers or node: builtins when bundled for the browser.
@@ -429,7 +452,7 @@ export function voidPlugin(options?: {
         devTriggerToken,
         implicitDeployGuard,
       }),
-      ...workerdTargetGuard(),
+      ...workerdTarget(),
     ];
   }
 
@@ -637,8 +660,10 @@ export function voidPlugin(options?: {
         // The Cloudflare preview server runs the already-built wrangler
         // artifact and sources its declared secrets from process.env instead
         // of the in-memory worker config. Populate only missing entries so the
-        // shell still wins and `.env` remains a local runtime input.
-        if (isPreview) {
+        // shell still wins and `.env` remains a local runtime input. A workerd
+        // preview serves the build as it is, and its process gets the shell's
+        // environment alone.
+        if (isPreview && !previewsWithWorkerd) {
           for (const [key, value] of Object.entries(env)) {
             process.env[key] ??= value;
           }
@@ -1047,9 +1072,11 @@ export function voidPlugin(options?: {
           queues: application.queues,
           reserved: envSchemaFacts?.serverKeys ?? [],
         }),
+        preview: !previewsWithWorkerd,
       }),
       implicitDeployGuard,
-      ...workerdTargetGuard(),
+      ...workerdTarget(),
+      ...(previewsWithWorkerd ? [workerdPreviewPlugin(root)] : []),
     ];
   }
 
@@ -1174,6 +1201,7 @@ export function voidPlugin(options?: {
   const ssrEntry = validateSsrEntry(root, paths);
   const hasPages = existsSync(paths.pagesDir);
   let workerdBuildSource: WorkerdBuildSource | undefined;
+  let workerdDevConfig: Omit<WorkerdDevWorkerConfig, 'usesWorkersAi'> | undefined;
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
 
@@ -1339,13 +1367,24 @@ export function voidPlugin(options?: {
       onBuildOutput(output) {
         workerdBuildSource = output;
       },
+      ...(config.target === 'workerd' && {
+        onDevConfig(devConfig: Readonly<WorkerConfig>, declared: ReadonlySet<string>) {
+          workerdDevConfig = { config: devConfig, declared };
+        },
+      }),
+      preview: !previewsWithWorkerd,
     }),
     prerenderPlugin(root, config),
     // After the plugins above, whose `buildApp` hooks complete `dist/`.
     ...(config.target === 'workerd'
       ? [
-          ...workerdTargetGuard(() => envSchemaFacts?.requiredServerKeys),
+          ...workerdTarget({
+            readRequiredServerEnvKeys: () => envSchemaFacts?.requiredServerKeys,
+            readDevWorkerConfig: () =>
+              workerdDevConfig && { ...workerdDevConfig, usesWorkersAi: bindings.needsAI },
+          }),
           workerdOutputPlugin(root, () => workerdBuildSource),
+          workerdPreviewPlugin(root),
         ]
       : []),
     implicitDeployGuard,

@@ -1,0 +1,209 @@
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import type { ConfigEnv, Plugin, UserConfig, ViteDevServer } from 'vite';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { mergeCloudflareConfig } from '../../src/plugin-cloudflare-config.ts';
+import { getHookHandler } from '../helpers/vite-hooks.ts';
+
+vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vite-plugin.ts'));
+
+/** The options that `voidPlugin()` passed to the Cloudflare plugin. */
+type CloudflareOptions = {
+  config: (resolved: Record<string, unknown>) => Record<string, unknown>;
+  preview?: boolean;
+  onDevConfig?: (config: Record<string, unknown>, declared: ReadonlySet<string>) => void;
+};
+
+const SERVE: ConfigEnv = { command: 'serve', mode: 'development', isPreview: false };
+const PREVIEW: ConfigEnv = { command: 'serve', mode: 'production', isPreview: true };
+
+const WORKERD_PLUGINS = [
+  'void:workerd-target-guard',
+  'void:workerd-target-dev-warning',
+  'void:workerd-output',
+  'void:workerd-preview',
+];
+
+const roots: Array<string> = [];
+const savedEnv = { ...process.env };
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.resetModules();
+  for (const key of Object.keys(process.env)) {
+    if (!(key in savedEnv)) {
+      delete process.env[key];
+    }
+  }
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** An app with a typed config and the given files, as `void.config.ts` sets `target`. */
+function createApp(
+  target: string,
+  files: Record<string, string> = {},
+  dependencies: Record<string, string> = {},
+): string {
+  const root = mkdtempSync(join(tmpdir(), 'void-workerd-wiring-'));
+  roots.push(root);
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  };
+  write('package.json', JSON.stringify({ name: 'wiring-app', type: 'module', dependencies }));
+  write(
+    'void.config.ts',
+    `export default { target: '${target}', worker: { compatibility_date: '2026-03-24' } };\n`,
+  );
+  write('routes/api/health.ts', "export const GET = () => ({ status: 'ok' });\n");
+  for (const [path, content] of Object.entries(files)) {
+    write(path, content);
+  }
+  return root;
+}
+
+async function loadPlugins(root: string): Promise<Array<Plugin>> {
+  vi.spyOn(process, 'cwd').mockReturnValue(root);
+  const { voidPlugin } = await import('../../src/index.ts');
+  return voidPlugin();
+}
+
+function cloudflareOptions(plugins: Array<Plugin>): CloudflareOptions {
+  const plugin = plugins.find((candidate) => candidate.name === 'mock:cloudflare') as
+    | (Omit<Plugin, 'api'> & { api: { pluginConfig: CloudflareOptions } })
+    | undefined;
+  if (!plugin) {
+    throw new Error('Expected the mocked Cloudflare plugin.');
+  }
+  return plugin.api.pluginConfig;
+}
+
+function runConfigHook(plugins: Array<Plugin>, name: string, environment: ConfigEnv): void {
+  const plugin = plugins.find((candidate) => candidate.name === name);
+  const config = getHookHandler<(config: UserConfig, environment: ConfigEnv) => void>(
+    plugin?.config,
+  );
+  config({}, environment);
+}
+
+/** What the dev warning prints once a stand-in dev server listens. */
+function devWarnings(plugins: Array<Plugin>): Array<string> {
+  const plugin = plugins.find((candidate) => candidate.name === 'void:workerd-target-dev-warning');
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const httpServer = new EventEmitter();
+  const configureServer = getHookHandler(plugin?.configureServer);
+  void configureServer.call(
+    {} as ThisParameterType<typeof configureServer>,
+    {
+      config: { plugins: [] },
+      httpServer,
+    } as unknown as ViteDevServer,
+  );
+  httpServer.emit('listening');
+  vi.runAllTimers();
+  return log.mock.calls.map((args) => stripVTControlCharacters(args.join(' ')));
+}
+
+describe('voidPlugin() with target "workerd"', () => {
+  it('serves preview with workerd instead of the Cloudflare plugin, and warns in dev', async () => {
+    const plugins = await loadPlugins(createApp('workerd'));
+    const names = plugins.map(({ name }) => name);
+    expect(names).toEqual(expect.arrayContaining(WORKERD_PLUGINS));
+    const options = cloudflareOptions(plugins);
+    expect(options.preview).toBe(false);
+    expect(options.onDevConfig).toBeTypeOf('function');
+  });
+
+  it('leaves the Cloudflare target as it was', async () => {
+    const plugins = await loadPlugins(createApp('cloudflare'));
+    const names = plugins.map(({ name }) => name);
+    for (const name of WORKERD_PLUGINS) {
+      expect(names).not.toContain(name);
+    }
+    const options = cloudflareOptions(plugins);
+    expect(options.preview).toBe(true);
+    expect(options.onDevConfig).toBeUndefined();
+  });
+
+  it('gives a framework app the dev warning and the workerd preview', async () => {
+    const root = createApp('workerd', {}, { vinext: '^0.0.5', react: '^19.0.0' });
+    const plugins = await loadPlugins(root);
+    const names = plugins.map(({ name }) => name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'void:workerd-target-guard',
+        'void:workerd-target-dev-warning',
+        'void:workerd-preview',
+      ]),
+    );
+    expect(cloudflareOptions(plugins).preview).toBe(false);
+    expect(devWarnings(plugins).join('\n')).toContain(
+      `framework: framework adapter mode (vinext-pages) requires target: "cloudflare".`,
+    );
+  });
+
+  it("warns in dev with the build's reasons, from the app and its dev Worker config", async () => {
+    const root = createApp('workerd', {
+      'routes/api/notes.ts':
+        "import { db } from 'void/db';\n\nexport const GET = () => db.run('select 1');\n",
+      'crons/heartbeat.ts':
+        "import { defineScheduled } from 'void';\n\nexport const cron = '* * * * *';\n\nexport default defineScheduled(async () => {});\n",
+    });
+    const plugins = await loadPlugins(root);
+    runConfigHook(plugins, 'void:env', SERVE);
+    // What the Cloudflare plugin does with the callback in dev.
+    const options = cloudflareOptions(plugins);
+    const declared = {};
+    options.onDevConfig?.(
+      mergeCloudflareConfig(options.config(declared), declared),
+      new Set(Object.keys(declared)),
+    );
+
+    const printed = devWarnings(plugins);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toContain(`A build for target: 'workerd' will fail:`);
+    expect(printed[0]).toContain(
+      `• db: void/db requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    );
+    // The D1 binding that Void adds for void/db is not a reason of its own.
+    expect(printed[0]).toContain(
+      `• workerd: the Worker config field "triggers" requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    );
+    expect(printed[0]).not.toContain('d1_databases');
+  });
+
+  it('prints nothing in dev for an app that the build accepts', async () => {
+    const plugins = await loadPlugins(createApp('workerd'));
+    runConfigHook(plugins, 'void:env', SERVE);
+    const options = cloudflareOptions(plugins);
+    options.onDevConfig?.(mergeCloudflareConfig(options.config({}), {}), new Set());
+    expect(devWarnings(plugins)).toEqual([]);
+  });
+
+  it.each([
+    ['workerd', false],
+    ['cloudflare', true],
+  ])(
+    'with target %s, a preview restores the Cloudflare deploy pointer and .env values: %s',
+    async (target, cloudflarePreview) => {
+      const root = createApp(target, {
+        '.void/preview-deploy-config.json': JSON.stringify({ configPath: '../../dist/ssr' }),
+        '.env': 'VOID_WIRING_PREVIEW_VALUE=from-dotenv\n',
+      });
+      const plugins = await loadPlugins(root);
+      runConfigHook(plugins, 'void:remove-implicit-cloudflare-deploy-pointer', PREVIEW);
+      runConfigHook(plugins, 'void:env', PREVIEW);
+      expect(existsSync(join(root, '.wrangler/deploy/config.json'))).toBe(cloudflarePreview);
+      expect(process.env.VOID_WIRING_PREVIEW_VALUE).toBe(
+        cloudflarePreview ? 'from-dotenv' : undefined,
+      );
+    },
+  );
+});

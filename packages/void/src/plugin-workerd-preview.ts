@@ -1,0 +1,415 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { Agent, request } from 'node:http';
+import type {
+  IncomingHttpHeaders,
+  IncomingMessage,
+  OutgoingHttpHeaders,
+  ServerResponse,
+} from 'node:http';
+import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { isRecord } from '@void/deploy-core';
+import { join } from 'pathslash';
+import type { Plugin } from 'vite';
+import { voidError, voidLog } from './log.ts';
+import { WORKERD_OUTPUT_DIR } from './workerd-config.ts';
+
+/** How long workerd may take to finish after SIGTERM before it is killed. */
+const STOP_TIMEOUT_MS = 5000;
+
+/** The most output of workerd that the error of a failed start repeats. */
+const STARTUP_OUTPUT_LIMIT = 16_000;
+
+/**
+ * Signals that end the Vite process without closing the preview server. SIGTERM is missing:
+ * Vite answers it by closing the server, which stops workerd through `closePreviewServer`.
+ */
+const STOP_SIGNALS: ReadonlyArray<NodeJS.Signals> = ['SIGINT', 'SIGHUP'];
+
+/**
+ * Headers that belong to one connection, not to the message (RFC 9110, section 7.6.1). A proxy
+ * does not pass them on, and HTTP/2 refuses them in a response. A request keeps its
+ * `Transfer-Encoding`, from which Node.js frames the body it passes on.
+ */
+const CONNECTION_HEADERS = ['connection', 'keep-alive', 'proxy-connection', 'upgrade'];
+const REQUEST_CONNECTION_HEADERS = new Set([...CONNECTION_HEADERS, 'http2-settings']);
+const RESPONSE_CONNECTION_HEADERS = new Set([...CONNECTION_HEADERS, 'transfer-encoding']);
+
+/** The header names that a `Connection` header lists, which belong to the connection too. */
+function listedConnectionHeaders(value: string | Array<string> | undefined): Set<string> {
+  return new Set(
+    [value ?? []]
+      .flat()
+      .flatMap((list) => list.split(','))
+      .map((name) => name.trim().toLowerCase())
+      .filter((name) => name !== ''),
+  );
+}
+
+/**
+ * The headers of a request that the preview passes on to workerd: every header, `Host` included,
+ * so the Worker sees the URL the client asked for. Headers of the connection and HTTP/2
+ * pseudo-headers stay behind; HTTP/2 names the host in `:authority`.
+ */
+export function forwardedRequestHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
+  const listed = listedConnectionHeaders(headers.connection);
+  const forwarded: OutgoingHttpHeaders = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (
+      value === undefined ||
+      name.startsWith(':') ||
+      REQUEST_CONNECTION_HEADERS.has(name) ||
+      listed.has(name)
+    ) {
+      continue;
+    }
+    forwarded[name] = value;
+  }
+  const authority = headers[':authority'];
+  if (forwarded.host === undefined && typeof authority === 'string') {
+    forwarded.host = authority;
+  }
+  return forwarded;
+}
+
+/**
+ * The headers of workerd's response that the preview sends on, from its raw headers: names keep
+ * their case, and a repeated header such as `Set-Cookie` keeps every value.
+ */
+export function forwardedResponseHeaders(
+  rawHeaders: ReadonlyArray<string>,
+): Array<[name: string, value: string | Array<string>]> {
+  const listed = new Set<string>();
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    if (rawHeaders[index].toLowerCase() === 'connection') {
+      for (const name of listedConnectionHeaders(rawHeaders[index + 1])) {
+        listed.add(name);
+      }
+    }
+  }
+  const headers = new Map<string, { name: string; values: Array<string> }>();
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    const name = rawHeaders[index];
+    const key = name.toLowerCase();
+    if (RESPONSE_CONNECTION_HEADERS.has(key) || listed.has(key)) {
+      continue;
+    }
+    const entry = headers.get(key);
+    if (entry) {
+      entry.values.push(rawHeaders[index + 1]);
+    } else {
+      headers.set(key, { name, values: [rawHeaders[index + 1]] });
+    }
+  }
+  return [...headers.values()].map(({ name, values }) => [
+    name,
+    values.length === 1 ? values[0] : values,
+  ]);
+}
+
+/**
+ * The port of the socket named `http` in a line that workerd writes to its control fd, such as
+ * `{"event":"listen","socket":"http","port":8787}`.
+ */
+export function readListenPort(line: string): number | undefined {
+  let message: unknown;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  return isRecord(message) &&
+    message.event === 'listen' &&
+    message.socket === 'http' &&
+    typeof message.port === 'number'
+    ? message.port
+    : undefined;
+}
+
+/** How a process ended, for a message. */
+function describeExit(code: number | null, signal: NodeJS.Signals | null): string {
+  return signal === null ? `exited with code ${code}` : `was ended by ${signal}`;
+}
+
+/** The main export of the `workerd` package. */
+type WorkerdPackage = { default: string; version: string };
+
+/** The workerd that Miniflare runs, which Void installs with it, so an install has one binary. */
+function resolveWorkerd(): WorkerdPackage {
+  // Resolved from Miniflare's location: Void does not depend on workerd itself.
+  const miniflare = fileURLToPath(import.meta.resolve('miniflare'));
+  return createRequire(miniflare)('workerd') as WorkerdPackage;
+}
+
+type RunningWorkerd = {
+  version: string;
+  /** The port workerd listens on, on 127.0.0.1. */
+  port: number;
+  /** Connections to workerd. Destroying it ends the requests in flight. */
+  agent: Agent;
+  /** Asks workerd to finish with SIGTERM, and kills it when it has not exited in time. */
+  stop: () => Promise<void>;
+};
+
+/**
+ * Start workerd on the build in `.void/workerd/`, as `workerd serve --experimental .void/workerd/`
+ * does, on a port that the OS chooses. State stays where that command keeps it.
+ *
+ * Resolves once workerd listens. Rejects with workerd's output when it ends before that. After
+ * the start, `onExit` reports an exit that `stop` did not ask for, once workerd's output is shown.
+ */
+async function startWorkerd(root: string, onExit: (exit: string) => void): Promise<RunningWorkerd> {
+  let workerd: WorkerdPackage;
+  try {
+    workerd = resolveWorkerd();
+  } catch (error) {
+    throw new Error(
+      `workerd: could not find the workerd binary that Miniflare installs: ${(error as Error).message}`,
+      { cause: error },
+    );
+  }
+  const child = spawn(
+    workerd.default,
+    [
+      'serve',
+      '--experimental',
+      '--socket-addr',
+      'http=127.0.0.1:0',
+      // workerd writes the port it listens on to fd 3, and prints no `Listening on` line.
+      '--control-fd=3',
+      join(root, WORKERD_OUTPUT_DIR),
+    ],
+    {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      // Not detached: in Vite's process group, workerd gets every signal sent to the group, so a
+      // closed terminal or a kill of the group cannot leave it running. Ctrl-C in a terminal
+      // reaches it that way too.
+    },
+  );
+  const agent = new Agent({ keepAlive: false });
+
+  // Output waits until workerd listens: a failed start repeats it in its error instead.
+  let started = false;
+  let startupOutput: Array<[stream: NodeJS.WriteStream, chunk: Buffer]> = [];
+  let startupOutputSize = 0;
+  const show = (stream: NodeJS.WriteStream) => (chunk: Buffer) => {
+    if (started) {
+      stream.write(chunk);
+      return;
+    }
+    startupOutput.push([stream, chunk]);
+    startupOutputSize += chunk.length;
+    while (startupOutputSize > STARTUP_OUTPUT_LIMIT && startupOutput.length > 1) {
+      const [, dropped] = startupOutput.shift() ?? [];
+      startupOutputSize -= dropped?.length ?? 0;
+    }
+  };
+  child.stdout?.on('data', show(process.stdout));
+  child.stderr?.on('data', show(process.stderr));
+
+  let stopping = false;
+  let stopped: Promise<void> | undefined;
+  const ended = new Promise<void>((resolve) => {
+    child.once('close', () => resolve());
+  });
+  const running = () => child.exitCode === null && child.signalCode === null;
+
+  const stop = (): Promise<void> => {
+    stopped ??= (async () => {
+      stopping = true;
+      // workerd finishes open requests before it exits, and the preview is going away.
+      agent.destroy();
+      if (!running()) {
+        return;
+      }
+      // SIGINT would end workerd at once, as a crash does.
+      child.kill('SIGTERM');
+      const finished = await Promise.race([
+        ended.then(() => true),
+        delay(STOP_TIMEOUT_MS, false, { ref: false }),
+      ]);
+      if (!finished && running()) {
+        child.kill('SIGKILL');
+        await ended;
+      }
+    })();
+    return stopped;
+  };
+
+  // workerd must not outlive the Vite process. An exit leaves no time to wait for workerd. On a
+  // signal that would end the process without closing the server, stop workerd first, then let
+  // the signal do what it would have done without this listener.
+  function stopOnExit(): void {
+    if (running()) {
+      child.kill('SIGTERM');
+    }
+  }
+  function stopOnSignal(signal: NodeJS.Signals): void {
+    void stop().then(() => {
+      removeProcessListeners();
+      if (process.listenerCount(signal) === 0) {
+        process.kill(process.pid, signal);
+      }
+    });
+  }
+  function removeProcessListeners(): void {
+    process.off('exit', stopOnExit);
+    for (const signal of STOP_SIGNALS) {
+      process.off(signal, stopOnSignal);
+    }
+  }
+  process.once('exit', stopOnExit);
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, stopOnSignal);
+  }
+
+  const port = await new Promise<number>((resolve, reject) => {
+    // Read every line, so workerd never writes to a closed pipe.
+    createInterface({ input: child.stdio[3] as Readable }).on('line', (line) => {
+      const listening = readListenPort(line);
+      if (listening === undefined || started || stopping) {
+        return;
+      }
+      started = true;
+      for (const [stream, chunk] of startupOutput) {
+        stream.write(chunk);
+      }
+      startupOutput = [];
+      resolve(listening);
+    });
+    // The binary could not run. After the start, only a failed kill reports here.
+    child.on('error', (error) => {
+      if (!started) {
+        stopping = true;
+        removeProcessListeners();
+        reject(new Error(`workerd: could not run workerd: ${error.message}`, { cause: error }));
+      }
+    });
+    // 'close' comes after the last output.
+    child.once('close', (code, signal) => {
+      removeProcessListeners();
+      if (started) {
+        if (!stopping) {
+          onExit(describeExit(code, signal));
+        }
+        return;
+      }
+      if (stopping) {
+        reject(new Error(`workerd: the preview stopped before workerd started.`));
+        return;
+      }
+      const output = startupOutput
+        .map(([, chunk]) => chunk.toString())
+        .join('')
+        .trim();
+      reject(
+        new Error(
+          `workerd ${describeExit(code, signal)} before it served ${WORKERD_OUTPUT_DIR}/.${output === '' ? '' : `\n${output}`}`,
+        ),
+      );
+    });
+  });
+  return { version: workerd.version, port, agent, stop };
+}
+
+function badGateway(res: ServerResponse, message: string): void {
+  res.statusCode = 502;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(`502 Bad Gateway\n\n${message}\n`);
+}
+
+/** Passes every request on to workerd as it came, and workerd's response back as it is sent. */
+function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
+  return (req: IncomingMessage & { originalUrl?: string }, res: ServerResponse): void => {
+    const workerd = getWorkerd();
+    if (!workerd) {
+      badGateway(res, 'workerd is not running.');
+      return;
+    }
+    const headers = forwardedRequestHeaders(req.headers);
+    // Without a length or `Transfer-Encoding: chunked`, Node.js passes a body on only for some
+    // methods. HTTP/2 has neither header, so name the encoding when the request has a body.
+    if (
+      req.httpVersionMajor >= 2 &&
+      headers['content-length'] === undefined &&
+      !(req as { stream?: { endAfterHeaders?: boolean } }).stream?.endAfterHeaders
+    ) {
+      headers['transfer-encoding'] = 'chunked';
+    }
+    const upstream = request({
+      host: '127.0.0.1',
+      port: workerd.port,
+      agent: workerd.agent,
+      method: req.method,
+      path: req.originalUrl ?? req.url,
+      headers,
+    });
+    upstream.on('response', (response) => {
+      res.statusCode = response.statusCode ?? 502;
+      // HTTP/2 has no reason phrase.
+      if (req.httpVersionMajor < 2 && response.statusMessage) {
+        res.statusMessage = response.statusMessage;
+      }
+      for (const [name, value] of forwardedResponseHeaders(response.rawHeaders)) {
+        res.setHeader(name, value);
+      }
+      pipeline(response, res, () => {
+        // A client that goes away, or workerd that stops, ends the response; nothing to report.
+      });
+    });
+    upstream.on('error', (error) => {
+      if (res.headersSent || res.destroyed) {
+        res.destroy();
+        return;
+      }
+      badGateway(res, `The preview could not reach workerd: ${error.message}`);
+    });
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        upstream.destroy();
+      }
+    });
+    req.pipe(upstream);
+  };
+}
+
+/**
+ * Serves `vite preview` of a `target: "workerd"` app with standalone workerd: the build in
+ * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
+ * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
+ * as for any app, and passes every request on to workerd. The local `.env` file is not read:
+ * the build is served as it is.
+ */
+export function workerdPreviewPlugin(root: string): Plugin {
+  let workerd: RunningWorkerd | undefined;
+  return {
+    name: 'void:workerd-preview',
+    apply: (_config, environment) => environment.isPreview === true,
+    async configurePreviewServer(server) {
+      if (!existsSync(join(root, WORKERD_OUTPUT_DIR, 'wrangler.json'))) {
+        throw new Error(
+          `workerd: there is no build to preview: ${WORKERD_OUTPUT_DIR}/wrangler.json does not exist. Run vite build first.`,
+        );
+      }
+      const started = await startWorkerd(root, (exit) => {
+        voidError(`workerd ${exit}. The preview stops.`);
+        void server.close().finally(() => process.exit(1));
+      });
+      workerd = started;
+      server.httpServer.once('close', () => void started.stop());
+      voidLog(`Serving ${WORKERD_OUTPUT_DIR}/ with workerd ${started.version}.`);
+      // Ahead of Vite's own middleware, which would serve the client build from `dist/`.
+      server.middlewares.use(forwardToWorkerd(() => workerd));
+    },
+    async closePreviewServer() {
+      await workerd?.stop();
+    },
+  };
+}
