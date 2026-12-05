@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { ConfigEnv, PreviewServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
+  endBySignal,
   forwardedRequestHeaders,
   forwardedResponseHeaders,
   localServerEnvVariables,
@@ -187,6 +188,37 @@ describe('localServerEnvVariables', () => {
       variables: { WORKERD_SECRET_EMPTY: '' },
       missing: ['API_TOKEN', 'REGION'],
     });
+  });
+});
+
+describe('endBySignal', () => {
+  /** A stand-in for `process` that records how it was ended. */
+  const processWithPid = (pid: number) => ({
+    pid,
+    kill: vi.fn<typeof process.kill>(),
+    exit: vi.fn<typeof process.exit>(),
+  });
+
+  it.each<NodeJS.Signals>(['SIGINT', 'SIGHUP'])(
+    'sends the process %s, and leaves the exit to the signal',
+    (signal) => {
+      const self = processWithPid(4173);
+      endBySignal(signal, self);
+      expect(self.kill).toHaveBeenCalledExactlyOnceWith(4173, signal);
+      expect(self.exit).not.toHaveBeenCalled();
+    },
+  );
+
+  // Linux gives PID 1 of a container without an init no signal whose action is the default.
+  it.each<[NodeJS.Signals, number]>([
+    ['SIGINT', 130],
+    ['SIGHUP', 129],
+  ])('as PID 1, exits after %s with status %i', (signal, status) => {
+    const self = processWithPid(1);
+    endBySignal(signal, self);
+    expect(self.kill).toHaveBeenCalledExactlyOnceWith(1, signal);
+    expect(self.exit).toHaveBeenCalledExactlyOnceWith(status);
+    expect(self.kill).toHaveBeenCalledBefore(self.exit);
   });
 });
 

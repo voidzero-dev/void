@@ -8,6 +8,7 @@ import type {
   ServerResponse,
 } from 'node:http';
 import { createRequire } from 'node:module';
+import { constants } from 'node:os';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream';
@@ -178,6 +179,24 @@ function describeExit(code: number | null, signal: NodeJS.Signals | null): strin
   return signal === null ? `exited with code ${code}` : `was ended by ${signal}`;
 }
 
+/**
+ * Ends this process as `signal` does when nothing listens for it: sends it the signal.
+ *
+ * Linux gives the first process of a PID namespace no signal whose action is the default. As PID 1
+ * of a container without an init, this process therefore stays after the signal it sends itself,
+ * and the preview would go on without workerd. There it exits with the status of a process that
+ * the signal ended, as Vite does on SIGTERM.
+ */
+export function endBySignal(
+  signal: NodeJS.Signals,
+  self: Pick<NodeJS.Process, 'pid' | 'kill' | 'exit'> = process,
+): void {
+  self.kill(self.pid, signal);
+  if (self.pid === 1) {
+    self.exit(128 + constants.signals[signal]);
+  }
+}
+
 /** The main export of the `workerd` package. */
 type WorkerdPackage = { default: string; version: string };
 
@@ -292,8 +311,8 @@ async function startWorkerd(
   };
 
   // workerd must not outlive the Vite process. An exit leaves no time to wait for workerd. On a
-  // signal that would end the process without closing the server, stop workerd first, then let
-  // the signal do what it would have done without this listener.
+  // signal that would end the process without closing the server, stop workerd first, then end
+  // the process by that signal, as it would have ended without this listener.
   function stopOnExit(): void {
     if (running()) {
       child.kill('SIGTERM');
@@ -303,7 +322,7 @@ async function startWorkerd(
     void stop().then(() => {
       removeProcessListeners();
       if (process.listenerCount(signal) === 0) {
-        process.kill(process.pid, signal);
+        endBySignal(signal);
       }
     });
   }
