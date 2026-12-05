@@ -968,6 +968,19 @@ export function voidPlugin(options?: {
 
   // Default mode: full Hono routing + generated entry
 
+  // Without a shared config, Vite resolves the whole config again for each environment it
+  // builds: it reloads vite.config.ts and runs every plugin's config hooks. Void's plugins
+  // serve every environment from one config in dev, so they build the same way.
+  const sharedBuildConfig: Plugin = {
+    name: 'void:shared-build-config',
+    apply: 'build',
+    config(userConfig) {
+      if (userConfig.builder?.sharedConfigBuild === undefined) {
+        return { builder: { sharedConfigBuild: true } };
+      }
+    },
+  };
+
   const pagesClientInput: Plugin = {
     name: 'void:pages-client-input',
     apply: 'build',
@@ -1195,6 +1208,7 @@ export function voidPlugin(options?: {
   });
 
   return [
+    sharedBuildConfig,
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),
