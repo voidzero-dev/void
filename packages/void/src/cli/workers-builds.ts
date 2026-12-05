@@ -293,8 +293,14 @@ export async function confirmWorkersBuildsWorker(input: {
   fetchImpl?: typeof fetch;
 }): Promise<{ workerTag: string | null; placeholderVersionId: string | null } | { error: string }> {
   const matchTag = input.builds?.matchTag;
-  if (!matchTag || !input.token) {
+  if (!matchTag) {
     return { workerTag: null, placeholderVersionId: null };
+  }
+  if (!input.token) {
+    return {
+      error:
+        'deploy: Workers Builds supplied a Worker tag, but its build token is missing. Set CLOUDFLARE_API_TOKEN in the build environment and retry.',
+    };
   }
   const retry = (reason: string) => ({
     error: [

@@ -188,7 +188,7 @@ describe('Workers Builds Worker tag check', () => {
     );
   });
 
-  it('checks nothing outside Builds, without a match tag, or without a token', async () => {
+  it('skips untagged builds and stops a tagged build when its token is missing', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const base = {
       workerName: 'my-app',
@@ -208,7 +208,7 @@ describe('Workers Builds Worker tag check', () => {
     ).resolves.toEqual({ workerTag: null, placeholderVersionId: null });
     await expect(
       confirmWorkersBuildsWorker({ ...base, builds, token: undefined }),
-    ).resolves.toEqual({ workerTag: null, placeholderVersionId: null });
+    ).resolves.toMatchObject({ error: expect.stringContaining('CLOUDFLARE_API_TOKEN') });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

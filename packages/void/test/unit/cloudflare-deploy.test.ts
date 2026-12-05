@@ -14172,6 +14172,14 @@ describe('Workers Builds', () => {
     expect(errors).toContain('Workers Builds runs in account builds-account');
   });
 
+  it('stops before using a cached CLI session when a tagged build has no token', async () => {
+    stubWorkersBuilds({ CLOUDFLARE_API_TOKEN: '', CF_API_TOKEN: '' });
+    const { deps, trace } = harness();
+    const errors = await failedDeploy(d1Project(PROVISIONED_D1), deps);
+    expect(errors).toContain('build token is missing');
+    expect(trace).not.toContain('build');
+  });
+
   it('uses the recorded Builds account when the project does not specify one', async () => {
     const reads = stubWorkersBuilds(
       { CLOUDFLARE_ACCOUNT_ID: 'different-account' },
