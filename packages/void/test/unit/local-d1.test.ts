@@ -3,11 +3,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { toSlash } from 'pathslash';
+import { resolveConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getLocalD1Target } from '../../src/cli/db.ts';
+import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { voidPlugin } from '../../src/index.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from '../../src/local-d1.ts';
 import { getApplicationTables } from '../../src/migrations/runner.ts';
+import { restoreLocalD1Binding } from '../../src/plugin-cloudflare-config.ts';
+import { cloudflare } from '../../src/plugin-cloudflare.ts';
 
 const roots: Array<string> = [];
 
@@ -233,5 +237,77 @@ describe('local D1 identity', () => {
     // A fresh plugin evaluation replaces stale state with the current setting.
     writeLocalD1PersistState(root, customPersistRoot);
     expect(getLocalD1Target(root).persistRoot).toBe(customPersistRoot);
+  });
+
+  it('fills only the migration target’s missing D1 ID and preserves secondary binding isolation', () => {
+    const worker = {
+      env: {
+        APP_DATABASE: { type: 'd1' as const, name: 'repro' },
+        DB: { type: 'd1' as const, name: 'secondary' },
+        EXPLICIT: { type: 'd1' as const, name: 'explicit', id: 'custom-id' },
+        KV: { type: 'kv' as const, id: 'kv-id' },
+      },
+    };
+
+    restoreLocalD1Binding(worker, 'APP_DATABASE');
+    restoreLocalD1Binding(worker, 'EXPLICIT');
+
+    expect(worker.env.APP_DATABASE).toEqual({ type: 'd1', name: 'repro', id: 'APP_DATABASE' });
+    expect(worker.env.DB).toEqual({ type: 'd1', name: 'secondary' });
+    expect(worker.env.EXPLICIT).toEqual({ type: 'd1', name: 'explicit', id: 'custom-id' });
+    expect(worker.env.KV).toEqual({ type: 'kv', id: 'kv-id' });
+  });
+
+  it('uses the same binding-name D1 ID in dev server config as resolveLocalD1Target when database_id is omitted', async () => {
+    const root = createRoot();
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', name: 'd1-repro' }));
+    writeFileSync(
+      join(root, 'void.config.ts'),
+      "export default { cloudflare: { d1_databases: [{ binding: 'DB', database_name: 'repro' }] } };\n",
+    );
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(
+      join(root, 'src/entry.ts'),
+      'export default { fetch() { return new Response("ok"); } };\n',
+    );
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+
+    const cliTarget = getLocalD1Target(root);
+    expect(cliTarget.databaseId).toBe('DB');
+
+    const configPath = materializeCloudflareConfig(root);
+    const resolveEntryD1 = async (command: 'serve' | 'build') => {
+      let seenD1: Array<{ binding: string; database_id?: string }> | undefined;
+      const plugins = cloudflare({
+        configPath,
+        config: () => ({
+          name: 'd1-repro',
+          main: './src/entry.ts',
+          compatibility_date: '2026-02-24',
+        }),
+        auxiliaryWorkers: [
+          {
+            config(_config, { entryWorkerConfig }) {
+              seenD1 = entryWorkerConfig.d1_databases;
+              return {
+                name: 'helper',
+                main: './src/entry.ts',
+                compatibility_date: '2026-02-24',
+              };
+            },
+          },
+        ],
+        viteEnvironment: { name: 'ssr' },
+      });
+      await resolveConfig({ root, configFile: false, plugins }, command);
+      return seenD1;
+    };
+
+    expect(await resolveEntryD1('serve')).toEqual([
+      expect.objectContaining({ binding: 'DB', database_name: 'repro', database_id: 'DB' }),
+    ]);
+    const buildD1 = await resolveEntryD1('build');
+    expect(buildD1).toEqual([expect.objectContaining({ binding: 'DB', database_name: 'repro' })]);
+    expect(buildD1?.[0]?.database_id).toBeUndefined();
   });
 });
