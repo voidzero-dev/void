@@ -52,6 +52,17 @@ describe('platform application addressing', () => {
     });
     expect(document.schemaVersion).toBe(2);
     expect(parsePlatformDiscoveryDocument(document)).toEqual(document);
+    const { flagship: _flagship, ...legacyCapabilities } = document.capabilities;
+    expect(
+      parsePlatformDiscoveryDocument({ ...document, capabilities: legacyCapabilities }).capabilities
+        .flagship,
+    ).toBe(false);
+    expect(
+      parsePlatformDiscoveryDocument({
+        ...document,
+        capabilities: { ...document.capabilities, flagship: true },
+      }).capabilities.flagship,
+    ).toBe(true);
     expect(() => parsePlatformDiscoveryDocument({ ...document, installationId: 'other' })).toThrow(
       'installation identity',
     );

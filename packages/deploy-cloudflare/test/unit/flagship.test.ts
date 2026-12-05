@@ -8,7 +8,9 @@ const flag = {
   variations: { canary: true, off: false },
   enabled: false,
   rules: [{ priority: 1, conditions: [], serve_variation: 'off' }],
+  description: 'Probe targeting rule',
   metadata: { example: true },
+  updated_at: '2026-12-01T00:00:00Z',
 };
 
 function providerError(status: number) {
@@ -21,7 +23,7 @@ it('Flagship leaves a matching Boolean default and its targeting rules alone', a
   expect(request.mock.calls).toEqual([['/flags/probe']]);
 });
 
-it('Flagship rereads once after a concurrent create then only patches the default', async () => {
+it('Flagship rereads after a concurrent create and replaces the flag with a new default', async () => {
   const request = vi
     .fn()
     .mockRejectedValueOnce(providerError(404))
@@ -33,8 +35,17 @@ it('Flagship rereads once after a concurrent create then only patches the defaul
     ['/flags/probe'],
     ['/flags', { method: 'POST', body: expect.any(String) }],
     ['/flags/probe'],
-    ['/flags/probe', { method: 'PATCH', body: JSON.stringify({ default_variation: 'canary' }) }],
+    ['/flags/probe', { method: 'PUT', body: expect.any(String) }],
   ]);
+  expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual({
+    key: 'probe',
+    enabled: false,
+    rules: [{ priority: 1, conditions: [], serve_variation: 'off' }],
+    variations: { canary: true, off: false },
+    default_variation: 'canary',
+    description: 'Probe targeting rule',
+    metadata: { example: true },
+  });
 });
 
 it('Flagship rejects an incompatible flag before any write', async () => {
@@ -43,7 +54,7 @@ it('Flagship rejects an incompatible flag before any write', async () => {
   expect(request).toHaveBeenCalledOnce();
 });
 
-it('Flagship fails from the PATCH response even when a reread would return the desired value', async () => {
+it('Flagship fails from the update response even when a reread would return the desired value', async () => {
   const request = vi
     .fn()
     .mockResolvedValueOnce(flag)

@@ -5,6 +5,10 @@ type FlagDefinition = Readonly<{
   type: string;
   default_variation: string;
   variations: Readonly<Record<string, unknown>>;
+  enabled: boolean;
+  rules: ReadonlyArray<unknown>;
+  description?: string;
+  metadata?: Readonly<Record<string, boolean | string | number>>;
 }>;
 
 type FlagRequest = (path: string, init?: RequestInit) => Promise<FlagDefinition>;
@@ -67,8 +71,16 @@ export async function setFlagshipBoolean(
     throw new Error(`Flagship flag "${key}" has no variation for ${value}.`);
   }
   const updated = await request(path, {
-    method: 'PATCH',
-    body: JSON.stringify({ default_variation: variation }),
+    method: 'PUT',
+    body: JSON.stringify({
+      key: flag.key,
+      enabled: flag.enabled,
+      rules: flag.rules,
+      variations: flag.variations,
+      default_variation: variation,
+      description: flag.description,
+      metadata: flag.metadata,
+    }),
   });
   verifyDefault(updated, key, value);
 }

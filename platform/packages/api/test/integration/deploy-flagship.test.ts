@@ -526,4 +526,38 @@ describe('Flagship name and write authorization', () => {
     expect(await success.json()).toEqual({ ok: true, key: 'probe', value: true });
     expect(provider).toHaveBeenCalledTimes(2);
   });
+
+  it('Flagship writes an existing flag with its targeting rules and metadata intact', async () => {
+    const { project, jwt } = await fixture();
+    await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
+    const definition = {
+      key: 'probe',
+      enabled: true,
+      rules: [{ priority: 1, conditions: [], serve_variation: 'off' }],
+      variations: { on: true, off: false },
+      default_variation: 'off',
+      metadata: { owner: 'test' },
+    };
+    const updated = { ...definition, default_variation: 'on' };
+    const provider = mockFlagship((url, init) => {
+      expect(url).toBe(
+        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/flagship/apps/${APP_ID}/flags/probe`,
+      );
+      if ((init?.method ?? 'GET') === 'GET') {
+        return cfSuccess({ ...definition, type: 'boolean' });
+      }
+      if (init?.method !== 'PUT') {
+        return cfError('Method not allowed', 405);
+      }
+      expect(JSON.parse(String(init.body))).toEqual(updated);
+      return cfSuccess({ ...updated, type: 'boolean' });
+    });
+
+    const response = await request('/projects/' + project.id + '/flags/probe', jwt, 'PUT', {
+      value: true,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, key: 'probe', value: true });
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
 });
