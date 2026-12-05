@@ -10,7 +10,7 @@ import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { voidPlugin } from '../../src/index.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from '../../src/local-d1.ts';
 import { getApplicationTables } from '../../src/migrations/runner.ts';
-import { restoreLocalD1Bindings } from '../../src/plugin-cloudflare-config.ts';
+import { restoreLocalD1Binding } from '../../src/plugin-cloudflare-config.ts';
 import { cloudflare } from '../../src/plugin-cloudflare.ts';
 
 const roots: Array<string> = [];
@@ -239,18 +239,21 @@ describe('local D1 identity', () => {
     expect(getLocalD1Target(root).persistRoot).toBe(customPersistRoot);
   });
 
-  it('fills omitted D1 binding IDs with the binding name locally without touching explicit or non-D1 bindings', () => {
+  it('fills only the migration target’s missing D1 ID and preserves secondary binding isolation', () => {
     const worker = {
       env: {
-        DB: { type: 'd1' as const, name: 'repro' },
+        APP_DATABASE: { type: 'd1' as const, name: 'repro' },
+        DB: { type: 'd1' as const, name: 'secondary' },
         EXPLICIT: { type: 'd1' as const, name: 'explicit', id: 'custom-id' },
         KV: { type: 'kv' as const, id: 'kv-id' },
       },
     };
 
-    restoreLocalD1Bindings(worker);
+    restoreLocalD1Binding(worker, 'APP_DATABASE');
+    restoreLocalD1Binding(worker, 'EXPLICIT');
 
-    expect(worker.env.DB).toEqual({ type: 'd1', name: 'repro', id: 'DB' });
+    expect(worker.env.APP_DATABASE).toEqual({ type: 'd1', name: 'repro', id: 'APP_DATABASE' });
+    expect(worker.env.DB).toEqual({ type: 'd1', name: 'secondary' });
     expect(worker.env.EXPLICIT).toEqual({ type: 'd1', name: 'explicit', id: 'custom-id' });
     expect(worker.env.KV).toEqual({ type: 'kv', id: 'kv-id' });
   });
