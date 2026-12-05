@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -22,14 +23,17 @@ describe('playground/vinext-app dev', () => {
   beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, PLAYGROUND);
     const server = await startServer((port) => {
-      child = spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          VOID_INSPECTOR_PORT: 'false',
+      child = spawnTestServer(
+        'vp',
+        ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: playground.root,
+          env: {
+            ...process.env,
+            VOID_INSPECTOR_PORT: 'false',
+          },
         },
-      });
+      );
       return child;
     }, 30_000);
     DEV_BASE = server.base;

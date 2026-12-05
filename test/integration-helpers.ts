@@ -1,5 +1,8 @@
-import { execSync } from 'node:child_process';
-import type { spawn } from 'node:child_process';
+// Platform scripts import this file into a program that also loads Workers types, which declare
+// `process` as `any`. Load the Node types first, so that `process` keeps its Node type there.
+/// <reference types="node" />
+import { execSync, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { once } from 'node:events';
 import {
   cpSync,
@@ -17,8 +20,8 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { basename, join, relative } from 'node:path/posix';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
-import crossSpawn from 'cross-spawn';
 
 export { createPackageFixtureDir } from './fixture-dir.ts';
 
@@ -255,15 +258,39 @@ export function spawnFixtureServer(
   port: number,
   env: NodeJS.ProcessEnv = {},
 ): ReturnType<typeof spawn> {
-  return crossSpawn(
+  return spawnTestServer(
     'vp',
     ['run', script, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     {
       cwd: fixtureRoot,
-      stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false', ...env },
     },
   );
+}
+
+const SERVER_SUPERVISOR = fileURLToPath(new URL('server-supervisor.ts', import.meta.url));
+
+/**
+ * Spawns a server that a test starts and stops, such as `vp dev` or a built app. Use it instead
+ * of `spawn` for every process that keeps running until the test stops it.
+ *
+ * The server runs under `server-supervisor.ts`, which stops the server's whole process tree when
+ * the test process is gone, even after SIGKILL. Otherwise the server would keep running, and a
+ * Vite+ process in its tree would keep `vp run test` waiting for it. The server's stdin is
+ * ignored and its stdout and stderr are piped to the test process, never inherited.
+ */
+export function spawnTestServer(
+  command: string,
+  args: ReadonlyArray<string>,
+  options: Omit<SpawnOptions, 'stdio' | 'detached' | 'shell'> = {},
+): ChildProcessWithoutNullStreams {
+  return spawn(process.execPath, [SERVER_SUPERVISOR, command, ...args], {
+    ...options,
+    stdio: 'pipe',
+    // Outside the test's process group: when a signal kills the whole group, the supervisor
+    // survives it and stops the server.
+    detached: process.platform !== 'win32',
+  });
 }
 
 export async function waitForServer(

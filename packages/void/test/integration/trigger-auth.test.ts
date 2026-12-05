@@ -191,4 +191,21 @@ describe('generated trigger auth', () => {
       );
     },
   );
+
+  it('reports a dev scheduled trigger whose cron no job exports', async () => {
+    const unknownCron = (headers: Record<string, string>) =>
+      new Request('https://internal/__void/scheduled', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ cron: '30 * * * *', scheduledTime: 0 }),
+      });
+    const response = await dev.fetch(unknownCron({ 'x-void-dev-trigger': DEV_TOKEN }), {});
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'No cron handler matches "30 * * * *"' });
+
+    // Deployed Workers keep answering the platform's cron relay as before.
+    expect((await prod.fetch(unknownCron({ 'x-void-internal': prod.buildKey }), {})).status).toBe(
+      200,
+    );
+  });
 });

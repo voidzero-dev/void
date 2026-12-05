@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { afterEach, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -119,11 +120,14 @@ it('starts a fresh Cloudflare app with auth table imports without running prepar
   freshAuthApp();
   const server = await startServer(
     (port) => {
-      child = spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: fixture.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
-      });
+      child = spawnTestServer(
+        'vp',
+        ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: fixture.root,
+          env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        },
+      );
       return child;
     },
     30_000,
