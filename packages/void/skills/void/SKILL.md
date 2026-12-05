@@ -26,6 +26,9 @@ use `void info` and the relevant guide to preserve resource names and instance k
 For platform changes, preview with `--plan` where supported and inspect status and
 events before retrying an interrupted operation.
 
+For Cloudflare PR previews, read `reference/cli/deploy.md` and the Preview resources and secrets
+section of `integrations/cloudflare.md`; deploy production first.
+
 Findings from security audits are advice from an AI review. Resolve them or change their severity
 only with a reason the user gave, and never bypass a scan before public without the user's explicit
 request. Scans and `void project security check` cost money and send code to a model; run them only

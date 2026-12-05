@@ -8,6 +8,7 @@ import type { VoidConfig } from '../config.ts';
 import type { runMySqlMigrations } from '../migrations/runner-mysql.ts';
 import type { runPgMigrations } from '../migrations/runner-pg.ts';
 import type { EmailHandlersScan } from '../router/email.ts';
+import type { CloudflarePreviewWorkerApi } from './cloudflare-worker-preview.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import type { ensureCloudflareAuthSecret } from './deploy-cloudflare-auth.ts';
 import type { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
@@ -208,6 +209,8 @@ export interface CloudflareDeployDeps {
   emailFetch?: EmailFetch;
   /** `fetch` for the Hyperdrive token probe and the Workers Builds Worker check (default: global `fetch`). */
   tokenProbeFetch?: typeof fetch;
+  /** Workers API calls a full-stack Preview deploy makes for its Worker and base config. */
+  previewWorkerApi?: CloudflarePreviewWorkerApi;
   /** Override `process.exit` (tests assert the exit code without halting). */
   exit?: (code: number) => never;
 }

@@ -64,17 +64,18 @@ export function checkCloudflarePreviewRequest(options: {
   return undefined;
 }
 
-/** Deploy a static Preview from the prepared output and report it. Production is unchanged. */
-export async function runCloudflareStaticPreview(options: {
+/** Deploy a Preview from the prepared output and report it. Production is unchanged. */
+export async function runCloudflarePreview(options: {
   runWrangler: CloudflareCommandRunner;
   cfOutput: CfBuildOutput | null;
   workerName: string;
   previewName: string;
   accountId: string;
   configPath: string;
-  staticConfigPath: string;
+  /** The config the Preview is staged from. */
+  uploadConfigPath: string;
   verifyUploader: () => boolean;
-  typeLabel: string;
+  summary: Omit<Parameters<typeof formatDeploySummary>[0], 'workerName'>;
   writeResult: RunDeployOptions['writeResult'];
   reporter: CloudflareChildReporter;
   cliLog: CliLogger;
@@ -89,7 +90,7 @@ export async function runCloudflareStaticPreview(options: {
       workerName,
       previewName,
       verifyUploader: options.verifyUploader,
-      configPath: options.staticConfigPath,
+      configPath: options.uploadConfigPath,
     });
   } finally {
     await options.cfOutput?.dispose();
@@ -116,7 +117,7 @@ export async function runCloudflareStaticPreview(options: {
   options.writeResult?.(`${JSON.stringify(record)}\n`);
   note(
     [
-      formatDeploySummary({ workerName, typeLabel: options.typeLabel }),
+      formatDeploySummary({ workerName, ...options.summary }),
       `Preview: ${previewName}`,
       ...(result.deploymentUrl ? [`This deployment: ${formatUrl(result.deploymentUrl)}`] : []),
     ].join('\n'),

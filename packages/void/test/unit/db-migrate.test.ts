@@ -760,6 +760,45 @@ describe('void db restore', () => {
     expect(warning).not.toContain('void db status');
   });
 
+  it('restores the shared Preview database with --preview', async () => {
+    const root = savedOnVoid();
+    mockRestoreCloudflareD1Database.mockResolvedValue(previous);
+    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql']);
+
+    await runDbCommand(root, { action: 'restore', target: { bookmark }, preview: true, yes: true });
+
+    expect(mockRestoreCloudflareD1Database).toHaveBeenCalledWith(
+      expect.objectContaining({ binding: 'DB', migrateToken: 'linked-worker-preview-db' }),
+      { bookmark },
+    );
+    expect(mockLog.info).toHaveBeenCalledWith(
+      `To undo this restore, run \`void db restore --preview --bookmark=${previous}\`.`,
+    );
+    expect(mockLog.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'The next `void deploy --platform cloudflare --preview <name>` applies them.',
+      ),
+    );
+    expect(output.printSuccess).toHaveBeenCalledWith(
+      `Restored Preview D1 database linked-worker-preview-db (DB) to bookmark ${bookmark}.`,
+    );
+  });
+
+  it('refuses to restore the Preview database when the config names no Worker', async () => {
+    const root = createProjectRoot({
+      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+    });
+    writeFileSync(
+      join(root, 'wrangler.jsonc'),
+      JSON.stringify({ account_id: 'acc1', d1_databases: [{ binding: 'DB' }] }),
+    );
+
+    await expect(
+      runDbCommand(root, { action: 'restore', target: { bookmark }, preview: true, yes: true }),
+    ).rejects.toThrow('has no worker name');
+    expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'has no Cloudflare deploy',

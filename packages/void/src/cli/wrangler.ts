@@ -19,6 +19,7 @@ import {
   materializeCloudflareConfig,
   MATERIALIZED_CLOUDFLARE_FILE,
   persistCloudflareConfig,
+  PREVIEW_CLOUDFLARE_FILE,
 } from '../cloudflare-config.ts';
 import { TYPED_CONFIG_FILE } from '../config-loader.ts';
 import { writeVoidProjectConfig } from '../config-write.ts';
@@ -28,6 +29,7 @@ import type { DurableObjectModule } from '../durable/scan.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import { DEFAULT_WORKER_COMPAT_DATE as LATEST_KNOWN_COMPAT_DATE } from '../shared/browser-compat.ts';
+import { isCloudflarePreviewDeployBuild } from '../shared/env.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import { Buffer } from './node-buffer.ts';
@@ -40,6 +42,10 @@ const NODEJS_COMPAT_FLAG = 'nodejs_compat';
 const VOID_CONFIG_FILE = 'void.json';
 
 function projectWranglerPaths(root: string): Array<string> {
+  // A Preview build owns the Preview config `void deploy --preview` generated.
+  if (isCloudflarePreviewDeployBuild()) {
+    return [join(root, PREVIEW_CLOUDFLARE_FILE)];
+  }
   if (existsSync(join(root, TYPED_CONFIG_FILE))) {
     return [materializeCloudflareConfig(root)];
   }

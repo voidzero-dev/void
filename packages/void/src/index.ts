@@ -25,6 +25,7 @@ import {
 } from './cli/wrangler.ts';
 import {
   materializeCloudflareConfig,
+  PREVIEW_CLOUDFLARE_FILE,
   restoreCloudflarePreviewPointer,
   stashCloudflareDeployPointer,
 } from './cloudflare-config.ts';
@@ -94,7 +95,12 @@ import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
-import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
+import {
+  CLOUDFLARE_DEPLOY_BUILD_ENV,
+  isCloudflarePreviewDeployBuild,
+  loadLocalEnv,
+  resolveRemoteMode,
+} from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
@@ -172,8 +178,12 @@ export function voidPlugin(options?: {
   // because prerendering runs the SSR bundle in Miniflare, which cannot
   // resolve template-literal dynamic imports produced by the minifier)
   const minifyWorkers = !isNodeTarget(config.target) && config.output !== 'static';
+  // `void deploy --preview` builds against the Preview config it generated.
+  const previewDeployBuild = isCloudflarePreviewDeployBuild();
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
-    ? materializeCloudflareConfig(root)
+    ? previewDeployBuild
+      ? join(root, PREVIEW_CLOUDFLARE_FILE)
+      : materializeCloudflareConfig(root)
     : undefined;
   const cloudflareConfigPath =
     projectCloudflareConfigPath && existsSync(projectCloudflareConfigPath)
@@ -416,7 +426,7 @@ export function voidPlugin(options?: {
   // Bindings are handled separately in the config function below.
   const workerConfig: Record<string, unknown> = {};
   const jobs = application.jobs;
-  if (jobs.length > 0) {
+  if (jobs.length > 0 && !previewDeployBuild) {
     workerConfig.triggers = {
       crons: [...new Set(jobs.flatMap((job) => job.crons))],
     };

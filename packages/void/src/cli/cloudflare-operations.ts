@@ -255,6 +255,36 @@ export function resolveCloudflareD1Context(
   };
 }
 
+/**
+ * The D1 database every Preview shares. The config binds the production database, so
+ * Cloudflare resolves the Preview database by name.
+ */
+export function resolveCloudflarePreviewD1Context(
+  root: string,
+  binding: string,
+  databaseName: (workerName: string) => string,
+  runner?: CloudflareOperationRunner,
+): CloudflareD1Context {
+  const operation = resolveCloudflareOperationContext(root, runner);
+  const config = parseRootWranglerConfig(operation.configPath);
+  const migrationsTable = readBindingFieldPresence(
+    config,
+    'd1_databases',
+    binding,
+    'migrations_table',
+  );
+  return {
+    operation,
+    binding,
+    migrateToken: databaseName(operation.workerName),
+    migrationsDir: undefined,
+    migrationsTable:
+      typeof migrationsTable.value === 'string' && migrationsTable.value.length > 0
+        ? migrationsTable.value
+        : 'd1_migrations',
+  };
+}
+
 async function withD1SqlFile<T>(sql: string, action: (file: string) => Promise<T>): Promise<T> {
   const directory = mkdtempSync(join(tmpdir(), 'void-d1-sql-'));
   try {

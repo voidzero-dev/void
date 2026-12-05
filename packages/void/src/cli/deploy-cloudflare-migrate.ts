@@ -37,6 +37,8 @@ type MigrationInput = {
   readonly skipMigrations?: boolean;
   readonly onD1Restore: (command: string) => void;
   readonly workersBuilds?: WorkersBuildsContext | null;
+  /** A Preview reads Better Auth's secret from the Preview base config. */
+  readonly preview?: boolean;
 };
 
 /** Verify the build and prepare migrations for the deploy's pre-upload check. */
@@ -72,8 +74,10 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
     { source: workersBuildsVersionSource(input.workersBuilds) },
   );
 
-  // Activation would refuse this Worker anyway, so stop before the first remote change.
+  // Activation would refuse this Worker anyway, so stop before the first remote change. A
+  // Preview never changes production traffic.
   if (
+    !input.preview &&
     input.preflight.existingWorker === null &&
     (authEnabled || (!input.skipMigrations && migrations.length > 0)) &&
     !(await canPreserveCloudflareTraffic({
@@ -100,7 +104,7 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
 
   // Persistent Better Auth secret: adopted when present, otherwise generated once and verified,
   // before the first remote migration or upload.
-  if (authEnabled) {
+  if (authEnabled && !input.preview) {
     // Without `secrets.required`, the next upload could drop a newly written secret.
     const inheritance = (deps.verifyDeployConfig ?? verifyGeneratedDeployConfig)(root, {
       ...verification,
@@ -217,7 +221,11 @@ async function migrateCloudflareWorker(input: MigrationInput): Promise<number> {
     configPath,
     runWrangler,
     assertUploaderStillPinned,
-    readDeploymentPlatform(root) !== 'cloudflare',
+    input.preview
+      ? 'preview'
+      : readDeploymentPlatform(root) !== 'cloudflare'
+        ? 'cloudflare-flag'
+        : 'void',
   );
   if (!d1) {
     return exit(1);

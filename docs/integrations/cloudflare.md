@@ -169,14 +169,14 @@ Set this variable in the shell or CI environment running `void deploy`. Use an e
 
 ### Pull request previews
 
-Give each pull request for your static site or SPA a stable preview URL. Deploy to the same name after each push; delete it when the pull request closes:
+Give each pull request a stable preview URL. Deploy to the same name after each push; delete it when the pull request closes:
 
 ```sh
 void deploy --platform cloudflare --preview pr-64 --json        # create or update
 void project preview delete pr-64 --platform cloudflare         # remove
 ```
 
-Deploy the site to production once, then configure the [Worker name and account](../reference/cli/deploy.md#void-deploy-preview) in CI. The token needs **Workers Scripts: Edit** and can also deploy production. Only run the preview job for trusted code; the workflow below skips fork and Dependabot pull requests.
+Deploy the app to production once, then configure the [Worker name and account](../reference/cli/deploy.md#void-deploy-preview) in CI. The token needs **Workers Scripts: Edit**, plus access to the D1, Workers KV, and R2 resources a full-stack app uses, and can also deploy production. Only run the preview job for trusted code; the workflow below skips fork and Dependabot pull requests.
 
 For example, this pnpm workflow posts the URL on the pull request:
 
@@ -246,7 +246,40 @@ jobs:
         run: pnpm exec void project preview delete "$PREVIEW" --platform cloudflare
 ```
 
-Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yarn or Bun? Use the setup steps that `void init --github` writes. If `package.json` sets no pnpm version, copy both pnpm setup steps from the workflow that `void init --github` generates. If an earlier job builds the site, download its output and add `--skip-build`. Preview URLs are public; see [`void deploy --preview`](../reference/cli/deploy.md#void-deploy-preview) for the JSON output, naming rules and limits.
+Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yarn or Bun? Use the setup steps that `void init --github` writes. If `package.json` sets no pnpm version, copy both pnpm setup steps from the workflow that `void init --github` generates. For a static site or SPA built by an earlier job, download its output and add `--skip-build`. Set the [preview secrets](#preview-resources-and-secrets) a full-stack app needs before its first preview. Preview URLs are public; see [`void deploy --preview`](../reference/cli/deploy.md#void-deploy-preview) for the JSON output, naming rules and limits.
+
+### Preview resources and secrets
+
+Full-stack previews of a Worker share one set of resources, named after the Worker: `<worker>-preview-db`, `<worker>-preview-kv`, `<worker>-preview-isr-cache`, and `<worker>-preview-storage`. Void creates the ones your app uses on the first preview deploy and applies migrations to the preview database. Deleting a preview keeps them.
+
+Previews are served only at their preview URLs, and they run no Cron Triggers, inbound email, or production Tail Workers. Framework apps and apps using Queues, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
+
+For other resource bindings, add preview resources under `cloudflare.previews`. Other settings there override production values, and a binding entry replaces the production binding with the same name. Service bindings and Durable Objects of other Workers keep calling production unless you replace them:
+
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  cloudflare: {
+    vectorize: [{ binding: 'SEARCH', index_name: 'docs' }],
+    services: [{ binding: 'BILLING', service: 'billing' }],
+    previews: {
+      vectorize: [{ binding: 'SEARCH', index_name: 'docs-preview' }],
+      services: [{ binding: 'BILLING', service: 'billing-staging' }],
+      vars: { API_ORIGIN: 'https://staging.example.com' },
+    },
+  },
+});
+```
+
+Previews don't receive production secrets. Void generates `BETTER_AUTH_SECRET` for them; set other required secrets with `--preview`. New previews start with these secrets. Existing previews keep theirs until you update them with `--name`:
+
+```sh
+void secret put STRIPE_SECRET_KEY --preview                # new previews
+void secret put STRIPE_SECRET_KEY --preview --name pr-64   # also the preview pr-64
+```
+
+To undo preview migrations, restore the preview database with the bookmark the deploy prints: `void db restore --preview --bookmark=<bookmark>`.
 
 ### Deploying with Workers Builds {#workers-builds}
 
@@ -347,7 +380,7 @@ Void deploys native apps, static sites, SPAs, supported SSGs, and Cloudflare bui
 
 - Native apps support Void routing rules. Framework apps on the direct target must configure redirects, rewrites, fallbacks, and headers through their framework or Worker.
 - `--skip-build` works for existing static output. Worker apps require a fresh build.
-- `--preview` works for static sites and SPAs only.
+- `--preview` works for native apps, static sites, and SPAs. See [Preview resources and secrets](#preview-resources-and-secrets) for unsupported features.
 - Named Cloudflare environments aren't supported. Use a separate Void project config for each target.
 - Sandbox requires Workers Paid and Docker. See [Sandbox requirements](../guide/sandboxes.md#deployment) for plan and token permissions.
 - Email to arbitrary recipients, and all sending from apps without `email/` handlers, requires Workers Paid. Apps with handlers keep inbound mail and verified recipients on Workers Free. See [Email](../guide/email/domains.md#your-own-cloudflare-account).

@@ -621,6 +621,22 @@ export function logD1RestoreAfterDeployFailure(restoreCommand: string): void {
 }
 
 /**
+ * Which `void db restore` restores a D1 bookmark: the saved platform's, `--platform cloudflare`
+ * after a one-off Cloudflare deploy, or `--preview` for the shared Preview database.
+ */
+export type D1RestoreTarget = 'void' | 'cloudflare-flag' | 'preview';
+
+const D1_RESTORE_FLAGS: Record<D1RestoreTarget, string> = {
+  void: '',
+  'cloudflare-flag': ' --platform cloudflare',
+  preview: ' --preview',
+};
+
+function formatD1RestoreCommand(target: D1RestoreTarget, bookmark: string): string {
+  return `void db restore${D1_RESTORE_FLAGS[target]} --bookmark=${bookmark}`;
+}
+
+/**
  * Apply remote D1 changes and prove no migrations remain pending. Returns the command that
  * restores the point saved before them, if this deploy applied any.
  */
@@ -629,8 +645,7 @@ export async function applyAndVerifyRemoteD1Migrations(
   configPath: string,
   runWrangler: DeployWranglerRun,
   assertUploaderStillPinned: () => boolean,
-  /** Set after a one-off `--platform cloudflare` deploy, which does not change the saved platform. */
-  restorePlatformFlag = false,
+  restoreTarget: D1RestoreTarget = 'void',
 ): Promise<false | { restoreCommand: string | undefined }> {
   let restoreCommand: string | undefined;
   // Runs only after every local gate passes, so a failed gate never changes remote D1.
@@ -692,7 +707,7 @@ export async function applyAndVerifyRemoteD1Migrations(
         return false;
       }
       if (pendingAfterBookmark.length > 0) {
-        restoreCommand = `void db restore${restorePlatformFlag ? ' --platform cloudflare' : ''} --bookmark=${bookmark}`;
+        restoreCommand = formatD1RestoreCommand(restoreTarget, bookmark);
         restoreHint =
           '\nTo undo these migrations, restore this point (discards every later write):\n' +
           `  ${restoreCommand}`;

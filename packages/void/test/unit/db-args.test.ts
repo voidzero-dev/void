@@ -262,6 +262,13 @@ describe('parseDbArgs', () => {
     ).toMatchObject({ platform: 'cloudflare', target: { bookmark: '00000085-0000024c' } });
   });
 
+  it('parses a restore of the shared Preview database', () => {
+    expect(parseDbArgs(['restore', '--preview', '--bookmark', '00000085-0000024c'])).toMatchObject({
+      preview: true,
+      target: { bookmark: '00000085-0000024c' },
+    });
+  });
+
   it.each([
     [[], 'void db restore --bookmark <bookmark> or'],
     [['--bookmark', 'b', '--timestamp', '2026-10-16T09:30:00Z'], 'void db restore --bookmark'],

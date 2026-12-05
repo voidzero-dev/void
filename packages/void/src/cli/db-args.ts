@@ -65,6 +65,7 @@ export const dbSubcommands: Array<SubcommandDef> = [
         arg: 'cloudflare',
         description: 'Restore after a one-off deploy with --platform cloudflare',
       },
+      { name: '--preview', description: 'Restore the shared Preview database' },
       { name: '--yes', description: 'Skip the confirmation prompt' },
     ],
   },
@@ -117,6 +118,7 @@ export type DbArgs =
       action: 'restore';
       target: { bookmark: string } | { timestamp: string };
       platform?: 'cloudflare';
+      preview?: boolean;
       yes?: boolean;
     }
   | { action: 'rename-migrations' };
@@ -151,7 +153,7 @@ const ACTION_FLAGS: Record<DbArgs['action'], Array<string>> = {
   studio: ['remote'],
   'set-url': [],
   connect: ['provider', 'name', 'region', 'local-only'],
-  restore: ['bookmark', 'timestamp', 'platform', 'yes'],
+  restore: ['bookmark', 'timestamp', 'platform', 'preview', 'yes'],
   'rename-migrations': [],
   export: ['output', 'no-data', 'no-schema', 'table'],
 };
@@ -210,6 +212,7 @@ export function parseDbArgs(args: Array<string>): DbArgs {
       bookmark: { type: 'string' },
       timestamp: { type: 'string' },
       platform: { type: 'string' },
+      preview: { type: 'boolean' },
     },
     allowPositionals: true,
     strict: true,
@@ -279,6 +282,7 @@ export function parseDbArgs(args: Array<string>): DbArgs {
         throw new Error("db: `void db restore --platform` accepts only 'cloudflare'.");
       }
       const platform = values.platform;
+      const preview = values.preview === true ? true : undefined;
       const bookmark = values.bookmark?.trim();
       const timestamp = values.timestamp?.trim();
       if (bookmark && !timestamp) {
@@ -287,7 +291,7 @@ export function parseDbArgs(args: Array<string>): DbArgs {
             'db: --bookmark must be a D1 restore point printed by `void deploy`, for example 00000085-0000024c-00004ef2.',
           );
         }
-        return { action, target: { bookmark }, platform, yes: values.yes };
+        return { action, target: { bookmark }, platform, preview, yes: values.yes };
       }
       if (timestamp && !bookmark) {
         const time = parseRestoreTime(timestamp);
@@ -296,7 +300,7 @@ export function parseDbArgs(args: Array<string>): DbArgs {
             'db: --timestamp must be a valid ISO 8601 time with Z or an offset and at most millisecond precision, for example 2026-10-16T09:30:00Z.',
           );
         }
-        return { action, target: { timestamp: time }, platform, yes: values.yes };
+        return { action, target: { timestamp: time }, platform, preview, yes: values.yes };
       }
       throw new Error(
         'db: Usage: void db restore --bookmark <bookmark> or void db restore --timestamp <iso-time>.',

@@ -1,3 +1,4 @@
+import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import { readConfig, isNodeTarget } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
@@ -6,17 +7,23 @@ import { readCloudflareCandidate } from './cloudflare-candidate.ts';
 import { createCloudflareChildReporter } from './cloudflare-child-report.ts';
 import { hasDeployConfigSource } from './cloudflare-deploy/classify.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
+import { checkCloudflarePreviewRequest } from './cloudflare-preview.ts';
 import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
 import {
   hasConfiguredVoidWorkerRoutingRules,
   removeDeployPointer,
 } from './deploy-artifact-validation.ts';
 import { buildCloudflareWorker } from './deploy-cloudflare-build.ts';
+import { discoverRootWranglerConfig } from './deploy-cloudflare-helpers.ts';
 import { prepareCloudflareWorkerMigrations } from './deploy-cloudflare-migrate.ts';
 import {
   prepareCloudflareDeploySource,
   preflightCloudflareWorker,
 } from './deploy-cloudflare-preflight.ts';
+import {
+  createCloudflarePreviewEnvCheck,
+  publishCloudflareWorkerPreview,
+} from './deploy-cloudflare-preview.ts';
 import { publishCloudflareWorker } from './deploy-cloudflare-publish.ts';
 import {
   resolveCloudflareStaticPreset,
@@ -125,13 +132,9 @@ export async function runCloudflareDeploy(
     resolveCloudflareStaticPreset(root, voidConfig, options) ??
     (await resolveCloudflareVoidStaticPreset(root, voidConfig));
   if (staticPreset) {
-    if (atomic && options.preview !== undefined) {
-      log.error('deploy: --atomic is unavailable for static previews.');
-      return exit(1);
-    }
     return runCloudflareStaticDeploy(
       root,
-      { ...options, atomic, readinessAttempts },
+      { ...options, atomic: atomic && options.preview === undefined, readinessAttempts },
       voidConfig,
       staticPreset,
       cliLog,
@@ -143,19 +146,26 @@ export async function runCloudflareDeploy(
   }
 
   if (options.preview !== undefined) {
-    log.error(
-      [
-        'deploy: --preview currently supports static sites and single-page apps only.',
-        'This app needs a Worker (server routes, bindings, migrations or secrets), and a Preview would share or skip them. Deploy it without --preview.',
-        // Without a build there is nothing to recognize a static site by.
-        ...(options.skipBuild
-          ? [
-              'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
-            ]
-          : []),
-      ].join('\n'),
-    );
-    return exit(1);
+    if (options.skipBuild) {
+      log.error(
+        'deploy: --skip-build works with --preview only for static sites and single-page apps, and no earlier build was found. Build it first, or pass --dir <folder>.',
+      );
+      return exit(1);
+    }
+    if (detectedFramework) {
+      log.error(`deploy: --preview does not support ${detectedFramework.name} apps yet.`);
+      return exit(1);
+    }
+    const rootConfigPath = discoverRootWranglerConfig(root);
+    const problem = checkCloudflarePreviewRequest({
+      previewName: options.preview,
+      rootConfig: parseRootWranglerConfig(rootConfigPath),
+      configPath: rootConfigPath,
+    });
+    if (problem) {
+      log.error(problem);
+      return exit(1);
+    }
   }
 
   // After the static branch: a static framework build is served by the thin
@@ -209,7 +219,8 @@ export async function runCloudflareDeploy(
       retainOutput: (output) => {
         stagedOutput = output;
       },
-      atomic,
+      // A Preview never changes production, so the atomic mode does not apply.
+      atomic: atomic && options.preview === undefined,
       skipMigrations: options.skipMigrations,
       frameworkPreset,
       detectedFramework,
@@ -217,16 +228,40 @@ export async function runCloudflareDeploy(
       preflight,
       cliLog,
       progress,
+      ...(options.preview !== undefined
+        ? {
+            preview: {
+              dischargeEnv: createCloudflarePreviewEnvCheck({
+                deps,
+                source,
+                preflight,
+                previewName: options.preview,
+              }),
+            },
+          }
+        : {}),
     });
     const deployment = { root, deps, exit: stagedExit, cliLog, source, preflight, build };
     const migration = await prepareCloudflareWorkerMigrations({
       ...deployment,
       skipMigrations: options.skipMigrations,
       workersBuilds: options.workersBuilds,
+      preview: options.preview !== undefined,
       onD1Restore: (command) => {
         d1RestoreCommand = command;
       },
     });
+    if (options.preview !== undefined) {
+      await publishCloudflareWorkerPreview({
+        ...deployment,
+        previewName: options.preview,
+        rootConfigPath: discoverRootWranglerConfig(root),
+        writeResult: options.writeResult,
+        reporter,
+        migration,
+      });
+      return;
+    }
     progress.start('publish');
     await publishCloudflareWorker({
       ...deployment,

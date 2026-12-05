@@ -95,6 +95,22 @@ describe('direct Cloudflare secret validation', () => {
     expect(cloudflare.sync).not.toHaveBeenCalled();
   });
 
+  it('rejects an invalid Preview name before reaching Cloudflare', async () => {
+    const root = project();
+    defineEnv({ API_TOKEN: string() });
+
+    await expect(
+      runSecretCommand(root, {
+        action: 'put',
+        name: 'API_TOKEN',
+        value: 'token',
+        preview: true,
+        previewName: 'Feature/Login',
+      }),
+    ).rejects.toThrow('secret: "Feature/Login" is not a valid preview name');
+    expect(cloudflare.resolve).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid bulk values before invoking Wrangler', async () => {
     const root = project();
     const dotenv = join(root, 'production.env');

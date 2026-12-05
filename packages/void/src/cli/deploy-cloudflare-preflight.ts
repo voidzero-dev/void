@@ -30,6 +30,7 @@ import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { writeCloudflarePreviewConfig } from './cloudflare-worker-preview.ts';
 import { resolveEnvSchemaFactsDefault } from './deploy-artifact-validation.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import {
@@ -65,6 +66,8 @@ import {
   computeDesiredCloudflareResources,
   deriveWorkerName,
   formatCloudflareSandboxUnavailable,
+  resolveCloudflareWorkerName,
+  toPreviewDesiredResources,
   CLOUDFLARE_RESOURCE_LABELS,
   CLOUDFLARE_WORKERS_PAID_URL,
 } from './deploy-resources.ts';
@@ -197,6 +200,48 @@ export async function prepareCloudflareDeploySource(
     }
   }
 
+  if (options.preview !== undefined) {
+    const unsupported = facts.needsSandbox
+      ? 'Sandbox'
+      : facts.analysis.queues.length > 0
+        ? 'Queues'
+        : facts.desired.hyperdrive
+          ? `${dialect === 'mysql' ? 'MySQL' : 'PostgreSQL'} databases`
+          : undefined;
+    if (unsupported) {
+      log.error(`deploy: Previews do not support ${unsupported} yet.`);
+      return null;
+    }
+    const productionConfig = parseRootWranglerConfig(configPath);
+    const workerName = resolveCloudflareWorkerName(root, productionConfig);
+    const previewDesired = toPreviewDesiredResources(desired, workerName);
+    let previewConfigPath: string;
+    try {
+      previewConfigPath = writeCloudflarePreviewConfig({
+        root,
+        productionConfigPath: configPath,
+        workerName,
+        desired: previewDesired,
+      });
+    } catch (error) {
+      log.error(getErrorMessage(error));
+      return null;
+    }
+    if (facts.needsEmail) {
+      log.warn('Previews receive no inbound email, and Void does not set up email for them.');
+    }
+    if (facts.expectedCrons.length > 0) {
+      log.info('Previews run no Cron Triggers.');
+    }
+    return {
+      ...facts,
+      configPath: previewConfigPath,
+      desired: previewDesired,
+      expectedCrons: [],
+      needsEmail: false,
+    };
+  }
+
   return { configPath, ...facts };
 }
 
@@ -323,7 +368,10 @@ export async function preflightCloudflareWorker(input: {
     log.error(buildsWorker.error);
     return exit(1);
   }
-  printDeployContext(workerName, 'Cloudflare');
+  printDeployContext(
+    workerName,
+    options.preview === undefined ? 'Cloudflare' : `Cloudflare Preview ${options.preview}`,
+  );
 
   const localWorkflows = readWorkflowDeclarations({
     ...rootConfig,
@@ -419,7 +467,7 @@ export async function preflightCloudflareWorker(input: {
       rootConfig = parseRootWranglerConfig(configPath);
     }
     emailMap = email.map;
-  } else {
+  } else if (!options.preview) {
     // The app stopped using email, but its routing rules still point at this Worker. Warn only:
     // removing the config would orphan the live rules, and `[]` would delete them.
     const staleAddresses = Array.isArray(rootConfig.addresses)

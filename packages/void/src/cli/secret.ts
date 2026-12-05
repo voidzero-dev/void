@@ -25,6 +25,7 @@ export async function runSecretCommand(root: string, args: SecretArgs): Promise<
   console.log();
 
   const backend = await resolveSecretBackend(root, args);
+  const scope = args.preview ? ' for Previews' : '';
 
   if (args.action === 'list') {
     const names = await backend.list();
@@ -32,7 +33,7 @@ export async function runSecretCommand(root: string, args: SecretArgs): Promise<
       outro('No secrets set.');
       return;
     }
-    note(names.map((name) => `  ${name}`).join('\n'), 'Secrets');
+    note(names.map((name) => `  ${name}`).join('\n'), args.preview ? 'Preview secrets' : 'Secrets');
     outro(formatCount(names.length, 'secret'));
     return;
   }
@@ -41,7 +42,7 @@ export async function runSecretCommand(root: string, args: SecretArgs): Promise<
     const value = args.value ?? (await readSecretValue());
     await validateSecretValues(root, [{ name: args.name, value }]);
     await backend.put(args.name, value);
-    printSuccess(`Secret ${args.name} set.`);
+    printSuccess(`Secret ${args.name} set${scope}.`);
     return;
   }
 
@@ -74,15 +75,18 @@ export async function runSecretCommand(root: string, args: SecretArgs): Promise<
     }
 
     await backend.sync(secrets);
-    printSuccess(`Synced ${formatCount(secrets.length, 'secret')}.`);
+    printSuccess(`Synced ${formatCount(secrets.length, 'secret')}${scope}.`);
     return;
   }
 
   await backend.delete(args.name);
-  printSuccess(`Secret ${args.name} deleted.`);
+  printSuccess(`Secret ${args.name} deleted${scope}.`);
 }
 
 async function resolveSecretBackend(root: string, args: SecretArgs): Promise<SecretBackend> {
+  if (args.preview) {
+    return resolveCloudflarePreviewSecretBackend(root, args);
+  }
   const platform = readDeploymentPlatform(root);
   if (platform === 'cloudflare') {
     return resolveCloudflareSecretBackend(root, args);
@@ -132,6 +136,40 @@ async function resolveSecretBackend(root: string, args: SecretArgs): Promise<Sec
     delete: async (name) => {
       await client.deleteSecret(projectId, name);
     },
+  };
+}
+
+/** Previews of a direct Cloudflare app read their secrets from the Worker's Preview base config. */
+async function resolveCloudflarePreviewSecretBackend(
+  root: string,
+  args: SecretArgs,
+): Promise<SecretBackend> {
+  const [
+    { cloudflarePreviewNameProblem },
+    { resolveCloudflareOperationContext },
+    { createCloudflarePreviewSecretStore },
+  ] = await Promise.all([
+    import('@void/deploy-cloudflare'),
+    import('./cloudflare-operations.ts'),
+    import('./deploy-cloudflare-preview.ts'),
+  ]);
+  const problem = args.previewName && cloudflarePreviewNameProblem(args.previewName);
+  if (problem) {
+    throw new Error(
+      `secret: "${args.previewName}" is not a valid preview name: ${problem}. For example: pr-64.`,
+    );
+  }
+  const store = createCloudflarePreviewSecretStore(
+    resolveCloudflareOperationContext(root),
+    args.previewName,
+  );
+  return {
+    target: 'Cloudflare Worker Previews',
+    list: () => store.list(),
+    put: (name, value) => store.put({ [name]: value }),
+    sync: (secrets) =>
+      store.put(Object.fromEntries(secrets.map(({ name, value }) => [name, value]))),
+    delete: (name) => store.delete(name),
   };
 }
 
