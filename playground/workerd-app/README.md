@@ -112,6 +112,8 @@ curl -X POST http://localhost:4173/api/counter/visits
 
 Stopping the preview stops workerd.
 
+Some code behaves differently in `vp dev` than on workerd, such as a `fetch()` to `localhost`. See [Differences from `vite dev`](../../docs/integrations/workerd.md#differences-from-vite-dev).
+
 ## Environment variables
 
 This app has no `env.ts`. An app that declares server values there gets them from the environment of workerd, where the variable of `API_TOKEN` is `WORKERD_SECRET_API_TOKEN`:

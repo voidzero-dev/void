@@ -98,6 +98,17 @@ Three things differ from the Cloudflare target:
 
 `vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, and `--open` work as for any app, and stopping the preview stops workerd.
 
+### Differences from `vite dev`
+
+Some code that works in `vite dev` behaves differently on workerd:
+
+- **Requests to your own machine or network fail.** A `fetch()` to `localhost` or to a private address throws `Network connection failed: connecting to <address> is not allowed`. Requests to public addresses work.
+- **Less is known about the client.** `request.cf` has only `clientIp`, the address and port of the client. It has no location fields such as `country`, and a request has no `CF-Connecting-IP` header.
+- **`X-Forwarded-Proto` is ignored.** `request.url` starts with `http://`, also when a proxy in front of workerd serves HTTPS.
+- **A `Range` request for a static file gets the whole file**, with status `200`.
+
+`vite preview` runs your app on workerd, so use it to check code that depends on one of these.
+
 ## What Works
 
 - [API routes](../guide/server-routing.md) (`routes/`)
