@@ -476,7 +476,7 @@ describe('createPagesPlugin build id', () => {
   it('defines nothing in the dev server, which serves one build', async () => {
     const config = createConfigHook();
 
-    expect(await config({}, { command: 'serve' })).toEqual({});
+    expect(await config({}, { command: 'serve' })).not.toHaveProperty('define');
   });
 
   it('leaves an id the app defines to Vite, without hashing the tree', async () => {

@@ -111,7 +111,11 @@ export function defaultCloudflareWorkerName(root: string): string {
 }
 
 /** Translate Void's Wrangler-shaped settings to the configuration that the Cloudflare plugin takes. */
-export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): CloudflareConfig {
+export function toNativeCloudflareConfig(
+  raw: WorkerConfig,
+  root: string,
+  command: 'build' | 'serve' = 'build',
+): CloudflareConfig {
   const name = defaultCloudflareWorkerName(root);
   const { env, vars, ...base } = raw;
   const selected = process.env.CLOUDFLARE_ENV ? env?.[process.env.CLOUDFLARE_ENV] : undefined;
@@ -144,7 +148,12 @@ export function toNativeCloudflareConfig(raw: WorkerConfig, root: string): Cloud
   // `vars` was left out of the translation above; add the values here.
   for (const [name, value] of Object.entries(values ?? {})) {
     config.worker.env ??= {};
-    if (Object.hasOwn(config.worker.env, name)) {
+    // Local env values supply required secrets in dev. Builds and deploys still
+    // reject every collision, and local vars must never replace resource bindings.
+    if (
+      Object.hasOwn(config.worker.env, name) &&
+      (command !== 'serve' || config.worker.env[name].type !== 'secret')
+    ) {
       throw new Error(`Worker var ${name} conflicts with a Cloudflare binding of the same name.`);
     }
     config.worker.env[name] =

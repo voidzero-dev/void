@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
@@ -156,11 +157,14 @@ export default {
   }
   const server = await startServer(
     (port) =>
-      spawn('vp', [script, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: fixture.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
-      }),
+      spawnTestServer(
+        'vp',
+        [script, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: fixture.root,
+          env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        },
+      ),
     30_000,
   );
   onTestFinished(() => killChild(server.child));
@@ -266,11 +270,14 @@ export async function loader() {
 
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {
     return startServer((port) => {
-      child = spawn('vp', [script, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-        cwd: playground.root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
-      });
+      child = spawnTestServer(
+        'vp',
+        [script, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+        {
+          cwd: playground.root,
+          env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        },
+      );
       return child;
     }, 30_000);
   }

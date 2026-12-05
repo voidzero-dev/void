@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -103,10 +104,13 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
 
     const dev = await startServer(
       (port) =>
-        spawn('vp', ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-          cwd: root,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }),
+        spawnTestServer(
+          'vp',
+          ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+          {
+            cwd: root,
+          },
+        ),
       20_000,
     );
     servers.push(dev.child);
@@ -123,9 +127,8 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
     expect(build.status, `${build.stdout ?? ''}${build.stderr ?? ''}`).toBe(0);
     const prod = await startServer(
       (port) =>
-        spawn(process.execPath, ['dist/ssr/index.js'], {
+        spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
           cwd: root,
-          stdio: ['ignore', 'pipe', 'pipe'],
           env: { ...process.env, NODE_ENV: 'production', PORT: String(port) },
         }),
       20_000,
