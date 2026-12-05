@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
@@ -184,6 +185,9 @@ describe('vp preview of target workerd', () => {
     ) as { version: string }
   ).version;
 
+  // Started without the supervisor of `spawnTestServer`: it stops the whole process group when
+  // Vite exits, workerd included, so the tests below could not tell whether the preview itself
+  // stopped workerd. `afterAll` ends what a failed test leaves behind.
   function startPreview(): Promise<StartedServer> {
     return startServer(
       (port) =>
@@ -454,10 +458,10 @@ describe('vp preview of target workerd', () => {
       const playgroundRequire = createRequire(join(playground.root, 'package.json'));
       const binary = (playgroundRequire('workerd') as { default: string }).default;
       const server = await startServer((port) => {
-        direct = spawn(
+        direct = spawnTestServer(
           binary,
           ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
-          { cwd: playground.root, stdio: ['ignore', 'pipe', 'pipe'] },
+          { cwd: playground.root },
         );
         return direct;
       }, 20_000);

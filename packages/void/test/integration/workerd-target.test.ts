@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
   killChild,
+  spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -125,17 +126,20 @@ describe('playground/workerd-app build', () => {
     /** The command of the docs, on a free port. State stays where workerd puts it by default. */
     async function start(): Promise<void> {
       const server = await startServer((port) => {
-        running = spawn(
+        running = spawnTestServer(
           workerd.default,
           ['serve', '--experimental', '--socket-addr', `http=127.0.0.1:${port}`, '.void/workerd/'],
-          { cwd: playground.root, stdio: ['ignore', 'pipe', 'pipe'] },
+          { cwd: playground.root },
         );
         return running;
       }, 20_000);
       base = server.base;
     }
 
-    /** SIGTERM asks workerd to finish open requests and exit. Returns its exit code. */
+    /**
+     * SIGTERM asks workerd to finish open requests and exit. Returns its exit code: the supervisor
+     * of the test server passes the signal on to workerd, and exits with the code of workerd.
+     */
     async function stop(): Promise<number | null> {
       const child = running;
       if (!child) {
