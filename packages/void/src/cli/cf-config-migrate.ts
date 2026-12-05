@@ -44,15 +44,40 @@ function normalizeQueueConcurrency(raw: JsonObject) {
   return result;
 }
 
+/**
+ * A deployment uses `database_id`. Void selects the local D1 database, including a
+ * `preview_database_id`, itself (see `local-d1.ts` and `applyLocalD1PreviewIds()`).
+ */
+function withoutD1PreviewIds(raw: JsonObject) {
+  if (!Array.isArray(raw.d1_databases)) {
+    return raw;
+  }
+  return {
+    ...raw,
+    d1_databases: raw.d1_databases.map((value: unknown) => {
+      const database = record(value);
+      if (!database || !('preview_database_id' in database)) {
+        return value;
+      }
+      const { preview_database_id: _local, ...rest } = database;
+      return rest;
+    }),
+  };
+}
+
+function normalizeBindings(raw: JsonObject) {
+  return withoutD1PreviewIds(normalizeQueueConcurrency(raw));
+}
+
 /** Remove build-only fields and settings translated into cf's typed config below. */
 function migrationInput(raw: JsonObject): JsonObject {
-  const result = normalizeQueueConcurrency(raw);
+  const result = normalizeBindings(raw);
   const environments = record(result.env);
   if (environments) {
     result.env = Object.fromEntries(
       Object.entries(environments).map(([name, value]) => [
         name,
-        record(value) ? normalizeQueueConcurrency(value as JsonObject) : value,
+        record(value) ? normalizeBindings(value as JsonObject) : value,
       ]),
     );
   }

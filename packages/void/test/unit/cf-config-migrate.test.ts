@@ -68,6 +68,30 @@ it('rejects unresolved blocking follow-ups instead of silently dropping settings
   ).toThrow('cf cannot migrate Cloudflare setting config.routes.0');
 });
 
+it.each([false, true])(
+  'deploys a D1 binding with a preview ID under its database_id (named=%s)',
+  (named) => {
+    const d1_databases = [
+      {
+        binding: 'DB',
+        database_name: 'app-db',
+        database_id: 'production-id',
+        preview_database_id: 'preview-id',
+      },
+    ];
+    const migrated = migrateBuiltWranglerConfig(
+      {
+        name: 'void-migrate-test',
+        compatibility_date: '2026-09-29',
+        ...(named ? { env: { staging: { d1_databases } } } : { d1_databases }),
+      },
+      named ? 'staging' : 'production',
+    );
+
+    expect(migrated.worker?.env?.DB).toMatchObject({ type: 'd1', id: 'production-id' });
+  },
+);
+
 it.each(
   [undefined, null, 7].flatMap((maxConcurrency) =>
     [false, true].map((named) => ({ maxConcurrency, named })),

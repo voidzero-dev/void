@@ -50,6 +50,7 @@ async function runGeneratedMigrationPlugin(plugins: ReturnType<typeof voidPlugin
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0, roots.length)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -86,6 +87,28 @@ describe('local D1 identity', () => {
       bindingName: 'APP_DATABASE',
       databaseId: 'preview-database',
     });
+  });
+
+  it('selects the named environment without inheriting top-level D1 bindings', () => {
+    const root = createRoot();
+    vi.stubEnv('CLOUDFLARE_ENV', 'staging');
+    for (const [stagingD1, expected] of [
+      [[{ binding: 'DB', database_id: 'staging', preview_database_id: 'preview' }], 'preview'],
+      [[{ binding: 'DB', database_id: 'staging' }], 'staging'],
+      [[{ binding: 'OTHER', database_id: 'secondary' }], 'local'],
+      [undefined, 'local'],
+    ] as const) {
+      writeFileSync(
+        join(root, 'wrangler.jsonc'),
+        JSON.stringify({
+          d1_databases: [
+            { binding: 'DB', database_id: 'production', preview_database_id: 'top-preview' },
+          ],
+          env: { staging: { d1_databases: stagingD1 } },
+        }),
+      );
+      expect(getLocalD1Target(root).databaseId).toBe(expected);
+    }
   });
 
   it('fails instead of choosing among duplicate configured bindings', () => {
@@ -263,7 +286,7 @@ describe('local D1 identity', () => {
     writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', name: 'd1-repro' }));
     writeFileSync(
       join(root, 'void.config.ts'),
-      "export default { cloudflare: { d1_databases: [{ binding: 'DB', database_name: 'repro' }] } };\n",
+      "export default { cloudflare: { d1_databases: [{ binding: 'DB', database_name: 'repro' },{ binding: 'OTHER', database_name:'other', database_id:'other-prod', preview_database_id:'other-preview' }] } };\n",
     );
     mkdirSync(join(root, 'src'), { recursive: true });
     writeFileSync(
@@ -303,11 +326,20 @@ describe('local D1 identity', () => {
       return seenD1;
     };
 
+    const other = expect.objectContaining({
+      binding: 'OTHER',
+      database_id: 'other-prod',
+      preview_database_id: 'other-preview',
+    });
     expect(await resolveEntryD1('serve')).toEqual([
       expect.objectContaining({ binding: 'DB', database_name: 'repro', database_id: 'DB' }),
+      other,
     ]);
     const buildD1 = await resolveEntryD1('build');
-    expect(buildD1).toEqual([expect.objectContaining({ binding: 'DB', database_name: 'repro' })]);
+    expect(buildD1).toEqual([
+      expect.objectContaining({ binding: 'DB', database_name: 'repro' }),
+      other,
+    ]);
     expect(buildD1?.[0]?.database_id).toBeUndefined();
   });
 });
