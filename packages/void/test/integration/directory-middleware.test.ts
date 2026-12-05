@@ -46,6 +46,64 @@ const textRoute = 'export const GET = c => c.text("route");';
 const notFoundGuard = 'export default c => c.text("directory denial", 404, {"x-denied": "yes"});';
 
 describe('directory middleware on actual Node dev requests', () => {
+  it('keeps the response a route assigns before returning void', async () => {
+    await withServer(
+      (write) => {
+        const route = "export const GET = c => { c.res = c.text('created', 201); };";
+        write('app/routes/plain.ts', route);
+        write('app/routes/guarded/index.ts', route);
+        write(
+          'app/routes/guarded/_middleware.ts',
+          'export default async (c, next) => { await next(); };',
+        );
+      },
+      async (load) => {
+        for (const path of ['/plain', '/guarded']) {
+          const response = await load(path);
+          expect(response.status, path).toBe(201);
+          expect(await response.text(), path).toBe('created');
+        }
+      },
+    );
+  });
+
+  it('resumes the outer directory middleware with the rendered error response', async () => {
+    await withServer(
+      (write) => {
+        write(
+          'app/routes/guarded/_middleware.ts',
+          `export default async (c, next) => {
+  await next();
+  c.header('x-observed-error', c.res.status + ' ' + c.error?.message);
+};`,
+        );
+        const errorImport = "import { HTTPException } from 'hono/http-exception';";
+        write(
+          'app/routes/guarded/endpoint.ts',
+          errorImport +
+            "export const GET = () => { throw new HTTPException(401, { message: 'endpoint' }); };",
+        );
+        write(
+          'app/routes/guarded/inner/_middleware.ts',
+          errorImport +
+            "export default () => { throw new HTTPException(403, { message: 'inner guard' }); };",
+        );
+        write('app/routes/guarded/inner/index.ts', textRoute);
+      },
+      async (load) => {
+        for (const [path, status, message] of [
+          ['/guarded/endpoint', 401, 'endpoint'],
+          ['/guarded/inner', 403, 'inner guard'],
+        ] as const) {
+          const response = await load(path);
+          expect(response.status, path).toBe(status);
+          expect(await response.text(), path).toBe(message);
+          expect(response.headers.get('x-observed-error'), path).toBe(`${status} ${message}`);
+        }
+      },
+    );
+  });
+
   it('uses the winning file ancestry in method selection and unwinds root to leaf', async () => {
     await withServer(
       (write) => {

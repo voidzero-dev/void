@@ -7,6 +7,7 @@ import type { InferredBindings } from './inference/walk.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { ProjectPaths } from './project-paths.ts';
+import { isDirectoryMiddlewareFile } from './router/directory-middleware.ts';
 import {
   isRouteEnabledForEnvironment,
   parseRouteFilename,
@@ -119,6 +120,7 @@ export type InferenceOptions = {
   environment?: RouteEnvironment;
   /** Also filter Void page files and their `.server` companions by environment. Off for framework apps. */
   filterPages?: boolean;
+  activeDirectoryGuards?: ReadonlySet<string>;
   /** Whether the application has a Workflow definition and its convention directory is active. */
   hasWorkflows?: boolean;
 };
@@ -187,6 +189,14 @@ export function inferProjectBindings(
     const routePath = normalizedFile.startsWith(routesPrefix)
       ? normalizedFile.slice(routesPrefix.length)
       : undefined;
+    if (
+      routePath !== undefined &&
+      options?.activeDirectoryGuards &&
+      isDirectoryMiddlewareFile(routePath) &&
+      !options.activeDirectoryGuards.has(routePath)
+    ) {
+      return;
+    }
     if (options?.environment && routePath !== undefined && isRouteFile(routePath)) {
       const route = isWebSocketPatternFile(routePath)
         ? parseWebSocketFilename(routePath)

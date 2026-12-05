@@ -6,7 +6,7 @@ import {
   mergeQueryIntoLocation,
   substituteParams,
 } from '@void/edge';
-import type { Context, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
+import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
 import type { TypedResponse } from 'hono';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
 import type { RouteDestination, RouteUrlInput } from 'void/routes';
@@ -65,6 +65,7 @@ export type RoutingRuntime = {
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
   markNoMatch: (request: Request, response: Response) => Response;
+  onError: (handler: ErrorHandler) => void;
   directoryMiddleware: (
     guards: ReadonlyArray<readonly [file: string, handler: DirectoryGuard]>,
     terminal: (c: Context) => Response | Promise<Response>,
@@ -76,6 +77,16 @@ const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
 
 type NotFoundOrigin = 'miss' | 'guard' | 'endpoint';
+
+// Match Hono's default response for apps that do not install a Pages error handler.
+const defaultDirectoryError: ErrorHandler = (error, c) => {
+  if ('getResponse' in error) {
+    const response = error.getResponse();
+    return c.newResponse(response.body, response);
+  }
+  console.error(error);
+  return c.text('Internal Server Error', 500);
+};
 
 /** One state owner per generated app: recursive dispatch shares rewrite and fallback guards. */
 export function createRoutingRuntime(
@@ -105,6 +116,7 @@ export function createRoutingRuntime(
   const bodyOrigins = new WeakMap<Context, WeakMap<ReadableStream, NotFoundOrigin>>();
   const compressedHeadCandidates = new WeakSet<Response>();
   const guardErrors = new WeakMap<Context, Error>();
+  let onError = defaultDirectoryError;
   const trackBody = (c: Context, body: ReadableStream | null, origin: NotFoundOrigin): void => {
     if (!body) {
       return;
@@ -445,6 +457,10 @@ export function createRoutingRuntime(
       }
       return response;
     },
+    onError: (handler) => {
+      onError = handler;
+      app.onError(handler);
+    },
     directoryMiddleware: (guards, terminal, notFound) => {
       for (const [file, handler] of guards) {
         if (typeof handler !== 'function') {
@@ -459,16 +475,35 @@ export function createRoutingRuntime(
       return async (c) => {
         const originalNotFound = c.notFound;
         const denyNotFound = () => notFound(c);
+        const renderError = async (error: unknown) => {
+          if (!(error instanceof Error)) {
+            throw error;
+          }
+          c.error = error;
+          c.notFound = originalNotFound;
+          try {
+            const response = await onError(error, c);
+            if (response.status === 404 && guardErrors.get(c) !== error && !originOf(c, response)) {
+              markOrigin(c, response, 'endpoint');
+            }
+            c.res = response;
+          } finally {
+            c.notFound = denyNotFound;
+          }
+        };
         const run = async (index: number): Promise<void> => {
           const entry = guards[index];
           if (!entry) {
             c.notFound = originalNotFound;
             try {
-              const response = await terminal(c);
+              const result = await terminal(c);
+              const response = c.finalized ? c.res : result;
               if (response.status === 404 && !originOf(c, response)) {
                 markOrigin(c, response, 'endpoint');
               }
-              c.res = response;
+              if (!c.finalized) {
+                c.res = response;
+              }
             } finally {
               c.notFound = denyNotFound;
             }
@@ -485,7 +520,7 @@ export function createRoutingRuntime(
               }
               nextCalled = true;
               try {
-                await run(index + 1);
+                await run(index + 1).catch(renderError);
               } catch (error) {
                 nextError = error;
                 throw error;

@@ -240,6 +240,8 @@ describe('compileRouteTable', () => {
   });
 });
 
+const namedExportStatement = /^export\s+\{[^}]*\}(?:\s+from\s+["'][^"']+["'])?;?\s*$/gm;
+
 /** Evaluate a compiled route table with its imports supplied and return its Hono app. */
 function evalCompiledApp(code: string): Hono {
   // Drop imports, the node-target `withRuntimeEnv` const and `export` keywords so
@@ -249,7 +251,7 @@ function evalCompiledApp(code: string): Hono {
     .replaceAll(/^const\s+withRuntimeEnv\s+=.*$/gm, '')
     .replaceAll(/^export\s+default\s+app;?\s*$/gm, '')
     .replaceAll(/^export\s+(const|async\s+function|function)\s+/gm, '$1 ')
-    .replaceAll(/^export\s+\{[^}]*\};?\s*$/gm, '');
+    .replaceAll(namedExportStatement, '');
 
   const factory = new Function(
     'Hono',
@@ -1112,6 +1114,7 @@ describe('compileNodeApp', () => {
       innerApp.get('*', (c) => c.env.ASSETS.fetch(c.req.raw));
       const code = compileNodeApp(target, { precompress: false })
         .replaceAll(/^import .*;$/gm, '')
+        .replaceAll(namedExportStatement, '')
         .replace('import.meta.voidClientDirectory', '"client"')
         .replace('export default app;', 'return app;');
       // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.

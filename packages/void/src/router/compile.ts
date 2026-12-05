@@ -27,7 +27,9 @@ function pushDefaultErrorPageHelpers(
     `const __errorRenderer = __createErrorRenderer(${JSON.stringify({ dev: options.dev === true, projectRoot: options.projectRoot, homeDir: options.homeDir })});`,
   );
   if (pages) {
-    lines.push('app.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError));');
+    lines.push(
+      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError));',
+    );
   }
 }
 
