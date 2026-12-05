@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -31,7 +32,7 @@ import { cloudflare } from '../../src/plugin-cloudflare.ts';
 
 const roots: Array<string> = [];
 function project(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-cf-v2-'));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cf-v2-')));
   roots.push(root);
   writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', name: 'void-cf-v2' }));
   vi.spyOn(process, 'cwd').mockReturnValue(root);
