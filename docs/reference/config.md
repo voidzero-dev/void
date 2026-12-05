@@ -295,19 +295,19 @@ Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/worker
 
 Deploy target runtime. Defaults to `"cloudflare"`.
 
-| Value          | Description                                                                         |
-| -------------- | ----------------------------------------------------------------------------------- |
-| `"cloudflare"` | Cloudflare Workers (default), with full platform features                           |
-| `"node"`       | Node.js, using `@hono/node-server`                                                  |
-| `"bun"`        | Bun, using `Bun.serve()`                                                            |
-| `"deno"`       | Deno, using `Deno.serve()`                                                          |
-| `"workerd"`    | Standalone [workerd](../integrations/workerd.md) on your own machine (experimental) |
+| Value          | Description                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------ |
+| `"cloudflare"` | Cloudflare Workers (default), with full platform features                                              |
+| `"node"`       | Node.js, using `@hono/node-server`                                                                     |
+| `"bun"`        | Bun, using `Bun.serve()`                                                                               |
+| `"deno"`       | Deno, using `Deno.serve()`                                                                             |
+| `"workerd"`    | Standalone [workerd](../integrations/workerd.md), on your own machine or in a container (experimental) |
 
 The `"node"`, `"bun"`, and `"deno"` targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with one of these targets produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
 
-The `"workerd"` target builds the same Worker as `"cloudflare"` and also writes it to `.void/workerd/` for workerd to serve. It supports a subset of the Cloudflare features. See [workerd](../integrations/workerd.md).
+WebSocket route files (`*.ws.ts`) require the `"cloudflare"` or `"workerd"` target. The browser client can use `connect()` from `void/ws` with any server target.
 
-WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target.
+The `"workerd"` target also writes a build to `.void/workerd/` for standalone workerd to serve. It supports a subset of the Cloudflare features. See [workerd](../integrations/workerd.md).
 
 ```json
 { "target": "node" }
@@ -414,7 +414,7 @@ Routing and edge configuration for headers, redirects, rewrites, and caching.
 
 #### `routing.alwaysUseHttps`
 
-Redirect HTTP requests to HTTPS with a permanent `308` redirect. Omitted or `false` means off. Requires the Cloudflare target. `localhost` stays on HTTP. See [HTTP to HTTPS](../guide/edge/redirects#http-to-https) for where it works.
+Redirect HTTP requests to HTTPS with a permanent `308` redirect. Omitted or `false` means off. Requires the Cloudflare or workerd target. `localhost` stays on HTTP. See [HTTP to HTTPS](../guide/edge/redirects#http-to-https) for where it works.
 
 ```ts
 routing: {

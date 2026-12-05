@@ -147,6 +147,8 @@ Cloudflare logs use a live tail; team platforms retain log history. Before rolli
 
 Build a standalone server for [Node.js, Bun, or Deno](../integrations/nodejs-bun-deno.md) using the `target` setting. Deploy `dist/ssr` and `dist/client` together using your own hosting. Cloudflare bindings such as D1, KV, R2, and Workers AI are unavailable on these targets.
 
+To run your Worker without deploying it to Cloudflare, see the experimental [workerd](../integrations/workerd.md) target.
+
 ## Usage and execution limit pages
 
 Team platforms return a structured HTTP 429 to API and Pages action requests when an app exceeds its request or CPU allowance. Browser requests get an error page.
