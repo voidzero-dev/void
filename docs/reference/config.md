@@ -380,6 +380,10 @@ Bindings declared here are typed on `c.env` after `void prepare` or starting a d
 
 If you need to remove a value that Void previously generated, remove it from the `resolved` object in `void.lock.json`. Void refreshes the generated Cloudflare file on the next command. Put ongoing custom settings in `cloudflare` in `void.config.ts`.
 
+### `deploy.cloudflare.readinessAttempts`
+
+Set a positive integer to control how many times Void probes a Cloudflare deployment for readiness. Use `--readiness-attempts <count>` to override it for one deploy.
+
 ### `deploy.cloudflare.mode`
 
 Void uses `staged` for direct Cloudflare deploys and checks the new version before it serves traffic. If Cloudflare cannot stage a Worker with Durable Objects or Workflows, review the pending code and database changes. Set the mode to `atomic` to send traffic to the new version before the check.

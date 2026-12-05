@@ -151,6 +151,9 @@ async function runDeployInner(
   if (options?.atomic && platform !== 'cloudflare') {
     throw new Error('deploy: --atomic is available only for Cloudflare Workers.');
   }
+  if (options?.readinessAttempts !== undefined && platform !== 'cloudflare') {
+    throw new Error('deploy: --readiness-attempts is available only for Cloudflare Workers.');
+  }
 
   if (platform === 'none') {
     throw new Error(

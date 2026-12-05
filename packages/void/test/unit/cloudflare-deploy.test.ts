@@ -941,6 +941,21 @@ describe('Cloudflare activation diagnostics', () => {
     );
   });
 
+  it('renders the readiness diagnostic for staged readiness failures when available', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'readiness-failed',
+      rollback: 'succeeded',
+      diagnostic:
+        'Last readiness reply from https://app.example.com/__void/ready: HTTP 200 (ready=true, versionId=prev-v1) (expected versionId next-v2).',
+    });
+    expect(message).toContain('did not pass /__void/ready');
+    expect(message).toContain('traffic was restored to the previous version.');
+    expect(message).toContain(
+      'HTTP 200 (ready=true, versionId=prev-v1) (expected versionId next-v2)',
+    );
+  });
+
   it('recommends reinstalling dependencies when uploader verification blocks readiness cleanup', () => {
     const message = formatCloudflareActivationError({
       ok: false,
@@ -2278,6 +2293,30 @@ describe('existing Cloudflare site handoff', () => {
     expect(exitCalls).toEqual([1]);
     expect(publishes).toEqual([[`${live}@100`, `${next}@0`], [`${next}@100`]]);
   });
+
+  it.each([undefined, 35])(
+    'passes the effective readiness budget to a static deploy (CLI %s)',
+    async (readinessAttempts) => {
+      const root = site();
+      mkdirSync(join(root, 'dist'));
+      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+      writeFileSync(
+        join(root, 'void.json'),
+        JSON.stringify({ deploy: { cloudflare: { readinessAttempts: 40 } } }),
+      );
+      const { deps } = harness({});
+      const activate = vi.spyOn(deps, 'activateVersion');
+      await runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', dir: 'dist', readinessAttempts },
+        silentCliLog,
+        deps,
+      );
+      expect(activate).toHaveBeenCalledWith(
+        expect.objectContaining({ readinessAttempts: readinessAttempts ?? 40 }),
+      );
+    },
+  );
 
   it('uses the project Cloudflare deploy mode on subsequent plain deploys', async () => {
     const root = site();

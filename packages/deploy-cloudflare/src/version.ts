@@ -2055,7 +2055,7 @@ async function activateCloudflareVersionWithSecretsFile(
     // whose traffic can remain untouched while the new version is staged; a truly empty first
     // deployment has no safe zero-percent fallback.
     if (
-      ready === 'access-denied' &&
+      ready.status === 'access-denied' &&
       !stagedVersionOverride &&
       previous.versionId !== null &&
       !options.requirePreviewForReadiness
@@ -2083,13 +2083,14 @@ async function activateCloudflareVersionWithSecretsFile(
         ready = await probe(readinessUrl);
       }
     }
-    if (ready !== 'ready') {
+    if (ready.status !== 'ready') {
       return {
         ok: false,
-        reason: ready === 'access-denied' ? 'readiness-access-denied' : 'readiness-failed',
+        reason: ready.status === 'access-denied' ? 'readiness-access-denied' : 'readiness-failed',
         versionId,
         previousVersionId: previous.versionId,
-        ...(ready === 'access-denied' && withholdsCustomRouteHeaders(readinessUrl)
+        ...(ready.status === 'failed' && ready.diagnostic ? { diagnostic: ready.diagnostic } : {}),
+        ...(ready.status === 'access-denied' && withholdsCustomRouteHeaders(readinessUrl)
           ? customRouteReadinessOriginField(readinessUrl)
           : {}),
         ...(stagedVersionOverride
@@ -3155,11 +3156,21 @@ async function bootstrapFirstDeployment(
     readinessTimeoutMs,
     options.requireVersionMetadata ? versionId : undefined,
   );
-  if (ready !== 'ready') {
+  if (ready.status !== 'ready') {
+    const customDomainDiagnostic =
+      'The Custom Domain may still be propagating DNS or its TLS certificate. Check the configured domain in Cloudflare, then retry `void deploy --platform cloudflare` once its /__void/ready endpoint is reachable.';
+    const diagnostic =
+      ready.status === 'failed'
+        ? usesCustomDomain
+          ? ready.diagnostic
+            ? `${customDomainDiagnostic}\n\n${ready.diagnostic}`
+            : customDomainDiagnostic
+          : ready.diagnostic
+        : undefined;
     return {
       ok: false,
       reason:
-        ready === 'access-denied'
+        ready.status === 'access-denied'
           ? atomic
             ? 'atomic-readiness-access-denied'
             : 'bootstrap-readiness-access-denied'
@@ -3169,15 +3180,10 @@ async function bootstrapFirstDeployment(
       versionId,
       previousVersionId,
       rollback: 'unavailable',
-      ...(ready === 'access-denied' && withholdsCustomRouteHeaders
+      ...(ready.status === 'access-denied' && withholdsCustomRouteHeaders
         ? customRouteReadinessOriginField(previewUrl)
         : {}),
-      ...(ready === 'failed' && usesCustomDomain
-        ? {
-            diagnostic:
-              'The Custom Domain may still be propagating DNS or its TLS certificate. Check the configured domain in Cloudflare, then retry `void deploy --platform cloudflare` once its /__void/ready endpoint is reachable.',
-          }
-        : {}),
+      ...(diagnostic ? { diagnostic } : {}),
     };
   }
   if (!options.verifyUploader()) {
@@ -3495,6 +3501,18 @@ async function verifyReadinessStagingOwner(
   return { ok: true, previousDeploymentId: owner.deploymentId };
 }
 
+type ReadinessProbeResult =
+  | { status: 'ready' }
+  | { status: 'access-denied' }
+  | { status: 'failed'; diagnostic?: string };
+
+function formatReadinessProbeValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return JSON.stringify(value.slice(0, 128));
+  }
+  return value === null || typeof value !== 'object' ? String(value) : '[invalid]';
+}
+
 async function probeReadiness(
   url: string,
   workerName: string,
@@ -3507,7 +3525,7 @@ async function probeReadiness(
   attempts: number,
   timeoutMs = Number.POSITIVE_INFINITY,
   expectedVersionId?: string,
-): Promise<'ready' | 'failed' | 'access-denied'> {
+): Promise<ReadinessProbeResult> {
   const headers = guardedReadinessHeaders(
     url,
     workerName,
@@ -3516,14 +3534,16 @@ async function probeReadiness(
     trustedReadinessOrigin,
   );
   if (headers === null) {
-    return 'failed';
+    return { status: 'failed' };
   }
   const deadline = Date.now() + timeoutMs;
+  const history: Array<string> = [];
   for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       break;
     }
+    let reply: string;
     let response: Response | undefined;
     try {
       response = await fetcher(url, {
@@ -3540,22 +3560,34 @@ async function probeReadiness(
         signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining))),
       });
       if (response.ok) {
-        const body = await response.json<{ ready?: unknown; versionId?: unknown }>();
-        if (
-          body.ready === true &&
-          (expectedVersionId === undefined || body.versionId === expectedVersionId)
-        ) {
-          return 'ready';
+        const body = await response.json<unknown>().catch(() => undefined);
+        if (isRecord(body)) {
+          if (
+            body.ready === true &&
+            (expectedVersionId === undefined || body.versionId === expectedVersionId)
+          ) {
+            return { status: 'ready' };
+          }
+          reply = `HTTP ${response.status} (ready=${formatReadinessProbeValue(body.ready)}, versionId=${formatReadinessProbeValue(body.versionId)})`;
+        } else {
+          reply = `HTTP ${response.status} (invalid readiness body)`;
         }
       } else if (await isCloudflareAccessDenial(response)) {
-        return 'access-denied';
+        return { status: 'access-denied' };
+      } else {
+        reply = `HTTP ${response.status}`;
       }
-    } catch {
+    } catch (error) {
       // Preview propagation is eventually consistent; retry below.
+      reply = `Request failed: ${formatReadinessProbeValue(error instanceof Error ? error.message : String(error))}`;
     } finally {
       if (response && !response.bodyUsed) {
         await response.body?.cancel().catch(() => {});
       }
+    }
+    history.push(`  ${attempt + 1}. ${reply}`);
+    if (history.length > 10) {
+      history.shift();
     }
     if (attempt + 1 < attempts) {
       const waitMs = Math.min(250 * 2 ** attempt, 2000, deadline - Date.now());
@@ -3564,7 +3596,14 @@ async function probeReadiness(
       }
     }
   }
-  return 'failed';
+  const expected =
+    expectedVersionId === undefined ? '' : ` (expected versionId ${expectedVersionId})`;
+  return {
+    status: 'failed',
+    ...(history.length && {
+      diagnostic: `Readiness probes to ${url}${expected}:\n${history.join('\n')}`,
+    }),
+  };
 }
 
 /**

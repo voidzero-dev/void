@@ -39,6 +39,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--skip-migrations`             | Deploy without applying application or authentication SQL migrations; supported on Cloudflare and Void platforms |
 | `--require-email`               | Fail when email cannot be set up instead of deploying without it; requires `--platform cloudflare`               |
 | `--provision`                   | Run resource provisioning again even when every resource exists; requires `--platform cloudflare`                |
+| `--readiness-attempts <count>`  | Maximum readiness probes for a Cloudflare deployment. Overrides `deploy.cloudflare.readinessAttempts`.           |
 | `--atomic`                      | Send traffic before checking readiness on an existing Worker with Durable Objects or Workflows                   |
 | `--preview <name>`              | Deploy a static site or SPA to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))      |
 | `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |

@@ -19,6 +19,7 @@ export function parseDeployArgs(
         provision: { type: 'boolean' },
         'require-email': { type: 'boolean' },
         atomic: { type: 'boolean' },
+        'readiness-attempts': { type: 'string' },
         preview: { type: 'string' },
         json: { type: 'boolean' },
       },
@@ -38,6 +39,11 @@ export function parseDeployArgs(
       }
       if (optionMatch?.[1] === '--preview') {
         throw new Error('deploy: --preview requires a name (for example --preview pr-64).', {
+          cause: error,
+        });
+      }
+      if (optionMatch?.[1] === '--readiness-attempts') {
+        throw new Error('deploy: --readiness-attempts must be a positive integer.', {
           cause: error,
         });
       }
@@ -118,6 +124,29 @@ export function parseDeployArgs(
   if (tokens.filter((token) => token.kind === 'option' && token.name === 'preview').length > 1) {
     throw new Error('deploy: --preview can only be specified once.');
   }
+  if (
+    tokens.filter((token) => token.kind === 'option' && token.name === 'readiness-attempts')
+      .length > 1
+  ) {
+    throw new Error('deploy: --readiness-attempts can only be specified once.');
+  }
+  const readinessAttemptsRaw =
+    typeof parsed.values['readiness-attempts'] === 'string'
+      ? parsed.values['readiness-attempts']
+      : undefined;
+  let readinessAttempts: number | undefined;
+  if (readinessAttemptsRaw !== undefined) {
+    if (!/^[1-9]\d*$/.test(readinessAttemptsRaw)) {
+      throw new Error('deploy: --readiness-attempts must be a positive integer.');
+    }
+    readinessAttempts = Number(readinessAttemptsRaw);
+    if (!Number.isSafeInteger(readinessAttempts)) {
+      throw new Error('deploy: --readiness-attempts must be a positive integer.');
+    }
+    if (platform !== 'cloudflare') {
+      throw new Error('deploy: --readiness-attempts requires --platform cloudflare.');
+    }
+  }
   const preview = typeof parsed.values.preview === 'string' ? parsed.values.preview : undefined;
   const json = parsed.values.json === true ? true : undefined;
   if (preview !== undefined) {
@@ -155,5 +184,6 @@ export function parseDeployArgs(
     provision,
     requireEmail,
     atomic,
+    ...(readinessAttempts !== undefined ? { readinessAttempts } : {}),
   };
 }

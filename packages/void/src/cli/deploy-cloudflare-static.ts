@@ -681,6 +681,7 @@ export async function runCloudflareStaticDeploy(
       }),
       runWrangler: activationRunner,
       verifyUploader: cfOutput ? cfUploaderIsPinned : assertUploaderStillPinned,
+      readinessAttempts: options.readinessAttempts,
       requireVersionMetadata: existingWorker === null || versionMetadataBinding !== undefined,
       requirePreviewForReadiness: existingWorker !== null && versionMetadataBinding === undefined,
       message,

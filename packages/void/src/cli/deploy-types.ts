@@ -53,6 +53,8 @@ export type RunDeployOptions = {
   requireEmail?: boolean;
   /** Publish an existing Worker with Durable Objects or Workflows atomically after explicit operator choice. */
   atomic?: boolean;
+  /** Maximum readiness probe attempts for Cloudflare deployments (`--platform cloudflare`). */
+  readinessAttempts?: number;
   /**
    * Create or update this named Cloudflare Preview instead of deploying production.
    * `--platform cloudflare` only; production traffic is never changed.
