@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createServer } from 'vite';
+import { createLogger, createServer } from 'vite';
 import { expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import {
@@ -10,184 +10,102 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
 
-const phases = ['startup', 'live add', 'Cloudflare startup', 'late config'];
-
-it.each(phases)('reports misplaced Pages middleware on dev %s', async (phase) => {
+function createApp(node: boolean) {
   const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), 'pages-middleware-');
-  const pageDir = join(root, 'src', 'pages', 'admin');
-  const routesDir = join(root, 'src', 'routes');
-  const misplaced = join(pageDir, '_middleware.prod.d.ts');
-  const broken = join(routesDir, 'broken.ts');
-  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
-  try {
-    writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-    writeFileSync(
-      join(root, 'void.json'),
-      phase === 'Cloudflare startup'
-        ? '{"sourceDir":"src"}'
-        : '{"sourceDir":"src","target":"node"}',
-    );
-    mkdirSync(pageDir, { recursive: true });
-    mkdirSync(routesDir, { recursive: true });
-    writeFileSync(join(routesDir, 'ready.ts'), 'export const GET = () => new Response("ready");');
-    if (phase === 'startup' || phase === 'Cloudflare startup') {
-      writeFileSync(misplaced, 'export {};');
-    }
+  const pages = join(root, 'src', 'pages', 'admin');
+  const routes = join(root, 'src', 'routes');
+  mkdirSync(pages, { recursive: true });
+  mkdirSync(routes, { recursive: true });
+  writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+  writeFileSync(
+    join(root, 'void.json'),
+    JSON.stringify({ sourceDir: 'src', ...(node && { target: 'node' }) }),
+  );
+  writeFileSync(join(routes, 'ready.ts'), 'export const GET = () => new Response("ready");');
+  return { root, pages };
+}
 
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      plugins: [
-        voidPlugin(),
-        phase === 'late config' && {
-          name: 'test:create-misplaced-middleware',
-          configResolved: {
-            order: 'post',
-            handler() {
-              writeFileSync(misplaced, 'export {};');
-            },
-          },
-        },
-      ],
-      server: { host: '127.0.0.1', port: 0 },
-    });
+it.each(['node', 'cloudflare'])(
+  'warns about misplaced middleware and keeps serving on %s',
+  async (target) => {
+    const { root, pages } = createApp(target === 'node');
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    const logger = createLogger('silent');
+    const warn = vi.spyOn(logger, 'warn');
     try {
-      await server.listen();
-      const request = async (path: string) => {
-        const response = await fetch(new URL(path, server.resolvedUrls!.local[0]));
-        return { status: response.status, body: await response.text() };
-      };
-      const waitOptions = { timeout: 5000 };
-      const diagnostic =
-        'Directory middleware is unsupported in Void Pages ("src/pages/admin/_middleware.prod.d.ts")';
-      const logError = vi.spyOn(server.config.logger, 'error');
-      const logInfo = vi.spyOn(server.config.logger, 'info');
-      if (phase === 'live add') {
-        expect(await request('/ready')).toEqual({ status: 200, body: 'ready' });
-        writeFileSync(broken, 'export const HEAD = () => new Response("broken");');
-        await vi.waitFor(
-          () =>
-            expect(logError).toHaveBeenCalledWith(
-              expect.stringContaining("'broken.ts' exports HEAD"),
-              expect.anything(),
-            ),
-          waitOptions,
-        );
-        writeFileSync(misplaced, 'export {};');
-        await vi.waitFor(
-          () =>
-            expect(logError).toHaveBeenCalledWith(
-              expect.stringContaining(diagnostic),
-              expect.anything(),
-            ),
-          waitOptions,
-        );
-      }
-
-      const assertDiagnostic = async () => {
-        const response = await request('/ready');
-        expect(response.status, response.body).toBe(500);
-        expect(response.body).toContain('src/pages/admin/_middleware.prod.d.ts');
-        expect(response.body).toContain('Use global middleware in src/middleware/');
-      };
-      if (phase === 'Cloudflare startup' || phase === 'late config') {
-        await assertDiagnostic();
-      } else {
-        await vi.waitFor(assertDiagnostic, waitOptions);
-      }
-      if (phase === 'live add') {
-        await assertDiagnostic();
-      }
-
-      await vi.waitFor(
-        () =>
-          expect(Object.values(server.watcher.getWatched()).flat()).toContain(
-            '_middleware.prod.d.ts',
-          ),
-        waitOptions,
-      );
-      rmSync(misplaced);
-      await vi.waitFor(
-        async () => expect(await request('/ready')).toEqual({ status: 200, body: 'ready' }),
-        waitOptions,
-      );
-      if (phase === 'live add') {
-        expect(
-          logError.mock.calls.filter(([message]) => message.includes(diagnostic)),
-        ).toHaveLength(1);
-        expect(
-          logInfo.mock.calls.filter(
-            ([message]) => message === 'Void Pages middleware error cleared.',
-          ),
-        ).toHaveLength(1);
-        writeFileSync(broken, 'export const GET = () => new Response("repaired");');
-        await vi.waitFor(
-          async () => expect(await request('/broken')).toEqual({ status: 200, body: 'repaired' }),
-          waitOptions,
-        );
-      }
-    } finally {
-      await server.close();
-    }
-  } finally {
-    cwd.mockRestore();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-it.each(['add after success', 'remove after failure'])(
-  'reports misplaced Pages middleware in build watch mode on %s',
-  async (transition) => {
-    const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), 'pages-watch-');
-    const pageDir = join(root, 'src', 'pages', 'admin');
-    const routesDir = join(root, 'src', 'routes');
-    const misplaced = join(pageDir, '_middleware.prod.d.ts');
-    try {
-      writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-      writeFileSync(join(root, 'void.json'), '{"sourceDir":"src","target":"node"}');
-      writeFileSync(
-        join(root, 'vite.config.mts'),
-        "import { voidPlugin } from '../../../dist/index.mjs'; export default { plugins: [voidPlugin()] };",
-      );
-      writeFileSync(join(root, 'index.html'), '<!doctype html><title>Watch fixture</title>');
-      mkdirSync(pageDir, { recursive: true });
-      mkdirSync(routesDir, { recursive: true });
-      writeFileSync(join(routesDir, 'ready.ts'), 'export const GET = () => new Response("ready");');
-      if (transition === 'remove after failure') {
-        writeFileSync(misplaced, 'export {};');
-      }
-
-      const child = spawnTestServer('vp', ['build', '--watch', '--configLoader', 'native'], {
-        cwd: root,
-        env: { ...process.env, NO_COLOR: '1' },
+      writeFileSync(join(pages, '_middleware.ts'), 'export {};');
+      writeFileSync(join(pages, '_middleware.css'), '');
+      writeFileSync(join(pages, '_middleware.test.ts'), 'export {};');
+      const server = await createServer({
+        root,
+        configFile: false,
+        customLogger: logger,
+        plugins: [voidPlugin()],
+        server: { host: '127.0.0.1', port: 0 },
       });
-      const output = collectServerOutput(child);
-      const built = /built in \d+ms\./g;
-      const rejected =
-        /Directory middleware is unsupported in Void Pages \("src\/pages\/admin\/_middleware\.prod\.d\.ts"\)/g;
-      // The Node target builds both SSR and client when the Pages directory exists.
-      const waitForBuilds = (message: RegExp) =>
-        vi.waitFor(
-          () => expect(output().match(message)?.length ?? 0, output()).toBeGreaterThanOrEqual(2),
-          { timeout: 10_000 },
-        );
       try {
-        if (transition === 'add after success') {
-          await waitForBuilds(built);
-          writeFileSync(misplaced, 'export {};');
-          await waitForBuilds(rejected);
-        } else {
-          await waitForBuilds(rejected);
-          rmSync(misplaced);
-          await waitForBuilds(built);
-        }
+        await server.listen();
+        const ready = async () => {
+          const response = await fetch(new URL('/ready', server.resolvedUrls!.local[0]));
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe('ready');
+        };
+        await ready();
+        const diagnostics = () =>
+          warn.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.includes('Directory middleware'));
+        expect(diagnostics()).toHaveLength(1);
+        expect(diagnostics()[0]).toContain('src/pages/admin/_middleware.ts');
+        expect(diagnostics()[0]).not.toMatch(/\.css|\.test\./);
+        writeFileSync(join(pages, '_middleware.mjs'), 'export {};');
+        await vi.waitFor(() =>
+          expect(diagnostics().some((message) => message.includes('_middleware.mjs'))).toBe(true),
+        );
+        await ready();
       } finally {
-        await killChild(child);
+        await server.close();
       }
     } finally {
+      cwd.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   },
-  30_000,
 );
+
+it('warns and finishes the next watch build after adding misplaced middleware', async () => {
+  const { root, pages } = createApp(true);
+  try {
+    writeFileSync(
+      join(root, 'vite.config.mts'),
+      "import { voidPlugin } from '../../../dist/index.mjs'; export default { plugins: [voidPlugin()] };",
+    );
+    writeFileSync(join(root, 'index.html'), '<!doctype html><title>Watch fixture</title>');
+    const child = spawnTestServer('vp', ['build', '--watch', '--configLoader', 'native'], {
+      cwd: root,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    const output = collectServerOutput(child);
+    try {
+      // The Node target builds SSR and client independently.
+      await vi.waitFor(
+        () => expect(output().match(/built in \d+ms\./g)?.length ?? 0).toBeGreaterThanOrEqual(2),
+        { timeout: 10_000 },
+      );
+      const before = output().length;
+      writeFileSync(join(pages, '_middleware.mts'), 'export {};');
+      await vi.waitFor(
+        () => {
+          const next = output().slice(before);
+          expect(next).toContain('src/pages/admin/_middleware.mts');
+          expect(next).toMatch(/built in \d+ms\./);
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      await killChild(child);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

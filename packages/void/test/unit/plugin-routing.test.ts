@@ -70,9 +70,10 @@ function resolveConfig(
   } as unknown as ResolvedConfig);
 }
 
-async function runBuildStart(plugin: RoutingPlugin): Promise<void> {
+async function runBuildStart(plugin: RoutingPlugin, warn = vi.fn()): Promise<void> {
   await (getHookHandler(plugin.buildStart) as () => Promise<void>).call({
     meta: { watchMode: false },
+    warn,
   } as never);
 }
 
@@ -153,10 +154,12 @@ describe('routingPlugin', () => {
     }
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'build');
-    await runBuildStart(plugin);
-
-    writeFileSync(join(root, 'src', 'pages', 'admin', '_middleware.prod.d.ts'), 'export {};');
-    await expect(runBuildStart(plugin)).rejects.toThrow('src/pages/admin/_middleware.prod.d.ts');
+    const warn = vi.fn();
+    await runBuildStart(plugin, warn);
+    expect(warn).not.toHaveBeenCalled();
+    writeFileSync(join(root, 'src', 'pages', 'admin', '_middleware.ts'), 'export {};');
+    await runBuildStart(plugin, warn);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('src/pages/admin/_middleware.ts'));
   });
 
   it('keeps prepare declarations identical with misplaced Pages middleware', async () => {
@@ -168,7 +171,7 @@ describe('routingPlugin', () => {
     await prepareProject(root);
     const typesPath = join(root, '.void', 'routes.d.ts');
     const prepared = readFileSync(typesPath);
-    writeFileSync(join(pageDir, '_middleware.prod.d.ts'), 'export {};');
+    writeFileSync(join(pageDir, '_middleware.ts'), 'export {};');
     await prepareProject(root);
     expect(readFileSync(typesPath)).toEqual(prepared);
   });

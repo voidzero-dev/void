@@ -57,6 +57,7 @@ import type {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
@@ -895,7 +896,7 @@ export function routingPlugin(
           }
           const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
           if (diagnostic) {
-            throw new Error(diagnostic);
+            this.warn(diagnostic);
           }
         }
         if (options.target && (scan?.websockets?.length ?? 0) > 0) {
@@ -1071,19 +1072,13 @@ export function routingPlugin(
       // Watch the source convention directories for file changes
       const watcher = devServer.watcher;
 
+      let previousPageMiddlewareWarning: string | undefined;
       function refreshPageMiddlewareDiagnostic() {
         const diagnostic = pageMiddlewareMessage();
-        if (diagnostic !== compileOptions.pageMiddlewareDiagnostic) {
-          compileOptions.pageMiddlewareDiagnostic = diagnostic;
+        if (diagnostic !== previousPageMiddlewareWarning) {
+          previousPageMiddlewareWarning = diagnostic;
           if (diagnostic) {
-            devServer.config.logger.error(diagnostic, { timestamp: true });
-          } else {
-            devServer.config.logger.info('Void Pages middleware error cleared.', {
-              timestamp: true,
-            });
-          }
-          for (const environment of Object.values(devServer.environments)) {
-            invalidateRouteModule(environment, true);
+            devServer.config.logger.warn(diagnostic, { timestamp: true });
           }
         }
       }
@@ -1120,11 +1115,10 @@ export function routingPlugin(
           invalidateSourceAnalysis(normalizedPath);
           if (
             isInDirectory(normalizedPath, normalizedPagesDir) &&
-            basename(normalizedPath).startsWith('_middleware.')
+            event !== 'change' &&
+            DIRECTORY_MIDDLEWARE_FILES.has(basename(normalizedPath))
           ) {
-            // A filename diagnostic must take effect even if another route cannot be scanned.
             refreshPageMiddlewareDiagnostic();
-            return;
           }
           if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
             return true;

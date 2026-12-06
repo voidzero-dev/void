@@ -53,8 +53,6 @@ export type CompileOptions = {
    * `x-void-dev-trigger`; every build uses the proxy token or build key.
    */
   dev?: boolean;
-  /** Misplaced Pages middleware reported by the dev app on requests. */
-  pageMiddlewareDiagnostic?: string;
   /**
    * Token for local dev manual trigger endpoints (`x-void-dev-trigger`).
    * Stable for a dev-server process so tooling can print paste-ready curl
@@ -283,7 +281,7 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, pageMiddlewareDiagnostic: options.pageMiddlewareDiagnostic })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts })});`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
