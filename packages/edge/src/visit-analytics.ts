@@ -76,6 +76,9 @@ const BOT_TOKENS: ReadonlyArray<BotToken> = [
   ['qwantbot', 'Qwantbot', 'search'],
   ['mojeekbot', 'MojeekBot', 'search'],
 
+  // Web archives. The dot in the name would cut a generic label short.
+  ['archive.org_bot', 'archive.org_bot', 'other'],
+
   // Link previews in social and chat apps.
   ['facebookexternalhit', 'Facebook', 'social'],
   ['facebookcatalog', 'Facebook', 'social'],
@@ -121,6 +124,7 @@ const BOT_TOKENS: ReadonlyArray<BotToken> = [
   ['freshping', 'Freshping', 'monitor'],
   ['hetrixtools', 'HetrixTools', 'monitor'],
   ['updown.io', 'updown.io', 'monitor'],
+  ['cloudflare-healthchecks', 'Cloudflare Health Checks', 'monitor'],
 
   // HTTP libraries, command-line clients and headless browsers.
   ['curl/', 'curl', 'tool'],
@@ -144,8 +148,14 @@ const BOT_TOKENS: ReadonlyArray<BotToken> = [
   ['insomnia', 'Insomnia', 'tool'],
   ['httpie', 'HTTPie', 'tool'],
   ['headlesschrome', 'HeadlessChrome', 'tool'],
+  // PageSpeed Insights and Lighthouse send a full Chrome UA with this suffix.
+  ['chrome-lighthouse', 'Lighthouse', 'tool'],
   ['phantomjs', 'PhantomJS', 'tool'],
 ];
+
+// Whole user agents that are too short to match with `includes()`. Node's
+// built-in fetch() sends just `node`.
+const EXACT_BOT_UAS: ReadonlyArray<BotToken> = [['node', 'Node.js', 'tool']];
 
 const GENERIC_BOT_WORDS: ReadonlyArray<string> = ['bot', 'crawl', 'spider', 'scraper', 'fetcher'];
 const MAX_GENERIC_LABEL = 40;
@@ -241,6 +251,11 @@ export function parseUserAgent(
 }
 
 function matchBot(original: string, lower: string): { label: string; group: VisitBotGroup } | null {
+  for (const [token, label, group] of EXACT_BOT_UAS) {
+    if (lower === token) {
+      return { label, group };
+    }
+  }
   for (const [token, label, group] of BOT_TOKENS) {
     if (lower.includes(token)) {
       return { label, group };

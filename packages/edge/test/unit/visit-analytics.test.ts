@@ -156,6 +156,23 @@ describe('parseUserAgent bots', () => {
       'monitor',
     ],
     ['Checkly/1.0 (https://www.checklyhq.com)', 'Checkly', 'monitor'],
+    [
+      'Mozilla/5.0 (compatible;Cloudflare-Healthchecks/1.0;+https://www.cloudflare.com/; healthcheck-id: 66151f529152a159)',
+      'Cloudflare Health Checks',
+      'monitor',
+    ],
+    ['node', 'Node.js', 'tool'],
+    ['Node', 'Node.js', 'tool'],
+    [
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Chrome-Lighthouse',
+      'Lighthouse',
+      'tool',
+    ],
+    [
+      'Mozilla/5.0 (compatible; archive.org_bot +http://archive.org/details/archive.org_bot)',
+      'archive.org_bot',
+      'other',
+    ],
     ['curl/8.7.1', 'curl', 'tool'],
     ['Wget/1.21.4', 'Wget', 'tool'],
     ['python-requests/2.32.3', 'python-requests', 'tool'],
@@ -314,6 +331,7 @@ describe('parseUserAgent browsers and devices', () => {
       'desktop',
     ],
     ['SomeCustomClient/1.0', 'Other', 'unknown'],
+    ['nodejs-client', 'Other', 'unknown'],
   ])('reads %s', (ua, browser, device) => {
     expect(parseUserAgent(ua)).toEqual({ device, browser, botLabel: '', group: '' });
   });
