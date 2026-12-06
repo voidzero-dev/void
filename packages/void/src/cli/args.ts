@@ -87,6 +87,9 @@ export function parseDeployArgs(
   }
 
   const dir = typeof parsed.values.dir === 'string' ? parsed.values.dir : undefined;
+  if (dir === '') {
+    throw new Error('deploy: --dir requires a directory path.');
+  }
   const spa = parsed.values.spa === true ? true : undefined;
   const skipBuild = parsed.values['skip-build'] === true ? true : undefined;
   const debug = parsed.values.debug === true ? true : undefined;
