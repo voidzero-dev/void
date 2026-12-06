@@ -129,6 +129,18 @@ describe('classifyPageView', () => {
     expect(classify(request(), html())).toMatchObject({ kind: 'nav', path: '/about' });
   });
 
+  it('does not count a client navigation answered with a Pages redirect', () => {
+    // fetchPages asks for redirects as a 200 and then fetches the target.
+    const request = page('/dashboard', {
+      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Redirect': 'manual' },
+    });
+    const response = new Response(null, {
+      status: 200,
+      headers: { 'X-VoidPages-Redirect': '302', Location: '/login' },
+    });
+    expect(classify(request, response)).toBeNull();
+  });
+
   it('does not count a dynamic X-VoidPages prefetch', () => {
     const request = page('/about', {
       headers: { 'X-VoidPages': 'true', Purpose: 'prefetch', Accept: 'application/json' },
@@ -167,9 +179,25 @@ describe('classifyPageView', () => {
     expect(staticPageDataPath(pathname)).toBeNull();
   });
 
-  it('does not count /_void/pages/*.json on a project that is not a Void app', () => {
-    expect(classify(page('/_void/pages/about.json'), json(), { type: 'static' })).toBeNull();
+  it('counts static page data of an output: "static" app deployed as static', () => {
+    const request = page('/_void/pages/about.json', {
+      headers: { 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors' },
+    });
+    expect(classify(request, json(), { type: 'static' })).toMatchObject({
+      kind: 'nav',
+      path: '/about',
+    });
+  });
+
+  it('does not count the X-VoidPages request a static deploy answers with HTML', () => {
+    // The client follows it with the page-data file, which is the counted view.
+    const request = page('/about', { headers: { 'X-VoidPages': 'true' } });
+    expect(classify(request, html(), { type: 'static' })).toBeNull();
+  });
+
+  it('does not count /_void/pages/*.json on SPA or framework projects', () => {
     expect(classify(page('/_void/pages/about.json'), json(), { type: 'spa' })).toBeNull();
+    expect(classify(page('/_void/pages/about.json'), json(), { type: 'framework' })).toBeNull();
   });
 
   it('does not count a static page-data prefetch', () => {
