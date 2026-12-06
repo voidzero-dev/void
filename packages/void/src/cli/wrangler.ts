@@ -1655,6 +1655,69 @@ export function readWranglerCustomDomains(root: string): WranglerCustomDomainUpd
   };
 }
 
+/** Zone route hosts, and route patterns whose host has a wildcard. */
+export type WranglerZoneRouteHosts = { hosts: Array<string>; wildcards: Array<string> };
+
+/**
+ * Hosts of the root config's zone routes (`example.com/*`, or `{ pattern, zone_name }`), which
+ * the user's own zone serves. Custom domains are left to {@link readWranglerCustomDomains}. A
+ * pattern whose host has a wildcard (`*.example.com/*`) names no single host, so it is returned
+ * in `wildcards` instead.
+ */
+export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts {
+  const configPath = discoverWranglerConfigPath(root);
+  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '{}';
+  const text = raw.startsWith(UTF8_BOM) ? raw.slice(UTF8_BOM.length) : raw;
+  const parsed = parseJsonc(text);
+  assertNoDuplicateMembers(text, configPath);
+  const patterns: Array<string> = [];
+  const listed: unknown = parsed.routes;
+  const routes: Array<unknown> = Array.isArray(listed) ? [...(listed as Array<unknown>)] : [];
+  if (parsed.route !== undefined) {
+    routes.unshift(parsed.route);
+  }
+  for (const route of routes) {
+    if (typeof route === 'string') {
+      patterns.push(route);
+    } else if (
+      isRecord(route) &&
+      route.custom_domain !== true &&
+      typeof route.pattern === 'string'
+    ) {
+      patterns.push(route.pattern);
+    }
+  }
+  const hosts = new Set<string>();
+  const wildcards: Array<string> = [];
+  for (const pattern of patterns) {
+    const host = routePatternHost(pattern);
+    if (host === '') {
+      continue;
+    }
+    if (host.includes('*')) {
+      wildcards.push(pattern);
+    } else {
+      hosts.add(host);
+    }
+  }
+  return { hosts: [...hosts], wildcards };
+}
+
+/** `https://Shop.Example.com:443/app/*` → `shop.example.com`. */
+function routePatternHost(pattern: string): string {
+  let rest = pattern.trim();
+  for (const scheme of ['https://', 'http://']) {
+    if (rest.toLowerCase().startsWith(scheme)) {
+      rest = rest.slice(scheme.length);
+      break;
+    }
+  }
+  const slash = rest.indexOf('/');
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  const colon = authority.indexOf(':');
+  return (colon === -1 ? authority : authority.slice(0, colon)).toLowerCase();
+}
+
 /**
  * Add or remove one Wrangler `custom_domain` route without rewriting unrelated
  * configuration. The returned domain list is the post-edit source of truth used

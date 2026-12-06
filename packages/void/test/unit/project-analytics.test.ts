@@ -299,8 +299,8 @@ describe('void project analytics', () => {
     writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    await expect(runProjectCommand(root, show)).rejects.toThrow(
-      '`void project analytics` does not support direct Cloudflare deploys yet.',
+    await expect(runProjectCommand(root, { ...show, range: '90d' })).rejects.toThrow(
+      'not available for direct Cloudflare deploys: Cloudflare keeps 31 days of zone analytics.',
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });

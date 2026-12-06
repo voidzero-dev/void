@@ -1,5 +1,7 @@
 import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { ProjectAnalyticsBody } from './analytics-api-types.ts';
+import type { CloudflareAnalyticsBody } from './analytics-cloudflare.ts';
+import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
 import type { ProjectAnalyticsArgs } from './project-args.ts';
 import { resolveTarget } from './project-security.ts';
@@ -13,10 +15,14 @@ const SIDE_LABEL_MAX = 32;
 const STACKED_LABEL_MIN = 12;
 const SPARK_BARS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-export async function runAnalyticsCommand(root: string, args: ProjectAnalyticsArgs): Promise<void> {
+export async function runAnalyticsCommand(
+  root: string,
+  args: ProjectAnalyticsArgs,
+  deps: CloudflareAnalyticsDeps = {},
+): Promise<void> {
   const platform = readDeploymentPlatform(root);
   if (platform === 'cloudflare') {
-    return runCloudflareAnalytics(args);
+    return runCloudflareAnalytics(root, args, deps);
   }
   if (platform === 'none') {
     throw new Error('project: Deployment is disabled. Run `void init` to choose a platform.');
@@ -24,11 +30,96 @@ export async function runAnalyticsCommand(root: string, args: ProjectAnalyticsAr
   return runHostedAnalytics(root, args);
 }
 
+/** Test seams for a direct Cloudflare deploy. */
+export interface CloudflareAnalyticsDeps {
+  runner?: CloudflareOperationRunner;
+  fetchImpl?: typeof fetch;
+  readBearer?: () => Promise<string | null>;
+  now?: () => Date;
+}
+
 /** A direct Cloudflare deploy has no Void platform to ask; its numbers live in the Cloudflare zone. */
-function runCloudflareAnalytics(_args: ProjectAnalyticsArgs): never {
-  throw new Error(
-    "project: `void project analytics` does not support direct Cloudflare deploys yet. Open your zone's Analytics page in the Cloudflare dashboard instead.",
-  );
+async function runCloudflareAnalytics(
+  root: string,
+  args: ProjectAnalyticsArgs,
+  deps: CloudflareAnalyticsDeps,
+): Promise<void> {
+  if (args.action !== 'show') {
+    throw new Error(
+      'project: No switch for direct Cloudflare deploys: Cloudflare zone analytics are always on.',
+    );
+  }
+  if (args.projectSlug) {
+    throw new Error('project: --project is not used with direct Cloudflare deploys.');
+  }
+  const { range } = args;
+  const { isCloudflareAnalyticsRange, readCloudflareAnalytics } =
+    await import('./analytics-cloudflare.ts');
+  if (!isCloudflareAnalyticsRange(range)) {
+    throw new Error(
+      `project: --range ${range} is not available for direct Cloudflare deploys: Cloudflare keeps 31 days of zone analytics. Use 24h, 7d or 30d.`,
+    );
+  }
+  const { resolveCloudflareOperationContext } = await import('./cloudflare-operations.ts');
+  const { readWranglerCustomDomains, readWranglerZoneRouteHosts } = await import('./wrangler.ts');
+  const context = resolveCloudflareOperationContext(root, deps.runner);
+  const routes = readWranglerZoneRouteHosts(root);
+  const body = await readCloudflareAnalytics({
+    ...context,
+    customDomains: readWranglerCustomDomains(root).domains.map((domain) => domain.pattern),
+    routeHosts: routes.hosts,
+    wildcardRoutes: routes.wildcards,
+    range,
+    host: args.host,
+    path: args.path,
+    traffic: args.traffic,
+    fetchImpl: deps.fetchImpl ?? fetch,
+    now: deps.now?.() ?? new Date(),
+    readBearer: deps.readBearer,
+  });
+  if (args.json) {
+    console.log(JSON.stringify(body));
+    return;
+  }
+  const lines = cloudflareAnalyticsLines(body, { columns: process.stdout.columns || 80 });
+  console.log(['', ...lines, ''].join('\n'));
+}
+
+/** The terminal view of zone analytics: the hosted layout, marked as page loads only. */
+export function cloudflareAnalyticsLines(
+  body: CloudflareAnalyticsBody,
+  options: { columns: number },
+): Array<string> {
+  const lines = analyticsLines(toRenderBody(body), { ...options, source: 'cloudflare' });
+  for (const entry of body.skipped) {
+    lines.push(dim(`Skipped ${cleanLine(entry.host)}: ${cleanLine(entry.reason)}.`));
+  }
+  lines.push(dim('Note: counts page loads only; numbers are not comparable with Void hosting.'));
+  return lines;
+}
+
+/** The hosted renderer's shape for a native body: no referrers, no client navigations. */
+function toRenderBody(body: CloudflareAnalyticsBody): ProjectAnalyticsBody {
+  return {
+    projectId: body.workerName,
+    range: body.range,
+    from: body.from,
+    to: body.to,
+    bucketSeconds: body.bucketSeconds,
+    estimated: true,
+    enabled: true,
+    pathsHidden: false,
+    hosts: body.hosts,
+    filter: body.filter,
+    totals: { ...body.totals, documentViews: body.totals.views, navViews: 0 },
+    series: body.series.map((point) => ({ ...point, botViews: 0 })),
+    bots: { labels: body.bots.labels, series: [] },
+    topPages: body.topPages,
+    referrers: null,
+    countries: body.countries,
+    devices: body.devices,
+    browsers: body.browsers,
+  };
 }
 
 async function runHostedAnalytics(root: string, args: ProjectAnalyticsArgs): Promise<void> {
@@ -60,12 +151,17 @@ export function settingMessage(slug: string, enabled: boolean): string {
 
 const number = (value: number) => Math.round(value).toLocaleString('en-US');
 
-/** The terminal view of one analytics reply. Every string a visitor can set goes through `cleanLine`. */
+/**
+ * The terminal view of one analytics reply. Every string a visitor can set goes through
+ * `cleanLine`. `source: 'cloudflare'` marks zone data: every count is an estimate, and
+ * `--traffic` can drop only the bots Cloudflare verified from the lists.
+ */
 export function analyticsLines(
   body: ProjectAnalyticsBody,
-  options: { columns: number },
+  options: { columns: number; source?: 'void' | 'cloudflare' },
 ): Array<string> {
   const columns = Math.max(options.columns, 20);
+  const zone = options.source === 'cloudflare';
   const lines: Array<string> = [];
   if (!body.enabled) {
     lines.push(
@@ -87,9 +183,10 @@ export function analyticsLines(
   }
   const { totals } = body;
   const approx = body.estimated ? '≈' : '';
-  lines.push(
-    `Views (${scope.join(', ')})  ${approx}${number(totals.views)}   human ${number(totals.humanViews)}   AI & bots ${number(totals.botViews)}`,
-  );
+  const split = zone
+    ? `human ${approx}${number(totals.humanViews)}   AI & bots ${approx}${number(totals.botViews)}   (Cloudflare zone data, page loads only)`
+    : `human ${number(totals.humanViews)}   AI & bots ${number(totals.botViews)}`;
+  lines.push(`Views (${scope.join(', ')})  ${approx}${number(totals.views)}   ${split}`);
   if (totals.views === 0) {
     lines.push(`No page views in the ${VISIT_RANGES[body.range].label.toLowerCase()}.`);
     return lines;
@@ -101,7 +198,15 @@ export function analyticsLines(
     ),
   );
 
-  if (body.filter.traffic !== 'human') {
+  if (zone && body.filter.traffic !== 'all') {
+    lines.push(
+      dim(
+        body.filter.traffic === 'bots'
+          ? 'The lists below count bots Cloudflare verified only.'
+          : 'The lists below leave out bots Cloudflare verified; other bots can still show.',
+      ),
+    );
+  } else if (body.filter.traffic !== 'human') {
     lines.push(
       dim(
         body.filter.traffic === 'bots'
