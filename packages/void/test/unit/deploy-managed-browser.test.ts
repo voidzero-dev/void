@@ -30,8 +30,14 @@ vi.mock('../../src/cli/deploy-managed-events.ts', async (original) => ({
 const browserConfig: VoidConfig = { cloudflare: { browser: { binding: 'BROWSER' } } };
 const imageRoute =
   'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
+const buildMarker = `node -e "require('node:fs').writeFileSync('built', '')"`;
 const requireBrowserRunSupport = vi.fn(async () => {});
 const requireFlagshipSupport = vi.fn(async () => {});
+const createPrerenderToken = vi.fn(async () => {
+  throw new Error('Prerender started before the Flagship check');
+});
+const getResources = vi.fn(async () => []);
+const provisionDatabase = vi.fn(async () => ({ ok: true }));
 let root: string;
 
 beforeEach(() => {
@@ -39,6 +45,9 @@ beforeEach(() => {
   upload.mockClear();
   requireBrowserRunSupport.mockReset();
   requireFlagshipSupport.mockReset();
+  createPrerenderToken.mockClear();
+  getResources.mockClear();
+  provisionDatabase.mockClear();
 });
 
 afterEach(() => {
@@ -67,6 +76,9 @@ async function deployedManifest(
     preflight: async () => ({ needed: [], skipped: 0 }),
     requireBrowserRunSupport,
     requireFlagshipSupport,
+    createPrerenderToken,
+    getResources,
+    provisionDatabase,
   } as unknown as PlatformClient;
   const project = { projectId: 'proj_test', slug: 'managed-browser' };
   if (kind === 'void') {
@@ -91,6 +103,23 @@ async function deployedManifest(
   expect(upload).toHaveBeenCalledOnce();
   return upload.mock.calls[0][0].manifest;
 }
+
+it('checks Flagship before building a hybrid static Worker with an API route and PostgreSQL', async () => {
+  requireFlagshipSupport.mockRejectedValue(new Error('Flagship is unavailable'));
+  await expect(
+    deployedManifest(
+      'void',
+      { output: 'static', database: 'pg', inference: { build: buildMarker } },
+      "import 'void/db'; import 'void/flags'; export const GET = () => new Response('ok');",
+      false,
+    ),
+  ).rejects.toThrow('Flagship is unavailable');
+  expect(existsSync(join(root, 'built'))).toBe(false);
+  expect(createPrerenderToken).not.toHaveBeenCalled();
+  expect(getResources).not.toHaveBeenCalled();
+  expect(provisionDatabase).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});
 
 // Browser Run requires manifest v6, so platforms that support only v3–v5 refuse the app.
 describe.each(['void', 'framework'] as const)('managed deployment of a %s app', (kind) => {
@@ -123,11 +152,10 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
 
   it('requires Flagship readiness before building a Worker that imports void/flags', async () => {
     requireFlagshipSupport.mockRejectedValue(new Error('Flagship is unavailable'));
-    const build = `node -e "require('node:fs').writeFileSync('built', '')"`;
     await expect(
       deployedManifest(
         kind,
-        { inference: { build } },
+        { inference: { build: buildMarker } },
         "import 'void/flags'; export const GET = () => 'ok';",
         false,
       ),
