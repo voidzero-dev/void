@@ -86,6 +86,8 @@ Generate a workflow for your saved target and package manager:
 void init --github
 ```
 
+A pnpm workflow uses the pnpm version in `package.json`. If there is none, it sets up the major version that installed your project, or the latest pnpm before the first install. Change `version` in the workflow when you move to another major.
+
 For Cloudflare, add `CLOUDFLARE_API_TOKEN` to your repository secrets. The token needs access to the account and products your app uses. PostgreSQL and MySQL apps also need `DATABASE_URL`.
 
 Follow the [Cloudflare CI setup](../integrations/cloudflare.md#deploying-from-ci) for Worker preview URLs and Cloudflare Access credentials.
