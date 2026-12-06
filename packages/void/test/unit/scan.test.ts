@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { toSlash } from 'pathslash';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { getNativeWorkerSourceFiles } from '../../src/application-analysis.ts';
@@ -445,7 +446,7 @@ export default () => {};`,
       'chat/index.dev.ws.ts': ['chat/_middleware.ts'],
     });
     expect(await getNativeWorkerSourceFiles(dev)).toContain(
-      join(TMP, 'routes/chat/_middleware.ts'),
+      toSlash(join(TMP, 'routes/chat/_middleware.ts')),
     );
     const prod = await scanRoutes(TMP, { environment: 'prod' });
     expect(prod.directoryMiddleware).toBeUndefined();
