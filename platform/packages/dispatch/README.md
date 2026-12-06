@@ -53,6 +53,8 @@ src/
   headers.ts      # Header rule application
   pattern.ts      # Shared path-pattern compiler (compilePattern, matchPattern, substituteParams)
   metering.ts     # Analytics Engine writes + usage queue events
+  page-view.ts    # Decides whether a request is a page view (classifyPageView)
+  analytics-setting.ts # Per-project analytics off switch, cached per isolate
   constants.ts
   env.ts
 test/unit/
@@ -65,6 +67,7 @@ test/unit/
   headers.test.ts
   pattern.test.ts
   metering.test.ts
+  page-view.test.ts
 ```
 
 ## Metering
@@ -78,6 +81,37 @@ Any request that resolves to a routing entry and is not suspended records:
 - response bytes
 - duration
 - slug/hostname
+
+Each request writes exactly **one** `void_requests` row; every usage query sums
+`double1` per row, so a second row would double-bill. A page view adds fields to
+that same row:
+
+| Slot      | Field                                                      | Notes                                              |
+| --------- | ---------------------------------------------------------- | -------------------------------------------------- |
+| index1    | project ID                                                 |                                                    |
+| blob1-6   | project ID, type, method, status, slug\|host, failure kind | every row                                          |
+| blob7     | view kind: `document` or `nav`                             | page views only                                    |
+| blob8     | path before any rewrite, no query, max 512 bytes           | `''` with `PLATFORM_RUNTIME_LOGS=minimal`          |
+| blob9     | request host, lowercase                                    | tells the platform host from the workers.dev alias |
+| blob10    | external referrer host, `www.` removed                     | `''` when direct, same host, or minimal mode       |
+| blob11    | country (`request.cf.country`)                             |                                                    |
+| blob12-15 | device, browser, bot label, bot group                      | from `@void/edge/visit-analytics`                  |
+| double1-3 | 1, response bytes, duration ms                             | every row                                          |
+| double4   | always 0                                                   | the proxy's browser time uses this slot            |
+| double5   | 1 for a page view                                          | old and non-view rows read as 0                    |
+
+Rows that are not page views keep the 6-blob, 3-double shape. `page-view.ts`
+counts a GET with a 2xx (not 204/206) or 304 response that is either an HTML
+document load or a Void Pages client navigation (`X-VoidPages: true`, or a
+`/_void/pages/*.json` page-data file mapped back to its page path). Prefetches
+(`Purpose`, `Sec-Purpose`, `X-Moz`, `X-Purpose`), previews and uptime
+monitors are not counted.
+
+The per-project off switch is the `project-analytics-off:<projectId>` ROUTING key
+(`projectAnalyticsOffKey`). Dispatch starts that read for GET requests right
+after routing resolves and caches the answer for 60 seconds per isolate. A read
+error counts as off. When the read is still pending at `meter()` time, the row
+is written from `ctx.waitUntil` instead; it is still the only row.
 
 Analytics Engine is the source for usage reporting. Dispatch also publishes
 lightweight usage events to `USAGE_QUEUE` when the routing entry includes a
@@ -135,4 +169,5 @@ Not cached:
 - `test/unit/headers.test.ts` — header rule application
 - `test/unit/hostname.test.ts` — slug extraction
 - `test/unit/metering.test.ts` — Analytics Engine payload shape and signed usage envelopes
+- `test/unit/page-view.test.ts` — which requests count as page views, path mapping and referrer hosts
 - `test/unit/platform-log.test.ts` — `void_logs` row shape, and lockstep with `packages/tail`'s script-name split
