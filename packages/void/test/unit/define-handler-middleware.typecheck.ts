@@ -79,10 +79,33 @@ describe('defineHandler with Hono validator middleware', () => {
     expectTypeOf(afterInline.__output).toEqualTypeOf<{ name: string }>();
   });
 
-  it('adds up what the middleware validate, as Hono does', () => {
+  it('uses the last declared output for each target', () => {
+    defineHandler(query, json, jsonId, (c) => {
+      expectTypeOf(c.req.valid('query')).toEqualTypeOf<{ page: number }>();
+      expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ id: number }>();
+      return null;
+    });
+  });
+
+  it('keeps both possible outputs when a wrapped validator may be skipped', () => {
+    const maybeReplace = defineMiddleware(enabled ? jsonId : passThrough);
+    defineHandler(json, maybeReplace, (c) => {
+      expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ name: string } | { id: number }>();
+      return null;
+    });
+  });
+
+  it('keeps a wrapped conditional validator usable in a Hono route', () => {
+    const middleware = defineMiddleware(enabled ? json : jsonId);
+    new Hono<CloudEnv>().post('/items', middleware, (c) => {
+      expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ name: string } | { id: number }>();
+      return c.text('OK');
+    });
+  });
+
+  it('uses the shape declared by the last middleware for a target', () => {
     type Item = { name: string; price: number };
     const item = validator('json', (value: unknown): Item => ({ name: String(value), price: 3 }));
-    // A guard that reads validated data names only the field it needs.
     const guard = createMiddleware<CloudEnv, string, { out: { json: { name: string } } }>(
       async (c, next) => {
         if (c.req.valid('json').name === 'blocked') {
@@ -93,7 +116,7 @@ describe('defineHandler with Hono validator middleware', () => {
     );
 
     defineHandler(item, guard, (c) => {
-      expectTypeOf(c.req.valid('json').price).toEqualTypeOf<number>();
+      expectTypeOf(c.req.valid('json')).toEqualTypeOf<{ name: string }>();
       return null;
     });
   });

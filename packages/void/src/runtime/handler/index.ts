@@ -177,15 +177,21 @@ type MiddlewareValidated<M> = M extends (c: infer C, next: Next) => unknown
       : V
     : HonoValidated
   : HonoValidated;
-// The handler's context after middleware. What the middleware validate adds
-// up, as in Hono's `app.post(path, ...middleware, handler)`. `keyof` of a union
-// keeps the targets that every branch of a conditional middleware validates.
-// Without a target, it is the plain CloudContext.
+type ValidatedTargets<V> = V extends unknown ? keyof V : never;
+type WrappedMiddleware<V extends HonoValidated> = [ValidatedTargets<V>] extends [never]
+  ? MiddlewareHandler<CloudEnv>
+  : MiddlewareHandler<CloudEnv, string, { out: V }>;
+// Hono replaces the value stored for a target each time a validator writes it.
+// Distribute over a conditional middleware so a branch can leave earlier data in place.
+type ApplyValidated<Previous, Latest> = Latest extends unknown
+  ? Omit<Previous, keyof Latest> & Latest
+  : never;
+// Only targets present in every branch are available to the handler.
 type HandlerContext<
   Middleware extends ReadonlyArray<unknown>,
   V = HonoValidated,
 > = Middleware extends readonly [infer M, ...infer Rest]
-  ? HandlerContext<Rest, V & MiddlewareValidated<M>>
+  ? HandlerContext<Rest, ApplyValidated<V, MiddlewareValidated<M>>>
   : [keyof V] extends [never]
     ? CloudContext
     : CloudContext<{ out: { [K in keyof V & string]: V[K] } }>;
@@ -459,9 +465,7 @@ export namespace defineHandler {
 // `M | MiddlewareFn` for the same reason as in defineHandler().
 export function defineMiddleware<M extends MiddlewareFn>(
   handler: M | MiddlewareFn,
-): [keyof MiddlewareValidated<M>] extends [never]
-  ? MiddlewareHandler<CloudEnv>
-  : MiddlewareHandler<CloudEnv, string, { out: MiddlewareValidated<M> }>;
+): WrappedMiddleware<MiddlewareValidated<M>>;
 export function defineMiddleware(handler: MiddlewareFn): MiddlewareFn {
   return handler;
 }

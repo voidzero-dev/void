@@ -168,6 +168,20 @@ describe('defineHandler', () => {
     expect(await res.json()).toEqual({ ok: true });
   });
 
+  it('returns the last validator result for a repeated target', async () => {
+    const route = defineHandler(
+      validator('query', (value) => ({ page: Number(value.page) })),
+      validator('query', (value) => ({ sort: String(value.sort) })),
+      (c) => c.req.valid('query'),
+    );
+    const app = new Hono().get(
+      '/search',
+      createHttpRouteHandler(async () => ({ GET: route }), 'GET'),
+    );
+    const res = await app.request('/search?page=2&sort=date');
+    expect(await res.json()).toEqual({ sort: 'date' });
+  });
+
   it('passes data from a Hono validator to the route handler', async () => {
     const handler = defineHandler(
       validator('json', (value: unknown, c) => {
