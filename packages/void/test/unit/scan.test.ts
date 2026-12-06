@@ -50,6 +50,16 @@ describe('scanRoutes', () => {
     }
   });
 
+  it('matches the exact directory middleware filename on every filesystem', async () => {
+    createFile('routes/tools/index.ts');
+    createFile('routes/tools/_Middleware.ts', 'export default () => 42;');
+    createFile('routes/admin/index.ts');
+    createFile('routes/admin/_middleware.ts', 'export default (_c, next) => next();');
+    expect((await scanRoutes(TMP)).directoryMiddleware?.chains).toEqual({
+      'admin/index.ts': ['admin/_middleware.ts'],
+    });
+  });
+
   it('finds directory middleware only for environment-active file ancestry', async () => {
     createFile('void.config.ts', 'export default { sourceDir: "app" };');
     const guard = 'export default (_c, next) => next();';

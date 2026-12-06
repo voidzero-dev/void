@@ -1,8 +1,7 @@
-import { statSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
+import { globSync } from 'tinyglobby';
 import type { ProjectPaths } from '../project-paths.ts';
-
-const GUARD_NAMES = ['_middleware.ts', '_middleware.mts', '_middleware.js', '_middleware.mjs'];
+import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
 
 export type DirectoryMiddlewareScan = {
   chains: Record<string, Array<string>>;
@@ -17,12 +16,11 @@ export function scanDirectoryMiddleware(
   let diagnostic: string | undefined;
   const lookup = (dir: string) => {
     if (!guards.has(dir)) {
-      const files = GUARD_NAMES.flatMap((name) => {
-        const file = join(dir, name);
-        return statSync(join(paths.routesDir, file), { throwIfNoEntry: false })?.isFile()
-          ? [file]
-          : [];
-      });
+      // Compare the directory entries themselves so casing is identical on every filesystem.
+      const files = globSync('_middleware.*', { cwd: join(paths.routesDir, dir) })
+        .filter((name) => DIRECTORY_MIDDLEWARE_FILES.has(name))
+        .sort()
+        .map((name) => join(dir, name));
       if (files.length > 1) {
         diagnostic ??= `routes: multiple directory middleware files: ${files
           .map((file) => paths.sourceRelative(`routes/${file}`))
