@@ -44,6 +44,13 @@ function isPrefetch(request: Request): boolean {
   );
 }
 
+/**
+ * Void Pages client navigations ask for redirects as a 200 that carries this
+ * header and a `Location`; the client then fetches the target, which is the
+ * view. A browser load of the same URL gets a real 30x, which is not counted.
+ */
+const PAGES_REDIRECT_HEADER = 'X-VoidPages-Redirect';
+
 function isCountedStatus(status: number): boolean {
   return status === 304 || (status >= 200 && status < 300 && status !== 204 && status !== 206);
 }
@@ -136,13 +143,18 @@ export function classifyPageView(
   if (isPrefetch(request)) {
     return null;
   }
-  if (!isCountedStatus(response.status)) {
+  if (!isCountedStatus(response.status) || response.headers.has(PAGES_REDIRECT_HEADER)) {
     return null;
   }
 
   let kind: PageViewKind;
   let path = pathname;
-  const pageDataPath = routing.type === 'void' ? staticPageDataPath(pathname) : null;
+  // Static page data comes from `output: "static"` apps, which deploy as
+  // `static` when nothing needs a Worker. Only a `void` app renders the
+  // X-VoidPages payload itself; a `static` deploy answers that request with
+  // the HTML file, and the client then fetches the page-data file.
+  const pageDataPath =
+    routing.type === 'void' || routing.type === 'static' ? staticPageDataPath(pathname) : null;
   if (pageDataPath !== null) {
     kind = 'nav';
     path = pageDataPath;

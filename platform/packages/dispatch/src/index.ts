@@ -857,7 +857,8 @@ const dispatcher = {
       // Exactly one row per request: billing sums every row. A page view only
       // adds fields to that row, and any failure here falls back to the plain row.
       let view: PageView | null = null;
-      if (analyticsSetting) {
+      // A project known to have analytics off skips the classify work.
+      if (analyticsSetting && analyticsSetting.enabled !== false) {
         try {
           view = classifyPageView(viewRequest, response, viewPathname, routing, {
             previewRoute,
