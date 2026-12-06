@@ -172,6 +172,7 @@ export function routingPlugin(
   api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
 } {
   let scan: ScanResult | null = null;
+  let directoryMiddleware: ScanResult['directoryMiddleware'];
   let routeEnvironment: RouteEnvironment = 'prod';
   let platformBuild = false;
   let previewing = false;
@@ -261,6 +262,7 @@ export function routingPlugin(
 
   async function rescan(refresh = false) {
     const analysis = options.getApplicationAnalysis(routeEnvironment, refresh);
+    directoryMiddleware = analysis.directoryMiddleware;
     const nextScan = (await completeApplicationAnalysis(analysis)).scan;
     const entries = validateSsrEntries(root, paths);
     scan = nextScan;
@@ -885,7 +887,12 @@ export function routingPlugin(
     buildStart() {
       return regenerateInOrder(async () => {
         generatedRouteInputs = undefined;
-        await rescan();
+        const watchBuild = !compileOptions.dev && this.meta.watchMode;
+        if (watchBuild && existsSync(routesDir)) {
+          // A new directory guard is not in the previous build's module graph.
+          this.addWatchFile(routesDir);
+        }
+        await rescan(watchBuild);
         if (!compileOptions.dev) {
           const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
           if (this.meta.watchMode && existsSync(pagesDir)) {
@@ -893,6 +900,9 @@ export function routingPlugin(
             for (const file of misplacedMiddleware) {
               this.addWatchFile(join(pagesDir, file));
             }
+          }
+          if (directoryMiddleware?.diagnostic) {
+            throw new Error(directoryMiddleware.diagnostic);
           }
           const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
           if (diagnostic) {
@@ -1041,7 +1051,7 @@ export function routingPlugin(
           await regenerateInOrder(() => rescan());
         }
         return compileRouteTable(
-          completedScan(),
+          { ...completedScan(), directoryMiddleware },
           routesDir,
           middlewareDir,
           jobsDir,
@@ -1130,8 +1140,15 @@ export function routingPlugin(
           // Re-scan and invalidate the virtual module in ALL environments.
           // The route table virtual module lives in the workerd environment,
           // not the client — so we must iterate all environments.
+          const guardChanged =
+            isInDirectory(normalizedPath, normalizedRoutesDir) &&
+            basename(normalizedPath).startsWith('_middleware.') &&
+            Object.values(directoryMiddleware?.chains ?? {}).some((chain) =>
+              chain.includes(relative(normalizedRoutesDir, normalizedPath)),
+            );
           const forceRegeneration =
             event !== 'change' ||
+            guardChanged ||
             authConfigChanged ||
             isPotentialEnvFilePath(normalizedPath) ||
             ssrEntryAbsPaths.has(normalizedPath);
@@ -1140,9 +1157,18 @@ export function routingPlugin(
             generatedRouteInputs = undefined;
           }
 
+          const previousDirectoryMiddleware = directoryMiddleware;
           try {
             await rescan(true);
           } catch (error) {
+            if (
+              guardChanged ||
+              !isDeepStrictEqual(previousDirectoryMiddleware, directoryMiddleware)
+            ) {
+              for (const environment of Object.values(devServer.environments)) {
+                invalidateRouteModule(environment, event !== 'change');
+              }
+            }
             // Keep the last good route table; the next change rescans.
             const message = error instanceof Error ? error.message : String(error);
             // An adapter's pages plugin rescans page adds, removals and .md saves

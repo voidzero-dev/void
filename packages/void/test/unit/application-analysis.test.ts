@@ -209,6 +209,23 @@ describe('shared application analysis', () => {
     expect(prod.websockets[0]?.className).toBe(dev.websockets[0]?.className);
   });
 
+  it('infers directory middleware bindings in both environments', () => {
+    const applicationRoot = root();
+    source(applicationRoot, 'app/routes/admin/index.dev.ts', 'export const GET = () => {};');
+    source(
+      applicationRoot,
+      'app/routes/admin/_middleware.ts',
+      'import { getSandbox } from "void/sandbox"; import { kv } from "void/kv"; export default (c, next) => { c.set("getSandbox", getSandbox); c.set("kv", kv); return next(); };',
+    );
+
+    const config: VoidConfig = { sourceDir: 'app' };
+    const dev = analyzeApplicationSync(applicationRoot, { config, environment: 'dev' });
+    const prod = analyzeApplicationSync(applicationRoot, { config, environment: 'prod' });
+    expect(dev.bindings).toMatchObject({ needsSandbox: true, needsKV: true });
+    expect(prod.routes).toEqual([]);
+    expect(prod.bindings).toMatchObject({ needsSandbox: true, needsKV: true });
+  });
+
   it('uses framework directories by default and honors custom directories without losing src helpers', () => {
     const applicationRoot = root();
     source(applicationRoot, 'package.json', JSON.stringify({ dependencies: { astro: '*' } }));

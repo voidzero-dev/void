@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { getNativeWorkerSourceFiles } from '../../src/application-analysis.ts';
 import { analyzeApplication } from '../../src/application-routing.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { readConfig } from '../../src/config.ts';
@@ -47,6 +48,64 @@ describe('scanRoutes', () => {
         'users/index.vue',
       ]);
     }
+  });
+
+  it('matches the exact directory middleware filename on every filesystem', async () => {
+    createFile('routes/tools/index.ts');
+    createFile('routes/tools/_Middleware.ts', 'export default () => 42;');
+    createFile('routes/admin/index.ts');
+    createFile('routes/admin/_middleware.ts', 'export default (_c, next) => next();');
+    expect((await scanRoutes(TMP)).directoryMiddleware?.chains).toEqual({
+      'admin/index.ts': ['admin/_middleware.ts'],
+    });
+  });
+
+  it('finds directory middleware only for environment-active file ancestry', async () => {
+    createFile('void.config.ts', 'export default { sourceDir: "app" };');
+    const guard = 'export default (_c, next) => next();';
+    for (const file of [
+      '_middleware.ts',
+      'admin/_middleware.mts',
+      'admin/(group)/[id]/_middleware.js',
+      '.well-known/_middleware.mjs',
+      'dev/_middleware.ts',
+      'dev/_middleware.mjs',
+      '_middleware.dev.ts',
+      '_middleware.tsx',
+    ]) {
+      createFile(`app/routes/${file}`, guard);
+    }
+    for (const endpoint of [
+      'admin.ts',
+      'admin/(group)/[id]/[...rest].ts',
+      '.well-known/status.ts',
+      'dev/only.dev.ts',
+    ]) {
+      createFile(`app/routes/${endpoint}`);
+    }
+
+    const prod = await scanRoutes(TMP, { environment: 'prod' });
+    expect(prod.directoryMiddleware).toEqual({
+      chains: {
+        'admin.ts': ['_middleware.ts'],
+        'admin/(group)/[id]/[...rest].ts': [
+          '_middleware.ts',
+          'admin/_middleware.mts',
+          'admin/(group)/[id]/_middleware.js',
+        ],
+        '.well-known/status.ts': ['_middleware.ts', '.well-known/_middleware.mjs'],
+      },
+    });
+    const dev = await scanRoutes(TMP, { environment: 'dev' });
+    expect(dev.directoryMiddleware?.diagnostic).toContain('app/routes/dev/_middleware.ts');
+    expect(dev.directoryMiddleware?.diagnostic).toContain('app/routes/dev/_middleware.mjs');
+    const paths = [TMP, 'app', 'routes'];
+    const declarations = (scan: Awaited<ReturnType<typeof scanRoutes>>) =>
+      generateRouteTypes(scan, join(...paths), join(TMP, '.void')).dts;
+    const previous = declarations(dev);
+    rmSync(join(...paths, 'dev', '_middleware.mjs'));
+    rmSync(join(...paths, 'dev', '_middleware.ts'));
+    expect(declarations(await scanRoutes(TMP, { environment: 'dev' }))).toBe(previous);
   });
 
   it('discovers route files with methods from exports', async () => {
@@ -375,6 +434,21 @@ export default () => {};`,
 
     expect(dev.websockets?.map((r) => r.filePath)).toEqual(['chat.dev.ws.ts']);
     expect(prod.websockets?.map((r) => r.filePath)).toEqual(['chat.prod.ws.ts']);
+  });
+
+  it('follows an environment-active WebSocket-only guard in the native optimizer', async () => {
+    createFile('routes/chat/index.dev.ws.ts', 'export default defineWebSocket({})');
+    createFile('routes/chat/_middleware.ts', 'export default (_c, next) => next();');
+    const config = readConfig(TMP);
+    const dev = await analyzeApplication(TMP, { config, environment: 'dev' });
+    expect(dev.scan.directoryMiddleware?.chains).toEqual({
+      'chat/index.dev.ws.ts': ['chat/_middleware.ts'],
+    });
+    expect(await getNativeWorkerSourceFiles(dev)).toContain(
+      join(TMP, 'routes/chat/_middleware.ts'),
+    );
+    const prod = await scanRoutes(TMP, { environment: 'prod' });
+    expect(prod.directoryMiddleware).toBeUndefined();
   });
 
   it('discovers all WebSocket route extensions separately from HTTP handlers', async () => {

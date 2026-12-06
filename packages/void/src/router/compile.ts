@@ -18,11 +18,19 @@ import type { ScanResult } from './scan.ts';
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
 const ROUTING_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
 
-function pushDefaultErrorPageHelpers(lines: Array<string>, options: CompileOptions): void {
+function pushDefaultErrorPageHelpers(
+  lines: Array<string>,
+  options: CompileOptions,
+  pages = true,
+): void {
   lines.push(
     `const __errorRenderer = __createErrorRenderer(${JSON.stringify({ dev: options.dev === true, projectRoot: options.projectRoot, homeDir: options.homeDir })});`,
-    'app.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError));',
   );
+  if (pages) {
+    lines.push(
+      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError));',
+    );
+  }
 }
 
 export type AuthCompileOptions = {
@@ -186,6 +194,24 @@ export function compileRouteTable(
   const lines: Array<string> = [];
   const auth = options.auth;
   const webSockets = scan.websockets ?? [];
+  const directoryDiagnostic = scan.directoryMiddleware?.diagnostic;
+  if (directoryDiagnostic && !options.dev) {
+    throw new Error(directoryDiagnostic);
+  }
+  const directory = directoryDiagnostic ? undefined : scan.directoryMiddleware;
+  const guardFiles = new Set(Object.values(directory?.chains ?? {}).flat());
+  const guardNames = new Map(Array.from(guardFiles, (file, i) => [file, `__directoryGuard${i}`]));
+  const wrapWithDirectoryMiddleware = (file: string, handler: string): string => {
+    const chain = directory?.chains[file];
+    if (!chain) {
+      return handler;
+    }
+    const guards = chain.map(
+      (guard) =>
+        `[${JSON.stringify(relative(options.projectRoot, `${routesDir}/${guard}`))}, ${guardNames.get(guard)}${options.dev ? '.default' : ''}]`,
+    );
+    return `__routingRuntime.directoryMiddleware([${guards.join(', ')}], ${handler}, __directoryNotFound)`;
+  };
   const managedDispatch =
     options.nodeTarget !== true && options.dev !== true && options.managedDispatch === true;
 
@@ -237,6 +263,11 @@ export function compileRouteTable(
     const mw = scan.middleware[i];
     lines.push(`import middleware${i} from ${JSON.stringify(`${middlewareDir}/${mw.filePath}`)};`);
   }
+  for (const [file, name] of guardNames) {
+    lines.push(
+      `import ${options.dev ? '* as ' : ''}${name} from ${JSON.stringify(`${routesDir}/${file}`)};`,
+    );
+  }
   for (let i = 0; i < webSockets.length; i++) {
     const route = webSockets[i];
     lines.push(`import websocket${i} from ${JSON.stringify(`${routesDir}/${route.filePath}`)};`);
@@ -281,7 +312,7 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic: directoryDiagnostic })});`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
@@ -345,13 +376,20 @@ export function compileRouteTable(
   // middleware run before the Durable Object receives the request. Register
   // them before HTTP routes to preserve WebSocket priority when both route
   // kinds share a path, while non-upgrade requests continue through normally.
+  if (webSockets.length > 0) {
+    lines.push(
+      'const __isWebSocketUpgrade = (c) => c.req.raw.headers.get("upgrade")?.toLowerCase() === "websocket";',
+    );
+  }
   for (let i = 0; i < webSockets.length; i++) {
     const route = webSockets[i];
+    const forward = `(c) => __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}])`;
     lines.push(
-      `app.all(${JSON.stringify(route.pattern)}, async (c, next) => {`,
-      `  if (c.req.raw.headers.get("upgrade")?.toLowerCase() !== "websocket") return next();`,
-      `  return __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}]);`,
-      '});',
+      `const __wsHandler${i} = ${wrapWithDirectoryMiddleware(route.filePath, forward)};`,
+      `app.all(${JSON.stringify(route.pattern)}, __markRouteHandler((c, next) => {`,
+      '  if (!__isWebSocketUpgrade(c)) return next();',
+      `  return __wsHandler${i}(c);`,
+      '}, __isWebSocketUpgrade));',
     );
   }
   if (webSockets.length > 0) {
@@ -385,17 +423,18 @@ export function compileRouteTable(
       );
     }
 
+    const handler = (method: string) => {
+      const unguarded = `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
+      const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
+      return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+    };
     if (route.methods.length === 0) {
       // No recognized HTTP exports — register as all()
-      lines.push(
-        `app.all(${JSON.stringify(route.pattern)}, __createHttpRouteHandler(${loaderName}, "default"));`,
-      );
+      lines.push(`app.all(${JSON.stringify(route.pattern)}, ${handler('default')});`);
     } else {
       for (const method of route.methods) {
         const honoMethod = method.toLowerCase();
-        lines.push(
-          `app.${honoMethod}(${JSON.stringify(route.pattern)}, __createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)}));`,
-        );
+        lines.push(`app.${honoMethod}(${JSON.stringify(route.pattern)}, ${handler(method)});`);
       }
     }
   }
@@ -454,6 +493,8 @@ export function compileRouteTable(
 
   // Pages mode — generate page route handlers
   const pageNames = createIdentifierNames();
+  const rootNotFound = pages && createBoundaryManifest(scan.pages).root;
+  const hasPageRoutes = pages && (scan.pages.pages.length > 0 || rootNotFound);
   if (
     pages &&
     (scan.pages.pages.length > 0 ||
@@ -462,6 +503,20 @@ export function compileRouteTable(
       ))
   ) {
     compilePageRoutes(lines, scan, pages, options, pageNames);
+  }
+  if (guardFiles.size) {
+    if (!hasPageRoutes) {
+      pushDefaultErrorPageHelpers(lines, options, false);
+    }
+    lines.push(
+      `import { renderDirectoryNotFound as __renderDirectoryNotFound } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `function __directoryNotFound(c) { return __renderDirectoryNotFound(c, __errorRenderer${rootNotFound ? ', __voidRootNotFound' : ''}); }`,
+    );
+  }
+  if (options.nodeTarget) {
+    lines.push(
+      `export { isDirectoryDenial as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    );
   }
 
   if (!pages || !createBoundaryManifest(scan.pages).root) {
@@ -474,7 +529,7 @@ export function compileRouteTable(
   // Pages handlers win for their methods; upgrades were forwarded above.
   for (let i = 0; i < webSockets.length; i++) {
     lines.push(
-      `app.all(${JSON.stringify(webSockets[i].pattern)}, __markRouteHandler((c) => __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}])));`,
+      `app.all(${JSON.stringify(webSockets[i].pattern)}, __markRouteHandler(__wsHandler${i}));`,
     );
   }
   if (webSockets.length > 0) {
@@ -1618,6 +1673,7 @@ import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('
   return `${staticImport}
 ${precompressedImport}import { fileURLToPath } from "node:url";
 import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes";
+export { __voidIsDirectoryDenial } from "virtual:void-routes";
 import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
 // dist/client, created on first use so a server that supplies its own ASSETS

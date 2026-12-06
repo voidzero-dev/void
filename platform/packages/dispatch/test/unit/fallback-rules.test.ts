@@ -587,6 +587,38 @@ describe('fallbackRules rewrite — WfP/framework branch', () => {
     expect(res.headers.get('X-Void-No-Match')).toBeNull();
   });
 
+  it('preserves marked and unmarked managed misses and a directory denial', async () => {
+    // Void's runtime needs the SDK's types, so Vitest loads this fixture at runtime.
+    const { createManagedFallbackWorker } = await vi.importActual<{
+      createManagedFallbackWorker(
+        pages: boolean,
+      ): (request: Request) => Response | Promise<Response>;
+    }>('../../../../../packages/void/test/fixtures/managed-fallback-worker.ts');
+    for (const { pages, path, calls, status } of [
+      { pages: true, path: '/missing', calls: 2, status: 200 },
+      { pages: false, path: '/missing', calls: 1, status: 404 },
+      { pages: true, path: '/private', calls: 1, status: 404 },
+    ]) {
+      const { env, workerFetch } = createWorkerEnv({
+        routing: {
+          workerName: 'middleware-test',
+          projectId: 'proj_1',
+          type: 'void',
+          fallbackRules: [{ source: '/*', destination: '/fallback', status: 200 }],
+        },
+        workerHandler: createManagedFallbackWorker(pages),
+      });
+      const response = await app.fetch(
+        new Request(`https://test.void.app${path}`),
+        env,
+        createCtx(),
+      );
+      expect(response.status).toBe(status);
+      expect(workerFetch).toHaveBeenCalledTimes(calls);
+      expect(response.headers.get('X-Void-No-Match')).toBeNull();
+    }
+  });
+
   it('preserves the request body across worker fallback re-dispatch on POST', async () => {
     // Regression: the first `worker.fetch(dispatchReq)` consumes the body
     // stream. Without cloning, the fallback re-dispatch would receive an
