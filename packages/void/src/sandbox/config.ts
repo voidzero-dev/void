@@ -42,7 +42,9 @@ export function isSandboxEnabled(config: VoidConfig): boolean {
 }
 
 function getDefaultSandboxImage(): string {
-  return fileURLToPath(new URL('../../sandbox.Dockerfile', import.meta.resolve('void/sandbox')));
+  // Docker reads this file from the installed package. The private import names it in
+  // package.json, so the path does not depend on where a built module sits in dist.
+  return fileURLToPath(import.meta.resolve('#self/sandbox.Dockerfile'));
 }
 
 function getDefaultSandboxPlatformImage(): string {
