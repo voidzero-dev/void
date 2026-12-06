@@ -1,5 +1,5 @@
 ---
-name: migrate-cloudflare-to-void
+name: migrate-vite-cloudflare-to-void
 description: Migrate an existing Vite app using @cloudflare/vite-plugin to Void while preserving its routes, bindings, and deployment identity.
 ---
 
