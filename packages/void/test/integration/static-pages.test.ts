@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
+import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
+import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
+import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
+import { readConfig } from '../../src/config.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
 import { collectPrerenderPaths } from '../../src/prerender.ts';
 
@@ -18,6 +22,81 @@ function removeWranglerConfig(root: string) {
   rmSync(join(root, 'wrangler.jsonc'), { force: true });
   rmSync(join(root, 'wrangler.json'), { force: true });
 }
+
+it('deploys prerendered flag values as a static site when Flagship is unavailable', async () => {
+  const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  removeWranglerConfig(root);
+  rmSync(join(root, 'pages/items'), { recursive: true });
+  const origin = 'http://127.0.0.1:8715';
+  vi.stubEnv('VOID_API_URL', origin);
+  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  savePlatformConnection({
+    accountId: null,
+    apiUrl: origin,
+    applicationDomain: 'apps.example.test',
+    displayName: 'Fixture platform',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: origin,
+  });
+  writeFileSync(
+    join(root, 'pages/about.server.ts'),
+    `import { defineHandler } from 'void';
+import { defineFlags } from 'void/flags';
+
+const flags = defineFlags({ message: false });
+export const loader = defineHandler(async () => ({
+  content: await flags.getBoolean('message') ? 'enabled' : 'declared fallback',
+}));
+`,
+  );
+  const requireFlagshipSupport = vi.fn(async () => {
+    throw new Error('Flagship is unavailable');
+  });
+  const finalizeDeploy = vi.fn(async function* (
+    _projectId: string,
+    payload: ManifestOnlyDeployPayload,
+  ) {
+    const url = 'https://static.test';
+    yield {
+      event: 'done' as const,
+      deployment: 'dep_static',
+      url,
+      urls: [url],
+      assets: Object.keys(payload.assetManifest).length,
+      workers: 0,
+    };
+  });
+  const client = {
+    createPrerenderToken: async () => 'fixture-prerender-token',
+    preflight: async (_projectId: string, assets: ManifestOnlyDeployPayload['assetManifest']) => ({
+      needed: [],
+      skipped: Object.keys(assets).length,
+    }),
+    requireFlagshipSupport,
+    finalizeDeploy,
+    getProjectSecurity: async () => null,
+  } as unknown as PlatformClient;
+
+  await runFullDeploy(root, { projectId: 'proj_static', slug: 'static' }, client, readConfig(root));
+
+  expect(requireFlagshipSupport).not.toHaveBeenCalled();
+  expect(finalizeDeploy).toHaveBeenCalledOnce();
+  const [, payload] = finalizeDeploy.mock.calls[0];
+  expect(payload.manifest).toMatchObject({ version: 3, type: 'static' });
+  expect(payload.manifest.bindings).toEqual({});
+  expect(payload.workerInput).toBeUndefined();
+  expect(payload.workerFiles).toBeUndefined();
+  expect(payload.assetManifest['/about.html']).toBeDefined();
+  const page = deserializePageData<{ props: { content: string } }>(
+    readFileSync(join(root, 'dist/client/_void/pages/about.json'), 'utf8'),
+  );
+  expect(page.props.content).toBe('declared fallback');
+});
 
 describe('playground/static-pages build (output: static)', () => {
   beforeAll(() => {

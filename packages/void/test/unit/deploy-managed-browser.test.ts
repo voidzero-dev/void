@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -123,14 +123,16 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
 
   it('requires Flagship readiness before building a Worker that imports void/flags', async () => {
     requireFlagshipSupport.mockRejectedValue(new Error('Flagship is unavailable'));
+    const build = `node -e "require('node:fs').writeFileSync('built', '')"`;
     await expect(
       deployedManifest(
         kind,
-        { inference: { build: 'node --version' } },
+        { inference: { build } },
         "import 'void/flags'; export const GET = () => 'ok';",
         false,
       ),
     ).rejects.toThrow('Flagship is unavailable');
+    expect(existsSync(join(root, 'built'))).toBe(false);
     expect(upload).not.toHaveBeenCalled();
   });
 

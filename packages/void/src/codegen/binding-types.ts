@@ -88,7 +88,7 @@ export function generateBindingTypes(
     bindings.set(bindingName, directive + field);
   }
   if (needsFlagship && !bindings.has(FLAGSHIP_BINDING)) {
-    bindings.set(FLAGSHIP_BINDING, '    "FLAGS": Flagship;');
+    bindings.set(FLAGSHIP_BINDING, '    "FLAGS"?: Flagship;');
   }
   if (bindings.size === 0) {
     return null;

@@ -90,6 +90,7 @@ export async function runFullDeploy(
     mode: 'full',
     framework: detected?.name,
   });
+  const isFrameworkMode = detected !== null && detected !== undefined;
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
   const preBuildBindings = analyzeApplicationSync(root, {
@@ -99,7 +100,12 @@ export async function runFullDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
-  if (!skipBuild && preBuildBindings.needsFlagship) {
+  // A native static build can ship only assets. Worker uploads check their final manifest.
+  if (
+    !skipBuild &&
+    preBuildBindings.needsFlagship &&
+    (isFrameworkMode || voidConfig.output !== 'static')
+  ) {
     await client.requireFlagshipSupport();
   }
 
@@ -157,9 +163,6 @@ export async function runFullDeploy(
       }
     }
   }
-
-  // Class A framework mode, detected by runDeploy.
-  const isFrameworkMode = detected !== null && detected !== undefined;
 
   // Managed static prerender is deliberately outside the Vite subprocess. The
   // build runs arbitrary project plugins with every platform credential

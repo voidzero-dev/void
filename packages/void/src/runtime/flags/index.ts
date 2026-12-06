@@ -60,7 +60,7 @@ type FlagReader<Key extends string> = {
 
 export function defineFlags<const Defaults extends Record<string, boolean>>(
   defaults: Defaults,
-): FlagReader<Extract<keyof Defaults, string>> {
+): FlagReader<`${Extract<keyof Defaults, string | number>}`> {
   const values = new Map<string, boolean>();
   for (const [key, value] of Object.entries(defaults)) {
     if (!isFlagshipFlagKey(key) || typeof value !== 'boolean') {

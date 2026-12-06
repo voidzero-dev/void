@@ -158,12 +158,12 @@ it('includes dev-only types in dev and prepare and filters them out of productio
   const bindings = join(root, '.void/bindings.d.ts');
   const types = join(root, '.void/tsconfig.json');
   run(root, cli, 'prepare');
-  expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS": Flagship;');
+  expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
   run(root, vite, 'build');
   expect(existsSync(bindings)).toBe(false);
   expect(JSON.parse(readFileSync(types, 'utf8')).files).not.toContain('bindings.d.ts');
   const dev = await serve(root, 'dev');
   expect(await (await fetch(dev.base)).text()).toBe('false:authored');
-  expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS": Flagship;');
+  expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
   expect(JSON.parse(readFileSync(types, 'utf8')).files).toContain('bindings.d.ts');
 });
