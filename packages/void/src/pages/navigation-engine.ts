@@ -373,9 +373,12 @@ function restoreScroll(
 
 /** Why a page-data request was made. Only a prefetch is marked; a visit sends no `Purpose`. */
 type FetchPurpose = 'prefetch';
-type StaticPageDataHeaders =
-  | { Accept: 'application/json' }
-  | { Accept: 'application/json'; Purpose: FetchPurpose };
+
+/**
+ * Sent on a page-data file fetch that follows an HTML answer to the same
+ * navigation, so the server counts that navigation once.
+ */
+const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 
 function getStaticPageDataUrl(url: string): string {
   const { pathname } = new URL(url || '/', window.location.origin);
@@ -661,6 +664,7 @@ export async function createPageNavigationEngine<Component>(
     fetchUrl: string,
     signal?: AbortSignal,
     purpose?: FetchPurpose,
+    followup = false,
   ): Promise<StaticPageDataResult | null> {
     const matchedId = matchStaticPageId(fetchUrl);
     if (!matchedId) {
@@ -668,10 +672,13 @@ export async function createPageNavigationEngine<Component>(
     }
 
     // A prefetch says so, as the dynamic page request does, so the server can tell
-    // it from a visit. The file and its cache key do not depend on this header.
-    const headers: StaticPageDataHeaders = purpose
-      ? { Accept: 'application/json', Purpose: purpose }
-      : { Accept: 'application/json' };
+    // it from a visit. A fetch after an HTML answer says so too: the server already
+    // saw that navigation. The file and its cache key do not depend on these headers.
+    const headers = {
+      Accept: 'application/json',
+      ...(purpose ? { Purpose: purpose } : {}),
+      ...(followup ? { [PAGE_DATA_FOLLOWUP_HEADER]: 'true' } : {}),
+    };
     try {
       const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), { headers, signal });
       if (pageDataResponse.ok) {
@@ -719,10 +726,10 @@ export async function createPageNavigationEngine<Component>(
       if (!pageData.deferredKeys) {
         return { pageData, resolvedDeferred: false };
       }
-      return loadStaticPageDataFile(fetchUrl, signal, purpose);
+      return loadStaticPageDataFile(fetchUrl, signal, purpose, true);
     }
 
-    const filePageData = await loadStaticPageDataFile(fetchUrl, signal, purpose);
+    const filePageData = await loadStaticPageDataFile(fetchUrl, signal, purpose, true);
     if (filePageData) {
       return filePageData;
     }

@@ -136,13 +136,32 @@ describe('classifyPageView', () => {
     expect(classify(request, pageData())).toMatchObject({ kind: 'nav', path: '/about' });
   });
 
-  it('does not count a client navigation answered without page data', () => {
-    // The client follows HTML or a reload answer with a page-data file fetch or a
-    // full page load, and that request is the counted view.
-    const request = () =>
-      page('/about', { headers: { 'X-VoidPages': 'true', Accept: 'application/json' } });
-    expect(classify(request(), html())).toBeNull();
-    expect(classify(request(), json())).toBeNull();
+  it('counts a client navigation answered with a static HTML page as nav', () => {
+    // The client reads the page data embedded in the HTML and makes no other request.
+    const request = page('/about', {
+      headers: { 'X-VoidPages': 'true', Accept: 'application/json' },
+    });
+    expect(classify(request, html())).toMatchObject({ kind: 'nav', path: '/about' });
+  });
+
+  it('does not count a client navigation answered with the stale-build reload', () => {
+    // The reload answer has no X-VoidPages header and no HTML; the full page load
+    // after it is the counted view.
+    const request = page('/about', { headers: { 'X-VoidPages': 'true' } });
+    const reload = new Response(null, {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+    expect(classify(request, reload)).toBeNull();
+    expect(classify(request, json())).toBeNull();
+  });
+
+  it('does not count a page-data file fetched after an HTML answer', () => {
+    const request = page('/_void/pages/about.json', {
+      headers: { 'X-VoidPages-Followup': 'true', Accept: 'application/json' },
+    });
+    expect(classify(request, json())).toBeNull();
+    expect(classify(request, json(), { type: 'static' })).toBeNull();
   });
 
   it('does not count a client navigation answered with a Pages redirect', () => {
@@ -205,10 +224,13 @@ describe('classifyPageView', () => {
     });
   });
 
-  it('does not count the X-VoidPages request a static deploy answers with HTML', () => {
-    // The client follows it with the page-data file, which is the counted view.
+  it('counts the X-VoidPages request a static deploy answers with HTML', () => {
+    // A follow-up page-data fetch carries X-VoidPages-Followup and is not counted.
     const request = page('/about', { headers: { 'X-VoidPages': 'true' } });
-    expect(classify(request, html(), { type: 'static' })).toBeNull();
+    expect(classify(request, html(), { type: 'static' })).toMatchObject({
+      kind: 'nav',
+      path: '/about',
+    });
   });
 
   it('does not count /_void/pages/*.json on SPA or framework projects', () => {

@@ -825,16 +825,19 @@ describe('createVoidRouter', () => {
         } else {
           await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
         }
+        const purpose = operation === 'prefetch' ? 'prefetch' : null;
+        // Only the page-data fetch after the HTML answer is a follow-up, so the
+        // server counts this navigation once, on the HTML answer.
         expect(
-          fetchMock.mock.calls.map(([input, init]) => [
-            input,
-            new Headers(init?.headers).get('Purpose'),
-          ]),
-        ).toEqual(
-          [...(fastPath ? ['/_void/pages/docs.json'] : []), '/docs', '/_void/pages/docs.json'].map(
-            (input) => [input, operation === 'prefetch' ? 'prefetch' : null],
-          ),
-        );
+          fetchMock.mock.calls.map(([input, init]) => {
+            const headers = new Headers(init?.headers);
+            return [input, headers.get('Purpose'), headers.get('X-VoidPages-Followup')];
+          }),
+        ).toEqual([
+          ...(fastPath ? [['/_void/pages/docs.json', purpose, null]] : []),
+          ['/docs', purpose, null],
+          ['/_void/pages/docs.json', purpose, 'true'],
+        ]);
       } finally {
         router.flushAll();
       }

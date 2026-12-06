@@ -49,6 +49,8 @@ function isPrefetch(request: Request): boolean {
  * header and a `Location`; the client then fetches the target, which is the
  * view. A browser load of the same URL gets a real 30x, which is not counted.
  */
+/** Set by the Pages client on a page-data fetch that follows an HTML answer. */
+const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 const PAGES_REDIRECT_HEADER = 'X-VoidPages-Redirect';
 
 function isCountedStatus(status: number): boolean {
@@ -150,22 +152,25 @@ export function classifyPageView(
   let kind: PageViewKind;
   let path = pathname;
   // Static page data comes from `output: "static"` apps, which deploy as
-  // `static` when nothing needs a Worker. Only a `void` app renders the
-  // X-VoidPages payload itself; a `static` deploy answers that request with
-  // the HTML file, and the client then fetches the page-data file.
-  const pageDataPath =
-    routing.type === 'void' || routing.type === 'static' ? staticPageDataPath(pathname) : null;
+  // `static` when nothing needs a Worker, or inside a `void` app.
+  const pagesApp = routing.type === 'void' || routing.type === 'static';
+  const pageDataPath = pagesApp ? staticPageDataPath(pathname) : null;
   if (pageDataPath !== null) {
+    // A page-data file fetched after an HTML answer belongs to a navigation
+    // that was already counted on that answer.
+    if (headerIs(request, PAGE_DATA_FOLLOWUP_HEADER, 'true')) {
+      return null;
+    }
     kind = 'nav';
     path = pageDataPath;
   } else if (
-    routing.type === 'void' &&
+    pagesApp &&
     headerIs(request, 'X-VoidPages', 'true') &&
-    response.headers.has('X-VoidPages')
+    (response.headers.has('X-VoidPages') || isHtmlResponse(response))
   ) {
-    // Only a page-data answer carries `X-VoidPages`. Without it (HTML, or the
-    // stale-build reload answer) the client follows up with a page-data file
-    // fetch or a full page load, and that request is the counted view.
+    // The client uses either answer: page data (marked `X-VoidPages`), or a
+    // static page whose HTML carries the page data. The stale-build reload
+    // answer is neither; the full page load after it is the counted view.
     kind = 'nav';
   } else if (!request.headers.has('X-VoidPages') && isDocumentRequest(request, response)) {
     kind = 'document';

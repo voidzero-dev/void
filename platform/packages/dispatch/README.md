@@ -102,11 +102,12 @@ that same row:
 
 Rows that are not page views keep the 6-blob, 3-double shape. `page-view.ts`
 counts a GET with a 2xx (not 204/206) or 304 response that is either an HTML
-document load or a Void Pages client navigation (an `X-VoidPages: true` request on a `void` app answered
-with page data, which carries `X-VoidPages`, or a `/_void/pages/*.json` page-data file on a `void` or `static`
-app, mapped back to its page path). Prefetches (`Purpose`, `Sec-Purpose`,
-`X-Moz`, `X-Purpose`), Pages redirects (`X-VoidPages-Redirect`), previews and
-uptime monitors are not counted.
+document load or a Void Pages client navigation on a `void` or `static` app:
+an `X-VoidPages: true` request answered with page data (marked `X-VoidPages`)
+or with a static HTML page, or a `/_void/pages/*.json` page-data file mapped back
+to its page path. Prefetches (`Purpose`, `Sec-Purpose`, `X-Moz`, `X-Purpose`),
+page-data fetches that follow an HTML answer (`X-VoidPages-Followup`), Pages
+redirects (`X-VoidPages-Redirect`), previews and uptime monitors are not counted.
 
 The per-project off switch is the `project-analytics-off:<projectId>` ROUTING key
 (`projectAnalyticsOffKey`). Dispatch starts that read for GET requests right
