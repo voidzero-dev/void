@@ -193,6 +193,55 @@ afterEach(() => {
 });
 
 describe('gen model', () => {
+  it.each([undefined, 'export const existing = 1;\n\n'])(
+    'can retry after project preparation fails with initial barrel %j',
+    async (barrel) => {
+      writePkg({ zod: '^4.0.0' });
+      mkdirSync(join(TMP, 'db'), { recursive: true });
+      if (barrel !== undefined) {
+        writeFileSync(join(TMP, 'db/schema.ts'), barrel);
+      }
+      mkdirSync(join(TMP, 'routes'), { recursive: true });
+      const health = join(TMP, 'routes/health.ts');
+      writeFileSync(health, 'export const HEAD = () => null;');
+      const args = parseGenArgs(['model', 'posts', 'title:string']);
+
+      await expect(runGenCommand(TMP, args)).rejects.toThrow(/HEAD/);
+      expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+      if (barrel === undefined) {
+        expect(existsSync(join(TMP, 'db/schema.ts'))).toBe(false);
+      } else {
+        expect(read('db/schema.ts')).toBe(barrel);
+      }
+      writeFileSync(health, 'export const GET = () => null;');
+      await runGenCommand(TMP, args);
+      expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+      expect(read('routes/api/posts/index.ts')).toContain('title');
+      expect(read('routes/api/posts/[id].ts')).toContain('export const GET');
+    },
+  );
+
+  it('preserves a concurrently scaffolded model when route creation fails', async () => {
+    writePkg({ zod: '^4.0.0' });
+    mkdirSync(join(TMP, 'routes/api'), { recursive: true });
+    const blocker = join(TMP, 'routes/api/posts');
+    writeFileSync(blocker, 'Keep this file');
+    const posts = parseGenArgs(['model', 'posts']);
+    const comments = parseGenArgs(['model', 'comments']);
+    const results = await Promise.allSettled([
+      runGenCommand(TMP, posts),
+      runGenCommand(TMP, comments),
+    ]);
+    expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled']);
+    expect(read('db/schema.ts')).toBe('export * from "./schema/comments";\n');
+    expect(read('db/schema/comments.ts')).toContain('export const comments');
+    expect(read('routes/api/posts')).toBe('Keep this file');
+    expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+    rmSync(blocker);
+    await runGenCommand(TMP, posts);
+    expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+  });
+
   it.each([
     { description: 'a missing collection route', sourceDir: '', hasRoute: false },
     { description: 'an existing collection route', sourceDir: 'src', hasRoute: true },
