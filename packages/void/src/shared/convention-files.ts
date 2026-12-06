@@ -4,6 +4,13 @@ import { ROUTE_EXTENSIONS } from './route-extensions.ts';
 
 const WELL_KNOWN_DIR = '.well-known';
 
+export const DIRECTORY_MIDDLEWARE_FILES: ReadonlySet<string> = new Set([
+  '_middleware.ts',
+  '_middleware.mts',
+  '_middleware.js',
+  '_middleware.mjs',
+]);
+
 /** Include the convention directory's .well-known files when it is inside the scan directory. */
 export function conventionFileGlobs(
   scanDir: string,

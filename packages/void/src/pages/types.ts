@@ -69,6 +69,7 @@ export type PageScanResult = {
   layouts: Array<LayoutDefinition>;
   namedLayouts: Array<NamedLayoutDefinition>;
   boundaries?: Array<PageBoundaryDefinition>;
+  misplacedMiddleware?: Array<string>;
 };
 
 export type PageBoundaryDefinition = {
