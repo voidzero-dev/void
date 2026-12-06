@@ -1,11 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import {
-  createErrorRenderer,
-  createPagesFallback,
-  createRoutingRuntime,
-  Hono,
-  renderDirectoryNotFound,
-} from '../../../../../packages/void/src/runtime/routing/index.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { SHARED_CACHE_POLICY_VERSION } from '../../src/isr.ts';
@@ -595,28 +588,17 @@ describe('fallbackRules rewrite — WfP/framework branch', () => {
   });
 
   it('preserves marked and unmarked managed misses and a directory denial', async () => {
-    const errors = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' });
+    // Void's runtime needs the SDK's types, so Vitest loads this fixture at runtime.
+    const { createManagedFallbackWorker } = await vi.importActual<{
+      createManagedFallbackWorker(
+        pages: boolean,
+      ): (request: Request) => Response | Promise<Response>;
+    }>('../../../../../packages/void/test/fixtures/managed-fallback-worker.ts');
     for (const { pages, path, calls, status } of [
       { pages: true, path: '/missing', calls: 2, status: 200 },
       { pages: false, path: '/missing', calls: 1, status: 404 },
       { pages: true, path: '/private', calls: 1, status: 404 },
     ]) {
-      const worker = new Hono();
-      const routing = createRoutingRuntime(worker, { managedDispatch: true });
-      worker.use(routing.contextMiddleware);
-      worker.get('/fallback', (c) => c.text('fallback'));
-      worker.get(
-        '/private',
-        routing.directoryMiddleware(
-          [['routes/_middleware.ts', (c) => c.notFound()]],
-          (c) => c.text('private'),
-          (c) => renderDirectoryNotFound(c, errors),
-        ),
-      );
-      if (pages) {
-        worker.notFound(createPagesFallback({ errors, routing }));
-      }
-
       const { env, workerFetch } = createWorkerEnv({
         routing: {
           workerName: 'middleware-test',
@@ -624,7 +606,7 @@ describe('fallbackRules rewrite — WfP/framework branch', () => {
           type: 'void',
           fallbackRules: [{ source: '/*', destination: '/fallback', status: 200 }],
         },
-        workerHandler: (request) => worker.fetch(request),
+        workerHandler: createManagedFallbackWorker(pages),
       });
       const response = await app.fetch(
         new Request(`https://test.void.app${path}`),
