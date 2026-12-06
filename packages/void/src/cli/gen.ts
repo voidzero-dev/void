@@ -405,6 +405,13 @@ export const GET = defineHandler.withValidator({
 // ---------------------------------------------------------------------------
 
 async function runModel(root: string, name: string, columns: Array<ColumnSpec>): Promise<void> {
+  const { parseSync } = await import('vite');
+  const binding = parseSync('model.ts', `export const ${name} = 0;`, { showSemanticErrors: true });
+  if (binding.errors.length > 0) {
+    throw new Error(
+      `gen: Model name '${name}' is reserved in TypeScript. Choose a different name.`,
+    );
+  }
   const validator = await resolveValidator(root);
 
   const dialect = getDatabaseDialect(readConfig(root));

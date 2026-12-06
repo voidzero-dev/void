@@ -1,6 +1,4 @@
 import { parseArgs } from 'node:util';
-import { parseSync } from 'vite';
-import { isRouteFile } from '../shared/convention-files.ts';
 import { GENERATED_MODEL_COLUMNS } from './model-columns.ts';
 import type { SubcommandDef } from './subcommand-prompt.ts';
 
@@ -80,15 +78,9 @@ function parseModelArgs(args: Array<string>): GenArgs {
       'gen: Model name must be lowercase alphanumeric with underscores and no leading digits.',
     );
   }
-  if (!isRouteFile(`api/${name}/index.ts`)) {
+  if (name.startsWith('_')) {
     throw new Error(
       `gen: Model name '${name}' starts with '_', which Void skips in route paths. Use a name starting with a letter.`,
-    );
-  }
-  const binding = parseSync('model.ts', `export const ${name} = 0;`, { showSemanticErrors: true });
-  if (binding.errors.length > 0) {
-    throw new Error(
-      `gen: Model name '${name}' is reserved in TypeScript. Choose a different name.`,
     );
   }
 

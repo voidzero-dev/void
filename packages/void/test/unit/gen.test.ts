@@ -194,6 +194,17 @@ afterEach(() => {
 });
 
 describe('gen model', () => {
+  it.each(['class', 'await', 'arguments'])(
+    'rejects reserved name %s before scaffolding',
+    async (name) => {
+      await expect(runGenCommand(TMP, parseGenArgs(['model', name]))).rejects.toThrow(
+        `Model name '${name}' is reserved in TypeScript.`,
+      );
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(existsSync(join(TMP, 'db'))).toBe(false);
+    },
+  );
+
   it.each([
     { name: 'text', database: 'd1', column: 'title:string' },
     { name: 'sql', database: 'd1', column: 'title:string' },

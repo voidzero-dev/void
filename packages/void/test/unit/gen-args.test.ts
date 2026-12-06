@@ -75,12 +75,6 @@ describe('parseGenArgs', () => {
       );
     });
 
-    it.each(['class', 'await', 'arguments'])('rejects the reserved model name %s', (name) => {
-      expect(() => parseGenArgs(['model', name])).toThrow(
-        `Model name '${name}' is reserved in TypeScript.`,
-      );
-    });
-
     it('rejects a model name that route discovery would skip', () => {
       expect(() => parseGenArgs(['model', '_posts'])).toThrow(
         "Model name '_posts' starts with '_', which Void skips in route paths.",
