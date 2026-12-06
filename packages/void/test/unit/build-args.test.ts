@@ -48,6 +48,13 @@ describe('parseBuildArgs', () => {
     expect(() => parseBuildArgs(['logs', '--project'])).toThrow('--project requires a value');
   });
 
+  it.each([
+    ['--output', '--follow', '--output'],
+    ['-p', '-f', '--project'],
+  ])('rejects %s with %s in place of its value', (option, nextFlag, name) => {
+    expect(() => parseBuildArgs(['logs', option, nextFlag])).toThrow(`${name} requires a value`);
+  });
+
   it('throws on an unknown flag', () => {
     expect(() => parseBuildArgs(['logs', '--nope'])).toThrow("Unexpected argument '--nope'");
   });
