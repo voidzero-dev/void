@@ -2,11 +2,9 @@ import pc from 'picocolors';
 
 const tag = pc.bold(pc.blue('[void]'));
 
-const timeFormat = new Intl.DateTimeFormat(undefined, {
-  hour: 'numeric',
-  minute: 'numeric',
-  second: 'numeric',
-});
+// Creating the formatter loads locale data. Builds import this module but usually never
+// log, so create it on first use.
+let timeFormat: Intl.DateTimeFormat | undefined;
 
 let showTimestamp = true;
 
@@ -18,6 +16,11 @@ function prefix(): string {
   if (!showTimestamp) {
     return tag;
   }
+  timeFormat ??= new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  });
   return `${pc.dim(timeFormat.format())} ${tag}`;
 }
 

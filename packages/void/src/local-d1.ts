@@ -25,6 +25,7 @@ type LocalD1PersistState = {
 export type LocalD1Target = {
   bindingName: string;
   databaseId: string;
+  migrationsTable: string;
   persistRoot: string;
   databasePath: string;
 };
@@ -70,7 +71,10 @@ export function configuredD1Databases(
   return rawDatabases as Array<Record<string, unknown>>;
 }
 
-function readConfiguredDatabaseId(root: string, bindingName: string): string | undefined {
+function readConfiguredDatabase(
+  root: string,
+  bindingName: string,
+): Record<string, unknown> | undefined {
   let rootConfig: ReturnType<typeof readRootWranglerConfig>;
   try {
     rootConfig = readRootWranglerConfig(root);
@@ -92,18 +96,7 @@ function readConfiguredDatabaseId(root: string, bindingName: string): string | u
         `${matches.length} times in ${configPath}.`,
     );
   }
-  const match = matches[0];
-  if (!match) {
-    return undefined;
-  }
-
-  // Wrangler and Miniflare use the preview ID for local development when one is present.
-  for (const value of [match.preview_database_id, match.database_id, match.binding]) {
-    if (typeof value === 'string' && value.length > 0) {
-      return value;
-    }
-  }
-  return undefined;
+  return matches[0];
 }
 
 function statePath(root: string): string {
@@ -203,11 +196,20 @@ export function resolveLocalD1Target(
   const persistRoot = isAbsolute(selectedPersistRoot)
     ? selectedPersistRoot
     : resolve(projectRoot, selectedPersistRoot);
-  const databaseId = readConfiguredDatabaseId(projectRoot, bindingName) ?? 'local';
+  const binding = readConfiguredDatabase(projectRoot, bindingName);
+  // Miniflare prefers the preview ID when one is set.
+  const databaseId =
+    [binding?.preview_database_id, binding?.database_id, binding?.binding].find(
+      (value): value is string => typeof value === 'string' && value.length > 0,
+    ) ?? 'local';
 
   return {
     bindingName,
     databaseId,
+    migrationsTable:
+      typeof binding?.migrations_table === 'string' && binding.migrations_table.length > 0
+        ? binding.migrations_table
+        : 'd1_migrations',
     persistRoot,
     databasePath: getMiniflareDatabasePath(persistRoot, databaseId),
   };

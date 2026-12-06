@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, dirname, relative } from 'pathslash';
 import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
@@ -7,10 +16,11 @@ import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
 import { collectMigrations, readJournal } from '../migrations/collect.ts';
 import { assertJournalCoherence } from '../migrations/validate.ts';
-import { readProjectPaths } from '../project-paths.ts';
+import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { GenArgs } from './gen-args.ts';
 import { log, select, isCancel, cancel } from './interactive-prompts.ts';
+import { GENERATED_MODEL_COLUMNS } from './model-columns.ts';
 import { printSuccess } from './output.ts';
 import { buildDrizzleKitSpawnEnv, drizzleKitBin } from './yarn-pnp.ts';
 
@@ -315,7 +325,7 @@ function generateIndexRoute(
     importLine,
     'import { defineHandler } from "void";',
     'import { db } from "void/db";',
-    `import { ${name} } from "@schema";`,
+    `import { ${name} as modelTable } from "@schema";`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -326,15 +336,15 @@ function generateIndexRoute(
     const values = columns.length > 0 ? `{ ${insertFields} }` : 'body';
     return `import { defineHandler } from "void";
 import { db } from "void/db";
-import { ${name} } from "@schema";
+import { ${name} as modelTable } from "@schema";
 
 export const GET = defineHandler(async () => {
-  return db.select().from(${name});
+  return db.select().from(modelTable);
 });
 
 export const POST = defineHandler(async (c) => {
   const body = await c.req.json();
-  await db.insert(${name}).values(${values});
+  await db.insert(modelTable).values(${values});
   return { created: true };
 });
 `;
@@ -344,27 +354,28 @@ export const POST = defineHandler(async (c) => {
   return `${imports}
 
 export const GET = defineHandler(async () => {
-  return db.select().from(${name});
+  return db.select().from(modelTable);
 });
 
 export const POST = defineHandler.withValidator({
   body: ${bodySchema},
 })(async (c, { body }) => {
-  await db.insert(${name}).values({ ${insertFields} });
+  await db.insert(modelTable).values({ ${insertFields} });
   return { created: true };
 });
 `;
 }
 
 function generateIdRoute(name: string, validator: Validator): string {
+  const idProperty = GENERATED_MODEL_COLUMNS.id.propertyName;
   if (validator === 'none') {
     return `import { defineHandler } from "void";
 import { db, eq } from "void/db";
-import { ${name} } from "@schema";
+import { ${name} as modelTable } from "@schema";
 
 export const GET = defineHandler(async (c) => {
   const id = c.req.param("id");
-  const [row] = await db.select().from(${name}).where(eq(${name}.id, Number(id)));
+  const [row] = await db.select().from(modelTable).where(eq(modelTable.${idProperty}, Number(id)));
 
   if (!row) {
     return new Response("Not found", { status: 404 });
@@ -383,12 +394,12 @@ export const GET = defineHandler(async (c) => {
   return `${importLine}
 import { defineHandler } from "void";
 import { db, eq } from "void/db";
-import { ${name} } from "@schema";
+import { ${name} as modelTable } from "@schema";
 
 export const GET = defineHandler.withValidator({
   params: ${paramsSchema},
 })(async (c, { params }) => {
-  const [row] = await db.select().from(${name}).where(eq(${name}.id, Number(params.id)));
+  const [row] = await db.select().from(modelTable).where(eq(modelTable.${idProperty}, Number(params.id)));
 
   if (!row) {
     return new Response("Not found", { status: 404 });
@@ -403,28 +414,45 @@ export const GET = defineHandler.withValidator({
 // ---------------------------------------------------------------------------
 
 async function runModel(root: string, name: string, columns: Array<ColumnSpec>): Promise<void> {
-  const validator = await resolveValidator(root);
+  const { parseSync } = await import('vite');
+  const binding = parseSync('model.ts', `export const ${name} = 0;`, { showSemanticErrors: true });
+  if (binding.errors.length > 0) {
+    throw new Error(
+      `gen: Model name '${name}' is reserved in TypeScript. Choose a different name.`,
+    );
+  }
 
-  const dialect = getDatabaseDialect(readConfig(root));
-  const paths = readProjectPaths(root);
-
+  const config = readConfig(root, { fsCache: false });
+  const paths = resolveProjectPaths(root, config);
   const schemaDir = paths.schemaDir;
   const barrelPath = paths.schemaFile;
   const modelPath = join(schemaDir, `${name}.ts`);
+  const modelFile = relative(root, modelPath);
+  const modelExistsMessage = `gen: Model '${name}' already exists at ${modelFile}. Edit the schema and update any affected routes.`;
+  if (lstatSync(modelPath, { throwIfNoEntry: false })) {
+    throw new Error(modelExistsMessage);
+  }
+
+  const validator = await resolveValidator(root);
+  const dialect = getDatabaseDialect(config);
 
   // 1. Generate Drizzle table definition
+  const { id, createdAt, updatedAt } = GENERATED_MODEL_COLUMNS;
   const colDefs = columns.map((col) => drizzleColumnDef(dialect, col));
-  const columnImports = drizzleImportsForColumns(dialect, columns).join(', ');
+  const columnBuilders = drizzleImportsForColumns(dialect, columns);
+  const columnImports = columnBuilders.join(', ');
+  const needsAlias = columnBuilders.includes(name) || (dialect === 'sqlite' && name === 'sql');
+  const tableDeclaration = needsAlias ? 'const modelTable' : `export const ${name}`;
   let content: string;
   if (dialect === 'postgresql') {
     content = [
       `import { pgTable, ${columnImports} } from "void/schema-pg";`,
       '',
-      `export const ${name} = pgTable("${name}", {`,
-      `  id: serial("id").primaryKey(),`,
+      `${tableDeclaration} = pgTable("${name}", {`,
+      `  ${id.propertyName}: serial("${id.columnName}").primaryKey(),`,
       ...colDefs,
-      `  createdAt: timestamp("created_at").notNull().defaultNow(),`,
-      `  updatedAt: timestamp("updated_at").notNull().defaultNow(),`,
+      `  ${createdAt.propertyName}: timestamp("${createdAt.columnName}").notNull().defaultNow(),`,
+      `  ${updatedAt.propertyName}: timestamp("${updatedAt.columnName}").notNull().defaultNow(),`,
       '});',
       '',
     ].join('\n');
@@ -432,11 +460,11 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
     content = [
       `import { mysqlTable, ${columnImports} } from "void/schema-mysql";`,
       '',
-      `export const ${name} = mysqlTable("${name}", {`,
-      `  id: int("id").autoincrement().primaryKey(),`,
+      `${tableDeclaration} = mysqlTable("${name}", {`,
+      `  ${id.propertyName}: int("${id.columnName}").autoincrement().primaryKey(),`,
       ...colDefs,
-      `  createdAt: timestamp("created_at").notNull().defaultNow(),`,
-      `  updatedAt: timestamp("updated_at").notNull().defaultNow(),`,
+      `  ${createdAt.propertyName}: timestamp("${createdAt.columnName}").notNull().defaultNow(),`,
+      `  ${updatedAt.propertyName}: timestamp("${updatedAt.columnName}").notNull().defaultNow(),`,
       '});',
       '',
     ].join('\n');
@@ -445,44 +473,86 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       `import { sqliteTable, ${columnImports} } from "void/schema-d1";`,
       `import { sql } from "void/db";`,
       '',
-      `export const ${name} = sqliteTable("${name}", {`,
-      `  id: integer("id").primaryKey({ autoIncrement: true }),`,
+      `${tableDeclaration} = sqliteTable("${name}", {`,
+      `  ${id.propertyName}: integer("${id.columnName}").primaryKey({ autoIncrement: true }),`,
       ...colDefs,
-      '  createdAt: text("created_at").notNull().default(sql`(datetime(\'now\'))`),',
-      '  updatedAt: text("updated_at").notNull().default(sql`(datetime(\'now\'))`),',
+      `  ${createdAt.propertyName}: text("${createdAt.columnName}").notNull().default(sql\`(datetime('now'))\`),`,
+      `  ${updatedAt.propertyName}: text("${updatedAt.columnName}").notNull().default(sql\`(datetime('now'))\`),`,
       '});',
       '',
     ].join('\n');
   }
-
-  mkdirSync(schemaDir, { recursive: true });
-  writeIfNotExists(modelPath, content);
-
-  // 2. Update or create barrel export
-  const exportLine = `export * from "./schema/${name}";`;
-  if (existsSync(barrelPath)) {
-    const existing = readFileSync(barrelPath, 'utf8');
-    if (!existing.includes(exportLine)) {
-      writeFileSync(barrelPath, existing.trimEnd() + '\n' + exportLine + '\n');
-    }
-  } else {
-    writeFileSync(barrelPath, exportLine + '\n');
+  if (needsAlias) {
+    content += `\nexport { modelTable as ${name} };\n`;
   }
 
-  // 3. Regenerate .void, including every file that .void/tsconfig.json lists
-  const { prepareProject } = await import('../codegen/prepare.ts');
-  await prepareProject(root);
+  mkdirSync(schemaDir, { recursive: true });
+  const exportLine = `export * from "./schema/${name}";\n`;
+  const routesDir = join(paths.routesDir, 'api', name);
+  const indexPath = join(routesDir, 'index.ts');
+  let createdIndex = false;
+  let createdModel = false;
+  let originalBarrel: string | undefined;
+  let appended = '';
+  // Different models share one barrel. A failed scaffold must not roll back another's export.
+  const { default: lockfile } = await import('proper-lockfile');
+  const release = await lockfile.lock(schemaDir, {
+    retries: { retries: 10, minTimeout: 50, maxTimeout: 1000 },
+  });
+  try {
+    try {
+      writeFileSync(modelPath, content, { flag: 'wx' });
+      createdModel = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error(modelExistsMessage, { cause: error });
+      }
+      throw error;
+    }
+    originalBarrel = existsSync(barrelPath) ? readFileSync(barrelPath, 'utf8') : undefined;
+    if (!originalBarrel?.includes(exportLine.trimEnd())) {
+      const separator = originalBarrel && !originalBarrel.endsWith('\n') ? '\n' : '';
+      appendFileSync(barrelPath, separator + exportLine);
+      appended = separator + exportLine;
+    }
 
-  log.step(`Created ${relative(root, modelPath)}`);
+    const { prepareProject } = await import('../codegen/prepare.ts');
+    await prepareProject(root);
+
+    createdIndex = writeIfNotExists(indexPath, generateIndexRoute(name, columns, validator));
+    writeIfNotExists(join(routesDir, '[id].ts'), generateIdRoute(name, validator));
+  } catch (error) {
+    if (createdIndex) {
+      rmSync(indexPath);
+    }
+    if (appended && existsSync(barrelPath)) {
+      const current = readFileSync(barrelPath, 'utf8');
+      if (current === (originalBarrel ?? '') + appended) {
+        if (originalBarrel === undefined) {
+          rmSync(barrelPath);
+        } else {
+          writeFileSync(barrelPath, originalBarrel);
+        }
+      } else {
+        // Preserve edits made to the barrel while project preparation was running.
+        const lines = current.split('\n');
+        const index = lines.indexOf(exportLine.trimEnd());
+        if (index !== -1) {
+          lines.splice(index, 1);
+          writeFileSync(barrelPath, lines.join('\n'));
+        }
+      }
+    }
+    if (createdModel && existsSync(modelPath) && readFileSync(modelPath, 'utf8') === content) {
+      rmSync(modelPath);
+    }
+    throw error;
+  } finally {
+    await release();
+  }
+
+  log.step(`Created ${modelFile}`);
   log.step(`Updated ${relative(root, barrelPath)}`);
-
-  // 4. Routes: routes/api/<name>/index.ts
-  const routeIndexPath = join(paths.routesDir, 'api', name, 'index.ts');
-  writeIfNotExists(routeIndexPath, generateIndexRoute(name, columns, validator));
-
-  // 5. Route: routes/api/<name>/[id].ts
-  const routeIdPath = join(paths.routesDir, 'api', name, '[id].ts');
-  writeIfNotExists(routeIdPath, generateIdRoute(name, validator));
 
   printSuccess('Model scaffolding complete. Run `void db push` to apply.');
 }
@@ -626,7 +696,7 @@ function runMigration(root: string, name: string): void {
 }
 
 function runRoute(root: string, routePath: string, methods: Array<string>): void {
-  const filePath = join(readProjectPaths(root).routesDir, routePath + '.ts');
+  const filePath = join(readProjectPaths(root).routesDir, `${routePath || 'index'}.ts`);
   const exports = methods
     .map((m) => {
       const upper = m.toUpperCase();

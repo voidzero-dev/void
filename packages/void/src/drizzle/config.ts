@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'pathslash';
+import { getPackageDir } from '../cli/agents.ts';
 import { getDatabaseCasing, readConfig } from '../config.ts';
 import { resolveProjectPaths } from '../project-paths.ts';
 import { discoverSchema, schemaSpecifier } from './discover.ts';
@@ -30,7 +31,7 @@ export function writeDrizzleConfig(
   root: string,
   dbPath: string,
   dialect: DrizzleDialect = 'sqlite',
-  options?: { additionalSchemas?: Array<string>; outDir?: string },
+  options?: { additionalSchemas?: Array<string>; outDir?: string; tablesFilter?: Array<string> },
 ): string {
   const projectConfig = readConfig(root);
   const paths = resolveProjectPaths(root, projectConfig);
@@ -55,6 +56,7 @@ export function writeDrizzleConfig(
     schema: schemaPaths.length === 1 ? schemaPaths[0] : schemaPaths,
     out: `./${relative(root, paths.migrationsDir)}`,
     migrations: { prefix: 'timestamp' },
+    ...(options?.tablesFilter ? { tablesFilter: options.tablesFilter } : {}),
     dbCredentials: { url: dbPath },
   };
 
@@ -86,7 +88,7 @@ export function withPrivateDrizzleConfig<T>(
   dbUrl: string,
   dialect: DrizzleDialect,
   run: (configPath: string) => T,
-  options?: { additionalSchemas?: Array<string> },
+  options?: { additionalSchemas?: Array<string>; tablesFilter?: Array<string> },
 ): T {
   removeProjectDrizzleConfigWithUrl(root);
   const dir = mkdtempSync(join(tmpdir(), 'void-drizzle-'));
@@ -95,7 +97,19 @@ export function withPrivateDrizzleConfig<T>(
     const configPath = writeDrizzleConfig(root, dbUrl, dialect, {
       additionalSchemas: options?.additionalSchemas,
       outDir: dir,
+      tablesFilter: options?.tablesFilter,
     });
+    if (dialect === 'sqlite' && options?.tablesFilter) {
+      // Kit loads this config after registering its TypeScript loader. Keep the input
+      // in this invocation's directory, since other db commands may run concurrently.
+      const helper = join(getPackageDir(), 'dist/drizzle/d1-push-config.mjs');
+      const entry = join(dir, 'drizzle.config.cjs');
+      writeFileSync(
+        entry,
+        `module.exports = require(${JSON.stringify(helper)}).d1PushConfig(require('./drizzle.config.json'));\n`,
+      );
+      return run(entry);
+    }
     return run(configPath);
   } finally {
     process.off('SIGINT', noop);

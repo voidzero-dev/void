@@ -8,6 +8,7 @@ export const LEGACY_CONFIG_FILE = 'void.json';
 export const TYPED_CONFIG_FILE = 'void.config.ts';
 
 export type LoadedVoidConfig = { source: string; value: unknown };
+export type VoidConfigLoadOptions = { fsCache?: boolean };
 
 /** The file to name in messages about a project's settings. Only legacy projects use JSON. */
 export function getConfigFileName(root: string): string {
@@ -16,7 +17,7 @@ export function getConfigFileName(root: string): string {
 
 /** Evaluate a TypeScript config without requiring Void to be installed in the target project. */
 // oxlint-disable-next-line quality/no-unknown-returns -- Callers validate the project's default export after loading it.
-export function loadTypedVoidConfigFile(path: string): unknown {
+export function loadTypedVoidConfigFile(path: string, options?: VoidConfigLoadOptions): unknown {
   const sourceEntry = fileURLToPath(new URL('./config-entry.ts', import.meta.url));
   const configEntry = existsSync(sourceEntry)
     ? sourceEntry
@@ -27,7 +28,10 @@ export function loadTypedVoidConfigFile(path: string): unknown {
   // config. It lives in the project's own node_modules, never in a shared temporary directory.
   const nodeModules = join(dirname(path), 'node_modules');
   const jiti = createJiti(import.meta.url, {
-    fsCache: existsSync(nodeModules) ? join(nodeModules, '.cache', 'void', 'config') : false,
+    fsCache:
+      options?.fsCache !== false && existsSync(nodeModules)
+        ? join(nodeModules, '.cache', 'void', 'config')
+        : false,
     moduleCache: false,
     interopDefault: false,
     alias: { 'void/config': configEntry },
@@ -40,7 +44,10 @@ export function loadTypedVoidConfigFile(path: string): unknown {
 }
 
 /** Load project-authored configuration before runtime validation. */
-export function loadVoidConfig(root: string): LoadedVoidConfig | null {
+export function loadVoidConfig(
+  root: string,
+  options?: VoidConfigLoadOptions,
+): LoadedVoidConfig | null {
   const typedPath = join(root, TYPED_CONFIG_FILE);
   const jsonPath = join(root, LEGACY_CONFIG_FILE);
   const hasTyped = existsSync(typedPath);
@@ -56,7 +63,7 @@ export function loadVoidConfig(root: string): LoadedVoidConfig | null {
 
   if (hasTyped) {
     try {
-      return { source: TYPED_CONFIG_FILE, value: loadTypedVoidConfigFile(typedPath) };
+      return { source: TYPED_CONFIG_FILE, value: loadTypedVoidConfigFile(typedPath, options) };
     } catch (error) {
       const base = `config: Could not load ${TYPED_CONFIG_FILE}: ${error instanceof Error ? error.message : String(error)}`;
       const hint = aliasHint(error, TYPED_CONFIG_FILE);

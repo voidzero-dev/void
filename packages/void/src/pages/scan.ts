@@ -19,6 +19,7 @@ import type {
   AstProgram,
   AstVariableDeclaration,
 } from '../shared/ast.ts';
+import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
 import { ROUTE_EXTENSIONS, ROUTE_EXTENSIONS_SET } from '../shared/route-extensions.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 import {
@@ -351,7 +352,12 @@ export function pageFileEnvironment(relativePath: string): RouteEnvironment | nu
 }
 
 export function scanMisplacedPageMiddleware(pagesDir: string): Array<string> {
-  return globSync('**/_middleware.*', { cwd: pagesDir, dot: true }).sort();
+  return globSync('**/_middleware.*', {
+    cwd: pagesDir,
+    ignore: ['**/_*/**/*'],
+  })
+    .filter((file) => DIRECTORY_MIDDLEWARE_FILES.has(basename(file)))
+    .sort();
 }
 
 export async function scanPages(root: string, options?: PageScanOptions): Promise<PageScanResult> {

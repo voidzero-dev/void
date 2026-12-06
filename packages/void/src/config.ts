@@ -5,6 +5,7 @@ import { VOID_AUTH_PROVIDERS, isVoidAuthProvider } from './auth/providers.ts';
 import type { VoidAuthProvider } from './auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from './cli/types.ts';
 import { loadVoidConfig } from './config-loader.ts';
+import type { VoidConfigLoadOptions } from './config-loader.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
@@ -429,8 +430,8 @@ const MIGRATION_ERRORS = {
 } satisfies Record<string, string>;
 
 /** Read and validate the project's typed config, with legacy JSON compatibility. */
-export function readConfig(root: string): VoidConfig {
-  const loaded = loadVoidConfig(root);
+export function readConfig(root: string, options?: VoidConfigLoadOptions): VoidConfig {
+  const loaded = loadVoidConfig(root, options);
   return loaded ? validateConfig(loaded.value, loaded.source) : {};
 }
 
