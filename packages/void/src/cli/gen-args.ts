@@ -134,6 +134,7 @@ function parseRouteArgs(args: Array<string>): GenArgs {
         );
       }
     }
+    methods = [...new Set(methods)];
   }
 
   // Strip leading slashes
