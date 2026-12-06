@@ -3,6 +3,11 @@ import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { getPackageDir } from './agents.ts';
+import type {
+  ProjectAnalyticsBody,
+  ProjectAnalyticsQuery,
+  ProjectAnalyticsSettingsBody,
+} from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
 import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
 import type { CliLogger } from './log-file.ts';
@@ -190,6 +195,30 @@ function securityApiError(error: PlatformApiError): Error {
   }
   const message = platformErrorMessage(parsed);
   if (message && [400, 409, 413, 422, 501, 503].includes(error.status)) {
+    error.message = message;
+  }
+  return error;
+}
+
+/**
+ * Turns a refused visit analytics route into the sentence the user should read. As for security
+ * routes, a 404 with no JSON body comes from a platform that predates analytics.
+ */
+function analyticsApiError(error: PlatformApiError): Error {
+  const parsed = parsePlatformErrorBody(error.body);
+  if (error.status === 404 && parsed === null) {
+    return new Error(
+      'project: This Void platform does not support visit analytics yet. Ask its administrator to upgrade with `void platform upgrade`.',
+      { cause: error },
+    );
+  }
+  if (error.status === 503 && parsed?.error === 'analytics unavailable') {
+    return new Error('project: Analytics is unavailable right now. Try again in a minute.', {
+      cause: error,
+    });
+  }
+  const message = platformErrorMessage(parsed);
+  if (message && [400, 503].includes(error.status)) {
     error.message = message;
   }
   return error;
@@ -2125,6 +2154,47 @@ export class PlatformClient {
       { permission: 'read' },
     );
     return json.data;
+  }
+
+  /** Page views of a project; any member with read access may call it. */
+  async getProjectAnalytics(
+    projectId: string,
+    query: ProjectAnalyticsQuery,
+  ): Promise<ProjectAnalyticsBody> {
+    const params = new URLSearchParams({ range: query.range, traffic: query.traffic });
+    if (query.host) {
+      params.set('host', query.host);
+    }
+    if (query.path) {
+      params.set('path', query.path);
+    }
+    return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
+      permission: 'read',
+    });
+  }
+
+  /** Turn page-view collection on or off; owners and project administrators may call it. */
+  async setProjectAnalytics(
+    projectId: string,
+    enabled: boolean,
+  ): Promise<ProjectAnalyticsSettingsBody> {
+    return this.analytics(`${projectId}/analytics/settings`, 'Failed to change analytics', {
+      method: 'PUT',
+      body: { enabled },
+      permission: 'settings',
+    });
+  }
+
+  private async analytics<T>(
+    path: string,
+    action: string,
+    options: { method?: string; body?: unknown; permission: ProjectPermission },
+  ): Promise<T> {
+    try {
+      return await this.json<T>(`${this.baseUrl}/projects/${path}`, action, options);
+    } catch (error) {
+      throw error instanceof PlatformApiError ? analyticsApiError(error) : error;
+    }
   }
 
   async listBuilds(projectId: string, limit = 20): Promise<Array<BuildSummary>> {

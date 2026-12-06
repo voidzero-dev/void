@@ -87,6 +87,11 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
       args.level || undefined,
     );
   }
+  if (args.subcommand === 'analytics') {
+    // Hosted and direct Cloudflare projects read different sources; analytics.ts picks one.
+    const { runAnalyticsCommand } = await import('./analytics.ts');
+    return runAnalyticsCommand(root, args);
+  }
   if (args.subcommand === 'requests') {
     if (cloudflare) {
       throw new Error(

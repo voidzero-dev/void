@@ -1,3 +1,6 @@
+import { isVisitRangeId } from '@void/edge/visit-analytics';
+import type { VisitRangeId } from '@void/edge/visit-analytics';
+import type { VisitTraffic } from './analytics-api-types.ts';
 import { parseSecurityArgs } from './project-security-args.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
 import type { SubcommandDef } from './subcommand-prompt.ts';
@@ -36,6 +39,11 @@ export const projectSubcommands: Array<SubcommandDef> = [
     description: 'Review security audit findings and settings',
   },
   { name: 'logs', description: 'Show runtime logs from the deployed project' },
+  {
+    name: 'analytics',
+    hint: 'on | off',
+    description: 'Show page views, top pages, referrers, and AI & bot traffic',
+  },
   { name: 'requests', description: 'Show request-level traffic (status, method, timing)' },
   {
     name: 'rollback',
@@ -145,12 +153,97 @@ function parseZeroTrustArgs(rest: Array<string>): ProjectZeroTrustArgs {
   };
 }
 
+export type ProjectAnalyticsArgs =
+  | {
+      subcommand: 'analytics';
+      action: 'show';
+      projectSlug: string;
+      range: VisitRangeId;
+      host: string;
+      path: string;
+      traffic: VisitTraffic;
+      json: boolean;
+    }
+  | { subcommand: 'analytics'; action: 'on' | 'off'; projectSlug: string; json: boolean };
+
+const ANALYTICS_USAGE =
+  'project: Usage: void project analytics [on|off] [--range 24h|7d|30d|90d] [--host <host>] [--path <path>] [--traffic human|bots|all] [--project <slug>] [--json].';
+const ANALYTICS_VALUE_FLAGS = new Set(['--range', '--host', '--path', '--traffic', '--project']);
+const ANALYTICS_READ_FLAGS = new Set(['--range', '--host', '--path', '--traffic']);
+
+function isVisitTraffic(value: string): value is VisitTraffic {
+  return value === 'human' || value === 'bots' || value === 'all';
+}
+
+function parseAnalyticsArgs(rest: Array<string>): ProjectAnalyticsArgs {
+  let action: 'show' | 'on' | 'off' = 'show';
+  const values = new Map<string, string>();
+  let json = false;
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index];
+    if (ANALYTICS_VALUE_FLAGS.has(arg)) {
+      const value = rest[++index];
+      // A path filter starts with "/", so only a missing value or another flag is refused.
+      if (value === undefined || value === '' || value.startsWith('-')) {
+        throw new Error(`project: ${arg} requires a value.`);
+      }
+      if (values.has(arg)) {
+        throw new Error(`project: Duplicate flag '${arg}'.`);
+      }
+      values.set(arg, value);
+    } else if (arg === '--json') {
+      if (json) {
+        throw new Error("project: Duplicate flag '--json'.");
+      }
+      json = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`project: Unknown flag '${arg}'.`);
+    } else if ((arg === 'on' || arg === 'off') && action === 'show') {
+      action = arg;
+    } else {
+      throw new Error(ANALYTICS_USAGE);
+    }
+  }
+  const projectSlug = values.get('--project') ?? '';
+  if (action !== 'show') {
+    for (const flag of values.keys()) {
+      if (ANALYTICS_READ_FLAGS.has(flag)) {
+        throw new Error(`project: ${flag} is not used with analytics ${action}.`);
+      }
+    }
+    return { subcommand: 'analytics', action, projectSlug, json };
+  }
+  const range = values.get('--range') ?? '7d';
+  if (!isVisitRangeId(range)) {
+    throw new Error(`project: Invalid --range '${range}'. Use one of 24h|7d|30d|90d.`);
+  }
+  const traffic = values.get('--traffic') ?? 'human';
+  if (!isVisitTraffic(traffic)) {
+    throw new Error(`project: Invalid --traffic '${traffic}'. Use one of human|bots|all.`);
+  }
+  const path = values.get('--path') ?? '';
+  if (path && !path.startsWith('/')) {
+    throw new Error(`project: Invalid --path '${path}'. A path starts with "/".`);
+  }
+  return {
+    subcommand: 'analytics',
+    action,
+    projectSlug,
+    range,
+    host: values.get('--host') ?? '',
+    path,
+    traffic,
+    json,
+  };
+}
+
 export type ProjectArgs =
   | { subcommand: 'status'; name: string }
   | { subcommand: 'link'; name: string }
   | { subcommand: 'list' }
   | ProjectZeroTrustArgs
   | ProjectSecurityArgs
+  | ProjectAnalyticsArgs
   | { subcommand: 'team'; action: '' }
   | {
       subcommand: 'team';
@@ -321,6 +414,10 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
     return { subcommand, filter, range, deployment, level };
   }
 
+  if (subcommand === 'analytics') {
+    return parseAnalyticsArgs(rest);
+  }
+
   if (subcommand === 'requests') {
     let status = '';
     let range = '1h';
@@ -429,7 +526,7 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
   }
 
   throw new Error(
-    'project: Usage: void project <status|link|list|team|token|zero-trust|security|logs|requests|rollback|preview|cancel|delete|purge-cache>.',
+    'project: Usage: void project <status|link|list|team|token|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.',
   );
 }
 
