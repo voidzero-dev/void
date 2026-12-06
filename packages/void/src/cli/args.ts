@@ -32,6 +32,9 @@ export function parseDeployArgs(
 
     if (message.includes('argument missing') || message.includes('argument is ambiguous')) {
       const optionMatch = message.match(/Option '(--[a-z-]+)/);
+      if (optionMatch?.[1] === '--dir') {
+        throw new Error('deploy: --dir requires a directory path.', { cause: error });
+      }
       if (optionMatch?.[1] === '--platform') {
         throw new Error("deploy: --platform requires a value ('cloudflare' or 'void').", {
           cause: error,
