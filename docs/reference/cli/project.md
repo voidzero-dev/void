@@ -252,6 +252,39 @@ void project requests --status 5xx
 void project requests --range 24h
 ```
 
+## `void project analytics` {#void-project-analytics}
+
+```
+void project analytics [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
+void project analytics <on|off> [--project <name>] [--json]
+```
+
+Show page views for a project hosted on a Void platform: total views with the human and AI & bot split, a trend line, top pages, referrers, countries, devices, browsers, and the bots that visited. See [Visit Analytics](/guide/analytics) for what counts as a page view.
+
+| Flag               | Purpose                                                                                                     | Default        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
+| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`           |
+| `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
+| `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
+| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
+| `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
+| `--json`           | Print the platform's JSON reply.                                                                            | off            |
+
+Counts are estimates and are marked with `≈`.
+
+`void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
+
+Examples:
+
+```
+void project analytics --range 30d
+void project analytics --traffic bots
+void project analytics --host shop.example.com --path /pricing
+void project analytics off
+```
+
+This command is hosted-only. It does not read analytics for direct Cloudflare targets.
+
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
 ```

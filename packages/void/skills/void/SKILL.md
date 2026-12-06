@@ -78,6 +78,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Project status, deployment history                      | `docs/reference/cli/project.md`                                                           |
 | Cache purging                                           | `docs/reference/cli/project.md`                                                           |
 | Project logs, runtime errors                            | `docs/reference/cli/project.md`                                                           |
+| Visit analytics, page views, AI & bot traffic           | `docs/guide/analytics.md`, `docs/reference/cli/project.md`                                |
 | Secrets management (put/sync/delete)                    | `docs/reference/cli/secrets.md`, `docs/guide/env-vars.md`                                 |
 | Typed env vars (`defineEnv`, `env.ts`)                  | `docs/guide/env-vars.md`                                                                  |
 | Custom domain setup                                     | `docs/reference/cli/domains.md`                                                           |
