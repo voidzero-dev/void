@@ -21,29 +21,29 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** Runs the built bin with `process.versions` replaced before any CLI module loads. */
-function runWithVersions(versions: Record<string, string> | null, args: Array<string>) {
-  const execArgv: Array<string> = [];
-  if (versions) {
-    const preload = join(root, `versions-${Object.values(versions).join('-')}.mjs`);
-    writeFileSync(
-      preload,
-      `Object.defineProperty(process, 'versions', {
-  value: { ...process.versions, ...${JSON.stringify(versions)} },
-});\n`,
-    );
-    execArgv.push('--import', pathToFileURL(preload).href);
-  }
-  return spawnSync(process.execPath, [...execArgv, CLI_ENTRY, ...args], {
-    cwd: root,
-    encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
-  });
+function runVersion(preloadSource: string) {
+  const preload = join(root, 'preload.mjs');
+  writeFileSync(preload, preloadSource);
+  return spawnSync(
+    process.execPath,
+    ['--import', pathToFileURL(preload).href, CLI_ENTRY, '--version'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
+    },
+  );
+}
+
+function runWithVersions(versions: Record<string, string>) {
+  return runVersion(`Object.defineProperty(process, 'versions', {
+    value: { ...process.versions, ...${JSON.stringify(versions)} },
+  });`);
 }
 
 describe('void runtime check (built bin)', () => {
   it('stops on an unsupported Node before the CLI loads', () => {
-    const result = runWithVersions({ node: '22.23.4' }, ['--version']);
+    const result = runWithVersions({ node: '22.23.4' });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toBe(
@@ -57,15 +57,21 @@ describe('void runtime check (built bin)', () => {
   });
 
   it('stops on Bun below the minimum', () => {
-    const result = runWithVersions({ bun: '1.3.14', node: '24.3.0' }, ['--version']);
+    const result = runWithVersions({ bun: '1.3.14', node: '24.3.0' });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('void: Bun 1.4.0 or later is required. Found Bun 1.3.14');
     expect(result.stdout).toBe('');
   });
 
-  it('hands off to the CLI on a supported runtime', () => {
-    const result = runWithVersions(null, ['--version']);
+  it('prints the version without loading Vite', () => {
+    const result = runVersion(`import { registerHooks } from 'node:module';
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === 'vite') throw new Error('Loading Vite for --version');
+          return nextResolve(specifier, context);
+        },
+      });`);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe(VERSION);
