@@ -1512,27 +1512,8 @@ const projectVoidRunner: Record<ProjectState['packageManager'], string> = {
   bun: 'bunx void',
 };
 
-/**
- * The pnpm version for the `pnpm/action-setup` step, or undefined when
- * package.json declares one. The action stops without a version, and also when
- * its `version` input differs from `packageManager`.
- *
- * Otherwise this is the major of the pnpm that installed the project, which
- * pnpm records in `node_modules/.modules.yaml` as YAML or JSON. The lockfile
- * needs that major: pnpm 11 and later refuse a locked package published within
- * the last day, and pnpm 10 locks such packages.
- */
-function resolveWorkflowPnpmVersion(root: string): string | undefined {
-  const pkg = readPackageJson(root);
-  const pinned = pkg?.packageManager;
-  if (typeof pinned === 'string' && pinned.startsWith('pnpm@')) {
-    return undefined;
-  }
-  // The action reads only the object form, and only with a version.
-  const declared = asRecord(asRecord(pkg?.devEngines)?.packageManager);
-  if (declared?.name === 'pnpm' && typeof declared.version === 'string' && declared.version) {
-    return undefined;
-  }
+/** Use the major that wrote the lockfile when the checked-out project has no pnpm pin. */
+function getPnpmFallback(root: string): string {
   try {
     const modules = readFileSync(join(root, 'node_modules', '.modules.yaml'), 'utf8');
     const major = /^[ \t]*"?packageManager"?:[ \t]*"?pnpm@(\d+)\./m.exec(modules)?.[1];
@@ -1545,15 +1526,6 @@ function resolveWorkflowPnpmVersion(root: string): string | undefined {
   return 'latest';
 }
 
-/** The `pnpm/action-setup` step, indented to match the templates below. */
-function getPnpmSetupStep(version: string | undefined): string {
-  const step = '      - uses: pnpm/action-setup@v6';
-  return version ? `${step}\n        with:\n          version: ${version}` : step;
-}
-
-/** The step that `getPnpmSetupStep` returns, with or without a version. */
-const PNPM_SETUP_STEP = /^ {6}- uses: pnpm\/action-setup@v6(?:\n {8}with:\n {10}version: .+)?$/m;
-
 // Per-package-manager install + setup steps. `void deploy` always runs through
 // the package-manager-appropriate runner in the deploy step below.
 function getWorkflowSetupSteps(root: string, pm: ProjectState['packageManager']) {
@@ -1561,7 +1533,22 @@ function getWorkflowSetupSteps(root: string, pm: ProjectState['packageManager'])
   switch (pm) {
     case 'pnpm':
       return {
-        setup: `${getPnpmSetupStep(resolveWorkflowPnpmVersion(root))}
+        setup: `      - name: Select pnpm version
+        id: pnpm
+        shell: node {0}
+        env:
+          PNPM_FALLBACK: '${getPnpmFallback(root)}'
+        run: |
+          const { readFileSync, appendFileSync } = require('node:fs');
+          const { packageManager, devEngines } = JSON.parse(readFileSync('package.json', 'utf8'));
+          const manager = devEngines?.packageManager;
+          const pinned = typeof packageManager === 'string' && packageManager.startsWith('pnpm@');
+          if (!pinned && !(manager?.name === 'pnpm' && manager.version)) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + process.env.PNPM_FALLBACK + '\\n');
+          }
+      - uses: pnpm/action-setup@v6
+        with:
+          version: \${{ steps.pnpm.outputs.version }}
       - uses: actions/setup-node@v6
         with:
           ${nodeVersion}
@@ -1760,8 +1747,9 @@ function patchWorkflowPnpmVersion(root: string): void {
     return;
   }
   const yaml = readFileSync(workflowPath, 'utf8');
-  const patched = yaml.replace(PNPM_SETUP_STEP, () =>
-    getPnpmSetupStep(resolveWorkflowPnpmVersion(root)),
+  const patched = yaml.replace(
+    /^ {10}PNPM_FALLBACK: '(?:latest|\d+)'$/m,
+    `          PNPM_FALLBACK: '${getPnpmFallback(root)}'`,
   );
   if (patched !== yaml) {
     writeFileSync(workflowPath, patched);
@@ -3086,7 +3074,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     const duration = await installProjectDependencies(root, install, report);
     report.done(`Installed dependencies in ${formatDuration(duration)}`);
     // The workflow was written before this install, which decides its pnpm version.
-    if (workflowCreated) {
+    if (workflowCreated && state.packageManager === 'pnpm') {
       patchWorkflowPnpmVersion(root);
     }
   } else if (packageDependencyRemoved && !workspaceSubpackageSkip) {

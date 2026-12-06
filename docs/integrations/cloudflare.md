@@ -244,7 +244,7 @@ jobs:
         run: pnpm exec void project preview delete "$PREVIEW" --platform cloudflare
 ```
 
-Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yarn or Bun? Use the setup steps that `void init --github` writes. If `package.json` sets no pnpm version, `pnpm/action-setup` fails without a `version` input; copy the one that `void init --github` writes. If an earlier job builds the site, download its output and add `--skip-build`. Preview URLs are public; see [`void deploy --preview`](../reference/cli/deploy.md#void-deploy-preview) for the JSON output, naming rules and limits.
+Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yarn or Bun? Use the setup steps that `void init --github` writes. If `package.json` sets no pnpm version, copy both pnpm setup steps from the workflow that `void init --github` generates. If an earlier job builds the site, download its output and add `--skip-build`. Preview URLs are public; see [`void deploy --preview`](../reference/cli/deploy.md#void-deploy-preview) for the JSON output, naming rules and limits.
 
 ### Databases and secrets
 

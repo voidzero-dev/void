@@ -17,6 +17,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { isRecord } from '@void/deploy-core';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { parse as parseYaml } from 'yaml';
 import { InitReport } from '../../src/cli/init-report.ts';
 import {
   detectProjectState,
@@ -1215,44 +1216,62 @@ describe('GitHub Actions deployment workflows', () => {
         writeFileSync(join(root, 'node_modules', '.modules.yaml'), modules);
       }
       expect(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')).toContain(
-        '      - uses: actions/checkout@v6\n' +
-          '      - uses: pnpm/action-setup@v6\n' +
-          '        with:\n' +
-          `          version: ${version}\n` +
-          '      - uses: actions/setup-node@v6\n',
+        `          PNPM_FALLBACK: '${version}'\n`,
       );
     });
   });
 
-  it.each([
-    ['packageManager', { packageManager: 'pnpm@12.26.0' }],
-    ['packageManager with a hash', { packageManager: 'pnpm@12.26.0+sha512.0123abcd' }],
-    [
-      'devEngines.packageManager',
-      { devEngines: { packageManager: { name: 'pnpm', version: '^12.0.0', onFail: 'download' } } },
-    ],
-  ])('leaves the pnpm version to %s in package.json', (_name, pkg) => {
+  it('uses a fallback only while the checked-out manifest has no pnpm version', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process');
     withTempDir((root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-      // pnpm/action-setup rejects a version input that differs from packageManager.
-      mkdirSync(join(root, 'node_modules'));
-      writeFileSync(join(root, 'node_modules', '.modules.yaml'), 'packageManager: pnpm@10.28.0\n');
-      expect(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')).toContain(
-        '      - uses: pnpm/action-setup@v6\n      - uses: actions/setup-node@v6\n',
+      const manifest = join(root, 'package.json');
+      writeFileSync(manifest, '{"type":"module"}');
+      const workflow = parseYaml(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')) as {
+        jobs: {
+          deploy: {
+            steps: Array<{
+              id?: string;
+              uses?: string;
+              shell?: string;
+              run?: string;
+              env?: Record<string, string>;
+              with?: { version?: string };
+            }>;
+          };
+        };
+      };
+      const steps = workflow.jobs.deploy.steps;
+      const select = steps.find((step) => step.id === 'pnpm');
+      expect(select?.shell).toBe('node {0}');
+      expect(steps.find((step) => step.uses === 'pnpm/action-setup@v6')?.with?.version).toBe(
+        '${{ steps.pnpm.outputs.version }}',
       );
-    });
-  });
-
-  it('gives pnpm/action-setup a version when devEngines lists package managers', () => {
-    withTempDir((root) => {
-      // The action does not read the array form.
-      writeFileSync(
-        join(root, 'package.json'),
-        JSON.stringify({ devEngines: { packageManager: [{ name: 'pnpm', version: '^12.0.0' }] } }),
-      );
-      expect(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')).toContain(
-        '      - uses: pnpm/action-setup@v6\n        with:\n          version: latest\n',
-      );
+      const script = join(root, 'runner-script.cjs');
+      const output = join(root, 'output');
+      writeFileSync(script, select!.run!);
+      for (const [pkg, expected] of [
+        [{ packageManager: 'pnpm@10.28.0' }, ''],
+        [{ packageManager: 'pnpm@12.26.0+sha512.0123abcd' }, ''],
+        [{ devEngines: { packageManager: { name: 'pnpm', version: '^12.0.0' } } }, ''],
+        [
+          { devEngines: { packageManager: [{ name: 'pnpm', version: '^12.0.0' }] } },
+          'version=latest',
+        ],
+        [
+          { devEngines: { packageManager: { name: 'pnpm', onFail: 'download' } } },
+          'version=latest',
+        ],
+        [{}, 'version=latest'],
+      ] as const) {
+        writeFileSync(manifest, JSON.stringify(pkg));
+        writeFileSync(output, '');
+        execFileSync(process.execPath, [script], {
+          cwd: root,
+          env: { ...process.env, ...select!.env, GITHUB_OUTPUT: output },
+        });
+        expect(readFileSync(output, 'utf8').trim()).toBe(expected);
+      }
     });
   });
 
@@ -4547,11 +4566,9 @@ export default config;
       await runInitCommand(root);
 
       expect(installCalls()[0][0]).toBe('vp');
-      expect(workflowAtInstall).toContain(
-        '      - uses: pnpm/action-setup@v6\n        with:\n          version: latest\n',
-      );
+      expect(workflowAtInstall).toContain("PNPM_FALLBACK: 'latest'");
       expect(readFileSync(workflowPath, 'utf8')).toBe(
-        workflowAtInstall?.replace('version: latest', 'version: 10'),
+        workflowAtInstall?.replace("PNPM_FALLBACK: 'latest'", "PNPM_FALLBACK: '10'"),
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
