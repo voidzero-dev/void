@@ -106,7 +106,11 @@ export const loader = defineHandler<Props>(async (context) => {
     host: context.req.query('host'),
     traffic: context.req.query('traffic'),
   });
-  const done = ANALYTICS_DONE_COPY[context.req.query('done') ?? ''];
+  // Own keys only: `?done=constructor` must not read `Object.prototype`.
+  const doneKey = context.req.query('done') ?? '';
+  const done = Object.hasOwn(ANALYTICS_DONE_COPY, doneKey)
+    ? ANALYTICS_DONE_COPY[doneKey]
+    : undefined;
   const notices: Array<AnalyticsNotice> = [];
   const refused = context.get('analyticsNotice');
   if (refused) {

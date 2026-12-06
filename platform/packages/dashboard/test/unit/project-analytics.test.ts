@@ -187,6 +187,17 @@ describe('analytics loader', () => {
     expect(props.notices).toEqual([{ kind: 'ok', text: expect.stringContaining('off') }]);
   });
 
+  it('ignores a ?done= value that is not one of its own keys', async () => {
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: () => Response.json(analyticsBody()),
+    });
+    for (const done of ['constructor', '__proto__', 'toString', 'nope']) {
+      const props = await load(`?done=${done}`);
+      expect(props.notices).toEqual([]);
+    }
+  });
+
   it('reads nothing else for a project the user is not a member of', async () => {
     const calls = stubApi({ 'GET /projects': () => Response.json([]) });
     const props = await load();
@@ -303,6 +314,36 @@ describe('analytics page', () => {
     const html = render({ ...base, analytics: analyticsBody({ enabled: false }) });
     expect(html).toContain('Analytics is off for this project.');
     expect(html).toContain('role="img"');
+  });
+
+  it('names the folded chart series apart from the API "Other bots" row', () => {
+    const named = [
+      ['GPTBot', 'ai', 100],
+      ['ClaudeBot', 'ai', 90],
+      ['Googlebot', 'search', 80],
+      ['bingbot', 'search', 70],
+      ['facebookexternalhit', 'social', 60],
+      ['archive.org_bot', 'other', 50],
+    ] as const;
+    const labels = [
+      ...named.map(([key, category, views]) => ({ key, name: key, category, views })),
+      { key: 'other', name: 'Other bots', category: 'other' as const, views: 40 },
+    ];
+    const byLabel = Object.fromEntries(labels.map((label) => [label.key, label.views]));
+    const html = render({
+      ...base,
+      analytics: analyticsBody({
+        totals: { views: 990, humanViews: 500, botViews: 490, documentViews: 990, navViews: 0 },
+        series: [{ t: '2026-11-29T12:00:00Z', views: 990, botViews: 490 }],
+        bots: { labels, series: [{ t: '2026-11-29T12:00:00Z', human: 500, byLabel }] },
+      }),
+    });
+    // The chart folds facebookexternalhit, archive.org_bot and the API row: 60 + 50 + 40.
+    expect(html).toContain('More bots <span class="chart-legend-value">150</span>');
+    // "Other bots" names only the API row in the list, and is not the group
+    // line of the named bot in the `other` group.
+    expect(html.split('Other bots')).toHaveLength(2);
+    expect(html).toContain('archive.org_bot</span>');
   });
 
   it('hides the switch from readers', () => {

@@ -15,6 +15,10 @@ type Analytics = NonNullable<Props['analytics']>;
 
 const HUMANS = botGroupName('');
 const BOTS = 'AI & bots';
+// The chart draws humans plus a few bot labels; the rest share one series. It
+// gets its own name because the list below already has the API's `other` row
+// ("Other bots"), which this series includes along with the smaller labels.
+const MORE_BOTS = 'More bots';
 const NOT_RECORDED = 'This platform does not record page paths or referrers.';
 
 function capitalize(value: string): string {
@@ -236,7 +240,7 @@ function Charts({ analytics }: { analytics: Analytics }) {
         <h2>Humans and AI & bots</h2>
         <StackedBarChart
           label={`Page views by visitor, ${rangeLabel}`}
-          otherName="Other bots"
+          otherName={MORE_BOTS}
           emptyText="No page views in this range."
           series={[
             { key: 'human', name: HUMANS },
@@ -254,7 +258,9 @@ function Charts({ analytics }: { analytics: Analytics }) {
             rows={labels.map((label) => ({
               key: label.key,
               label: label.name,
-              detail: label.key === 'other' ? undefined : botGroupName(label.category),
+              // A named bot in the `other` group would read "Other bots" here,
+              // next to the API's own "Other bots" row, so it gets no group line.
+              detail: label.category === 'other' ? undefined : botGroupName(label.category),
               value: label.views,
             }))}
           />
