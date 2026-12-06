@@ -11,6 +11,7 @@ import {
 import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import { escape } from 'minimatch';
 import { basename, dirname, extname, join, relative, resolve } from 'pathslash';
 import type { QueryResult } from 'pg';
 import {
@@ -145,17 +146,6 @@ stdin.on('keypress', (_, key) => {
 stdin.pause();
 require(process.argv[1]);
 `;
-
-// These local D1 tables are not owned by the application's Drizzle schema.
-// Drizzle Kit only applies this filter to the live database, not the schema
-// exports, so don't apply it to external databases with application-owned names.
-const D1_PUSH_TABLES_FILTER = [
-  '!_void_migrations',
-  '!_void_migration_lock',
-  '!_migrations',
-  '!_cf_KV',
-  '!d1_migrations',
-];
 
 function runDrizzleKit(root: string, args: Array<string>): void {
   const kitArgs = [drizzleKitBin, ...args];
@@ -486,19 +476,14 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
     return;
   }
 
-  const { writeDrizzleConfig } = await import('../drizzle/config.ts');
-  const { databasePath: dbPath } = getLocalD1Target(root);
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const configPath = writeDrizzleConfig(root, dbPath, dialect, {
+  const { databasePath, migrationsTable } = getLocalD1Target(root);
+  mkdirSync(dirname(databasePath), { recursive: true });
+  await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
     additionalSchemas,
-    tablesFilter: D1_PUSH_TABLES_FILTER,
+    tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
+      (table) => `!${escape(table, { magicalBraces: true })}`,
+    ),
   });
-
-  try {
-    runDrizzleKit(root, ['push', '--config', configPath]);
-  } catch {
-    process.exit(1);
-  }
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {

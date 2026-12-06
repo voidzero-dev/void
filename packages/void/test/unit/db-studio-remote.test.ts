@@ -314,28 +314,37 @@ describe('void db studio and push (local)', () => {
     },
   );
 
-  it('local D1 push retains its existing bookkeeping table filter', async () => {
+  it('local D1 push protects the migration journals and recovery tables', async () => {
     const root = createProjectRoot();
 
     await runDbCommand(root, { action: 'push' });
 
-    expect(mockWriteDrizzleConfig).toHaveBeenCalledWith(root, expect.any(String), 'sqlite', {
-      additionalSchemas: undefined,
-      tablesFilter: [
-        '!_void_migrations',
-        '!_void_migration_lock',
-        '!_migrations',
-        '!_cf_KV',
-        '!d1_migrations',
-      ],
-    });
+    expect(mockWithPrivateDrizzleConfig).toHaveBeenCalledWith(
+      root,
+      expect.any(String),
+      'sqlite',
+      expect.any(Function),
+      {
+        additionalSchemas: undefined,
+        tablesFilter: [
+          '!_void_migrations',
+          '!_void_migration_attempts',
+          '!_void_migration_lock',
+          '!_void_migration_fences',
+          '!__drizzle_migrations',
+          '!_migrations',
+          '!_cf_KV',
+          '!d1_migrations',
+        ],
+      },
+    );
   });
 
   it('wraps both terminal and piped pushes', async () => {
     const root = createProjectRoot();
     const stdin = { isTTY: false };
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
-    const args = [drizzleKitBin, 'push', '--config', join(root, '.void', 'drizzle.config.json')];
+    const args = [drizzleKitBin, 'push', '--config', PRIVATE_CONFIG_PATH];
     const options = { cwd: root, stdio: 'inherit' };
 
     for (const isTTY of [false, true]) {

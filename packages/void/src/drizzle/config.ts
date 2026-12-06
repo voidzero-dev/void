@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'pathslash';
+import { getPackageDir } from '../cli/agents.ts';
 import { getDatabaseCasing, readConfig } from '../config.ts';
 import { resolveProjectPaths } from '../project-paths.ts';
 import { discoverSchema, schemaSpecifier } from './discover.ts';
@@ -98,6 +99,17 @@ export function withPrivateDrizzleConfig<T>(
       outDir: dir,
       tablesFilter: options?.tablesFilter,
     });
+    if (dialect === 'sqlite' && options?.tablesFilter) {
+      // Kit loads this config after registering its TypeScript loader. Keep the input
+      // in this invocation's directory, since other db commands may run concurrently.
+      const helper = join(getPackageDir(), 'dist/drizzle/d1-push-config.mjs');
+      const entry = join(dir, 'drizzle.config.cjs');
+      writeFileSync(
+        entry,
+        `module.exports = require(${JSON.stringify(helper)}).d1PushConfig(require('./drizzle.config.json'));\n`,
+      );
+      return run(entry);
+    }
     return run(configPath);
   } finally {
     process.off('SIGINT', noop);
