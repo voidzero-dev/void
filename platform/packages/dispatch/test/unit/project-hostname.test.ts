@@ -5,9 +5,11 @@ import {
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { clearAnalyticsSettingCache } from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { applicationEdgeCache, resolveProjectHostname } from '../../src/project-hostname.ts';
+import { createMockExecutionContext, waitForBackgroundTasks } from '../execution-context.ts';
 
 const project = { id: 'proj_123456abcdef', slug: 'kitchen-sink' };
 const workersDev = { subdomain: 'test', installationId: 'team-123456abcdef' };
@@ -181,6 +183,29 @@ describe('workers.dev routing', () => {
       {} as ExecutionContext,
     );
     expect(response.status).toBe(429);
+  });
+  it('records the workers.dev alias as the page-view host', async () => {
+    clearAnalyticsSettingCache();
+    const { env, values } = fixture();
+    values.set(
+      project.slug,
+      JSON.stringify({ projectId: project.id, workerName: 'user-app', type: 'void', ssr: true }),
+    );
+    const writes: Array<{ blobs: Array<string> }> = [];
+    const html = new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+    Object.assign(env, {
+      DISPATCH: { get: () => ({ fetch: async () => html }) },
+      ANALYTICS: { writeDataPoint: (row: { blobs: Array<string> }) => writes.push(row) },
+    });
+    const ctx = createMockExecutionContext();
+    const response = await app.fetch(new Request(`https://${hostname}/pricing`), env, ctx);
+    await waitForBackgroundTasks(ctx);
+    clearAnalyticsSettingCache();
+    expect(response.status).toBe(200);
+    expect(writes).toHaveLength(1);
+    // blob5 stays the slug for billing; blob9 tells the alias apart.
+    expect(writes[0].blobs[4]).toBe(project.slug);
+    expect(writes[0].blobs.slice(6, 9)).toEqual(['document', '/pricing', hostname]);
   });
   it('skips unpurgeable edge entries while keeping custom-domain cache behavior', async () => {
     const cache = { match: vi.fn(), put: vi.fn(), delete: vi.fn() };

@@ -221,3 +221,11 @@ export function readServingAssetManifest(raw: string): Record<string, string> | 
   const value = readRecord(raw);
   return value && isServingAssetManifest(value) ? value : null;
 }
+
+/**
+ * ROUTING key present while a project has visit analytics turned off. Dispatch
+ * then writes its usage row without the page-view fields. Absent means on.
+ */
+export function projectAnalyticsOffKey(projectId: string): string {
+  return `project-analytics-off:${projectId}`;
+}
