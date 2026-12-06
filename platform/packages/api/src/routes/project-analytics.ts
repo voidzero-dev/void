@@ -220,7 +220,7 @@ const projectAnalytics = new Hono<ApiEnv>()
     const rows: VisitRows = {
       series: results.get('series') ?? [],
       pages: pathsHidden ? null : (results.get('pages') ?? []),
-      referrers: results.get('referrers') ?? [],
+      referrers: pathsHidden ? null : (results.get('referrers') ?? []),
       countries: results.get('countries') ?? [],
       devices: results.get('devices') ?? [],
       browsers: results.get('browsers') ?? [],

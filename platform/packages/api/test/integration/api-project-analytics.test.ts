@@ -42,7 +42,7 @@ type AnalyticsBody = {
   series: Array<{ t: string; views: number; botViews: number }>;
   bots: { labels: Array<{ key: string }>; series: Array<unknown> };
   topPages: Array<{ path: string; views: number }> | null;
-  referrers: Array<{ host: string; views: number }>;
+  referrers: Array<{ host: string; views: number }> | null;
   countries: Array<{ code: string; views: number }>;
 };
 
@@ -155,14 +155,14 @@ describe('GET /projects/:id/analytics', () => {
       pathsHidden: false,
       hosts: ['shop.void.app', 'shop.example.com'],
       filter: { host: null, path: null, traffic: 'human' },
-      totals: { views: 7, humanViews: 7, botViews: 4, documentViews: 5, navViews: 2 },
+      totals: { views: 11, humanViews: 7, botViews: 4, documentViews: 9, navViews: 2 },
       topPages: [{ path: '/', views: 7 }],
       countries: [{ code: 'DE', views: 7 }],
       devices: [],
       browsers: [],
     });
     expect(body.series).toHaveLength(28);
-    expect(body.series.at(-1)).toMatchObject({ views: 7, botViews: 4 });
+    expect(body.series.at(-1)).toMatchObject({ views: 11, botViews: 4 });
     expect(body.bots.labels).toEqual([{ key: 'GPTBot', name: 'GPTBot', category: 'ai', views: 4 }]);
     // Self-referrals from the project's own hosts are dropped; direct visits stay.
     expect(body.referrers).toEqual([
@@ -246,18 +246,23 @@ describe('GET /projects/:id/analytics', () => {
     }
   });
 
-  it('hides paths in minimal runtime-log mode', async () => {
+  it('hides paths and referrers in minimal runtime-log mode', async () => {
     const { reader, project } = await setup();
-    const queries = mockAnalytics();
+    // Rows written before the switch to minimal still hold paths and referrers.
+    const queries = mockAnalytics({
+      blob8: [{ value: '/old', views: 2 }],
+      blob10: [{ value: 'news.ycombinator.com', views: 2 }],
+    });
     const minimal = { PLATFORM_RUNTIME_LOGS: 'minimal' };
 
     const res = await getAnalytics(project.id, reader.jwt, '', minimal);
     expect(res.status).toBe(200);
     const body = await res.json<AnalyticsBody>();
-    expect(body).toMatchObject({ pathsHidden: true, topPages: null });
-    expect(queries).toHaveLength(5);
+    expect(body).toMatchObject({ pathsHidden: true, topPages: null, referrers: null });
+    expect(queries).toHaveLength(4);
     for (const sql of queries) {
       expect(sql).not.toContain('blob8');
+      expect(sql).not.toContain('blob10');
     }
 
     queries.length = 0;

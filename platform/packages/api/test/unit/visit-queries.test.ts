@@ -113,11 +113,17 @@ describe('buildVisitQueries', () => {
     }
   });
 
-  it('skips the path list when paths are hidden', () => {
+  it('skips the path and referrer lists when paths are hidden', () => {
     const queries = buildVisitQueries(input({ pathsHidden: true }));
-    expect(queries.map((query) => query.name)).not.toContain('pages');
+    expect(queries.map((query) => query.name)).toEqual([
+      'series',
+      'countries',
+      'devices',
+      'browsers',
+    ]);
     for (const { sql } of queries) {
       expect(sql).not.toContain('blob8');
+      expect(sql).not.toContain('blob10');
     }
   });
 
@@ -210,12 +216,12 @@ describe('buildVisitBody', () => {
     });
     expect(body.series).toHaveLength(24);
     expect(body.series.slice(0, -1).every((point) => point.views === 0)).toBe(true);
-    expect(body.series.at(-1)).toEqual({ t: '2026-12-06T12:00:00Z', views: 6, botViews: 3 });
+    expect(body.series.at(-1)).toEqual({ t: '2026-12-06T12:00:00Z', views: 9, botViews: 3 });
     expect(body.totals).toEqual({
-      views: 6,
+      views: 9,
       humanViews: 6,
       botViews: 3,
-      documentViews: 4,
+      documentViews: 7,
       navViews: 2,
     });
     expect(body.bots.labels).toEqual([{ key: 'GPTBot', name: 'GPTBot', category: 'ai', views: 3 }]);
@@ -233,15 +239,20 @@ describe('buildVisitBody', () => {
     expect(body.to).toBe('2026-12-06T12:34:56Z');
   });
 
-  it('counts bot views for bot traffic', () => {
-    const body = buildVisitBody({
-      ...base,
-      filter: { host: null, path: null, traffic: 'bots' },
-      rows,
-    });
-    expect(body.totals).toMatchObject({ views: 3, documentViews: 3, navViews: 0 });
-    expect(body.series.at(-1)).toMatchObject({ views: 3, botViews: 3 });
-  });
+  it.each(['human', 'bots', 'all'] as const)(
+    'counts humans and bots in the totals and series for %s traffic',
+    (traffic) => {
+      const body = buildVisitBody({ ...base, filter: { host: null, path: null, traffic }, rows });
+      expect(body.totals).toEqual({
+        views: 9,
+        humanViews: 6,
+        botViews: 3,
+        documentViews: 7,
+        navViews: 2,
+      });
+      expect(body.series.at(-1)).toMatchObject({ views: 9, botViews: 3 });
+    },
+  );
 
   it("drops the project's own hosts from referrers but keeps direct visits", () => {
     const body = buildVisitBody({
@@ -255,7 +266,7 @@ describe('buildVisitBody', () => {
     ]);
   });
 
-  it('returns no page list when paths are hidden', () => {
+  it('returns no page or referrer list when paths are hidden', () => {
     const body = buildVisitBody({
       ...base,
       pathsHidden: true,
@@ -263,6 +274,7 @@ describe('buildVisitBody', () => {
       rows: { ...rows, pages: null },
     });
     expect(body.topPages).toBeNull();
+    expect(body.referrers).toBeNull();
     expect(body.pathsHidden).toBe(true);
   });
 });

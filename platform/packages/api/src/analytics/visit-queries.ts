@@ -67,7 +67,10 @@ export interface VisitQueryInput {
   host: string | null;
   path: string | null;
   traffic: VisitTraffic;
-  /** `PLATFORM_RUNTIME_LOGS=minimal`: no path is stored, so none is queried. */
+  /**
+   * `PLATFORM_RUNTIME_LOGS=minimal`: no path or referrer is stored, so neither
+   * is queried (rows written before the switch still hold them).
+   */
   pathsHidden: boolean;
   /** Referrer rows to ask for; the caller drops the project's own hosts afterwards. */
   referrerLimit: number;
@@ -92,9 +95,9 @@ function baseWhere(input: VisitQueryInput): string {
 }
 
 /**
- * The series query (Q1) and the top lists (Q2-Q6). The series is grouped by
- * bot label and not filtered by `traffic`, so the totals and the bot chart can
- * always show humans next to bots; the top lists follow `traffic`.
+ * The series query (Q1) and the top lists (Q2-Q6). Only the top lists follow
+ * `traffic`; the series is grouped by bot label and never filtered by it, so
+ * the totals and both charts always count humans and bots.
  */
 export function buildVisitQueries(input: VisitQueryInput): Array<VisitQuery> {
   const where = baseWhere(input);
@@ -116,7 +119,7 @@ export function buildVisitQueries(input: VisitQueryInput): Array<VisitQuery> {
     },
   ];
   for (const name of Object.keys(TOP_LIST_COLUMNS) as Array<VisitTopListName>) {
-    if (name === 'pages' && input.pathsHidden) {
+    if (input.pathsHidden && (name === 'pages' || name === 'referrers')) {
       continue;
     }
     const limit = name === 'referrers' ? input.referrerLimit : VISIT_TOP_LIMIT;
@@ -155,7 +158,7 @@ export interface VisitTopRow {
 export interface VisitRows {
   series: ReadonlyArray<VisitSeriesRow>;
   pages: ReadonlyArray<VisitTopRow> | null;
-  referrers: ReadonlyArray<VisitTopRow>;
+  referrers: ReadonlyArray<VisitTopRow> | null;
   countries: ReadonlyArray<VisitTopRow>;
   devices: ReadonlyArray<VisitTopRow>;
   browsers: ReadonlyArray<VisitTopRow>;
@@ -187,18 +190,20 @@ export interface ProjectAnalyticsBody {
   /** Analytics Engine samples busy datasets, so counts are estimates. */
   estimated: boolean;
   enabled: boolean;
+  /** `PLATFORM_RUNTIME_LOGS=minimal`: paths and referrers are not shown. */
   pathsHidden: boolean;
   hosts: Array<string>;
+  /** `traffic` filters only the five top lists. */
   filter: { host: string | null; path: string | null; traffic: VisitTraffic };
+  /** Humans and bots, whatever `filter.traffic` is: `views` = `humanViews` + `botViews`. */
   totals: {
-    /** Views that match `filter.traffic`. */
     views: number;
     humanViews: number;
     botViews: number;
     documentViews: number;
     navViews: number;
   };
-  /** `views` matches `filter.traffic`; `botViews` is every bot view. */
+  /** `views` counts humans and bots; `botViews` is the bot part of it. */
   series: Array<{ t: string; views: number; botViews: number }>;
   bots: {
     labels: Array<VisitBotLabel>;
@@ -206,8 +211,11 @@ export interface ProjectAnalyticsBody {
   };
   /** `null` when paths are not recorded (`pathsHidden`). */
   topPages: Array<{ path: string; views: number }> | null;
-  /** `host: ''` is a direct visit or an unknown referrer. */
-  referrers: Array<{ host: string; views: number }>;
+  /**
+   * `host: ''` is a direct visit or an unknown referrer. `null` when referrers
+   * are not recorded (`pathsHidden`).
+   */
+  referrers: Array<{ host: string; views: number }> | null;
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
@@ -320,13 +328,10 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
     } else {
       human[position] += views;
     }
-    const matches = filter.traffic === 'all' || (filter.traffic === 'bots') === isBot;
-    if (matches) {
-      if (text(row.kind) === 'nav') {
-        navViews += views;
-      } else {
-        documentViews += views;
-      }
+    if (text(row.kind) === 'nav') {
+      navViews += views;
+    } else {
+      documentViews += views;
     }
   }
 
@@ -334,13 +339,6 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
   const namedKeys = new Set(labels.map((label) => label.key));
   namedKeys.delete(OTHER_BOTS_KEY);
   const hasOther = labels.some((label) => label.key === OTHER_BOTS_KEY);
-  const pick = (position: number): number =>
-    filter.traffic === 'human'
-      ? human[position]
-      : filter.traffic === 'bots'
-        ? bot[position]
-        : human[position] + bot[position];
-
   const humanViews = human.reduce((sum, value) => sum + value, 0);
   const botViews = bot.reduce((sum, value) => sum + value, 0);
   const times = window.buckets.map((bucket) => visitTime(new Date(bucket * 1000)));
@@ -358,13 +356,7 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
     hosts: [...input.hosts],
     filter,
     totals: {
-      views: rounded(
-        filter.traffic === 'human'
-          ? humanViews
-          : filter.traffic === 'bots'
-            ? botViews
-            : humanViews + botViews,
-      ),
+      views: rounded(humanViews + botViews),
       humanViews: rounded(humanViews),
       botViews: rounded(botViews),
       documentViews: rounded(documentViews),
@@ -372,7 +364,7 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
     },
     series: times.map((t, position) => ({
       t,
-      views: rounded(pick(position)),
+      views: rounded(human[position] + bot[position]),
       botViews: rounded(bot[position]),
     })),
     bots: {
@@ -398,10 +390,12 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
     topPages: input.pathsHidden
       ? null
       : topList(rows.pages ?? []).map(({ value, views }) => ({ path: value, views })),
-    referrers: topList(rows.referrers)
-      .filter(({ value }) => value === '' || !ownHosts.has(withoutWww(value)))
-      .slice(0, VISIT_TOP_LIMIT)
-      .map(({ value, views }) => ({ host: value, views })),
+    referrers: input.pathsHidden
+      ? null
+      : topList(rows.referrers ?? [])
+          .filter(({ value }) => value === '' || !ownHosts.has(withoutWww(value)))
+          .slice(0, VISIT_TOP_LIMIT)
+          .map(({ value, views }) => ({ host: value, views })),
     countries: topList(rows.countries).map(({ value, views }) => ({ code: value, views })),
     devices: topList(rows.devices).map(({ value, views }) => ({ device: value, views })),
     browsers: topList(rows.browsers).map(({ value, views }) => ({ browser: value, views })),

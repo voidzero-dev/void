@@ -562,3 +562,57 @@ it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', asy
     await db.close();
   }
 }, 30_000);
+
+// 1.13.0 and 1.13.1 (0000..0067) tolerate migration 0068: it only adds
+// projects.analytics_enabled with a default, so their project writes, which
+// leave the column out, keep working and read back as enabled.
+it('upgrades the 1.13.x schema to project analytics settings', async () => {
+  const root = resolve(import.meta.dirname, '../../drizzle');
+  const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+    entries: Array<{ idx: number; tag: string; when: number }>;
+  };
+  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8'));
+  const previous = journal.entries.filter((entry) => entry.idx < 68);
+  expect(previous.at(-1)?.tag).toBe('0067_workflow_plan_limits');
+  const schemaDigest = platformDatabaseSchemaDigest(
+    compatibility.lineage,
+    previous.map((entry) => ({
+      index: entry.idx,
+      tag: entry.tag,
+      timestampMillis: entry.when,
+      sha256: createHash('sha256')
+        .update(readFileSync(resolve(root, entry.tag + '.sql')))
+        .digest('hex'),
+    })),
+  );
+  expect(schemaDigest).toBe('54f7847085cd02c2f0ee8f5ee0fd9efe45a363b6145091624cb693d85276e042');
+  for (const platformVersion of ['1.13.0', '1.13.1']) {
+    expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
+  }
+  const db = new PGlite();
+  try {
+    for (const entry of previous) {
+      await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
+    }
+    await db.exec(
+      "INSERT INTO users (id, provider_id, login) VALUES ('kept', 'kept', 'kept');" +
+        "INSERT INTO projects (id, user_id, slug) VALUES ('existing', 'kept', 'existing'), ('deleted', 'kept', 'deleted');",
+    );
+    await db.exec(readFileSync(resolve(root, '0068_project_analytics.sql'), 'utf8'));
+    await db.exec("UPDATE projects SET analytics_enabled = false WHERE id = 'existing'");
+    // The previous runtime still creates, updates and deletes projects without the column.
+    await db.exec(
+      "INSERT INTO projects (id, user_id, slug) VALUES ('older-runtime', 'kept', 'older-runtime');",
+    );
+    await db.exec("UPDATE projects SET active_deployment_id = 'dep-2' WHERE id = 'existing'");
+    await db.exec("DELETE FROM projects WHERE id = 'deleted'");
+    expect((await db.query('SELECT id, analytics_enabled FROM projects ORDER BY id')).rows).toEqual(
+      [
+        { id: 'existing', analytics_enabled: false },
+        { id: 'older-runtime', analytics_enabled: true },
+      ],
+    );
+  } finally {
+    await db.close();
+  }
+}, 30_000);
