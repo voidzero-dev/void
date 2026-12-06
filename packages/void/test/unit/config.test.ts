@@ -513,6 +513,11 @@ describe('readConfig', () => {
     const config = resolveSandboxConfig({ sandbox: true }, tmpDir);
 
     expect(config.image).toMatch(/sandbox\.Dockerfile$/);
+    // Docker reads this path during `vp dev` and native deploys, so it must name the file the
+    // package publishes at its root.
+    expect(readFileSync(config.image, 'utf8')).toBe(
+      readFileSync(join(import.meta.dirname, '..', '..', 'sandbox.Dockerfile'), 'utf8'),
+    );
     expect(config.platformImage).toBe('cloudflare/debian-trixie');
   });
 
