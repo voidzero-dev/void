@@ -356,6 +356,12 @@ function restoreScroll(
   window.scrollTo(0, 0);
 }
 
+/** Why a page-data request was made. Only a prefetch is marked; a visit sends no `Purpose`. */
+type FetchPurpose = 'prefetch';
+type StaticPageDataHeaders =
+  | { Accept: 'application/json' }
+  | { Accept: 'application/json'; Purpose: FetchPurpose };
+
 function getStaticPageDataUrl(url: string): string {
   const { pathname } = new URL(url || '/', window.location.origin);
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
@@ -639,17 +645,20 @@ export async function createPageNavigationEngine<Component>(
   async function loadStaticPageDataFile(
     fetchUrl: string,
     signal?: AbortSignal,
+    purpose?: FetchPurpose,
   ): Promise<StaticPageDataResult | null> {
     const matchedId = matchStaticPageId(fetchUrl);
     if (!matchedId) {
       return null;
     }
 
+    // A prefetch says so, as the dynamic page request does, so the server can tell
+    // it from a visit. The file and its cache key do not depend on this header.
+    const headers: StaticPageDataHeaders = purpose
+      ? { Accept: 'application/json', Purpose: purpose }
+      : { Accept: 'application/json' };
     try {
-      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), {
-        headers: { Accept: 'application/json' },
-        signal,
-      });
+      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), { headers, signal });
       if (pageDataResponse.ok) {
         const pageData = decodePageData<PageData>(await pageDataResponse.json());
         if (isUsablePageData(pageData, matchedId)) {
@@ -670,6 +679,7 @@ export async function createPageNavigationEngine<Component>(
     response: Response,
     signal?: AbortSignal,
     verifyPageResponse = false,
+    purpose?: FetchPurpose,
   ): Promise<StaticPageDataResult | null> {
     if (!response.ok) {
       return null;
@@ -694,10 +704,10 @@ export async function createPageNavigationEngine<Component>(
       if (!pageData.deferredKeys) {
         return { pageData, resolvedDeferred: false };
       }
-      return loadStaticPageDataFile(fetchUrl, signal);
+      return loadStaticPageDataFile(fetchUrl, signal, purpose);
     }
 
-    const filePageData = await loadStaticPageDataFile(fetchUrl, signal);
+    const filePageData = await loadStaticPageDataFile(fetchUrl, signal, purpose);
     if (filePageData) {
       return filePageData;
     }
@@ -721,7 +731,7 @@ export async function createPageNavigationEngine<Component>(
     };
     return (
       STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH
-        ? loadStaticPageDataFile(url).then((result) => result?.pageData)
+        ? loadStaticPageDataFile(url, undefined, 'prefetch').then((result) => result?.pageData)
         : Promise.resolve(undefined)
     ).then((pageData) => {
       if (pageData !== undefined) {
@@ -741,8 +751,8 @@ export async function createPageNavigationEngine<Component>(
         }
         if (!r.headers.get('X-VoidPages')) {
           return (
-            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH))?.pageData ??
-            null
+            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH, 'prefetch'))
+              ?.pageData ?? null
           );
         }
         const data = decodePageData<PageData>(await r.json());

@@ -705,7 +705,7 @@ describe('createVoidRouter', () => {
         url,
         errors: null,
       };
-      const fetchMock = vi.fn(async (input: string) => {
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
         if (input === dataUrl) {
           return prerender === false
             ? new Response(null, { status: 404 })
@@ -736,18 +736,87 @@ describe('createVoidRouter', () => {
           expect(fetchMock).toHaveBeenCalledWith(
             url,
             expect.objectContaining({
-              headers: expect.objectContaining({
-                'X-VoidPages': 'true',
-                ...(operation === 'prefetch' ? { Purpose: 'prefetch' } : {}),
-              }),
+              headers: expect.objectContaining({ 'X-VoidPages': 'true' }),
             }),
           );
         }
+        // Static JSON and dynamic page requests both mark a prefetch; a visit never does.
+        expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Purpose')).toBe(
+          operation === 'prefetch' ? 'prefetch' : null,
+        );
       } finally {
         router.flushAll();
       }
     });
   });
+
+  it.each(['navigation', 'prefetch'] as const)(
+    'marks only prefetch requests when HTML comes before static page data (%s)',
+    async (operation) => {
+      stubClientGlobals();
+      const htmlPageData = {
+        component: 'home',
+        props: { title: 'Docs' },
+        url: '/docs',
+        errors: null,
+        deferredKeys: { stats: 'stats' },
+      };
+      const filePageData = {
+        component: 'home',
+        props: { title: 'Docs', stats: { count: 42 } },
+        url: '/docs',
+        errors: null,
+      };
+      // The node test environment has no DOMParser; return the HTML's page-data script.
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString() {
+            return {
+              getElementById: (id: string) =>
+                id === '__VOID_PAGE_DATA__'
+                  ? { textContent: serializePageData(htmlPageData) }
+                  : null,
+            };
+          }
+        },
+      );
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) =>
+        input === '/_void/pages/docs.json'
+          ? Response.json(filePageData)
+          : new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: false,
+        adapter: { applyUpdate },
+      });
+      try {
+        if (operation === 'navigation') {
+          await router.visit('/docs');
+          expect(applyUpdate.mock.calls[0][0]).toMatchObject(filePageData);
+        } else {
+          await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
+        }
+        expect(
+          fetchMock.mock.calls.map(([input, init]) => [
+            input,
+            new Headers(init?.headers).get('Purpose'),
+          ]),
+        ).toEqual(
+          ['/docs', '/_void/pages/docs.json'].map((input) => [
+            input,
+            operation === 'prefetch' ? 'prefetch' : null,
+          ]),
+        );
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
     'preserves scroll for an in-place %s action',
