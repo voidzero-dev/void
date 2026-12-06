@@ -42,6 +42,7 @@ import { generateId } from '../id.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
+import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projectRouteKey } from '../routing.ts';
 import {
   deployments as deploymentsTable,
@@ -967,10 +968,16 @@ export async function teardownProject(
   // earlier removal would log prompts of a project set to `off` while teardown
   // runs or waits for a retry. A failed delete leaves an orphan key; the hourly
   // sweep removes it.
-  const aiLogging = await runCleanupBatch(context.env, [
+  // The visit-analytics off marker goes at the same point, so a project that
+  // turned analytics off records no page views while teardown runs. An orphan
+  // left by a failed delete is inert: project IDs are never reused.
+  const lateKeys = await runCleanupBatch(context.env, [
     cleanupJob(projectId, 'routing-key', aiLoggingKey(projectId), { key: aiLoggingKey(projectId) }),
+    cleanupJob(projectId, 'routing-key', projectAnalyticsOffKey(projectId), {
+      key: projectAnalyticsOffKey(projectId),
+    }),
   ]);
-  return { warnings: [...bestEffortWarnings, ...orphanWarnings, ...aiLogging.warnings] };
+  return { warnings: [...bestEffortWarnings, ...orphanWarnings, ...lateKeys.warnings] };
 }
 
 /** Renewal and this expiry claim both serialize on the project row. */

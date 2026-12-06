@@ -47,6 +47,7 @@ src/
   migrations/                 # Validation + remote D1 migration runner
   auth/
     deploy-token.ts           # Mint short-lived project-scoped deploy JWT (aud: "deploy")
+  analytics/visit-queries.ts  # Analytics Engine SQL and response shaping for visit analytics
   routes/
     auth.ts                   # OAuth login/callback (also backfills GitHub installation -> user)
     me.ts                     # Current user
@@ -64,6 +65,7 @@ src/
     secrets.ts
     domains.ts
     usage.ts
+    project-analytics.ts      # Visit analytics read and per-project off switch
   admin/
     fate/                     # Admin-only Fate schema, data loaders, typed client, and SSR snapshots
     react/                    # React page components and Void page-router entry
@@ -108,9 +110,11 @@ drizzle/
   - `POST /projects/:id/prerender-token` — mint a five-minute, project-scoped token accepted only by the remote-binding proxy
   - `/projects/:id/github` — connect/inspect/update/disconnect the GitHub repo (POST/GET/PATCH/DELETE; readers may inspect, owners and project administrators may mutate)
   - `/projects/:id/email/*` — monthly usage, and the verified-recipient list the project may send to (`GET|POST|DELETE`). Adding a recipient triggers a verification email; the address only becomes sendable once the recipient consents. See [Email](#email).
+  - `GET /projects/:id/analytics` — visit analytics (readers): page views per bucket, the bot split, and top pages, referrers, countries, devices and browsers, read from the dispatch `void_requests` page-view fields (`src/analytics/visit-queries.ts`). Query `range` (`24h|7d|30d|90d`), `host` (one of the project's hosts), `path` and `traffic` (`human|bots|all`); a bad value returns 400 before any Analytics Engine call. Paths are hidden with `PLATFORM_RUNTIME_LOGS=minimal`.
+  - `PUT /projects/:id/analytics/settings` — `{ "enabled": boolean }` (owners and project administrators). Writes `projects.analytics_enabled` and, under the project row lock, the ROUTING marker `project-analytics-off:<id>` that dispatch reads; a marker write that keeps failing rolls the column back and returns 503. Turning analytics off stops new page-view fields; stored rows stay until Analytics Engine retention drops them. Project deletion removes the marker.
 - `GET /usage`
 
-Project and account usage endpoints return HTTP 503 when upstream analytics are unavailable, so clients can distinguish missing data from zero usage.
+Project usage, account usage and visit analytics endpoints return HTTP 503 when upstream analytics are unavailable, so clients can distinguish missing data from zero usage.
 
 Project authorization resolves the implicit owner from `projects.user_id` and
 shared access from `project_members`. Readers can inspect, collaborators can

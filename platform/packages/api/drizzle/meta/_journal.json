@@ -428,6 +428,13 @@
       "when": 1796189570296,
       "tag": "0067_workflow_plan_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796559433826,
+      "tag": "0068_project_analytics",
+      "breakpoints": true
     }
   ]
 }
