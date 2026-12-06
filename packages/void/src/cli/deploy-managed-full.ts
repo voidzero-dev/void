@@ -2,7 +2,7 @@ import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
-import { analyzeApplication, completeApplicationAnalysis } from '../application-routing.ts';
+import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
@@ -92,19 +92,19 @@ export async function runFullDeploy(
   });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  const preBuild = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
-  if (resolveBrowserBinding(voidConfig, preBuild.bindings) !== undefined) {
+  const preBuildBindings = analyzeApplicationSync(root, {
+    config: voidConfig,
+    environment: 'prod',
+  }).bindings;
+  if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
+  }
+  if (preBuildBindings.needsFlagship) {
+    await client.requireFlagshipSupport();
   }
 
   // Build in a child process to avoid Vite API side effects on bundle output.
   if (!skipBuild) {
-    if (preBuild.bindings.needsFlagship) {
-      const staticOutput = !detected && voidConfig.output === 'static';
-      if (!staticOutput || !isPrerenderOnly(await completeApplicationAnalysis(preBuild))) {
-        await client.requireFlagshipSupport();
-      }
-    }
     const { label: buildCmd, command: buildExec } = resolveFullDeployBuildCommand(
       root,
       voidConfig.inference?.build,
@@ -272,35 +272,27 @@ export async function runFullDeploy(
 
   // Fully-static optimization: if output: "static" and all pages are prerendered
   // with no backend features, deploy as a static site (no worker needed)
-  function isPrerenderOnly(analysis: Awaited<ReturnType<typeof analyzeApplication>>): boolean {
-    const { authEnabled, bindings, paths, scan: routeScan } = analysis;
-    const { pages: pageScan } = routeScan;
-    const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);
+  if (voidConfig.output === 'static' && pageScan && !isSsr) {
     const allPrerenderable = pageScan.pages.every(
       (p) =>
         p.shouldPrerender && ((p.params.length === 0 && !p.catchAll) || p.hasGetPrerenderPaths),
     );
     const nonPageBackend = hasNonPageBackend({
-      hasRoutes: routeScan.routes.length > 0,
-      hasMiddleware: routeScan.middleware.length > 0,
-      hasWebSockets: analysis.websockets.length > 0,
+      hasRoutes,
+      hasMiddleware,
+      hasWebSockets,
       hasEmail: routeScan.email !== undefined && hasEmailHandlers(routeScan.email),
       authEnabled,
-      hasLive: Boolean(bindings.needsLive),
+      hasLive: liveConfig !== undefined,
     });
-    return (
-      existsSync(paths.pagesDir) &&
-      validateSsrEntry(root, paths) === null &&
+    if (
       allPrerenderable &&
       !nonPageBackend &&
       analysis.durableObjects.length === 0 &&
       analysis.workflows.length === 0 &&
       schedules.length === 0 &&
       queues.length === 0
-    );
-  }
-  if (voidConfig.output === 'static' && pageScan && !isSsr) {
-    if (isPrerenderOnly(analysis)) {
+    ) {
       log.info('All pages prerendered — deploying as static site');
       cliLog?.info('full_to_static_redirect', { reason: 'all_pages_prerendered' });
       return runStaticDeploy(
