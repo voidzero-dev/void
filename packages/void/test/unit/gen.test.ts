@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { log, outro } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
+import { parseSync } from 'vite';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { parseGenArgs } from '../../src/cli/gen-args.ts';
@@ -193,6 +194,56 @@ afterEach(() => {
 });
 
 describe('gen model', () => {
+  it.each(['class', 'await', 'arguments'])(
+    'rejects reserved name %s before scaffolding',
+    async (name) => {
+      await expect(runGenCommand(TMP, parseGenArgs(['model', name]))).rejects.toThrow(
+        `Model name '${name}' is reserved in TypeScript.`,
+      );
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(existsSync(join(TMP, 'db'))).toBe(false);
+    },
+  );
+
+  it.each([
+    { name: 'text', database: 'd1', column: 'title:string' },
+    { name: 'sql', database: 'd1', column: 'title:string' },
+    { name: 'serial', database: 'pg', column: 'title:string' },
+    { name: 'double', database: 'mysql', column: 'score:real' },
+    { name: 'db', database: 'd1', column: 'title:string' },
+    { name: 'body', database: 'd1', column: 'title:string' },
+  ])(
+    'generates loadable $database schema and routes for the $name model',
+    async ({ name, database, column }) => {
+      writePkg({ zod: '^4.0.0' });
+      writeFileSync(join(TMP, 'void.json'), JSON.stringify(database === 'd1' ? {} : { database }));
+
+      await runGenCommand(TMP, parseGenArgs(['model', name, column]));
+
+      const schemaPath = `db/schema/${name}.ts`;
+      const schema = parseSync(schemaPath, read(schemaPath), { showSemanticErrors: true });
+      expect(schema.errors).toEqual([]);
+      const exports = schema.module.staticExports.flatMap(({ entries }) => entries);
+      const imports = schema.module.staticImports.flatMap(({ entries }) =>
+        entries.map(({ localName }) => localName.value),
+      );
+      expect(exports).toHaveLength(1);
+      expect(exports[0]?.exportName.name).toBe(name);
+      expect(exports[0]?.localName.name).toEqual(expect.any(String));
+      expect(imports).not.toContain(exports[0]?.localName.name);
+
+      const indexPath = `routes/api/${name}/index.ts`;
+      const idPath = `routes/api/${name}/[id].ts`;
+      const indexRoute = read(indexPath);
+      const idRoute = read(idPath);
+      expect(parseSync(indexPath, indexRoute, { showSemanticErrors: true }).errors).toEqual([]);
+      expect(parseSync(idPath, idRoute, { showSemanticErrors: true }).errors).toEqual([]);
+      expect(indexRoute).toContain(`import { ${name} as modelTable } from "@schema"`);
+      expect(indexRoute).toContain('db.insert(modelTable)');
+      expect(idRoute).toContain('eq(modelTable.id, Number(params.id))');
+    },
+  );
+
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
     'detects the %s starter validator and generates matching routes without prompting',
     async (starterMode) => {
@@ -386,13 +437,13 @@ describe('gen model', () => {
     expect(route).toContain('import * as v from "valibot"');
     expect(route).toContain('import { defineHandler } from "void"');
     expect(route).toContain('import { db } from "void/db"');
-    expect(route).toContain('import { posts } from "@schema"');
+    expect(route).toContain('import { posts as modelTable } from "@schema"');
     expect(route).toContain('export const GET = defineHandler');
-    expect(route).toContain('db.select().from(posts)');
+    expect(route).toContain('db.select().from(modelTable)');
     expect(route).toContain('export const POST = defineHandler.withValidator');
     expect(route).toContain('title: v.string()');
     expect(route).toContain('body: v.string()');
-    expect(route).toContain('db.insert(posts).values({ title: body.title, body: body.body })');
+    expect(route).toContain('db.insert(modelTable).values({ title: body.title, body: body.body })');
   });
 
   it('generates index route without validator when no columns', async () => {
@@ -406,14 +457,14 @@ describe('gen model', () => {
     const route = read('routes/api/events/index.ts');
     expect(route).not.toContain('valibot');
     expect(route).not.toContain('withValidator');
-    expect(route).toContain('db.select().from(events)');
-    expect(route).toContain('db.insert(events).values(body)');
+    expect(route).toContain('db.select().from(modelTable)');
+    expect(route).toContain('db.insert(modelTable).values(body)');
 
     // [id] route is still generated even with no columns
     const idRoute = read('routes/api/events/[id].ts');
     expect(idRoute).toContain('params: v.object({ id: v.string() })');
-    expect(idRoute).toContain('db.select().from(events)');
-    expect(idRoute).toContain('eq(events.id');
+    expect(idRoute).toContain('db.select().from(modelTable)');
+    expect(idRoute).toContain('eq(modelTable.id');
   });
 
   it('generates [id] route with Drizzle query and 404 handling', async () => {
@@ -427,9 +478,11 @@ describe('gen model', () => {
     const route = read('routes/api/posts/[id].ts');
     expect(route).toContain('import { db, eq } from "void/db"');
     expect(route).toContain('import * as v from "valibot"');
-    expect(route).toContain('import { posts } from "@schema"');
+    expect(route).toContain('import { posts as modelTable } from "@schema"');
     expect(route).toContain('params: v.object({ id: v.string() })');
-    expect(route).toContain('db.select().from(posts).where(eq(posts.id, Number(params.id)))');
+    expect(route).toContain(
+      'db.select().from(modelTable).where(eq(modelTable.id, Number(params.id)))',
+    );
     expect(route).toContain('new Response("Not found", { status: 404 })');
   });
 
@@ -610,14 +663,14 @@ describe('gen model', () => {
     expect(index).not.toContain('arktype');
     expect(index).not.toContain('withValidator');
     expect(index).toContain('c.req.json()');
-    expect(index).toContain('db.insert(posts).values(');
+    expect(index).toContain('db.insert(modelTable).values(');
 
     const idRoute = read('routes/api/posts/[id].ts');
     expect(idRoute).not.toContain('valibot');
     expect(idRoute).not.toContain('withValidator');
     expect(idRoute).toContain('c.req.param("id")');
-    expect(idRoute).toContain('db.select().from(posts)');
-    expect(idRoute).toContain('eq(posts.id');
+    expect(idRoute).toContain('db.select().from(modelTable)');
+    expect(idRoute).toContain('eq(modelTable.id');
     expect(idRoute).toContain('Number(id)');
   });
 

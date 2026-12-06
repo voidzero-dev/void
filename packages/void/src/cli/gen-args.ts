@@ -78,6 +78,11 @@ function parseModelArgs(args: Array<string>): GenArgs {
       'gen: Model name must be lowercase alphanumeric with underscores and no leading digits.',
     );
   }
+  if (name.startsWith('_')) {
+    throw new Error(
+      `gen: Model name '${name}' starts with '_', which Void skips in route paths. Use a name starting with a letter.`,
+    );
+  }
 
   const columns: Array<{ name: string; type: string; nullable: boolean }> = [];
   const usedNames = new Set<string>();

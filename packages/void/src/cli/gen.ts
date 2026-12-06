@@ -316,7 +316,7 @@ function generateIndexRoute(
     importLine,
     'import { defineHandler } from "void";',
     'import { db } from "void/db";',
-    `import { ${name} } from "@schema";`,
+    `import { ${name} as modelTable } from "@schema";`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -327,15 +327,15 @@ function generateIndexRoute(
     const values = columns.length > 0 ? `{ ${insertFields} }` : 'body';
     return `import { defineHandler } from "void";
 import { db } from "void/db";
-import { ${name} } from "@schema";
+import { ${name} as modelTable } from "@schema";
 
 export const GET = defineHandler(async () => {
-  return db.select().from(${name});
+  return db.select().from(modelTable);
 });
 
 export const POST = defineHandler(async (c) => {
   const body = await c.req.json();
-  await db.insert(${name}).values(${values});
+  await db.insert(modelTable).values(${values});
   return { created: true };
 });
 `;
@@ -345,13 +345,13 @@ export const POST = defineHandler(async (c) => {
   return `${imports}
 
 export const GET = defineHandler(async () => {
-  return db.select().from(${name});
+  return db.select().from(modelTable);
 });
 
 export const POST = defineHandler.withValidator({
   body: ${bodySchema},
 })(async (c, { body }) => {
-  await db.insert(${name}).values({ ${insertFields} });
+  await db.insert(modelTable).values({ ${insertFields} });
   return { created: true };
 });
 `;
@@ -362,11 +362,11 @@ function generateIdRoute(name: string, validator: Validator): string {
   if (validator === 'none') {
     return `import { defineHandler } from "void";
 import { db, eq } from "void/db";
-import { ${name} } from "@schema";
+import { ${name} as modelTable } from "@schema";
 
 export const GET = defineHandler(async (c) => {
   const id = c.req.param("id");
-  const [row] = await db.select().from(${name}).where(eq(${name}.${idProperty}, Number(id)));
+  const [row] = await db.select().from(modelTable).where(eq(modelTable.${idProperty}, Number(id)));
 
   if (!row) {
     return new Response("Not found", { status: 404 });
@@ -385,12 +385,12 @@ export const GET = defineHandler(async (c) => {
   return `${importLine}
 import { defineHandler } from "void";
 import { db, eq } from "void/db";
-import { ${name} } from "@schema";
+import { ${name} as modelTable } from "@schema";
 
 export const GET = defineHandler.withValidator({
   params: ${paramsSchema},
 })(async (c, { params }) => {
-  const [row] = await db.select().from(${name}).where(eq(${name}.${idProperty}, Number(params.id)));
+  const [row] = await db.select().from(modelTable).where(eq(modelTable.${idProperty}, Number(params.id)));
 
   if (!row) {
     return new Response("Not found", { status: 404 });
@@ -405,6 +405,13 @@ export const GET = defineHandler.withValidator({
 // ---------------------------------------------------------------------------
 
 async function runModel(root: string, name: string, columns: Array<ColumnSpec>): Promise<void> {
+  const { parseSync } = await import('vite');
+  const binding = parseSync('model.ts', `export const ${name} = 0;`, { showSemanticErrors: true });
+  if (binding.errors.length > 0) {
+    throw new Error(
+      `gen: Model name '${name}' is reserved in TypeScript. Choose a different name.`,
+    );
+  }
   const validator = await resolveValidator(root);
 
   const dialect = getDatabaseDialect(readConfig(root));
@@ -417,13 +424,16 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
   // 1. Generate Drizzle table definition
   const { id, createdAt, updatedAt } = GENERATED_MODEL_COLUMNS;
   const colDefs = columns.map((col) => drizzleColumnDef(dialect, col));
-  const columnImports = drizzleImportsForColumns(dialect, columns).join(', ');
+  const columnBuilders = drizzleImportsForColumns(dialect, columns);
+  const columnImports = columnBuilders.join(', ');
+  const needsAlias = columnBuilders.includes(name) || (dialect === 'sqlite' && name === 'sql');
+  const tableDeclaration = needsAlias ? 'const modelTable' : `export const ${name}`;
   let content: string;
   if (dialect === 'postgresql') {
     content = [
       `import { pgTable, ${columnImports} } from "void/schema-pg";`,
       '',
-      `export const ${name} = pgTable("${name}", {`,
+      `${tableDeclaration} = pgTable("${name}", {`,
       `  ${id.propertyName}: serial("${id.columnName}").primaryKey(),`,
       ...colDefs,
       `  ${createdAt.propertyName}: timestamp("${createdAt.columnName}").notNull().defaultNow(),`,
@@ -435,7 +445,7 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
     content = [
       `import { mysqlTable, ${columnImports} } from "void/schema-mysql";`,
       '',
-      `export const ${name} = mysqlTable("${name}", {`,
+      `${tableDeclaration} = mysqlTable("${name}", {`,
       `  ${id.propertyName}: int("${id.columnName}").autoincrement().primaryKey(),`,
       ...colDefs,
       `  ${createdAt.propertyName}: timestamp("${createdAt.columnName}").notNull().defaultNow(),`,
@@ -448,7 +458,7 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       `import { sqliteTable, ${columnImports} } from "void/schema-d1";`,
       `import { sql } from "void/db";`,
       '',
-      `export const ${name} = sqliteTable("${name}", {`,
+      `${tableDeclaration} = sqliteTable("${name}", {`,
       `  ${id.propertyName}: integer("${id.columnName}").primaryKey({ autoIncrement: true }),`,
       ...colDefs,
       `  ${createdAt.propertyName}: text("${createdAt.columnName}").notNull().default(sql\`(datetime('now'))\`),`,
@@ -456,6 +466,9 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       '});',
       '',
     ].join('\n');
+  }
+  if (needsAlias) {
+    content += `\nexport { modelTable as ${name} };\n`;
   }
 
   mkdirSync(schemaDir, { recursive: true });
