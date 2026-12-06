@@ -5,7 +5,7 @@ outline: deep
 
 # Visit Analytics
 
-A Void platform counts page views as it serves your app. There is no script to add and no cookie: the count happens on the server. Analytics is on for every hosted project.
+A Void platform counts page views as it serves your app. There is no script to add and no cookie: the count happens on the server. Analytics is on by default for every hosted project.
 
 ```sh
 void project analytics
@@ -55,7 +55,7 @@ Each view records the page path (without the query string), the host, the referr
 
 A single-page app answers every path with its page, so paths that scanners try can show up under top pages.
 
-Apps deployed with an earlier Void version count hover prefetches as views. Redeploy them to stop that.
+Apps deployed with an earlier Void version can count hover prefetches as views, and some client-side moves twice. Redeploy them to stop that.
 
 ## Who can see it
 
@@ -70,7 +70,7 @@ void project analytics off
 void project analytics on
 ```
 
-The change takes effect within about a minute. Turning analytics off does not delete what was already collected: page views are kept for about 90 days and then age out.
+The change takes effect within a couple of minutes. Turning analytics off does not delete what was already collected: page views are kept for about 90 days and then age out.
 
 ## Platforms that record no paths
 

@@ -226,7 +226,7 @@ describe('void project analytics', () => {
 
   it.each([
     ['off', false, 'Analytics is off for shop. Old data stays about 90 days.'],
-    ['on', true, 'Analytics is on for shop. New page views show up within about a minute.'],
+    ['on', true, 'Analytics is on for shop. New page views show up within a couple of minutes.'],
   ] as const)('turns analytics %s', async (action, enabled, message) => {
     const root = linkedProject({ slug: 'shop' });
     const fetchMock = vi.fn(async (_input: unknown, _init?: RequestInit) =>

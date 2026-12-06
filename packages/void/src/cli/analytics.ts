@@ -54,7 +54,7 @@ async function runHostedAnalytics(root: string, args: ProjectAnalyticsArgs): Pro
 
 export function settingMessage(slug: string, enabled: boolean): string {
   return enabled
-    ? `Analytics is on for ${slug}. New page views show up within about a minute.`
+    ? `Analytics is on for ${slug}. New page views show up within a couple of minutes.`
     : `Analytics is off for ${slug}. Old data stays about 90 days.`;
 }
 
