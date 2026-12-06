@@ -194,6 +194,100 @@ afterEach(() => {
 });
 
 describe('gen model', () => {
+  it.each([undefined, 'export const existing = 1;\n\n'])(
+    'can retry after project preparation fails with initial barrel %j',
+    async (barrel) => {
+      writePkg({ zod: '^4.0.0' });
+      mkdirSync(join(TMP, 'db'), { recursive: true });
+      if (barrel !== undefined) {
+        writeFileSync(join(TMP, 'db/schema.ts'), barrel);
+      }
+      mkdirSync(join(TMP, 'routes'), { recursive: true });
+      const health = join(TMP, 'routes/health.ts');
+      writeFileSync(health, 'export const HEAD = () => null;');
+      const args = parseGenArgs(['model', 'posts', 'title:string']);
+
+      await expect(runGenCommand(TMP, args)).rejects.toThrow(/HEAD/);
+      expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+      if (barrel === undefined) {
+        expect(existsSync(join(TMP, 'db/schema.ts'))).toBe(false);
+      } else {
+        expect(read('db/schema.ts')).toBe(barrel);
+      }
+      writeFileSync(health, 'export const GET = () => null;');
+      await runGenCommand(TMP, args);
+      expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+      expect(read('routes/api/posts/index.ts')).toContain('title');
+      expect(read('routes/api/posts/[id].ts')).toContain('export const GET');
+    },
+  );
+
+  it('preserves a concurrently scaffolded model when route creation fails', async () => {
+    writePkg({ zod: '^4.0.0' });
+    mkdirSync(join(TMP, 'routes/api'), { recursive: true });
+    const blocker = join(TMP, 'routes/api/posts');
+    writeFileSync(blocker, 'Keep this file');
+    const posts = parseGenArgs(['model', 'posts']);
+    const comments = parseGenArgs(['model', 'comments']);
+    const results = await Promise.allSettled([
+      runGenCommand(TMP, posts),
+      runGenCommand(TMP, comments),
+    ]);
+    expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled']);
+    expect(read('db/schema.ts')).toBe('export * from "./schema/comments";\n');
+    expect(read('db/schema/comments.ts')).toContain('export const comments');
+    expect(read('routes/api/posts')).toBe('Keep this file');
+    expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+    rmSync(blocker);
+    await runGenCommand(TMP, posts);
+    expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+  });
+
+  it.each([
+    { description: 'a missing collection route', sourceDir: '', hasRoute: false },
+    { description: 'an existing collection route', sourceDir: 'src', hasRoute: true },
+  ])(
+    'rejects a model rerun with $description before prompting or writing',
+    async ({ sourceDir, hasRoute }) => {
+      const schemaPath = join(TMP, sourceDir, 'db/schema/posts.ts');
+      const routePath = join(TMP, sourceDir, 'routes/api/posts/index.ts');
+      const schema = 'export const posts = { title: "original" };\n';
+      const route = '// Existing collection route\n';
+      mkdirSync(dirname(schemaPath), { recursive: true });
+      mkdirSync(join(TMP, 'node_modules'));
+      writeFileSync(schemaPath, schema);
+      writeFileSync(
+        join(TMP, 'void.config.ts'),
+        `export default ${JSON.stringify(sourceDir ? { sourceDir } : {})};\n`,
+      );
+      if (hasRoute) {
+        mkdirSync(dirname(routePath), { recursive: true });
+        writeFileSync(routePath, route);
+      }
+      const filesBefore = new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }));
+      mockSelect.mockResolvedValueOnce('none');
+      vi.mocked(outro).mockClear();
+
+      await expect(
+        runGenCommand(TMP, {
+          subcommand: 'model',
+          name: 'posts',
+          columns: [{ name: 'body', type: 'text', nullable: false }],
+        }),
+      ).rejects.toThrow(
+        /Model 'posts' already exists at .+\. Edit the schema and update any affected routes\./,
+      );
+
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(outro).not.toHaveBeenCalled();
+      expect(new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }))).toEqual(filesBefore);
+      expect(readFileSync(schemaPath, 'utf8')).toBe(schema);
+      if (hasRoute) {
+        expect(readFileSync(routePath, 'utf8')).toBe(route);
+      }
+    },
+  );
+
   it.each(['class', 'await', 'arguments'])(
     'rejects reserved name %s before scaffolding',
     async (name) => {

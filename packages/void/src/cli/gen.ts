@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, dirname, relative } from 'pathslash';
 import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
@@ -7,7 +16,7 @@ import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
 import { collectMigrations, readJournal } from '../migrations/collect.ts';
 import { assertJournalCoherence } from '../migrations/validate.ts';
-import { readProjectPaths } from '../project-paths.ts';
+import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { GenArgs } from './gen-args.ts';
 import { log, select, isCancel, cancel } from './interactive-prompts.ts';
@@ -412,14 +421,20 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       `gen: Model name '${name}' is reserved in TypeScript. Choose a different name.`,
     );
   }
-  const validator = await resolveValidator(root);
 
-  const dialect = getDatabaseDialect(readConfig(root));
-  const paths = readProjectPaths(root);
-
+  const config = readConfig(root, { fsCache: false });
+  const paths = resolveProjectPaths(root, config);
   const schemaDir = paths.schemaDir;
   const barrelPath = paths.schemaFile;
   const modelPath = join(schemaDir, `${name}.ts`);
+  const modelFile = relative(root, modelPath);
+  const modelExistsMessage = `gen: Model '${name}' already exists at ${modelFile}. Edit the schema and update any affected routes.`;
+  if (lstatSync(modelPath, { throwIfNoEntry: false })) {
+    throw new Error(modelExistsMessage);
+  }
+
+  const validator = await resolveValidator(root);
+  const dialect = getDatabaseDialect(config);
 
   // 1. Generate Drizzle table definition
   const { id, createdAt, updatedAt } = GENERATED_MODEL_COLUMNS;
@@ -472,33 +487,72 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
   }
 
   mkdirSync(schemaDir, { recursive: true });
-  writeIfNotExists(modelPath, content);
-
-  // 2. Update or create barrel export
-  const exportLine = `export * from "./schema/${name}";`;
-  if (existsSync(barrelPath)) {
-    const existing = readFileSync(barrelPath, 'utf8');
-    if (!existing.includes(exportLine)) {
-      writeFileSync(barrelPath, existing.trimEnd() + '\n' + exportLine + '\n');
+  const exportLine = `export * from "./schema/${name}";\n`;
+  const routesDir = join(paths.routesDir, 'api', name);
+  const indexPath = join(routesDir, 'index.ts');
+  let createdIndex = false;
+  let createdModel = false;
+  let originalBarrel: string | undefined;
+  let appended = '';
+  // Different models share one barrel. A failed scaffold must not roll back another's export.
+  const { default: lockfile } = await import('proper-lockfile');
+  const release = await lockfile.lock(schemaDir, {
+    retries: { retries: 10, minTimeout: 50, maxTimeout: 1000 },
+  });
+  try {
+    try {
+      writeFileSync(modelPath, content, { flag: 'wx' });
+      createdModel = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error(modelExistsMessage, { cause: error });
+      }
+      throw error;
     }
-  } else {
-    writeFileSync(barrelPath, exportLine + '\n');
+    originalBarrel = existsSync(barrelPath) ? readFileSync(barrelPath, 'utf8') : undefined;
+    if (!originalBarrel?.includes(exportLine.trimEnd())) {
+      const separator = originalBarrel && !originalBarrel.endsWith('\n') ? '\n' : '';
+      appendFileSync(barrelPath, separator + exportLine);
+      appended = separator + exportLine;
+    }
+
+    const { prepareProject } = await import('../codegen/prepare.ts');
+    await prepareProject(root);
+
+    createdIndex = writeIfNotExists(indexPath, generateIndexRoute(name, columns, validator));
+    writeIfNotExists(join(routesDir, '[id].ts'), generateIdRoute(name, validator));
+  } catch (error) {
+    if (createdIndex) {
+      rmSync(indexPath);
+    }
+    if (appended && existsSync(barrelPath)) {
+      const current = readFileSync(barrelPath, 'utf8');
+      if (current === (originalBarrel ?? '') + appended) {
+        if (originalBarrel === undefined) {
+          rmSync(barrelPath);
+        } else {
+          writeFileSync(barrelPath, originalBarrel);
+        }
+      } else {
+        // Preserve edits made to the barrel while project preparation was running.
+        const lines = current.split('\n');
+        const index = lines.indexOf(exportLine.trimEnd());
+        if (index !== -1) {
+          lines.splice(index, 1);
+          writeFileSync(barrelPath, lines.join('\n'));
+        }
+      }
+    }
+    if (createdModel && existsSync(modelPath) && readFileSync(modelPath, 'utf8') === content) {
+      rmSync(modelPath);
+    }
+    throw error;
+  } finally {
+    await release();
   }
 
-  // 3. Regenerate .void, including every file that .void/tsconfig.json lists
-  const { prepareProject } = await import('../codegen/prepare.ts');
-  await prepareProject(root);
-
-  log.step(`Created ${relative(root, modelPath)}`);
+  log.step(`Created ${modelFile}`);
   log.step(`Updated ${relative(root, barrelPath)}`);
-
-  // 4. Routes: routes/api/<name>/index.ts
-  const routeIndexPath = join(paths.routesDir, 'api', name, 'index.ts');
-  writeIfNotExists(routeIndexPath, generateIndexRoute(name, columns, validator));
-
-  // 5. Route: routes/api/<name>/[id].ts
-  const routeIdPath = join(paths.routesDir, 'api', name, '[id].ts');
-  writeIfNotExists(routeIdPath, generateIdRoute(name, validator));
 
   printSuccess('Model scaffolding complete. Run `void db push` to apply.');
 }
