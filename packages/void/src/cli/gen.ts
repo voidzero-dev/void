@@ -18,6 +18,7 @@ import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { GenArgs } from './gen-args.ts';
 import { log, select, isCancel, cancel } from './interactive-prompts.ts';
+import { GENERATED_MODEL_COLUMNS } from './model-columns.ts';
 import { printSuccess } from './output.ts';
 import { buildDrizzleKitSpawnEnv, drizzleKitBin } from './yarn-pnp.ts';
 
@@ -364,6 +365,7 @@ export const POST = defineHandler.withValidator({
 }
 
 function generateIdRoute(name: string, validator: Validator): string {
+  const idProperty = GENERATED_MODEL_COLUMNS.id.propertyName;
   if (validator === 'none') {
     return `import { defineHandler } from "void";
 import { db, eq } from "void/db";
@@ -371,7 +373,7 @@ import { ${name} } from "@schema";
 
 export const GET = defineHandler(async (c) => {
   const id = c.req.param("id");
-  const [row] = await db.select().from(${name}).where(eq(${name}.id, Number(id)));
+  const [row] = await db.select().from(${name}).where(eq(${name}.${idProperty}, Number(id)));
 
   if (!row) {
     return new Response("Not found", { status: 404 });
@@ -395,7 +397,7 @@ import { ${name} } from "@schema";
 export const GET = defineHandler.withValidator({
   params: ${paramsSchema},
 })(async (c, { params }) => {
-  const [row] = await db.select().from(${name}).where(eq(${name}.id, Number(params.id)));
+  const [row] = await db.select().from(${name}).where(eq(${name}.${idProperty}, Number(params.id)));
 
   if (!row) {
     return new Response("Not found", { status: 404 });
@@ -425,6 +427,7 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
   const dialect = getDatabaseDialect(config);
 
   // 1. Generate Drizzle table definition
+  const { id, createdAt, updatedAt } = GENERATED_MODEL_COLUMNS;
   const colDefs = columns.map((col) => drizzleColumnDef(dialect, col));
   const columnImports = drizzleImportsForColumns(dialect, columns).join(', ');
   let content: string;
@@ -433,10 +436,10 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       `import { pgTable, ${columnImports} } from "void/schema-pg";`,
       '',
       `export const ${name} = pgTable("${name}", {`,
-      `  id: serial("id").primaryKey(),`,
+      `  ${id.propertyName}: serial("${id.columnName}").primaryKey(),`,
       ...colDefs,
-      `  createdAt: timestamp("created_at").notNull().defaultNow(),`,
-      `  updatedAt: timestamp("updated_at").notNull().defaultNow(),`,
+      `  ${createdAt.propertyName}: timestamp("${createdAt.columnName}").notNull().defaultNow(),`,
+      `  ${updatedAt.propertyName}: timestamp("${updatedAt.columnName}").notNull().defaultNow(),`,
       '});',
       '',
     ].join('\n');
@@ -445,10 +448,10 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       `import { mysqlTable, ${columnImports} } from "void/schema-mysql";`,
       '',
       `export const ${name} = mysqlTable("${name}", {`,
-      `  id: int("id").autoincrement().primaryKey(),`,
+      `  ${id.propertyName}: int("${id.columnName}").autoincrement().primaryKey(),`,
       ...colDefs,
-      `  createdAt: timestamp("created_at").notNull().defaultNow(),`,
-      `  updatedAt: timestamp("updated_at").notNull().defaultNow(),`,
+      `  ${createdAt.propertyName}: timestamp("${createdAt.columnName}").notNull().defaultNow(),`,
+      `  ${updatedAt.propertyName}: timestamp("${updatedAt.columnName}").notNull().defaultNow(),`,
       '});',
       '',
     ].join('\n');
@@ -458,10 +461,10 @@ async function runModel(root: string, name: string, columns: Array<ColumnSpec>):
       `import { sql } from "void/db";`,
       '',
       `export const ${name} = sqliteTable("${name}", {`,
-      `  id: integer("id").primaryKey({ autoIncrement: true }),`,
+      `  ${id.propertyName}: integer("${id.columnName}").primaryKey({ autoIncrement: true }),`,
       ...colDefs,
-      '  createdAt: text("created_at").notNull().default(sql`(datetime(\'now\'))`),',
-      '  updatedAt: text("updated_at").notNull().default(sql`(datetime(\'now\'))`),',
+      `  ${createdAt.propertyName}: text("${createdAt.columnName}").notNull().default(sql\`(datetime('now'))\`),`,
+      `  ${updatedAt.propertyName}: text("${updatedAt.columnName}").notNull().default(sql\`(datetime('now'))\`),`,
       '});',
       '',
     ].join('\n');
@@ -645,7 +648,7 @@ function runMigration(root: string, name: string): void {
 }
 
 function runRoute(root: string, routePath: string, methods: Array<string>): void {
-  const filePath = join(readProjectPaths(root).routesDir, routePath + '.ts');
+  const filePath = join(readProjectPaths(root).routesDir, `${routePath || 'index'}.ts`);
   const exports = methods
     .map((m) => {
       const upper = m.toUpperCase();
