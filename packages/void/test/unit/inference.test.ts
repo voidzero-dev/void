@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import { inferBindingsFromSource, mergeBindings } from '../../src/inference/walk.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
@@ -12,6 +15,8 @@ const NO_BINDINGS: InferredBindings = {
   needsSandbox: false,
   needsLive: false,
   needsEmail: false,
+  needsImages: false,
+  usesImageOptimizer: false,
   needsBrowser: false,
 };
 
@@ -25,7 +30,6 @@ const MODULE_BINDINGS = [
   ['void/sandbox', 'needsSandbox'],
   ['void/email', 'needsEmail'],
   ['void/live', 'needsLive'],
-  ['void/image', 'needsBrowser'],
 ] as const;
 
 describe('inferBindingsFromSource', () => {
@@ -182,6 +186,8 @@ describe('inferBindingsFromSource', () => {
     ['c.env.AI', 'needsAI'],
     ['env.AI', 'needsAI'],
     ['c.env.SANDBOX', 'needsSandbox'],
+    ['c.env.IMAGES', 'needsImages'],
+    ['env.IMAGES', 'needsImages'],
   ] as const)('detects %s access', (expression, binding) => {
     const code = `export async function handler(c, env) {\n  return ${expression}.get('key');\n}`;
     expect(inferBindingsFromSource(code, 'test.ts')).toEqual({ ...NO_BINDINGS, [binding]: true });
@@ -353,6 +359,153 @@ describe('inferBindingsFromSource', () => {
     `;
     const result = inferBindingsFromSource(code, 'client.ts');
     expect(result.needsLive).toBe(false);
+  });
+});
+
+describe('inferBindingsFromSource image generation', () => {
+  const needsBrowser = (code: string): boolean | undefined =>
+    inferBindingsFromSource(code, 'route.tsx').needsBrowser;
+  const runtimeExports = (path: string): Array<string> => {
+    const file = fileURLToPath(new URL(path, import.meta.url));
+    return parseSync(file, readFileSync(file, 'utf8')).module.staticExports.flatMap((item) =>
+      item.entries.flatMap(({ exportName, isType }) =>
+        !isType && exportName.kind === 'Name' && exportName.name ? [exportName.name] : [],
+      ),
+    );
+  };
+
+  it('infers Browser Run from every image generation export of void/image', () => {
+    const generation = runtimeExports('../../src/runtime/image/generate/index.ts');
+    const optimization = runtimeExports('../../src/runtime/image/optimize/index.ts');
+    expect(generation).toContain('ImageResponse');
+    expect(optimization).toContain('getImageProps');
+    for (const name of generation) {
+      expect(needsBrowser(`import { ${name} } from 'void/image';`), name).toBe(true);
+    }
+    for (const name of optimization) {
+      expect(needsBrowser(`import { ${name} } from 'void/image';`), name).toBe(false);
+    }
+  });
+
+  it.each([
+    "import { OgImageResponse as Card } from 'void/image';",
+    "import { getImageProps, renderImage } from 'void/image';",
+    "import * as image from 'void/image';\nexport const GET = () => new image.ImageResponse('');",
+    "export { renderOgImage as GET } from 'void/image';",
+    "export * from 'void/image';",
+    "const load = () => import('void/image');",
+  ])('detects %s', (code) => {
+    expect(needsBrowser(code)).toBe(true);
+  });
+
+  it.each([
+    "import { getImageProps } from 'void/image';",
+    "import type { ImageResponse } from 'void/image';",
+    "import { type renderImage, defaultLoader } from 'void/image';",
+    "export type { RenderImageOptions } from 'void/image';",
+    "import 'void/image';",
+    "import * as image from 'void/image';\nimage.getImageProps({ src: '/a.png', alt: '' });",
+  ])('ignores %s', (code) => {
+    expect(needsBrowser(code)).toBe(false);
+  });
+});
+
+describe('inferBindingsFromSource image usage', () => {
+  const usesImage = (code: string): boolean | undefined =>
+    inferBindingsFromSource(code, 'view.tsx').usesImageOptimizer;
+
+  it.each([
+    "import { Image } from '@void/react';",
+    "import { Image } from '@void/vue';",
+    "import { Image } from '@void/svelte';",
+    "import { Image } from '@void/solid';",
+    "import { getImageProps } from '@void/react';",
+    "import { Image as Picture, Link } from '@void/react';",
+    "import { Link, type ImageProps, Image } from '@void/react';",
+    "import Image from '@void/react/image';",
+    "import NextImage, { type ImageProps } from '@void/react/image';",
+    "import { Image } from '@void/react/image';",
+    "import { getImageProps } from '@void/react/image';",
+    "import { getImageProps } from 'void/image';",
+    "import * as Void from '@void/react';\nexport const View = () => <Void.Image src='/a.png' alt='' />;",
+    "import * as Void from '@void/react';\nconst { props } = Void.getImageProps({ src: '/a.png', alt: '' });",
+    "import * as img from 'void/image';\nimg.getImageProps({ src: '/a.png', alt: '' });",
+    "export { Image } from '@void/react';",
+    "export { Image as Picture } from '@void/vue';",
+    "export { default } from '@void/react/image';",
+    "export { default as Image } from '@void/react/image';",
+    "export * from '@void/react/image';",
+    "export { getImageProps } from 'void/image';",
+    "const load = () => import('void/image');",
+    "const load = () => import('@void/react/image');",
+    // `next/image` aliased to `@void/react/image` when migrating from Next.js.
+    "import Image from 'next/image';",
+    "import NextImage, { getImageProps } from 'next/image';",
+    "import { getImageProps } from 'next/image';",
+    "import { Image } from 'next/image';",
+    "import * as Next from 'next/image';\nexport const View = () => <Next.default src='/a.png' alt='' />;",
+    "export { default as Image } from 'next/image';",
+    "const load = () => import('next/image');",
+  ])('detects %s', (code) => {
+    expect(usesImage(code)).toBe(true);
+  });
+
+  it.each([
+    "import { Link, useForm } from '@void/react';",
+    "import type { ImageProps } from '@void/react';",
+    "import { type ImageProps } from '@void/react';",
+    "import type Image from '@void/react/image';",
+    "import type { Image } from '@void/vue';",
+    "export type { ImageProps } from '@void/react';",
+    "export { type Image } from '@void/react';",
+    "import '@void/react';",
+    "import '@void/react/image';",
+    "import 'void/image';",
+    "export * from '@void/react';",
+    "const load = () => import('@void/react');",
+    "import { defaultLoader, findClosestQuality } from 'void/image';",
+    "import type { ImageLoader } from 'void/image';",
+    "import * as Void from '@void/react';\nexport const View = () => <Void.Link href='/' />;",
+    "import * as Void from '@void/react';\nexport const value = other.Void.Image;",
+    "import { Image } from './components/image';",
+    "import type Image from 'next/image';",
+    "import type { ImageProps } from 'next/image';",
+    "import 'next/image';",
+    "import * as Next from 'next/image';\nexport type Props = Next.ImageProps;",
+    "import Image from 'next/legacy/image';",
+    "import Image from '@void/vue/image';",
+    // Sources named like `Object.prototype` members are ordinary packages.
+    "import { Image } from 'constructor';",
+    "export { getImageProps } from 'toString';",
+  ])('ignores %s', (code) => {
+    expect(usesImage(code)).toBe(false);
+  });
+
+  it('records Image usage without requiring the Images binding', () => {
+    expect(inferBindingsFromSource("import { Image } from '@void/react';", 'view.tsx')).toEqual({
+      ...NO_BINDINGS,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it('detects Image usage and an env.IMAGES read in one file', () => {
+    const code = `
+      import { getImageProps } from 'void/image';
+      export const GET = defineHandler((c) => c.env.IMAGES.info(stream));
+    `;
+    expect(inferBindingsFromSource(code, 'route.ts')).toEqual({
+      ...NO_BINDINGS,
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it('does not detect needsImages from unrelated identifiers', () => {
+    const code = `
+      const IMAGES = ['/a.png'];
+      export const list = config.images.IMAGES;
+    `;
+    expect(inferBindingsFromSource(code, 'list.ts')).toEqual(NO_BINDINGS);
   });
 });
 

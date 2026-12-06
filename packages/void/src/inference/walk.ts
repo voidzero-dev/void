@@ -17,6 +17,18 @@ export type InferredBindings = {
   needsSandbox: boolean;
   needsLive?: boolean;
   needsEmail?: boolean;
+  /**
+   * The Cloudflare Images binding is required. Source inference sets it for an
+   * `env.IMAGES` read; project inference also sets it for `usesImageOptimizer`
+   * while the default `/_void/image` optimizer is configured.
+   */
+  needsImages?: boolean;
+  /**
+   * `Image` or `getImageProps` from a Void adapter, an image subpath, or
+   * `next/image`. Only Void apps act on it (`isImageOptimizerEnabled`), so
+   * framework apps such as vinext, which own `next/image`, are unaffected.
+   */
+  usesImageOptimizer?: boolean;
   needsBrowser?: boolean;
 };
 
@@ -30,7 +42,97 @@ export type InferredBindings = {
 // regex escapes like \\s should not force otherwise unrelated files through the AST.
 const ENV_BINDING_RE = /\benv\b|\\(?:u|x|[0-7\r\n\u2028\u2029])/;
 const RESOURCE_BINDING_RE =
-  /\b(?:DB\b|KV\b|STORAGE\b|AI\b|SANDBOX\b|QUEUE_)|\\(?:u|x|[0-7A-Z_\r\n\u2028\u2029])/;
+  /\b(?:DB\b|KV\b|STORAGE\b|AI\b|SANDBOX\b|IMAGES\b|QUEUE_)|\\(?:u|x|[0-7A-Z_\r\n\u2028\u2029])/;
+
+/** Adapter entries whose `Image` and `getImageProps` exports render through the optimizer. */
+const IMAGE_ADAPTER_SOURCES = new Set(['@void/react', '@void/vue', '@void/svelte', '@void/solid']);
+const IMAGE_EXPORT_NAMES = new Set(['Image', 'getImageProps']);
+const REACT_IMAGE_EXPORTS: ReadonlySet<string> = new Set(['default', 'Image', 'getImageProps']);
+/** Exports that render through the optimizer, per image subpath. */
+const IMAGE_SUBPATH_EXPORTS = new Map<string, ReadonlySet<string>>([
+  ['@void/react/image', REACT_IMAGE_EXPORTS],
+  // Void apps migrating from Next.js alias it to `@void/react/image`.
+  ['next/image', REACT_IMAGE_EXPORTS],
+  // The other `void/image` exports are loader and config helpers, or image generation.
+  ['void/image', new Set(['getImageProps'])],
+]);
+/** `void/image` exports that render with Browser Run, the default image renderer. */
+const IMAGE_GENERATION_EXPORTS: ReadonlySet<string> = new Set([
+  'ImageResponse',
+  'OgImageResponse',
+  'renderImage',
+  'renderOgImage',
+]);
+
+function imageExportNames(source: string): ReadonlySet<string> | undefined {
+  return IMAGE_ADAPTER_SOURCES.has(source) ? IMAGE_EXPORT_NAMES : IMAGE_SUBPATH_EXPORTS.get(source);
+}
+
+function imageGenerationExportNames(source: string): ReadonlySet<string> | undefined {
+  return source === 'void/image' ? IMAGE_GENERATION_EXPORTS : undefined;
+}
+
+/**
+ * Whether the module imports or re-exports one of the `exportNames` of a
+ * source by name, or reads one from a namespace import. Type-only specifiers
+ * never count, and neither does a bare side-effect import or a star re-export
+ * of a whole adapter.
+ */
+function usesImageExports(
+  parsed: ReturnType<typeof parseSync>,
+  code: string,
+  exportNames: (source: string) => ReadonlySet<string> | undefined,
+): boolean {
+  for (const item of parsed.module.staticImports) {
+    const names = exportNames(item.moduleRequest.value);
+    if (!names) {
+      continue;
+    }
+    for (const entry of item.entries) {
+      if (entry.isType) {
+        continue;
+      }
+      const { kind, name } = entry.importName;
+      if (kind === 'Name' && name !== null && names.has(name)) {
+        return true;
+      }
+      if (kind === 'Default' && names.has('default')) {
+        return true;
+      }
+      if (kind === 'NamespaceObject') {
+        // `ns.Image`, `<ns.Image />`, `ns.getImageProps(...)`.
+        // Identifiers need only `$` escaped.
+        const members = [...names].join('|');
+        const local = entry.localName.value.replaceAll('$', String.raw`\$`);
+        if (new RegExp(`(?<![\\w$.])${local}\\s*\\.\\s*(?:${members})(?![\\w$])`).test(code)) {
+          return true;
+        }
+      }
+    }
+  }
+  for (const item of parsed.module.staticExports) {
+    for (const entry of item.entries) {
+      if (!entry.moduleRequest || entry.isType) {
+        continue;
+      }
+      const source = entry.moduleRequest.value;
+      const names = exportNames(source);
+      if (!names) {
+        continue;
+      }
+      const { kind, name } = entry.importName;
+      if (kind === 'Name' && name !== null && names.has(name)) {
+        return true;
+      }
+      // `export * from '@void/react/image'` re-exports only image APIs.
+      // `export * from 'void/image'` also re-exports image generation.
+      if ((kind === 'All' || kind === 'AllButDefault') && !IMAGE_ADAPTER_SOURCES.has(source)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function propertyName(node: AstNode): string | undefined {
   const key = (node.property ?? node.key) as AstNode | undefined;
@@ -62,6 +164,8 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     needsSandbox: false,
     needsLive: false,
     needsEmail: false,
+    needsImages: false,
+    usesImageOptimizer: false,
     needsBrowser: false,
   };
 
@@ -77,7 +181,7 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
 
   let hasClientModule = false;
   const requiredClientNamespaces = new Set<AstNode>();
-  function recordModuleReference(source: string, required?: AstNode): void {
+  function recordModuleReference(source: string, required?: AstNode, dynamic = false): void {
     if (CLIENT_MODULES.has(source)) {
       hasClientModule = true;
       if (required) {
@@ -112,10 +216,21 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
       case 'void/live':
         result.needsLive = true;
         break;
-      // The default image renderer is Browser Run. Whether a call passes another
-      // renderer is only known at runtime, so the import alone decides.
+      // Static references are checked per specifier in `usesImageExports`:
+      // image generation renders with Browser Run, the default renderer, since
+      // whether a call passes another renderer is only known at runtime. A
+      // literal dynamic import may read any export.
       case 'void/image':
-        result.needsBrowser = true;
+        if (dynamic) {
+          result.needsBrowser = true;
+          result.usesImageOptimizer = true;
+        }
+        break;
+      case '@void/react/image':
+      case 'next/image':
+        if (dynamic) {
+          result.usesImageOptimizer = true;
+        }
         break;
     }
   }
@@ -133,8 +248,15 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
         ? staticLiteral(expression.expression as AstNode)
         : undefined;
     if (typeof source === 'string') {
-      recordModuleReference(source);
+      recordModuleReference(source, undefined, true);
     }
+  }
+
+  if (usesImageExports(parsed, code, imageExportNames)) {
+    result.usesImageOptimizer = true;
+  }
+  if (usesImageExports(parsed, code, imageGenerationExportNames)) {
+    result.needsBrowser = true;
   }
 
   function recordBinding(name: string | undefined): void {
@@ -153,6 +275,9 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
         break;
       case 'SANDBOX':
         result.needsSandbox = true;
+        break;
+      case 'IMAGES':
+        result.needsImages = true;
         break;
       default:
         if (name?.startsWith('QUEUE_')) {
@@ -248,6 +373,8 @@ export function mergeBindings(bindings: Array<InferredBindings>): InferredBindin
     needsSandbox: bindings.some((b) => b.needsSandbox),
     needsLive: bindings.some((b) => b.needsLive),
     needsEmail: bindings.some((b) => b.needsEmail),
+    needsImages: bindings.some((b) => b.needsImages),
+    usesImageOptimizer: bindings.some((b) => b.usesImageOptimizer),
     needsBrowser: bindings.some((b) => b.needsBrowser),
   };
 }

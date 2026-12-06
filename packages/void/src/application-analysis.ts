@@ -1,14 +1,16 @@
 import { join } from 'pathslash';
-import { needsApplicationDatabase } from './application-features.ts';
+import { isImageOptimizerEnabled, needsApplicationDatabase } from './application-features.ts';
 import { findVoidAuthConfig } from './auth/config.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
 import { getDatabaseDialect, resolveBindingNames } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { scanJobsSync } from './crons/scan.ts';
 import { scanDurableObjectModules } from './durable/scan.ts';
+import { detectVinextImagesOptimizer } from './inference/vinext-images.ts';
 import type { InferredBindings } from './inference/walk.ts';
 import { collectMigrations } from './migrations/collect.ts';
 import { scanPages } from './pages/scan.ts';
+import { DEFAULT_IMAGES_BINDING } from './plugin-binding-utils.ts';
 import { detectFramework, FRAMEWORK_SCAN_DIRS, inferProjectBindings } from './plugin-inference.ts';
 import { resolveProjectPaths } from './project-paths.ts';
 import { scanQueuesSync } from './queues/scan.ts';
@@ -50,6 +52,22 @@ export type ApplicationAnalysis = {
   middleware: ReturnType<typeof scanMiddlewareSync>;
   reasons: ApplicationReasons;
 };
+
+/** Custom binding names, plus the binding vinext's optimizer reads unless configured. */
+function resolveApplicationBindingNames(
+  overrides: NonNullable<VoidConfig['inference']>['bindings'],
+  vinextImages: { binding: string } | undefined,
+): ReturnType<typeof resolveBindingNames> {
+  const names = resolveBindingNames(overrides);
+  if (
+    vinextImages &&
+    vinextImages.binding !== DEFAULT_IMAGES_BINDING &&
+    typeof overrides?.images !== 'string'
+  ) {
+    return { ...names, images: vinextImages.binding };
+  }
+  return names;
+}
 
 /** Source files the native Worker reaches through generated or virtual modules. */
 export async function getNativeWorkerSourceFiles(
@@ -94,7 +112,7 @@ export function analyzeApplicationBindings(
   options: { config: VoidConfig; environment?: RouteEnvironment; hasWorkflows?: boolean },
 ): Pick<
   ApplicationAnalysis,
-  'paths' | 'framework' | 'bindings' | 'authConfigPath' | 'authEnabled'
+  'paths' | 'framework' | 'bindings' | 'bindingNames' | 'authConfigPath' | 'authEnabled'
 > {
   const { config, environment } = options;
   const paths = resolveProjectPaths(root, config);
@@ -107,18 +125,32 @@ export function analyzeApplicationBindings(
       environment,
       filterPages: !framework,
       bindings: config.inference?.bindings,
+      imageOptimizer: isImageOptimizerEnabled(config, framework),
       hasWorkflows: options.hasWorkflows,
     },
     scanDirs,
   );
+  // vinext serves `/_next/image` itself; its Cloudflare optimizer reads the Images binding.
+  const vinextImages =
+    framework?.name === 'vinext-app' || framework?.name === 'vinext-pages'
+      ? detectVinextImagesOptimizer(root)
+      : undefined;
   const authConfigPath = findVoidAuthConfig(root, paths);
   const authEnabled = inferred.needsAuth || authConfigPath !== null || config.auth !== undefined;
   const bindings = {
     ...inferred,
     needsAuth: authEnabled,
     needsSandbox: inferred.needsSandbox || isSandboxEnabled(config),
+    ...(vinextImages && config.inference?.bindings?.images === undefined && { needsImages: true }),
   };
-  return { paths, framework, bindings, authConfigPath, authEnabled };
+  return {
+    paths,
+    framework,
+    bindings,
+    bindingNames: resolveApplicationBindingNames(config.inference?.bindings, vinextImages),
+    authConfigPath,
+    authEnabled,
+  };
 }
 
 /**
@@ -132,10 +164,8 @@ export function analyzeApplicationSync(
 ): ApplicationAnalysis {
   const { config, environment } = options;
   const workflows = scanWorkflowModules(root);
-  const { paths, framework, bindings, authConfigPath, authEnabled } = analyzeApplicationBindings(
-    root,
-    { ...options, hasWorkflows: workflows.length > 0 },
-  );
+  const { paths, framework, bindings, bindingNames, authConfigPath, authEnabled } =
+    analyzeApplicationBindings(root, { ...options, hasWorkflows: workflows.length > 0 });
   const dialect = getDatabaseDialect(config);
   const migrations = collectMigrations(paths.migrationsDir);
   const jobs = scanJobsSync(paths.cronsDir);
@@ -184,7 +214,7 @@ export function analyzeApplicationSync(
     authConfigPath,
     authEnabled,
     dialect,
-    bindingNames: resolveBindingNames(config.inference?.bindings),
+    bindingNames,
     needsDatabase: needsApplicationDatabase(bindings, migrations.length),
     migrations,
     jobs,

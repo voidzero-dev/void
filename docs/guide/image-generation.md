@@ -52,7 +52,7 @@ To use Hono JSX for every `.tsx` file, set `jsxImportSource` in your [TypeScript
 
 ## Where images render {#setup}
 
-Void uses local Chromium in development, preview, and [prerendering](./edge/prerendering.md). Importing `void/image` adds a Browser Run binding named `BROWSER` for deployment.
+Void uses local Chromium in development, preview, and [prerendering](./edge/prerendering.md). Importing `ImageResponse`, `OgImageResponse`, `renderImage`, or `renderOgImage` from `void/image` adds a Browser Run binding named `BROWSER` for deployment.
 
 - **Your Cloudflare account:** `void deploy --platform cloudflare` uses your account’s [Browser Run allowance](https://developers.cloudflare.com/browser-run/limits/). [Quick Actions](https://developers.cloudflare.com/browser-run/quick-actions/) require a Worker compatibility date of `2026-03-24` or later. If your app pins an older date, update `worker.compatibility_date` in `void.config.ts`.
 - **A Void platform:** each render counts toward your account’s [monthly browser time](./platform/administration/plans.md) and your app’s request rate. The binding supports Quick Actions on the default browser, except `json`. For Browser Sessions, deploy to your own Cloudflare account. If the platform predates Browser Run support, ask its administrator to upgrade before deploying.

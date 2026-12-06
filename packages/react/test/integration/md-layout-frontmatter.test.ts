@@ -15,6 +15,17 @@ import { islandsPlugin } from '../../src/plugin-islands.ts';
 
 const ISLAND_FRONTMATTER_SCRIPT = islandFrontmatterScript({ title: 'Hello from frontmatter' });
 
+/**
+ * Stands in for the pages plugin, whose name the Markdown plugin reads. Like it,
+ * prebundle React's browser entries with `react-dom`, which `@void/react`
+ * imports: an island with frontmatter loads it after the page, which has no HMR
+ * client to reload when the optimizer runs again.
+ */
+const PAGES_PLUGIN = {
+  name: 'void-react:pages',
+  config: () => ({ optimizeDeps: { include: ['react', 'react-dom', 'react-dom/client'] } }),
+};
+
 type IslandRenderer = {
   renderIslandPage(
     page: { component: string; props: Record<string, unknown> },
@@ -95,11 +106,7 @@ export default function Title() {
   try {
     visit = await openIslandPage(root, {
       alias: { '@void/react': join(import.meta.dirname, '../../src/runtime/index.ts') },
-      plugins: [
-        ...voidMarkdown(),
-        { name: 'void-react:pages' },
-        ...islandsPlugin(join(root, 'pages')),
-      ],
+      plugins: [...voidMarkdown(), PAGES_PLUGIN, ...islandsPlugin(join(root, 'pages'))],
     });
     expect(visit.html).toContain(ISLAND_FRONTMATTER_SCRIPT);
     await waitForIslandsHydrated(visit.page);
@@ -143,11 +150,7 @@ title: Hello from frontmatter
   try {
     visit = await openIslandPage(root, {
       alias: { '@void/react': join(import.meta.dirname, '../../src/runtime/index.ts') },
-      plugins: [
-        ...voidMarkdown(),
-        { name: 'void-react:pages' },
-        ...islandsPlugin(join(root, 'pages')),
-      ],
+      plugins: [...voidMarkdown(), PAGES_PLUGIN, ...islandsPlugin(join(root, 'pages'))],
     });
     expect(visit.html).toContain(ISLAND_FRONTMATTER_SCRIPT);
     await waitForIslandsHydrated(visit.page);

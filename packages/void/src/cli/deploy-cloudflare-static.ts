@@ -77,7 +77,7 @@ import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
-import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
+import { addsImagesBinding, readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Default runtime date for static and framework Workers that set none. */
 const DEFAULT_COMPATIBILITY_DATE = '2026-09-11';
@@ -94,6 +94,8 @@ export async function prepareCloudflareFrameworkArtifact(options: {
   preset: FrameworkPreset;
   requiredSecretNames?: ReadonlyArray<string>;
   ai?: { binding: string };
+  /** `env.IMAGES` reads; added unless the root config already owns the name. */
+  images?: { binding: string };
   browser?: { binding: string };
   preserveBindings?: boolean;
   cloudflareQueueNames?: CloudflareQueueNames;
@@ -183,6 +185,9 @@ export async function prepareCloudflareFrameworkArtifact(options: {
     requiredSecrets: requiredSecretNames,
     versionMetadataBinding,
     ...(ai ? { ai: { ...ai, gateway: voidConfig.ai?.gateway } } : {}),
+    ...(options.images && addsImagesBinding(rootConfig, true, options.images.binding)
+      ? { images: options.images }
+      : {}),
     ...(browser ? { browser } : {}),
     // Like the framework's own Cloudflare config, let Cloudflare serve built files and
     // prerendered pages without starting the Worker. Paths without a file still reach it through

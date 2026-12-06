@@ -7,6 +7,8 @@ import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { collectPrerenderWorkerModules } from '../../src/prerender.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
+/** In the bundle only with the `images` config registration and the code that reads it. */
+const REGISTRY_KEY_NAME = 'void.image.config.v1';
 const fixtures: Array<string> = [];
 const { NODE_ENV: _nodeEnv, ...buildEnv } = process.env;
 
@@ -168,3 +170,86 @@ export const GET = defineHandler(async (c) => c.html(await html\`<h1>\${Promise.
     });
   },
 );
+
+describe('a Cloudflare app that uses one part of void/image', () => {
+  function workerCode(root: string) {
+    return builtFiles(root)
+      .filter((file) => file.endsWith('.js'))
+      .map((file) => readFileSync(join(root, 'dist/ssr', file), 'utf8'))
+      .join('\n');
+  }
+
+  function workerConfig(root: string) {
+    return JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+      images?: unknown;
+      browser?: unknown;
+    };
+  }
+
+  it('bundles no image renderer for image optimization', async () => {
+    const root = createApp({
+      'void.config.ts': `export default { target: 'cloudflare', images: { qualities: [50] }, cloudflare: { name: 'image-boundary', compatibility_date: '2026-07-01' } };`,
+      'routes/api/hero.ts': `import { defineHandler } from 'void';
+import { getImageProps } from 'void/image';
+export const GET = defineHandler((c) => c.json(getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 }).props));
+`,
+    });
+    build(root);
+    const code = workerCode(root);
+    expect(code).toContain('is missing required "width" property');
+    expect(code).toContain(REGISTRY_KEY_NAME);
+    expect(code).not.toContain('Browser Run screenshot failed');
+    const config = workerConfig(root);
+    expect(config.images).toEqual({ binding: 'IMAGES' });
+    expect(config.browser).toBeUndefined();
+    const { runtime } = builtRuntime(root);
+    try {
+      const response = await runtime.dispatchFetch('http://localhost/api/hero');
+      // `q=50`: the registered `images` config reaches `getImageProps`.
+      expect(await response.json()).toMatchObject({
+        src: '/_void/image?url=%2Fhero.png&w=128&q=50',
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('bundles no image optimizer for image generation', () => {
+    const root = createApp({
+      'routes/og.ts': `import { html } from 'void/html';
+import { OgImageResponse } from 'void/image';
+export const GET = () => new OgImageResponse(html\`<div>Hello</div>\`);
+`,
+    });
+    build(root);
+    const code = workerCode(root);
+    expect(code).toContain('Browser Run screenshot failed');
+    expect(code).not.toContain('is missing required "width" property');
+    expect(code).not.toContain('Void Image Optimization requires');
+    expect(code).not.toContain(REGISTRY_KEY_NAME);
+    const config = workerConfig(root);
+    expect(config.browser).toMatchObject({ binding: 'BROWSER' });
+    expect(config.images).toBeUndefined();
+  });
+
+  it('bundles no image code for an export it never uses', () => {
+    const root = createApp({
+      // Like an adapter entry, which exports `Image` beside its other APIs.
+      'lib/ui.ts': `export { getImageConfig } from 'void/image';
+export const greeting = 'Hello';
+`,
+      'routes/api/hello.ts': `import { defineHandler } from 'void';
+import { greeting } from '../../lib/ui.ts';
+export const GET = defineHandler((c) => c.text(greeting));
+`,
+    });
+    build(root);
+    const code = workerCode(root);
+    expect(code).not.toContain(REGISTRY_KEY_NAME);
+    expect(code).not.toContain('is missing required "width" property');
+    expect(code).not.toContain('Browser Run screenshot failed');
+    const config = workerConfig(root);
+    expect(config.images).toBeUndefined();
+    expect(config.browser).toBeUndefined();
+  });
+});

@@ -42,8 +42,11 @@ export function generateSsrRender(appSetup: AppSetupModule | undefined): string 
     }
   };`
     : 'if (Object.keys(boundaryManifest.plans).length) app.config.errorHandler = error => { renderFailure ??= { error }; };';
+  // Image collects its <link rel="preload" as="image"> tags in the SSR context.
   return `let renderFailure;
   ${handler}
-  const html = await renderToString(app)${appSetup ? '.finally(() => { app.config.errorHandler = setupErrorHandler; })' : ''};
-  if (renderFailure) throw renderFailure.error;`;
+  const ssrContext = {};
+  const html = await renderToString(app, ssrContext)${appSetup ? '.finally(() => { app.config.errorHandler = setupErrorHandler; })' : ''};
+  if (renderFailure) throw renderFailure.error;
+  const imagePreloads = ssrContext.__voidImagePreloads ? ssrContext.__voidImagePreloads.render() : "";`;
 }
