@@ -626,7 +626,7 @@ function runMigration(root: string, name: string): void {
 }
 
 function runRoute(root: string, routePath: string, methods: Array<string>): void {
-  const filePath = join(readProjectPaths(root).routesDir, routePath + '.ts');
+  const filePath = join(readProjectPaths(root).routesDir, `${routePath || 'index'}.ts`);
   const exports = methods
     .map((m) => {
       const upper = m.toUpperCase();

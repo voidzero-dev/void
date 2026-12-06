@@ -1040,6 +1040,14 @@ describe('gen migration', () => {
 });
 
 describe('gen route', () => {
+  it('generates routes/index.ts for the root route', async () => {
+    await runGenCommand(TMP, parseGenArgs(['route', '/']));
+
+    const content = read('routes/index.ts');
+    expect(content).toContain('export const GET = defineHandler');
+    expect(existsSync(join(TMP, 'routes/.ts'))).toBe(false);
+  });
+
   it('keeps an existing route and prints no creation success when skipped', async () => {
     const path = join(TMP, 'routes/api/health.ts');
     mkdirSync(dirname(path), { recursive: true });
