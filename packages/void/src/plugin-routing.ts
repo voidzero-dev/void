@@ -887,7 +887,12 @@ export function routingPlugin(
     buildStart() {
       return regenerateInOrder(async () => {
         generatedRouteInputs = undefined;
-        await rescan();
+        const watchBuild = !compileOptions.dev && this.meta.watchMode;
+        if (watchBuild && existsSync(routesDir)) {
+          // A new directory guard is not in the previous build's module graph.
+          this.addWatchFile(routesDir);
+        }
+        await rescan(watchBuild);
         if (!compileOptions.dev) {
           const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
           if (this.meta.watchMode && existsSync(pagesDir)) {

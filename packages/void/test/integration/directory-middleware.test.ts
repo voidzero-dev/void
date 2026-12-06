@@ -1,8 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
+import {
+  collectServerOutput,
+  createIsolatedPlayground,
+  createPackageFixtureDir,
+  killChild,
+  spawnTestServer,
+} from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
 
 async function withServer(
@@ -44,6 +51,58 @@ async function withServer(
 
 const textRoute = 'export const GET = c => c.text("route");';
 const notFoundGuard = 'export default c => c.text("directory denial", 404, {"x-denied": "yes"});';
+
+it('applies and removes directory middleware in a running watch build', async () => {
+  const { root, cleanup } = createIsolatedPlayground(
+    join(import.meta.dirname, '../../../..'),
+    'playground/node-static',
+  );
+  const routes = join(root, 'routes/admin');
+  const guard = join(routes, '_middleware.ts');
+  try {
+    mkdirSync(routes, { recursive: true });
+    rmSync(join(root, 'pages'), { recursive: true });
+    writeFileSync(join(root, 'void.config.ts'), 'export default { target: "node" };');
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+    );
+    writeFileSync(join(routes, 'index.ts'), textRoute);
+    const child = spawnTestServer('vp', ['build', '--watch', '--configLoader', 'native'], {
+      cwd: root,
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+    const output = collectServerOutput(child);
+    const verifyBuild = async (offset: number, body: string) => {
+      await vi.waitFor(() => expect(output().slice(offset)).toMatch(/built in [\d.]+(?:ms|s)\./), {
+        timeout: 10_000,
+      });
+      const actual = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          "import app from './dist/ssr/app.js'; const response = await app.fetch(new Request('http://localhost/admin')); console.log(await response.text());",
+        ],
+        { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      expect(actual.trim()).toBe(body);
+    };
+    try {
+      await verifyBuild(0, 'route');
+      let offset = output().length;
+      writeFileSync(guard, 'export default c => c.text("guard");');
+      await verifyBuild(offset, 'guard');
+      offset = output().length;
+      rmSync(guard);
+      await verifyBuild(offset, 'route');
+    } finally {
+      await killChild(child);
+    }
+  } finally {
+    cleanup();
+  }
+}, 45_000);
 
 describe('directory middleware on actual Node dev requests', () => {
   it('keeps the response a route assigns before returning void', async () => {
