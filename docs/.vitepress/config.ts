@@ -417,6 +417,7 @@ export default extendConfig(
             Hono: 'logos:hono',
             Cloudflare: 'devicon:cloudflare',
             'Node.js / Bun / Deno': 'material-icon-theme:nodejs-alt',
+            workerd: 'local:workerd',
           };
           return integrationItems.map((item) =>
             item.text === 'Meta Frameworks'
