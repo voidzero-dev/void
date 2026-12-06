@@ -78,6 +78,8 @@ export interface CloudflareAnalyticsInput {
   customDomains: ReadonlyArray<string>;
   /** Hosts of plain zone routes such as `example.com/*`. */
   routeHosts: ReadonlyArray<string>;
+  /** Zone routes limited to a path, such as `example.com/blog/*`. */
+  partialRoutes?: ReadonlyArray<{ pattern: string; host: string; path: string }>;
   /** Route patterns whose host has a wildcard. */
   wildcardRoutes?: ReadonlyArray<string>;
   range: CloudflareAnalyticsRange;
@@ -468,8 +470,23 @@ export async function readCloudflareAnalytics(
     (pattern) => ({ host: pattern, reason: 'a wildcard route names no single host' }),
   );
   const known = unique([...input.customDomains, ...input.routeHosts].map(normalizeHost));
+  // Zone analytics filter by host, not path, so a route limited to a path would count pages the
+  // app does not serve. Its host counts only when a custom domain or a whole-host route has it.
+  const partial = (input.partialRoutes ?? []).filter(
+    (route) => !known.includes(normalizeHost(route.host)),
+  );
+  for (const route of partial) {
+    skipped.push({
+      host: route.pattern,
+      reason: `the route covers only ${route.path}, and zone analytics count the whole host`,
+    });
+  }
   if (known.length === 0) {
-    throw new Error(NO_HOSTS);
+    throw new Error(
+      partial.length === 0
+        ? NO_HOSTS
+        : `project: Every zone route of this app covers only part of a host (${partial.map((route) => route.pattern).join(', ')}). Cloudflare zone analytics count a whole host, so they cannot show this app's pages alone.`,
+    );
   }
   let hosts = known;
   if (input.host) {

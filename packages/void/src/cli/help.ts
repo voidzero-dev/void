@@ -913,7 +913,7 @@ const HELP_TREE = {
       },
       analytics: {
         summary:
-          'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic` drops only the bots Cloudflare verified from the top lists; the totals also leave out the bots Void recognizes by user agent.',
+          'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
         usage: [
           'void project analytics [options]',
           'void project analytics <on|off> [--project <name>] [--json]',

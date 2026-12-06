@@ -14,6 +14,7 @@ void project analytics
 ```
 Views (7d, all hosts)  ≈12,340   human 10,120   AI & bots 2,220
 ▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃
+The lists below leave out bots Cloudflare verified; other bots can still show.
 Top pages    Views   Referrers             Views   Countries  Views
 /            4,210   (direct)              6,001   US         5,120
 /blog/hello  1,904   news.ycombinator.com    812   DE         2,010
@@ -96,14 +97,14 @@ AI & bots: Googlebot 120 · GPTBot 60 · other 40
 Note: counts page loads only; numbers are not comparable with Void hosting.
 ```
 
-It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
+It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. A route limited to a path, such as `example.com/blog/*`, is left out, because zone analytics count the whole host. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
 
 What is different from a Void platform:
 
 - **Page loads only.** A view is a successful `GET` from a visitor that returns HTML. Client-side moves in a Pages app are not counted, and pages prefetched by the browser can count.
 - **No referrers.** Cloudflare does not offer them on every plan, so there is no Referrers list.
 - **Up to 30 days.** Use `--range 24h`, `7d` or `30d`. Cloudflare keeps 31 days, so `90d` is not available.
-- **Bots.** Bots that Cloudflare verifies and bots Void recognizes by user agent are both counted under "AI & bots". `--traffic` can drop only the bots Cloudflare verifies from the top lists, so other bots can still show there.
-- **No switch.** Cloudflare zone analytics are always on, so `on` and `off` do nothing here.
+- **Bots.** Bots that Cloudflare verifies and bots Void recognizes by user agent are both counted under "AI & bots". In the top lists, `--traffic human` drops only the bots Cloudflare verifies, so other bots can still show there, and `--traffic bots` shows only the bots Cloudflare verifies.
+- **No switch.** Cloudflare zone analytics are always on, so `on` and `off` are not available: the command stops with an error.
 
 A browser login (`void cloudflare login`) can read zone analytics. If yours is older and is refused, run `void cloudflare logout`, then `void cloudflare login`. An API token in `CLOUDFLARE_API_TOKEN` needs **Zone → Analytics → Read** and **Zone → Zone → Read** for the app's zones.

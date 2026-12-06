@@ -290,7 +290,7 @@ For a direct Cloudflare deploy, the command reads your Cloudflare zone analytics
 | Views        | Page loads and client-side moves | Page loads only                                                         |
 | Referrers    | Shown                            | Not shown                                                               |
 | `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
-| `--traffic`  | Filters the top lists            | Drops only bots Cloudflare verifies from the top lists                  |
+| `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
 | `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |

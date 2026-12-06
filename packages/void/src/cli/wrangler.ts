@@ -1655,14 +1655,27 @@ export function readWranglerCustomDomains(root: string): WranglerCustomDomainUpd
   };
 }
 
-/** Zone route hosts, and route patterns whose host has a wildcard. */
-export type WranglerZoneRouteHosts = { hosts: Array<string>; wildcards: Array<string> };
+/**
+ * What the root config's routes tell analytics about the app's hosts:
+ * - `hosts`: hosts of zone routes that cover the whole host (`example.com/*`).
+ * - `partial`: zone routes that cover only part of a host (`example.com/blog/*`).
+ * - `wildcards`: route patterns whose host has a wildcard (`*.example.com/*`).
+ * - `customDomains`: a singular `route` with `custom_domain: true`, which
+ *   {@link readWranglerCustomDomains} leaves out because it reads only `routes`.
+ */
+export type WranglerZoneRouteHosts = {
+  hosts: Array<string>;
+  partial: Array<{ pattern: string; host: string; path: string }>;
+  wildcards: Array<string>;
+  customDomains: Array<string>;
+};
 
 /**
  * Hosts of the root config's zone routes (`example.com/*`, or `{ pattern, zone_name }`), which
- * the user's own zone serves. Custom domains are left to {@link readWranglerCustomDomains}. A
- * pattern whose host has a wildcard (`*.example.com/*`) names no single host, so it is returned
- * in `wildcards` instead.
+ * the user's own zone serves. Custom domains in `routes` are left to
+ * {@link readWranglerCustomDomains}. Zone analytics filter by host, so a route limited to a path
+ * is returned in `partial`, and a pattern whose host has a wildcard names no single host, so it
+ * is returned in `wildcards`.
  */
 export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts {
   const configPath = discoverWranglerConfigPath(root);
@@ -1671,10 +1684,15 @@ export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts
   const parsed = parseJsonc(text);
   assertNoDuplicateMembers(text, configPath);
   const patterns: Array<string> = [];
+  const customDomains: Array<string> = [];
+  const single: unknown = parsed.route;
+  if (isRecord(single) && single.custom_domain === true && typeof single.pattern === 'string') {
+    customDomains.push(single.pattern);
+  }
   const listed: unknown = parsed.routes;
   const routes: Array<unknown> = Array.isArray(listed) ? [...(listed as Array<unknown>)] : [];
-  if (parsed.route !== undefined) {
-    routes.unshift(parsed.route);
+  if (single !== undefined) {
+    routes.unshift(single);
   }
   for (const route of routes) {
     if (typeof route === 'string') {
@@ -1688,23 +1706,26 @@ export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts
     }
   }
   const hosts = new Set<string>();
+  const partial: WranglerZoneRouteHosts['partial'] = [];
   const wildcards: Array<string> = [];
   for (const pattern of patterns) {
-    const host = routePatternHost(pattern);
+    const { host, path } = splitRoutePattern(pattern);
     if (host === '') {
       continue;
     }
     if (host.includes('*')) {
       wildcards.push(pattern);
-    } else {
+    } else if (path === '' || path === '/*') {
       hosts.add(host);
+    } else {
+      partial.push({ pattern, host, path });
     }
   }
-  return { hosts: [...hosts], wildcards };
+  return { hosts: [...hosts], partial, wildcards, customDomains };
 }
 
-/** `https://Shop.Example.com:443/app/*` → `shop.example.com`. */
-function routePatternHost(pattern: string): string {
+/** `https://Shop.Example.com:443/app/*` → `{ host: 'shop.example.com', path: '/app/*' }`. */
+function splitRoutePattern(pattern: string) {
   let rest = pattern.trim();
   for (const scheme of ['https://', 'http://']) {
     if (rest.toLowerCase().startsWith(scheme)) {
@@ -1715,7 +1736,10 @@ function routePatternHost(pattern: string): string {
   const slash = rest.indexOf('/');
   const authority = slash === -1 ? rest : rest.slice(0, slash);
   const colon = authority.indexOf(':');
-  return (colon === -1 ? authority : authority.slice(0, colon)).toLowerCase();
+  return {
+    host: (colon === -1 ? authority : authority.slice(0, colon)).toLowerCase(),
+    path: slash === -1 ? '' : rest.slice(slash),
+  };
 }
 
 /**

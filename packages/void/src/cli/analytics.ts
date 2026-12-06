@@ -66,8 +66,12 @@ async function runCloudflareAnalytics(
   const routes = readWranglerZoneRouteHosts(root);
   const body = await readCloudflareAnalytics({
     ...context,
-    customDomains: readWranglerCustomDomains(root).domains.map((domain) => domain.pattern),
+    customDomains: [
+      ...readWranglerCustomDomains(root).domains.map((domain) => domain.pattern),
+      ...routes.customDomains,
+    ],
     routeHosts: routes.hosts,
+    partialRoutes: routes.partial,
     wildcardRoutes: routes.wildcards,
     range,
     host: args.host,
