@@ -137,6 +137,7 @@ export async function prepareExistingCloudflareDeploy(options: {
   runWrangler: CloudflareCommandRunner;
   readExistingWorker?: typeof readExistingCloudflareWorker;
   approvedKv?: ReadonlyArray<ApprovedCloudflareKvBinding>;
+  flagshipAppId?: string;
 }): Promise<ExistingCloudflareWorker | null> {
   if (options.pinnedLink !== undefined) {
     assertCloudflareLinkUnchanged(options.root, options.pinnedLink);
@@ -178,7 +179,13 @@ export async function prepareExistingCloudflareDeploy(options: {
     config.version_metadata = metadata;
     patch.version_metadata = metadata;
   }
-  assertExistingCloudflareConfig(existing, config, false, options.approvedKv);
+  assertExistingCloudflareConfig(
+    existing,
+    config,
+    false,
+    options.approvedKv,
+    options.flagshipAppId,
+  );
   let updated = text;
   for (const key of ['compatibility_date', 'compatibility_flags', 'limits'] as const) {
     if (config[key] === undefined && existing.runtime[key] !== undefined) {

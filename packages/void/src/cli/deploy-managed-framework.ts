@@ -60,13 +60,15 @@ export async function runFrameworkDeploy(
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  if (
-    resolveBrowserBinding(
-      voidConfig,
-      analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings,
-    ) !== undefined
-  ) {
+  const preBuildBindings = analyzeApplicationSync(root, {
+    config: voidConfig,
+    environment: 'prod',
+  }).bindings;
+  if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
+  }
+  if (!skipBuild && preBuildBindings.needsFlagship) {
+    await client.requireFlagshipSupport();
   }
 
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);

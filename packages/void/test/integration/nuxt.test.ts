@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -28,6 +28,12 @@ describe(
     beforeAll(
       async () => {
         fixture = createIsolatedPlayground(ROOT, 'playground/nuxt');
+        writeFileSync(
+          join(fixture.root, 'server/api/flagship.get.ts'),
+          "import { defineFlags } from 'void/flags';\n" +
+            'const flags = defineFlags({ checkout: false });\n' +
+            "export default defineEventHandler(async () => ({ value: await flags.getBoolean('checkout') }));\n",
+        );
         // Dev must generate the inferred binding config itself in a fresh fixture.
         rmSync(join(fixture.root, '.void-wrangler.jsonc'), { force: true });
         removeWranglerConfig(fixture.root);
@@ -84,6 +90,12 @@ describe(
       expect(response.status).toBe(200);
       const html = await response.text();
       expect(html).toContain('Nuxt + Void');
+    });
+
+    it('reads the declared Boolean fallback in Nuxt dev', async () => {
+      const response = await fetch(DEV_BASE + '/api/flagship');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ value: false });
     });
 
     it('does not serve the dev-trigger token', async () => {

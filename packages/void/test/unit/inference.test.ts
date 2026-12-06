@@ -30,6 +30,24 @@ const MODULE_BINDINGS = [
 
 describe('inferBindingsFromSource', () => {
   it.each([
+    'import * as flags from "void/flags";',
+    'export { defineFlags } from "void/flags";',
+    'await import("void/flags");',
+    'const flags = require("void/flags");',
+  ])('infers Flagship from a runtime import: %s', (source) => {
+    expect(inferBindingsFromSource(source, 'flags.ts').needsFlagship).toBe(true);
+  });
+
+  it.each([
+    'export type { defineFlags } from "void/flags";',
+    'import type * as flags from "void/flags";',
+    'const diagnostic = "void/flags requires Flagship";',
+    'env.FLAGS.getBooleanValue("checkout", false);',
+  ])('ignores non-runtime Flagship references: %s', (source) => {
+    expect(inferBindingsFromSource(source, 'flags.ts').needsFlagship).toBeFalsy();
+  });
+
+  it.each([
     'import { auth as account } from "void/client";',
     'import { "auth" as account } from "void/client";',
     String.raw`import { \u0061uth as account } from "void/client";`,

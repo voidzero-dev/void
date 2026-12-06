@@ -58,7 +58,7 @@ type CredentialStatus =
  * Returns a discriminated union so callers can distinguish
  * "no token" from "no project" for targeted onboarding guidance.
  */
-export function readVoidDevCredentials(root: string): CredentialStatus {
+export function readVoidDevCredentials(root: string, sameOrigin = false): CredentialStatus {
   const token = getToken(root);
   if (!token) {
     return { status: 'no-token' };
@@ -66,7 +66,7 @@ export function readVoidDevCredentials(root: string): CredentialStatus {
   const apiUrl = getApiUrl(root);
 
   const project = readProjectConfig(root);
-  if (!project) {
+  if (!project || (sameOrigin && project.platformUrl !== apiUrl)) {
     return { status: 'no-project', apiUrl, token };
   }
 

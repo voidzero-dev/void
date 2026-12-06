@@ -99,6 +99,7 @@ export async function buildCloudflareWorker(input: {
     assertUploaderStillPinned,
     runWrangler,
     approvedHandoffKv,
+    flagshipAppId,
     verification: { bindingIdentitySnapshot },
   } = input.preflight;
 
@@ -284,6 +285,7 @@ export async function buildCloudflareWorker(input: {
       authEnabled,
       existingWorker,
       approvedHandoffKv,
+      flagshipAppId,
       deps,
       assertUploaderStillPinned,
     }))

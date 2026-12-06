@@ -75,6 +75,16 @@ describe('playground/astro dev', () => {
 
   beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+    writeFileSync(
+      join(playground.root, 'src/pages/flagship.astro'),
+      [
+        '---',
+        "import { defineFlags } from 'void/flags';",
+        "const value = await defineFlags({ checkout: false }).getBoolean('checkout');",
+        '---',
+        '<p>checkout={String(value)}</p>',
+      ].join('\n'),
+    );
     // Dev must generate the inferred binding config itself in a fresh fixture.
     rmSync(join(playground.root, '.void-wrangler.jsonc'), { force: true });
     await startDev();
@@ -105,6 +115,12 @@ describe('playground/astro dev', () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('Astro + Void');
+  });
+
+  it('renders the declared Boolean fallback in Astro dev', async () => {
+    const response = await fetch(DEV_BASE + '/flagship');
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('checkout=false');
   });
 
   it('navigates to smoke route from home page', async () => {

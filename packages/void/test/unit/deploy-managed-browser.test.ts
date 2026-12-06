@@ -31,12 +31,14 @@ const browserConfig: VoidConfig = { cloudflare: { browser: { binding: 'BROWSER' 
 const imageRoute =
   'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
 const requireBrowserRunSupport = vi.fn(async () => {});
+const requireFlagshipSupport = vi.fn(async () => {});
 let root: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
   upload.mockClear();
   requireBrowserRunSupport.mockReset();
+  requireFlagshipSupport.mockReset();
 });
 
 afterEach(() => {
@@ -48,6 +50,7 @@ async function deployedManifest(
   kind: 'void' | 'framework',
   config: VoidConfig,
   route = 'export const GET = () => "ok";',
+  skipBuild = true,
 ) {
   for (const [path, content] of Object.entries({
     'package.json': '{"name":"managed-browser"}',
@@ -63,10 +66,11 @@ async function deployedManifest(
   const client = {
     preflight: async () => ({ needed: [], skipped: 0 }),
     requireBrowserRunSupport,
+    requireFlagshipSupport,
   } as unknown as PlatformClient;
   const project = { projectId: 'proj_test', slug: 'managed-browser' };
   if (kind === 'void') {
-    await runFullDeploy(root, project, client, config, undefined, true);
+    await runFullDeploy(root, project, client, config, undefined, skipBuild);
   } else {
     await runFrameworkDeploy(
       root,
@@ -81,7 +85,7 @@ async function deployedManifest(
         assetsDir: 'dist/client',
       },
       config,
-      true,
+      skipBuild,
     );
   }
   expect(upload).toHaveBeenCalledOnce();
@@ -106,6 +110,28 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
     const manifest = await deployedManifest(kind, {}, imageRoute);
     expect(manifest.version).toBe(6);
     expect(manifest.bindings).toMatchObject({ browser: 'BROWSER' });
+  });
+
+  it('packages v8 when prebuilt Worker source imports void/flags', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      {},
+      "import 'void/flags'; export const GET = () => 'ok';",
+    );
+    expect(manifest).toMatchObject({ version: 8, bindings: { flagship: true } });
+  });
+
+  it('requires Flagship readiness before building a Worker that imports void/flags', async () => {
+    requireFlagshipSupport.mockRejectedValue(new Error('Flagship is unavailable'));
+    await expect(
+      deployedManifest(
+        kind,
+        { inference: { build: 'node --version' } },
+        "import 'void/flags'; export const GET = () => 'ok';",
+        false,
+      ),
+    ).rejects.toThrow('Flagship is unavailable');
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it('uses the inference.bindings.browser name for an inferred binding', async () => {

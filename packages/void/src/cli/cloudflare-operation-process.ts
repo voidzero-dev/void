@@ -13,6 +13,7 @@ import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
 } from '@void/deploy-cloudflare';
+import { setFlagshipBoolean } from '@void/deploy-cloudflare/flagship';
 import { parse } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
 import { workflowSettingsFit } from '../workflows/limits.ts';
@@ -842,8 +843,53 @@ async function checkWorkflowEntitlement(
   );
 }
 
+async function flagshipOperation(
+  request: Extract<CloudflareOperation, { type: 'flagship.app.get' | 'flagship.flag.set' }>,
+): Promise<Result> {
+  const app = `/accounts/${encodeURIComponent(accountId())}/flagship/apps/${encodeURIComponent(request.appId)}`;
+  if (request.type === 'flagship.app.get') {
+    const body = await cloudflareApiGet(app, 'Could not read the Cloudflare Flagship app.');
+    const { id } = object(body.result);
+    if (id !== request.appId) {
+      throw new Error('Cloudflare returned a different Flagship app ID.');
+    }
+    return result(0, '', '', id);
+  }
+
+  const headers = { ...(await apiHeaders()), 'Content-Type': 'application/json' };
+  await setFlagshipBoolean(
+    async (path, init) => {
+      const response = await fetch(`${apiBaseUrl()}${app}${path}`, {
+        ...init,
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        throw Object.assign(
+          new Error(`Cloudflare Flagship request failed (HTTP ${response.status}).`),
+          {
+            status: response.status,
+          },
+        );
+      }
+      const body = object(await response.json());
+      if (body.success !== true) {
+        throw new Error('Cloudflare Flagship returned an unsuccessful response.');
+      }
+      return object(body.result) as Awaited<ReturnType<Parameters<typeof setFlagshipBoolean>[0]>>;
+    },
+    request.key,
+    request.value,
+  );
+  return result(0);
+}
+
 async function resources(): Promise<Result> {
   switch (operation.type) {
+    case 'flagship.app.get':
+    case 'flagship.flag.set':
+      return flagshipOperation(operation);
     case 'workflows.entitlement':
       return checkWorkflowEntitlement(operation);
     case 'd1.import': {

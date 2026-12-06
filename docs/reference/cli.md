@@ -55,6 +55,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void secret put <name=value>`                             | Set a production secret                                                       |
 | `void secret list`                                         | List production secrets                                                       |
 | `void secret sync <file>`                                  | Bulk upload secrets from dotenv file                                          |
+| `void flags set <key> <true\|false>`                       | Set a Boolean default on the saved deployment destination                     |
 | `void env check [--remote]`                                | Validate env.ts schema                                                        |
 | `void env types`                                           | Regenerate .void/env.d.ts from env.ts                                         |
 | `void auth login`                                          | Authenticate with the project’s saved destination, or choose one              |

@@ -628,12 +628,13 @@ describe('Worker module uploads', () => {
     origin: string,
     files: Map<string, Buffer>,
     needed: Array<string> = [],
+    manifest: DeployManifest = workerManifest,
   ): Promise<void> {
     const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
       projectId: 'proj_t',
-      manifest: workerManifest,
+      manifest,
       assetManifest,
       assetFiles,
       needed,
@@ -642,6 +643,48 @@ describe('Worker module uploads', () => {
       spinner: noopSpinner as unknown as SpinnerResult,
     });
   }
+
+  it.each([false, true])(
+    'checks Flagship before %s direct Worker upload or any asset upload',
+    async (direct) => {
+      const origin = `https://api-flags-${String(direct)}.test`;
+      globalThis.fetch = withPlatformDiscovery(fetchMock, '1.13.0', { directWorkerUpload: direct });
+      const manifest: DeployManifest = {
+        ...workerManifest,
+        version: 8,
+        bindings: { flagship: true },
+      };
+      const disabled = installPlatformMocks({ capabilities: { flagship: false } });
+      await expect(deployWorker(origin, workerFiles(), ['/index.html'], manifest)).rejects.toThrow(
+        'Flagship is unavailable',
+      );
+      expect(disabled.workerUploadUrlsCalls).toHaveLength(0);
+      expect(disabled.uploadUrlsCalls).toHaveLength(0);
+      expect(disabled.r2PutCalls).toHaveLength(0);
+      expect(disabled.finalizeCalls).toHaveLength(0);
+
+      const enabled = installPlatformMocks({ capabilities: { flagship: true } });
+      fetchMock.mockClear();
+      await deployWorker(origin, workerFiles(), ['/index.html'], manifest);
+      expect(fetchMock.mock.calls[0][0]).toBe(origin + '/capabilities');
+      expect(enabled.workerUploadUrlsCalls).toHaveLength(Number(direct));
+      expect(enabled.uploadUrlsCalls).toHaveLength(1);
+      expect(enabled.finalizeCalls).toHaveLength(1);
+    },
+  );
+
+  it('rejects a conflicting v8 binding before contacting the platform', async () => {
+    const manifest: DeployManifest = {
+      ...workerManifest,
+      version: 8,
+      bindings: { flagship: true },
+      vars: { FLAGS: 'conflict' },
+    };
+    await expect(
+      deployWorker(directOrigin, workerFiles(), ['/index.html'], manifest),
+    ).rejects.toThrow('FLAGS is reserved for Flagship');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it('uploads modules to R2 before the assets and finalizes with workerInput', async () => {
     advertiseDirectWorkerUpload();

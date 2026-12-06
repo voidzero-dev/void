@@ -92,13 +92,15 @@ export async function runFullDeploy(
   });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  if (
-    resolveBrowserBinding(
-      voidConfig,
-      analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings,
-    ) !== undefined
-  ) {
+  const preBuildBindings = analyzeApplicationSync(root, {
+    config: voidConfig,
+    environment: 'prod',
+  }).bindings;
+  if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
+  }
+  if (!skipBuild && preBuildBindings.needsFlagship) {
+    await client.requireFlagshipSupport();
   }
 
   // Build in a child process to avoid Vite API side effects on bundle output.
