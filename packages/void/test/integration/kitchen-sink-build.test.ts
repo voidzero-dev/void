@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import spawn from 'cross-spawn';
 import { toSlash } from 'pathslash';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -141,6 +141,10 @@ describe('playground/kitchen-sink build', () => {
         class_name: 'SandboxV1',
       }),
     ]);
+    // The playground sets no `sandbox.image`. Docker builds the default image from this path.
+    const dockerfile: unknown = wranglerConfig.containers[0].images.default.dockerfile;
+    expect(dockerfile).toMatch(/sandbox\.Dockerfile$/);
+    expect(existsSync(resolve(dist, 'ssr', String(dockerfile)))).toBe(true);
     expect(wranglerConfig.migrations).toContainEqual({
       tag: 'void-sandbox-v2',
       new_sqlite_classes: ['SandboxV1'],

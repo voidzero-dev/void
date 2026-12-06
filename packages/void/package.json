@@ -37,6 +37,7 @@
     "#self/remote": "./dist/runtime/remote/index.mjs",
     "#self/remote/binding-handler": "./dist/runtime/remote/binding-handler.mjs",
     "#self/sandbox": "./dist/runtime/sandbox/index.mjs",
+    "#self/sandbox.Dockerfile": "./sandbox.Dockerfile",
     "#self/runtime/live-server": "./dist/runtime/live/server.mjs",
     "#self/runtime/fetch": "./dist/runtime/client/fetch.mjs",
     "#self/runtime/fetch-server": "./dist/runtime/client/fetch-server.mjs",
