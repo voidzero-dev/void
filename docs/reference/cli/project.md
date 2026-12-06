@@ -259,7 +259,7 @@ void project analytics [--range <range>] [--host <host>] [--path <path>] [--traf
 void project analytics <on|off> [--project <name>] [--json]
 ```
 
-Show page views for a project hosted on a Void platform: total views with the human and AI & bot split, a trend line, top pages, referrers, countries, devices, browsers, and the bots that visited. See [Visit Analytics](/guide/analytics) for what counts as a page view.
+Show page views: total views with the human and AI & bot split, a trend line, top pages, referrers, countries, devices, browsers, and the bots that visited. A direct Cloudflare deploy shows page loads from your Cloudflare zone instead; see the table below. See [Visit Analytics](/guide/analytics) for what counts as a page view.
 
 | Flag               | Purpose                                                                                                     | Default        |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
@@ -268,7 +268,7 @@ Show page views for a project hosted on a Void platform: total views with the hu
 | `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
 | `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
 | `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
-| `--json`           | Print the platform's JSON reply.                                                                            | off            |
+| `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
 
 Counts are estimates and are marked with `≈`.
 
@@ -283,7 +283,19 @@ void project analytics --host shop.example.com --path /pricing
 void project analytics off
 ```
 
-This command is hosted-only. It does not read analytics for direct Cloudflare targets.
+For a direct Cloudflare deploy, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
+
+| What         | Void platform                    | Direct Cloudflare deploy                                                |
+| ------------ | -------------------------------- | ----------------------------------------------------------------------- |
+| Views        | Page loads and client-side moves | Page loads only                                                         |
+| Referrers    | Shown                            | Not shown                                                               |
+| `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
+| `--traffic`  | Filters the top lists            | Drops only bots Cloudflare verifies from the top lists                  |
+| `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
+| `--project`  | Read another project             | Not available                                                           |
+| Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
+
+An app served only on `workers.dev` has no zone analytics. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 

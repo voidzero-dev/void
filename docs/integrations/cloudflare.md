@@ -147,6 +147,8 @@ Grant **Workers → Admin** for the account when Void creates the Worker. For su
 
 For email, run `void email setup --platform cloudflare` locally, commit `void.lock.json`, and pass `--require-email` in CI. The token also needs Zone Read and Email Sending Edit, plus Email Routing Edit for apps with `email/` handlers.
 
+To run [`void project analytics`](../guide/analytics.md#direct-cloudflare-deploys) with an API token, the token needs **Zone → Analytics → Read** and **Zone → Zone → Read** for the app's zones.
+
 #### Cloudflare Access
 
 For local deployment to an Access-protected Worker, you can use a short-lived user session:
