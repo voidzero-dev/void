@@ -14,15 +14,16 @@ mode app. The administrator UI is served by the API Worker.
 
 ## Pages
 
-| Route                      | Purpose                                                                   |
-| -------------------------- | ------------------------------------------------------------------------- |
-| `/login`                   | Currently enabled platform login methods                                  |
-| `/auth/callback`           | Exchanges the login response for a token                                  |
-| `/`                        | Minimal authenticated confirmation page                                   |
-| `/account`                 | Links another login method to the account                                 |
-| `/projects`                | The signed-in user's projects                                             |
-| `/projects/:slug/security` | Findings, scans, and the resolve, comment, model, budget and bypass forms |
-| `/logout`                  | Clears cookie, redirects to login                                         |
+| Route                       | Purpose                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------- |
+| `/login`                    | Currently enabled platform login methods                                     |
+| `/auth/callback`            | Exchanges the login response for a token                                     |
+| `/`                         | Minimal authenticated confirmation page                                      |
+| `/account`                  | Links another login method to the account                                    |
+| `/projects`                 | The signed-in user's projects                                                |
+| `/projects/:slug/security`  | Findings, scans, and the resolve, comment, model, budget and bypass forms    |
+| `/projects/:slug/analytics` | Page views over time, the AI and bot split, top lists, and the on/off switch |
+| `/logout`                   | Clears cookie, redirects to login                                            |
 
 ## Local Development
 
@@ -108,8 +109,11 @@ coverage for the dashboard origin as described in the installation guide.
 ```text
 lib/
   api.ts                    # Typed authentication API fetch helpers
+  projects.ts               # Project lookup by slug for the project pages
+  analytics.ts              # Analytics page filters and links
 ui/
-  components/               # Dashboard header and footer
+  components/               # Dashboard header, footer and project tabs
+  components/charts/        # Inline SVG charts and bar lists (no chart library)
   styles/                   # Design tokens, reset, and shell styles
   assets/                   # Void logos and bundled social icons
   fonts/                    # APK Protocol, KH Teka Mono, and Inter
@@ -131,6 +135,8 @@ pages/
     index.server.ts         # GET /projects
     [slug]/security.tsx     # Project security page and forms
     [slug]/security.server.ts # Security reads and named actions through the typed API client
+    [slug]/analytics.tsx    # Project visit analytics page
+    [slug]/analytics.server.ts # Analytics read and the on/off switch action
   auth/
     callback.tsx
     callback.server.ts      # OAuth callback token/code exchange

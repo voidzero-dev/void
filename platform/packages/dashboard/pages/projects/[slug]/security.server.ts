@@ -10,12 +10,13 @@ import type { Context } from 'hono';
 import { defineHandler, defineHead } from 'void';
 import { apiClient, fetchApi, getApiErrorMessage, readApiJson } from '../../../lib/api.ts';
 import type {
-  ProjectListItem,
   ProjectSecurityBody,
   ProjectSecurityFindingsBody,
   ProjectSecurityScansBody,
 } from '../../../lib/api.ts';
 import { dashboardRequestOrigin } from '../../../lib/origin.ts';
+import { findProject, isProjectId } from '../../../lib/projects.ts';
+import type { ProjectRef } from '../../../lib/projects.ts';
 
 export type SecurityNotice = Readonly<{ kind: 'ok' | 'error'; text: string }>;
 
@@ -31,7 +32,7 @@ export type Scan = ProjectSecurityScansBody['scans'][number];
 
 export type Props = Readonly<{
   slug: string;
-  project: Readonly<{ id: string; role: ProjectListItem['role'] }> | null;
+  project: ProjectRef | null;
   status: ProjectSecurityBody | null;
   open: ReadonlyArray<Finding>;
   resolved: ReadonlyArray<Finding>;
@@ -51,35 +52,12 @@ export const SECURITY_DONE_COPY: SecurityDoneCopy = {
   bypassed: 'Scan bypassed. The project is going public.',
 };
 
-/** A project id as the API writes it: 1 to 64 of `A-Z a-z 0-9 _ -`. */
-const PROJECT_ID_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
-function isProjectId(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= 64 &&
-    Array.from(value).every((char) => PROJECT_ID_CHARS.includes(char))
-  );
-}
-
 export const head = defineHead<Props>((_context, props) => ({
   title: `${props.slug} · Security`,
 }));
 
 function pagePath(slug: string): string {
   return `/projects/${encodeURIComponent(slug)}/security`;
-}
-
-async function findProject(
-  context: Context,
-  slug: string,
-): Promise<Readonly<{ id: string; role: ProjectListItem['role'] }> | null> {
-  const response = await apiClient(context).projects.$get();
-  if (!response.ok) {
-    throw new Error(await getApiErrorMessage(response));
-  }
-  const projects = (await readApiJson<ReadonlyArray<ProjectListItem>>(response)) ?? [];
-  const project = projects.find((item) => item.slug === slug);
-  return project ? { id: project.id, role: project.role } : null;
 }
 
 async function getJson<T>(context: Context, url: URL): Promise<T> {

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import ProjectNav from '../../../ui/components/ProjectNav.tsx';
 import type { Finding, Props, Scan } from './security.server.ts';
 
 export const layout = 'dashboard';
@@ -358,6 +359,7 @@ export default function ProjectSecurityPage({
           <a href="/projects">Projects</a>
         </p>
         <h1 className="dashboard-heading">{slug} · Security</h1>
+        <ProjectNav slug={slug} current="security" />
         <Notice notice={notice} />
         {!project || !status ? (
           !notice && <p>This project does not exist, or you are not a member of it.</p>

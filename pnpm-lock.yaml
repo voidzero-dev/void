@@ -1200,6 +1200,9 @@ importers:
       '@stylexjs/stylex':
         specifier: 'catalog:'
         version: 0.19.2
+      '@void/edge':
+        specifier: workspace:*
+        version: link:../../../packages/edge
       '@void/platform':
         specifier: workspace:*
         version: link:../../../packages/platform
