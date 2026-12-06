@@ -158,7 +158,14 @@ export function classifyPageView(
   if (pageDataPath !== null) {
     kind = 'nav';
     path = pageDataPath;
-  } else if (routing.type === 'void' && headerIs(request, 'X-VoidPages', 'true')) {
+  } else if (
+    routing.type === 'void' &&
+    headerIs(request, 'X-VoidPages', 'true') &&
+    response.headers.has('X-VoidPages')
+  ) {
+    // Only a page-data answer carries `X-VoidPages`. Without it (HTML, or the
+    // stale-build reload answer) the client follows up with a page-data file
+    // fetch or a full page load, and that request is the counted view.
     kind = 'nav';
   } else if (!request.headers.has('X-VoidPages') && isDocumentRequest(request, response)) {
     kind = 'document';

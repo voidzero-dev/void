@@ -7689,7 +7689,12 @@ describe('page-view fields on the usage row', () => {
       'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
       currentSharedCacheResponse(
         new Response('{"component":"Dashboard","props":{},"url":"/dashboard"}', {
-          headers: { 'content-type': 'application/json', 'x-isr-cache': 'HIT' },
+          // Same headers jsonCacheResponse stores with a page-data entry.
+          headers: {
+            'content-type': 'application/json',
+            'X-VoidPages': 'true',
+            'x-isr-cache': 'HIT',
+          },
         }),
       ),
     );

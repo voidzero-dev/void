@@ -31,6 +31,13 @@ function json(status = 200): Response {
   return new Response('{}', { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+/** A Pages page-data answer, which the server marks with `X-VoidPages`. */
+function pageData(): Response {
+  return new Response('{}', {
+    headers: { 'Content-Type': 'application/json', 'X-VoidPages': 'true' },
+  });
+}
+
 const voidApp = { type: 'void' as const };
 const opts = { previewRoute: false, host: HOST };
 
@@ -122,11 +129,20 @@ describe('classifyPageView', () => {
     expect(classify(page('/', { headers: { [name]: value } }), html())).toBeNull();
   });
 
-  it('counts a client navigation with X-VoidPages as nav, JSON or HTML', () => {
+  it('counts a client navigation answered with page data as nav', () => {
+    const request = page('/about', {
+      headers: { 'X-VoidPages': 'true', Accept: 'application/json' },
+    });
+    expect(classify(request, pageData())).toMatchObject({ kind: 'nav', path: '/about' });
+  });
+
+  it('does not count a client navigation answered without page data', () => {
+    // The client follows HTML or a reload answer with a page-data file fetch or a
+    // full page load, and that request is the counted view.
     const request = () =>
       page('/about', { headers: { 'X-VoidPages': 'true', Accept: 'application/json' } });
-    expect(classify(request(), json())).toMatchObject({ kind: 'nav', path: '/about' });
-    expect(classify(request(), html())).toMatchObject({ kind: 'nav', path: '/about' });
+    expect(classify(request(), html())).toBeNull();
+    expect(classify(request(), json())).toBeNull();
   });
 
   it('does not count a client navigation answered with a Pages redirect', () => {
