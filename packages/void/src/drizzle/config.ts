@@ -30,7 +30,7 @@ export function writeDrizzleConfig(
   root: string,
   dbPath: string,
   dialect: DrizzleDialect = 'sqlite',
-  options?: { additionalSchemas?: Array<string>; outDir?: string },
+  options?: { additionalSchemas?: Array<string>; outDir?: string; tablesFilter?: Array<string> },
 ): string {
   const projectConfig = readConfig(root);
   const paths = resolveProjectPaths(root, projectConfig);
@@ -55,6 +55,7 @@ export function writeDrizzleConfig(
     schema: schemaPaths.length === 1 ? schemaPaths[0] : schemaPaths,
     out: `./${relative(root, paths.migrationsDir)}`,
     migrations: { prefix: 'timestamp' },
+    ...(options?.tablesFilter ? { tablesFilter: options.tablesFilter } : {}),
     dbCredentials: { url: dbPath },
   };
 
@@ -86,7 +87,7 @@ export function withPrivateDrizzleConfig<T>(
   dbUrl: string,
   dialect: DrizzleDialect,
   run: (configPath: string) => T,
-  options?: { additionalSchemas?: Array<string> },
+  options?: { additionalSchemas?: Array<string>; tablesFilter?: Array<string> },
 ): T {
   removeProjectDrizzleConfigWithUrl(root);
   const dir = mkdtempSync(join(tmpdir(), 'void-drizzle-'));
@@ -95,6 +96,7 @@ export function withPrivateDrizzleConfig<T>(
     const configPath = writeDrizzleConfig(root, dbUrl, dialect, {
       additionalSchemas: options?.additionalSchemas,
       outDir: dir,
+      tablesFilter: options?.tablesFilter,
     });
     return run(configPath);
   } finally {

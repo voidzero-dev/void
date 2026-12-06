@@ -92,6 +92,15 @@ describe('writeDrizzleConfig', () => {
     const config = JSON.parse(readFileSync(configPath, 'utf8'));
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
   });
+
+  it('writes tablesFilter when configured', () => {
+    const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
+      tablesFilter: ['!_void_migrations', '!_void_migration_lock'],
+    });
+
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect(config.tablesFilter).toEqual(['!_void_migrations', '!_void_migration_lock']);
+  });
 });
 
 describe('withPrivateDrizzleConfig', () => {
