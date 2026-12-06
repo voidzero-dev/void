@@ -243,6 +243,37 @@ describe('deriveWorkerdConfig', () => {
     });
   });
 
+  describe('the KV namespace of a Worker that revalidates pages', () => {
+    const pages = { binding: 'ISR_CACHE', id: 'ISR_CACHE' };
+
+    it('comes after the namespaces of the app, under the name of its binding', () => {
+      const input = structuredClone(built);
+      expect(deriveWorkerdConfig(input, [], true).kv_namespaces).toEqual([
+        { binding: 'KV', id: 'KV' },
+        pages,
+      ]);
+      expect(input).toEqual(built);
+    });
+
+    it('takes the place of the field in the config of an app without KV', () => {
+      const derived = deriveWorkerdConfig(
+        { ...minimal, r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] },
+        [],
+        true,
+      );
+      expect(Object.keys(derived).slice(-2)).toEqual(['kv_namespaces', 'r2_buckets']);
+      expect(derived.kv_namespaces).toEqual([pages]);
+    });
+
+    it('is the one that the app declares, where it declares one', () => {
+      // As for a build that the app deploys to Cloudflare without Void.
+      const declared = { binding: 'ISR_CACHE', id: '0f2ac74b498b48028cb68387c421e279' };
+      expect(
+        deriveWorkerdConfig({ ...minimal, kv_namespaces: [declared] }, [], true).kv_namespaces,
+      ).toEqual([pages]);
+    });
+  });
+
   it.each<[string, Record<string, unknown>, Array<string>]>([
     ['triggers', { triggers: { crons: [], timezone: 'UTC' } }, ['triggers.timezone']],
     ['queues', { queues: { producers: [], pull: [] } }, ['queues.pull']],

@@ -18,7 +18,8 @@ export const WORKERD_ASSETS_DIR = 'assets';
 /**
  * Written in this order, and as they are but for these: `main` and `assets` are rewritten for
  * the new layout, and `name`, `kv_namespaces`, `r2_buckets` and `workflows` get the identifiers
- * under which workerd keeps data (`WORKER_NAME`, `withLocalIdentifier`).
+ * under which workerd keeps data (`WORKER_NAME`, `withLocalIdentifier`). `kv_namespaces` also
+ * gets the namespace of a Worker that revalidates pages (`withPageCache`).
  */
 const WRITTEN_FIELDS = [
   'name',
@@ -144,6 +145,32 @@ type LocalIdentifierKey = (typeof LOCAL_IDENTIFIERS)[keyof typeof LOCAL_IDENTIFI
 /** True for a field whose entries get the name of their binding as their identifier. */
 function hasLocalIdentifier(field: string): field is keyof typeof LOCAL_IDENTIFIERS {
   return Object.hasOwn(LOCAL_IDENTIFIERS, field);
+}
+
+/**
+ * The KV binding in which the Worker of a build keeps the pages that it revalidates
+ * (`createWorkerFetch`, `handleIsr`). Without the binding the Worker renders every request.
+ */
+const PAGE_CACHE_BINDING = 'ISR_CACHE';
+
+/**
+ * `config` with a KV namespace for `PAGE_CACHE_BINDING`, unless the app declares one. The
+ * Cloudflare build adds none, because a deployment needs the `id` of a namespace that the
+ * account has: `void deploy --platform cloudflare` creates it. workerd keeps a namespace under
+ * any `id`, and this one gets the name of its binding like the others (`withLocalIdentifier`).
+ */
+function withPageCache(config: Readonly<WorkerConfigFields>): Readonly<WorkerConfigFields> {
+  const declared: unknown = config.kv_namespaces ?? [];
+  if (
+    !Array.isArray(declared) ||
+    declared.some((namespace) => isRecord(namespace) && namespace.binding === PAGE_CACHE_BINDING)
+  ) {
+    return config;
+  }
+  return {
+    ...config,
+    kv_namespaces: [...(declared as Array<unknown>), { binding: PAGE_CACHE_BINDING }],
+  };
 }
 
 const list = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
@@ -337,12 +364,16 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
  * the config requires, becomes a Secrets Store binding (`workerdServerEnvKeys`). The Worker
  * replaces such a binding with its value before the app reads it (`createServerEnvLoader`).
  *
+ * `cachesPages` says that the Worker of the build revalidates pages. The config then gets the
+ * KV namespace in which the Worker keeps them (`withPageCache`).
+ *
  * Throws when the config has a field that would be lost: the error names every such field.
  * Throws too when workerd could not read a server env value, or when bindings share data.
  */
 export function deriveWorkerdConfig(
   config: Readonly<WorkerConfigFields>,
   serverEnvKeys: ReadonlyArray<string> = [],
+  cachesPages = false,
 ): WorkerConfigFields {
   const unsupported = findUnsupportedWorkerdFields(config);
   const { main, assets } = config;
@@ -373,6 +404,7 @@ export function deriveWorkerdConfig(
     throw new Error(problems.join('\n'));
   }
 
+  const source = cachesPages ? withPageCache(config) : config;
   const derived: WorkerConfigFields = {};
   for (const field of WRITTEN_FIELDS) {
     if (field === 'name') {
@@ -380,7 +412,7 @@ export function deriveWorkerdConfig(
       derived.name = WORKER_NAME;
       continue;
     }
-    if (config[field] === undefined) {
+    if (source[field] === undefined) {
       continue;
     }
     if (field === 'main') {
@@ -394,7 +426,7 @@ export function deriveWorkerdConfig(
       );
     } else if (hasLocalIdentifier(field)) {
       const { key } = LOCAL_IDENTIFIERS[field];
-      const resources = config[field];
+      const resources = source[field];
       derived[field] = Array.isArray(resources)
         ? resources.map((resource: unknown) =>
             // An entry without a binding is left to workerd, which refuses it.
@@ -404,7 +436,7 @@ export function deriveWorkerdConfig(
           )
         : structuredClone(resources);
     } else {
-      derived[field] = structuredClone(config[field]);
+      derived[field] = structuredClone(source[field]);
     }
   }
   if (keys.length > 0) {

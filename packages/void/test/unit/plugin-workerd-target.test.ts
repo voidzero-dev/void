@@ -645,6 +645,14 @@ describe('writeWorkerdOutput', () => {
     ).not.toHaveProperty('secrets_store_secrets');
   });
 
+  it('gives a Worker that revalidates pages the KV namespace in which it keeps them', () => {
+    const build = createBuild();
+    writeWorkerdOutput(build.root, build, [], true);
+    expect(
+      JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8')).kv_namespaces,
+    ).toEqual([{ binding: 'ISR_CACHE', id: 'ISR_CACHE' }]);
+  });
+
   it('keeps the previous output when the config requires a secret that the entry does not load', () => {
     const build = createBuild();
     writeWorkerdOutput(build.root, build);

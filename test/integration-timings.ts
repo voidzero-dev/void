@@ -69,12 +69,17 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   // One build and five workerd runs outside Windows, two of which wait for the next full
   // minute, when workerd runs a cron job: between 10 and 70 seconds on macOS.
   'packages/void/test/integration/workerd-target-events.test.ts': 70_000,
-  // Twice its local macOS duration: one build, a dev server and a preview, and a queue that
-  // delivers a message again after a second.
-  'packages/void/test/integration/workerd-target-parity.test.ts': 12_000,
+  // Twice its local macOS duration: one build, a dev server and a preview, a queue that
+  // delivers a message again after a second, and one whose three batches take a second in dev.
+  'packages/void/test/integration/workerd-target-parity.test.ts': 14_000,
   // Twice its local macOS duration: one build, a preview and one over HTTPS, and two more
   // previews and a workerd run outside Windows.
   'packages/void/test/integration/workerd-target-preview.test.ts': 9000,
+  // Twice its local macOS duration: one build, a preview, and a workerd run outside Windows.
+  'packages/void/test/integration/workerd-target-realtime.test.ts': 6000,
+  // Twice its local macOS duration: one build and a preview, which serves a page until it is
+  // stale after a second.
+  'packages/void/test/integration/workerd-target-revalidation.test.ts': 6000,
   // Twice its local macOS duration: six builds, four more that stop before they build anything,
   // and three workerd runs outside Windows.
   'packages/void/test/integration/workerd-target.test.ts': 14_000,

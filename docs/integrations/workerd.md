@@ -69,11 +69,14 @@ workerd keeps your app's data in `.void/workerd/.wrangler/`: Durable Objects, KV
 
 The data stays with your app when you rename the app or add [`cloudflare`](../reference/config.md#cloudflare) settings to `void.config.ts`, such as the ID of a KV namespace.
 
+The pages that [revalidation](../guide/edge/revalidation.md) caches are part of this data. Each build starts with an empty cache. The pages that earlier builds cached are no longer served, and stay in the directory.
+
 ## What Works
 
 - [API routes](../guide/server-routing.md) (`routes/`)
 - [Pages mode](../guide/pages-routing/overview.md) with SSR
 - [Static assets](../guide/edge/static-assets.md)
+- [Revalidation](../guide/edge/revalidation.md) (`routing.revalidate`, `void/isr`)
 - [Durable State](../guide/durable-state.md) (`void/durable`)
 - [Key-value storage](../guide/kv.md) (`void/kv`)
 - [Object storage](../guide/storage.md) (`void/storage`)
@@ -81,7 +84,7 @@ The data stays with your app when you rename the app or add [`cloudflare`](../re
 - [Cron jobs](../guide/jobs.md) (`crons/`)
 - [Queues](../guide/queues.md) (`queues/`, `void/queues`)
 - [Workflows](../guide/workflows.md) (`workflows/`, `void/workflows`)
-- [WebSocket routes](../guide/websockets.md) (`*.ws.ts`), except in [`vite preview`](#development)
+- [WebSocket routes](../guide/websockets.md) (`*.ws.ts`)
 - [Live event streams](../guide/live.md) (`void/live`)
 
 ## What Is Not Supported Yet
@@ -97,8 +100,6 @@ The target does not support these features yet. The build fails when an app uses
 The error names the feature. For Workers AI, Browser Run, and Sandboxes, it names the field that the feature adds to the Worker config: `ai`, `browser`, or `containers`.
 
 The build also fails when `void.config.ts` has a setting that the target does not support yet, such as `worker.limits`, the `schedules` of a Workflow, or a binding in [`cloudflare`](../reference/config.md#cloudflare) of a kind that this page does not list, such as a service binding. The error names the field.
-
-[Revalidation](../guide/edge/revalidation.md) is not supported yet either. The build passes, but it sets up no cache for rendered pages.
 
 ### No `void deploy`
 
@@ -141,8 +142,6 @@ Two things differ from the Cloudflare target:
 
 `vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, `--open`, [`preview.https`](https://vite.dev/config/preview-options#preview-https), and [`preview.proxy`](https://vite.dev/config/preview-options#preview-proxy) work as usual, and stopping the preview stops workerd.
 
-The preview does not pass WebSocket connections on to workerd yet, so a connection to a [WebSocket route](../guide/websockets.md) fails. To try one, run the build with `workerd serve`.
-
 ### Differences from `vite dev`
 
 Some code that works in `vite dev` behaves differently on workerd:
@@ -151,6 +150,7 @@ Some code that works in `vite dev` behaves differently on workerd:
 - **Less is known about the client.** `request.cf` has only `clientIp`, the address and port of the client. It has no location fields such as `country`, and a request has no `CF-Connecting-IP` header.
 - **A `Range` request for a static file returns the whole file**, with status `200`.
 - **Cron jobs run on their own.** `vite dev` runs a job only when you call its trigger. workerd runs each job on its schedule, in `vite preview` too.
+- **Queue batches are delivered at the same time.** `vite dev` delivers one batch of a queue at a time. On workerd, a consumer handles several batches at once, unless the queue sets [`maxConcurrency`](../guide/queues.md#consumer-options).
 - **A Workflow has a different name.** `event.workflowName` is the name of the Workflow's binding, such as `WORKFLOW_PUBLISH_POST`. In `vite dev` it starts with the name of your app, as it does on Cloudflare.
 
 `vite preview` runs your app on workerd, so use it to check code that depends on one of these.
@@ -203,7 +203,7 @@ docker run -p 8080:8080 -v my-app-data:/data -e WORKERD_SECRET_STRIPE_KEY=sk_liv
 - **One container:** run one container for your app, with a volume of its own. Each container runs every cron job of your app, so with more containers, each job runs once per container.
 - **Server values:** pass each one with `-e`, under the name in [Environment Variables](#environment-variables).
 - **Health check:** `GET /__void/ready` returns `200` once your app can serve requests.
-- **Stopping:** `docker stop` lets workerd finish open requests.
+- **Stopping:** `docker stop` lets workerd finish open requests. workerd also waits while a client holds a WebSocket or a live event stream open, at most until Docker's stop timeout.
 
 ### HTTPS
 

@@ -8,7 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'pathslash';
-import type { Plugin } from 'vite';
+import type { Plugin, ViteBuilder } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import type { WorkerConfigFields } from './plugin-cloudflare-config.ts';
@@ -308,18 +308,20 @@ function copyFiles(source: string, destination: string, skip?: ReadonlySet<strin
  *
  * `loadedServerEnvKeys` are the server env values that the Worker entry of this build loads.
  * The config binds them, and no other: the app would read the binding of a value that the entry
- * does not load in place of the value. Returns the values that the written config binds.
+ * does not load in place of the value. `cachesPages` says that the Worker revalidates pages,
+ * for which the config gets a KV namespace. Returns the values that the written config binds.
  */
 export function writeWorkerdOutput(
   root: string,
   source: WorkerdBuildSource,
   loadedServerEnvKeys: ReadonlyArray<string> = [],
+  cachesPages = false,
 ): Array<WorkerdServerEnvKey> {
   const built = JSON.parse(
     readFileSync(join(source.workerDir, 'wrangler.json'), 'utf8'),
   ) as WorkerConfigFields;
   // Derive first: a config that cannot be written must leave the previous output alone.
-  const config = deriveWorkerdConfig(built, loadedServerEnvKeys);
+  const config = deriveWorkerdConfig(built, loadedServerEnvKeys, cachesPages);
   const values = workerdServerEnvKeys(built, loadedServerEnvKeys);
   const unloaded = values.flatMap(({ key }) => (loadedServerEnvKeys.includes(key) ? [] : [key]));
   if (unloaded.length > 0) {
@@ -367,12 +369,13 @@ export function workerdServerEnvHint(
 /**
  * Writes `.void/workerd/` once the Cloudflare build output is complete.
  * `getLoadedServerEnvKeys` returns the server env values that the Worker entry of the build
- * loads.
+ * loads, and `cachesPages` whether the Worker that `builder` built revalidates pages.
  */
 export function workerdOutputPlugin(
   root: string,
   getBuildSource: () => WorkerdBuildSource | undefined,
   getLoadedServerEnvKeys: () => ReadonlyArray<string> = () => [],
+  cachesPages: (builder: ViteBuilder) => boolean = () => false,
 ): Plugin {
   return {
     name: 'void:workerd-output',
@@ -380,12 +383,17 @@ export function workerdOutputPlugin(
     apply: 'build',
     buildApp: {
       order: 'post',
-      async handler() {
+      async handler(builder) {
         const source = getBuildSource();
         if (!source) {
           throw new Error(`workerd: the build wrote no Worker for target: 'workerd'.`);
         }
-        const values = writeWorkerdOutput(root, source, getLoadedServerEnvKeys());
+        const values = writeWorkerdOutput(
+          root,
+          source,
+          getLoadedServerEnvKeys(),
+          cachesPages(builder),
+        );
         voidLog(
           `Wrote ${WORKERD_OUTPUT_DIR}/. Run it with: workerd serve --experimental ${WORKERD_OUTPUT_DIR}/`,
         );

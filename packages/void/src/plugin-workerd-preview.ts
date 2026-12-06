@@ -8,9 +8,10 @@ import type {
   ServerResponse,
 } from 'node:http';
 import { createRequire } from 'node:module';
+import { Socket } from 'node:net';
 import { constants } from 'node:os';
 import { createInterface } from 'node:readline';
-import type { Readable } from 'node:stream';
+import type { Duplex, Readable } from 'node:stream';
 import { pipeline } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -145,6 +146,24 @@ export function forwardedResponseHeaders(
 }
 
 /**
+ * The start of an HTTP/1.1 response, up to the empty line before its body. The preview writes
+ * it itself to a connection that Node.js has handed over for an upgrade.
+ */
+export function responseHead(
+  status: number,
+  statusText: string,
+  headers: ReadonlyArray<readonly [name: string, value: string | ReadonlyArray<string>]>,
+): string {
+  const lines = [`HTTP/1.1 ${status} ${statusText}`];
+  for (const [name, value] of headers) {
+    for (const one of [value].flat()) {
+      lines.push(`${name}: ${one}`);
+    }
+  }
+  return `${lines.join('\r\n')}\r\n\r\n`;
+}
+
+/**
  * The port of the socket named `http` in a line that workerd writes to its control fd, such as
  * `{"event":"listen","socket":"http","port":8787}`.
  */
@@ -242,6 +261,8 @@ type RunningWorkerd = {
   port: number;
   /** Connections to workerd. Destroying it ends the requests in flight. */
   agent: Agent;
+  /** The connections that left `agent` when workerd upgraded them. `stop` ends them too. */
+  upgraded: Set<Socket>;
   /** Asks workerd to finish with SIGTERM, and kills it when it has not exited in time. */
   stop: () => Promise<void>;
 };
@@ -290,6 +311,7 @@ async function startWorkerd(
     },
   );
   const agent = new Agent({ keepAlive: false });
+  const upgraded = new Set<Socket>();
 
   let started = false;
   let stopping = false;
@@ -302,8 +324,12 @@ async function startWorkerd(
   const stop = (): Promise<void> => {
     stopped ??= (async () => {
       stopping = true;
-      // workerd finishes open requests before it exits, and the preview is going away.
+      // workerd finishes open requests before it exits, and waits for as long as a WebSocket
+      // stays open. The preview is going away.
       agent.destroy();
+      for (const socket of upgraded) {
+        socket.destroy();
+      }
       if (!running()) {
         return;
       }
@@ -383,7 +409,7 @@ async function startWorkerd(
       );
     });
   });
-  return { version: workerd.version, port, agent, stop };
+  return { version: workerd.version, port, agent, upgraded, stop };
 }
 
 function badGateway(res: ServerResponse, message: string): void {
@@ -450,12 +476,95 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
   };
 }
 
+/** Passes what each of two connections sends on to the other, and ends both with either. */
+function joinConnections(client: Duplex, upstream: Socket): void {
+  // A WebSocket sends small frames, which must not wait for more data to go with them.
+  upstream.setNoDelay(true);
+  if (client instanceof Socket) {
+    client.setNoDelay(true);
+  }
+  client.pipe(upstream);
+  upstream.pipe(client);
+  for (const [one, other] of [
+    [client, upstream],
+    [upstream, client],
+  ] as const) {
+    // A connection that breaks reports an error, and then closes.
+    one.on('error', () => other.destroy());
+    one.on('close', () => other.destroy());
+  }
+}
+
+/**
+ * Passes a request to upgrade its connection on to workerd, as the client of a WebSocket route
+ * sends one, and joins the two connections once workerd has switched protocols. Node.js hands
+ * such a request over with its connection, and calls no middleware for it.
+ *
+ * `Connection` and `Upgrade` are headers of one connection: they stay behind as for any other
+ * request, and the preview asks workerd for the upgrade itself. The answer of a Worker that
+ * does not upgrade, as for a path that is no WebSocket route, goes back to the client.
+ */
+function upgradeThroughWorkerd(workerd: RunningWorkerd) {
+  return (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    const upstream = request({
+      host: '127.0.0.1',
+      port: workerd.port,
+      agent: workerd.agent,
+      method: req.method,
+      path: req.url,
+      headers: {
+        ...forwardedRequestHeaders(
+          req.headers,
+          (req.socket as { encrypted?: boolean }).encrypted === true,
+        ),
+        connection: 'Upgrade',
+        upgrade: req.headers.upgrade,
+      },
+    });
+    upstream.on('upgrade', (response, upstreamSocket, upstreamHead) => {
+      workerd.upgraded.add(upstreamSocket);
+      upstreamSocket.once('close', () => workerd.upgraded.delete(upstreamSocket));
+      socket.write(
+        responseHead(response.statusCode ?? 101, response.statusMessage ?? '', [
+          ...forwardedResponseHeaders(response.rawHeaders),
+          ['Connection', 'Upgrade'],
+          ['Upgrade', response.headers.upgrade ?? ''],
+        ]),
+      );
+      // What either side sent right behind its headers is already of the new protocol.
+      if (upstreamHead.length > 0) {
+        socket.write(upstreamHead);
+      }
+      if (head.length > 0) {
+        upstreamSocket.write(head);
+      }
+      joinConnections(socket, upstreamSocket);
+    });
+    upstream.on('response', (response) => {
+      socket.write(
+        responseHead(response.statusCode ?? 502, response.statusMessage ?? '', [
+          ...forwardedResponseHeaders(response.rawHeaders),
+          // The body ends with the connection: nothing frames it here.
+          ['Connection', 'close'],
+        ]),
+      );
+      pipeline(response, socket, () => socket.destroy());
+    });
+    upstream.on('error', () => socket.destroy());
+    // Until workerd answers, its request ends with the connection of the client.
+    socket.on('error', () => upstream.destroy());
+    socket.on('close', () => upstream.destroy());
+    upstream.end();
+  };
+}
+
 /**
  * Serves `vite preview` of a `target: "workerd"` app with standalone workerd: the build in
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
  * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
- * as for any app, and passes every request on to workerd, apart from those for a rule of
- * `preview.proxy`. With `preview.https` it ends TLS, and names the scheme for the Worker.
+ * as for any app, and passes every request on to workerd, also one to upgrade its connection to
+ * a WebSocket, apart from those for a rule of `preview.proxy`. With `preview.https` it ends TLS,
+ * and names the scheme for the Worker.
  *
  * The server env values that the build reads come from the shell and the local `.env` file, as
  * in the dev server, through the variables that workerd reads them from.
@@ -504,6 +613,14 @@ export function workerdPreviewPlugin(
           next();
         } else {
           forward(req, res);
+        }
+      });
+      // A request to upgrade its connection reaches no middleware. Vite's proxy listens for
+      // those of its own rules, so each connection has one listener that answers it.
+      const upgrade = upgradeThroughWorkerd(started);
+      server.httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+        if (!matchesProxyRule(proxied, req.url ?? '')) {
+          upgrade(req, socket, head);
         }
       });
     },

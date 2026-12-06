@@ -1445,7 +1445,19 @@ export function voidPlugin(options?: {
             readDevWorkerConfig: (built) =>
               workerdDevConfig && { ...workerdDevConfig, inferred: workerdInferredFields(built) },
           }),
-          workerdOutputPlugin(root, () => workerdBuildSource, readWorkerdServerEnvKeys),
+          workerdOutputPlugin(
+            root,
+            () => workerdBuildSource,
+            readWorkerdServerEnvKeys,
+            // Vite gives each environment plugins of its own, so the routing plugin that
+            // compiled the Worker is the one of the Worker's environment, not `routes`.
+            (builder) =>
+              (
+                builder.environments[DEFAULT_WORKER_ENVIRONMENT_NAME]?.config.plugins.find(
+                  (plugin) => plugin.name === routes.name,
+                ) as { api: { emitsIsr(): boolean } } | undefined
+              )?.api.emitsIsr() === true,
+          ),
           workerdPreviewPlugin(root, () => envSchemaFacts?.requiredServerKeys ?? []),
         ]
       : []),

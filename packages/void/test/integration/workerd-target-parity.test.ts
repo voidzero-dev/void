@@ -38,8 +38,8 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 /**
  * Files added to the copy of the app. The app's own routes use KV and R2 in the simplest way;
  * these routes use the options of `void/kv` and `void/storage`, and report what a Worker sees
- * of a request, whether it reaches an address, and all that an instance of a Workflow says about
- * itself.
+ * of a request, whether it reaches an address, all that an instance of a Workflow says about
+ * itself, and whether the batches of a queue ran at the same time.
  */
 const FILES: Record<string, string> = {
   'routes/api/parity/kv.ts': `import { defineHandler } from 'void';
@@ -173,6 +173,48 @@ export const POST = defineHandler(async (c) => {
 export const GET = defineHandler(async (c) => {
   const instance = await Parity.get(c.req.query('id') ?? '');
   return instance.status();
+});
+`,
+  // A batch has one message and takes a while, so batches that ran at the same time overlap.
+  'queues/batches.ts': `import { defineQueue } from 'void';
+import { kv } from 'void/kv';
+
+export const maxBatchSize = 1;
+
+export default defineQueue<{ id: string }>(async (batch) => {
+  for (const message of batch.messages) {
+    const start = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await kv.put(\`batch:\${message.body.id}\`, { start, end: Date.now() });
+    message.ack();
+  }
+});
+`,
+  'routes/api/parity/batches.ts': `import { defineHandler } from 'void';
+import { kv } from 'void/kv';
+import { queues } from 'void/queues';
+
+const ids = ['a', 'b', 'c'];
+
+export const POST = defineHandler(async () => {
+  await Promise.all(ids.map((id) => queues.batches.send({ id })));
+  return { sent: ids.length };
+});
+
+export const GET = defineHandler(async () => {
+  const runs: Array<{ start: number; end: number }> = [];
+  for (const id of ids) {
+    const run = await kv.get<{ start: number; end: number }>(\`batch:\${id}\`);
+    if (run) {
+      runs.push(run);
+    }
+  }
+  return {
+    done: runs.length,
+    overlapped: runs.some((run) =>
+      runs.some((other) => other !== run && other.start < run.end && run.start < other.end),
+    ),
+  };
 });
 `,
 };
@@ -734,6 +776,21 @@ describe('vp dev and vp preview of target workerd', () => {
       );
       expect(others, id).toEqual({});
     }
+  });
+
+  it('deliver the batches of a queue one at a time in dev, and at the same time on workerd', async () => {
+    expect((await same({ method: 'POST', path: '/api/parity/batches' })).json).toEqual({ sent: 3 });
+    const answers = await bothEventually(
+      { path: '/api/parity/batches' },
+      (batches) => batches.done === 3,
+    );
+    expect(answers.workerd.json).toEqual({ done: 3, overlapped: true });
+    // Miniflare delivers a batch once the consumer has finished the one before. workerd delivers
+    // the batches of a queue without `maxConcurrency` as they come, so a consumer runs more than
+    // once at a time, as it can on Cloudflare.
+    expect(differences(answers.dev, answers.workerd)).toEqual({
+      'body.overlapped': { dev: false, workerd: true },
+    });
   });
 
   it('run a Workflow to the same end, under another name', async () => {

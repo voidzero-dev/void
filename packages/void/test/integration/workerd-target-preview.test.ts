@@ -22,7 +22,9 @@ import type { IsolatedPlayground, StartedServer } from '../../../../test/integra
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   build,
+  connectWebSocket,
   json,
+  received,
   sha256,
   startWorkerd,
   stopWorkerd,
@@ -57,7 +59,10 @@ function builtFiles(output: string): Record<string, string> {
   );
 }
 
-/** Routes added to the copy: what the Worker saw of a request, a slow stream and some logs. */
+/**
+ * Routes added to the copy: what the Worker saw of a request, a slow stream, some logs, and a
+ * WebSocket that sends each message back.
+ */
 const ROUTES: Record<string, string> = {
   'routes/api/request/[...path].ts': `import { defineHandler } from 'void';
 
@@ -108,12 +113,31 @@ export const GET = defineHandler(() => {
   return { logged: true };
 });
 `,
+  'routes/ws/echo.ws.ts': `import { object, string } from 'valibot';
+import { defineWebSocket } from 'void/ws';
+
+export default defineWebSocket({
+  messages: { client: object({ text: string() }), server: object({ echo: string() }) },
+  async onMessage(ctx, event) {
+    await ctx.socket.send({ echo: event.text });
+  },
+});
+`,
+};
+
+/** The headers with which a client asks for a WebSocket on its connection. */
+const UPGRADE = {
+  connection: 'Upgrade',
+  upgrade: 'websocket',
+  'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+  'sec-websocket-version': '13',
 };
 
 /**
  * A second Vite config for the same build: the preview serves HTTPS itself, and leaves one path
- * to another server. TLS uses a pre-shared key, so the test needs no certificate: Node.js has no
- * API to create one. `__PROXY_TARGET__` stands for the address of the other server.
+ * to another server, WebSockets included. TLS uses a pre-shared key, so the test needs no
+ * certificate: Node.js has no API to create one. `__PROXY_TARGET__` stands for the address of
+ * the other server.
  */
 const HTTPS_CONFIG = 'vite.https.config.ts';
 const PRE_SHARED_KEY = '6b9d1f4e2a7c8053b1e4d7a90c3f5e62';
@@ -134,7 +158,7 @@ export default defineConfig({
       pskCallback: () => Buffer.from('${PRE_SHARED_KEY}', 'hex'),
     },
     proxy: {
-      '/elsewhere': '__PROXY_TARGET__',
+      '/elsewhere': { target: '__PROXY_TARGET__', changeOrigin: true, ws: true },
     },
   },
 });
@@ -144,7 +168,9 @@ type Answer = { status: number; rawHeaders: Array<string>; body: Buffer };
 
 /**
  * Sends a request with exactly these headers, Host included. A body in parts goes chunked.
- * With `tls`, the request goes over TLS, to a server that has the pre-shared key.
+ * With `tls`, the request goes over TLS, to a server that has the pre-shared key. The answer
+ * to a request with the headers of `UPGRADE` has the status 101 when the server upgraded the
+ * connection, which then ends here.
  */
 function send(
   port: number,
@@ -179,6 +205,18 @@ function send(
         response.on('error', reject);
       },
     );
+    outgoing.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve({
+        status: response.statusCode ?? 0,
+        rawHeaders: response.rawHeaders,
+        body: Buffer.alloc(0),
+      });
+    });
+    // A connection that nothing answers would keep its test waiting until the test times out.
+    outgoing.setTimeout(10_000, () => {
+      outgoing.destroy(new Error(`No answer to ${message.method} ${message.path} in 10 seconds.`));
+    });
     outgoing.on('error', reject);
     void (async () => {
       for (const part of body) {
@@ -375,6 +413,33 @@ describe('vp preview of target workerd', () => {
       expect(arrivals.at(-1)! - arrivals[0]).toBeGreaterThanOrEqual(400);
     });
 
+    it('passes a WebSocket on to workerd, and the answer of a Worker that opens none back', async () => {
+      const client = await connectWebSocket(`ws://127.0.0.1:${preview!.port}/ws/echo`);
+      try {
+        client.socket.send(JSON.stringify({ text: 'through the preview' }));
+        expect(await received(client, 1)).toEqual([{ echo: 'through the preview' }]);
+      } finally {
+        client.socket.close();
+      }
+
+      // No WebSocket route: the Worker gets the request for one, and answers as it always does.
+      const host = `localhost:${preview!.port}`;
+      const answer = await send(preview!.port, {
+        method: 'GET',
+        path: '/api/request/no-socket?x=1',
+        headers: { host, 'x-test': 'kept', ...UPGRADE },
+      });
+      expect(answer.status).toBe(201);
+      expect(headerValues(answer.rawHeaders, 'set-cookie')).toEqual([
+        'first=1; Path=/',
+        'second=2; Path=/',
+      ]);
+      expect(JSON.parse(answer.body.toString())).toMatchObject({
+        url: `http://${host}/api/request/no-socket?x=1`,
+        headers: { host, 'x-test': 'kept', upgrade: 'websocket' },
+      });
+    });
+
     it('shows what the Worker logs', async () => {
       expect(await (await fetch(`${base()}/api/log`)).json()).toEqual({ logged: true });
       const deadline = Date.now() + 5000;
@@ -433,8 +498,11 @@ describe('vp preview of target workerd', () => {
       // preview that leaves workerd behind. Only the Vite process gets the signal here.
       const started = previewWorkerd();
       expect(started).toHaveLength(1);
+      // workerd does not stop while a WebSocket is open. The preview ends the connection, or it
+      // would kill workerd after five seconds.
+      await connectWebSocket(`ws://127.0.0.1:${preview!.port}/ws/echo`);
       process.kill(started[0].ppid, 'SIGINT');
-      await exitOf(preview!);
+      await exitOf(preview!, 3000);
       await expectNoWorkerd();
       preview = undefined;
     });
@@ -519,6 +587,13 @@ describe('vp preview of target workerd', () => {
           res.end('answered elsewhere');
         });
       });
+      // Upgrades a connection as a WebSocket server does, and names itself in the answer.
+      elsewhere.on('upgrade', (req, socket) => {
+        elsewhereRequests.push({ method: req.method, url: req.url, body: 'upgrade' });
+        socket.end(
+          'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Answered: elsewhere\r\n\r\n',
+        );
+      });
       await new Promise<void>((resolve) => {
         elsewhere.listen(0, '127.0.0.1', resolve);
       });
@@ -557,10 +632,13 @@ describe('vp preview of target workerd', () => {
     });
 
     it('gives the Worker https: URLs, as the Cloudflare preview does', async () => {
-      const seen = await seenByWorker();
-      expect(seen.url).toBe(`https://localhost:${secure.port}/api/request/over-tls?q=1`);
-      // workerd gets plain HTTP from the preview, which names the scheme of its client.
-      expect(seen.headers['x-forwarded-proto']).toBe('https');
+      // A request for a WebSocket goes to workerd another way, and names the scheme too.
+      for (const headers of [{}, UPGRADE]) {
+        const seen = await seenByWorker(headers);
+        expect(seen.url).toBe(`https://localhost:${secure.port}/api/request/over-tls?q=1`);
+        // workerd gets plain HTTP from the preview, which names the scheme of its client.
+        expect(seen.headers['x-forwarded-proto']).toBe('https');
+      }
     });
 
     it('keeps the scheme that a request names itself, as one from a proxy in front does', async () => {
@@ -584,6 +662,31 @@ describe('vp preview of target workerd', () => {
       expect(elsewhereRequests).toEqual([
         { method: 'PUT', url: '/elsewhere/items?q=1', body: 'body' },
       ]);
+    });
+
+    it('leaves a WebSocket for a proxy rule to Vite, and opens every other one on workerd', async () => {
+      // Vite listens for the WebSockets of its rules itself. A connection that the preview
+      // passed on to workerd as well would get two answers.
+      const upgrade = (path: string) =>
+        send(secure.port, {
+          method: 'GET',
+          path,
+          headers: { host: `localhost:${secure.port}`, ...UPGRADE },
+          tls: true,
+        });
+      const proxied = await upgrade('/elsewhere/socket');
+      expect(proxied.status).toBe(101);
+      expect(headerValues(proxied.rawHeaders, 'x-answered')).toEqual(['elsewhere']);
+      expect(elsewhereRequests.at(-1)).toEqual({
+        method: 'GET',
+        url: '/elsewhere/socket',
+        body: 'upgrade',
+      });
+
+      const opened = await upgrade('/ws/echo');
+      expect(opened.status).toBe(101);
+      expect(headerValues(opened.rawHeaders, 'x-answered')).toEqual([]);
+      expect(headerValues(opened.rawHeaders, 'sec-websocket-accept')).toHaveLength(1);
     });
 
     it('still passes every other request on to workerd', async () => {

@@ -179,7 +179,11 @@ export function routingPlugin(
   root: string,
   options: RoutingPluginOptions,
 ): Plugin & {
-  api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
+  api: {
+    finalizeCloudflareAssets(clientDir: string, assetsDir: string): void;
+    /** Whether the build of this plugin's environment compiled ISR into the Worker entry. */
+    emitsIsr(): boolean;
+  };
 } {
   let scan: ScanResult | null = null;
   let directoryMiddleware: ScanResult['directoryMiddleware'];
@@ -769,7 +773,7 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { finalizeCloudflareAssets },
+    api: { finalizeCloudflareAssets, emitsIsr: () => isrRevalidate !== undefined },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

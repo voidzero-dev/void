@@ -8,6 +8,7 @@ import {
   matchesProxyRule,
   readBoundServerEnvKeys,
   readListenPort,
+  responseHead,
   workerdPreviewPlugin,
 } from '../../src/plugin-workerd-preview.ts';
 
@@ -179,6 +180,26 @@ describe('forwardedResponseHeaders', () => {
       ['Content-Type', 'text/plain'],
       ['Content-Length', '5'],
     ]);
+  });
+});
+
+describe('responseHead', () => {
+  it('writes the status line and each header on a line of its own, up to the empty line', () => {
+    expect(
+      responseHead(101, 'Switching Protocols', [
+        ['Sec-WebSocket-Accept', 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='],
+        ['Set-Cookie', ['a=1; Path=/', 'b=2; Path=/']],
+        ['Connection', 'Upgrade'],
+      ]),
+    ).toBe(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+        'Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n' +
+        'Set-Cookie: a=1; Path=/\r\n' +
+        'Set-Cookie: b=2; Path=/\r\n' +
+        'Connection: Upgrade\r\n' +
+        '\r\n',
+    );
+    expect(responseHead(404, 'Not Found', [])).toBe('HTTP/1.1 404 Not Found\r\n\r\n');
   });
 });
 

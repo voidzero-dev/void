@@ -67,6 +67,31 @@ export async function eventually<T>(
   return answer;
 }
 
+/** A client of a WebSocket route, with the messages that it has received so far. */
+export type WebSocketClient = { socket: WebSocket; messages: Array<unknown> };
+
+/** Opens a WebSocket to `url`, whose messages are JSON. Rejects when the server opens none. */
+export function connectWebSocket(url: string): Promise<WebSocketClient> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const messages: Array<unknown> = [];
+    socket.addEventListener('message', (event) => {
+      messages.push(JSON.parse(String(event.data)));
+    });
+    socket.addEventListener('open', () => resolve({ socket, messages }));
+    socket.addEventListener('error', () => reject(new Error(`No WebSocket at ${url}.`)));
+  });
+}
+
+/** Waits until `client` has received `count` messages, and returns what it has by then. */
+export function received(client: WebSocketClient, count: number): Promise<Array<unknown>> {
+  return eventually(
+    async () => [...client.messages],
+    (messages) => messages.length >= count,
+    5000,
+  );
+}
+
 /** The `workerd` package that the app at `root` depends on: its binary, never one on PATH. */
 export function appWorkerd(root: string): { default: string; version: string } {
   return createRequire(join(root, 'package.json'))('workerd') as {
