@@ -750,9 +750,14 @@ describe('createVoidRouter', () => {
     });
   });
 
-  it.each(['navigation', 'prefetch'] as const)(
-    'marks only prefetch requests when HTML comes before static page data (%s)',
-    async (operation) => {
+  it.each([
+    { operation: 'navigation', fastPath: false },
+    { operation: 'prefetch', fastPath: false },
+    { operation: 'navigation', fastPath: true },
+    { operation: 'prefetch', fastPath: true },
+  ] as const)(
+    'marks only prefetch requests when HTML comes before static page data ($operation, fast path $fastPath)',
+    async ({ operation, fastPath }) => {
       stubClientGlobals();
       const htmlPageData = {
         component: 'home',
@@ -781,17 +786,23 @@ describe('createVoidRouter', () => {
           }
         },
       );
-      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) =>
-        input === '/_void/pages/docs.json'
-          ? Response.json(filePageData)
-          : new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
-      );
+      // On the fast path the first static JSON fetch misses, so the HTML answer retries it.
+      let staticFetches = 0;
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+        if (input !== '/_void/pages/docs.json') {
+          return new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+        }
+        staticFetches += 1;
+        return fastPath && staticFetches === 1
+          ? new Response(null, { status: 404 })
+          : Response.json(filePageData);
+      });
       vi.stubGlobal('fetch', fetchMock);
       const applyUpdate = vi.fn();
       const { router } = await createTestRouter({
         routeMeta: { home: { prerender: true } },
         staticPageData: true,
-        staticPageDataFastPath: false,
+        staticPageDataFastPath: fastPath,
         adapter: { applyUpdate },
       });
       try {
@@ -807,10 +818,9 @@ describe('createVoidRouter', () => {
             new Headers(init?.headers).get('Purpose'),
           ]),
         ).toEqual(
-          ['/docs', '/_void/pages/docs.json'].map((input) => [
-            input,
-            operation === 'prefetch' ? 'prefetch' : null,
-          ]),
+          [...(fastPath ? ['/_void/pages/docs.json'] : []), '/docs', '/_void/pages/docs.json'].map(
+            (input) => [input, operation === 'prefetch' ? 'prefetch' : null],
+          ),
         );
       } finally {
         router.flushAll();
