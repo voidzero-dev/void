@@ -3,8 +3,10 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { log, outro } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
+import { parseSync } from 'vite';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { parseGenArgs } from '../../src/cli/gen-args.ts';
 import type { GenArgs } from '../../src/cli/gen-args.ts';
 import { runGenCommand, formatTimestamp, detectValidator } from '../../src/cli/gen.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -192,6 +194,150 @@ afterEach(() => {
 });
 
 describe('gen model', () => {
+  it.each([undefined, 'export const existing = 1;\n\n'])(
+    'can retry after project preparation fails with initial barrel %j',
+    async (barrel) => {
+      writePkg({ zod: '^4.0.0' });
+      mkdirSync(join(TMP, 'db'), { recursive: true });
+      if (barrel !== undefined) {
+        writeFileSync(join(TMP, 'db/schema.ts'), barrel);
+      }
+      mkdirSync(join(TMP, 'routes'), { recursive: true });
+      const health = join(TMP, 'routes/health.ts');
+      writeFileSync(health, 'export const HEAD = () => null;');
+      const args = parseGenArgs(['model', 'posts', 'title:string']);
+
+      await expect(runGenCommand(TMP, args)).rejects.toThrow(/HEAD/);
+      expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+      if (barrel === undefined) {
+        expect(existsSync(join(TMP, 'db/schema.ts'))).toBe(false);
+      } else {
+        expect(read('db/schema.ts')).toBe(barrel);
+      }
+      writeFileSync(health, 'export const GET = () => null;');
+      await runGenCommand(TMP, args);
+      expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+      expect(read('routes/api/posts/index.ts')).toContain('title');
+      expect(read('routes/api/posts/[id].ts')).toContain('export const GET');
+    },
+  );
+
+  it('preserves a concurrently scaffolded model when route creation fails', async () => {
+    writePkg({ zod: '^4.0.0' });
+    mkdirSync(join(TMP, 'routes/api'), { recursive: true });
+    const blocker = join(TMP, 'routes/api/posts');
+    writeFileSync(blocker, 'Keep this file');
+    const posts = parseGenArgs(['model', 'posts']);
+    const comments = parseGenArgs(['model', 'comments']);
+    const results = await Promise.allSettled([
+      runGenCommand(TMP, posts),
+      runGenCommand(TMP, comments),
+    ]);
+    expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled']);
+    expect(read('db/schema.ts')).toBe('export * from "./schema/comments";\n');
+    expect(read('db/schema/comments.ts')).toContain('export const comments');
+    expect(read('routes/api/posts')).toBe('Keep this file');
+    expect(existsSync(join(TMP, 'db/schema/posts.ts'))).toBe(false);
+    rmSync(blocker);
+    await runGenCommand(TMP, posts);
+    expect(read('db/schema.ts')).toContain('export * from "./schema/posts";');
+  });
+
+  it.each([
+    { description: 'a missing collection route', sourceDir: '', hasRoute: false },
+    { description: 'an existing collection route', sourceDir: 'src', hasRoute: true },
+  ])(
+    'rejects a model rerun with $description before prompting or writing',
+    async ({ sourceDir, hasRoute }) => {
+      const schemaPath = join(TMP, sourceDir, 'db/schema/posts.ts');
+      const routePath = join(TMP, sourceDir, 'routes/api/posts/index.ts');
+      const schema = 'export const posts = { title: "original" };\n';
+      const route = '// Existing collection route\n';
+      mkdirSync(dirname(schemaPath), { recursive: true });
+      mkdirSync(join(TMP, 'node_modules'));
+      writeFileSync(schemaPath, schema);
+      writeFileSync(
+        join(TMP, 'void.config.ts'),
+        `export default ${JSON.stringify(sourceDir ? { sourceDir } : {})};\n`,
+      );
+      if (hasRoute) {
+        mkdirSync(dirname(routePath), { recursive: true });
+        writeFileSync(routePath, route);
+      }
+      const filesBefore = new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }));
+      mockSelect.mockResolvedValueOnce('none');
+      vi.mocked(outro).mockClear();
+
+      await expect(
+        runGenCommand(TMP, {
+          subcommand: 'model',
+          name: 'posts',
+          columns: [{ name: 'body', type: 'text', nullable: false }],
+        }),
+      ).rejects.toThrow(
+        /Model 'posts' already exists at .+\. Edit the schema and update any affected routes\./,
+      );
+
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(outro).not.toHaveBeenCalled();
+      expect(new Set(readdirSync(TMP, { encoding: 'utf8', recursive: true }))).toEqual(filesBefore);
+      expect(readFileSync(schemaPath, 'utf8')).toBe(schema);
+      if (hasRoute) {
+        expect(readFileSync(routePath, 'utf8')).toBe(route);
+      }
+    },
+  );
+
+  it.each(['class', 'await', 'arguments'])(
+    'rejects reserved name %s before scaffolding',
+    async (name) => {
+      await expect(runGenCommand(TMP, parseGenArgs(['model', name]))).rejects.toThrow(
+        `Model name '${name}' is reserved in TypeScript.`,
+      );
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(existsSync(join(TMP, 'db'))).toBe(false);
+    },
+  );
+
+  it.each([
+    { name: 'text', database: 'd1', column: 'title:string' },
+    { name: 'sql', database: 'd1', column: 'title:string' },
+    { name: 'serial', database: 'pg', column: 'title:string' },
+    { name: 'double', database: 'mysql', column: 'score:real' },
+    { name: 'db', database: 'd1', column: 'title:string' },
+    { name: 'body', database: 'd1', column: 'title:string' },
+  ])(
+    'generates loadable $database schema and routes for the $name model',
+    async ({ name, database, column }) => {
+      writePkg({ zod: '^4.0.0' });
+      writeFileSync(join(TMP, 'void.json'), JSON.stringify(database === 'd1' ? {} : { database }));
+
+      await runGenCommand(TMP, parseGenArgs(['model', name, column]));
+
+      const schemaPath = `db/schema/${name}.ts`;
+      const schema = parseSync(schemaPath, read(schemaPath), { showSemanticErrors: true });
+      expect(schema.errors).toEqual([]);
+      const exports = schema.module.staticExports.flatMap(({ entries }) => entries);
+      const imports = schema.module.staticImports.flatMap(({ entries }) =>
+        entries.map(({ localName }) => localName.value),
+      );
+      expect(exports).toHaveLength(1);
+      expect(exports[0]?.exportName.name).toBe(name);
+      expect(exports[0]?.localName.name).toEqual(expect.any(String));
+      expect(imports).not.toContain(exports[0]?.localName.name);
+
+      const indexPath = `routes/api/${name}/index.ts`;
+      const idPath = `routes/api/${name}/[id].ts`;
+      const indexRoute = read(indexPath);
+      const idRoute = read(idPath);
+      expect(parseSync(indexPath, indexRoute, { showSemanticErrors: true }).errors).toEqual([]);
+      expect(parseSync(idPath, idRoute, { showSemanticErrors: true }).errors).toEqual([]);
+      expect(indexRoute).toContain(`import { ${name} as modelTable } from "@schema"`);
+      expect(indexRoute).toContain('db.insert(modelTable)');
+      expect(idRoute).toContain('eq(modelTable.id, Number(params.id))');
+    },
+  );
+
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
     'detects the %s starter validator and generates matching routes without prompting',
     async (starterMode) => {
@@ -385,13 +531,13 @@ describe('gen model', () => {
     expect(route).toContain('import * as v from "valibot"');
     expect(route).toContain('import { defineHandler } from "void"');
     expect(route).toContain('import { db } from "void/db"');
-    expect(route).toContain('import { posts } from "@schema"');
+    expect(route).toContain('import { posts as modelTable } from "@schema"');
     expect(route).toContain('export const GET = defineHandler');
-    expect(route).toContain('db.select().from(posts)');
+    expect(route).toContain('db.select().from(modelTable)');
     expect(route).toContain('export const POST = defineHandler.withValidator');
     expect(route).toContain('title: v.string()');
     expect(route).toContain('body: v.string()');
-    expect(route).toContain('db.insert(posts).values({ title: body.title, body: body.body })');
+    expect(route).toContain('db.insert(modelTable).values({ title: body.title, body: body.body })');
   });
 
   it('generates index route without validator when no columns', async () => {
@@ -405,14 +551,14 @@ describe('gen model', () => {
     const route = read('routes/api/events/index.ts');
     expect(route).not.toContain('valibot');
     expect(route).not.toContain('withValidator');
-    expect(route).toContain('db.select().from(events)');
-    expect(route).toContain('db.insert(events).values(body)');
+    expect(route).toContain('db.select().from(modelTable)');
+    expect(route).toContain('db.insert(modelTable).values(body)');
 
     // [id] route is still generated even with no columns
     const idRoute = read('routes/api/events/[id].ts');
     expect(idRoute).toContain('params: v.object({ id: v.string() })');
-    expect(idRoute).toContain('db.select().from(events)');
-    expect(idRoute).toContain('eq(events.id');
+    expect(idRoute).toContain('db.select().from(modelTable)');
+    expect(idRoute).toContain('eq(modelTable.id');
   });
 
   it('generates [id] route with Drizzle query and 404 handling', async () => {
@@ -426,9 +572,11 @@ describe('gen model', () => {
     const route = read('routes/api/posts/[id].ts');
     expect(route).toContain('import { db, eq } from "void/db"');
     expect(route).toContain('import * as v from "valibot"');
-    expect(route).toContain('import { posts } from "@schema"');
+    expect(route).toContain('import { posts as modelTable } from "@schema"');
     expect(route).toContain('params: v.object({ id: v.string() })');
-    expect(route).toContain('db.select().from(posts).where(eq(posts.id, Number(params.id)))');
+    expect(route).toContain(
+      'db.select().from(modelTable).where(eq(modelTable.id, Number(params.id)))',
+    );
     expect(route).toContain('new Response("Not found", { status: 404 })');
   });
 
@@ -609,14 +757,14 @@ describe('gen model', () => {
     expect(index).not.toContain('arktype');
     expect(index).not.toContain('withValidator');
     expect(index).toContain('c.req.json()');
-    expect(index).toContain('db.insert(posts).values(');
+    expect(index).toContain('db.insert(modelTable).values(');
 
     const idRoute = read('routes/api/posts/[id].ts');
     expect(idRoute).not.toContain('valibot');
     expect(idRoute).not.toContain('withValidator');
     expect(idRoute).toContain('c.req.param("id")');
-    expect(idRoute).toContain('db.select().from(posts)');
-    expect(idRoute).toContain('eq(posts.id');
+    expect(idRoute).toContain('db.select().from(modelTable)');
+    expect(idRoute).toContain('eq(modelTable.id');
     expect(idRoute).toContain('Number(id)');
   });
 
@@ -1039,6 +1187,14 @@ describe('gen migration', () => {
 });
 
 describe('gen route', () => {
+  it('generates routes/index.ts for the root route', async () => {
+    await runGenCommand(TMP, parseGenArgs(['route', '/']));
+
+    const content = read('routes/index.ts');
+    expect(content).toContain('export const GET = defineHandler');
+    expect(existsSync(join(TMP, 'routes/.ts'))).toBe(false);
+  });
+
   it('keeps an existing route and prints no creation success when skipped', async () => {
     const path = join(TMP, 'routes/api/health.ts');
     mkdirSync(dirname(path), { recursive: true });
@@ -1080,6 +1236,17 @@ describe('gen route', () => {
     expect(content).toContain('"DELETE api/users"');
     expect(content).not.toContain('export const PUT');
     expect(content).not.toContain('export const PATCH');
+  });
+
+  it('generates one handler per method in order of first occurrence', async () => {
+    await runGenCommand(TMP, parseGenArgs(['route', 'api/items', '--methods', 'get,GET,post']));
+
+    const content = read('routes/api/items.ts');
+    const handlers = Array.from(
+      content.matchAll(/^export const (\w+) = defineHandler/gm),
+      (match) => match[1],
+    );
+    expect(handlers).toEqual(['GET', 'POST']);
   });
 
   it('generates PUT and PATCH methods', async () => {

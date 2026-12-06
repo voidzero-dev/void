@@ -684,6 +684,9 @@ export function compileRouteTable(
       '  if (__voidTriggerUnauthorized(c)) return c.json({ error: "unauthorized" }, 401);',
       '  const payload = await c.req.json();',
       '  const result = await __processQueue(payload, c.env);',
+      // In dev, report a queue that no handler exports with 404, as the framework dev trigger does.
+      // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
+      '  if (__VOID_SERVE && __resolveQueueIndex(payload.queue) === -1) return c.json(result, 404);',
       '  return c.json(result);',
       '};',
       registerTrigger('/__void/queue', '__queueHandler'),

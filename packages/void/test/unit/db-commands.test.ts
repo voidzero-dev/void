@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
@@ -231,6 +231,17 @@ function createRenameProjectRoot(options: {
   return root;
 }
 
+// The input lives alongside the executable config only for the duration of the push.
+function captureD1PushConfig() {
+  let config: { schema: string | Array<string> };
+  mockExecFileSync.mockImplementationOnce((_command, args) => {
+    const entry = (args as Array<string>).at(-1)!;
+    config = JSON.parse(readFileSync(join(dirname(entry), 'drizzle.config.json'), 'utf8'));
+    return undefined;
+  });
+  return () => config;
+}
+
 function createDrizzleProjectRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'void db subprocess test-'));
   rootsToClean.push(root);
@@ -376,9 +387,10 @@ describe('void db drizzle-kit subprocesses', () => {
       JSON.stringify({ auth: { providers: ['email'] } }, null, 2),
     );
 
+    const getConfig = captureD1PushConfig();
     await runDbCommand(root, { action: 'push' });
 
-    const config = JSON.parse(readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'));
+    const config = getConfig();
     expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
     expect(mockExecFileSync).toHaveBeenCalledOnce();
     const [, args] = mockExecFileSync.mock.calls[0];
@@ -409,8 +421,9 @@ describe('void db drizzle-kit subprocesses', () => {
             : 'export const HEAD = () => new Response(null);',
         ].join('\n'),
       );
+      const getConfig = captureD1PushConfig();
       await runDbCommand(root, { action: 'push' });
-      const generated = JSON.parse(readFileSync(join(root, '.void/drizzle.config.json'), 'utf8'));
+      const generated = getConfig();
       expect(generated.schema).toEqual(
         auth ? ['./src/db/schema.ts', './.void/better-auth-schema.ts'] : './src/db/schema.ts',
       );
