@@ -1,5 +1,7 @@
 import type { DeployManifest } from '@void/deploy-core';
 import { and, asc, eq, ne, notInArray, sql } from 'drizzle-orm';
+import { PlatformBusyError } from '../cloudflare-read-budget.ts';
+import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
@@ -715,12 +717,18 @@ async function reconcileProjectRecipient(
  * out: then every name must be ready, and the result names the address the
  * project shows unless another one is the problem.
  */
+/**
+ * With `verifyProvider`, each mailbox's Cloudflare rule is read again. A
+ * user-triggered read passes `budget`: calls on the platform's own token then
+ * take one unit each, and a busy platform keeps the stored status.
+ */
 export async function getSharedEmailRecipientReadiness(
   db: Db,
   env: Bindings,
   projectId: string,
   verifyProvider = false,
   name?: string,
+  budget?: ReadBudget,
 ) {
   const shared = await sharedRoute(db, env);
   if (!shared) {
@@ -741,6 +749,7 @@ export async function getSharedEmailRecipientReadiness(
         project,
         `${candidate}@${shared.route.domain}`,
         verifyProvider,
+        budget,
       ),
     );
   }
@@ -759,6 +768,7 @@ async function recipientReadiness(
   project: typeof projects.$inferSelect,
   recipient: string,
   verifyProvider: boolean,
+  budget: ReadBudget | undefined,
 ) {
   const projectId = project.id;
   const [row] = await db
@@ -786,8 +796,15 @@ async function recipientReadiness(
   let reason =
     row?.reason ?? (shared.route.inbound_status !== 'ready' ? shared.route.inbound_reason : null);
   if (verifyProvider && status === 'ready' && row?.rule_id) {
+    let capped: ReadBudget | undefined;
     try {
-      const client = createCfCustomerClient(await credentialFor(env, db, shared.connection));
+      const credential = await credentialFor(env, db, shared.connection);
+      capped = budget && env.CF_API_TOKEN && credential === env.CF_API_TOKEN ? budget : undefined;
+      const spend = capped;
+      const client = createCfCustomerClient(
+        credential,
+        spend ? { beforeRequest: async () => spend.spend(1) } : {},
+      );
       const [domainIssue, rule, rules] = await Promise.all([
         inspectEmailInboundRoute(client, shared.connection, shared.route.domain, 'shared'),
         client.getRoutingRule(shared.connection.zone_id, row.rule_id),
@@ -804,6 +821,17 @@ async function recipientReadiness(
             ? 'An unrelated rule conflicts with this shared recipient or its plus addresses'
             : null);
     } catch (error) {
+      if (
+        capped &&
+        (error instanceof PlatformBusyError ||
+          (error instanceof CloudflareApiError && error.status === 429))
+      ) {
+        if (!(error instanceof PlatformBusyError)) {
+          await capped.rateLimited();
+        }
+        // A check that could not run records nothing: the stored status stands.
+        return { recipient, status, reason, observedAt: row.observed_at ?? null };
+      }
       reason = failureReason(error);
     }
     if (reason) {

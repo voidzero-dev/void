@@ -6,6 +6,7 @@ import type {
   ReadBudgetStorage,
 } from '../../src/cloudflare-read-budget-store.ts';
 import {
+  COUNTER_DOWN_RETRY_SECONDS,
   PlatformBusyError,
   READ_BUDGET_COUNTER_NAME,
   busyBody,
@@ -17,7 +18,8 @@ import type { ReadBudgetEnv } from '../../src/cloudflare-read-budget.ts';
 type Mode = 'ok' | 'throw' | 'hang' | 'old';
 
 /** A counter namespace running the real store, or failing as during a rollout. */
-function counterEnv(mode: Mode = 'ok', extra: Partial<ReadBudgetEnv> = {}) {
+function counterEnv(initialMode: Mode = 'ok', extra: Partial<ReadBudgetEnv> = {}) {
+  let mode = initialMode;
   const data = new Map<string, unknown>();
   const storage: ReadBudgetStorage = {
     get: async <T>(key: string) => structuredClone(data.get(key)) as T | undefined,
@@ -66,7 +68,10 @@ function counterEnv(mode: Mode = 'ok', extra: Partial<ReadBudgetEnv> = {}) {
     }),
   };
   const env = { SANDBOX_CONCURRENCY_COUNTER: namespace, ...extra } as unknown as ReadBudgetEnv;
-  return { env, calls, names, data };
+  const setMode = (next: Mode) => {
+    mode = next;
+  };
+  return { env, calls, names, data, setMode };
 }
 
 afterEach(() => {
@@ -82,28 +87,79 @@ describe('readBudget', () => {
     expect(READ_BUDGET_COUNTER_NAME.startsWith('platform:')).toBe(true);
   });
 
-  it('falls back to 30 units per isolate when the counter throws', async () => {
+  it('refuses every read for 30 s when the counter throws', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { env, calls } = counterEnv('throw');
-    for (let index = 0; index < 5; index++) {
-      expect(await readBudget(env).begin(6)).toEqual({ status: 'granted' });
+    for (const kind of ['rest', 'graphql'] as const) {
+      expect(await readBudget(env).begin(1, kind)).toEqual({
+        status: 'refused',
+        retryAfterSeconds: COUNTER_DOWN_RETRY_SECONDS,
+      });
     }
-    const refused = await readBudget(env).begin(1);
-    expect(refused).toMatchObject({ status: 'refused' });
-    await expect(readBudget(env).spend(1)).rejects.toBeInstanceOf(PlatformBusyError);
-    expect(calls.filter((call) => call === 'begin')).toHaveLength(7);
+    const error = await readBudget(env)
+      .spend(1)
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PlatformBusyError);
+    expect((error as PlatformBusyError).retryAfterSeconds).toBe(30);
+    // Nothing is remembered: every read asks the counter again.
+    expect(calls.filter((call) => call === 'begin')).toHaveLength(3);
+    expect(COUNTER_DOWN_RETRY_SECONDS).toBe(30);
   });
 
-  it('falls back when the counter takes over 2 s', async () => {
+  it('refuses when the counter takes over 2 s', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { env } = counterEnv('hang');
-    const pending = readBudget(env).begin(30);
+    const pending = readBudget(env).begin(1);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(await pending).toEqual({ status: 'granted' });
-    const refused = readBudget(env).begin(1);
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(await refused).toMatchObject({ status: 'refused' });
+    expect(await pending).toEqual({ status: 'refused', retryAfterSeconds: 30 });
+  });
+
+  it("serves this isolate's last copy as stale while the counter is down", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_800_000_000_000);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env, calls, setMode } = counterEnv();
+    await readBudget(env).store('key', { n: 1 });
+    setMode('throw');
+    // Still fresh: served from memory without an RPC.
+    calls.length = 0;
+    expect(await readBudget(env).begin(6, 'rest', 'key')).toMatchObject({ status: 'fresh' });
+    expect(calls).toEqual([]);
+
+    vi.setSystemTime(1_800_000_061_000);
+    expect(await readBudget(env).begin(6, 'rest', 'key')).toEqual({
+      status: 'refused',
+      retryAfterSeconds: 30,
+      stale: { body: { n: 1 }, cachedAt: 1_800_000_000_000 },
+    });
+    expect(await readBudget(env).begin(6, 'rest', 'other')).toEqual({
+      status: 'refused',
+      retryAfterSeconds: 30,
+    });
+
+    // Past 24 h the copy is gone.
+    vi.setSystemTime(1_800_000_000_000 + 24 * 60 * 60 * 1000);
+    expect(await readBudget(env).begin(6, 'rest', 'key')).toEqual({
+      status: 'refused',
+      retryAfterSeconds: 30,
+    });
+  });
+
+  it('serves the isolate copy when a 429 cannot be recorded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_800_000_000_000);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env, setMode } = counterEnv();
+    await readBudget(env).store('key', { n: 1 });
+    vi.setSystemTime(1_800_000_061_000);
+    setMode('throw');
+    expect(await readBudget(env).rateLimited(120, 'key')).toEqual({
+      retryAfterSeconds: 120,
+      stale: { body: { n: 1 }, cachedAt: 1_800_000_000_000 },
+    });
+    // The memo still refuses the next read without asking the counter.
+    expect(await readBudget(env).begin(1)).toEqual({ status: 'refused', retryAfterSeconds: 120 });
   });
 
   it('does not write the cache after the counter failed in the same request', async () => {
@@ -113,11 +169,6 @@ describe('readBudget', () => {
     await budget.begin(6, 'rest', 'key');
     await budget.store('key', { n: 1 });
     expect(calls).not.toContain('store');
-    // The isolate still remembers the fresh copy.
-    expect(await readBudget(env).begin(6, 'rest', 'key')).toMatchObject({
-      status: 'fresh',
-      body: { n: 1 },
-    });
   });
 
   it('refuses without an RPC while a known 429 block lasts', async () => {
@@ -171,12 +222,20 @@ describe('readBudget', () => {
     expect(other.calls).toEqual([]);
   });
 
-  it('a GraphQL-only block also stops the isolate cap for GraphQL only', async () => {
+  it('keeps the GraphQL-only memo wait while the counter is down', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env } = counterEnv('throw');
+    const { env, calls } = counterEnv('throw');
     await readBudget(env).graphqlRateLimited(60);
-    expect(await readBudget(env).begin(1, 'graphql')).toMatchObject({ status: 'refused' });
-    expect(await readBudget(env).begin(1, 'rest')).toEqual({ status: 'granted' });
+    calls.length = 0;
+    expect(await readBudget(env).begin(1, 'graphql')).toEqual({
+      status: 'refused',
+      retryAfterSeconds: 60,
+    });
+    expect(calls).toEqual([]);
+    expect(await readBudget(env).begin(1, 'rest')).toEqual({
+      status: 'refused',
+      retryAfterSeconds: 30,
+    });
   });
 
   it('asks the counter only for a stale copy while blocked', async () => {
@@ -224,12 +283,11 @@ describe('readBudget', () => {
   });
 
   it('keeps isolate state apart for two environments', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const first = counterEnv('throw');
-    const second = counterEnv('throw');
-    expect(await readBudget(first.env).begin(30)).toEqual({ status: 'granted' });
-    expect(await readBudget(first.env).begin(1)).toMatchObject({ status: 'refused' });
-    expect(await readBudget(second.env).begin(1)).toEqual({ status: 'granted' });
+    const first = counterEnv();
+    const second = counterEnv();
+    await readBudget(first.env).store('key', { n: 1 });
+    expect(await readBudget(first.env).begin(1, 'rest', 'key')).toMatchObject({ status: 'fresh' });
+    expect(await readBudget(second.env).begin(1, 'rest', 'key')).toEqual({ status: 'granted' });
 
     const blocked = counterEnv();
     const open = counterEnv();

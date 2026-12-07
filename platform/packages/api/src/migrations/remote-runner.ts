@@ -204,6 +204,10 @@ const D1_REQUEST_TIMEOUT_MS = 30_000;
  * `response.json()` hang forever, holding the row lock and pg pool connection
  * for the duration. Keeping the controller active across the parse lets
  * abort propagate into the body stream and reject `json()`.
+ *
+ * `checkResponse` sees the response before its body is read. A
+ * user-triggered read passes the read budget's `checkResponse`, so a
+ * Cloudflare 429 is recorded and thrown; migration writes pass none.
  */
 export async function queryD1(
   accountId: string,
@@ -211,6 +215,7 @@ export async function queryD1(
   databaseId: string,
   query: D1Query,
   timeoutMs: number = D1_REQUEST_TIMEOUT_MS,
+  checkResponse?: (response: Response) => Promise<Response>,
 ): Promise<D1QueryResponse> {
   const url = `${CF_API_BASE}/${accountId}/d1/database/${databaseId}/query`;
   const controller = new AbortController();
@@ -230,7 +235,7 @@ export async function queryD1(
       body: JSON.stringify(query),
       signal: controller.signal,
     });
-    json = await response.json<typeof json>();
+    json = await (checkResponse ? await checkResponse(response) : response).json<typeof json>();
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       const preview = query.sql.length > 80 ? `${query.sql.slice(0, 80)}…` : query.sql;

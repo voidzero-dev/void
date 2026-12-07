@@ -1911,40 +1911,31 @@ const app = new Hono<ApiEnv>()
     // _void_migrations is always read second so its timestamps win on
     // overlaps.
     const byName = new Map<string, string>();
+    // A status read any project reader can send: each D1 query takes one unit
+    // of the shared read budget. Applying and rolling back stay uncapped.
+    const budget = readBudgetFor(context);
 
-    try {
-      const legacy = await queryD1(
-        context.env.CF_ACCOUNT_ID,
-        context.env.CF_API_TOKEN,
-        d1Resource.cf_id,
-        {
-          sql: 'SELECT name, applied_at FROM _migrations ORDER BY name',
-        },
-      );
-      for (const r of legacy.results) {
-        byName.set(r.name as string, r.applied_at as string);
-      }
-    } catch (err) {
-      if (!isMissingTableError(err)) {
-        return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
-      }
-    }
-
-    try {
-      const result = await queryD1(
-        context.env.CF_ACCOUNT_ID,
-        context.env.CF_API_TOKEN,
-        d1Resource.cf_id,
-        {
-          sql: 'SELECT name, applied_at FROM _void_migrations ORDER BY name',
-        },
-      );
-      for (const r of result.results) {
-        byName.set(r.name as string, r.applied_at as string);
-      }
-    } catch (err) {
-      if (!isMissingTableError(err)) {
-        return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+    for (const table of ['_migrations', '_void_migrations'] as const) {
+      try {
+        await budget.spend(1);
+        const result = await queryD1(
+          context.env.CF_ACCOUNT_ID,
+          context.env.CF_API_TOKEN,
+          d1Resource.cf_id,
+          { sql: `SELECT name, applied_at FROM ${table} ORDER BY name` },
+          undefined,
+          async (response) => budget.checkResponse(response),
+        );
+        for (const r of result.results) {
+          byName.set(r.name as string, r.applied_at as string);
+        }
+      } catch (err) {
+        if (err instanceof PlatformBusyError) {
+          return busyResponse(context, err.retryAfterSeconds);
+        }
+        if (!isMissingTableError(err)) {
+          return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+        }
       }
     }
 

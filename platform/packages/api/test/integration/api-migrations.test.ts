@@ -35,9 +35,10 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  readBudgetNamespace,
   withTestTransaction,
 } from './helpers.ts';
-import type { TestEnv } from './helpers.ts';
+import type { ReadBudgetDouble, TestEnv } from './helpers.ts';
 import { setTestDb } from './setup.ts';
 
 let env: TestEnv;
@@ -621,6 +622,130 @@ describe('GET /projects/:id/migrations', () => {
     expect(res.status).toBe(500);
     const body = await res.json<{ error: string }>();
     expect(body.error).toContain('network timeout');
+  });
+
+  describe('shared Cloudflare read budget', () => {
+    function budgetedEnv(budget: ReadBudgetDouble): TestEnv {
+      return { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    }
+
+    function spentUnits(budget: ReadBudgetDouble): number {
+      const state = budget.storage.get('cf-read-budget-v1') as
+        | { slots: Array<Array<number>> }
+        | undefined;
+      return (state?.slots ?? []).reduce((sum, slot) => sum + slot[1], 0);
+    }
+
+    it('takes one unit per D1 query', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'd1-mig-budget');
+      await insertD1Resource(env.db, project.id);
+      const state = createD1State({
+        trackingRows: new Map([['001_init.sql', '2025-01-01T00:00:00Z']]),
+      });
+      mockCfApi({ queryD1: makeQueryD1(state) });
+      const budget = readBudgetNamespace();
+
+      const res = await app.fetch(
+        authedReq(`/projects/${project.id}/migrations`, user.jwt),
+        budgetedEnv(budget),
+      );
+
+      expect(res.status).toBe(200);
+      expect(state.queries).toHaveLength(2);
+      expect(budget.calls.begin).toBe(2);
+      expect(spentUnits(budget)).toBe(2);
+    });
+
+    it('answers 503 platform busy with no D1 query when the budget refuses', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'd1-mig-refused');
+      await insertD1Resource(env.db, project.id);
+      const state = createD1State();
+      mockCfApi({ queryD1: makeQueryD1(state) });
+
+      const res = await app.fetch(
+        authedReq(`/projects/${project.id}/migrations`, user.jwt),
+        budgetedEnv(readBudgetNamespace({ limit: 0 })),
+      );
+
+      expect(res.status).toBe(503);
+      expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
+      expect(await res.json()).toMatchObject({ error: 'platform busy' });
+      expect(state.queries).toEqual([]);
+    });
+
+    it('stops after the first query when the budget runs out', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'd1-mig-one-unit');
+      await insertD1Resource(env.db, project.id);
+      const state = createD1State({ legacyRows: new Map([['001_init.sql', '2024-01-01']]) });
+      mockCfApi({ queryD1: makeQueryD1(state) });
+
+      const res = await app.fetch(
+        authedReq(`/projects/${project.id}/migrations`, user.jwt),
+        budgetedEnv(readBudgetNamespace({ limit: 1 })),
+      );
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ error: 'platform busy' });
+      expect(state.queries).toHaveLength(1);
+    });
+
+    it('records a Cloudflare 429 and answers 503 platform busy without the upstream body', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'd1-mig-429');
+      await insertD1Resource(env.db, project.id);
+      let calls = 0;
+      mockCfApi({
+        queryD1: () => {
+          calls++;
+          return new Response(JSON.stringify({ success: false, errors: [{ code: 971 }] }), {
+            status: 429,
+            headers: { 'Retry-After': '120' },
+          });
+        },
+      });
+      const budget = readBudgetNamespace();
+
+      const res = await app.fetch(
+        authedReq(`/projects/${project.id}/migrations`, user.jwt),
+        budgetedEnv(budget),
+      );
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('120');
+      expect(await res.json()).toEqual({
+        error: 'platform busy',
+        message: 'The platform is busy right now. Try again in about 2 minutes.',
+        retryAfterSeconds: 120,
+      });
+      expect(calls).toBe(1);
+      expect(budget.calls.rateLimit).toBe(1);
+    });
+
+    it('still applies migrations while the budget is spent', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'd1-mig-apply-uncapped');
+      await insertD1Resource(env.db, project.id);
+      const state = createD1State();
+      mockCfApi({ queryD1: makeQueryD1(state) });
+      const budget = readBudgetNamespace({ limit: 0 });
+
+      const res = await app.fetch(
+        authedReq(`/projects/${project.id}/migrations/apply`, user.jwt, {
+          method: 'POST',
+          body: JSON.stringify({
+            migrations: [{ name: '001_init.sql', sql: 'CREATE TABLE users (id TEXT)' }],
+          }),
+        }),
+        budgetedEnv(budget),
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ok: true, applied: ['001_init.sql'] });
+      expect(budget.calls.begin).toBe(0);
+    });
   });
 });
 

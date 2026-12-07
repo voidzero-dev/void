@@ -392,3 +392,129 @@ describe('account usage query bounds', () => {
     expect(queries[1].match(/blob1 =/g)).toHaveLength(1);
   });
 });
+
+describe('GraphQL 429 classification', () => {
+  const BUDGET = 'rate limiter budget depleted, try again after 5 minutes';
+  const TOO_MANY_NODES = 'in combination, your request queries too many nodes, zones and accounts';
+  const EXCESSIVE =
+    'query consumed excessive resources, please try running smaller queries which consume fewer resources';
+
+  function recordingBudget() {
+    const graphqlRateLimited = vi.fn(async (seconds?: number) => ({
+      retryAfterSeconds: seconds ?? 300,
+    }));
+    const rateLimited = vi.fn(async (seconds?: number) => ({ retryAfterSeconds: seconds ?? 300 }));
+    const checkResponse = vi.fn(async (response: Response) => response);
+    const budget = {
+      spend: vi.fn(async () => {}),
+      graphqlRateLimited,
+      rateLimited,
+      checkResponse,
+    } as unknown as ReadBudget;
+    return { budget, graphqlRateLimited, rateLimited, checkResponse };
+  }
+
+  function respond429(body: BodyInit | null, retryAfter?: string): void {
+    const headers = retryAfter ? { 'Retry-After': retryAfter } : undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(body, { status: 429, headers }),
+    );
+  }
+
+  const readers = {
+    batched: async (budget: ReadBudget) =>
+      sumAiUsageForWindows(
+        'account-1',
+        apiToken,
+        'void',
+        jwtSecret,
+        [{ projectId: 'one', intervals: [{ start: since, end: until }] }],
+        budget,
+      ),
+    single: async (budget: ReadBudget) =>
+      queryProjectAiUsage(
+        'account-1',
+        apiToken,
+        'void',
+        jwtSecret,
+        'project-1',
+        since,
+        until,
+        true,
+        budget,
+      ),
+  };
+
+  describe.each(Object.entries(readers))('%s request', (_name, read) => {
+    it.each([
+      ['the documented budget message', { data: null, errors: [{ message: BUDGET }] }],
+      [
+        'extensions.code budget',
+        {
+          data: null,
+          errors: [
+            { message: 'Account a has exceeded its rate limit.', extensions: { code: 'budget' } },
+          ],
+        },
+      ],
+      [
+        'a budget error next to a too-large error',
+        { data: null, errors: [{ message: TOO_MANY_NODES }, { message: BUDGET }] },
+      ],
+    ])('blocks only GraphQL reads on %s', async (_case, body) => {
+      const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+      respond429(JSON.stringify(body), '120');
+      const error = await read(budget).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PlatformBusyError);
+      expect((error as PlatformBusyError).retryAfterSeconds).toBe(120);
+      expect(graphqlRateLimited.mock.calls).toEqual([[120]]);
+      expect(rateLimited).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['too many nodes', TOO_MANY_NODES],
+      ['excessive resources', EXCESSIVE],
+    ])('fails the read without a block on %s', async (_case, message) => {
+      const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      respond429(JSON.stringify({ data: null, errors: [{ message }] }));
+      const error = await read(budget).catch((caught: unknown) => caught);
+      expect(error).not.toBeInstanceOf(PlatformBusyError);
+      expect(String(error)).toContain('HTTP 429');
+      expect(graphqlRateLimited).not.toHaveBeenCalled();
+      expect(rateLimited).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an unknown message', JSON.stringify({ errors: [{ message: 'slow down' }] })],
+      [
+        'a too-large error next to an unknown one',
+        JSON.stringify({ errors: [{ message: EXCESSIVE }, { message: 'slow down' }] }),
+      ],
+      ['a REST error body', JSON.stringify({ success: false, errors: [{ code: 971 }] })],
+      ['an empty errors array', JSON.stringify({ errors: [] })],
+      ['a body that is not JSON', `<html>${BUDGET}</html>`],
+      ['no body', null],
+      [
+        'a body over 16 KiB',
+        JSON.stringify({ errors: [{ message: BUDGET }], padding: 'x'.repeat(17 * 1024) }),
+      ],
+    ])('blocks every capped read on %s', async (_case, body) => {
+      const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+      respond429(body);
+      const error = await read(budget).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PlatformBusyError);
+      expect(rateLimited.mock.calls).toEqual([[300]]);
+      expect(graphqlRateLimited).not.toHaveBeenCalled();
+    });
+  });
+
+  it('also treats the documented budget message in a 200 answer as a GraphQL block', async () => {
+    const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+    respond({ data: null, errors: [{ message: BUDGET }] });
+    const error = await readers.single(budget).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PlatformBusyError);
+    expect(graphqlRateLimited).toHaveBeenCalledTimes(1);
+    expect(rateLimited).not.toHaveBeenCalled();
+  });
+});

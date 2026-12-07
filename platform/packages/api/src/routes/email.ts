@@ -561,7 +561,15 @@ const app = new Hono<ApiEnv>()
     const [management, recipientPolicy, sharedInbound] = await Promise.all([
       getEmailDomainManagement(db),
       getEmailRecipientPolicy(db),
-      getSharedEmailRecipientReadiness(db, context.env, projectId, true),
+      // Re-reads the shared recipient rules: a user read on the platform token.
+      getSharedEmailRecipientReadiness(
+        db,
+        context.env,
+        projectId,
+        true,
+        undefined,
+        readBudgetFor(context),
+      ),
     ]);
     // Republish a drifted recipient-policy mirror for the proxy's local gate.
     await repairEmailRecipientPolicyMirror(db, context.env.ROUTING);

@@ -1,5 +1,6 @@
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import { uploadPool } from '../concurrency.ts';
@@ -7,6 +8,7 @@ import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { deriveAiUsageTag } from '../proxy-token.ts';
+import { parseRetryAfter } from '../retry-after.ts';
 import { projectOwnershipPeriods, projects as projectsTable } from '../schema.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
 import type { Project } from '../types.ts';
@@ -662,23 +664,150 @@ type AiGatewayResponse = Readonly<{
 
 const COST_PER_NEURON = 0.000011;
 
-/** Cloudflare GraphQL answers a spent rate limit with `extensions.code: 'budget'`. */
+/**
+ * Documented Cloudflare GraphQL errors, compared exactly:
+ * https://developers.cloudflare.com/analytics/graphql-api/errors/ (all HTTP
+ * 429) and, for `extensions.code: 'budget'`,
+ * https://developers.cloudflare.com/analytics/graphql-api/account-based-rate-limiting/.
+ */
+const GRAPHQL_BUDGET_MESSAGE = 'rate limiter budget depleted, try again after 5 minutes';
+const GRAPHQL_TOO_LARGE_MESSAGES: ReadonlySet<string> = new Set([
+  'in combination, your request queries too many nodes, zones and accounts',
+  'query consumed excessive resources, please try running smaller queries which consume fewer resources',
+]);
+/** A GraphQL error body is small; a larger 429 body is not read. */
+const GRAPHQL_ERROR_BODY_MAX_BYTES = 16 * 1024;
+
+/**
+ * `budget`: GraphQL's own rate limit is spent. `too-large`: Cloudflare
+ * rejected this query's size or cost, which says nothing about the token's
+ * limits. `other`: anything else.
+ */
+type GraphqlErrorKind = 'budget' | 'too-large' | 'other';
+
+function graphqlErrorKind(error: unknown): GraphqlErrorKind {
+  if (!error || typeof error !== 'object') {
+    return 'other';
+  }
+  const extensions: unknown = 'extensions' in error ? error.extensions : undefined;
+  if (
+    extensions &&
+    typeof extensions === 'object' &&
+    'code' in extensions &&
+    extensions.code === 'budget'
+  ) {
+    return 'budget';
+  }
+  const message: unknown = 'message' in error ? error.message : undefined;
+  if (message === GRAPHQL_BUDGET_MESSAGE) {
+    return 'budget';
+  }
+  if (typeof message === 'string' && GRAPHQL_TOO_LARGE_MESSAGES.has(message)) {
+    return 'too-large';
+  }
+  return 'other';
+}
+
+/** Cloudflare GraphQL says its own rate limit is spent. */
 function isGraphqlBudgetError(errors: unknown): boolean {
-  return (
-    Array.isArray(errors) &&
-    errors.some((error: unknown) => {
-      if (!error || typeof error !== 'object' || !('extensions' in error)) {
-        return false;
-      }
-      const extensions: unknown = error.extensions;
-      return (
-        !!extensions &&
-        typeof extensions === 'object' &&
-        'code' in extensions &&
-        extensions.code === 'budget'
-      );
-    })
+  return Array.isArray(errors) && errors.some((error) => graphqlErrorKind(error) === 'budget');
+}
+
+/**
+ * What a GraphQL 429 body says. Only a body whose every error is documented
+ * counts: `budget` when any of them is the GraphQL budget, else
+ * `too-large`. A missing, unreadable or unknown body is `other`.
+ */
+function graphqlRateLimitKind(body: unknown): GraphqlErrorKind {
+  const errors: unknown =
+    body && typeof body === 'object' && 'errors' in body ? body.errors : undefined;
+  if (!Array.isArray(errors) || errors.length === 0) {
+    return 'other';
+  }
+  const kinds = new Set(errors.map((error) => graphqlErrorKind(error)));
+  if (kinds.has('other')) {
+    return 'other';
+  }
+  return kinds.has('budget') ? 'budget' : 'too-large';
+}
+
+/** The body as text, or `undefined` when it is missing or larger than `maxBytes`. */
+async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
+  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
+  if (!reader) {
+    return undefined;
+  }
+  const chunks: Array<Uint8Array> = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** What a GraphQL 429 body says; `other` when it is too large or not JSON. */
+async function graphqlRateLimitKindOf(response: Response): Promise<GraphqlErrorKind> {
+  const text = await readBoundedText(response, GRAPHQL_ERROR_BODY_MAX_BYTES);
+  if (text === undefined) {
+    return 'other';
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return 'other';
+  }
+  return graphqlRateLimitKind(body);
+}
+
+/**
+ * `budget.checkResponse` for the GraphQL endpoint, which also answers 429
+ * for GraphQL-only limits. The 429 body decides:
+ * - the GraphQL budget: block only GraphQL reads, throw `PlatformBusyError`;
+ * - a too-large query: block nothing; a body-less 429 comes back, so the
+ *   caller fails this read as it fails any HTTP error;
+ * - anything else: block every capped read (it could be the 1,200-call
+ *   limit), throw `PlatformBusyError`.
+ * Any other status comes back unread.
+ */
+async function checkGraphqlResponse(budget: ReadBudget, response: Response): Promise<Response> {
+  if (response.status !== 429) {
+    return response;
+  }
+  const retryAfter = parseRetryAfter(
+    response.headers.get('Retry-After'),
+    DEFAULT_RATE_LIMIT_SECONDS,
   );
+  let kind: GraphqlErrorKind = 'other';
+  try {
+    kind = await graphqlRateLimitKindOf(response);
+  } catch {
+    // An unreadable body: treat it as the general limit.
+  }
+  if (kind === 'too-large') {
+    console.warn('[usage] Cloudflare GraphQL rejected an AI usage query as too large');
+    return new Response(null, { status: 429 });
+  }
+  const limited =
+    kind === 'budget'
+      ? await budget.graphqlRateLimited(retryAfter)
+      : await budget.rateLimited(retryAfter);
+  throw new PlatformBusyError(limited.retryAfterSeconds);
 }
 
 export function aiUsageGraphqlErrors(errors: ReadonlyArray<unknown>, apiToken: string): string {
@@ -757,7 +886,7 @@ async function queryProjectAiUsage(
     body: JSON.stringify({ query }),
   });
   if (budget) {
-    response = await budget.checkResponse(response);
+    response = await checkGraphqlResponse(budget, response);
   }
 
   if (!response.ok) {
@@ -873,7 +1002,7 @@ ${nodes.join('\n')}
     body: JSON.stringify({ query }),
   });
   if (budget) {
-    response = await budget.checkResponse(response);
+    response = await checkGraphqlResponse(budget, response);
   }
   if (!response.ok) {
     throw new Error(`AI usage query failed with HTTP ${response.status}`);

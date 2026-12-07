@@ -590,23 +590,43 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(await res.json()).toEqual({ error: 'analytics unavailable' });
   });
 
-  it('falls back to a per-isolate cap of 30 units when the counter fails', async () => {
+  it('makes no Cloudflare call when the counter fails', async () => {
     const { reader, project } = await setup();
     const budget = readBudgetNamespace({ throws: true });
     const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const queries = mockAnalytics();
 
-    for (const query of ['?range=24h', '?range=7d', '?range=30d', '?range=90d', '?traffic=all']) {
-      expect((await getAnalytics(project.id, reader.jwt, query, counter)).status).toBe(200);
+    for (const query of ['', '?range=7d', '?traffic=bots']) {
+      const res = await getAnalytics(project.id, reader.jwt, query, counter);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('30');
+      expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 30 });
     }
-    expect(queries).toHaveLength(30);
+    expect(queries).toHaveLength(0);
+    expect(budget.calls.begin).toBe(3);
     expect(budget.calls.store).toBe(0);
+  });
 
-    const res = await getAnalytics(project.id, reader.jwt, '?traffic=bots', counter);
-    expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ error: 'platform busy' });
-    expect(queries).toHaveLength(30);
+  it("serves this isolate's last copy as stale when the counter fails", async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    const queries = mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    expect(queries).toHaveLength(6);
+    clock.advance(61_000);
+    budget.setThrows(true);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await res.json<StaleBody>();
+    expect(body.stale).toMatchObject({ reason: 'rate_limited', retryAfterSeconds: 30 });
+    expect(queries).toHaveLength(6);
   });
 
   it('takes 4 units when paths are hidden', async () => {

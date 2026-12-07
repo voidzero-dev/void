@@ -897,6 +897,68 @@ describe('usage with the shared Cloudflare read budget', () => {
         status: 'refused',
       });
     });
+
+    it(`blocks only GraphQL after an HTTP 429 GraphQL budget error on ${path} usage`, async () => {
+      const { owner, project } = await ownedProject(`usage-graphql-429-budget-${path}`);
+      stubUsageFetch(() =>
+        Response.json(
+          {
+            data: null,
+            errors: [{ message: 'rate limiter budget depleted, try again after 5 minutes' }],
+          },
+          { status: 429, headers: { 'Retry-After': '90' } },
+        ),
+      );
+      const budget = readBudgetNamespace();
+
+      const response = await app.fetch(
+        authed(path === 'project' ? `/projects/${project.id}/usage` : '/usage', owner.jwt),
+        withBudget(budget),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: 'platform busy',
+        retryAfterSeconds: 90,
+      });
+      expect(await readBudget(withBudget(budget)).begin(1, 'graphql')).toMatchObject({
+        status: 'refused',
+      });
+      expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toEqual({
+        status: 'granted',
+      });
+    });
+
+    it(`answers a too-large GraphQL 429 on ${path} usage as unavailable, with no block`, async () => {
+      const { owner, project } = await ownedProject(`usage-graphql-429-large-${path}`);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      stubUsageFetch(() =>
+        Response.json(
+          {
+            data: null,
+            errors: [
+              {
+                message: 'in combination, your request queries too many nodes, zones and accounts',
+              },
+            ],
+          },
+          { status: 429 },
+        ),
+      );
+      const budget = readBudgetNamespace();
+
+      const response = await app.fetch(
+        authed(path === 'project' ? `/projects/${project.id}/usage` : '/usage', owner.jwt),
+        withBudget(budget),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'usage unavailable' });
+      expect(budget.calls.rateLimit).toBe(0);
+      for (const kind of ['graphql', 'rest'] as const) {
+        expect(await readBudget(withBudget(budget)).begin(1, kind)).toEqual({
+          status: 'granted',
+        });
+      }
+    });
   }
 
   it('serves account usage over more than 30 ownership intervals in batched requests', async () => {

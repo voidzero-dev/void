@@ -33,6 +33,7 @@ import {
   createTestUser,
   createOperatorToken,
   createTestDeployment,
+  readBudgetNamespace,
   setupEnv,
   skipOrphanSweepDelay,
   teardownEnv,
@@ -618,6 +619,69 @@ describe('managed shared subdomain recipients', () => {
       sharedInbound: { status: 'blocked', reason: expect.stringContaining('subaddress') },
     });
     expect(await ledger()).toMatchObject({ status: 'blocked' });
+  });
+
+  describe('shared Cloudflare read budget on the settings read', () => {
+    async function readSettings(
+      projectId: string,
+      jwt: string,
+      budget: ReturnType<typeof readBudgetNamespace>,
+    ) {
+      return app.fetch(
+        new Request(`http://localhost/projects/${projectId}/email/settings`, {
+          headers: { Authorization: `Bearer ${jwt}` },
+        }),
+        { ...bindings(), SANDBOX_CONCURRENCY_COUNTER: budget.namespace },
+      );
+    }
+    const verifyTags = ['routingSettingsGet', 'literalRuleGet', 'routingRulesGet'] as const;
+    const verifyCalls = (provider: Awaited<ReturnType<typeof setup>>['provider']) =>
+      verifyTags.reduce((sum, tag) => sum + callsByTag(provider.calls, tag).length, 0);
+
+    it('takes one unit per Cloudflare call', async () => {
+      const { project, provider, user } = await setup();
+      await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+      const before = verifyCalls(provider);
+      const budget = readBudgetNamespace();
+
+      const response = await readSettings(project.id, user.jwt, budget);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ sharedInbound: { status: 'ready' } });
+      const made = verifyCalls(provider) - before;
+      expect(made).toBeGreaterThanOrEqual(3);
+      expect(budget.calls.begin).toBe(made);
+    });
+
+    it('keeps the stored status and calls nothing when the budget refuses', async () => {
+      const { project, provider, user } = await setup();
+      await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+      const before = verifyCalls(provider);
+
+      const response = await readSettings(project.id, user.jwt, readBudgetNamespace({ limit: 0 }));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        sharedInbound: { recipient: 'shared-project@mail.example.com', status: 'ready' },
+      });
+      expect(verifyCalls(provider)).toBe(before);
+      expect(await ledger()).toMatchObject({ status: 'ready' });
+    });
+
+    it('records a Cloudflare 429 and keeps the stored status', async () => {
+      const config: NonNullable<Parameters<typeof stubCustomerCf>[0]> = { failOn: {} };
+      const { project, user } = await setup(config);
+      await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+      config.failOn!.literalRuleGet = { status: 429, message: 'rate limited' };
+      const budget = readBudgetNamespace();
+
+      const response = await readSettings(project.id, user.jwt, budget);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ sharedInbound: { status: 'ready' } });
+      expect(budget.calls.rateLimit).toBe(1);
+      expect(await ledger()).toMatchObject({ status: 'ready' });
+    });
   });
 
   it('keeps a reusable slug reserved through the real teardown route after an uncertain recipient create', async () => {

@@ -13,7 +13,10 @@
  *   `readBudgetFor(context).spend(units)` (or `begin`) before it, and pass its
  *   response to `checkResponse` so a Cloudflare 429 blocks every capped read.
  *   A GraphQL `budget` error goes to `graphqlRateLimited`: it is GraphQL's
- *   own limit, so it blocks only GraphQL reads.
+ *   own limit, so it blocks only GraphQL reads. The GraphQL endpoint also
+ *   answers 429 for that and for too-large queries, so its responses go
+ *   through `checkGraphqlResponse` (`routes/usage.ts`), which reads the body
+ *   first, instead of `checkResponse`.
  * - Deploy, rollback, provisioning, write, cron, Durable Object alarm, queue
  *   and scan paths must never take it. A refused deploy is worse than a
  *   rate-limited one.
@@ -22,18 +25,19 @@
  *
  * State lives in one fixed-name instance of `SandboxConcurrencyCounter`
  * (`platform:` names cannot collide with its `account:<userId>` names). When
- * that RPC fails or takes over 2 s, a per-isolate cap of 30 units per 5 min
- * applies instead, so a broken counter never means uncapped reads.
+ * that RPC fails or takes over 2 s, the read is refused for 30 s (fail
+ * closed): no Cloudflare call is made without the counter's grant. A
+ * per-isolate cap would not bound the total, since every isolate would have
+ * its own. Analytics then serves this isolate's last copy (up to 24 h old) as
+ * stale; other reads take their soft path or answer 503 `platform busy`.
  */
 
 import type { Context } from 'hono';
 import {
   DEFAULT_RATE_LIMIT_SECONDS,
   CACHE_FRESH_MS,
-  blockWindow,
+  CACHE_STALE_MS,
   clampRetryAfter,
-  emptyWindow,
-  takeUnits,
 } from './cloudflare-read-budget-store.ts';
 import type {
   BeginReadInput,
@@ -42,7 +46,6 @@ import type {
   RateLimitResult,
   RateLimitScope,
   ReadKind,
-  WindowState,
 } from './cloudflare-read-budget-store.ts';
 import { isDevBypass } from './env.ts';
 import type { ApiEnv } from './env.ts';
@@ -53,8 +56,14 @@ export type { ReadKind } from './cloudflare-read-budget-store.ts';
 /** The fixed counter instance. `platform:` never collides with `account:<userId>`. */
 export const READ_BUDGET_COUNTER_NAME = 'platform:cloudflare-read-budget';
 const RPC_TIMEOUT_MS = 2000;
-/** Per-isolate cap while the counter cannot be reached. */
-const FALLBACK_LIMITS = { limit: 30, graphqlLimit: 30 } as const;
+/**
+ * Wait sent while the counter cannot be reached. A counter outage (a rollout
+ * restarting the instance, an overloaded object) usually heals within
+ * seconds, so a short wait brings clients back soon, and the CLI's busy
+ * messages still say "about a minute". It is only a hint: nothing is
+ * remembered, and the next request asks the counter again.
+ */
+export const COUNTER_DOWN_RETRY_SECONDS = 30;
 const MEMORY_MAX_ENTRIES = 100;
 
 export type ReadBudgetEnv = Pick<
@@ -152,12 +161,14 @@ interface ReadBudgetCounter {
 }
 
 type IsolateState = {
-  fallback: WindowState;
   /** Epoch ms of a known Cloudflare 429 block; no RPC is needed to refuse. */
   blockedUntil: number;
   /** Epoch ms of a known GraphQL-only block; refuses GraphQL reads without an RPC. */
   graphqlBlockedUntil: number;
-  /** Fresh copies, oldest first. */
+  /**
+   * Copies this isolate stored or received, oldest first. Fresh for 60 s;
+   * served as stale (up to 24 h) only while the counter cannot be reached.
+   */
   memory: Map<string, CachedBody>;
 };
 
@@ -169,23 +180,24 @@ const NO_NAMESPACE: IsolateKey = { unbound: true };
 function isolateState(key: IsolateKey): IsolateState {
   let state = isolates.get(key);
   if (!state) {
-    state = { fallback: emptyWindow(), blockedUntil: 0, graphqlBlockedUntil: 0, memory: new Map() };
+    state = { blockedUntil: 0, graphqlBlockedUntil: 0, memory: new Map() };
     isolates.set(key, state);
   }
   return state;
 }
 
-function freshFromMemory(state: IsolateState, cacheKey: string, now: number) {
+/** This isolate's copy younger than `maxAgeMs`. A copy past 24 h is dropped. */
+function fromMemory(state: IsolateState, cacheKey: string, now: number, maxAgeMs: number) {
   const copy = state.memory.get(cacheKey);
   if (!copy) {
     return undefined;
   }
   const age = now - copy.cachedAt;
-  if (age < 0 || age >= CACHE_FRESH_MS) {
+  if (age < 0 || age >= CACHE_STALE_MS) {
     state.memory.delete(cacheKey);
     return undefined;
   }
-  return copy;
+  return age < maxAgeMs ? copy : undefined;
 }
 
 function remember(state: IsolateState, cacheKey: string, copy: CachedBody): void {
@@ -246,13 +258,13 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
     return namespace.get(namespace.idFromName(READ_BUDGET_COUNTER_NAME));
   }
 
-  function fallback(units: number, kind: ReadKind, now: number): ReadBegin {
-    const taken = takeUnits(isolate.fallback, units, kind, now, FALLBACK_LIMITS);
-    if (!taken.ok) {
-      return { status: 'refused', retryAfterSeconds: taken.retryAfterSeconds };
-    }
-    isolate.fallback = taken.state;
-    return { status: 'granted' };
+  /** A refusal carrying this isolate's copy, if any, as stale. */
+  function refusedLocally(retryAfterSeconds: number, cacheKey: string | undefined, now: number) {
+    const stale =
+      cacheKey === undefined ? undefined : fromMemory(isolate, cacheKey, now, CACHE_STALE_MS);
+    return stale
+      ? ({ status: 'refused', retryAfterSeconds, stale } satisfies ReadBegin)
+      : ({ status: 'refused', retryAfterSeconds } satisfies ReadBegin);
   }
 
   async function begin(units: number, kind: ReadKind = 'rest', cacheKey?: string) {
@@ -261,7 +273,7 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
     }
     const now = Date.now();
     if (cacheKey !== undefined) {
-      const fresh = freshFromMemory(isolate, cacheKey, now);
+      const fresh = fromMemory(isolate, cacheKey, now, CACHE_FRESH_MS);
       if (fresh) {
         return { status: 'fresh', ...fresh } satisfies ReadBegin;
       }
@@ -281,12 +293,10 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
         counter().beginCloudflareRead({ units, kind, cacheKey, staleOnly: blocked }),
       );
     } catch (error) {
+      // Fail closed: without the counter's grant, Cloudflare is not called.
       counterDown = true;
-      console.warn('[cf-read-budget] counter unavailable, using the isolate cap', error);
-      if (blocked) {
-        return { status: 'refused', retryAfterSeconds: memoWait } satisfies ReadBegin;
-      }
-      return fallback(units, kind, now);
+      console.warn('[cf-read-budget] counter unavailable, refusing the read', error);
+      return refusedLocally(blocked ? memoWait : COUNTER_DOWN_RETRY_SECONDS, cacheKey, now);
     }
     if (result.status === 'granted') {
       return result;
@@ -337,8 +347,6 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
     }
     const now = Date.now();
     rememberBlock(scope, now, seconds);
-    // The isolate cap also stops while the counter is down.
-    isolate.fallback = blockWindow(isolate.fallback, seconds, now, scope);
     let result: RateLimitResult;
     try {
       result = await withTimeout(() =>
@@ -347,7 +355,10 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
     } catch (error) {
       counterDown = true;
       console.warn('[cf-read-budget] could not record a Cloudflare rate limit', error);
-      return { retryAfterSeconds: seconds };
+      const local = refusedLocally(seconds, cacheKey, now);
+      return 'stale' in local
+        ? { retryAfterSeconds: seconds, stale: local.stale }
+        : { retryAfterSeconds: seconds };
     }
     const stale = parseCopy(result.stale);
     return stale
