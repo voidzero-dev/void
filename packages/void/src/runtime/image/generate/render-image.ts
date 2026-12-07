@@ -45,9 +45,9 @@ export type RenderOgImageOptions<
   Renderer extends AnyImageRenderer = DefaultImageRenderer,
   FontFamily extends string = never,
 > = Omit<RendererRenderSettings<Renderer, FontFamily>, 'width' | 'height'> & {
-  /** Image width in pixels. Defaults to 1200. */
+  /** Layout width in CSS pixels (PNG width is multiplied by `scale`). Defaults to 1200. */
   width?: number;
-  /** Image height in pixels. Defaults to 630. */
+  /** Layout height in CSS pixels (PNG height is multiplied by `scale`). Defaults to 630. */
   height?: number;
 } & RendererSelection<Renderer>;
 

@@ -102,9 +102,9 @@ interface ImageRenderSettings<
   FontFamily extends string,
   RendererFontData,
 > {
-  /* Image width. */
+  /** Layout width in CSS pixels (PNG width is multiplied by `scale`). */
   width: number;
-  /* Image height. */
+  /** Layout height in CSS pixels (PNG height is multiplied by `scale`). */
   height: number;
   /** Pixel density multiplier (device scale factor). Multiplies the encoded PNG
    * pixel dimensions while keeping `width` and `height` as the CSS layout size.
@@ -124,7 +124,8 @@ interface ImageRenderSettings<
 
 /**
  * Takes the original image input and returns encoded PNG bytes sized to
- * `width × scale` by `height × scale` pixels (`scale` defaults to `1`).
+ * `Math.round(width × scale)` by `Math.round(height × scale)` pixels
+ * (`scale` defaults to `1`).
  */
 export type ImageRenderer<
   RendererDefaultFontFamily extends string,

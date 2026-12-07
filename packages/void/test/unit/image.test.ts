@@ -470,6 +470,7 @@ describe('void/image', () => {
 
   it.each([
     [undefined, 1],
+    [0.5, 0.5],
     [1, 1],
     [1.5, 1.5],
     [2, 2],
@@ -493,6 +494,53 @@ describe('void/image', () => {
     },
   );
 
+  it('defaults explicit scale: undefined to deviceScaleFactor 1 and accepts 1px rounded boundaries', async () => {
+    const quickAction = vi.fn(async () => new Response(png));
+    await envContext.run({ BROWSER: { quickAction } }, async () => {
+      await renderImage(html`<div>Hello</div>`, { width: 320, height: 64, scale: undefined });
+      await renderImage(html`<div>Hello</div>`, { width: 1, height: 10, scale: 0.5 });
+    });
+    expect(quickAction).toHaveBeenNthCalledWith(
+      1,
+      'screenshot',
+      expect.objectContaining({
+        viewport: { width: 320, height: 64, deviceScaleFactor: 1 },
+      }),
+    );
+    expect(quickAction).toHaveBeenNthCalledWith(
+      2,
+      'screenshot',
+      expect.objectContaining({
+        viewport: { width: 1, height: 10, deviceScaleFactor: 0.5 },
+      }),
+    );
+  });
+
+  it('forwards scale to Browser Run across renderOgImage, ImageResponse, and OgImageResponse', async () => {
+    const quickAction = vi.fn(async () => new Response(png));
+    const input = html`<div>Hello</div>`;
+    await envContext.run({ BROWSER: { quickAction } }, async () => {
+      await renderOgImage(input, { scale: 2 });
+      await new ImageResponse(input, { width: 320, height: 64, scale: 1.5 }).arrayBuffer();
+      await new OgImageResponse(input, { scale: 3 }).arrayBuffer();
+    });
+    expect(quickAction).toHaveBeenNthCalledWith(
+      1,
+      'screenshot',
+      expect.objectContaining({ viewport: { width: 1200, height: 630, deviceScaleFactor: 2 } }),
+    );
+    expect(quickAction).toHaveBeenNthCalledWith(
+      2,
+      'screenshot',
+      expect.objectContaining({ viewport: { width: 320, height: 64, deviceScaleFactor: 1.5 } }),
+    );
+    expect(quickAction).toHaveBeenNthCalledWith(
+      3,
+      'screenshot',
+      expect.objectContaining({ viewport: { width: 1200, height: 630, deviceScaleFactor: 3 } }),
+    );
+  });
+
   it.each([
     0,
     -1,
@@ -509,6 +557,25 @@ describe('void/image', () => {
     ).rejects.toThrow(new TypeError('void/image: Browser Run requires a positive finite scale.'));
     expect(quickAction).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { width: 320, height: 64, scale: 1e308 },
+    { width: Number.MAX_SAFE_INTEGER, height: 10, scale: 2 },
+    { width: 10, height: Number.MAX_SAFE_INTEGER, scale: 2 },
+  ])(
+    'rejects overflowing scaled dimensions ($width × $height @ $scale) before calling Browser Run',
+    async (options) => {
+      const quickAction = vi.fn(async () => new Response(png));
+      await expect(
+        envContext.run({ BROWSER: { quickAction } }, () =>
+          renderImage(html`<div>Hello</div>`, options),
+        ),
+      ).rejects.toThrow(
+        new TypeError('void/image: Browser Run requires finite scaled dimensions.'),
+      );
+      expect(quickAction).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { width: 1, height: 10, scale: 0.4 },

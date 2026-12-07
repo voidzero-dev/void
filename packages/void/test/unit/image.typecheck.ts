@@ -71,6 +71,7 @@ describe('custom image renderer settings', () => {
   it('accepts scale across all image APIs, with and without a third-party renderer', () => {
     const input = html`<div>Hello</div>`;
     const size = { width: 320, height: 64 };
+    const dynamicScale: number = 2;
 
     void renderImage(input, { ...size, scale: 1 });
     void renderImage(input, { ...size, scale: 1.5 });
@@ -78,9 +79,13 @@ describe('custom image renderer settings', () => {
     void renderImage(input, { ...size, scale: 3 });
     void renderImage(input, { ...size, scale: 4 });
     void renderImage(input, { ...size, scale: 2.5 });
+    void renderImage(input, { ...size, scale: dynamicScale });
     void renderOgImage(input, { scale: 2 });
+    void renderOgImage(input, { scale: dynamicScale });
     new ImageResponse(input, { ...size, scale: 2 });
+    new ImageResponse(input, { ...size, scale: dynamicScale });
     new OgImageResponse(input, { scale: 2 });
+    new OgImageResponse(input, { scale: dynamicScale });
 
     void renderImage(input, { ...size, scale: 2, renderer: optionalRenderer });
     void renderOgImage(input, { scale: 2, renderer: [paletteRenderer, { palette: ['#f00'] }] });
@@ -89,6 +94,12 @@ describe('custom image renderer settings', () => {
 
     // @ts-expect-error `scale` must be a number.
     void renderImage(input, { ...size, scale: '2' });
+    // @ts-expect-error `scale` must be a number.
+    void renderOgImage(input, { scale: '2' });
+    // @ts-expect-error `scale` must be a number.
+    new ImageResponse(input, { ...size, scale: '2' });
+    // @ts-expect-error `scale` must be a number.
+    new OgImageResponse(input, { scale: '2' });
   });
 
   it('rejects renderer settings that shared settings would override', () => {

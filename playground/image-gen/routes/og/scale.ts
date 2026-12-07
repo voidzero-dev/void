@@ -2,7 +2,7 @@ import { defineHandler } from 'void';
 import { html } from 'void/html';
 import { ImageResponse } from 'void/image';
 
-const allowedScales = new Set([1, 1.5, 2]);
+const allowedScales = new Set([1, 1.5, 2, 3, 4]);
 
 export const GET = defineHandler((c) => {
   const requested = Number(c.req.query('scale') ?? '2');

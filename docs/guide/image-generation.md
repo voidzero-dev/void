@@ -87,14 +87,14 @@ Call `await renderBadge(label)` in your handler to catch a rendering error befor
 
 For shared options, import `RenderImageOptions` or `ImageResponseOptions` from `void/image`.
 
-| Option                            | Behavior                                                                                                        |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `width`, `height`                 | Required layout dimensions in CSS pixels. Use positive integers.                                                |
-| `scale`                           | Optional positive pixel density multiplier (`1` by default). Multiplies PNG pixel size without changing layout. |
-| `font`, `fonts`                   | Select a font family or fallback stack and supply custom faces. See [Fonts](#fonts).                            |
-| `lang`                            | Set the document language, for example `'ja'`.                                                                  |
-| `debug`                           | Set to `true` to outline each element.                                                                          |
-| `status`, `statusText`, `headers` | HTTP options for `ImageResponse`. The content type defaults to `image/png`.                                     |
+| Option                            | Behavior                                                                                                                                                   |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `width`, `height`                 | Required layout dimensions in CSS pixels. Use positive integers.                                                                                           |
+| `scale`                           | Optional positive pixel density multiplier (`1` by default). Multiplies PNG pixel size without changing layout; fractional products round to whole pixels. |
+| `font`, `fonts`                   | Select a font family or fallback stack and supply custom faces. See [Fonts](#fonts).                                                                       |
+| `lang`                            | Set the document language, for example `'ja'`.                                                                                                             |
+| `debug`                           | Set to `true` to outline each element.                                                                                                                     |
+| `status`, `statusText`, `headers` | HTTP options for `ImageResponse`. The content type defaults to `image/png`.                                                                                |
 
 ### High-DPI images
 
@@ -122,6 +122,8 @@ That route returns a 640 × 128 PNG laid out at 320 × 64, which stays sharp whe
 ```html
 <img src="/badge.png?label=Preview" width="320" height="64" />
 ```
+
+Higher scales produce larger PNGs and take more browser time, so `2` is usually enough for high-density screens.
 
 ### CSS and images
 

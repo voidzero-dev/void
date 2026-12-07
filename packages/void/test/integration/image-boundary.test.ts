@@ -85,24 +85,30 @@ it('publishes renderer-independent image declarations without React imports', ()
 
 it('typechecks a public image consumer without loading renderer or React declarations', () => {
   const root = createApp({
-    'input.ts': `import { ImageResponse, OgImageResponse, renderImage, renderOgImage, type BrowserRunFontData, type ImageFont, type ImageInput, type OgImageResponseOptions, type RenderOgImageOptions } from 'void/image';
+    'input.ts': `import { ImageResponse, OgImageResponse, renderImage, renderOgImage, type BrowserRunFontData, type ImageFont, type ImageInput, type ImageResponseOptions, type OgImageResponseOptions, type RenderImageOptions, type RenderOgImageOptions } from 'void/image';
 import { jsx } from 'void/jsx';
 import { html } from 'void/html';
 const node = jsx('div', null, 'Hello');
 const font: ImageFont<'Brand', BrowserRunFontData> = { name: 'Brand', data: new Uint8Array(), weight: 400 };
 const inputs: ImageInput[] = [node, html\`<div>Hello</div>\`];
+const dynamicScale: number = 2;
 for (const input of inputs) {
-  new ImageResponse(input, { width: 320, height: 168, fonts: [font] });
-  new OgImageResponse(input);
-  new Response(await renderImage(input, { width: 320, height: 168 }));
+  new ImageResponse(input, { width: 320, height: 168, scale: 2, fonts: [font] });
+  new OgImageResponse(input, { scale: dynamicScale });
+  new Response(await renderImage(input, { width: 320, height: 168, scale: 1.5 }));
   new Response(await renderOgImage(input));
 }
-const renderOptions: RenderOgImageOptions = { width: 1200, height: 600 };
+const imageOptions: RenderImageOptions = { width: 320, height: 64, scale: dynamicScale };
+const imageResponseOptions: ImageResponseOptions = { ...imageOptions, status: 201 };
+new ImageResponse(node, imageResponseOptions);
+const renderOptions: RenderOgImageOptions = { width: 1200, height: 600, scale: 1.5 };
 new Response(await renderOgImage(node, renderOptions));
 new Response(await renderOgImage(node, { width: 600 }));
 new Response(await renderOgImage(node, { height: 600 }));
 const responseOptions: OgImageResponseOptions = { ...renderOptions, status: 201, headers: { 'x-image': 'card' } };
 new OgImageResponse(node, responseOptions);
+// @ts-expect-error scale must be a number.
+renderImage(node, { width: 320, height: 64, scale: '2' });
 // @ts-expect-error Set dimensions explicitly instead of using a social preset.
 renderOgImage(node, { preset: 'x' });
 // @ts-expect-error Set dimensions explicitly instead of using a social preset.

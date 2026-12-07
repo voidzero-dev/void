@@ -18,7 +18,12 @@ export const browserRunRenderer: ImageRenderer<
     if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
       throw new TypeError('void/image: Browser Run requires a positive finite scale.');
     }
-    if (Math.round(width * scale) < 1 || Math.round(height * scale) < 1) {
+    const scaledWidth = Math.round(width * scale);
+    const scaledHeight = Math.round(height * scale);
+    if (!Number.isSafeInteger(scaledWidth) || !Number.isSafeInteger(scaledHeight)) {
+      throw new TypeError('void/image: Browser Run requires finite scaled dimensions.');
+    }
+    if (scaledWidth < 1 || scaledHeight < 1) {
       throw new TypeError(
         'void/image: Browser Run requires scaled dimensions of at least 1 pixel.',
       );
