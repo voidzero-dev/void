@@ -105,7 +105,13 @@ export function cloudflareAnalyticsLines(
       ),
     );
   }
-  lines.push(dim('Note: counts page loads only; numbers are not comparable with Void hosting.'));
+  // Zone analytics filter by host. A more specific route on the same host can send some paths
+  // to another Worker (or to none), and the zone still counts them here.
+  lines.push(
+    dim(
+      'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
+    ),
+  );
   return lines;
 }
 

@@ -79,7 +79,7 @@ A platform installed with [minimal runtime logs](/guide/platform/installation/se
 
 ## Direct Cloudflare deploys
 
-For an app deployed with `void deploy --platform cloudflare`, the same command reads the analytics Cloudflare already keeps for your zone. Nothing is added to your app or your deploy, and it works on the Workers Free plan.
+When the project's saved deploy target is Cloudflare, the same command reads the analytics Cloudflare already keeps for your zone. Choosing Cloudflare in `void init` or running `void connect --platform cloudflare` saves that target; a one-off `void deploy --platform cloudflare` does not change it. Nothing is added to your app or your deploy, and it works on the Workers Free plan.
 
 ```sh
 void project analytics
@@ -94,13 +94,14 @@ Top pages    Views   Countries  Views
 Devices: desktop 2,300 · mobile 760 · tablet 60
 Browsers: Chrome 1,720 · Safari 840 · Firefox 210
 AI & bots: Googlebot 120 · GPTBot 60 · other 40
-Note: counts page loads only; numbers are not comparable with Void hosting.
+Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.
 ```
 
 It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. Zone analytics count the whole host, so a route counts only when it covers every path, such as `example.com/*` or `https://example.com/*`. A route limited to a path (`example.com/blog/*`), a route with no path (`example.com`, which serves only the home page) and an `http://` route are left out. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
 
 What is different from a Void platform:
 
+- **Whole hosts.** The counts cover every page on the app's hosts, also paths that another Worker or a more specific route serves.
 - **Page loads only.** A view is a successful `GET` from a visitor that returns HTML. Client-side moves in a Pages app are not counted, and pages prefetched by the browser can count.
 - **No referrers.** Cloudflare does not offer them on every plan, so there is no Referrers list.
 - **Up to 30 days.** Use `--range 24h`, `7d` or `30d`. Cloudflare keeps 31 days, so `90d` is not available.

@@ -30,6 +30,12 @@ export function isCloudflareAnalyticsRange(range: VisitRangeId): range is Cloudf
 
 const GRAPHQL_TIMEOUT_MS = 30_000;
 const TOP_LIMIT = 10;
+/**
+ * Each zone returns only its own top rows, so a value just below the cut in every zone can still
+ * lead the merged list. With more than one zone, each zone sends this many and the merge cuts to
+ * {@link TOP_LIMIT}.
+ */
+const MERGE_TOP_LIMIT = 1000;
 const AGENT_LIMIT = 1000;
 /** Cloudflare has a few dozen verified bot categories, so this part is never cut. */
 const CATEGORY_LIMIT = 100;
@@ -132,6 +138,8 @@ export interface ZoneQueryInput {
   hosts: ReadonlyArray<string>;
   path: string;
   traffic: VisitTraffic;
+  /** Rows per top list; defaults to {@link TOP_LIMIT}. */
+  topLimit?: number;
 }
 
 const FILTER_TYPE = 'ZoneHttpRequestsAdaptiveGroupsFilter_InputObject';
@@ -156,8 +164,8 @@ export type ZoneQuery = {
   variables: { zone: string; filter: AdaptiveFilter; lists: AdaptiveFilter };
 };
 
-function topPart(name: string, field: string): string {
-  return `${name}: httpRequestsAdaptiveGroups(limit: ${TOP_LIMIT}, orderBy: [count_DESC], filter: $lists) { count dimensions { ${field} } }`;
+function topPart(name: string, field: string, limit: number): string {
+  return `${name}: httpRequestsAdaptiveGroups(limit: ${limit}, orderBy: [count_DESC], filter: $lists) { count dimensions { ${field} } }`;
 }
 
 /**
@@ -169,6 +177,7 @@ function topPart(name: string, field: string): string {
  */
 export function buildZoneQuery(input: ZoneQueryInput): ZoneQuery {
   const dimension = seriesDimension(input.range);
+  const top = input.topLimit ?? TOP_LIMIT;
   const filter: AdaptiveFilter = {
     datetime_geq: isoSeconds(input.window.from),
     datetime_lt: isoSeconds(input.window.to),
@@ -194,10 +203,10 @@ export function buildZoneQuery(input: ZoneQueryInput): ZoneQuery {
     '  viewer {',
     '    zones(filter: { zoneTag: $zone }) {',
     `      series: httpRequestsAdaptiveGroups(limit: ${SERIES_LIMIT}, orderBy: [${dimension}_ASC], filter: $filter) { count dimensions { ${dimension} } }`,
-    `      ${topPart('pages', 'clientRequestPath')}`,
-    `      ${topPart('countries', 'clientCountryName')}`,
-    `      ${topPart('devices', 'clientDeviceType')}`,
-    `      ${topPart('browsers', 'userAgentBrowser')}`,
+    `      ${topPart('pages', 'clientRequestPath', top)}`,
+    `      ${topPart('countries', 'clientCountryName', top)}`,
+    `      ${topPart('devices', 'clientDeviceType', top)}`,
+    `      ${topPart('browsers', 'userAgentBrowser', top)}`,
     `      categories: httpRequestsAdaptiveGroups(limit: ${CATEGORY_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { verifiedBotCategory } }`,
     `      agents: httpRequestsAdaptiveGroups(limit: ${AGENT_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { userAgent verifiedBotCategory } }`,
     '    }',
@@ -506,6 +515,8 @@ export async function readCloudflareAnalytics(
   const known = unique([...input.customDomains, ...input.routeHosts].map(normalizeHost));
   // Zone analytics filter by host, not path, so a route limited to a path would count pages the
   // app does not serve. Its host counts only when a custom domain or a whole-host route has it.
+  // Neither proves the app serves every path: a more specific route can send some paths to
+  // another Worker, so the terminal output and the guide say the count covers the whole host.
   const partial = (input.partialRoutes ?? []).filter(
     (route) => !known.includes(normalizeHost(route.host)),
   );
@@ -578,6 +589,7 @@ export async function readCloudflareAnalytics(
       hosts: zone.hosts,
       path: input.path,
       traffic: input.traffic,
+      topLimit: zones.length > 1 ? MERGE_TOP_LIMIT : TOP_LIMIT,
     });
     let zoneRows: ZoneRows;
     try {

@@ -468,6 +468,36 @@ describe('readCloudflareAnalytics', () => {
     expect(body).not.toHaveProperty('referrers');
   });
 
+  it('asks each zone for more top rows when it merges zones, so a page split across them leads', async () => {
+    // Each zone has ten pages of 100 views of its own; `/leader` has 99 in each, 198 in all.
+    const zonePages = (zone: string) => [
+      ...Array.from({ length: 10 }, (_, index) => ({
+        count: 100,
+        dimensions: { clientRequestPath: `/${zone}-${index}` },
+      })),
+      { count: 99, dimensions: { clientRequestPath: '/leader' } },
+    ];
+    const limits: Array<number> = [];
+    const api = cloudflare(({ query, variables }) => {
+      const start = query.indexOf('pages: httpRequestsAdaptiveGroups(limit: ');
+      const rest = query.slice(start + 'pages: httpRequestsAdaptiveGroups(limit: '.length);
+      const limit = Number(rest.slice(0, rest.indexOf(',')));
+      limits.push(limit);
+      return zoneData({ pages: zonePages(variables.zone).slice(0, limit) });
+    });
+    const body = await readCloudflareAnalytics(
+      input({ customDomains: ['www.example.com', 'shop.dev'], fetchImpl: api.fetchImpl }),
+    );
+    expect(limits).toEqual([1000, 1000]);
+    expect(body.topPages).toHaveLength(10);
+    expect(body.topPages[0]).toEqual({ path: '/leader', views: 198 });
+
+    // One zone's own top ten is already the answer, so it asks for ten.
+    limits.length = 0;
+    await readCloudflareAnalytics(input({ fetchImpl: api.fetchImpl }));
+    expect(limits).toEqual([10]);
+  });
+
   it('keeps verified bots out of the human count when the user agents are cut', async () => {
     // 11,000 human page loads fill the 1,000 most common user agents; 10,000 verified bot page
     // loads spread over rarer user agents that the reply leaves out.
@@ -958,7 +988,7 @@ describe('cloudflareAnalyticsLines', () => {
     expect(lines).toContain('Top pages  Views   Countries  Views');
     expect(lines.slice(-2)).toEqual([
       'Skipped *.example.com/*: a wildcard route names no single host.',
-      'Note: counts page loads only; numbers are not comparable with Void hosting.',
+      'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
     ]);
   });
 
@@ -969,7 +999,7 @@ describe('cloudflareAnalyticsLines', () => {
     ).map((line) => stripVTControlCharacters(line));
     expect(lines.slice(-2)).toEqual([
       'Note: ≈1,200 page loads from less common user agents were not checked for bots and count as human.',
-      'Note: counts page loads only; numbers are not comparable with Void hosting.',
+      'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
     ]);
   });
 
@@ -980,7 +1010,7 @@ describe('cloudflareAnalyticsLines', () => {
     ).map((line) => stripVTControlCharacters(line));
     expect(lines.slice(-2)).toEqual([
       'No page views in the last 7 days.',
-      'Note: counts page loads only; numbers are not comparable with Void hosting.',
+      'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
     ]);
   });
 });

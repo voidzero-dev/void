@@ -283,7 +283,7 @@ void project analytics --host shop.example.com --path /pricing
 void project analytics off
 ```
 
-For a direct Cloudflare deploy, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
+When the project's saved deploy target is Cloudflare, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
 
 | What         | Void platform                    | Direct Cloudflare deploy                                                |
 | ------------ | -------------------------------- | ----------------------------------------------------------------------- |
@@ -295,7 +295,7 @@ For a direct Cloudflare deploy, the command reads your Cloudflare zone analytics
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
 
-An app served only on `workers.dev` has no zone analytics. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
+The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
