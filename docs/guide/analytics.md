@@ -97,7 +97,7 @@ AI & bots: Googlebot 120 · GPTBot 60 · other 40
 Note: counts page loads only; numbers are not comparable with Void hosting.
 ```
 
-It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. A route limited to a path, such as `example.com/blog/*`, is left out, because zone analytics count the whole host. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
+It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. Zone analytics count the whole host, so a route counts only when it covers every path, such as `example.com/*` or `https://example.com/*`. A route limited to a path (`example.com/blog/*`), a route with no path (`example.com`, which serves only the home page) and an `http://` route are left out. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
 
 What is different from a Void platform:
 

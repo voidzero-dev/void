@@ -1657,8 +1657,10 @@ export function readWranglerCustomDomains(root: string): WranglerCustomDomainUpd
 
 /**
  * What the root config's routes tell analytics about the app's hosts:
- * - `hosts`: hosts of zone routes that cover the whole host (`example.com/*`).
- * - `partial`: zone routes that cover only part of a host (`example.com/blog/*`).
+ * - `hosts`: hosts of zone routes that cover the whole host (`example.com/*`, `https://example.com/*`).
+ * - `partial`: zone routes that cover only part of a host. `path` names that part: a path
+ *   (`example.com/blog/*`), `/` for a route with no path (`example.com`, which Cloudflare
+ *   matches at the root only), or `http:// requests` for an `http://` route.
  * - `wildcards`: route patterns whose host has a wildcard (`*.example.com/*`).
  * - `customDomains`: a singular `route` with `custom_domain: true`, which
  *   {@link readWranglerCustomDomains} leaves out because it reads only `routes`.
@@ -1676,6 +1678,12 @@ export type WranglerZoneRouteHosts = {
  * {@link readWranglerCustomDomains}. Zone analytics filter by host, so a route limited to a path
  * is returned in `partial`, and a pattern whose host has a wildcard names no single host, so it
  * is returned in `wildcards`.
+ *
+ * Cloudflare route matching (developers.cloudflare.com/workers/configuration/routing/routes/):
+ * a pattern with no path has an implied path of `/` and matches the root only; a pattern with a
+ * scheme matches only that scheme. An `https://` route still counts as the whole host: the zone
+ * query keeps 2xx HTML only, and a plain HTTP page load on a Cloudflare zone is normally a
+ * redirect to HTTPS. An `http://` route misses every HTTPS page load, so it is partial.
  */
 export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts {
   const configPath = discoverWranglerConfigPath(root);
@@ -1709,27 +1717,37 @@ export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts
   const partial: WranglerZoneRouteHosts['partial'] = [];
   const wildcards: Array<string> = [];
   for (const pattern of patterns) {
-    const { host, path } = splitRoutePattern(pattern);
+    const { scheme, host, path } = splitRoutePattern(pattern);
     if (host === '') {
       continue;
     }
     if (host.includes('*')) {
       wildcards.push(pattern);
-    } else if (path === '' || path === '/*') {
-      hosts.add(host);
-    } else {
+    } else if (path === '' || path === '/') {
+      partial.push({ pattern, host, path: '/' });
+    } else if (path !== '/*') {
       partial.push({ pattern, host, path });
+    } else if (scheme === 'http') {
+      partial.push({ pattern, host, path: 'http:// requests' });
+    } else {
+      hosts.add(host);
     }
   }
   return { hosts: [...hosts], partial, wildcards, customDomains };
 }
 
-/** `https://Shop.Example.com:443/app/*` → `{ host: 'shop.example.com', path: '/app/*' }`. */
+/**
+ * `https://Shop.Example.com:443/app/*` → `{ scheme: 'https', host: 'shop.example.com', path: '/app/*' }`.
+ * `scheme` is `''` when the pattern names none, and `path` is `''` when it has none.
+ */
 function splitRoutePattern(pattern: string) {
   let rest = pattern.trim();
-  for (const scheme of ['https://', 'http://']) {
-    if (rest.toLowerCase().startsWith(scheme)) {
-      rest = rest.slice(scheme.length);
+  let scheme: '' | 'https' | 'http' = '';
+  for (const name of ['https', 'http'] as const) {
+    const prefix = `${name}://`;
+    if (rest.toLowerCase().startsWith(prefix)) {
+      rest = rest.slice(prefix.length);
+      scheme = name;
       break;
     }
   }
@@ -1737,6 +1755,7 @@ function splitRoutePattern(pattern: string) {
   const authority = slash === -1 ? rest : rest.slice(0, slash);
   const colon = authority.indexOf(':');
   return {
+    scheme,
     host: (colon === -1 ? authority : authority.slice(0, colon)).toLowerCase(),
     path: slash === -1 ? '' : rest.slice(slash),
   };

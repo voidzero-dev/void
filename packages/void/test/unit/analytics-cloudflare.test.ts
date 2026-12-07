@@ -331,9 +331,18 @@ describe('folding', () => {
   });
 
   it('keeps six bot labels and folds the rest into other', () => {
-    const agents = ['aa', 'bb', 'cc', 'dd', 'ee', 'ff', 'gg', 'hh'].map((name, index) => ({
+    const agents = [
+      'GPTBot/1.0',
+      'ClaudeBot/1.0',
+      'Googlebot/2.1',
+      'bingbot/2.0',
+      'AhrefsBot/7.0',
+      'Twitterbot/1.0',
+      'PetalBot',
+      'DotBot/1.0',
+    ].map((userAgent, index) => ({
       count: 10 - index,
-      dimensions: { userAgent: `${name}bot/1.0`, verifiedBotCategory: '' },
+      dimensions: { userAgent, verifiedBotCategory: '' },
     }));
     const { labels } = foldAgents([rows({ agents })]);
     expect(labels).toHaveLength(7);
@@ -704,7 +713,7 @@ describe('readWranglerZoneRouteHosts', () => {
     });
   });
 
-  it('reads a custom domain set as the singular route, and a route with no path', () => {
+  it('reads a custom domain set as the singular route, and a route with no path as root-only', () => {
     const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
     roots.push(root);
     writeFileSync(
@@ -716,11 +725,94 @@ describe('readWranglerZoneRouteHosts', () => {
       }),
     );
     expect(readWranglerZoneRouteHosts(root)).toEqual({
-      hosts: ['bare.example.com'],
-      partial: [],
+      hosts: [],
+      partial: [{ pattern: 'bare.example.com', host: 'bare.example.com', path: '/' }],
       wildcards: [],
       customDomains: ['www.example.com'],
     });
+  });
+
+  // Cloudflare matches a route with no path at the root only, and a route with a scheme only on
+  // that scheme: developers.cloudflare.com/workers/configuration/routing/routes/
+  it('counts only <host>/* routes as the whole host, with or without https://', () => {
+    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
+    roots.push(root);
+    writeFileSync(
+      join(root, 'wrangler.jsonc'),
+      JSON.stringify({
+        name: 'shop',
+        routes: [
+          'all.example.com/*',
+          'https://secure.example.com/*',
+          'HTTPS://Upper.Example.com/*',
+          'root.example.com',
+          'slash.example.com/',
+          { pattern: 'https://zone.example.com', zone_name: 'example.com' },
+          'http://plain.example.com/*',
+          'docs.example.com/guide/*',
+          'http://old.example.com/blog/*',
+          '*.example.com/*',
+          '*.example.com',
+        ],
+      }),
+    );
+    expect(readWranglerZoneRouteHosts(root)).toEqual({
+      hosts: ['all.example.com', 'secure.example.com', 'upper.example.com'],
+      partial: [
+        { pattern: 'root.example.com', host: 'root.example.com', path: '/' },
+        { pattern: 'slash.example.com/', host: 'slash.example.com', path: '/' },
+        { pattern: 'https://zone.example.com', host: 'zone.example.com', path: '/' },
+        {
+          pattern: 'http://plain.example.com/*',
+          host: 'plain.example.com',
+          path: 'http:// requests',
+        },
+        { pattern: 'docs.example.com/guide/*', host: 'docs.example.com', path: '/guide/*' },
+        { pattern: 'http://old.example.com/blog/*', host: 'old.example.com', path: '/blog/*' },
+      ],
+      wildcards: ['*.example.com/*', '*.example.com'],
+      customDomains: [],
+    });
+  });
+
+  it('skips root-only and http:// routes in analytics with a reason', async () => {
+    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
+    roots.push(root);
+    writeFileSync(
+      join(root, 'wrangler.jsonc'),
+      JSON.stringify({
+        name: 'shop',
+        routes: ['example.com', 'http://www.example.com/*', 'shop.example.com/*'],
+      }),
+    );
+    const routes = readWranglerZoneRouteHosts(root);
+    const fromRoutes = {
+      customDomains: [],
+      routeHosts: routes.hosts,
+      partialRoutes: routes.partial,
+      wildcardRoutes: routes.wildcards,
+    };
+    const api = cloudflare(() => zoneData({}));
+    const body = await readCloudflareAnalytics(input({ ...fromRoutes, fetchImpl: api.fetchImpl }));
+    expect(body.hosts).toEqual(['shop.example.com']);
+    expect(body.skipped).toEqual([
+      {
+        host: 'example.com',
+        reason: 'the route covers only /, and zone analytics count the whole host',
+      },
+      {
+        host: 'http://www.example.com/*',
+        reason: 'the route covers only http:// requests, and zone analytics count the whole host',
+      },
+    ]);
+
+    const session = runner({ authType: 'OAuth Token' });
+    await expect(
+      readCloudflareAnalytics(input({ ...fromRoutes, routeHosts: [], runWrangler: session.run })),
+    ).rejects.toThrow(
+      'Every zone route of this app covers only part of a host (example.com, http://www.example.com/*).',
+    );
+    expect(session.calls).toHaveLength(0);
   });
 });
 
