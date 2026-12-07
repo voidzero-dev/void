@@ -98,6 +98,22 @@ describe('page serialization', () => {
     expect(deserializePageData(serializePageData({ value: list }))).toEqual({ value: [1, 2] });
   });
 
+  it.each([
+    ['object', {}, 'reading', { reading: 'available' }],
+    ['array', [], 0, ['available']],
+  ] as const)('reads a nested %s accessor only once', (_name, value, key, expected) => {
+    const readings = ['available'].values();
+    Object.defineProperty(value, key, { get: () => readings.next().value, enumerable: true });
+    expect(deserializePageData(serializePageData({ props: value }))).toEqual({ props: expected });
+  });
+
+  it('rejects thenables even when JSON would omit their then method', () => {
+    for (const value of [{ id: 1 }, [1]]) {
+      Object.defineProperty(value, 'then', { value: () => {} });
+      expect(() => serializePageData({ props: { value } })).toThrow(/Promise or thenable/);
+    }
+  });
+
   it('keeps rejecting symbol and own __proto__ keys', () => {
     expect(() => serializePageData(JSON.parse('{"value":{"__proto__":{"a":1}}}'))).toThrow();
     expect(() => serializePageData({ props: { [Symbol('key')]: 1 } })).toThrow();

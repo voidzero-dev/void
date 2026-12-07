@@ -62,8 +62,8 @@ function isPlainJson(value: unknown, seen: Set<object>): boolean {
   if (value === null) {
     return true;
   }
-  // `toJSON` replaces the value in JSON, even when it is inherited or not enumerable.
-  if (seen.has(value) || 'toJSON' in value) {
+  // JSON can call toJSON or silently drop a then method that devalue would reject.
+  if (seen.has(value) || 'toJSON' in value || 'then' in value) {
     return false;
   }
   seen.add(value);
@@ -71,7 +71,7 @@ function isPlainJson(value: unknown, seen: Set<object>): boolean {
   if (proto === Array.prototype) {
     const items = value as Array<unknown>;
     for (let index = 0; index < items.length; index++) {
-      if (!isPlainJson(items[index], seen)) {
+      if (!isPlainJsonProperty(Object.getOwnPropertyDescriptor(items, index), seen)) {
         return false;
       }
     }
@@ -81,11 +81,22 @@ function isPlainJson(value: unknown, seen: Set<object>): boolean {
     return false;
   }
   for (const key in value) {
-    if (key === '__proto__' || !isPlainJson((value as Record<string, unknown>)[key], seen)) {
+    if (
+      key === '__proto__' ||
+      !isPlainJsonProperty(Object.getOwnPropertyDescriptor(value, key), seen)
+    ) {
       return false;
     }
   }
   return true;
+}
+
+function isPlainJsonProperty(
+  descriptor: PropertyDescriptor | undefined,
+  seen: Set<object>,
+): boolean {
+  // Reading a getter here would consume its value before the serializer reads it.
+  return descriptor !== undefined && 'value' in descriptor && isPlainJson(descriptor.value, seen);
 }
 
 /**
