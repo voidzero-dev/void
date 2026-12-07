@@ -7,9 +7,29 @@ outline: deep
 
 `void init` sets up coding agents as part of project initialization:
 
-```sh
+::: code-group
+
+```sh [npm]
 npx void init
 ```
+
+```sh [pnpm]
+pnpm void init
+```
+
+```sh [yarn]
+yarn void init
+```
+
+```sh [bun]
+bunx void init
+```
+
+```sh [vp]
+vpx void init
+```
+
+:::
 
 New projects get an `AGENTS.md` pointing to the Void docs. In existing projects, interactive setup asks before updating the Void section and preserves your other instructions. CI and non-interactive runs skip this step in existing projects.
 
