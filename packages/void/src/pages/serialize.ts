@@ -87,7 +87,10 @@ function isPlainJson(value: unknown, seen: Set<object>): boolean {
   return true;
 }
 
-/** Decode a parsed Pages payload, also accepting cached pre-devalue JSON. */
+/**
+ * Decode a parsed Pages payload. A payload without the devalue envelope is plain JSON:
+ * `serializePageData` writes JSON-safe data that way, and caches may hold pre-devalue JSON.
+ */
 export function decodePageData<T = unknown>(value: unknown): T {
   if (
     value &&
