@@ -23,7 +23,7 @@ it('Flagship leaves a matching Boolean default and its targeting rules alone', a
   expect(request.mock.calls).toEqual([['/flags/probe']]);
 });
 
-it('Flagship rereads after a concurrent create and replaces the flag with a new default', async () => {
+it('Flagship rereads after a concurrent create and updates only the default variation', async () => {
   const request = vi
     .fn()
     .mockRejectedValueOnce(providerError(404))
@@ -35,16 +35,10 @@ it('Flagship rereads after a concurrent create and replaces the flag with a new 
     ['/flags/probe'],
     ['/flags', { method: 'POST', body: expect.any(String) }],
     ['/flags/probe'],
-    ['/flags/probe', { method: 'PUT', body: expect.any(String) }],
+    ['/flags/probe', { method: 'PATCH', body: expect.any(String) }],
   ]);
   expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual({
-    key: 'probe',
-    enabled: false,
-    rules: [{ priority: 1, conditions: [], serve_variation: 'off' }],
-    variations: { canary: true, off: false },
     default_variation: 'canary',
-    description: 'Probe targeting rule',
-    metadata: { example: true },
   });
 });
 

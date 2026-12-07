@@ -100,10 +100,14 @@ it.concurrent('updates only the Boolean default while preserving the editable de
   const { requests, set } = await apiFixture([success(flag), success(updated)]);
   const output = await set();
   expect(output.status, output.stderr).toBe(0);
-  const { type: _type, ...editable } = updated;
   expect(requests).toEqual([
     { method: 'GET', path: base + '/flags/checkout', authorized: true, body: undefined },
-    { method: 'PUT', path: base + '/flags/checkout', authorized: true, body: editable },
+    {
+      method: 'PATCH',
+      path: base + '/flags/checkout',
+      authorized: true,
+      body: { default_variation: 'on' },
+    },
   ]);
 });
 

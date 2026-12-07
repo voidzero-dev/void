@@ -563,7 +563,8 @@ describe('Flagship name and write authorization', () => {
       default_variation: 'off',
       metadata: { owner: 'test' },
     };
-    const updated = { ...definition, default_variation: 'on' };
+    // An operator edits the flag in Cloudflare after the platform reads it.
+    let live = { ...definition, enabled: false, rules: [], metadata: { owner: 'new-owner' } };
     const provider = mockFlagship((url, init) => {
       expect(url).toBe(
         `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/flagship/apps/${APP_ID}/flags/probe`,
@@ -571,11 +572,11 @@ describe('Flagship name and write authorization', () => {
       if ((init?.method ?? 'GET') === 'GET') {
         return cfSuccess({ ...definition, type: 'boolean' });
       }
-      if (init?.method !== 'PUT') {
+      if (init?.method !== 'PATCH' && init?.method !== 'PUT') {
         return cfError('Method not allowed', 405);
       }
-      expect(JSON.parse(String(init.body))).toEqual(updated);
-      return cfSuccess({ ...updated, type: 'boolean' });
+      live = { ...live, ...JSON.parse(String(init.body)) };
+      return cfSuccess({ ...live, type: 'boolean' });
     });
 
     const response = await request(
@@ -588,5 +589,12 @@ describe('Flagship name and write authorization', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, key: 'probe', value: true });
     expect(provider).toHaveBeenCalledTimes(2);
+    expect(live).toEqual({
+      ...definition,
+      default_variation: 'on',
+      enabled: false,
+      rules: [],
+      metadata: { owner: 'new-owner' },
+    });
   });
 });
