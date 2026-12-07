@@ -259,6 +259,7 @@ describe('action clients', () => {
       data: undefined,
       _resolveOnShell: true,
       preserveScroll: undefined,
+      _onActionResult: expect.any(Function),
     });
   });
 
@@ -291,6 +292,7 @@ describe('action clients', () => {
       method: 'POST',
       data: undefined,
       preserveScroll: undefined,
+      _onActionResult: expect.any(Function),
     });
   });
 
@@ -311,6 +313,7 @@ describe('action clients', () => {
         method: 'PATCH',
         data: { name: 'Alice' },
         preserveScroll: undefined,
+        _onActionResult: expect.any(Function),
       });
     },
   );

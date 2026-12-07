@@ -1,3 +1,4 @@
+import { PAGE_ACTION_RESULT_HEADER } from '@void/edge';
 import { isSameOrigin } from './url.ts';
 
 const REDIRECT_HEADER = 'X-VoidPages-Redirect';
@@ -92,6 +93,7 @@ export async function fetchPages(
       init.method = 'GET';
       init.body = undefined;
     }
+    delete headers[PAGE_ACTION_RESULT_HEADER];
     url = destination.href;
   }
   throw new TypeError('Too many Pages redirects.');

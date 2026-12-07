@@ -1,11 +1,24 @@
 /// <reference lib="dom" />
 
-import { buildHeaders, isStaleBuild, PAGES_BUILD_HEADER, PAGES_PROTOCOL_VERSION } from '@void/edge';
-import { PRESERVED_QUERY_HEADER, searchWithoutActionKey } from './action-key.ts';
+import {
+  buildHeaders,
+  isPageActionResult,
+  isStaleBuild,
+  PAGE_ACTION_RESULT_HEADER,
+  PAGES_BUILD_HEADER,
+  PAGES_PROTOCOL_VERSION,
+} from '@void/edge';
+import { parse } from 'devalue';
+import {
+  pageActionTargetId,
+  PRESERVED_QUERY_HEADER,
+  searchWithoutActionKey,
+} from './action-key.ts';
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { pagesBuildId } from './build-id.ts';
+import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
 import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
@@ -71,6 +84,8 @@ export type VisitOptions = {
   _refresh?: boolean;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
   _preservedQuery?: string;
+  /** @internal Receives an action result without changing the visit return value. */
+  _onActionResult?: (result: unknown) => void;
 };
 
 export type PrefetchOptions = {
@@ -820,7 +835,12 @@ export async function createPageNavigationEngine<Component>(
     preloadComponentPromise?.catch(() => {});
 
     const headers: Record<'X-VoidPages' | 'X-VoidPages-Version' | 'Accept', string> &
-      Partial<Record<typeof PRESERVED_QUERY_HEADER | 'Content-Type', string>> = {
+      Partial<
+        Record<
+          typeof PRESERVED_QUERY_HEADER | typeof PAGE_ACTION_RESULT_HEADER | 'Content-Type',
+          string
+        >
+      > = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
       ...buildHeaders(pagesBuildId()),
@@ -828,6 +848,11 @@ export async function createPageNavigationEngine<Component>(
     };
     if (options._preservedQuery && method !== 'GET') {
       headers[PRESERVED_QUERY_HEADER] = options._preservedQuery;
+    }
+    const actionTargetId =
+      options._onActionResult && method !== 'GET' ? pageActionTargetId(target) : undefined;
+    if (actionTargetId) {
+      headers[PAGE_ACTION_RESULT_HEADER] = actionTargetId;
     }
     const fetchOptions: PageFetchOptions = { method, headers, signal };
 
@@ -966,6 +991,31 @@ export async function createPageNavigationEngine<Component>(
 
       if (response && method !== 'GET' && !response.ok) {
         throw await createActionErrorFromResponse(response, fetchUrl);
+      }
+
+      if (
+        response?.ok &&
+        options._onActionResult &&
+        actionTargetId &&
+        isPageActionResult(response.headers)
+      ) {
+        signal.throwIfAborted();
+        if (
+          response.headers.get(PAGE_ACTION_RESULT_HEADER) === actionTargetId &&
+          (!fetched?.redirectedTo || fetchUrl === target.pathname + target.search)
+        ) {
+          const text = await response.text();
+          signal.throwIfAborted();
+          const payload: unknown = parse(text);
+          if (!isPlainObject(payload) || !Object.hasOwn(payload, 'result')) {
+            throw new Error('pages: Invalid action result payload.');
+          }
+          options._onActionResult(payload.result);
+          if (_pendingResource?.id === id) {
+            _pendingResource = null;
+          }
+          return undefined;
+        }
       }
 
       if (response && !response.headers.get('X-VoidPages')) {

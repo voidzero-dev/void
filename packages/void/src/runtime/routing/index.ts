@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   compilePattern,
+  hasProtectedPageActionContentType,
   matchPattern,
   matchPatternCaptures,
   mergeQueryIntoLocation,
+  protectPageActionResultCache,
   substituteParams,
 } from '@void/edge';
 import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
@@ -427,6 +429,7 @@ export function createRoutingRuntime(
     c.isRewritten = () => originalUrls.has(c.req.raw);
     await responseContext.run(c, next);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
+    protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
       if (origin === 'guard') {
@@ -642,6 +645,9 @@ export function createRoutingRuntime(
       }
       const asset = isUnchangedStaticAsset(c);
       for (const [key, [name, value]] of last) {
+        if (key === 'content-type' && hasProtectedPageActionContentType(c.res)) {
+          continue;
+        }
         if (
           protectCache &&
           (key === 'cache-control' || key === 'pragma' || SHARED_CACHE_HEADERS.includes(key))

@@ -1258,6 +1258,7 @@ export function voidPlugin(options?: {
 // Re-export runtime types and functions
 export {
   defineHandler,
+  definePageAction,
   defineMiddleware,
   basicAuth,
   defineScheduled,

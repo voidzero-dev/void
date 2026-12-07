@@ -1,11 +1,17 @@
 export type { ProjectZeroTrustRouting } from './access.ts';
 export {
   buildHeaders,
+  hasProtectedPageActionContentType,
+  isPageActionResult,
   isStaleBuild,
   isStaleBuildReload,
+  PAGE_ACTION_RESULT_HEADER,
+  PAGE_ACTION_RESULT_TYPE,
+  PAGE_ACTION_VALIDATION_HEADER,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
+  protectPageActionResultCache,
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {

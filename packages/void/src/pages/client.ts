@@ -1,6 +1,12 @@
 /// <reference lib="dom" />
 
-import type { ActionUrl, ResolveActionBody, ResolveActionParams, RouteUrlInput } from 'void/routes';
+import type {
+  ActionUrl,
+  ResolveActionBody,
+  ResolveActionParams,
+  ResolveActionResult,
+  RouteUrlInput,
+} from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
 import { withPageQuery } from './action-key.ts';
@@ -392,7 +398,7 @@ export type ActionClient = {
     this: void,
     url: U,
     ...args: HasParams<U> extends true ? [options: ActionOptions<U>] : [options?: ActionOptions<U>]
-  ): Promise<ActionResult>;
+  ): Promise<ActionResult<PageData | undefined, ResolveActionResult<U>>>;
 };
 
 /** Creates an action client with its own router for each framework adapter. */
@@ -410,7 +416,7 @@ export function createActionClient(
   async function action<U extends ActionUrl & string>(
     url: U,
     ...args: HasParams<U> extends true ? [options: ActionOptions<U>] : [options?: ActionOptions<U>]
-  ): Promise<ActionResult> {
+  ): Promise<ActionResult<PageData | undefined, ResolveActionResult<U>>> {
     if (!_router) {
       throw new Error('action(): called before router initialization.');
     }
@@ -423,12 +429,17 @@ export function createActionClient(
       url,
       options?.params as Record<string, string> | undefined,
     );
-    return submitAction(_router, resolvedUrl, {
+    let published: { result: ResolveActionResult<U> } | undefined;
+    const reply = await submitAction(_router, resolvedUrl, {
       method,
       data,
       preserveScroll: options?.preserveScroll,
       ...defaults,
+      _onActionResult: (result) => {
+        published = { result: result as ResolveActionResult<U> };
+      },
     });
+    return reply.ok && published ? { ...reply, ...published } : reply;
   }
 
   return { action, setActionRouter };

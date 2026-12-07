@@ -110,6 +110,21 @@ export type ResolveActionBody<U extends string> =
       : PageNamedActionBody<PageActionMap[ParseActionUrl<U>['base']], ParseActionUrl<U>['action']>
     : Record<string, unknown>;
 
+type PageActionValue<A> = A extends { result: infer R } ? R : undefined;
+
+// Single actions ignore the selector. Named actions use "default" when it is absent.
+type PageActionValueFor<P, K> = P extends { body: unknown }
+  ? PageActionValue<P>
+  : P extends { actions: infer A }
+    ? PageActionValue<A[Extract<[K] extends [''] ? 'default' : K, keyof A>]>
+    : never;
+
+export type ResolveActionResult<U extends string> = U extends unknown
+  ? ParseActionUrl<U>['base'] extends keyof PageActionMap
+    ? PageActionValueFor<PageActionMap[ParseActionUrl<U>['base']], ParseActionUrl<U>['action']>
+    : undefined
+  : never;
+
 export type ResolveActionParams<U extends string> =
   ParseActionUrl<U>['base'] extends keyof PageActionMap
     ? PageActionMap[ParseActionUrl<U>['base']] extends { params: infer P }

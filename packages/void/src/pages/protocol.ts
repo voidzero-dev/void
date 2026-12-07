@@ -1,4 +1,14 @@
-import { buildHeaders, isStaleBuild, PAGES_BUILD_HEADER, PAGES_PROTOCOL_VERSION } from '@void/edge';
+import {
+  buildHeaders,
+  isStaleBuild,
+  PAGE_ACTION_RESULT_HEADER,
+  PAGE_ACTION_RESULT_TYPE,
+  PAGE_ACTION_VALIDATION_HEADER,
+  PAGES_BUILD_HEADER,
+  PAGES_PROTOCOL_VERSION,
+  protectPageActionResultCache,
+} from '@void/edge';
+import { stringify } from 'devalue';
 import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
@@ -6,7 +16,7 @@ import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/co
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
-import { hasActionKey, searchWithoutActionKey } from './action-key.ts';
+import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
@@ -1189,6 +1199,21 @@ async function runPageMutation(
     return new Response('Cross-origin page actions are not allowed.', { status: 403 });
   }
   const renderMode = options?.renderMode ?? 'server';
+  // Rewrites and HTTP redirects can forward the original capability header.
+  const requestedTargetId = c.req.header(PAGE_ACTION_RESULT_HEADER);
+  let resultTargetId: string | undefined;
+  if (
+    requestedTargetId &&
+    renderMode !== 'island' &&
+    mutationHandler &&
+    '__pageActionResult' in mutationHandler &&
+    mutationHandler.__pageActionResult === true &&
+    isPagesRequest(c) &&
+    !needsPageReload(c) &&
+    requestedTargetId === pageActionTargetId(new URL(c.req.url))
+  ) {
+    resultTargetId = requestedTargetId;
+  }
 
   function buildMutationPageObj(
     props: Record<string, unknown>,
@@ -1260,6 +1285,12 @@ async function runPageMutation(
   }
 
   function respondWithErrors(errors: Record<string, string>): Promise<Response> {
+    if (resultTargetId !== undefined) {
+      const response = legacyPageResponse(c, errors);
+      response.headers.set(PAGE_ACTION_VALIDATION_HEADER, 'true');
+      protectPageActionResultCache(response.headers);
+      return Promise.resolve(response);
+    }
     if (renderMode === 'island') {
       return Promise.resolve(Response.json({ errors }, { status: 422 }));
     }
@@ -1300,9 +1331,17 @@ async function runPageMutation(
       if (status !== 204) {
         return result;
       }
+    } else if (resultTargetId !== undefined) {
+      const headers = pageResponseHeaders(c, {
+        'Content-Type': PAGE_ACTION_RESULT_TYPE,
+        [PAGE_ACTION_RESULT_HEADER]: resultTargetId,
+      });
+      headers.delete('X-VoidPages');
+      protectPageActionResultCache(headers);
+      return new Response(stringify({ result }), { headers });
     }
 
-    // void — re-run GET with fresh props
+    // Re-run GET with fresh props for legacy clients and explicit 204s.
     if (renderMode === 'island') {
       return Response.json({ success: true });
     }
