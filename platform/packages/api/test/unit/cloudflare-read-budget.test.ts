@@ -7,9 +7,12 @@ import type {
 } from '../../src/cloudflare-read-budget-store.ts';
 import {
   COUNTER_DOWN_RETRY_SECONDS,
+  ERROR_BODY_TIMEOUT_MS,
   PlatformBusyError,
   READ_BUDGET_COUNTER_NAME,
+  analyticsEngineQueryLimit,
   busyBody,
+  readBoundedText,
   readBudget,
 } from '../../src/cloudflare-read-budget.ts';
 import type { ReadBudgetEnv } from '../../src/cloudflare-read-budget.ts';
@@ -389,6 +392,84 @@ describe('readBudget', () => {
     expect(waited).toHaveLength(1);
     await Promise.all(waited);
     expect(calls).toEqual(['store']);
+  });
+});
+
+/**
+ * A body that sends `first` and then never ends. `cancelled` counts cancels;
+ * with `cancelHangs` the cancel itself never settles.
+ */
+function stalledBody(first: string, cancelHangs = false) {
+  const state = { cancelled: 0 };
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(first));
+    },
+    async cancel() {
+      state.cancelled++;
+      if (cancelHangs) {
+        await new Promise<never>(() => {});
+      }
+    },
+  });
+  return { stream, state };
+}
+
+describe('error body deadline', () => {
+  it('gives up on a body still open after 2 s and cancels it', async () => {
+    vi.useFakeTimers();
+    const { stream, state } = stalledBody('Resource limit: ');
+    let settled = false;
+    const text = readBoundedText(new Response(stream, { status: 429 }), 1024).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(ERROR_BODY_TIMEOUT_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await text).toBeUndefined();
+    expect(state.cancelled).toBe(1);
+  });
+
+  it('does not wait for a cancel that never settles', async () => {
+    vi.useFakeTimers();
+    const { stream } = stalledBody('x', true);
+    const text = readBoundedText(new Response(stream), 1024);
+    await vi.advanceTimersByTimeAsync(ERROR_BODY_TIMEOUT_MS);
+    expect(await text).toBeUndefined();
+  });
+
+  it('still reads a body that ends in time', async () => {
+    vi.useFakeTimers();
+    expect(await readBoundedText(new Response('short'), 1024)).toBe('short');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats a stalled Analytics Engine body as unclassified', async () => {
+    vi.useFakeTimers();
+    const { stream } = stalledBody('Resource limit: Your query timed out.', true);
+    const message = analyticsEngineQueryLimit(new Response(stream, { status: 429 }));
+    await vi.advanceTimersByTimeAsync(ERROR_BODY_TIMEOUT_MS);
+    expect(await message).toBeUndefined();
+  });
+
+  it('records a full block and throws on a stalled Analytics Engine 429', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { env, calls } = counterEnv();
+    const budget = readBudget(env);
+    const { stream } = stalledBody('Resource limit: ', true);
+
+    const error = budget
+      .checkAnalyticsResponse(
+        new Response(stream, { status: 429, headers: { 'Retry-After': '42' } }),
+      )
+      .catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(ERROR_BODY_TIMEOUT_MS);
+
+    const caught = await error;
+    expect(caught).toBeInstanceOf(PlatformBusyError);
+    expect((caught as PlatformBusyError).retryAfterSeconds).toBe(42);
+    expect(calls).toEqual(['rateLimit']);
+    expect(await budget.begin(1)).toMatchObject({ status: 'refused', retryAfterSeconds: 42 });
   });
 });
 

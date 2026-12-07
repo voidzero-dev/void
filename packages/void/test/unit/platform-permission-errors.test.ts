@@ -304,6 +304,7 @@ describe('platform busy reads', () => {
     ['logs', (c) => c.getLogs(project, '1h')],
     ['requests', (c) => c.getRequests(project, '1h')],
     ['domain', (c) => c.getDomainStatus(project, 'domain_1')],
+    ['db', (c) => c.getMigrationStatus(project)],
   ];
   it.each(cases)('tells %s readers to wait and try again', async (prefix, operation) => {
     vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => busy(250))));

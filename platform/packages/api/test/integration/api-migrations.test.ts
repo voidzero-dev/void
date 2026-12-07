@@ -732,7 +732,7 @@ describe('GET /projects/:id/migrations', () => {
     });
 
     it.each(['owner', 'collaborator'] as const)(
-      'gives a member who may apply migrations (%s) the status with a spent budget',
+      'answers a member who may apply migrations (%s) 503 platform busy with a spent budget',
       async (role) => {
         const { owner, user: reader, project } = await readerProject(`d1-mig-apply-${role}`);
         let user = owner;
@@ -754,13 +754,11 @@ describe('GET /projects/:id/migrations', () => {
           budgetedEnv(budget),
         );
 
-        expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({
-          applied: [{ name: '001_init.sql', applied_at: '2025-01-01T00:00:00Z' }],
-        });
-        expect(state.queries).toHaveLength(2);
-        expect(budget.calls.begin).toBe(0);
-        expect(budget.calls.rateLimit).toBe(0);
+        expect(res.status).toBe(503);
+        expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
+        expect(await res.json()).toMatchObject({ error: 'platform busy' });
+        expect(state.queries).toEqual([]);
+        expect(budget.calls.begin).toBe(1);
       },
     );
 

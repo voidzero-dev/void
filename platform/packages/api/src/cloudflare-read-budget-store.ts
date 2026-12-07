@@ -8,7 +8,9 @@
  * - a block after Cloudflare rate limited the token: an HTTP 429 stops every
  *   capped read, a GraphQL `budget` error stops only GraphQL reads,
  * - the analytics response cache: fresh for 60 s, kept for 24 h as a stale
- *   copy, at most 256 entries, bodies over 96 KiB are not stored.
+ *   copy, at most 256 entries, bodies over 96 KiB are not stored,
+ * - one refresh lease per cache key: a cache miss that is granted holds the
+ *   key for 30 s, so concurrent misses for one report spend its units once.
  *
  * Storage is a small get/put/delete interface and time is passed in, so the
  * Durable Object and the tests run the same code.
@@ -45,8 +47,27 @@ export const CACHE_MAX_ENTRIES = 256;
 export const CACHE_MAX_BODY_BYTES = 96 * 1024;
 const MAX_CACHE_KEY_LENGTH = 128;
 
+/**
+ * How long a granted cache miss holds its key. Storing the result ends it
+ * sooner. The Analytics Engine fetch has no client timeout of its own, so
+ * this uses the platform's bound for one Cloudflare read (the D1 request
+ * timeout, 30 s): a visit read is two rounds of three queries and normally
+ * stores within a few seconds. A read that fails without a 429 is not
+ * reported, so its lease runs out here. A read slower than this lets one more
+ * caller refresh the key, so at most one refresh starts per key per 30 s.
+ */
+export const REFRESH_LEASE_MS = 30_000;
+/**
+ * The wait sent to a caller turned away by another caller's refresh. A
+ * refresh normally stores within a few seconds, and the retry then gets the
+ * fresh copy for free, so the wait stays short.
+ */
+export const REFRESH_RETRY_SECONDS = 5;
+
 export const BUDGET_STATE_KEY = 'cf-read-budget-v1';
 export const CACHE_INDEX_KEY = 'cf-read-cache-index-v1';
+/** Cache key -> epoch ms its refresh lease ends. At most 256 entries. */
+export const REFRESH_LEASES_KEY = 'cf-read-refresh-v1';
 const CACHE_ENTRY_PREFIX = 'cf-read-cache-v1:';
 
 export interface ReadBudgetStorage {
@@ -280,6 +301,44 @@ async function readCopy(
   return { body: copy.body, cachedAt: copy.cachedAt };
 }
 
+type Leases = Record<string, number>;
+
+/** Live leases only; anything malformed or past its end is dropped. */
+async function readLeases(storage: ReadBudgetStorage, now: number): Promise<Leases> {
+  const stored = await storage.get<Leases>(REFRESH_LEASES_KEY);
+  const leases: Leases = {};
+  if (!stored || typeof stored !== 'object') {
+    return leases;
+  }
+  for (const [key, until] of Object.entries(stored)) {
+    if (typeof until === 'number' && until > now) {
+      leases[key] = until;
+    }
+  }
+  return leases;
+}
+
+/** Writes the live leases, keeping the 256 that end last. */
+async function writeLeases(storage: ReadBudgetStorage, leases: Leases): Promise<void> {
+  const ordered = Object.entries(leases).sort((left, right) => left[1] - right[1]);
+  const kept = ordered.slice(Math.max(0, ordered.length - CACHE_MAX_ENTRIES));
+  if (kept.length === 0) {
+    await storage.delete(REFRESH_LEASES_KEY);
+    return;
+  }
+  await storage.put(REFRESH_LEASES_KEY, Object.fromEntries(kept));
+}
+
+/** Ends the refresh lease on `cacheKey`, if it holds one. */
+async function releaseLease(storage: ReadBudgetStorage, cacheKey: string, now: number) {
+  const leases = await readLeases(storage, now);
+  if (!(cacheKey in leases)) {
+    return;
+  }
+  delete leases[cacheKey];
+  await writeLeases(storage, leases);
+}
+
 function isFresh(copy: CachedCopy, now: number): boolean {
   const age = now - copy.cachedAt;
   return age >= 0 && age < CACHE_FRESH_MS;
@@ -298,7 +357,10 @@ function refusal(
 
 /**
  * A fresh cached copy costs nothing. Otherwise take the units, or refuse with
- * how long to wait and any copy younger than 24 h.
+ * how long to wait and any copy younger than 24 h. A granted read with a
+ * cache key takes that key's refresh lease. While another caller holds it,
+ * the read is refused (not blocked) with any stale copy and a short wait, and
+ * takes no units.
  */
 export async function beginRead(
   storage: ReadBudgetStorage,
@@ -318,17 +380,29 @@ export async function beginRead(
     const block = activeBlock(state, input.kind, now);
     return refusal(block ? secondsUntil(block.until, now) : 1, block?.scope, copy);
   }
+  const leaseKey = validCacheKey(input.cacheKey) ? input.cacheKey : undefined;
+  const leases = leaseKey === undefined ? undefined : await readLeases(storage, now);
+  const leaseUntil = leaseKey === undefined ? undefined : leases?.[leaseKey];
+  // An active block wins: its wait is longer and the Worker remembers it.
+  if (leaseUntil !== undefined && !activeBlock(state, input.kind, now)) {
+    return refusal(Math.min(REFRESH_RETRY_SECONDS, secondsUntil(leaseUntil, now)), undefined, copy);
+  }
   const taken = takeUnits(state, input.units, input.kind, now, limits);
   if (!taken.ok) {
     return refusal(taken.retryAfterSeconds, taken.blocked ? taken.blockScope : undefined, copy);
   }
   await storage.put(BUDGET_STATE_KEY, taken.state);
+  if (leaseKey !== undefined && leases) {
+    leases[leaseKey] = now + REFRESH_LEASE_MS;
+    await writeLeases(storage, leases);
+  }
   return { status: 'granted' };
 }
 
 /**
  * Cloudflare rate limited the token: block the reads `scope` names (every
- * capped read by default) and return any stale copy.
+ * capped read by default) and return any stale copy. The read for
+ * `cacheKey` has ended, so its refresh lease is released.
  */
 export async function recordRateLimit(
   storage: ReadBudgetStorage,
@@ -346,13 +420,18 @@ export async function recordRateLimit(
   await storage.put(BUDGET_STATE_KEY, state);
   const block = activeBlock(state, scope === 'graphql' ? 'graphql' : 'rest', now);
   const result: RateLimitResult = { retryAfterSeconds: secondsUntil(block?.until ?? now, now) };
+  if (validCacheKey(cacheKey)) {
+    await releaseLease(storage, cacheKey, now);
+  }
   const stale = await readCopy(storage, cacheKey, now);
   return stale ? { ...result, stale } : result;
 }
 
 /**
- * Store a response body. Returns false when it is not stored (bad key, or the
- * body is over 96 KiB). Drops copies older than 24 h, then the oldest past 256.
+ * Store a response body and release the key's refresh lease. Returns false
+ * when it is not stored (bad key, or the body is over 96 KiB); the lease of
+ * a valid key is released either way. Drops copies older than 24 h, then the
+ * oldest past 256.
  */
 export async function storeCache(
   storage: ReadBudgetStorage,
@@ -360,11 +439,11 @@ export async function storeCache(
   body: string,
   now: number,
 ): Promise<boolean> {
-  if (
-    !validCacheKey(cacheKey) ||
-    typeof body !== 'string' ||
-    storedSize(body) > CACHE_MAX_BODY_BYTES
-  ) {
+  if (!validCacheKey(cacheKey)) {
+    return false;
+  }
+  await releaseLease(storage, cacheKey, now);
+  if (typeof body !== 'string' || storedSize(body) > CACHE_MAX_BODY_BYTES) {
     return false;
   }
   const index = { ...(await storage.get<Record<string, number>>(CACHE_INDEX_KEY)) };

@@ -201,6 +201,13 @@ export function readBudgetNamespace(
   };
   const calls = { begin: 0, rateLimit: 0, store: 0 };
   let throws = options.throws ?? false;
+  // One operation at a time, as `SandboxConcurrencyCounter` runs them.
+  let tail: Promise<unknown> = Promise.resolve();
+  const serialized = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = tail.then(operation);
+    tail = result.catch(() => {});
+    return result;
+  };
   const fail = () => {
     if (throws) {
       throw new Error('read budget counter unavailable');
@@ -214,7 +221,7 @@ export function readBudgetNamespace(
       beginCloudflareRead: async (input: BeginReadInput) => {
         calls.begin++;
         fail();
-        return beginRead(store, input, Date.now(), limits);
+        return serialized(async () => beginRead(store, input, Date.now(), limits));
       },
       recordCloudflareRateLimit: async (
         retryAfterSeconds: number,
@@ -223,12 +230,14 @@ export function readBudgetNamespace(
       ) => {
         calls.rateLimit++;
         fail();
-        return recordRateLimit(store, retryAfterSeconds, cacheKey, Date.now(), scope);
+        return serialized(async () =>
+          recordRateLimit(store, retryAfterSeconds, cacheKey, Date.now(), scope),
+        );
       },
       storeAnalyticsCache: async (cacheKey: string, body: string) => {
         calls.store++;
         fail();
-        return storeCache(store, cacheKey, body, Date.now());
+        return serialized(async () => storeCache(store, cacheKey, body, Date.now()));
       },
     }),
   } as unknown as DurableObjectNamespace<SandboxConcurrencyCounter>;

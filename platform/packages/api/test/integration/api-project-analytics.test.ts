@@ -615,8 +615,10 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'analytics unavailable' });
     expect(budget.calls.rateLimit).toBe(0);
+    // Another report still reads: nothing is blocked. (The failed report's
+    // own refresh lease runs out on its own.)
     const queries = mockAnalytics();
-    expect((await getAnalytics(project.id, reader.jwt, '?range=7d', counter)).status).toBe(200);
+    expect((await getAnalytics(project.id, reader.jwt, '?range=30d', counter)).status).toBe(200);
     expect(queries).toHaveLength(6);
   });
 
@@ -720,6 +722,125 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(res.status).toBe(200);
     const state = budget.storage.get('cf-read-budget-v1') as { slots: Array<Array<number>> };
     expect(state.slots.reduce((sum, slot) => sum + slot[1], 0)).toBe(4);
+  });
+
+  describe('one refresh per report', () => {
+    /** Analytics Engine answers only after `release()`, so reads overlap. */
+    function gatedAnalytics(): { queries: Array<string>; release(): void } {
+      const queries: Array<string> = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockCfApi({
+        analyticsQuery: async (_url, init) => {
+          queries.push(String(init?.body));
+          await gate;
+          return Response.json({ data: [] });
+        },
+      });
+      return { queries, release };
+    }
+
+    /** Starts every read, waits until all but `granted` have answered, then lets Cloudflare answer. */
+    async function overlapping(
+      reads: ReadonlyArray<() => Promise<Response>>,
+      granted: number,
+      release: () => void,
+    ): Promise<Array<Response>> {
+      let answered = 0;
+      const running = reads.map(async (read) => {
+        const res = await read();
+        answered++;
+        return res;
+      });
+      await vi.waitFor(() => {
+        expect(answered).toBe(reads.length - granted);
+      });
+      release();
+      return Promise.all(running);
+    }
+
+    function spent(budget: ReturnType<typeof readBudgetNamespace>): number {
+      const state = budget.storage.get('cf-read-budget-v1') as
+        | { slots: Array<Array<number>> }
+        | undefined;
+      return (state?.slots ?? []).reduce((sum, slot) => sum + slot[1], 0);
+    }
+
+    it('reads a cold report once for concurrent misses; another report is not held up', async () => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const { queries, release } = gatedAnalytics();
+      const same = () => getAnalytics(project.id, reader.jwt, '', counter);
+      const other = () => getAnalytics(project.id, reader.jwt, '?range=24h', counter);
+
+      const answers = await overlapping([same, same, same, same, other], 2, release);
+
+      expect(queries).toHaveLength(12);
+      expect(spent(budget)).toBe(12);
+      expect(answers[4].status).toBe(200);
+      const statuses = answers.slice(0, 4).map((res) => res.status);
+      expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+      expect(statuses.filter((status) => status === 503)).toHaveLength(3);
+      for (const res of answers.slice(0, 4).filter((answer) => answer.status === 503)) {
+        expect(res.headers.get('Retry-After')).toBe('5');
+        expect(await res.json()).toEqual({
+          error: 'platform busy',
+          message: 'The platform is busy right now. Try again in about a minute.',
+          retryAfterSeconds: 5,
+        });
+      }
+    });
+
+    it('serves the stale copy to a caller that waits on another refresh', async () => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const clock = freezeTime();
+      mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+      expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+      clock.advance(61_000);
+      const { queries, release } = gatedAnalytics();
+      const read = () => getAnalytics(project.id, reader.jwt, '', counter);
+
+      const answers = await overlapping([read, read, read], 1, release);
+
+      expect(queries).toHaveLength(6);
+      expect(spent(budget)).toBe(12);
+      const stale = answers.filter(
+        (res) => res.headers.get('Cache-Control') === 'private, no-store',
+      );
+      expect(stale).toHaveLength(2);
+      for (const res of stale) {
+        expect(res.status).toBe(200);
+        expect(await res.json<StaleBody>()).toMatchObject({
+          countries: [{ code: 'DE', views: 7 }],
+          stale: { reason: 'rate_limited', retryAfterSeconds: 5 },
+        });
+      }
+    });
+
+    it('lets a failed refresh be retried once its lease runs out', async () => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const clock = freezeTime();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      mockCfApi({ analyticsQuery: () => new Response('boom', { status: 500 }) });
+      expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(503);
+      const queries = mockAnalytics();
+
+      const held = await getAnalytics(project.id, reader.jwt, '', counter);
+      expect(held.status).toBe(503);
+      expect(await held.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 5 });
+      expect(queries).toHaveLength(0);
+
+      clock.advance(30_000);
+      expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+      expect(queries).toHaveLength(6);
+    });
   });
 });
 

@@ -236,6 +236,11 @@ function readPlatformBusy(error: unknown): { retryAfterSeconds?: number } | null
     : {};
 }
 
+/** True for a `503 platform busy` refusal; its message is already the line to show. */
+export function isPlatformBusyError(error: unknown): error is PlatformApiError {
+  return readPlatformBusy(error) !== null;
+}
+
 /** Rethrows a read error; a platform busy refusal reads `<prefix>: … Try again in about N minutes.` */
 function throwReadError(error: unknown, prefix: string): never {
   const busy = readPlatformBusy(error);
@@ -2042,7 +2047,11 @@ export class PlatformClient {
     if (dialect) {
       url.searchParams.set('dialect', dialect);
     }
-    return this.json(url, 'Failed to get migration status', { permission: 'read' });
+    try {
+      return await this.json(url, 'Failed to get migration status', { permission: 'read' });
+    } catch (error) {
+      throwReadError(error, 'db');
+    }
   }
 
   async applyRemoteMigrations(

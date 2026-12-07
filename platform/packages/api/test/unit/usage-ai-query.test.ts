@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { PlatformBusyError } from '../../src/cloudflare-read-budget.ts';
 import type { ReadBudget } from '../../src/cloudflare-read-budget.ts';
 import { deriveAiUsageTag } from '../../src/proxy-token.ts';
@@ -507,6 +507,40 @@ describe('GraphQL 429 classification', () => {
       expect(rateLimited.mock.calls).toEqual([[300]]);
       expect(graphqlRateLimited).not.toHaveBeenCalled();
     });
+  });
+
+  it('blocks every capped read when a 429 body is still open after 2 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+    let cancelled = 0;
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`{"errors":[{"message":"${BUDGET}"`));
+      },
+      async cancel() {
+        cancelled++;
+        // A cancel that never settles must not hold the read either.
+        await new Promise<never>(() => {});
+      },
+    });
+    respond429(stalled, '120');
+
+    const error = readers.single(budget).catch((caught: unknown) => caught);
+    // The usage tag is derived with real crypto first; wait for the body deadline to be set.
+    while (vi.getTimerCount() === 0) {
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(await error).toBeInstanceOf(PlatformBusyError);
+    expect(rateLimited.mock.calls).toEqual([[120]]);
+    expect(graphqlRateLimited).not.toHaveBeenCalled();
+    expect(cancelled).toBe(1);
   });
 
   it('also treats the documented budget message in a 200 answer as a GraphQL block', async () => {

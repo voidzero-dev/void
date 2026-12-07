@@ -738,7 +738,7 @@ function graphqlRateLimitKind(body: unknown): GraphqlErrorKind {
   return kinds.has('budget') ? 'budget' : 'too-large';
 }
 
-/** What a GraphQL 429 body says; `other` when it is too large or not JSON. */
+/** What a GraphQL 429 body says; `other` when it is too large, not JSON or not sent within 2 s. */
 async function graphqlRateLimitKindOf(response: Response): Promise<GraphqlErrorKind> {
   const text = await readBoundedText(response, GRAPHQL_ERROR_BODY_MAX_BYTES);
   if (text === undefined) {

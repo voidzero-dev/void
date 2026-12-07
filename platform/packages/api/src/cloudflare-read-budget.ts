@@ -88,7 +88,9 @@ export interface ReadBudget {
   /**
    * Ask for `units` Cloudflare calls of `kind`. With a `cacheKey`, a copy
    * younger than 60 s comes back as `fresh` and costs nothing, and a refusal
-   * carries any copy younger than 24 h as `stale`.
+   * carries any copy younger than 24 h as `stale`. A grant with a `cacheKey`
+   * holds that key until `store` (or 30 s): meanwhile other callers for it
+   * are refused with a 5 s wait and any stale copy.
    */
   begin(units: number, kind?: ReadKind, cacheKey?: string): Promise<ReadBegin>;
   /** `begin` without a cache. Throws `PlatformBusyError` when refused. */
@@ -167,28 +169,63 @@ export async function discardBody(response: Response): Promise<void> {
   }
 }
 
-/** The body as text, or `undefined` when it is missing or larger than `maxBytes`. */
+/**
+ * How long an error body may take to arrive. Cloudflare sends its short 429
+ * bodies (one line, or a small JSON object) with the headers, so a healthy
+ * one is read in milliseconds. A body still open after this is treated as
+ * unreadable, so a stalled stream cannot hold the request or keep a 429
+ * from being recorded. It matches the 2 s the counter RPC is given.
+ */
+export const ERROR_BODY_TIMEOUT_MS = 2000;
+
+/** Cancels the stream without waiting: a stalled body may never settle its cancel. */
+function abandon(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  reader.cancel().catch(() => {
+    // Nothing is left to free.
+  });
+}
+
+/**
+ * The body as text, or `undefined` when it is missing, larger than
+ * `maxBytes` or not finished within `timeoutMs`. A body that is not read
+ * to its end is cancelled without waiting.
+ */
 export async function readBoundedText(
   response: Response,
   maxBytes: number,
+  timeoutMs: number = ERROR_BODY_TIMEOUT_MS,
 ): Promise<string | undefined> {
   const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
   if (!reader) {
     return undefined;
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
+      resolve('timeout');
+    }, timeoutMs);
+  });
   const chunks: Array<Uint8Array> = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
+  try {
+    for (;;) {
+      const next = await Promise.race([reader.read(), deadline]);
+      if (next === 'timeout') {
+        abandon(reader);
+        return undefined;
+      }
+      if (next.done) {
+        break;
+      }
+      size += next.value.byteLength;
+      if (size > maxBytes) {
+        abandon(reader);
+        return undefined;
+      }
+      chunks.push(next.value);
     }
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
+  } finally {
+    clearTimeout(timer);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -219,8 +256,9 @@ const ANALYTICS_ENGINE_ERROR_BODY_MAX_BYTES = 16 * 1024;
 
 /**
  * Reads an Analytics Engine 429 body. Returns its message when it is a
- * documented rejection of this one query, else `undefined` (any other,
- * too large or unreadable body). Never throws.
+ * documented rejection of this one query, else `undefined` (any other, too
+ * large, unreadable or stalled body, so the caller blocks every capped read).
+ * Never throws, and returns within `ERROR_BODY_TIMEOUT_MS`.
  */
 export async function analyticsEngineQueryLimit(response: Response): Promise<string | undefined> {
   let text: string | undefined;

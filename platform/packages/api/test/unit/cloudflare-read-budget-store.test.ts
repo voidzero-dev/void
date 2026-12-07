@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   BUDGET_STATE_KEY,
   CACHE_INDEX_KEY,
+  REFRESH_LEASE_MS,
+  REFRESH_LEASES_KEY,
+  REFRESH_RETRY_SECONDS,
   beginRead,
   clampRetryAfter,
   recordRateLimit,
@@ -268,5 +271,104 @@ describe('analytics cache', () => {
     expect(await storeCache(storage, '', '{}', T0)).toBe(false);
     expect(await storeCache(storage, 'k'.repeat(129), '{}', T0)).toBe(false);
     expect(storage.data.has('cf-read-cache-v1:big')).toBe(false);
+  });
+});
+
+describe('refresh lease', () => {
+  const miss = (cacheKey: string) => ({ units: 6, kind: 'rest' as const, cacheKey });
+
+  function spent(storage: ReturnType<typeof memoryStorage>): number {
+    const state = storage.data.get(BUDGET_STATE_KEY) as { slots: Array<Array<number>> } | undefined;
+    return (state?.slots ?? []).reduce((sum, slot) => sum + slot[1], 0);
+  }
+
+  it('grants one caller per key and turns the others away without units', async () => {
+    const storage = memoryStorage();
+    expect(await beginRead(storage, miss('key'), T0)).toEqual({ status: 'granted' });
+    expect(await beginRead(storage, miss('key'), T0 + 1000)).toEqual({
+      status: 'refused',
+      retryAfterSeconds: REFRESH_RETRY_SECONDS,
+      blocked: false,
+    });
+    expect(spent(storage)).toBe(6);
+    // Another key, and a read without a key, are not held up.
+    expect(await beginRead(storage, miss('other'), T0 + 1000)).toEqual({ status: 'granted' });
+    expect(await beginRead(storage, { units: 1, kind: 'rest' }, T0 + 1000)).toEqual({
+      status: 'granted',
+    });
+    expect(spent(storage)).toBe(13);
+  });
+
+  it('serves the stale copy to a caller turned away', async () => {
+    const storage = memoryStorage();
+    await storeCache(storage, 'key', '{"n":1}', T0);
+    expect(await beginRead(storage, miss('key'), T0 + 61_000)).toEqual({ status: 'granted' });
+    expect(await beginRead(storage, miss('key'), T0 + 62_000)).toEqual({
+      status: 'refused',
+      retryAfterSeconds: REFRESH_RETRY_SECONDS,
+      blocked: false,
+      stale: { body: '{"n":1}', cachedAt: T0 },
+    });
+  });
+
+  it('ends when the result is stored, even one too large to keep', async () => {
+    const storage = memoryStorage();
+    await beginRead(storage, miss('key'), T0);
+    await storeCache(storage, 'key', '{"n":2}', T0 + 2000);
+    expect(await beginRead(storage, miss('key'), T0 + 3000)).toEqual({
+      status: 'fresh',
+      copy: { body: '{"n":2}', cachedAt: T0 + 2000 },
+    });
+
+    await beginRead(storage, miss('big'), T0);
+    expect(await storeCache(storage, 'big', 'a'.repeat(96 * 1024 + 1), T0 + 2000)).toBe(false);
+    expect(await beginRead(storage, miss('big'), T0 + 3000)).toEqual({ status: 'granted' });
+    expect(storage.data.has(REFRESH_LEASES_KEY)).toBe(true);
+  });
+
+  it('runs out after 30 s, so a failed read can be retried', async () => {
+    const storage = memoryStorage();
+    await beginRead(storage, miss('key'), T0);
+    // The wait never outlasts the lease.
+    expect(await beginRead(storage, miss('key'), T0 + 28_000)).toMatchObject({
+      status: 'refused',
+      retryAfterSeconds: 2,
+    });
+    expect(await beginRead(storage, miss('key'), T0 + REFRESH_LEASE_MS)).toEqual({
+      status: 'granted',
+    });
+  });
+
+  it('ends on a Cloudflare 429 for that key', async () => {
+    const storage = memoryStorage();
+    await beginRead(storage, miss('key'), T0);
+    await recordRateLimit(storage, 1, 'key', T0 + 1000);
+    expect(storage.data.has(REFRESH_LEASES_KEY)).toBe(false);
+    expect(await beginRead(storage, miss('key'), T0 + 3000)).toEqual({ status: 'granted' });
+  });
+
+  it('reports an active block over a lease', async () => {
+    const storage = memoryStorage();
+    await beginRead(storage, miss('key'), T0);
+    await recordRateLimit(storage, 120, undefined, T0 + 1000);
+    expect(await beginRead(storage, miss('key'), T0 + 2000)).toMatchObject({
+      status: 'refused',
+      blocked: true,
+      retryAfterSeconds: 119,
+    });
+  });
+
+  it('keeps at most 256 leases and drops ended ones', async () => {
+    const storage = memoryStorage();
+    for (let index = 0; index < 260; index++) {
+      await beginRead(storage, { units: 1, kind: 'rest', cacheKey: `key-${index}` }, T0 + index);
+    }
+    const leases = storage.data.get(REFRESH_LEASES_KEY) as Record<string, number>;
+    expect(Object.keys(leases)).toHaveLength(256);
+    expect(leases).not.toHaveProperty('key-0');
+    expect(leases).toHaveProperty('key-259');
+
+    await beginRead(storage, { units: 1, kind: 'rest', cacheKey: 'late' }, T0 + 400_000);
+    expect(storage.data.get(REFRESH_LEASES_KEY)).toEqual({ late: T0 + 400_000 + REFRESH_LEASE_MS });
   });
 });
