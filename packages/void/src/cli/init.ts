@@ -1512,6 +1512,20 @@ const projectVoidRunner: Record<ProjectState['packageManager'], string> = {
   bun: 'bunx void',
 };
 
+/** Use the major that wrote the lockfile when the checked-out project has no pnpm pin. */
+function getPnpmFallback(root: string): string {
+  try {
+    const modules = readFileSync(join(root, 'node_modules', '.modules.yaml'), 'utf8');
+    const major = /^[ \t]*"?packageManager"?:[ \t]*"?pnpm@(\d+)\./m.exec(modules)?.[1];
+    if (major) {
+      return major;
+    }
+  } catch {
+    // pnpm has not installed this project.
+  }
+  return 'latest';
+}
+
 // Per-package-manager install + setup steps. `void deploy` always runs through
 // the package-manager-appropriate runner in the deploy step below.
 function getWorkflowSetupSteps(root: string, pm: ProjectState['packageManager']) {
@@ -1519,7 +1533,22 @@ function getWorkflowSetupSteps(root: string, pm: ProjectState['packageManager'])
   switch (pm) {
     case 'pnpm':
       return {
-        setup: `      - uses: pnpm/action-setup@v5
+        setup: `      - name: Select pnpm version
+        id: pnpm
+        shell: node {0}
+        env:
+          PNPM_FALLBACK: '${getPnpmFallback(root)}'
+        run: |
+          const { readFileSync, appendFileSync } = require('node:fs');
+          const { packageManager, devEngines } = JSON.parse(readFileSync('package.json', 'utf8'));
+          const manager = devEngines?.packageManager;
+          const pinned = typeof packageManager === 'string' && packageManager.startsWith('pnpm@');
+          if (!pinned && !(manager?.name === 'pnpm' && manager.version)) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + process.env.PNPM_FALLBACK + '\\n');
+          }
+      - uses: pnpm/action-setup@v6
+        with:
+          version: \${{ steps.pnpm.outputs.version }}
       - uses: actions/setup-node@v6
         with:
           ${nodeVersion}
@@ -1659,19 +1688,20 @@ ${install}
 
 const WORKFLOW_FILE = '.github/workflows/void-deploy.yml';
 
+/** Write `void-deploy.yml`. Returns false when it exists already. */
 function setupGithubActions(
   root: string,
   state: ProjectState,
   report: InitReport,
   platform: 'cloudflare' | 'void' = 'void',
   platformApiUrl?: string,
-): void {
+): boolean {
   const workflowDir = join(root, '.github', 'workflows');
   const workflowPath = join(workflowDir, 'void-deploy.yml');
 
   if (existsSync(workflowPath)) {
     log.warn('void-deploy.yml already exists, skipping');
-    return;
+    return false;
   }
 
   const slug = readProjectConfig(root)?.slug ?? null;
@@ -1703,6 +1733,26 @@ function setupGithubActions(
         'to your project slug, and connect the repo to your project in the Void dashboard.',
       'GitHub Actions OIDC deploy',
     );
+  }
+  return true;
+}
+
+/**
+ * Set the pnpm version in the `void-deploy.yml` that this run wrote before its
+ * install, which decides the version. The report already lists the file as new.
+ */
+function patchWorkflowPnpmVersion(root: string): void {
+  const workflowPath = join(root, WORKFLOW_FILE);
+  if (!existsSync(workflowPath)) {
+    return;
+  }
+  const yaml = readFileSync(workflowPath, 'utf8');
+  const patched = yaml.replace(
+    /^ {10}PNPM_FALLBACK: '(?:latest|\d+)'$/m,
+    `          PNPM_FALLBACK: '${getPnpmFallback(root)}'`,
+  );
+  if (patched !== yaml) {
+    writeFileSync(workflowPath, patched);
   }
 }
 
@@ -2944,6 +2994,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       shouldSetupGithub = false;
     }
   }
+  let workflowCreated = false;
   if (shouldSetupGithub && !workspaceSubpackage) {
     if (targeted) {
       // --github flag: run directly without prompting
@@ -2969,7 +3020,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
         process.exit(0);
       }
       if (setupGha) {
-        setupGithubActions(
+        workflowCreated = setupGithubActions(
           root,
           state,
           report,
@@ -3022,6 +3073,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       : `Run \`${manualInstall}\` to finish setup`;
     const duration = await installProjectDependencies(root, install, report);
     report.done(`Installed dependencies in ${formatDuration(duration)}`);
+    // The workflow was written before this install, which decides its pnpm version.
+    if (workflowCreated && state.packageManager === 'pnpm') {
+      patchWorkflowPnpmVersion(root);
+    }
   } else if (packageDependencyRemoved && !workspaceSubpackageSkip) {
     // The project is installed, so its user has a way to run the installer.
     const installer = projectInstaller(readPackageJson(root), state.packageManager);
