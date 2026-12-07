@@ -2351,7 +2351,7 @@ it('negotiates result-only page actions on the resolved target', async () => {
 });
 
 it.each(['native', 'hosted'])(
-  'keeps result-mode validation errors JSON through %s rules',
+  'preserves JSON and no-store for result-mode validation errors through %s rules',
   async (mode) => {
     const app = new Hono();
     const runtime = createRoutingRuntime(app, { nodeTarget: true });
@@ -2361,6 +2361,10 @@ it.each(['native', 'hosted'])(
         pattern: '/items/*',
         headers: [
           ['Content-Type', 'text/html; charset=utf-8'],
+          ['Cache-Control', 'public, max-age=60'],
+          ['CDN-Cache-Control', 'public, max-age=600'],
+          ['Cloudflare-CDN-Cache-Control', 'public, max-age=600'],
+          ['Surrogate-Control', 'max-age=600'],
           ['X-Test-Rule', 'applied'],
         ] as Array<[string, string]>,
       },
@@ -2408,6 +2412,10 @@ it.each(['native', 'hosted'])(
     expect(response.status).toBe(422);
     expect(response.headers.get('X-Test-Rule')).toBe('applied');
     expect(response.headers.get('Content-Type')).toBe('application/json');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('CDN-Cache-Control')).toBeNull();
+    expect(response.headers.get('Cloudflare-CDN-Cache-Control')).toBeNull();
+    expect(response.headers.get('Surrogate-Control')).toBeNull();
     expect((await createActionErrorFromResponse(response, path)).body).toEqual({
       errors: { name: 'Required' },
     });
@@ -2416,6 +2424,8 @@ it.each(['native', 'hosted'])(
     const explicit = await post({ 'X-Test-Explicit': '1' });
     expect(explicit.status).toBe(422);
     expect(explicit.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+    expect(explicit.headers.get('Cache-Control')).toBe('public, max-age=60');
+    expect(explicit.headers.get('CDN-Cache-Control')).toBe('public, max-age=600');
   },
 );
 

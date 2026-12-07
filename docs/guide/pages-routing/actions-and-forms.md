@@ -331,9 +331,11 @@ const reply = await action('/imports?preview');
 if (reply.ok) console.log(reply.result?.validRows);
 ```
 
-The result can be a serializable value such as a `Date`, or `undefined` for an acknowledgement. A result-only response leaves `pageData` undefined and preserves the current page, URL, history and scroll. React may show its configured navigation fallback while the request is pending.
+The result can be a serializable value such as a `Date`, or `undefined` for an acknowledgement. A result-only response leaves `pageData` undefined and keeps the current page, URL, and history entry. If React shows a navigation fallback while the action is pending, the browser may lose focus or scroll position.
 
-This option applies to `action()` in the full Pages router. Forms and actions on older servers continue to refresh the page. To refresh after receiving a result, call `router.refresh()` once navigation has settled. Refreshing cancels a pending visit and can still serve a cached page from public ISR.
+This option applies to `action()` in the full Pages router. Forms and actions on older servers continue to refresh the page. Navigating or refreshing while an action is pending cancels the client's wait and rejects `action()` with an `AbortError`. The server may still complete the mutation.
+
+To refresh the page after a mutation, await the action before calling `router.refresh()`. A refresh can still serve a cached page from public ISR.
 
 ## Validation Errors
 

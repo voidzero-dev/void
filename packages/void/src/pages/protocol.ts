@@ -1288,6 +1288,7 @@ async function runPageMutation(
     if (resultTargetId !== undefined) {
       const response = legacyPageResponse(c, errors);
       response.headers.set(PAGE_ACTION_VALIDATION_HEADER, 'true');
+      protectPageActionResultCache(response.headers);
       return Promise.resolve(response);
     }
     if (renderMode === 'island') {

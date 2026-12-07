@@ -27,9 +27,13 @@ export function hasProtectedPageActionContentType(response: Response): boolean {
   );
 }
 
-/** Header rules can replace the media type while the body still carries the result. */
+/** Result-only action replies, including field errors, must stay uncached after header rules. */
 export function protectPageActionResultCache(headers: Headers, original: Headers = headers): void {
-  if (!original.has(PAGE_ACTION_RESULT_HEADER) && !isPageActionResult(original)) {
+  if (
+    !original.has(PAGE_ACTION_RESULT_HEADER) &&
+    original.get(PAGE_ACTION_VALIDATION_HEADER) !== 'true' &&
+    !isPageActionResult(original)
+  ) {
     return;
   }
   headers.set('Cache-Control', 'no-store');

@@ -18,7 +18,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it('keeps React state and error recovery on the current page after a result-only action', async () => {
+it.each([200, 422])('keeps the current page after a %i action result', async (status) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   history.replaceState(null, '', '/draft?view=edit#note');
   const url = location.href;
@@ -27,15 +27,17 @@ it('keeps React state and error recovery on the current page after a result-only
   data.id = '__VOID_PAGE_DATA__';
   data.textContent = JSON.stringify({ component: 'home', props: {}, url: '/draft?view=edit' });
   document.body.append(data);
-  const fetch = vi.fn(
-    async (target: string) =>
-      new Response('[{"result":1},"saved"]', {
-        headers: {
-          'Content-Type': 'application/vnd.void.action-result+json',
-          'X-VoidPages-Action-Result': pageActionTargetId(new URL(target, location.origin)),
-        },
-      }),
-  );
+  const fetch = vi.fn(async (target: string) => {
+    if (status === 422) {
+      return Response.json({ errors: { name: 'Required' } }, { status });
+    }
+    return new Response('[{"result":1},"saved"]', {
+      headers: {
+        'Content-Type': 'application/vnd.void.action-result+json',
+        'X-VoidPages-Action-Result': pageActionTargetId(new URL(target, location.origin)),
+      },
+    });
+  });
   vi.stubGlobal('fetch', fetch);
   function Home() {
     const [draft, setDraft] = useState('initial');
@@ -84,11 +86,15 @@ it('keeps React state and error recovery on the current page after a result-only
   const replace = vi.spyOn(history, 'replaceState');
   const scroll = vi.spyOn(window, 'scrollTo');
   await act(async () => {
-    expect(await action('/react-preview')).toEqual({
-      ok: true,
-      pageData: undefined,
-      result: 'saved',
-    });
+    const reply = await action('/react-preview');
+    if (status === 422) {
+      expect(reply).toMatchObject({
+        ok: false,
+        error: { status, body: { errors: { name: 'Required' } } },
+      });
+    } else {
+      expect(reply).toEqual({ ok: true, pageData: undefined, result: 'saved' });
+    }
   });
   expect(document.querySelector('button')).toBe(button);
   expect(button?.textContent).toBe('local draft');
