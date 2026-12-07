@@ -14,15 +14,18 @@ import {
   emailCredentials,
   emailDomainRoutes,
   emailOperations,
+  emailZoneConnections,
 } from '../../src/email/connection-schema.ts';
 import app from '../../src/index.ts';
 import { projectMembers } from '../../src/schema.ts';
 import { stubCustomerCf } from './email-domain-cf-stub.ts';
+import type { StubFailTag } from './email-domain-cf-stub.ts';
 import {
   clearTables,
   createTestProject,
   createTestUser,
   EMAIL_SIGNING_SECRET,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -495,5 +498,160 @@ describe('project email domain authority', () => {
     expect(unsigned.status).toBe(403);
     const list = await call(project.id, other.jwt, 'GET', '/domains');
     expect(list.status).toBe(403);
+  });
+});
+
+describe('email domain status with the shared Cloudflare read budget', () => {
+  /** The status read with `CF_API_TOKEN` set to the connection's credential, as a platform connection has. */
+  type StubFailures = Partial<
+    Record<StubFailTag, { message: string; status: number; response?: () => Response }>
+  >;
+
+  function platformStatus(
+    projectId: string,
+    jwt: string,
+    counter: TestEnv['SANDBOX_CONCURRENCY_COUNTER'],
+    cfToken = token,
+  ) {
+    return app.fetch(
+      new Request(`http://localhost/projects/${projectId}/email/domains/status.example.com`, {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      {
+        ...runtime(),
+        CF_API_TOKEN: cfToken,
+        SANDBOX_CONCURRENCY_COUNTER: counter,
+      },
+    );
+  }
+
+  async function connectedDomain(slug: string, failures: StubFailures = {}) {
+    const owner = await createTestUser(env.db, `${slug}-owner`);
+    const project = await createTestProject(env.db, owner.id, slug);
+    const stub = stubCustomerCf({ zones, failOn: failures });
+    expect(
+      (
+        await call(project.id, owner.jwt, 'POST', '/domains', {
+          domain: 'status.example.com',
+          apiToken: token,
+        })
+      ).status,
+    ).toBe(200);
+    return { owner, project, stub, checkpoint: stub.calls.length };
+  }
+
+  it('shows the stored status and makes no Cloudflare call when the budget refuses', async () => {
+    const { owner, project, stub, checkpoint } = await connectedDomain('busy-mail');
+    const before = (await env.db.select().from(emailZoneConnections))[0];
+
+    const res = await platformStatus(
+      project.id,
+      owner.jwt,
+      readBudgetNamespace({ limit: 0 }).namespace,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ readiness: { management: { status: 'healthy' } } });
+    expect(
+      stub.calls
+        .slice(checkpoint)
+        .filter((entry) => entry.url.startsWith('https://api.cloudflare.com/')),
+    ).toEqual([]);
+    const after = (await env.db.select().from(emailZoneConnections))[0];
+    expect(after.management_status).toBe(before.management_status);
+    expect(after.management_observed_at).toBe(before.management_observed_at);
+  });
+
+  it('records a Cloudflare 429 on the platform token instead of a failed probe', async () => {
+    const failures: StubFailures = {};
+    const { owner, project } = await connectedDomain('limited-mail', failures);
+    failures.routingRulesGet = { status: 429, message: 'rate limited' };
+    const budget = readBudgetNamespace();
+
+    const res = await platformStatus(project.id, owner.jwt, budget.namespace);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ readiness: { management: { status: 'healthy' } } });
+    expect(budget.calls.rateLimit).toBe(1);
+    expect(budget.calls.begin).toBeGreaterThan(0);
+  });
+
+  for (const [label, body] of [
+    ['a plain-text body', 'rate limited'],
+    ['an empty body', null],
+  ] as const) {
+    it(`records a Cloudflare 429 with ${label} and keeps the stored status`, async () => {
+      const failures: StubFailures = {};
+      const slug = label === 'an empty body' ? 'empty-429-mail' : 'text-429-mail';
+      const { owner, project, stub } = await connectedDomain(slug, failures);
+      failures.routingRulesGet = {
+        status: 429,
+        message: 'rate limited',
+        response: () =>
+          new Response(body, {
+            status: 429,
+            headers: { 'Content-Type': 'text/plain', 'Retry-After': '120' },
+          }),
+      };
+      const before = (await env.db.select().from(emailZoneConnections))[0];
+      const budget = readBudgetNamespace();
+
+      const res = await platformStatus(project.id, owner.jwt, budget.namespace);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ readiness: { management: { status: 'healthy' } } });
+      expect(budget.calls.rateLimit).toBeGreaterThan(0);
+      const after = (await env.db.select().from(emailZoneConnections))[0];
+      expect(after.management_status).toBe(before.management_status);
+      expect(after.management_observed_at).toBe(before.management_observed_at);
+
+      // The block holds: the next probe makes no Cloudflare call.
+      const checkpoint = stub.calls.length;
+      const next = await platformStatus(project.id, owner.jwt, budget.namespace);
+      expect(next.status).toBe(200);
+      expect(
+        stub.calls
+          .slice(checkpoint)
+          .filter((entry) => entry.url.startsWith('https://api.cloudflare.com/')),
+      ).toEqual([]);
+    });
+  }
+
+  it('records a 429 whose body fails to cancel and keeps an outbound-only domain ready', async () => {
+    const failures: StubFailures = {};
+    const { owner, project } = await connectedDomain('broken-429-mail', failures);
+    await env.db
+      .update(emailDomainRoutes)
+      .set({ inbound_mode: 'none', inbound_status: 'disabled', outbound_status: 'ready' });
+    failures.sendingSubdomainsGet = {
+      status: 429,
+      message: 'rate limited',
+      response: () =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              throw new Error('cancel broke');
+            },
+          }),
+          { status: 429, headers: { 'Retry-After': '120' } },
+        ),
+    };
+    const before = (await env.db.select().from(emailDomainRoutes))[0];
+    const budget = readBudgetNamespace();
+
+    const res = await platformStatus(project.id, owner.jwt, budget.namespace);
+    expect(res.status).toBe(200);
+    expect(budget.calls.rateLimit).toBe(1);
+    const after = (await env.db.select().from(emailDomainRoutes))[0];
+    expect(after.outbound_status).toBe('ready');
+    expect(after.outbound_reason).toBe(before.outbound_reason);
+    expect(after.outbound_observed_at).toEqual(before.outbound_observed_at);
+  });
+
+  it('leaves a probe with a customer credential uncapped', async () => {
+    const { owner, project, stub, checkpoint } = await connectedDomain('customer-mail');
+    const budget = readBudgetNamespace({ limit: 0 });
+
+    const res = await platformStatus(project.id, owner.jwt, budget.namespace, 'platform-token');
+    expect(res.status).toBe(200);
+    expect(stub.calls.length).toBeGreaterThan(checkpoint);
+    expect(budget.calls.begin).toBe(0);
   });
 });

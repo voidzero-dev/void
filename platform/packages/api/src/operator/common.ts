@@ -1,5 +1,7 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { busyBody } from '../cloudflare-read-budget.ts';
+import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
 
 export class OperatorError extends Error {
@@ -19,6 +21,17 @@ export class OperatorError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/**
+ * A refused Cloudflare read as the operator API's 503 `platform busy`, with
+ * `details.retryAfterSeconds` for `void operator ... --follow` to wait on.
+ */
+export function operatorBusyError(error: PlatformBusyError): OperatorError {
+  const body = busyBody(error.retryAfterSeconds);
+  return new OperatorError(503, body.message, body.error, {
+    retryAfterSeconds: body.retryAfterSeconds,
+  });
 }
 
 export async function readBody(context: Context<ApiEnv>): Promise<Record<string, unknown>> {

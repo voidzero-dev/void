@@ -1,11 +1,12 @@
 import { and, count, desc, eq, getTableColumns, ilike, or } from 'drizzle-orm';
+import { PlatformBusyError, readBudget } from '../cloudflare-read-budget.ts';
 import { cancelDeployment, getDeployment, getProject } from '../db.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { deployments, projects } from '../schema.ts';
-import { OperatorError } from './common.ts';
+import { OperatorError, operatorBusyError } from './common.ts';
 
 const CANCELABLE_DEPLOYMENT_STATUSES = new Set([
   'pending',
@@ -276,15 +277,28 @@ export async function deploymentLogs(
     AND ${timeFilter}
     ${LOG_ROW_GROUP_BY}
     ORDER BY ${order}, outcome ${direction}, logData ${direction}, exceptionData ${direction}, url ${direction}, method ${direction}, statusCode ${direction} LIMIT ${limit + 1} OFFSET ${offset}`;
-  const response = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'text/plain' },
-      body: query,
-      signal: AbortSignal.timeout(10_000),
-    },
-  );
+  // One unit from the shared Cloudflare read budget; busy answers 503 `platform busy`.
+  const budget = readBudget(env);
+  let response: Response;
+  try {
+    await budget.spend(1);
+    response = await budget.checkAnalyticsResponse(
+      await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'text/plain' },
+          body: query,
+          signal: AbortSignal.timeout(10_000),
+        },
+      ),
+    );
+  } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      throw operatorBusyError(error);
+    }
+    throw error;
+  }
   if (!response.ok) {
     throw new OperatorError(502, `Log query failed (Cloudflare status ${response.status}).`);
   }

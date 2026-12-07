@@ -23,6 +23,9 @@ operatorApi.onError((error, context) => {
     );
   }
   if (error instanceof OperatorError) {
+    // A busy platform also says when to retry, like the other capped reads.
+    const retryAfter =
+      error.code === 'platform busy' ? error.details?.retryAfterSeconds : undefined;
     return context.json(
       {
         error: error.code,
@@ -30,6 +33,9 @@ operatorApi.onError((error, context) => {
         ...(error.details ? { details: error.details } : {}),
       },
       error.status,
+      typeof retryAfter === 'number'
+        ? { 'Retry-After': String(retryAfter), 'Cache-Control': 'no-store' }
+        : undefined,
     );
   }
   console.error('[operator] request failed', error);

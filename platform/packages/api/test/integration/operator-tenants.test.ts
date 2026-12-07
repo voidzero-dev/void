@@ -49,6 +49,7 @@ import {
   createTestProject,
   createTestUser,
   mockCfApi,
+  readBudgetNamespace,
   recordingBuildManager,
   setupEnv,
   skipOrphanSweepDelay,
@@ -254,6 +255,22 @@ describe('operator tenant reads', () => {
       deploysToday: 1,
       usage: { totalRequests: 0, totalBandwidth: 0 },
     });
+  });
+
+  test('shows zero usage in user details when the read budget refuses', async () => {
+    const owner = await createTestUser(env.db, 'busy-usage-owner');
+    await createTestProject(env.db, owner.id, 'busy-usage-project');
+    const cf = mockCfApi();
+    const response = await req(`/users/${owner.id}`, undefined, {
+      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      usage: { totalRequests: 0, totalBandwidth: 0 },
+    });
+    expect(cf.state.recordedCalls.filter((call) => call.url.includes('/analytics_engine'))).toEqual(
+      [],
+    );
   });
 
   test('attributes operator user usage only to ownership intervals in the billing window', async () => {

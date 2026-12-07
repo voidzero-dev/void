@@ -49,6 +49,11 @@ export type ProjectAnalyticsBody = {
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
+  /**
+   * Set when the platform is busy and these are the last numbers it saved. Older
+   * platforms leave it out.
+   */
+  stale?: { cachedAt: string; reason: 'rate_limited'; retryAfterSeconds: number };
 };
 
 /** `PUT /projects/:id/analytics/settings`. */

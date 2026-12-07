@@ -13,15 +13,23 @@ import {
 import type {
   ProjectAnalyticsBody,
   ProjectAnalyticsSettingsBody,
+  VisitQuery,
   VisitQueryName,
   VisitRows,
   VisitTraffic,
 } from '../analytics/visit-queries.ts';
-import { uploadPool } from '../concurrency.ts';
+import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
+import {
+  analyticsEngineQueryLimit,
+  busyResponse,
+  readBudgetFor,
+} from '../cloudflare-read-budget.ts';
+import type { CachedBody } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import { getDomainsByProjectId } from '../db/domains.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { parseRetryAfter } from '../retry-after.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projects } from '../schema.ts';
 import type { Project } from '../types.ts';
@@ -32,6 +40,13 @@ const DEFAULT_RANGE: VisitRangeId = '7d';
 const DEFAULT_TRAFFIC: VisitTraffic = 'human';
 const MAX_PATH_BYTES = 1024;
 const QUERY_CONCURRENCY = 3;
+/**
+ * The bound for one visit read: all its queries, fetches and body reads. A
+ * healthy read takes a few seconds. It stays under the 30 s refresh lease
+ * (`REFRESH_LEASE_MS`), so a stalled read gives up before a second caller may
+ * start refreshing the same report.
+ */
+export const VISIT_QUERIES_TIMEOUT_MS = 25_000;
 const KV_RETRY_DELAYS_MS = [100, 400];
 
 type BadParam = Readonly<{ error: string; message: string }>;
@@ -76,15 +91,37 @@ async function projectHosts(
 
 class AnalyticsUnavailableError extends Error {}
 
+/** Cloudflare answered 429. */
+class AnalyticsRateLimitedError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super('Analytics Engine rate limited');
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 async function runVisitQuery(
   env: ApiEnv['Bindings'],
   sql: string,
+  signal: AbortSignal,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   let response: Response;
   try {
-    response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql);
+    response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, signal);
   } catch (error) {
     throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
+  }
+  if (response.status === 429) {
+    // A documented rejection of this one query fails the read like any other
+    // Analytics Engine error. Any other 429 may be the token's limit. Reading
+    // the body never throws, so a broken body cannot hide a confirmed 429.
+    const queryLimit = await analyticsEngineQueryLimit(response);
+    if (queryLimit !== undefined) {
+      throw new AnalyticsUnavailableError(`Analytics Engine rejected the query: ${queryLimit}`);
+    }
+    throw new AnalyticsRateLimitedError(
+      parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
+    );
   }
   if (!response.ok) {
     // Discard the body unread: it can carry the query and account details.
@@ -104,6 +141,102 @@ async function runVisitQuery(
   return data.filter(
     (row): row is Record<string, unknown> => row !== null && typeof row === 'object',
   );
+}
+
+/**
+ * Runs the queries three at a time. The first error stops every query not yet
+ * started, so a 429 does not spend more calls on a blocked token.
+ *
+ * A token 429 ends the set at once: the queries still running are aborted and
+ * the error is thrown without waiting for them, so the route records the
+ * block and answers stale or busy right away. Other errors wait for the
+ * running queries, so a 429 among them still wins and the stale copy is
+ * served. `VISIT_QUERIES_TIMEOUT_MS` bounds the whole set (fetches and body
+ * reads); past it the queries are aborted and the read fails as unavailable.
+ */
+async function runVisitQueries(
+  env: ApiEnv['Bindings'],
+  queries: ReadonlyArray<VisitQuery>,
+): Promise<Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>> {
+  const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
+  const controller = new AbortController();
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  let stopError: unknown;
+  let stopWith!: (error: unknown) => void;
+  const stopped = new Promise<never>((_, reject) => {
+    stopWith = reject;
+  });
+  // Ends the set now: no new query starts and the running ones are aborted.
+  const stop = (error: unknown) => {
+    if (stopError === undefined) {
+      stopError = error;
+    }
+    failed = true;
+    stopWith(error);
+    controller.abort();
+  };
+  async function worker(): Promise<void> {
+    while (!failed && next < queries.length) {
+      const query = queries[next++];
+      try {
+        results.set(query.name, await runVisitQuery(env, query.sql, controller.signal));
+      } catch (error) {
+        if (error instanceof AnalyticsRateLimitedError) {
+          stop(error);
+          return;
+        }
+        if (!failed) {
+          firstError = error;
+        }
+        failed = true;
+      }
+    }
+  }
+  const deadline = AbortSignal.timeout(VISIT_QUERIES_TIMEOUT_MS);
+  const onDeadline = () => {
+    stop(
+      new AnalyticsUnavailableError(
+        `Analytics Engine queries did not finish within ${VISIT_QUERIES_TIMEOUT_MS / 1000} s`,
+      ),
+    );
+  };
+  deadline.addEventListener('abort', onDeadline, { once: true });
+  try {
+    await Promise.race([
+      Promise.all(
+        Array.from({ length: Math.min(QUERY_CONCURRENCY, queries.length) }, async () => worker()),
+      ),
+      stopped,
+    ]);
+  } finally {
+    deadline.removeEventListener('abort', onDeadline);
+  }
+  if (failed) {
+    throw stopError ?? firstError;
+  }
+  return results;
+}
+
+/** One key per project, dataset, filter and host list. Hosts change the referrer list. */
+async function visitCacheKey(parts: ReadonlyArray<unknown>): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(JSON.stringify(['v1', ...parts])),
+  );
+  let hex = '';
+  for (const byte of new Uint8Array(digest)) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function cachedBody(copy: CachedBody): ProjectAnalyticsBody | null {
+  const body = copy.body;
+  return body && typeof body === 'object' && !Array.isArray(body)
+    ? (body as ProjectAnalyticsBody)
+    : null;
 }
 
 class AnalyticsSettingUnavailableError extends Error {}
@@ -252,8 +385,9 @@ const projectAnalytics = new Hono<ApiEnv>()
       return context.json(body, 200, headers);
     }
 
+    const dataset = getRequestsDataset(context.env);
     const queries = buildVisitQueries({
-      dataset: getRequestsDataset(context.env),
+      dataset,
       projectId,
       window,
       host: hostParam,
@@ -262,12 +396,62 @@ const projectAnalytics = new Hono<ApiEnv>()
       pathsHidden,
       referrerLimit: 10 + hosts.length,
     });
-    const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
+    const cacheKey = await visitCacheKey([
+      projectId,
+      dataset,
+      rangeParam,
+      trafficParam,
+      hostParam,
+      path,
+      pathsHidden,
+      [...hosts].sort(),
+    ]);
+    // The setting is always current; only the numbers come from a cached copy.
+    const live = { enabled: setting.enabled, settingPending: setting.settingPending };
+    const staleAnswer = (retryAfterSeconds: number, copy: CachedBody | undefined): Response => {
+      const body = copy ? cachedBody(copy) : null;
+      if (!body || !copy) {
+        return busyResponse(context, retryAfterSeconds);
+      }
+      const answer: ProjectAnalyticsBody = {
+        ...body,
+        ...live,
+        stale: {
+          cachedAt: new Date(copy.cachedAt).toISOString(),
+          reason: 'rate_limited',
+          retryAfterSeconds,
+        },
+      };
+      return context.json(answer, 200, { 'Cache-Control': 'private, no-store' });
+    };
+
+    const budget = readBudgetFor(context);
+    const begun = await budget.begin(queries.length, 'rest', cacheKey);
+    if (begun.status === 'fresh') {
+      const body = cachedBody(begun);
+      if (body) {
+        const age = Math.max(0, Math.floor((Date.now() - begun.cachedAt) / 1000));
+        const answer: ProjectAnalyticsBody = { ...body, ...live };
+        return context.json(answer, 200, {
+          'Cache-Control': `private, max-age=${Math.max(0, 60 - age)}`,
+        });
+      }
+    }
+    if (begun.status === 'refused') {
+      return staleAnswer(begun.retryAfterSeconds, begun.stale);
+    }
+
+    let results: Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>;
     try {
-      await uploadPool(queries, QUERY_CONCURRENCY, async (query) => {
-        results.set(query.name, await runVisitQuery(context.env, query.sql));
-      });
+      results = await runVisitQueries(context.env, queries);
     } catch (error) {
+      if (error instanceof AnalyticsRateLimitedError) {
+        console.warn(
+          `[analytics] Cloudflare rate limited the visit queries for project ${projectId}`,
+        );
+        const limited = await budget.rateLimited(error.retryAfterSeconds, cacheKey);
+        return staleAnswer(limited.retryAfterSeconds, limited.stale);
+      }
       if (!(error instanceof AnalyticsUnavailableError)) {
         throw error;
       }
@@ -284,6 +468,7 @@ const projectAnalytics = new Hono<ApiEnv>()
       browsers: results.get('browsers') ?? [],
     };
     const body: ProjectAnalyticsBody = buildVisitBody({ ...bodyInput, rows });
+    await budget.store(cacheKey, body);
     return context.json(body, 200, headers);
   })
 

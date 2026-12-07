@@ -200,6 +200,56 @@ function securityApiError(error: PlatformApiError): Error {
   return error;
 }
 
+/** "about a minute" or "about N minutes", rounded up; "a few minutes" without a usable number. */
+export function aboutMinutes(seconds: unknown): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return 'a few minutes';
+  }
+  const minutes = Math.ceil(seconds / 60);
+  return minutes > 1 ? `about ${minutes} minutes` : 'about a minute';
+}
+
+/**
+ * Reads a `503 { error: 'platform busy', retryAfterSeconds }` refusal, or null for any other
+ * error. The platform answers this way when its shared budget of Cloudflare reads is spent.
+ */
+function readPlatformBusy(error: unknown): { retryAfterSeconds?: number } | null {
+  if (!(error instanceof PlatformApiError) || error.status !== 503) {
+    return null;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(error.body);
+  } catch {
+    return null;
+  }
+  if (
+    !json ||
+    typeof json !== 'object' ||
+    (json as { error?: unknown }).error !== 'platform busy'
+  ) {
+    return null;
+  }
+  const seconds = (json as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? { retryAfterSeconds: seconds }
+    : {};
+}
+
+/** True for a `503 platform busy` refusal; its message is already the line to show. */
+export function isPlatformBusyError(error: unknown): error is PlatformApiError {
+  return readPlatformBusy(error) !== null;
+}
+
+/** Rethrows a read error; a platform busy refusal reads `<prefix>: … Try again in about N minutes.` */
+function throwReadError(error: unknown, prefix: string): never {
+  const busy = readPlatformBusy(error);
+  if (busy && error instanceof PlatformApiError) {
+    error.message = `${prefix}: The platform is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
+  }
+  throw error;
+}
+
 /**
  * Turns a refused visit analytics route into the sentence the user should read. As for security
  * routes, a 404 with no JSON body comes from a platform that predates analytics.
@@ -211,6 +261,11 @@ function analyticsApiError(error: PlatformApiError): Error {
       'project: This Void platform does not support visit analytics yet. Ask its administrator to upgrade with `void platform upgrade`.',
       { cause: error },
     );
+  }
+  const busy = readPlatformBusy(error);
+  if (busy) {
+    error.message = `project: Analytics is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
+    return error;
   }
   if (error.status === 503 && parsed?.error === 'analytics unavailable') {
     return new Error('project: Analytics is unavailable right now. Try again in a minute.', {
@@ -2018,7 +2073,11 @@ export class PlatformClient {
     if (dialect) {
       url.searchParams.set('dialect', dialect);
     }
-    return this.json(url, 'Failed to get migration status', { permission: 'read' });
+    try {
+      return await this.json(url, 'Failed to get migration status', { permission: 'read' });
+    } catch (error) {
+      throwReadError(error, 'db');
+    }
   }
 
   async applyRemoteMigrations(
@@ -2063,11 +2122,15 @@ export class PlatformClient {
   }
 
   async getDomainStatus(projectId: string, domainId: string): Promise<DomainStatusResponse> {
-    return this.json(
-      `${this.baseUrl}/projects/${projectId}/domains/${domainId}`,
-      'Failed to get domain status',
-      { permission: 'read' },
-    );
+    try {
+      return await this.json(
+        `${this.baseUrl}/projects/${projectId}/domains/${domainId}`,
+        'Failed to get domain status',
+        { permission: 'read' },
+      );
+    } catch (error) {
+      throwReadError(error, 'domain');
+    }
   }
 
   async removeDomain(projectId: string, domainId: string): Promise<{ ok: boolean }> {
@@ -2150,11 +2213,18 @@ export class PlatformClient {
     if (level && level !== 'all') {
       params.set('level', level);
     }
-    const json = await this.json<{ data: Array<LogEntry>; runtimeLogs?: unknown }>(
-      `${this.baseUrl}/projects/${projectId}/logs?${params}`,
-      'Failed to fetch logs',
-      { permission: 'read' },
-    );
+    let json: { data: Array<LogEntry>; runtimeLogs?: unknown };
+    try {
+      json = await this.json(
+        `${this.baseUrl}/projects/${projectId}/logs?${params}`,
+        'Failed to fetch logs',
+        {
+          permission: 'read',
+        },
+      );
+    } catch (error) {
+      throwReadError(error, 'logs');
+    }
     return {
       entries: json.data,
       ...(json.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
@@ -2174,12 +2244,16 @@ export class PlatformClient {
     if (status && status !== 'all') {
       params.set('status', status);
     }
-    const json = await this.json<{ data: Array<RequestEntry> }>(
-      `${this.baseUrl}/projects/${projectId}/requests?${params}`,
-      'Failed to fetch requests',
-      { permission: 'read' },
-    );
-    return json.data;
+    try {
+      const json = await this.json<{ data: Array<RequestEntry> }>(
+        `${this.baseUrl}/projects/${projectId}/requests?${params}`,
+        'Failed to fetch requests',
+        { permission: 'read' },
+      );
+      return json.data;
+    } catch (error) {
+      throwReadError(error, 'requests');
+    }
   }
 
   /** Page views of a project; any member with read access may call it. */

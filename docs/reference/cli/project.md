@@ -270,7 +270,9 @@ Show page views: total views with the human and AI & bot split, a trend line, to
 | `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
 | `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
 
-Counts are estimates and are marked with `≈`.
+Counts are estimates and are marked with `≈`. The numbers refresh at most once a minute.
+
+When the platform is busy, the command prints the last numbers it has, with a line that says how old they are. With `--json`, those replies have a `stale` field: `cachedAt` is when the numbers were read, and `retryAfterSeconds` is how long to wait for fresh ones. When there are no earlier numbers, the command asks you to try again later.
 
 `void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
 

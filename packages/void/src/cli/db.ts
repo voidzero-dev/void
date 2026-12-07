@@ -46,7 +46,7 @@ import {
   ensurePlatformProxyAccess,
   isCloudflareAccessChallenge,
 } from './cf-access.ts';
-import { PlatformApiError, PlatformClient } from './client.ts';
+import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
 import type { DbArgs } from './db-args.ts';
 import {
   formatStatementResults,
@@ -590,8 +590,12 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
         const client = new PlatformClient(token, { root });
         const result = await client.getMigrationStatus(config.projectId, dialect);
         remoteApplied = result.applied;
-      } catch {
-        // graceful degradation — remote unavailable
+      } catch (error) {
+        // Graceful degradation: local status stays useful. A busy platform
+        // says so, so a missing remote column is not a surprise.
+        if (isPlatformBusyError(error)) {
+          log.warn(error.message);
+        }
       }
     }
   }
@@ -1581,7 +1585,9 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
       log.error(
-        `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
+        isPlatformBusyError(err)
+          ? err.message
+          : `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
       );
       process.exit(1);
     }

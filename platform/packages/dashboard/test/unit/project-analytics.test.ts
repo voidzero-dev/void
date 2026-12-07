@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { readFilters } from '../../lib/analytics.ts';
 import type { ProjectAnalyticsBody } from '../../lib/api.ts';
-import { actions, loader } from '../../pages/projects/[slug]/analytics.server.ts';
+import { actions, formatAge, loader } from '../../pages/projects/[slug]/analytics.server.ts';
 import type { Props } from '../../pages/projects/[slug]/analytics.server.ts';
 import AnalyticsPage from '../../pages/projects/[slug]/analytics.tsx';
 
@@ -180,6 +180,50 @@ describe('analytics loader', () => {
     ]);
   });
 
+  it('shows the API line when the platform is busy, and the old line for any other 503', async () => {
+    const message = 'The platform is busy right now. Try again in about 3 minutes.';
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: () =>
+        Response.json(
+          { error: 'platform busy', message, retryAfterSeconds: 180 },
+          { status: 503, headers: { 'Retry-After': '180' } },
+        ),
+    });
+    const busy = await load();
+    expect(busy.analytics).toBeNull();
+    expect(busy.notices).toEqual([{ kind: 'error', text: message }]);
+
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: () => new Response('upstream down', { status: 503 }),
+    });
+    expect((await load()).notices).toEqual([
+      { kind: 'error', text: 'Analytics is unavailable right now. Try again shortly.' },
+    ]);
+  });
+
+  it('says how old the numbers are when the API serves its last copy', async () => {
+    const cachedAt = new Date(Date.now() - 5 * 60_000 - 10_000).toISOString();
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: () =>
+        Response.json(
+          analyticsBody({ stale: { cachedAt, reason: 'rate_limited', retryAfterSeconds: 120 } }),
+        ),
+    });
+    const props = await load();
+    expect(props.analytics?.totals.views).toBe(120);
+    expect(props.notices).toEqual([
+      {
+        kind: 'info',
+        text: 'Showing analytics from 5 minutes ago. The platform is busy, so fresh numbers will load in about 2 minutes.',
+      },
+    ]);
+    const html = render(props);
+    expect(html).toContain('<p class="security-notice" role="status">Showing analytics from');
+  });
+
   it('shows the ?done= line after a settings change', async () => {
     stubApi({
       'GET /projects': projectList(),
@@ -205,6 +249,21 @@ describe('analytics loader', () => {
     const props = await load();
     expect(props.project).toBeNull();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('formatAge', () => {
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  it.each([
+    ['2026-12-07T11:59:30Z', 'less than a minute ago'],
+    ['2026-12-07T11:59:00Z', '1 minute ago'],
+    ['2026-12-07T11:01:00Z', '59 minutes ago'],
+    ['2026-12-07T11:00:00Z', '1 hour ago'],
+    ['2026-12-06T13:00:00Z', '23 hours ago'],
+    ['2026-12-07T12:00:30Z', 'less than a minute ago'],
+    ['not a date', 'less than a minute ago'],
+  ])('%s reads as %s', (cachedAt, text) => {
+    expect(formatAge(cachedAt, now)).toBe(text);
   });
 });
 

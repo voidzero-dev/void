@@ -1,5 +1,6 @@
 import { CF_API_BASE, CloudflareApiError } from './provisioning/cloudflare-api.ts';
 import type { RotationBudget } from './proxy-token-rotation.ts';
+import { parseRetryAfter } from './retry-after.ts';
 
 /**
  * Cloudflare calls a proxy token rotation makes against tenant Workers: read a
@@ -75,13 +76,6 @@ type CfEnvelope<T> = Readonly<{
   result: T;
 }>;
 
-function parseRetryAfter(value: string | null): number {
-  const seconds = Number(value?.trim() || Number.NaN);
-  return Number.isFinite(seconds) && seconds >= 0
-    ? Math.ceil(seconds)
-    : DEFAULT_RETRY_AFTER_SECONDS;
-}
-
 export function createRotationCloudflareClient(
   input: Readonly<{
     accountId: string;
@@ -114,7 +108,9 @@ export function createRotationCloudflareClient(
       signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingMs)),
     });
     if (response.status === 429) {
-      throw new CloudflareRateLimitError(parseRetryAfter(response.headers.get('Retry-After')));
+      throw new CloudflareRateLimitError(
+        parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RETRY_AFTER_SECONDS),
+      );
     }
     let json: CfEnvelope<T>;
     try {

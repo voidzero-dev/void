@@ -13,6 +13,7 @@ import { hmacSignState } from '../auth/hmac.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
+import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import {
   clearCronScheduler,
@@ -130,6 +131,31 @@ import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
+
+/**
+ * One user-triggered Analytics Engine read from the shared Cloudflare read
+ * budget. A refusal or a Cloudflare 429 answers 503 `platform busy` and never
+ * passes Cloudflare's body on. A 429 that rejects only this query comes back
+ * with its documented message, and the caller fails it like any HTTP error.
+ */
+async function cappedAnalyticsQuery(
+  context: Context<ApiEnv>,
+  query: string,
+): Promise<{ response: Response } | { busy: Response }> {
+  const budget = readBudgetFor(context);
+  try {
+    await budget.spend(1);
+    const response = await budget.checkAnalyticsResponse(
+      await queryAnalyticsEngine(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN, query),
+    );
+    return { response };
+  } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      return { busy: busyResponse(context, error.retryAfterSeconds) };
+    }
+    throw error;
+  }
+}
 
 const DESTRUCTIVE_PATTERNS = [
   /\bDROP\s+TABLE\b/i,
@@ -595,6 +621,8 @@ const app = new Hono<ApiEnv>()
                   context.env.CF_API_TOKEN,
                   getRequestsDataset(context.env),
                   projectIds,
+                  undefined,
+                  readBudgetFor(context),
                 ),
           ])
         : ([new Map<string, never>(), new Map<string, never>(), new Map<string, never>()] as const);
@@ -1884,40 +1912,34 @@ const app = new Hono<ApiEnv>()
     // _void_migrations is always read second so its timestamps win on
     // overlaps.
     const byName = new Map<string, string>();
+    // Every status read takes one unit of the shared read budget per D1
+    // query, whatever the caller's role: any member can poll this route, so
+    // an uncapped role would be an uncapped Cloudflare read. `void db migrate
+    // --remote` reads it before applying and asks the user to retry when the
+    // platform is busy. Applying and rolling back stay uncapped.
+    const budget = readBudgetFor(context);
 
-    try {
-      const legacy = await queryD1(
-        context.env.CF_ACCOUNT_ID,
-        context.env.CF_API_TOKEN,
-        d1Resource.cf_id,
-        {
-          sql: 'SELECT name, applied_at FROM _migrations ORDER BY name',
-        },
-      );
-      for (const r of legacy.results) {
-        byName.set(r.name as string, r.applied_at as string);
-      }
-    } catch (err) {
-      if (!isMissingTableError(err)) {
-        return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
-      }
-    }
-
-    try {
-      const result = await queryD1(
-        context.env.CF_ACCOUNT_ID,
-        context.env.CF_API_TOKEN,
-        d1Resource.cf_id,
-        {
-          sql: 'SELECT name, applied_at FROM _void_migrations ORDER BY name',
-        },
-      );
-      for (const r of result.results) {
-        byName.set(r.name as string, r.applied_at as string);
-      }
-    } catch (err) {
-      if (!isMissingTableError(err)) {
-        return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+    for (const table of ['_migrations', '_void_migrations'] as const) {
+      try {
+        await budget.spend(1);
+        const result = await queryD1(
+          context.env.CF_ACCOUNT_ID,
+          context.env.CF_API_TOKEN,
+          d1Resource.cf_id,
+          { sql: `SELECT name, applied_at FROM ${table} ORDER BY name` },
+          undefined,
+          async (response) => budget.checkResponse(response),
+        );
+        for (const r of result.results) {
+          byName.set(r.name as string, r.applied_at as string);
+        }
+      } catch (err) {
+        if (err instanceof PlatformBusyError) {
+          return busyResponse(context, err.retryAfterSeconds);
+        }
+        if (!isMissingTableError(err)) {
+          return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+        }
       }
     }
 
@@ -2570,11 +2592,11 @@ const app = new Hono<ApiEnv>()
       LIMIT ${limit}
     `;
 
-    const response = await queryAnalyticsEngine(
-      context.env.CF_ACCOUNT_ID,
-      context.env.CF_API_TOKEN,
-      query,
-    );
+    const read = await cappedAnalyticsQuery(context, query);
+    if ('busy' in read) {
+      return read.busy;
+    }
+    const { response } = read;
 
     const responseText = await response.text();
     if (!response.ok) {
@@ -2695,11 +2717,11 @@ const app = new Hono<ApiEnv>()
       LIMIT ${limit}
     `;
 
-    const response = await queryAnalyticsEngine(
-      context.env.CF_ACCOUNT_ID,
-      context.env.CF_API_TOKEN,
-      query,
-    );
+    const read = await cappedAnalyticsQuery(context, query);
+    if ('busy' in read) {
+      return read.busy;
+    }
+    const { response } = read;
 
     const responseText = await response.text();
     if (!response.ok) {

@@ -25,15 +25,16 @@ function capitalize(value: string): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : 'Unknown';
 }
 
+/** `info` is the plain neutral notice, like the off and pending lines in `Body`. */
+function noticeClass(kind: Props['notices'][number]['kind']): string {
+  return kind === 'info' ? 'security-notice' : `security-notice security-notice--${kind}`;
+}
+
 function Notices({ notices }: { notices: Props['notices'] }) {
   return (
     <>
       {notices.map((notice) => (
-        <p
-          key={notice.text}
-          className={`security-notice security-notice--${notice.kind}`}
-          role="status"
-        >
+        <p key={notice.text} className={noticeClass(notice.kind)} role="status">
           {notice.text}
         </p>
       ))}

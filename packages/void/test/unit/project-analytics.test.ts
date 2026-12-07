@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { ProjectAnalyticsBody } from '../../src/cli/analytics-api-types.ts';
-import { analyticsLines, sparkline } from '../../src/cli/analytics.ts';
+import { analyticsLines, formatAge, sparkline } from '../../src/cli/analytics.ts';
 import type { ProjectAnalyticsArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
@@ -173,6 +173,34 @@ describe('analytics output', () => {
     expect(lines.join('\n')).not.toContain('Analytics is off for this project.');
   });
 
+  it('says how old the numbers are when the platform served its last copy', () => {
+    const stale = {
+      cachedAt: '2026-12-07T11:57:30Z',
+      reason: 'rate_limited' as const,
+      retryAfterSeconds: 240,
+    };
+    const lines = analyticsLines(fixture({ stale }), {
+      columns: 120,
+      now: new Date('2026-12-07T12:00:00Z'),
+    }).map((line) => stripVTControlCharacters(line));
+    expect(lines[0]).toBe(
+      'Showing data from 2 minutes ago because the platform is busy. Run again in about 4 minutes for fresh numbers.',
+    );
+    expect(lines[1]).toContain('Views (7d, all hosts)');
+    expect(render(fixture())[0]).toContain('Views (7d, all hosts)');
+  });
+
+  it.each([
+    ['2026-12-07T11:59:30Z', 'less than a minute ago'],
+    ['2026-12-07T11:59:00Z', '1 minute ago'],
+    ['2026-12-07T11:01:00Z', '59 minutes ago'],
+    ['2026-12-07T11:00:00Z', '1 hour ago'],
+    ['2026-12-06T13:00:00Z', '23 hours ago'],
+    ['not a date', 'less than a minute ago'],
+  ])('reads a copy saved at %s as %s', (cachedAt, text) => {
+    expect(formatAge(cachedAt, Date.parse('2026-12-07T12:00:00Z'))).toBe(text);
+  });
+
   it('marks empty lists and folds a long series into the terminal width', () => {
     const lines = render(fixture({ referrers: [], bots: { labels: [], series: [] } }));
     expect(lines[3]).toBe('/            4,210   (none)             US         5,120');
@@ -277,6 +305,41 @@ describe('void project analytics', () => {
     await expect(runProjectCommand(root, { ...show, json: false })).rejects.toThrow(
       'Analytics is unavailable right now. Try again in a minute.',
     );
+  });
+
+  it('keeps the stale field with --json', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const body = fixture({
+      stale: { cachedAt: '2026-12-07T11:57:30Z', reason: 'rate_limited', retryAfterSeconds: 240 },
+    });
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(body))));
+    const captured = captureOutput();
+    await runProjectCommand(root, show);
+    captured.restore();
+    expect(JSON.parse(captured.output())).toEqual(body);
+  });
+
+  it.each([
+    [180, 'project: Analytics is busy right now. Try again in about 3 minutes.'],
+    [45, 'project: Analytics is busy right now. Try again in about a minute.'],
+  ])('says when the platform is busy (%is)', async (retryAfterSeconds, message) => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(
+        vi.fn(async () =>
+          Response.json(
+            {
+              error: 'platform busy',
+              message: 'The platform is busy right now. Try again in about N minutes.',
+              retryAfterSeconds,
+            },
+            { status: 503, headers: { 'Retry-After': String(retryAfterSeconds) } },
+          ),
+        ),
+      ),
+    );
+    await expect(runProjectCommand(root, { ...show, json: false })).rejects.toThrow(message);
   });
 
   it('uses the platform message for a refused filter', async () => {

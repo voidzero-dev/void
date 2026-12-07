@@ -19,10 +19,11 @@ function makeCounter(options?: { send?: () => Promise<void> }) {
     put: vi.fn(async (key: string, value: unknown) => {
       data.set(key, structuredClone(value));
     }),
+    delete: vi.fn(async (key: string) => data.delete(key)),
     getAlarm: async () => alarm,
-    setAlarm: async (time: number) => {
+    setAlarm: vi.fn(async (time: number) => {
       alarm = time;
-    },
+    }),
   };
   const sent: Array<unknown> = [];
   const env = {
@@ -299,5 +300,61 @@ describe('Sandbox stop recovery', () => {
       { sandboxMeteredFrom: START, sandboxMeteredThrough: START + 10_000 },
     ]);
     expect(await recovered.reserve()).toEqual({ ok: false, reason: 'unavailable' });
+  });
+});
+
+describe('shared Cloudflare read budget', () => {
+  it('grants, caches and records a 429 without an alarm or the Sandbox keys', async () => {
+    const { counter, reserve, storage, data } = makeCounter();
+    await reserve();
+    const entries = structuredClone(data.get('controlled-entries-v1'));
+
+    expect(await counter.beginCloudflareRead({ units: 6, kind: 'rest', cacheKey: 'key' })).toEqual({
+      status: 'granted',
+    });
+    expect(await counter.storeAnalyticsCache('key', '{"n":1}')).toBe(true);
+    expect(await counter.beginCloudflareRead({ units: 6, kind: 'rest', cacheKey: 'key' })).toEqual({
+      status: 'fresh',
+      copy: { body: '{"n":1}', cachedAt: START },
+    });
+    vi.setSystemTime(START + 61_000);
+    expect(await counter.recordCloudflareRateLimit(120, 'key')).toEqual({
+      retryAfterSeconds: 120,
+      stale: { body: '{"n":1}', cachedAt: START },
+    });
+    expect(await counter.beginCloudflareRead({ units: 1, kind: 'rest' })).toMatchObject({
+      status: 'refused',
+      blocked: true,
+      retryAfterSeconds: 120,
+    });
+
+    expect(storage.setAlarm).not.toHaveBeenCalled();
+    expect(data.get('controlled-entries-v1')).toEqual(entries);
+    for (const [key] of storage.put.mock.calls.slice(1)) {
+      expect(key.startsWith('cf-read-')).toBe(true);
+    }
+    for (const [key] of storage.delete.mock.calls) {
+      expect(key.startsWith('cf-read-')).toBe(true);
+    }
+  });
+
+  it('blocks only GraphQL for a GraphQL scope, and everything without one', async () => {
+    const { counter } = makeCounter();
+    expect(await counter.recordCloudflareRateLimit(120, undefined, 'graphql')).toEqual({
+      retryAfterSeconds: 120,
+    });
+    expect(await counter.beginCloudflareRead({ units: 1, kind: 'rest' })).toEqual({
+      status: 'granted',
+    });
+    expect(await counter.beginCloudflareRead({ units: 1, kind: 'graphql' })).toMatchObject({
+      status: 'refused',
+      blockScope: 'graphql',
+    });
+    // An older Worker sends no scope: a full block, as before.
+    await counter.recordCloudflareRateLimit(60);
+    expect(await counter.beginCloudflareRead({ units: 1, kind: 'rest' })).toMatchObject({
+      status: 'refused',
+      blockScope: 'all',
+    });
   });
 });

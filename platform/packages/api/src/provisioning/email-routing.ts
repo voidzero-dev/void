@@ -11,6 +11,7 @@
  * fresh status to the caller.
  */
 
+import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import { cfFetch, CF_API_BASE, CloudflareApiError } from './cloudflare-api.ts';
 
 // CF Email Routing returns "destination address X already exists" or
@@ -58,10 +59,14 @@ const LIST_PAGE_WARN = 500;
  * Paginates through every page so callers see the full account-level
  * list. Without pagination, status-refresh and "already exists" recovery
  * would silently miss rows once the platform account exceeds page 1.
+ *
+ * A user-triggered read passes `budget`: each page takes one unit, and a
+ * refusal or a Cloudflare 429 (whatever its body) throws `PlatformBusyError`.
  */
 export async function listDestinations(
   accountId: string,
   apiToken: string,
+  budget?: ReadBudget,
 ): Promise<Array<CfDestinationAddress>> {
   const out: Array<CfDestinationAddress> = [];
   for (let page = 1; page <= LIST_PAGE_CAP; page++) {
@@ -71,7 +76,15 @@ export async function listDestinations(
       );
     }
     const url = `${ROUTING_BASE(accountId)}?page=${page}&per_page=${LIST_PAGE_SIZE}`;
-    const batch = await cfFetch<Array<CfDestinationAddress>>(url, apiToken);
+    let batch: Array<CfDestinationAddress>;
+    if (budget) {
+      await budget.spend(1);
+      batch = await cfFetch<Array<CfDestinationAddress>>(url, apiToken, undefined, {
+        checkResponse: (response) => budget.checkResponse(response),
+      });
+    } else {
+      batch = await cfFetch<Array<CfDestinationAddress>>(url, apiToken);
+    }
     out.push(...batch);
     if (batch.length < LIST_PAGE_SIZE) {
       return out;

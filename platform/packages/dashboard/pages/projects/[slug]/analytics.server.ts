@@ -13,7 +13,8 @@ import { dashboardRequestOrigin } from '../../../lib/origin.ts';
 import { findProject, isProjectId } from '../../../lib/projects.ts';
 import type { ProjectRef } from '../../../lib/projects.ts';
 
-export type AnalyticsNotice = Readonly<{ kind: 'ok' | 'error'; text: string }>;
+/** `info` is a neutral line, such as numbers served from the last copy. */
+export type AnalyticsNotice = Readonly<{ kind: 'ok' | 'error' | 'info'; text: string }>;
 
 declare module 'void' {
   interface CloudContextVariables {
@@ -56,17 +57,45 @@ type AnalyticsRead =
   | Readonly<{ unknownHost: true }>
   | Readonly<{ error: string }>;
 
-async function isUnknownHostError(response: Response): Promise<boolean> {
+async function readErrorJson(response: Response): Promise<{ error?: unknown; message?: unknown }> {
   try {
     const json: unknown = await response.json();
-    return (
-      json !== null &&
-      typeof json === 'object' &&
-      (json as { error?: unknown }).error === 'invalid host parameter'
-    );
+    return json !== null && typeof json === 'object' ? json : {};
   } catch {
-    return false;
+    return {};
   }
+}
+
+async function isUnknownHostError(response: Response): Promise<boolean> {
+  return (await readErrorJson(response)).error === 'invalid host parameter';
+}
+
+/** "about a minute" or "about N minutes", rounded up. */
+function aboutMinutes(seconds: number): string {
+  const minutes = Math.ceil(seconds / 60);
+  return minutes > 1 ? `about ${minutes} minutes` : 'about a minute';
+}
+
+/** "less than a minute ago", "N minutes ago" or "N hours ago". */
+export function formatAge(cachedAt: string, now: number): string {
+  const seconds = Math.max(0, (now - Date.parse(cachedAt)) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 60) {
+    return 'less than a minute ago';
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
+  }
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+}
+
+/** The line shown above numbers the API served from its last copy while the platform is busy. */
+export function staleNotice(
+  stale: NonNullable<ProjectAnalyticsBody['stale']>,
+  now: number,
+): string {
+  return `Showing analytics from ${formatAge(stale.cachedAt, now)}. The platform is busy, so fresh numbers will load in ${aboutMinutes(stale.retryAfterSeconds)}.`;
 }
 
 async function readAnalytics(
@@ -100,7 +129,11 @@ async function readAnalytics(
     return { unknownHost: true };
   }
   if (response.status === 503) {
-    await response.body?.cancel();
+    // The API's own line says when to try again; any other 503 keeps the fixed copy.
+    const json = await readErrorJson(response);
+    if (json.error === 'platform busy' && typeof json.message === 'string' && json.message) {
+      return { error: json.message };
+    }
     return { error: ANALYTICS_UNAVAILABLE };
   }
   return { error: await getApiErrorMessage(response) };
@@ -139,6 +172,9 @@ export const loader = defineHandler<Props>(async (context) => {
       read = await readAnalytics(context, project.id, filters);
     }
     if ('body' in read) {
+      if (read.body.stale) {
+        notices.push({ kind: 'info', text: staleNotice(read.body.stale, Date.now()) });
+      }
       return { slug, project, filters, analytics: read.body, notices };
     }
     const error = 'error' in read ? read.error : ANALYTICS_UNAVAILABLE;
