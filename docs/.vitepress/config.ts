@@ -394,6 +394,7 @@ export default extendConfig(
               { text: 'Remote Development', link: '/guide/remote-dev' },
               { text: 'Deploying Your App', link: '/guide/deployment' },
               { text: 'Project Collaboration', link: '/guide/project-collaboration' },
+              { text: 'Visit Analytics', link: '/guide/analytics' },
             ],
           },
         ],

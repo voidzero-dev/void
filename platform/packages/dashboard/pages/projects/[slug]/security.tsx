@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
+import { canChangeSettings } from '../../../lib/projects.ts';
+import ProjectNav from '../../../ui/components/ProjectNav.tsx';
 import type { Finding, Props, Scan } from './security.server.ts';
 
 export const layout = 'dashboard';
 
 type Role = NonNullable<Props['project']>['role'];
 
-const canSettings = (role: Role) => role === 'owner' || role === 'admin';
 const canComment = (role: Role) => role !== 'reader';
 
 /** Finding fields arrive as JSON values; the page shows them as plain text only. */
@@ -96,26 +97,28 @@ function FindingForms({
   const id = text(finding.id);
   return (
     <>
-      {canSettings(role) && finding.state === 'open' && typeof finding.revision === 'number' && (
-        <form className="security-form" method="post" action="?resolve">
-          <HiddenProject id={projectId} />
-          <input type="hidden" name="finding" value={id} />
-          <input type="hidden" name="expectedRevision" value={finding.revision} />
-          <label>
-            Resolve as
-            <select name="reason" defaultValue="fixed">
-              <option value="fixed">Fixed</option>
-              <option value="false_positive">False positive</option>
-              <option value="accepted_risk">Accepted risk</option>
-            </select>
-          </label>
-          <label>
-            Why (shown in the history)
-            <textarea name="comment" required maxLength={4000} />
-          </label>
-          <button type="submit">Resolve {id}</button>
-        </form>
-      )}
+      {canChangeSettings(role) &&
+        finding.state === 'open' &&
+        typeof finding.revision === 'number' && (
+          <form className="security-form" method="post" action="?resolve">
+            <HiddenProject id={projectId} />
+            <input type="hidden" name="finding" value={id} />
+            <input type="hidden" name="expectedRevision" value={finding.revision} />
+            <label>
+              Resolve as
+              <select name="reason" defaultValue="fixed">
+                <option value="fixed">Fixed</option>
+                <option value="false_positive">False positive</option>
+                <option value="accepted_risk">Accepted risk</option>
+              </select>
+            </label>
+            <label>
+              Why (shown in the history)
+              <textarea name="comment" required maxLength={4000} />
+            </label>
+            <button type="submit">Resolve {id}</button>
+          </form>
+        )}
       {canComment(role) && (
         <form className="security-form" method="post" action="?comment">
           <HiddenProject id={projectId} />
@@ -358,6 +361,7 @@ export default function ProjectSecurityPage({
           <a href="/projects">Projects</a>
         </p>
         <h1 className="dashboard-heading">{slug} · Security</h1>
+        <ProjectNav slug={slug} current="security" />
         <Notice notice={notice} />
         {!project || !status ? (
           !notice && <p>This project does not exist, or you are not a member of it.</p>
@@ -396,7 +400,7 @@ function Body({
   );
   const request = status.publicRequest;
   const bypassOffered =
-    canSettings(role) &&
+    canChangeSettings(role) &&
     status.urgent.count === 0 &&
     (request?.state === 'waiting_scan' ||
       request?.state === 'held_no_result' ||
@@ -469,7 +473,7 @@ function Body({
       )}
       <FindingList title="Resolved" findings={resolved} projectId={id} role={role} />
       {scans && <ScanList scans={scans} />}
-      {canSettings(role) && (
+      {canChangeSettings(role) && (
         <section className="security-section">
           <h2>Settings</h2>
           <ModelForm status={status} projectId={id} />
@@ -482,7 +486,7 @@ function Body({
           <BypassForm projectId={id} />
         </section>
       )}
-      {role !== 'reader' && !canSettings(role) && (
+      {role !== 'reader' && !canChangeSettings(role) && (
         <p>A project admin or owner can resolve these.</p>
       )}
     </>

@@ -153,6 +153,27 @@ describe('rendered help advertises the flags the parser honours', () => {
     expect(page).toContain('--project <name>');
   });
 
+  it('lists `project analytics` and shows its switch and filters', () => {
+    expect(getHelpPath(['project', 'analytics', '--range', '30d', '--help'])).toEqual([
+      'project',
+      'analytics',
+    ]);
+    expect(render(['project'])).toContain('analytics [on|off]');
+    const page = render(['project', 'analytics']);
+    expect(page).toContain('void project analytics <on|off>');
+    for (const flag of [
+      '--range <range>',
+      '24h|7d|30d|90d',
+      '--host <host>',
+      '--path <path>',
+      '--traffic <kind>',
+      '--project <name>',
+      '--json',
+    ]) {
+      expect(page).toContain(flag);
+    }
+  });
+
   it('states plain limits for remote studio and purge-cache', () => {
     const studio = render(['db', 'studio']);
     expect(studio).not.toContain('not yet');

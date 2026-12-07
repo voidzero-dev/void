@@ -584,7 +584,7 @@ function isNoRecord(err: unknown): boolean {
 }
 
 /** Candidate zone names for `mail.acme.com`: `mail.acme.com`, `acme.com`. */
-function zoneCandidates(domain: string): Array<string> {
+export function zoneCandidates(domain: string): Array<string> {
   const labels = domain.split('.');
   const out: Array<string> = [];
   for (let i = 0; i <= labels.length - 2; i += 1) {
@@ -779,43 +779,24 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
     }
     const candidates = pre.apex ? [pre.apex] : zoneCandidates(domain);
     for (const candidate of candidates) {
-      const zones = await fetchWithSessionBearer(
-        inputs.fetchImpl,
-        bearer,
-        'GET',
-        `/zones?name=${encodeURIComponent(candidate)}`,
-        undefined,
-        apiBaseUrl,
-      );
-      if (!zones.ok) {
+      const read = await readZoneByName(inputs.fetchImpl, bearer, candidate, apiBaseUrl, {
+        strict: !receivesEmail,
+      });
+      if (read.status === 'failed' || read.status === 'malformed') {
         if (!receivesEmail) {
           pre.zone.state = 'unknown';
         }
         break;
       }
-      if (!receivesEmail && !Array.isArray(zones.result)) {
-        pre.zone.state = 'unknown';
-        break;
-      }
-      const list = Array.isArray(zones.result) ? (zones.result as Array<ZoneRecord>) : [];
-      const zone = list[0];
-      if (!zone) {
+      if (read.status === 'missing') {
         continue;
       }
-      if (
-        !receivesEmail &&
-        (typeof zone.id !== 'string' ||
-          zone.name !== candidate ||
-          typeof zone.type !== 'string' ||
-          typeof zone.account?.id !== 'string')
-      ) {
-        pre.zone.state = 'unknown';
-        break;
-      }
+      const zone = read.zone;
       pre.zone.type = zone.type;
-      if (zone.account?.id && zone.account.id !== inputs.accountId) {
+      const kind = classifyZone(zone, inputs.accountId);
+      if (kind === 'other-account') {
         pre.zone = { state: 'other-account', zoneId: zone.id, type: zone.type };
-      } else if (zone.type && zone.type !== 'full') {
+      } else if (kind === 'partial') {
         pre.zone = { state: 'partial', zoneId: zone.id, type: zone.type };
       } else {
         pre.zone = { state: 'found', zoneId: zone.id, type: zone.type };
@@ -1089,7 +1070,71 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
   return pre;
 }
 
-type ZoneRecord = { id: string; name: string; type?: string; account?: { id?: string } };
+export type ZoneRecord = { id: string; name: string; type?: string; account?: { id?: string } };
+
+/** One `GET /zones?name=` answer: a failed call, a malformed reply, no zone, or the zone. */
+export type ZoneByNameRead =
+  | { status: 'failed'; response: SessionBearerResponse }
+  | { status: 'malformed' }
+  | { status: 'missing' }
+  | { status: 'zone'; zone: ZoneRecord };
+
+/**
+ * Read the zone named exactly `name`. The lookup leaves out `account.id`, so a zone in another
+ * account is told apart from a missing one. `strict` refuses a reply that is not a list, or a
+ * zone without a string id, matching name, string type and string account id.
+ */
+export async function readZoneByName(
+  fetchImpl: EmailFetch,
+  bearer: string,
+  name: string,
+  apiBaseUrl: string,
+  options: { strict: boolean },
+): Promise<ZoneByNameRead> {
+  const zones = await fetchWithSessionBearer(
+    fetchImpl,
+    bearer,
+    'GET',
+    `/zones?name=${encodeURIComponent(name)}`,
+    undefined,
+    apiBaseUrl,
+  );
+  if (!zones.ok) {
+    return { status: 'failed', response: zones };
+  }
+  if (options.strict && !Array.isArray(zones.result)) {
+    return { status: 'malformed' };
+  }
+  const list = Array.isArray(zones.result) ? (zones.result as Array<ZoneRecord>) : [];
+  const zone = list[0];
+  if (!zone) {
+    return { status: 'missing' };
+  }
+  if (
+    options.strict &&
+    (typeof zone.id !== 'string' ||
+      zone.name !== name ||
+      typeof zone.type !== 'string' ||
+      typeof zone.account?.id !== 'string')
+  ) {
+    return { status: 'malformed' };
+  }
+  return { status: 'zone', zone };
+}
+
+/** A zone in another account, a partial/secondary zone, or a full zone of `accountId`. */
+export function classifyZone(
+  zone: ZoneRecord,
+  accountId: string,
+): 'other-account' | 'partial' | 'full' {
+  if (zone.account?.id && zone.account.id !== accountId) {
+    return 'other-account';
+  }
+  if (zone.type && zone.type !== 'full') {
+    return 'partial';
+  }
+  return 'full';
+}
 
 // ── Checklist ──────────────────────────────────────────────────────────────────
 

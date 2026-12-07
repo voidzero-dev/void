@@ -14,7 +14,7 @@ export type Props = Readonly<{
 
 export const head = defineHead<Props>(() => ({ title: 'Projects' }));
 
-/** The projects the signed-in user is a member of, with a link to each security page. */
+/** The projects the signed-in user is a member of, with links to each project page. */
 export const loader = defineHandler<Props>(async (context) => {
   try {
     const response = await apiClient(context).projects.$get();

@@ -324,6 +324,7 @@ async function getAccountUsageProjectWindows(
   );
 }
 
+/** Quote a value as an Analytics Engine SQL string literal, escaping `\` and `'`. */
 function analyticsStringLiteral(value: string): string {
   return `'${value.replaceAll('\\', String.raw`\\`).replaceAll("'", String.raw`\'`)}'`;
 }
@@ -710,6 +711,8 @@ async function queryProjectAiUsage(
 }
 
 export {
+  analyticsStringLiteral,
+  formatAnalyticsDate,
   getRequestsDataset,
   queryProjectUsage,
   queryBatchProjectUsageWindows,

@@ -103,6 +103,7 @@ With minimal runtime logs:
 - Workers Logs is disabled for platform and project Workers.
 - The platform's log history keeps request times, methods, statuses, outcomes, deployments, log levels, and exception names. URLs and message text are omitted.
 - You can still filter by `--level` or search exception names with `--filter`. Log views show that URLs and messages aren't recorded.
+- [Visit analytics](/guide/analytics), which is on for every project by default, still counts page views but records no page paths or referrers.
 
 The setting covers the whole platform. To change it later, see [Change runtime logs](/guide/platform/installation/maintenance#runtime-logs).
 

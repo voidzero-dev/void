@@ -1,7 +1,8 @@
 import { verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { describe, it, expect } from 'vite-plus/test';
 import type { Env } from '../../src/env.ts';
-import { recordRequest, sendUsageEvent } from '../../src/metering.ts';
+import { MAX_VIEW_PATH_BYTES, recordRequest, sendUsageEvent } from '../../src/metering.ts';
+import type { PageView } from '../../src/page-view.ts';
 
 function createMockEnv(): { env: Env; writes: Array<unknown> } {
   const writes: Array<unknown> = [];
@@ -129,6 +130,102 @@ describe('recordRequest', () => {
     expect(writes).toHaveLength(5);
     const recordedTypes = (writes as Array<{ blobs: Array<string> }>).map((w) => w.blobs[1]);
     expect(recordedTypes).toEqual(['api', 'static', 'ssr', 'isr', 'websocket']);
+  });
+});
+
+describe('recordRequest with a page view', () => {
+  const usage = {
+    projectId: 'proj_1',
+    type: 'ssr' as const,
+    method: 'GET',
+    status: 200,
+    responseBytes: 5120,
+    durationMs: 42,
+    slug: 'shop',
+  };
+  const view: PageView = {
+    kind: 'document',
+    path: '/blog/hello',
+    host: 'shop.example.com',
+    referrerHost: 'news.ycombinator.com',
+    country: 'DE',
+    device: 'desktop',
+    browser: 'Chrome',
+    botLabel: '',
+    botGroup: '',
+  };
+
+  function onlyRow(writes: Array<unknown>) {
+    expect(writes).toHaveLength(1);
+    return writes[0] as { indexes: Array<string>; blobs: Array<string>; doubles: Array<number> };
+  }
+
+  it('keeps the old 6-blob, 3-double shape without a view', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, usage);
+    const dp = onlyRow(writes);
+    expect(dp.blobs).toEqual(['proj_1', 'ssr', 'GET', '200', 'shop', '']);
+    expect(dp.doubles).toEqual([1, 5120, 42]);
+  });
+
+  it('adds blobs 7-15 and doubles 4-5 to the same row', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, usage, { ...view, botLabel: 'GPTBot', botGroup: 'ai', device: 'bot' });
+    const dp = onlyRow(writes);
+    expect(dp.indexes).toEqual(['proj_1']);
+    expect(dp.blobs).toEqual([
+      'proj_1',
+      'ssr',
+      'GET',
+      '200',
+      'shop',
+      '',
+      'document',
+      '/blog/hello',
+      'shop.example.com',
+      'news.ycombinator.com',
+      'DE',
+      'bot',
+      'Chrome',
+      'GPTBot',
+      'ai',
+    ]);
+    expect(dp.doubles).toEqual([1, 5120, 42, 0, 1]);
+    // double4 belongs to the proxy's browser time; double5 is the view count.
+    expect(dp.doubles[3]).toBe(0);
+    expect(dp.doubles[4]).toBe(1);
+  });
+
+  it('blanks the path and referrer in minimal runtime-logs mode', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest({ ...env, PLATFORM_RUNTIME_LOGS: 'minimal' }, usage, view);
+    const dp = onlyRow(writes);
+    expect(dp.blobs[6]).toBe('document');
+    expect(dp.blobs[7]).toBe('');
+    expect(dp.blobs[8]).toBe('shop.example.com');
+    expect(dp.blobs[9]).toBe('');
+    expect(dp.blobs[10]).toBe('DE');
+    expect(dp.doubles[4]).toBe(1);
+  });
+
+  it('cuts a long CJK path to 512 bytes on a character boundary', () => {
+    const { env, writes } = createMockEnv();
+    const path = '/' + '博'.repeat(2048); // about 6 KB of UTF-8
+    recordRequest(env, usage, { ...view, path });
+    const stored = onlyRow(writes).blobs[7];
+    const bytes = new TextEncoder().encode(stored).length;
+    expect(bytes).toBeLessThanOrEqual(MAX_VIEW_PATH_BYTES);
+    expect(bytes).toBeGreaterThan(MAX_VIEW_PATH_BYTES - 6);
+    expect(stored.endsWith('…')).toBe(true);
+    expect(stored).not.toContain('�');
+  });
+
+  it('caps a huge referrer host so the row stays under the blob budget', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, usage, { ...view, referrerHost: 'a'.repeat(20_000) + '.example' });
+    const dp = onlyRow(writes);
+    const total = dp.blobs.reduce((sum, blob) => sum + new TextEncoder().encode(blob).length, 0);
+    expect(total).toBeLessThan(2048);
   });
 });
 

@@ -11,7 +11,7 @@ A project hosted on a Void platform can have one owner and additional readers, c
 
 | Role                  | Access                                                                                                                    |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Reader                | View the project, usage, resources, deployments, builds, logs, and member roster. Cannot deploy.                          |
+| Reader                | View the project, usage, analytics, resources, deployments, builds, logs, and member roster. Cannot deploy.               |
 | Collaborator          | Reader access plus deploy, rollback, cancellation, migrations, secrets, database configuration, and deploy prerequisites. |
 | Project administrator | Collaborator access plus domains, email destinations, GitHub configuration, invitations, roles, and member removal.       |
 | Owner                 | Project administrator access plus project deletion.                                                                       |

@@ -718,7 +718,7 @@ describe('createVoidRouter', () => {
         url,
         errors: null,
       };
-      const fetchMock = vi.fn(async (input: string) => {
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
         if (input === dataUrl) {
           return prerender === false
             ? new Response(null, { status: 404 })
@@ -749,18 +749,100 @@ describe('createVoidRouter', () => {
           expect(fetchMock).toHaveBeenCalledWith(
             url,
             expect.objectContaining({
-              headers: expect.objectContaining({
-                'X-VoidPages': 'true',
-                ...(operation === 'prefetch' ? { Purpose: 'prefetch' } : {}),
-              }),
+              headers: expect.objectContaining({ 'X-VoidPages': 'true' }),
             }),
           );
         }
+        // Static JSON and dynamic page requests both mark a prefetch; a visit never does.
+        expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Purpose')).toBe(
+          operation === 'prefetch' ? 'prefetch' : null,
+        );
       } finally {
         router.flushAll();
       }
     });
   });
+
+  it.each([
+    { operation: 'navigation', fastPath: false },
+    { operation: 'prefetch', fastPath: false },
+    { operation: 'navigation', fastPath: true },
+    { operation: 'prefetch', fastPath: true },
+  ] as const)(
+    'marks only prefetch requests when HTML comes before static page data ($operation, fast path $fastPath)',
+    async ({ operation, fastPath }) => {
+      stubClientGlobals();
+      const htmlPageData = {
+        component: 'home',
+        props: { title: 'Docs' },
+        url: '/docs',
+        errors: null,
+        deferredKeys: { stats: 'stats' },
+      };
+      const filePageData = {
+        component: 'home',
+        props: { title: 'Docs', stats: { count: 42 } },
+        url: '/docs',
+        errors: null,
+      };
+      // The node test environment has no DOMParser; return the HTML's page-data script.
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString() {
+            return {
+              getElementById: (id: string) =>
+                id === '__VOID_PAGE_DATA__'
+                  ? { textContent: serializePageData(htmlPageData) }
+                  : null,
+            };
+          }
+        },
+      );
+      // On the fast path the first static JSON fetch misses, so the HTML answer retries it.
+      let staticFetches = 0;
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+        if (input !== '/_void/pages/docs.json') {
+          return new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+        }
+        staticFetches += 1;
+        return fastPath && staticFetches === 1
+          ? new Response(null, { status: 404 })
+          : Response.json(filePageData);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: fastPath,
+        adapter: { applyUpdate },
+      });
+      try {
+        if (operation === 'navigation') {
+          await router.visit('/docs');
+          expect(applyUpdate.mock.calls[0][0]).toMatchObject(filePageData);
+        } else {
+          await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
+        }
+        const purpose = operation === 'prefetch' ? 'prefetch' : null;
+        // Only the page-data fetch after the HTML answer is a follow-up, so the
+        // server counts this navigation once, on the HTML answer.
+        expect(
+          fetchMock.mock.calls.map(([input, init]) => {
+            const headers = new Headers(init?.headers);
+            return [input, headers.get('Purpose'), headers.get('X-VoidPages-Followup')];
+          }),
+        ).toEqual([
+          ...(fastPath ? [['/_void/pages/docs.json', purpose, null]] : []),
+          ['/docs', purpose, null],
+          ['/_void/pages/docs.json', purpose, 'true'],
+        ]);
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
     'preserves scroll for an in-place %s action',

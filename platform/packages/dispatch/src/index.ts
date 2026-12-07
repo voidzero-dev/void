@@ -21,6 +21,7 @@ import {
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { projectAccessVerifier } from './access.ts';
+import { readAnalyticsSetting } from './analytics-setting.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyHeaderRules } from './headers.ts';
@@ -48,6 +49,8 @@ import {
 import { createLimitResponse } from './limit-response.ts';
 import { recordPlatformLog, recordRequest, sendUsageEvent } from './metering.ts';
 import type { FailureKind, RequestType } from './metering.ts';
+import { classifyPageView, isHtmlResponse } from './page-view.ts';
+import type { PageView } from './page-view.ts';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
@@ -159,12 +162,6 @@ function staticAssetFailureResponse(kind: FailureKind): Response {
       'Retry-After': '5',
     },
   });
-}
-
-export function isHtmlResponse(response: Response): boolean {
-  return (
-    response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() === 'text/html'
-  );
 }
 
 function jsonCacheResponse(
@@ -765,6 +762,12 @@ const dispatcher = {
     if (Boolean(routing.privatePreview) !== privatePreview) {
       return createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' });
     }
+    // Only a GET outside a preview can be a page view. Start the setting read
+    // now so it has usually finished by the time `meter()` runs.
+    const analyticsSetting =
+      request.method === 'GET' && !previewRoute && !routing.privatePreview
+        ? readAnalyticsSetting(env.ROUTING, routing.projectId)
+        : undefined;
 
     // Access normally rejects unauthenticated traffic before dispatch. This
     // independent assertion check makes an accidentally deleted or drifted
@@ -829,6 +832,10 @@ const dispatcher = {
       );
     }
     let pathname = url.pathname;
+    // A page view is counted under the URL the visitor opened, before any
+    // rewrite or fallback below changes `pathname` or `url`.
+    const viewPathname = url.pathname;
+    const viewRequest = request;
     let sharedIsrEntry: SharedIsrEntry | undefined;
     let requestType: RequestType =
       request.headers.get('upgrade')?.toLowerCase() === 'websocket' ? 'websocket' : 'static';
@@ -837,7 +844,7 @@ const dispatcher = {
       const responseBytes = isEventStreamResponse(response)
         ? 0
         : Number(response.headers.get('content-length') ?? 0);
-      recordRequest(env, {
+      const usage = {
         projectId: routing.projectId,
         type: requestType,
         method: request.method,
@@ -846,7 +853,35 @@ const dispatcher = {
         durationMs: Date.now() - startTime,
         slug: slug ?? url.hostname,
         ...(failureKind && { failureKind }),
-      });
+      };
+      // Exactly one row per request: billing sums every row. A page view only
+      // adds fields to that row, and any failure here falls back to the plain row.
+      let view: PageView | null = null;
+      // A project known to have analytics off skips the classify work.
+      if (analyticsSetting && analyticsSetting.enabled !== false) {
+        try {
+          view = classifyPageView(viewRequest, response, viewPathname, routing, {
+            previewRoute,
+            host: url.hostname,
+          });
+        } catch (error) {
+          console.error('[analytics] page-view classification failed', error);
+        }
+      }
+      if (!view || !analyticsSetting || analyticsSetting.enabled === false) {
+        recordRequest(env, usage);
+      } else if (analyticsSetting.enabled) {
+        recordRequest(env, usage, view);
+      } else {
+        const pendingView = view;
+        // `done` settles within ANALYTICS_SETTING_DEADLINE_MS, so this write
+        // happens long before Workers cancels `waitUntil` work.
+        ctx.waitUntil(
+          analyticsSetting.done.then((enabled) =>
+            recordRequest(env, usage, enabled ? pendingView : undefined),
+          ),
+        );
+      }
       if (routing.userId) {
         ctx.waitUntil(
           sendUsageEvent(env, {

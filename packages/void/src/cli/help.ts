@@ -675,6 +675,10 @@ const HELP_TREE = {
       },
       { command: 'security <command>', description: 'Review security audit findings and settings' },
       { command: 'logs', description: 'Show runtime logs from the deployed project' },
+      {
+        command: 'analytics [on|off]',
+        description: 'Show page views, top pages, referrers, and AI & bot traffic',
+      },
       { command: 'requests', description: 'Show request-level traffic (status, method, timing)' },
       { command: 'rollback [deployId]', description: 'Roll back to a previous deployment' },
       {
@@ -905,6 +909,39 @@ const HELP_TREE = {
             command: 'void project logs --filter websocket',
             description: 'Substring search over log messages',
           },
+        ],
+      },
+      analytics: {
+        summary:
+          'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
+        usage: [
+          'void project analytics [options]',
+          'void project analytics <on|off> [--project <name>] [--json]',
+        ],
+        options: [
+          {
+            command: '--range <range>',
+            description: 'Time range: 24h|7d|30d|90d (default: 7d; 90d is Void hosting only)',
+          },
+          { command: '--host <host>', description: 'Only count views of one of the project hosts' },
+          {
+            command: '--path <path>',
+            description: 'Only count views of one page, such as /pricing',
+          },
+          {
+            command: '--traffic <kind>',
+            description: 'Top lists count human|bots|all (default: human); totals show both',
+          },
+          { command: '--project <name>', description: 'Project name override' },
+          { command: '--json', description: 'Print machine-readable output' },
+        ],
+        examples: [
+          { command: 'void project analytics --range 30d', description: 'Show the last 30 days' },
+          {
+            command: 'void project analytics --traffic bots',
+            description: 'See which pages AI & bots read',
+          },
+          { command: 'void project analytics off', description: 'Stop collecting page views' },
         ],
       },
       requests: {

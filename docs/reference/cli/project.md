@@ -252,6 +252,51 @@ void project requests --status 5xx
 void project requests --range 24h
 ```
 
+## `void project analytics` {#void-project-analytics}
+
+```
+void project analytics [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
+void project analytics <on|off> [--project <name>] [--json]
+```
+
+Show page views: total views with the human and AI & bot split, a trend line, top pages, referrers, countries, devices, browsers, and the bots that visited. A direct Cloudflare deploy shows page loads from your Cloudflare zone instead; see the table below. See [Visit Analytics](/guide/analytics) for what counts as a page view.
+
+| Flag               | Purpose                                                                                                     | Default        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
+| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`           |
+| `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
+| `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
+| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
+| `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
+| `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
+
+Counts are estimates and are marked with `≈`.
+
+`void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
+
+Examples:
+
+```
+void project analytics --range 30d
+void project analytics --traffic bots
+void project analytics --host shop.example.com --path /pricing
+void project analytics off
+```
+
+When the project's saved deploy target is Cloudflare, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
+
+| What         | Void platform                    | Direct Cloudflare deploy                                                |
+| ------------ | -------------------------------- | ----------------------------------------------------------------------- |
+| Views        | Page loads and client-side moves | Page loads only                                                         |
+| Referrers    | Shown                            | Not shown                                                               |
+| `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
+| `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
+| `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
+| `--project`  | Read another project             | Not available                                                           |
+| Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
+
+The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
+
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
 ```

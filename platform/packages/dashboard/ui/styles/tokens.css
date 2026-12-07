@@ -100,6 +100,15 @@
   --ring: 230 14% 9.6%;
   --secondary: 0 0% 96.1%;
   --secondary-foreground: 230 14% 9.6%;
+
+  /* Chart series colors, in a fixed order checked for color-blind separation */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-grid: var(--color-stroke);
 }
 
 /* User's dark mode - system preference */
@@ -126,6 +135,13 @@
     --ring: 0 0% 83.1%;
     --secondary: 0 0% 14.9%;
     --secondary-foreground: 0 0% 98%;
+    --chart-1: #338ced;
+    --chart-2: #e76624;
+    --chart-3: #00a888;
+    --chart-4: #d28e05;
+    --chart-5: #e24d8b;
+    --chart-6: #0aac23;
+    --chart-grid: var(--color-nickel);
   }
 }
 
