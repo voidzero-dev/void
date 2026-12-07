@@ -1,5 +1,6 @@
 import { CF_API_BASE, CloudflareApiError } from './provisioning/cloudflare-api.ts';
 import type { RotationBudget } from './proxy-token-rotation.ts';
+import { parseRetryAfter } from './retry-after.ts';
 
 /**
  * Cloudflare calls a proxy token rotation makes against tenant Workers: read a
@@ -74,12 +75,6 @@ type CfEnvelope<T> = Readonly<{
   errors?: ReadonlyArray<{ code: number; message: string }>;
   result: T;
 }>;
-
-/** Whole seconds from a `Retry-After` header, or `defaultSeconds` when it is missing or not a number. */
-export function parseRetryAfter(value: string | null, defaultSeconds: number): number {
-  const seconds = Number(value?.trim() || Number.NaN);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : defaultSeconds;
-}
 
 export function createRotationCloudflareClient(
   input: Readonly<{

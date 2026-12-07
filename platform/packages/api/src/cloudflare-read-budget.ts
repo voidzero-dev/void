@@ -46,7 +46,7 @@ import type {
 } from './cloudflare-read-budget-store.ts';
 import { isDevBypass } from './env.ts';
 import type { ApiEnv } from './env.ts';
-import { parseRetryAfter } from './proxy-token-rotation-cloudflare.ts';
+import { parseRetryAfter } from './retry-after.ts';
 
 export type { ReadKind } from './cloudflare-read-budget-store.ts';
 

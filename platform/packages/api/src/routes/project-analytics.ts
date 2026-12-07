@@ -25,7 +25,7 @@ import type { Db } from '../db.ts';
 import { getDomainsByProjectId } from '../db/domains.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
-import { parseRetryAfter } from '../proxy-token-rotation-cloudflare.ts';
+import { parseRetryAfter } from '../retry-after.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projects } from '../schema.ts';
 import type { Project } from '../types.ts';
