@@ -174,7 +174,13 @@ export function analyticsLines(
   const columns = Math.max(options.columns, 20);
   const zone = options.source === 'cloudflare';
   const lines: Array<string> = [];
-  if (!body.enabled) {
+  if (body.settingPending) {
+    lines.push(
+      dim(
+        'The last change to the analytics setting did not finish, so new page views are not recorded. Run `void project analytics on` again to fix it.',
+      ),
+    );
+  } else if (!body.enabled) {
     lines.push(
       dim(
         'Analytics is off for this project. Older page views still show. Run `void project analytics on` to collect new ones.',

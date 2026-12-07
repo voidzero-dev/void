@@ -167,6 +167,12 @@ describe('analytics output', () => {
     expect(lines.at(-1)).toBe('No page views in the last 24 hours.');
   });
 
+  it('says when the last setting change did not finish', () => {
+    const lines = render(fixture({ enabled: false, settingPending: true }));
+    expect(lines[0]).toContain('The last change to the analytics setting did not finish');
+    expect(lines.join('\n')).not.toContain('Analytics is off for this project.');
+  });
+
   it('marks empty lists and folds a long series into the terminal width', () => {
     const lines = render(fixture({ referrers: [], bots: { labels: [], series: [] } }));
     expect(lines[3]).toBe('/            4,210   (none)             US         5,120');

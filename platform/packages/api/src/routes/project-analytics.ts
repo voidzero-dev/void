@@ -156,6 +156,35 @@ async function publishCommittedAnalyticsOn(
   });
 }
 
+/**
+ * The setting dispatch acts on. Dispatch reads only the ROUTING off marker. A
+ * change that failed part way ("on" committed but the marker delete failed, or
+ * "off" wrote the marker but its commit failed) leaves the column on with the
+ * marker there; that is reported as off with `settingPending`. A saved "off"
+ * needs no KV read: its marker is written before the column commits. When the
+ * marker cannot be read, the saved setting is reported, so a KV hiccup does not
+ * fail the whole read.
+ */
+async function effectiveAnalyticsSetting(
+  routing: KVNamespace,
+  projectId: string,
+  saved: boolean,
+): Promise<{ enabled: boolean; settingPending: boolean }> {
+  if (!saved) {
+    return { enabled: false, settingPending: false };
+  }
+  let marker: string | null;
+  try {
+    marker = await routing.get(projectAnalyticsOffKey(projectId));
+  } catch (error) {
+    console.warn(`[analytics] off marker read failed for project ${projectId}`, error);
+    return { enabled: true, settingPending: false };
+  }
+  return marker === null
+    ? { enabled: true, settingPending: false }
+    : { enabled: false, settingPending: true };
+}
+
 const projectAnalytics = new Hono<ApiEnv>()
   .get('/:id/analytics', async (context) => {
     const projectId = context.req.param('id');
@@ -193,7 +222,10 @@ const projectAnalytics = new Hono<ApiEnv>()
     }
 
     const db = context.get('db');
-    const hosts = await projectHosts(db, context.env, access.project);
+    const [hosts, setting] = await Promise.all([
+      projectHosts(db, context.env, access.project),
+      effectiveAnalyticsSetting(context.env.ROUTING, projectId, access.project.analytics_enabled),
+    ]);
     const hostParam = context.req.query('host')?.toLowerCase() || null;
     if (hostParam !== null && !hosts.includes(hostParam)) {
       return context.json(
@@ -207,7 +239,7 @@ const projectAnalytics = new Hono<ApiEnv>()
       projectId,
       range: rangeParam,
       window,
-      enabled: access.project.analytics_enabled,
+      ...setting,
       pathsHidden,
       hosts,
       filter: { host: hostParam, path, traffic: trafficParam },

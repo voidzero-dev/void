@@ -19,6 +19,11 @@ export type ProjectAnalyticsBody = {
   /** The platform samples busy datasets, so counts are estimates. */
   estimated: boolean;
   enabled: boolean;
+  /**
+   * The saved setting is on, but the last change did not finish, so new page
+   * views are not recorded yet. Older platforms leave it out.
+   */
+  settingPending?: boolean;
   /** The platform records no paths or referrers (minimal runtime logs). */
   pathsHidden: boolean;
   hosts: Array<string>;

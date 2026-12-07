@@ -46,6 +46,7 @@ type AnalyticsBody = {
   range: string;
   bucketSeconds: number;
   enabled: boolean;
+  settingPending: boolean;
   pathsHidden: boolean;
   hosts: Array<string>;
   filter: { host: string | null; path: string | null; traffic: string };
@@ -163,6 +164,7 @@ describe('GET /projects/:id/analytics', () => {
       range: '7d',
       bucketSeconds: 21_600,
       enabled: true,
+      settingPending: false,
       pathsHidden: false,
       hosts: ['shop.void.app', 'shop.example.com'],
       filter: { host: null, path: null, traffic: 'human' },
@@ -309,8 +311,32 @@ describe('GET /projects/:id/analytics', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       enabled: false,
+      settingPending: false,
       countries: [{ code: 'US', views: 3 }],
     });
+  });
+
+  it('reports off and pending while the column is on but the off marker remains', async () => {
+    const { reader, project } = await setup();
+    await env.ROUTING.put(projectAnalyticsOffKey(project.id), '1');
+    mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ enabled: false, settingPending: true });
+  });
+
+  it('reports the saved setting when the off marker cannot be read', async () => {
+    const { reader, project } = await setup();
+    vi.spyOn(env.ROUTING, 'get').mockRejectedValue(new Error('KV GET failed: 500'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ enabled: true, settingPending: false });
   });
 
   it('returns zeros under the dev bypass without querying analytics', async () => {
@@ -466,10 +492,19 @@ describe('PUT /projects/:id/analytics/settings', () => {
 
     expect(res.status).toBe(503);
     expect(await storedState(project.id)).toEqual({ enabled: true, marker: true });
+    mockAnalytics();
+    expect(await (await getAnalytics(project.id, owner.jwt)).json()).toMatchObject({
+      enabled: false,
+      settingPending: true,
+    });
     // Sending the setting again repairs it.
     remove.mockRestore();
     expect((await putSettings(project.id, owner.jwt, { enabled: true })).status).toBe(200);
     expect(await storedState(project.id)).toEqual({ enabled: true, marker: false });
+    expect(await (await getAnalytics(project.id, owner.jwt)).json()).toMatchObject({
+      enabled: true,
+      settingPending: false,
+    });
   });
 
   it('keeps the marker when "off" commits between "on" and its marker removal', async () => {

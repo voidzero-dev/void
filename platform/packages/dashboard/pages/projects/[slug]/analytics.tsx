@@ -277,7 +277,13 @@ function SettingsForm({ analytics, projectId }: { analytics: Analytics; projectI
       <form className="security-form" method="post" action="?settings">
         <input type="hidden" name="projectId" value={projectId} />
         <label className="security-check">
-          <input type="checkbox" name="enabled" value="1" defaultChecked={analytics.enabled} />
+          <input
+            type="checkbox"
+            name="enabled"
+            value="1"
+            // A change that failed part way still has "on" saved.
+            defaultChecked={analytics.enabled || analytics.settingPending}
+          />
           Record page views for this project
         </label>
         <p className="dashboard-description">
@@ -299,11 +305,18 @@ function Body({
   const rangeLabel = VISIT_RANGES[analytics.range].label.toLowerCase();
   return (
     <>
-      {!analytics.enabled && (
+      {analytics.settingPending ? (
         <p className="security-notice" role="status">
-          Analytics is off for this project. New page views are not recorded; earlier ones still
-          show here.
+          The last change to the analytics setting did not finish, so new page views are not
+          recorded. Saving the setting again fixes it.
         </p>
+      ) : (
+        !analytics.enabled && (
+          <p className="security-notice" role="status">
+            Analytics is off for this project. New page views are not recorded; earlier ones still
+            show here.
+          </p>
+        )
       )}
       <Tiles analytics={analytics} />
       {analytics.totals.views === 0 ? (

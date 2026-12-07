@@ -44,6 +44,7 @@ function analyticsBody(overrides: Partial<ProjectAnalyticsBody> = {}): ProjectAn
     bucketSeconds: 21_600,
     estimated: true,
     enabled: true,
+    settingPending: false,
     pathsHidden: false,
     hosts: ['acme-web.void.app', 'acme.example.com'],
     filter: { host: null, path: null, traffic: 'human' },
@@ -262,6 +263,12 @@ describe('analytics settings action', () => {
   });
 });
 
+/** The on/off checkbox tag in rendered HTML. */
+function switchTag(html: string): string {
+  const start = html.lastIndexOf('<input', html.indexOf('name="enabled"'));
+  return html.slice(start, html.indexOf('>', start) + 1);
+}
+
 describe('analytics page', () => {
   const base: Props = {
     slug: 'acme-web',
@@ -314,6 +321,17 @@ describe('analytics page', () => {
     const html = render({ ...base, analytics: analyticsBody({ enabled: false }) });
     expect(html).toContain('Analytics is off for this project.');
     expect(html).toContain('role="img"');
+    expect(switchTag(html)).not.toContain('checked');
+  });
+
+  it('says a settings change did not finish and keeps the saved "on" checked', () => {
+    const html = render({
+      ...base,
+      analytics: analyticsBody({ enabled: false, settingPending: true }),
+    });
+    expect(html).toContain('The last change to the analytics setting did not finish');
+    expect(html).not.toContain('Analytics is off for this project.');
+    expect(switchTag(html)).toContain('checked');
   });
 
   it('names the folded chart series apart from the API "Other bots" row', () => {

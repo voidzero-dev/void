@@ -189,7 +189,17 @@ export interface ProjectAnalyticsBody {
   bucketSeconds: number;
   /** Analytics Engine samples busy datasets, so counts are estimates. */
   estimated: boolean;
+  /**
+   * Whether dispatch records new page views: the saved setting is on and the
+   * ROUTING off marker is gone.
+   */
   enabled: boolean;
+  /**
+   * The saved setting is on but dispatch still finds the off marker, so new
+   * page views are not recorded: the last settings change failed part way.
+   * Saving the setting again makes the two agree.
+   */
+  settingPending: boolean;
   /** `PLATFORM_RUNTIME_LOGS=minimal`: paths and referrers are not shown. */
   pathsHidden: boolean;
   hosts: Array<string>;
@@ -284,6 +294,8 @@ export interface VisitBodyInput {
   range: VisitRangeId;
   window: VisitWindow;
   enabled: boolean;
+  /** Defaults to false. */
+  settingPending?: boolean;
   pathsHidden: boolean;
   hosts: ReadonlyArray<string>;
   filter: ProjectAnalyticsBody['filter'];
@@ -352,6 +364,7 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
     bucketSeconds: window.bucketSeconds,
     estimated: true,
     enabled: input.enabled,
+    settingPending: input.settingPending ?? false,
     pathsHidden: input.pathsHidden,
     hosts: [...input.hosts],
     filter,
