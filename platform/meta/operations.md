@@ -143,9 +143,9 @@ The API and proxy share their JWT signing configuration. Change it as a coordina
 
 ### Flagship
 
-For a platform deployed from this repository, grant the runtime account token Flagship Read, Write, and Evaluate. Platforms managed with `void platform install` and `upgrade` currently keep Flagship disabled. [Cloudflare token permissions](https://developers.cloudflare.com/flagship/api-tokens/)
+To let teams roll out features on a platform you deploy from this repository, grant the runtime account token Flagship Read, Write, and Evaluate. Platforms managed with `void platform install` and `void platform upgrade` keep Flagship disabled. [Cloudflare token permissions](https://developers.cloudflare.com/flagship/api-tokens/)
 
-For a stock repository deployment, add the following property to the existing `vars` object for the selected environment in both `platform/packages/api/wrangler.jsonc` and `platform/packages/proxy/wrangler.jsonc`. This value enables Flagship and preserves the stock capabilities.
+Choose the environment where you want to enable flags, such as staging. In both `platform/packages/api/wrangler.jsonc` and `platform/packages/proxy/wrangler.jsonc`, find that environment’s `vars` object. If it already defines `PLATFORM_CAPABILITIES`, set `flagship` to `true` in the existing JSON string. If the property is absent, add it with the stock capabilities shown below.
 
 ```json
 {
@@ -153,7 +153,7 @@ For a stock repository deployment, add the following property to the existing `v
 }
 ```
 
-If either Worker already defines `PLATFORM_CAPABILITIES`, edit its existing JSON string and set only `flagship` to `true`. Deploy both Workers.
+Deploy both Workers. Teams can then deploy a project that imports `void/flags` and set its first flag. [Feature flags guide](../../docs/guide/flags.md)
 
 After provisioning the first Flagship app or recording a Flagship cleanup job, keep the API runtime on a version that understands the `flagship` resource type until those rows and jobs are gone. Worker rollbacks and flagless deploys keep the project's Flagship app and its settings. Turning off the capability blocks new flag writes. Project teardown can still delete the app.
 
