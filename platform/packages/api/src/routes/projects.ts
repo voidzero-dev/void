@@ -77,7 +77,7 @@ import {
   resolvePlanLimits,
   workflowScheduleLimitError,
 } from '../plans.ts';
-import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
+import { PROJECT_PERMISSION_MESSAGES, hasProjectCapability } from '../project-access.ts';
 import { MAX_SLUG_LENGTH, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -135,7 +135,8 @@ import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview }
 /**
  * One user-triggered Analytics Engine read from the shared Cloudflare read
  * budget. A refusal or a Cloudflare 429 answers 503 `platform busy` and never
- * passes Cloudflare's body on.
+ * passes Cloudflare's body on. A 429 that rejects only this query comes back
+ * with its documented message, and the caller fails it like any HTTP error.
  */
 async function cappedAnalyticsQuery(
   context: Context<ApiEnv>,
@@ -144,7 +145,7 @@ async function cappedAnalyticsQuery(
   const budget = readBudgetFor(context);
   try {
     await budget.spend(1);
-    const response = await budget.checkResponse(
+    const response = await budget.checkAnalyticsResponse(
       await queryAnalyticsEngine(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN, query),
     );
     return { response };
@@ -1911,20 +1912,25 @@ const app = new Hono<ApiEnv>()
     // _void_migrations is always read second so its timestamps win on
     // overlaps.
     const byName = new Map<string, string>();
-    // A status read any project reader can send: each D1 query takes one unit
-    // of the shared read budget. Applying and rolling back stay uncapped.
-    const budget = readBudgetFor(context);
+    // A reader's status read takes one unit of the shared read budget per D1
+    // query. A caller who may apply migrations (`configure`, as
+    // POST /migrations/apply requires) is not capped: `void db migrate
+    // --remote` reads this status before it applies, and a spent budget must
+    // not block a schema fix. Nothing unsafe rests on this read: apply
+    // re-reads the applied set under the project lock. Applying and rolling
+    // back stay uncapped.
+    const budget = hasProjectCapability(access.role, 'configure') ? null : readBudgetFor(context);
 
     for (const table of ['_migrations', '_void_migrations'] as const) {
       try {
-        await budget.spend(1);
+        await budget?.spend(1);
         const result = await queryD1(
           context.env.CF_ACCOUNT_ID,
           context.env.CF_API_TOKEN,
           d1Resource.cf_id,
           { sql: `SELECT name, applied_at FROM ${table} ORDER BY name` },
           undefined,
-          async (response) => budget.checkResponse(response),
+          budget ? async (response) => budget.checkResponse(response) : undefined,
         );
         for (const r of result.results) {
           byName.set(r.name as string, r.applied_at as string);

@@ -767,7 +767,7 @@ describe('usage with the shared Cloudflare read budget', () => {
     return Response.json({ data: { viewer: { accounts: [account] } } });
   };
 
-  function stubUsageFetch(graphql: GraphqlAnswer = aiCost) {
+  function stubUsageFetch(graphql: GraphqlAnswer = aiCost, analytics?: () => Response) {
     const calls: Array<string> = [];
     vi.stubGlobal(
       'fetch',
@@ -776,7 +776,10 @@ describe('usage with the shared Cloudflare read budget', () => {
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         calls.push(url);
         if (url.includes('/analytics_engine/sql')) {
-          return Response.json({ data: [{ requests: 12, bandwidth_bytes: 34, browser_ms: 0 }] });
+          return (
+            analytics?.() ??
+            Response.json({ data: [{ requests: 12, bandwidth_bytes: 34, browser_ms: 0 }] })
+          );
         }
         if (url.includes('/graphql')) {
           const { query } = JSON.parse(String(init?.body)) as { query: string };
@@ -926,6 +929,29 @@ describe('usage with the shared Cloudflare read budget', () => {
       expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toEqual({
         status: 'granted',
       });
+    });
+
+    it(`answers an Analytics Engine one-query 429 on ${path} usage as unavailable, with no block`, async () => {
+      const { owner, project } = await ownedProject(`usage-ae-429-memory-${path}`);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      stubUsageFetch(
+        aiCost,
+        () =>
+          new Response(
+            'Resource limit: Your query requires too much memory. Try simplifying the query or narrowing the time range.',
+            { status: 429 },
+          ),
+      );
+      const budget = readBudgetNamespace();
+
+      const response = await app.fetch(
+        authed(path === 'project' ? `/projects/${project.id}/usage` : '/usage', owner.jwt),
+        withBudget(budget),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'usage unavailable' });
+      expect(budget.calls.rateLimit).toBe(0);
+      expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toEqual({ status: 'granted' });
     });
 
     it(`answers a too-large GraphQL 429 on ${path} usage as unavailable, with no block`, async () => {

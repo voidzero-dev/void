@@ -272,6 +272,92 @@ describe('readBudget', () => {
     expect(calls).toContain('rateLimit');
   });
 
+  it('records a 429 whose body fails to cancel', async () => {
+    const { env, calls } = counterEnv();
+    const budget = readBudget(env);
+    const body = new ReadableStream({
+      cancel() {
+        throw new Error('cancel broke');
+      },
+    });
+
+    const error = await budget
+      .checkResponse(new Response(body, { status: 429, headers: { 'Retry-After': '42' } }))
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlatformBusyError);
+    expect((error as PlatformBusyError).retryAfterSeconds).toBe(42);
+    expect(calls).toEqual(['rateLimit']);
+    expect(await budget.begin(1)).toMatchObject({ status: 'refused' });
+  });
+
+  describe('checkAnalyticsResponse', () => {
+    const queryLimits = [
+      'Resource limit: Your query requires too much memory. Try simplifying the query or narrowing the time range.',
+      'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
+      'Resource limit: Too many queries queued for this account. Please try again later.',
+      'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.',
+    ];
+
+    it.each(queryLimits)('passes the one-query rejection %j back as a 429', async (message) => {
+      const { env, calls } = counterEnv();
+      const budget = readBudget(env);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const response = await budget.checkAnalyticsResponse(
+        new Response(`${message}\n`, { status: 429, headers: { 'Retry-After': '42' } }),
+      );
+
+      expect(response.status).toBe(429);
+      expect(await response.text()).toBe(message);
+      expect(calls).toEqual([]);
+      expect(await budget.begin(1)).toEqual({ status: 'granted' });
+    });
+
+    it('returns any other status unread', async () => {
+      const { env, calls } = counterEnv();
+      const ok = new Response('fine');
+      expect(await readBudget(env).checkAnalyticsResponse(ok)).toBe(ok);
+      expect(ok.bodyUsed).toBe(false);
+      expect(calls).toEqual([]);
+    });
+
+    it.each<[string, () => BodyInit | null]>([
+      ['an unknown message', () => 'Resource limit: something new'],
+      [
+        'the account-wide API limit',
+        () => JSON.stringify({ success: false, errors: [{ code: 971 }] }),
+      ],
+      ['no body', () => null],
+      ['an oversized body', () => `${queryLimits[0]}${' '.repeat(20 * 1024)}`],
+      [
+        'a body that fails to read and cancel',
+        () =>
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('body broke'));
+            },
+            cancel() {
+              throw new Error('cancel broke');
+            },
+          }),
+      ],
+    ])('blocks every capped read on a 429 with %s', async (_name, body) => {
+      const { env, calls } = counterEnv();
+      const budget = readBudget(env);
+
+      const error = await budget
+        .checkAnalyticsResponse(
+          new Response(body(), { status: 429, headers: { 'Retry-After': '42' } }),
+        )
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(PlatformBusyError);
+      expect((error as PlatformBusyError).retryAfterSeconds).toBe(42);
+      expect(calls).toEqual(['rateLimit']);
+    });
+  });
+
   it('skips everything under the dev bypass', async () => {
     const { env, calls } = counterEnv('ok', { DEV_AUTH_BYPASS: 'true' });
     const budget = readBudget(env);

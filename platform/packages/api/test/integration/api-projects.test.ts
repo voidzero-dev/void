@@ -4719,6 +4719,35 @@ describe('shared Cloudflare read budget', () => {
       await expectBusy(await request());
       expect(analyticsCalls(cf)).toHaveLength(1);
     });
+
+    it(`fails only the ${route} read when Analytics Engine rejects that one query`, async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, `too-large-${route}`);
+      const message =
+        'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.';
+      const cf = mockCfApi({
+        analyticsQuery: () =>
+          new Response(message, { status: 429, headers: { 'Retry-After': '120' } }),
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const budget = readBudgetNamespace();
+      const counted = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const request = () =>
+        app.fetch(
+          new Request(`http://localhost/projects/${project.id}/${route}`, {
+            headers: { Authorization: `Bearer ${user.jwt}` },
+          }),
+          counted,
+        );
+
+      const res = await request();
+      expect(res.status).toBe(502);
+      expect(await res.json()).toMatchObject({ status: 429, detail: message });
+      expect(budget.calls.rateLimit).toBe(0);
+
+      expect((await request()).status).toBe(502);
+      expect(analyticsCalls(cf)).toHaveLength(2);
+    });
   }
 
   it('still rolls back while every capped read is refused', async () => {

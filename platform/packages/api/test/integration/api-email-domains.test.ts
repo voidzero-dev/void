@@ -614,6 +614,37 @@ describe('email domain status with the shared Cloudflare read budget', () => {
     });
   }
 
+  it('records a 429 whose body fails to cancel and keeps an outbound-only domain ready', async () => {
+    const failures: StubFailures = {};
+    const { owner, project } = await connectedDomain('broken-429-mail', failures);
+    await env.db
+      .update(emailDomainRoutes)
+      .set({ inbound_mode: 'none', inbound_status: 'disabled', outbound_status: 'ready' });
+    failures.sendingSubdomainsGet = {
+      status: 429,
+      message: 'rate limited',
+      response: () =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              throw new Error('cancel broke');
+            },
+          }),
+          { status: 429, headers: { 'Retry-After': '120' } },
+        ),
+    };
+    const before = (await env.db.select().from(emailDomainRoutes))[0];
+    const budget = readBudgetNamespace();
+
+    const res = await platformStatus(project.id, owner.jwt, budget.namespace);
+    expect(res.status).toBe(200);
+    expect(budget.calls.rateLimit).toBe(1);
+    const after = (await env.db.select().from(emailDomainRoutes))[0];
+    expect(after.outbound_status).toBe('ready');
+    expect(after.outbound_reason).toBe(before.outbound_reason);
+    expect(after.outbound_observed_at).toEqual(before.outbound_observed_at);
+  });
+
   it('leaves a probe with a customer credential uncapped', async () => {
     const { owner, project, stub, checkpoint } = await connectedDomain('customer-mail');
     const budget = readBudgetNamespace({ limit: 0 });

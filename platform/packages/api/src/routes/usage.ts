@@ -1,7 +1,12 @@
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
-import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
+import {
+  PlatformBusyError,
+  busyResponse,
+  readBoundedText,
+  readBudgetFor,
+} from '../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import { uploadPool } from '../concurrency.ts';
 import type { Db } from '../db.ts';
@@ -235,8 +240,10 @@ export function queryAnalyticsEngine(accountId: string, apiToken: string, query:
 
 /**
  * `queryAnalyticsEngine` for a user-triggered read: with a `budget`, it takes
- * one unit first and turns a Cloudflare 429 into `PlatformBusyError`. Without
- * one (background callers) the call is uncapped, as before.
+ * one unit first and turns a Cloudflare 429 into `PlatformBusyError`, except
+ * a documented rejection of this one query, which comes back as a 429 the
+ * caller handles like any HTTP error. Without one (background callers) the
+ * call is uncapped, as before.
  */
 async function budgetedAnalyticsQuery(
   accountId: string,
@@ -248,7 +255,7 @@ async function budgetedAnalyticsQuery(
     return queryAnalyticsEngine(accountId, apiToken, query);
   }
   await budget.spend(1);
-  return budget.checkResponse(await queryAnalyticsEngine(accountId, apiToken, query));
+  return budget.checkAnalyticsResponse(await queryAnalyticsEngine(accountId, apiToken, query));
 }
 
 async function queryProjectUsage(
@@ -729,35 +736,6 @@ function graphqlRateLimitKind(body: unknown): GraphqlErrorKind {
     return 'other';
   }
   return kinds.has('budget') ? 'budget' : 'too-large';
-}
-
-/** The body as text, or `undefined` when it is missing or larger than `maxBytes`. */
-async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
-  if (!reader) {
-    return undefined;
-  }
-  const chunks: Array<Uint8Array> = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
 }
 
 /** What a GraphQL 429 body says; `other` when it is too large or not JSON. */

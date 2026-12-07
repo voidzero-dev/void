@@ -19,7 +19,11 @@ import type {
   VisitTraffic,
 } from '../analytics/visit-queries.ts';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
-import { busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
+import {
+  analyticsEngineQueryLimit,
+  busyResponse,
+  readBudgetFor,
+} from '../cloudflare-read-budget.ts';
 import type { CachedBody } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import { getDomainsByProjectId } from '../db/domains.ts';
@@ -100,7 +104,13 @@ async function runVisitQuery(
     throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
   }
   if (response.status === 429) {
-    await response.body?.cancel();
+    // A documented rejection of this one query fails the read like any other
+    // Analytics Engine error. Any other 429 may be the token's limit. Reading
+    // the body never throws, so a broken body cannot hide a confirmed 429.
+    const queryLimit = await analyticsEngineQueryLimit(response);
+    if (queryLimit !== undefined) {
+      throw new AnalyticsUnavailableError(`Analytics Engine rejected the query: ${queryLimit}`);
+    }
     throw new AnalyticsRateLimitedError(
       parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
     );

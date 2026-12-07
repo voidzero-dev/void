@@ -590,6 +590,83 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(await res.json()).toEqual({ error: 'analytics unavailable' });
   });
 
+  it.each([
+    'Resource limit: Your query requires too much memory. Try simplifying the query or narrowing the time range.',
+    'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
+    'Resource limit: Too many queries queued for this account. Please try again later.',
+    'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.\n',
+  ])('fails only this read, blocking nothing, on the Analytics Engine 429 %j', async (message) => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    clock.advance(61_000);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response(message, { status: 429, headers: { 'Content-Type': 'text/plain' } }),
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(budget.calls.rateLimit).toBe(0);
+    const queries = mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '?range=7d', counter)).status).toBe(200);
+    expect(queries).toHaveLength(6);
+  });
+
+  it('blocks every capped read on an Analytics Engine 429 with any other body', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response('Resource limit: something new', {
+          status: 429,
+          headers: { 'Retry-After': '60' },
+        }),
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 60 });
+    expect(budget.calls.rateLimit).toBe(1);
+  });
+
+  it('still records a 429 whose body fails to read or cancel', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('body broke'));
+            },
+            cancel() {
+              throw new Error('cancel broke');
+            },
+          }),
+          { status: 429, headers: { 'Retry-After': '90' } },
+        ),
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 90 });
+    expect(budget.calls.rateLimit).toBe(1);
+  });
+
   it('makes no Cloudflare call when the counter fails', async () => {
     const { reader, project } = await setup();
     const budget = readBudgetNamespace({ throws: true });

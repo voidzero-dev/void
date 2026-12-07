@@ -282,7 +282,7 @@ export async function deploymentLogs(
   let response: Response;
   try {
     await budget.spend(1);
-    response = await budget.checkResponse(
+    response = await budget.checkAnalyticsResponse(
       await fetch(
         `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
         {

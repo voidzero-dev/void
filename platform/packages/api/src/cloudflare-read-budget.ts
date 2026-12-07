@@ -16,7 +16,10 @@
  *   own limit, so it blocks only GraphQL reads. The GraphQL endpoint also
  *   answers 429 for that and for too-large queries, so its responses go
  *   through `checkGraphqlResponse` (`routes/usage.ts`), which reads the body
- *   first, instead of `checkResponse`.
+ *   first, instead of `checkResponse`. Analytics Engine SQL also answers 429
+ *   when it rejects one query (memory, time, result size, its own queue), so
+ *   its responses go through `checkAnalyticsResponse`, which reads the body
+ *   first too.
  * - Deploy, rollback, provisioning, write, cron, Durable Object alarm, queue
  *   and scan paths must never take it. A refused deploy is worse than a
  *   rate-limited one.
@@ -98,10 +101,17 @@ export interface ReadBudget {
    */
   graphqlRateLimited(retryAfterSeconds?: number): Promise<ReadRateLimited>;
   /**
-   * Returns `response` unless it is a 429. A 429's body is discarded, the
-   * block is recorded, and `PlatformBusyError` is thrown.
+   * Returns `response` unless it is a 429. A 429 records the block and throws
+   * `PlatformBusyError`; its body is discarded.
    */
   checkResponse(response: Response): Promise<Response>;
+  /**
+   * `checkResponse` for Analytics Engine SQL. A 429 whose body is a
+   * documented rejection of this one query blocks nothing: a 429 carrying
+   * that message comes back, so the caller fails this read as it fails any
+   * HTTP error. Any other 429 blocks every capped read and throws.
+   */
+  checkAnalyticsResponse(response: Response): Promise<Response>;
   /** Cache a JSON body under `cacheKey`. Runs after the response when it can. */
   store(cacheKey: string, body: unknown): Promise<void>;
 }
@@ -146,6 +156,83 @@ export function busyResponse(context: Context, retryAfterSeconds: number): Respo
     'Retry-After': String(body.retryAfterSeconds),
     'Cache-Control': 'no-store',
   });
+}
+
+/** Cancels a body nobody will read. Best effort: a failed cancel changes nothing. */
+export async function discardBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The stream is already errored or locked; there is nothing left to free.
+  }
+}
+
+/** The body as text, or `undefined` when it is missing or larger than `maxBytes`. */
+export async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
+  if (!reader) {
+    return undefined;
+  }
+  const chunks: Array<Uint8Array> = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Analytics Engine SQL 429 bodies (plain text) that reject one query, not
+ * the token, compared exactly:
+ * https://developers.cloudflare.com/api/resources/analytics_engine/subresources/sql/methods/query/
+ * The queue message is Analytics Engine's own per-account concurrency limit.
+ * It clears as queries finish and says nothing about the token's call limit,
+ * so it fails the read like the documented 503 "Query timed out waiting in
+ * queue" already does.
+ */
+const ANALYTICS_ENGINE_QUERY_LIMIT_MESSAGES: ReadonlySet<string> = new Set([
+  'Resource limit: Your query requires too much memory. Try simplifying the query or narrowing the time range.',
+  'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
+  'Resource limit: Too many queries queued for this account. Please try again later.',
+  'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.',
+]);
+/** An Analytics Engine error body is one short line; a larger 429 body is not read. */
+const ANALYTICS_ENGINE_ERROR_BODY_MAX_BYTES = 16 * 1024;
+
+/**
+ * Reads an Analytics Engine 429 body. Returns its message when it is a
+ * documented rejection of this one query, else `undefined` (any other,
+ * too large or unreadable body). Never throws.
+ */
+export async function analyticsEngineQueryLimit(response: Response): Promise<string | undefined> {
+  let text: string | undefined;
+  try {
+    text = await readBoundedText(response, ANALYTICS_ENGINE_ERROR_BODY_MAX_BYTES);
+  } catch {
+    return undefined;
+  }
+  const message = text?.trim();
+  return message !== undefined && ANALYTICS_ENGINE_QUERY_LIMIT_MESSAGES.has(message)
+    ? message
+    : undefined;
 }
 
 /** The read-budget RPC methods of `SandboxConcurrencyCounter`. Results are plain data. */
@@ -366,6 +453,20 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
       : { retryAfterSeconds: result.retryAfterSeconds };
   }
 
+  /**
+   * A confirmed 429: records the block, then throws. The body is discarded
+   * without waiting, so a body that fails to cancel cannot lose the block.
+   */
+  async function blockOnRateLimit(response: Response): Promise<never> {
+    const retryAfter = parseRetryAfter(
+      response.headers.get('Retry-After'),
+      DEFAULT_RATE_LIMIT_SECONDS,
+    );
+    void discardBody(response);
+    const result = await recordBlock('all', retryAfter);
+    throw new PlatformBusyError(result.retryAfterSeconds);
+  }
+
   return {
     begin,
     rateLimited: async (retryAfterSeconds, cacheKey) =>
@@ -381,13 +482,21 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
       if (response.status !== 429) {
         return response;
       }
-      const retryAfter = parseRetryAfter(
-        response.headers.get('Retry-After'),
-        DEFAULT_RATE_LIMIT_SECONDS,
-      );
-      await response.body?.cancel();
-      const result = await recordBlock('all', retryAfter);
-      throw new PlatformBusyError(result.retryAfterSeconds);
+      return blockOnRateLimit(response);
+    },
+    async checkAnalyticsResponse(response) {
+      if (response.status !== 429) {
+        return response;
+      }
+      const message = await analyticsEngineQueryLimit(response);
+      if (message === undefined) {
+        return blockOnRateLimit(response);
+      }
+      console.warn(`[cf-read-budget] Analytics Engine rejected one query: ${message}`);
+      return new Response(message, {
+        status: 429,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     },
     async store(cacheKey, body) {
       if (bypass) {
