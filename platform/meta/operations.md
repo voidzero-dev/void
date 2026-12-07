@@ -145,7 +145,7 @@ The API and proxy share their JWT signing configuration. Change it as a coordina
 
 Enable `capabilities.flagship` in the self-host deployment configuration to publish readiness in both the API and proxy. For a repository deployment, set `flagship` to `true` in both Workers' `PLATFORM_CAPABILITIES` JSON for the selected environment. Both Workers default to off. Grant the runtime account token Flagship Read, Write, and Evaluate. [Cloudflare token permissions](https://developers.cloudflare.com/flagship/api-tokens/)
 
-After provisioning the first Flagship app or recording a Flagship cleanup job, keep the API runtime on a version that understands the `flagship` resource type until those rows and jobs are gone. Worker rollbacks and flagless deploys keep the project's Flagship app and its settings. Project teardown can delete it with readiness off.
+After provisioning the first Flagship app or recording a Flagship cleanup job, keep the API runtime on a version that understands the `flagship` resource type until those rows and jobs are gone. Worker rollbacks and flagless deploys keep the project's Flagship app and its settings. Turning off the capability blocks new flag writes. Project teardown can still delete the app.
 
 ## GitHub Deployment Integration
 

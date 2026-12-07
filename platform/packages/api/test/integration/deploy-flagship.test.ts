@@ -248,12 +248,16 @@ describe('Flagship managed deploys', () => {
     const test = await fixture();
     let created: { id: string; name: string } | undefined;
     const provider = mockFlagship(
-      async (_url, init) => {
+      async (url, init) => {
         if ((init?.method ?? 'GET') === 'GET') {
-          return cfSuccess([
-            { id: 'other-project', name: 'other-project-flags' },
-            ...(created ? [created] : []),
-          ]);
+          if (new URL(url).searchParams.get('cursor') === 'next+/=') {
+            return cfSuccess([created]);
+          }
+          return Response.json({
+            success: true,
+            result: [{ id: 'other-project', name: 'other-project-flags' }],
+            result_info: { cursor: created ? 'next+/=' : null },
+          });
         }
         expect(init?.method).toBe('POST');
         expect(created).toBeUndefined();
@@ -284,7 +288,7 @@ describe('Flagship managed deploys', () => {
     const operations = provider.mock.calls.filter(([url]) => String(url).includes('/flagship/'));
     expect(
       operations.map(([, init]) => (init as RequestInit | undefined)?.method ?? 'GET'),
-    ).toEqual(['GET', 'POST', 'GET']);
+    ).toEqual(['GET', 'POST', 'GET', 'GET']);
     const uploads = await uploadedBindings(provider);
     expect(uploads).toHaveLength(2);
     for (const bindings of uploads) {
@@ -293,21 +297,24 @@ describe('Flagship managed deploys', () => {
   });
 });
 
-it('Flagship stops on duplicate exact app names', async () => {
+it('Flagship stops on duplicate exact app names across pages', async () => {
   const test = await fixture();
   const name = test.project.id.replaceAll('_', '-') + '-flags';
-  const provider = mockFlagship(() =>
-    cfSuccess([
-      { id: APP_ID, name },
-      { id: 'duplicate', name },
-    ]),
+  const provider = mockFlagship((url) =>
+    new URL(url).searchParams.has('cursor')
+      ? cfSuccess([{ id: 'duplicate', name }])
+      : Response.json({
+          success: true,
+          result: [{ id: APP_ID, name }],
+          result_info: { cursor: 'next' },
+        }),
   );
   const response = await deploy(test, FLAGSHIP);
   expect(await response.text()).toContain('Multiple Flagship apps');
   expect(await getProjectResources(env.db, test.project.id)).toEqual([]);
   expect(
     provider.mock.calls.filter(([url]) => String(url).includes('/flagship/apps')),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
   expect(provider.mock.calls.some(([, init]) => init?.body instanceof FormData)).toBe(false);
 });
 
@@ -450,6 +457,18 @@ it('Flagship resolver alone distinguishes no app from unknown or unauthorized bi
 });
 
 describe('Flagship name and write authorization', () => {
+  it('refuses to update a provisioned flag when Flagship is disabled', async () => {
+    const { project, jwt } = await fixture();
+    await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
+    const provider = mockCfApi();
+    const response = await request(`/projects/${project.id}/flags/probe`, jwt, 'PUT', {
+      value: true,
+    });
+    expect(response.status).toBe(501);
+    expect(await response.json()).toMatchObject({ capability: 'flagship' });
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'Flagship active deployment blocks FLAGS secret before storage and provider, provider refusal %s',
     async (refuses) => {
@@ -483,9 +502,9 @@ describe('Flagship name and write authorization', () => {
     const provider = mockCfApi();
     const path = `/projects/${test.project.id}/flags/probe`;
     const outsider = await createTestUser(env.db);
-    const denied = await request(path, outsider.jwt, 'PUT', { value: true });
+    const denied = await request(path, outsider.jwt, 'PUT', { value: true }, withFlagship());
     expect(denied.status).toBe(403);
-    const missing = await request(path, test.jwt, 'PUT', { value: true });
+    const missing = await request(path, test.jwt, 'PUT', { value: true }, withFlagship());
     expect(missing.status).toBe(404);
     expect(await missing.text()).toContain('provision the app');
     expect(provider).not.toHaveBeenCalled();
@@ -513,15 +532,21 @@ describe('Flagship name and write authorization', () => {
       return cfSuccess({ ...body, type: 'boolean' });
     });
 
-    const blocked = await request(path, jwt, 'PUT', { value: true });
+    const blocked = await request(path, jwt, 'PUT', { value: true }, withFlagship());
     expect(blocked.status).toBe(409);
     expect(await blocked.json()).toMatchObject({ deployment: pending.id });
     expect(provider).not.toHaveBeenCalled();
 
     await updateDeploymentStatus(env.db, pending.id, 'failed');
-    expect((await request(path, jwt, 'PUT', { value: 'true' })).status).toBe(400);
+    expect((await request(path, jwt, 'PUT', { value: 'true' }, withFlagship())).status).toBe(400);
     expect(provider).not.toHaveBeenCalled();
-    const success = await request(path, jwt, 'PUT', { value: true, appId: 'ignored-app' });
+    const success = await request(
+      path,
+      jwt,
+      'PUT',
+      { value: true, appId: 'ignored-app' },
+      withFlagship(),
+    );
     expect(success.status).toBe(200);
     expect(await success.json()).toEqual({ ok: true, key: 'probe', value: true });
     expect(provider).toHaveBeenCalledTimes(2);
@@ -553,9 +578,13 @@ describe('Flagship name and write authorization', () => {
       return cfSuccess({ ...updated, type: 'boolean' });
     });
 
-    const response = await request('/projects/' + project.id + '/flags/probe', jwt, 'PUT', {
-      value: true,
-    });
+    const response = await request(
+      '/projects/' + project.id + '/flags/probe',
+      jwt,
+      'PUT',
+      { value: true },
+      withFlagship(),
+    );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, key: 'probe', value: true });
     expect(provider).toHaveBeenCalledTimes(2);

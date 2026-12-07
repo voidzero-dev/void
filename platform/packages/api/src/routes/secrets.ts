@@ -8,6 +8,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { capabilityMiddleware } from '../capabilities.ts';
 import {
   DEFAULT_DISPATCH_NAMESPACE,
   MAX_SECRET_NAME_LENGTH,
@@ -157,7 +158,7 @@ const app = new Hono<ApiEnv>()
     });
   })
 
-  .put('/:id/flags/:key', async (context) => {
+  .put('/:id/flags/:key', capabilityMiddleware('flagship'), async (context) => {
     const key = context.req.param('key');
     const body: unknown = await context.req.json().catch(() => null);
     if (!isFlagshipFlagKey(key) || !isRecord(body) || typeof body.value !== 'boolean') {

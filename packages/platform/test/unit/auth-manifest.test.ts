@@ -51,7 +51,7 @@ describe('configurable authentication deployment manifests', () => {
   });
 });
 
-describe('security audits deployment manifests', () => {
+describe('optional capabilities in deployment manifests', () => {
   const input = {
     application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
     displayName: 'Team',
@@ -61,7 +61,7 @@ describe('security audits deployment manifests', () => {
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Exercise the JSON representation read by the parser.
     parsePlatformDeploymentManifest(JSON.parse(JSON.stringify(manifest)));
 
-  it('reads a missing capability as off and needs schema version 7 to turn it on', () => {
+  it('reads missing security audits as off and needs schema version 7 to turn them on', () => {
     const off = createPlatformDeploymentManifest(input);
     expect(off.schemaVersion).toBe(1);
     const { securityAudits: _, ...olderCapabilities } = off.capabilities;
@@ -75,5 +75,24 @@ describe('security audits deployment manifests', () => {
     expect(roundTrip(on)).toEqual(on);
     expect(() => roundTrip({ ...on, schemaVersion: 1 })).toThrow('schema version 7');
     expect(() => roundTrip({ ...off, schemaVersion: 7 })).toThrow('schema version 7');
+  });
+
+  it.each([false, true])('version-gates Flagship with security audits %s', (securityAudits) => {
+    const settings = { ...input, storageLocationHint: 'weur' } as const;
+    const off = createPlatformDeploymentManifest({ ...settings, capabilities: { securityAudits } });
+    expect(off.schemaVersion).toBe(securityAudits ? 7 : 6);
+    const { flagship: _flagship, ...olderCapabilities } = off.capabilities;
+    expect(roundTrip({ ...off, capabilities: olderCapabilities })).toEqual(off);
+
+    const on = createPlatformDeploymentManifest({
+      ...settings,
+      capabilities: { flagship: true, securityAudits },
+    });
+    expect(on.schemaVersion).toBe(8);
+    expect(roundTrip(on)).toEqual(on);
+    expect(() => roundTrip({ ...on, schemaVersion: off.schemaVersion })).toThrow(
+      'schema version 8',
+    );
+    expect(() => roundTrip({ ...off, schemaVersion: 8 })).toThrow('schema version 8');
   });
 });

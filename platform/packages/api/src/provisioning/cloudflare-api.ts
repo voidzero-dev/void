@@ -7,6 +7,7 @@ type CfApiResult<T> = Readonly<{
   success: boolean;
   errors: ReadonlyArray<{ code: number; message: string }>;
   result: T;
+  result_info?: { cursor?: string | null };
 }>;
 
 /**
@@ -37,6 +38,15 @@ export class InvalidHyperdriveConnectionStringError extends Error {
 }
 
 export async function cfFetch<T>(url: string, apiToken: string, init?: RequestInit): Promise<T> {
+  const { result } = await cfFetchEnvelope<T>(url, apiToken, init);
+  return result;
+}
+
+async function cfFetchEnvelope<T>(
+  url: string,
+  apiToken: string,
+  init?: RequestInit,
+): Promise<CfApiResult<T>> {
   const deadline = new AbortController();
   const method = init?.method ?? 'GET';
   const pathname = new URL(url).pathname;
@@ -76,7 +86,7 @@ export async function cfFetch<T>(url: string, apiToken: string, init?: RequestIn
         json.errors.map((error) => error.code),
       );
     }
-    return json.result;
+    return json;
   } catch (error) {
     if (deadline.signal.aborted && !init?.signal?.aborted) {
       throw deadline.signal.reason;
@@ -153,14 +163,31 @@ export async function ensureFlagshipApp(
   name: string,
 ): Promise<{ id: string; created: boolean }> {
   const url = flagshipAppsUrl(accountId);
-  const apps = await cfFetch<ReadonlyArray<FlagshipApp>>(url, apiToken);
-  const matching = apps.filter((app) => app.name === name);
-  if (matching.length > 1) {
-    throw new Error(
-      `Multiple Flagship apps are named "${name}". Resolve the duplicates before deploying again.`,
-    );
+  const pageUrl = new URL(url);
+  const seenCursors = new Set<string>();
+  let found: FlagshipApp | undefined;
+  while (true) {
+    const page = await cfFetchEnvelope<ReadonlyArray<FlagshipApp>>(pageUrl.href, apiToken);
+    for (const app of page.result) {
+      if (app.name === name) {
+        if (found) {
+          throw new Error(
+            `Multiple Flagship apps are named "${name}". Resolve the duplicates before deploying again.`,
+          );
+        }
+        found = app;
+      }
+    }
+    const cursor = page.result_info?.cursor;
+    if (!cursor) {
+      break;
+    }
+    if (seenCursors.has(cursor)) {
+      throw new Error('Cloudflare returned a repeated cursor when listing Flagship apps.');
+    }
+    seenCursors.add(cursor);
+    pageUrl.searchParams.set('cursor', cursor);
   }
-  const found = matching[0];
   const app =
     found ??
     (await cfFetch<FlagshipApp>(url, apiToken, {
