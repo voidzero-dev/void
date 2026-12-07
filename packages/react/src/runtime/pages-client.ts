@@ -22,6 +22,7 @@ import {
   idleNavigationState,
   isAbortError,
   isCallSiteActionError,
+  navigationPendingPath,
   refreshPage,
   pageBoundarySlots,
   showTerminalPageError,
@@ -42,12 +43,12 @@ import type { RouteUrlInput } from 'void/routes';
 import { setActionRouter } from './action.ts';
 import {
   ErrorsContext,
-  NavigationContext,
-  RouterNavigationContext,
+  NavigationStoreContext,
   ParamsContext,
   RouterContext,
   SharedContext,
 } from './context.ts';
+import type { NavigationStore } from './context.ts';
 import { DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { PageErrorBoundary } from './PageErrorBoundary.tsx';
 
@@ -244,6 +245,70 @@ function navigationForResource(resource: PageNavigationResource): NavigationStat
       method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
         ? method
         : 'GET',
+  };
+}
+
+const hydrationNavigation = idleNavigationState();
+
+function createNavigationStore(initial: NavigationState): NavigationStore & {
+  set(navigation: NavigationState): void;
+} {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
+  const pendingListeners = new Map<
+    string,
+    { listeners: Set<() => void>; subscribe: (listener: () => void) => () => void }
+  >();
+  const notifyPending = (path: string | undefined) => {
+    if (path !== undefined) {
+      for (const listener of pendingListeners.get(path)?.listeners ?? []) {
+        listener();
+      }
+    }
+  };
+  return {
+    getSnapshot: () => snapshot,
+    getServerSnapshot: () => (snapshot.state === 'idle' ? snapshot : hydrationNavigation),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    subscribePending(path) {
+      let entry = pendingListeners.get(path);
+      if (!entry) {
+        const pathListeners = new Set<() => void>();
+        const created = {
+          listeners: pathListeners,
+          subscribe: (listener: () => void) => {
+            pathListeners.add(listener);
+            return () => {
+              pathListeners.delete(listener);
+              if (pathListeners.size === 0 && pendingListeners.get(path) === created) {
+                pendingListeners.delete(path);
+              }
+            };
+          },
+        };
+        pendingListeners.set(path, created);
+        entry = created;
+      }
+      return entry.subscribe;
+    },
+    set(navigation) {
+      if (navigation === snapshot) {
+        return;
+      }
+      const previousPath = navigationPendingPath(snapshot);
+      snapshot = navigation;
+      for (const listener of listeners) {
+        listener();
+      }
+      const nextPath = navigationPendingPath(navigation);
+      notifyPending(previousPath);
+      if (nextPath !== previousPath) {
+        notifyPending(nextPath);
+      }
+    },
   };
 }
 
@@ -803,6 +868,11 @@ function App({
     };
   }, [isTransitionPending, lastNavigation, state.navigation]);
 
+  const [navigationState] = useState(() => createNavigationStore(navigationValue));
+  useLayoutEffect(() => {
+    navigationState.set(navigationValue);
+  }, [navigationState, navigationValue]);
+
   const onRouteFailure = useCallback((url: string) => engine.flush(url), [engine]);
 
   const routerValue = useMemo(
@@ -817,26 +887,22 @@ function App({
     RouterContext.Provider,
     { value: routerValue },
     React.createElement(
-      NavigationContext.Provider,
-      { value: navigationValue },
+      NavigationStoreContext.Provider,
+      { value: navigationState },
       React.createElement(
-        RouterNavigationContext.Provider,
-        { value: navigationValue },
-        React.createElement(
-          Suspense,
-          {
-            fallback:
-              NavigationFallback && state.pendingId !== null
-                ? React.createElement(NavigationFallback, { initialPageData })
-                : null,
-          },
-          React.createElement(RouteResource, {
-            resource: state.resource,
-            onCommit: finishNavigation,
-            config,
-            onFailure: onRouteFailure,
-          }),
-        ),
+        Suspense,
+        {
+          fallback:
+            NavigationFallback && state.pendingId !== null
+              ? React.createElement(NavigationFallback, { initialPageData })
+              : null,
+        },
+        React.createElement(RouteResource, {
+          resource: state.resource,
+          onCommit: finishNavigation,
+          config,
+          onFailure: onRouteFailure,
+        }),
       ),
     ),
   );

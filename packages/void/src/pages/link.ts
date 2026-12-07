@@ -201,6 +201,21 @@ let lastDestination: URL | undefined;
 let lastDestinationPath = '';
 let lastDestinationKey = '';
 
+/**
+ * The destination path of a loading or submitting visit, which a Link's `pendingPath` must
+ * equal for it to be pending. Stores use it to notify only the Links a visit can change.
+ */
+export function navigationPendingPath(
+  navigation: NavigationState | null | undefined,
+): string | undefined {
+  const destination = navigation?.location;
+  if (!destination || navigation.state === 'idle') {
+    return undefined;
+  }
+  readDestination(destination);
+  return lastDestinationPath;
+}
+
 /** Reads a visit's destination once while every Link checks whether it is pending. */
 function readDestination(destination: URL): void {
   if (destination !== lastDestination) {
@@ -242,6 +257,11 @@ export type LinkStatusMatch = {
   readonly active: boolean;
   /** Parses the link at most once, so adapters can call it for every navigation update. */
   pending(navigation: NavigationState | null | undefined): boolean;
+  /**
+   * The path a visit's destination must have, as `navigationPendingPath()` reads it, for the
+   * link to be pending. Undefined when the link is never pending.
+   */
+  readonly pendingPath?: string;
 };
 
 const UNMATCHED: LinkStatusMatch = {
@@ -275,6 +295,7 @@ export function matchResolvedLink(
   return {
     current: active === 'current',
     active: active !== undefined,
+    pendingPath: linkPath,
     pending(navigation) {
       const destination = navigation?.location;
       if (!destination || navigation.state === 'idle' || navigation.method !== link.method) {

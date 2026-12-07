@@ -7,6 +7,8 @@ import {
   isLinkActive,
   isLinkPending,
   linkStatusAttributes,
+  matchResolvedLink,
+  navigationPendingPath,
 } from '../../src/pages/client.ts';
 import type { NavigationMethod, VoidRouter } from '../../src/pages/client.ts';
 import {
@@ -456,6 +458,25 @@ describe('root-relative link matching', () => {
         }
       }
     }
+  });
+
+  it('exposes the destination path a pending link needs', () => {
+    const router = createSsrRouter('/posts', {}, origin);
+    for (const href of hrefs.filter((href) => !href.startsWith('//'))) {
+      const navigation = {
+        state: 'loading',
+        location: new URL(href, origin),
+        method: 'GET',
+      } as const;
+      const match = matchResolvedLink(router, resolveLink({ href }));
+      expect(match.pendingPath, href).toBe(navigationPendingPath(navigation));
+      expect(match.pending(navigation), href).toBe(true);
+    }
+    expect(matchResolvedLink(router, resolveLink({ href: '//other.test/posts' })).pendingPath).toBe(
+      undefined,
+    );
+    expect(matchResolvedLink(null, resolveLink({ href: '/posts' })).pendingPath).toBe(undefined);
+    expect(navigationPendingPath(idleNavigationState())).toBe(undefined);
   });
 });
 
