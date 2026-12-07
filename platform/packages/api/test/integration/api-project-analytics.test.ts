@@ -10,6 +10,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import app from '../../src/index.ts';
+import { VISIT_QUERIES_TIMEOUT_MS } from '../../src/routes/project-analytics.ts';
 import { projectAnalyticsOffKey } from '../../src/routing-records.ts';
 import { domains, projectMembers, projects } from '../../src/schema.ts';
 import {
@@ -572,6 +573,72 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(res.status).toBe(503);
     expect(calls).toBeGreaterThan(0);
     expect(calls).toBeLessThan(6);
+  });
+
+  it('records a 429 and answers at once, aborting a sibling query that never answers', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const siblings: Array<AbortSignal | undefined> = [];
+    let calls = 0;
+    mockCfApi({
+      analyticsQuery: async (_url, init) => {
+        calls++;
+        if (calls > 1) {
+          // Never answers, even when aborted.
+          siblings.push(init?.signal ?? undefined);
+          return new Promise<Response>(() => {});
+        }
+        await vi.waitFor(() => {
+          expect(siblings).toHaveLength(2);
+        });
+        return new Response('slow down', { status: 429, headers: { 'Retry-After': '60' } });
+      },
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 60 });
+    expect(budget.calls.rateLimit).toBe(1);
+    expect(calls).toBe(3);
+    expect(siblings.every((signal) => signal?.aborted === true)).toBe(true);
+  });
+
+  it('answers analytics unavailable when the queries miss the deadline', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
+    );
+    const signals: Array<AbortSignal | undefined> = [];
+    mockCfApi({
+      analyticsQuery: async (_url, init) => {
+        signals.push(init?.signal ?? undefined);
+        if (signals.length === 3) {
+          deadline.abort();
+        }
+        return new Promise<Response>(() => {});
+      },
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(budget.calls.rateLimit).toBe(0);
+    expect(signals).toHaveLength(3);
+    expect(signals.every((signal) => signal?.aborted === true)).toBe(true);
+    // Like any failed read, its refresh lease runs out on its own.
+    const held = await getAnalytics(project.id, reader.jwt, '', counter);
+    expect(held.status).toBe(503);
+    expect(await held.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 5 });
+    expect(signals).toHaveLength(3);
   });
 
   it('keeps answering analytics unavailable, not stale, when Analytics Engine fails', async () => {

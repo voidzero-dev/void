@@ -40,6 +40,13 @@ const DEFAULT_RANGE: VisitRangeId = '7d';
 const DEFAULT_TRAFFIC: VisitTraffic = 'human';
 const MAX_PATH_BYTES = 1024;
 const QUERY_CONCURRENCY = 3;
+/**
+ * The bound for one visit read: all its queries, fetches and body reads. A
+ * healthy read takes a few seconds. It stays under the 30 s refresh lease
+ * (`REFRESH_LEASE_MS`), so a stalled read gives up before a second caller may
+ * start refreshing the same report.
+ */
+export const VISIT_QUERIES_TIMEOUT_MS = 25_000;
 const KV_RETRY_DELAYS_MS = [100, 400];
 
 type BadParam = Readonly<{ error: string; message: string }>;
@@ -96,10 +103,11 @@ class AnalyticsRateLimitedError extends Error {
 async function runVisitQuery(
   env: ApiEnv['Bindings'],
   sql: string,
+  signal: AbortSignal,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   let response: Response;
   try {
-    response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql);
+    response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, signal);
   } catch (error) {
     throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
   }
@@ -138,38 +146,75 @@ async function runVisitQuery(
 /**
  * Runs the queries three at a time. The first error stops every query not yet
  * started, so a 429 does not spend more calls on a blocked token.
+ *
+ * A token 429 ends the set at once: the queries still running are aborted and
+ * the error is thrown without waiting for them, so the route records the
+ * block and answers stale or busy right away. Other errors wait for the
+ * running queries, so a 429 among them still wins and the stale copy is
+ * served. `VISIT_QUERIES_TIMEOUT_MS` bounds the whole set (fetches and body
+ * reads); past it the queries are aborted and the read fails as unavailable.
  */
 async function runVisitQueries(
   env: ApiEnv['Bindings'],
   queries: ReadonlyArray<VisitQuery>,
 ): Promise<Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>> {
   const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
+  const controller = new AbortController();
   let next = 0;
   let failed = false;
   let firstError: unknown;
-  let rateLimit: AnalyticsRateLimitedError | undefined;
+  let stopError: unknown;
+  let stopWith!: (error: unknown) => void;
+  const stopped = new Promise<never>((_, reject) => {
+    stopWith = reject;
+  });
+  // Ends the set now: no new query starts and the running ones are aborted.
+  const stop = (error: unknown) => {
+    if (stopError === undefined) {
+      stopError = error;
+    }
+    failed = true;
+    stopWith(error);
+    controller.abort();
+  };
   async function worker(): Promise<void> {
     while (!failed && next < queries.length) {
       const query = queries[next++];
       try {
-        results.set(query.name, await runVisitQuery(env, query.sql));
+        results.set(query.name, await runVisitQuery(env, query.sql, controller.signal));
       } catch (error) {
+        if (error instanceof AnalyticsRateLimitedError) {
+          stop(error);
+          return;
+        }
         if (!failed) {
           firstError = error;
         }
         failed = true;
-        if (error instanceof AnalyticsRateLimitedError) {
-          rateLimit ??= error;
-        }
       }
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(QUERY_CONCURRENCY, queries.length) }, async () => worker()),
-  );
+  const deadline = AbortSignal.timeout(VISIT_QUERIES_TIMEOUT_MS);
+  const onDeadline = () => {
+    stop(
+      new AnalyticsUnavailableError(
+        `Analytics Engine queries did not finish within ${VISIT_QUERIES_TIMEOUT_MS / 1000} s`,
+      ),
+    );
+  };
+  deadline.addEventListener('abort', onDeadline, { once: true });
+  try {
+    await Promise.race([
+      Promise.all(
+        Array.from({ length: Math.min(QUERY_CONCURRENCY, queries.length) }, async () => worker()),
+      ),
+      stopped,
+    ]);
+  } finally {
+    deadline.removeEventListener('abort', onDeadline);
+  }
   if (failed) {
-    // A 429 wins over other errors so the stale copy can be served.
-    throw rateLimit ?? firstError;
+    throw stopError ?? firstError;
   }
   return results;
 }

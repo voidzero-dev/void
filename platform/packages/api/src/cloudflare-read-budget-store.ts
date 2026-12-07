@@ -49,12 +49,12 @@ const MAX_CACHE_KEY_LENGTH = 128;
 
 /**
  * How long a granted cache miss holds its key. Storing the result ends it
- * sooner. The Analytics Engine fetch has no client timeout of its own, so
- * this uses the platform's bound for one Cloudflare read (the D1 request
- * timeout, 30 s): a visit read is two rounds of three queries and normally
- * stores within a few seconds. A read that fails without a 429 is not
- * reported, so its lease runs out here. A read slower than this lets one more
- * caller refresh the key, so at most one refresh starts per key per 30 s.
+ * sooner. It uses the platform's bound for one Cloudflare read (the D1
+ * request timeout, 30 s): a visit read is two rounds of three queries and
+ * normally stores within a few seconds, and it gives up after 25 s
+ * (`VISIT_QUERIES_TIMEOUT_MS` in `routes/project-analytics.ts`), before its
+ * lease ends. A read that fails without a 429 is not reported, so its lease
+ * runs out here. At most one refresh starts per key per 30 s.
  */
 export const REFRESH_LEASE_MS = 30_000;
 /**

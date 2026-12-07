@@ -227,7 +227,13 @@ function getRequestsDataset(env: { REQUESTS_DATASET?: string; PLATFORM_ENV?: str
   return env.PLATFORM_ENV === 'staging' ? 'void_requests_staging' : 'void_requests';
 }
 
-export function queryAnalyticsEngine(accountId: string, apiToken: string, query: string) {
+/** `signal` aborts the request and its body read; callers without one are unchanged. */
+export function queryAnalyticsEngine(
+  accountId: string,
+  apiToken: string,
+  query: string,
+  signal?: AbortSignal,
+) {
   return fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`, {
     method: 'POST',
     headers: {
@@ -235,6 +241,7 @@ export function queryAnalyticsEngine(accountId: string, apiToken: string, query:
       'Content-Type': 'text/plain',
     },
     body: query,
+    signal,
   });
 }
 
