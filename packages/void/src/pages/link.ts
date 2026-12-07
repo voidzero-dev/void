@@ -139,12 +139,16 @@ type ActiveMatch = 'current' | 'ancestor' | undefined;
  * segment, except for `/`, comparing only the path, but only an exact match is
  * current (`aria-current`).
  */
-function matchActive(current: URL, target: URL, match: LinkActiveMatch): ActiveMatch {
-  const currentPath = decodePagePath(current.pathname);
-  const linkPath = decodePagePath(target.pathname);
+function matchActive(
+  current: URL,
+  linkPath: string,
+  target: () => URL,
+  match: LinkActiveMatch,
+): ActiveMatch {
+  const currentPath = currentPagePath(current);
   if (linkPath === currentPath) {
     // A link that only changes the query, such as pagination, leads to another page.
-    return hasQueryParams(current.searchParams, target.searchParams) ? 'current' : undefined;
+    return hasQueryParams(current.searchParams, target().searchParams) ? 'current' : undefined;
   }
 
   if (match === 'prefix' && linkPath !== '/') {
@@ -155,28 +159,55 @@ function matchActive(current: URL, target: URL, match: LinkActiveMatch): ActiveM
   }
 }
 
+let lastCurrentUrl: URL | undefined;
+let lastCurrentPath = '';
+
+/** Decodes the current path once while Links share the router's current URL. */
+function currentPagePath(current: URL): string {
+  if (current !== lastCurrentUrl) {
+    lastCurrentPath = decodePagePath(current.pathname);
+    lastCurrentUrl = current;
+  }
+  return lastCurrentPath;
+}
+
+/**
+ * A root-relative path that URL parsing keeps as written: it doesn't start with `//`,
+ * and has no dot segments, escapes or characters the parser encodes. Such a link is
+ * same-origin, and its path compares without parsing the href.
+ */
+const PLAIN_PATH = /^(?!\/\/)(?:\/(?!\.\.?(?:\/|$))[\w\-.~!$&'()*+,;=:@]*)+$/;
+
+function plainPath(href: string): string | undefined {
+  const query = href.indexOf('?');
+  const hash = href.indexOf('#');
+  const end = query === -1 || (hash !== -1 && hash < query) ? hash : query;
+  const path = end === -1 ? href : href.slice(0, end);
+  return PLAIN_PATH.test(path) ? path : undefined;
+}
+
 /**
  * Matches a visit that is loading the link's destination: the visit uses the link's
  * method and goes to its path, query and hash. Unlike active links, the whole query and
  * the hash count, so `?tab=open` isn't pending during a visit to `?tab=open&page=2`.
  * Every link to the destination is pending, not only the one that was clicked.
  */
-function matchPending(
-  navigation: NavigationState | null | undefined,
-  method: NavigationMethod,
-  target: URL,
-): boolean {
-  const destination = navigation?.location;
-  return Boolean(
-    destination &&
-    navigation.state !== 'idle' &&
-    navigation.method === method &&
-    target.host === destination.host &&
-    target.protocol === destination.protocol &&
-    decodePagePath(target.pathname) === decodePagePath(destination.pathname) &&
-    target.search === destination.search &&
-    target.hash === destination.hash,
-  );
+function pendingKey(url: URL, path = decodePagePath(url.pathname)): string {
+  // Decoded paths keep `?` and `#` escaped, so the joined parts compare like each part.
+  return `${url.protocol}//${url.host}${path}${url.search}${url.hash}`;
+}
+
+let lastDestination: URL | undefined;
+let lastDestinationPath = '';
+let lastDestinationKey = '';
+
+/** Reads a visit's destination once while every Link checks whether it is pending. */
+function readDestination(destination: URL): void {
+  if (destination !== lastDestination) {
+    lastDestinationPath = decodePagePath(destination.pathname);
+    lastDestinationKey = pendingKey(destination, lastDestinationPath);
+    lastDestination = destination;
+  }
 }
 
 /** Reads the same current, active and pending state used by a Link with these props. */
@@ -209,11 +240,15 @@ export function getResolvedLinkStatus(
 export type LinkStatusMatch = {
   readonly current: boolean;
   readonly active: boolean;
-  /** Matches without parsing URLs, so adapters can call it for every navigation update. */
+  /** Parses the link at most once, so adapters can call it for every navigation update. */
   pending(navigation: NavigationState | null | undefined): boolean;
 };
 
-const NEVER_PENDING = () => false;
+const UNMATCHED: LinkStatusMatch = {
+  current: false,
+  active: false,
+  pending: () => false,
+};
 
 /** Resolves the link against the current page once, for adapters that track pending separately. */
 export function matchResolvedLink(
@@ -222,15 +257,37 @@ export function matchResolvedLink(
   match: LinkActiveMatch = 'exact',
 ): LinkStatusMatch {
   const current = router ? currentRouterUrl(router) : undefined;
-  const target = current && resolveSameOrigin(link.href, current);
-  if (!current || !target) {
-    return { current: false, active: false, pending: NEVER_PENDING };
+  if (!current) {
+    return UNMATCHED;
   }
-  const active = link.isGet ? matchActive(current, target, match) : undefined;
+  const path = plainPath(link.href);
+  let target: URL | null | undefined;
+  if (path === undefined) {
+    target = resolveSameOrigin(link.href, current);
+    if (!target) {
+      return UNMATCHED;
+    }
+  }
+  const resolveTarget = () => (target ??= new URL(link.href, current));
+  const linkPath = path ?? decodePagePath(resolveTarget().pathname);
+  const active = link.isGet ? matchActive(current, linkPath, resolveTarget, match) : undefined;
+  let key: string | undefined;
   return {
     current: active === 'current',
     active: active !== undefined,
-    pending: (navigation) => matchPending(navigation, link.method, target),
+    pending(navigation) {
+      const destination = navigation?.location;
+      if (!destination || navigation.state === 'idle' || navigation.method !== link.method) {
+        return false;
+      }
+      readDestination(destination);
+      // Most Links lead elsewhere, and the path tells them apart without parsing the link.
+      if (linkPath !== lastDestinationPath) {
+        return false;
+      }
+      key ??= pendingKey(resolveTarget(), linkPath);
+      return key === lastDestinationKey;
+    },
   };
 }
 

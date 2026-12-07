@@ -414,6 +414,51 @@ describe('public link status', () => {
   });
 });
 
+describe('root-relative link matching', () => {
+  const origin = 'https://app.test';
+  const hrefs = [
+    '/',
+    '/posts',
+    '/posts/',
+    '/posts//1',
+    '/posts/./1',
+    '/posts/../about',
+    '/posts/..',
+    '/caf%C3%A9',
+    '/café',
+    '/a%2Fb',
+    '/posts?page=2',
+    '/posts#top',
+    '/posts/1?page=2#top',
+    '/~user/a:b@c',
+    '//other.test/posts',
+  ];
+  const currents = ['/', '/posts', '/posts/1?page=2', '/café', '/about'];
+
+  it('matches root-relative hrefs like the same URL written in full', () => {
+    for (const current of currents) {
+      const router = createSsrRouter(current, {}, origin);
+      for (const destination of hrefs) {
+        const location = new URL(destination, origin);
+        for (const state of ['loading', 'idle'] as const) {
+          const navigation = { state, location, method: 'GET' } as const;
+          for (const href of hrefs) {
+            for (const activeMatch of ['exact', 'prefix'] as const) {
+              const expected = getLinkStatus(router, navigation, new URL(href, origin).href, {
+                activeMatch,
+              });
+              expect(
+                getLinkStatus(router, navigation, href, { activeMatch }),
+                `${href} on ${current} during ${state} ${destination}`,
+              ).toEqual(expected);
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
 describe('prefetchLink', () => {
   it('prefetches other destinations with cacheFor only when given', () => {
     const router = createRouter();
