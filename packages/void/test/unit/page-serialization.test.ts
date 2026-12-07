@@ -87,6 +87,17 @@ describe('page serialization', () => {
     expect(deserializePageData(text)).toEqual(page);
   });
 
+  it('ignores toJSON like devalue, even when it is inherited or not enumerable', () => {
+    const list = Object.assign([1, 2], { toJSON: () => 'replaced' });
+    const hidden = Object.defineProperty({ a: 1 }, 'toJSON', { value: () => 'replaced' });
+    for (const value of [list, hidden]) {
+      const text = serializePageData({ value });
+      expect(text.startsWith('{"__void":"devalue"')).toBe(true);
+      expect(text).not.toContain('replaced');
+    }
+    expect(deserializePageData(serializePageData({ value: list }))).toEqual({ value: [1, 2] });
+  });
+
   it('keeps rejecting symbol and own __proto__ keys', () => {
     expect(() => serializePageData(JSON.parse('{"value":{"__proto__":{"a":1}}}'))).toThrow();
     expect(() => serializePageData({ props: { [Symbol('key')]: 1 } })).toThrow();

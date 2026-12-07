@@ -44,8 +44,8 @@ export function serializePageData(pageObj: unknown): string {
 
 /**
  * Whether `JSON.parse(JSON.stringify(value))` restores `value` exactly: only
- * plain objects, arrays, strings, booleans, null, and finite numbers, with no
- * shared or cyclic references, which devalue would preserve.
+ * plain objects and arrays without `toJSON`, strings, booleans, null, and finite
+ * numbers, with no shared or cyclic references, which devalue would preserve.
  */
 function isPlainJson(value: unknown, seen: Set<object>): boolean {
   switch (typeof value) {
@@ -62,7 +62,8 @@ function isPlainJson(value: unknown, seen: Set<object>): boolean {
   if (value === null) {
     return true;
   }
-  if (seen.has(value)) {
+  // `toJSON` replaces the value in JSON, even when it is inherited or not enumerable.
+  if (seen.has(value) || 'toJSON' in value) {
     return false;
   }
   seen.add(value);
