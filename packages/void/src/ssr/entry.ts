@@ -16,8 +16,9 @@ import type {
 } from '../shared/ast.ts';
 import { unwrapStaticExpression } from '../shared/static-exports.ts';
 
-const SSR_SERVER_ENTRY_NAMES = ['main.ssr.ts', 'main.ssr.tsx'] as const;
-const SSR_CLIENT_ENTRY_NAMES = ['main.client.ts', 'main.client.tsx'] as const;
+const SSR_ENTRY_EXTENSIONS = ['ts', 'tsx'];
+const SSR_SERVER_ENTRY_NAMES = SSR_ENTRY_EXTENSIONS.map((ext) => `main.ssr.${ext}`);
+const SSR_CLIENT_ENTRY_NAMES = SSR_ENTRY_EXTENSIONS.map((ext) => `main.client.${ext}`);
 
 export const SSR_SERVER_ENTRY_RELATIVE_PATHS: Array<string> = SSR_SERVER_ENTRY_NAMES.map(
   (name) => `src/${name}`,

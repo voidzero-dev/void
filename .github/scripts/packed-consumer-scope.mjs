@@ -2,8 +2,9 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path/posix';
 
 const fullSuitePaths = [
-  /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.node-version|\.npmrc|\.pnpmfile\.cjs|vite\.config\.[jt]s)$/,
-  /^packages\/[^/]+\/(?:package\.json|(?:vite|tsdown)\.config\.[cm]?[jt]s|tsconfig[^/]*\.json)$/,
+  /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.node-version|\.npmrc|\.pnpmfile\.cjs)$/,
+  /^(?:packages\/[^/]+\/)?vite\.config\.[cm]?[jt]s$/,
+  /^packages\/[^/]+\/(?:package\.json|tsdown\.config\.[cm]?[jt]s|tsconfig[^/]*\.json)$/,
   /^packages\/(?:create-void|react|vue|svelte|solid|md)\/(?:src|bin)\//,
   /^packages\/void\/src\/cli\/(?:init|template|package|agents)(?:[-./])/,
   /^\.github\/scripts\/(?:packed-|release-policy)/,

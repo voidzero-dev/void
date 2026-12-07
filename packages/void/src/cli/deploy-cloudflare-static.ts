@@ -198,11 +198,8 @@ export async function prepareCloudflareFrameworkArtifact(options: {
           assetsIgnore: [
             preset.workerMain,
             '_routes.json',
-            '__original.js',
-            '__original.mjs',
             // Vite names the job bundle `.js` in an ES module package, `.mjs` otherwise.
-            '__void_handlers.js',
-            '__void_handlers.mjs',
+            ...['js', 'mjs'].flatMap((ext) => [`__original.${ext}`, `__void_handlers.${ext}`]),
             '__void_isr*.mjs',
             '__void_migration_handler*.mjs',
           ],

@@ -14,6 +14,7 @@ import type { ParseError } from 'jsonc-parser';
 import { basename, join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { isUnchangedDeploySeed } from '../config-write.ts';
+import { WRANGLER_CONFIG_FILES } from '../shared/wrangler-config-files.ts';
 import { isVersionIdChain } from './cloudflare-candidate.ts';
 import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
@@ -227,9 +228,7 @@ export async function maybeLinkCloudflareDeploy(
   }
   const files = [
     ...new Set([
-      ...['wrangler.jsonc', 'wrangler.json', 'wrangler.toml'].filter((name) =>
-        existsSync(join(root, name)),
-      ),
+      ...WRANGLER_CONFIG_FILES.filter((name) => existsSync(join(root, name))),
       ...discoverFrameworkWranglerFiles(root),
     ]),
   ];

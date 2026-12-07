@@ -26,6 +26,35 @@ afterEach(() => {
 });
 
 describe('shared application analysis', () => {
+  it('ignores TypeScript declaration files in handler and resource directories', () => {
+    const applicationRoot = root();
+    for (const dir of [
+      'routes',
+      'crons',
+      'queues',
+      'middleware',
+      'email',
+      'durable-objects',
+      'workflows',
+    ]) {
+      for (const suffix of ['d.ts', 'd.mts', 'd.cts']) {
+        source(applicationRoot, `${dir}/types.${suffix}`, 'export interface Context {}');
+      }
+    }
+    source(applicationRoot, 'routes/home.mts', 'export const GET = () => "Home";');
+    source(applicationRoot, 'durable-objects/counter.cts', 'export default class Counter {}');
+
+    expect(analyzeApplicationSync(applicationRoot, { config: {} })).toMatchObject({
+      routes: [{ filePath: 'home.mts' }],
+      durableObjects: [{ bindingName: 'COUNTER' }],
+      jobs: [],
+      queues: [],
+      middleware: [],
+      email: { addresses: [] },
+      workflows: [],
+    });
+  });
+
   it('requires no resources or paid features for an empty application', () => {
     const applicationRoot = root();
     const analysis = analyzeApplicationSync(applicationRoot, { config: {}, environment: 'prod' });

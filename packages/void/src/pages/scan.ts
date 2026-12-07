@@ -20,7 +20,7 @@ import type {
   AstVariableDeclaration,
 } from '../shared/ast.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
-import { ROUTE_EXTENSIONS, ROUTE_EXTENSIONS_SET } from '../shared/route-extensions.ts';
+import { ROUTE_EXTENSIONS, ROUTE_EXTENSIONS_SET } from '../shared/file-extensions.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 import {
   mayExportAll,
@@ -43,7 +43,8 @@ import type {
   SsrMode,
 } from './types.ts';
 
-const COMPONENT_EXTENSIONS = ['vue', 'tsx', 'jsx', 'svelte', 'md'];
+const BOUNDARY_COMPONENT_EXTENSIONS = ['vue', 'tsx', 'jsx', 'svelte'];
+const COMPONENT_EXTENSIONS = [...BOUNDARY_COMPONENT_EXTENSIONS, 'md'];
 const PAGE_METHODS = new Set(['loader', 'action', 'actions']);
 export const MAX_REVALIDATE = 31_536_000; // 1 year in seconds
 
@@ -312,8 +313,6 @@ function resolvePageRendering(
   return { ssrMode, prerenderMode, renderMode, shouldPrerender };
 }
 
-const BOUNDARY_COMPONENT_EXTENSIONS = new Set(['.tsx', '.jsx', '.vue', '.svelte']);
-
 /**
  * The environment a file under pages/ is limited to, read from its name the way
  * scanPages does: `home.dev.tsx`, `home.dev.island.vue` and `home.dev.server.ts`
@@ -345,7 +344,8 @@ export function pageFileEnvironment(relativePath: string): RouteEnvironment | nu
     const name = env ? base.slice(0, -env.length - 1) : base;
     const boundaryFile =
       (name === '_error' || name === '_not-found') &&
-      (server || (BOUNDARY_COMPONENT_EXTENSIONS.has(ext) && !file.includes('.island.')));
+      (server ||
+        (BOUNDARY_COMPONENT_EXTENSIONS.includes(ext.slice(1)) && !file.includes('.island.')));
     return boundaryFile ? env : null;
   }
   return env;
@@ -378,17 +378,19 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
   // Glob traversal order can vary between identical scans. Keep layout inventories stable too.
   for (const file of files.sort()) {
     const segments = file.split('/');
-    const boundary = /^_(error|not-found)(?:\.(dev|prod))?(\.island)?\.(tsx|jsx|vue|svelte)$/.exec(
-      file.slice(file.lastIndexOf('/') + 1),
-    );
+    const ext = extname(file);
+    let base = basename(file, ext);
+    const boundary =
+      BOUNDARY_COMPONENT_EXTENSIONS.includes(ext.slice(1)) &&
+      /^_(error|not-found)(?:\.(dev|prod))?(\.island)?$/.exec(base);
     if (boundary && !segments.slice(0, -1).some((segment) => segment.startsWith('_'))) {
       const env = boundary[2] as RouteEnvironment | undefined;
       if (options?.environment && env && env !== options.environment) {
         continue;
       }
-      const base = file.slice(0, -extname(file).length);
-      const serverPath = ROUTE_EXTENSIONS.map((ext) => `${base}.server.${ext}`).find((candidate) =>
-        existsSync(join(pagesDir, candidate)),
+      const componentId = file.slice(0, -ext.length);
+      const serverPath = ROUTE_EXTENSIONS.map((ext) => `${componentId}.server.${ext}`).find(
+        (candidate) => existsSync(join(pagesDir, candidate)),
       );
       if (
         boundary[3] ||
@@ -426,7 +428,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
       boundaries.push({
         kind: boundary[1] as PageBoundaryDefinition['kind'],
         directory,
-        componentId: base,
+        componentId,
         filePath: file,
         ...(serverPath && { serverPath }),
       });
@@ -437,8 +439,6 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
       continue;
     }
 
-    const ext = extname(file);
-    let base = basename(file, ext);
     if (base.endsWith('.server') && ROUTE_EXTENSIONS_SET.has(ext)) {
       continue;
     }

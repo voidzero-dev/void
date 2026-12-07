@@ -21,6 +21,7 @@ import { PRECOMPRESSED_ASSET_DIR } from '../precompress-assets.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import { Buffer } from './node-buffer.ts';
 import type {
   AssetConfig,
@@ -912,7 +913,7 @@ function isWorkerModule(relativePath: string): boolean {
     return false;
   }
   // Skip wrangler config
-  if (norm === 'wrangler.json' || norm === 'wrangler.jsonc') {
+  if (WRANGLER_JSON_FILES.includes(norm)) {
     return false;
   }
   // Only include CF-compatible module extensions

@@ -35,6 +35,7 @@ import {
   readPackageJson,
 } from '../shared/package-json.ts';
 import type { PackageDependencyField } from '../shared/package-json.ts';
+import { findViteConfig } from '../shared/vite-config.ts';
 import { detectAgents, getOwnVersion, getPackageDir } from './agents.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
@@ -299,14 +300,6 @@ function hasOnlyVoidStarterDependencies(depNames: Array<string>): boolean {
   return !hasStarterDependency || hasPagesAdapter;
 }
 
-const VITE_CONFIG_FILES = [
-  'vite.config.ts',
-  'vite.config.js',
-  'vite.config.mts',
-  'vite.config.mjs',
-  'vite.config.cts',
-  'vite.config.cjs',
-];
 const VOID_CONFIG_FILE = 'void.json';
 type DatabaseSetupChoice = DatabaseDialect | 'none';
 type InitLocationChoice = 'subfolder' | 'current';
@@ -570,10 +563,8 @@ export function isScaffoldableEmptyProject(root: string): boolean {
   if (existsSync(join(root, 'index.html'))) {
     return false;
   }
-  for (const file of VITE_CONFIG_FILES) {
-    if (existsSync(join(root, file))) {
-      return false;
-    }
+  if (findViteConfig(root)) {
+    return false;
   }
 
   for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -897,10 +888,6 @@ export function detectProjectState(
     packageManager,
     typescriptWanted: hasTypescript,
   };
-}
-
-function findViteConfig(root: string): string | undefined {
-  return VITE_CONFIG_FILES.find((file) => existsSync(join(root, file)));
 }
 
 function hasDrizzleSchema(root: string): boolean {
@@ -2477,8 +2464,8 @@ function ensureExistingProjectViteConfig(
     return;
   }
 
-  const configPath = findViteConfig(root);
-  if (!configPath) {
+  const fullPath = findViteConfig(root);
+  if (!fullPath) {
     const packageType = readPackageJson(root)?.type;
     writeFileIfMissing(
       root,
@@ -2489,7 +2476,7 @@ function ensureExistingProjectViteConfig(
     return;
   }
 
-  const fullPath = join(root, configPath);
+  const configPath = basename(fullPath);
   const original = readFileSync(fullPath, 'utf8');
   const updated = patchViteConfigWithVoidPlugin(configPath, original);
   if (updated === undefined) {

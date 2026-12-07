@@ -23,6 +23,7 @@ import { loadTypedVoidConfigFile, TYPED_CONFIG_FILE } from '../config-loader.ts'
 import { GENERATED_MARKERS, renderVoidConfig } from '../config-write.ts';
 import { validateConfig } from '../config.ts';
 import { ensureGitignoreLines } from '../shared/gitignore.ts';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import {
   applyFrameworkConfigMigration,
   discoverFrameworkWranglerFiles,
@@ -103,7 +104,7 @@ export function migrateLegacyVoidConfig(root: string): boolean {
   const legacyPath = join(root, LEGACY_FILE);
   const wranglerFiles = [
     ...new Set([
-      ...['wrangler.jsonc', 'wrangler.json'].filter((name) => existsSync(join(root, name))),
+      ...WRANGLER_JSON_FILES.filter((name) => existsSync(join(root, name))),
       ...discoverFrameworkWranglerFiles(root),
     ]),
   ];

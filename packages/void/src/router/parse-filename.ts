@@ -1,4 +1,4 @@
-import { ROUTE_EXTENSIONS } from '../shared/route-extensions.ts';
+import { ROUTE_EXTENSIONS } from '../shared/file-extensions.ts';
 
 export type RouteEnvironment = 'dev' | 'prod';
 

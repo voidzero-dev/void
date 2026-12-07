@@ -1,25 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { parseSync } from 'vite';
+import { MODULE_EXTENSIONS, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
+import { VITE_CONFIG_FILES } from '../shared/vite-config.ts';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 
 const GENERATED_PATH = './.void-wrangler.jsonc';
 const CONFIG_FILES = [
-  'vite.config.ts',
-  'vite.config.js',
-  'vite.config.mts',
-  'vite.config.mjs',
-  'vite.config.cts',
-  'vite.config.cjs',
-  'svelte.config.ts',
-  'svelte.config.js',
-  'astro.config.ts',
-  'astro.config.mjs',
-  'astro.config.js',
-  'astro.config.mts',
-  'nuxt.config.ts',
-  'nuxt.config.mjs',
-  'nuxt.config.js',
-  'nuxt.config.mts',
+  ...VITE_CONFIG_FILES,
+  ...SCRIPT_EXTENSIONS.map((ext) => `svelte.config.${ext}`),
+  ...SCRIPT_EXTENSIONS.map((ext) => `astro.config.${ext}`),
+  ...MODULE_EXTENSIONS.map((ext) => `nuxt.config.${ext}`),
 ];
 
 export type FrameworkConfigPatch = { file: string; original: string; updated: string };
@@ -211,7 +202,7 @@ function setPath(
   } else if (
     value.type === 'Literal' &&
     typeof value.value === 'string' &&
-    (['wrangler.jsonc', 'wrangler.json', legacyName].includes(value.value.replace(/^\.\//, '')) ||
+    ([...WRANGLER_JSON_FILES, legacyName].includes(value.value.replace(/^\.\//, '')) ||
       value.value === GENERATED_PATH)
   ) {
     edits.push({ start: value.start, end: value.end, text: `'${GENERATED_PATH}'` });

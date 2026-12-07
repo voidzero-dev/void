@@ -29,6 +29,7 @@ import type { InferredBindings } from '../inference/walk.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import { DEFAULT_WORKER_COMPAT_DATE as LATEST_KNOWN_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import { Buffer } from './node-buffer.ts';
 
 const COMPAT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -42,7 +43,7 @@ function projectWranglerPaths(root: string): Array<string> {
   if (existsSync(join(root, TYPED_CONFIG_FILE))) {
     return [materializeCloudflareConfig(root)];
   }
-  return ['wrangler.jsonc', 'wrangler.json'].map((name) => join(root, name));
+  return WRANGLER_JSON_FILES.map((name) => join(root, name));
 }
 
 /** Record a change to the generated Cloudflare config in `void.lock.json`. */

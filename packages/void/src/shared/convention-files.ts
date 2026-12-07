@@ -1,6 +1,11 @@
 import { join, relative } from 'pathslash';
 import { globSync } from 'tinyglobby';
-import { ROUTE_EXTENSIONS } from './route-extensions.ts';
+import {
+  DECLARATION_GLOB,
+  isDeclarationFile,
+  ROUTE_EXTENSIONS,
+  SCRIPT_EXTENSIONS,
+} from './file-extensions.ts';
 
 const WELL_KNOWN_DIR = '.well-known';
 
@@ -36,7 +41,11 @@ function isConventionPath(filePath: string): boolean {
 
 /** Whether a path relative to routes/ participates in HTTP or WebSocket routing. */
 export function isRouteFile(filePath: string): boolean {
-  return isConventionPath(filePath) && ROUTE_EXTENSIONS.some((ext) => filePath.endsWith(`.${ext}`));
+  return (
+    !isDeclarationFile(filePath) &&
+    isConventionPath(filePath) &&
+    ROUTE_EXTENSIONS.some((ext) => filePath.endsWith(`.${ext}`))
+  );
 }
 
 /** Handler files under `dir`, relative to it, skipping paths with a `_`-prefixed segment. */
@@ -44,12 +53,13 @@ function listFilesWithExtensions(dir: string, extensions: ReadonlyArray<string>)
   const suffix = `*.{${extensions.join(',')}}`;
   return globSync(conventionFileGlobs(dir, `**/${suffix}`), {
     cwd: dir,
+    ignore: [DECLARATION_GLOB],
   }).filter(isConventionPath);
 }
 
 /** Cron and queue handlers with .ts, .mts, .js, or .mjs extensions. */
 export function listConventionFiles(dir: string): Array<string> {
-  return listFilesWithExtensions(dir, ['ts', 'mts', 'js', 'mjs']);
+  return listFilesWithExtensions(dir, SCRIPT_EXTENSIONS);
 }
 
 /** HTTP and WebSocket handlers, also allowing .tsx and .jsx for JSX. */

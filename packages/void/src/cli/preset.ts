@@ -7,6 +7,7 @@ import {
   hasPackageDependency,
   readPackageJson,
 } from '../shared/package-json.ts';
+import { findViteConfig } from '../shared/vite-config.ts';
 import { getSsrServerEntryPath } from '../ssr/entry.ts';
 import { scanWorkflowModules } from '../workflows/scan.ts';
 import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
@@ -430,15 +431,6 @@ function resolveProjectScriptCommand(root: string, scriptName: string): string |
   }
 }
 
-const VITE_CONFIG_FILES = [
-  'vite.config.ts',
-  'vite.config.mts',
-  'vite.config.js',
-  'vite.config.mjs',
-  'vite.config.cts',
-  'vite.config.cjs',
-];
-
 /**
  * Where a Vite build puts its browser files. A Vite config that uses
  * `voidPlugin()` (`void init` adds it) splits the output into `dist/client`
@@ -453,10 +445,6 @@ export function defaultViteClientDir(
 ): string {
   const usesVoid = config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'));
   return resolve(root, usesVoid ? 'dist/client' : 'dist');
-}
-
-function findViteConfig(root: string): string | undefined {
-  return VITE_CONFIG_FILES.map((name) => join(root, name)).find((path) => existsSync(path));
 }
 
 function hasViteDependency(pkg: Record<string, unknown>): boolean {
