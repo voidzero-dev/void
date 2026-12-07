@@ -5,6 +5,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { signConfirmToken } from '../auth/confirm-token.ts';
 import type { ConfirmTokenPayload } from '../auth/confirm-token.ts';
 import { capabilityMiddleware } from '../capabilities.ts';
+import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import {
   deleteEmailDestination,
   getEmailDestinationByAddress,
@@ -159,7 +160,13 @@ const app = new Hono<ApiEnv>()
     );
     if (pending.length > 0) {
       try {
-        const cfRows = await listDestinations(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN);
+        // Each page takes one unit from the shared Cloudflare read budget; a
+        // busy platform keeps the cached view below.
+        const cfRows = await listDestinations(
+          context.env.CF_ACCOUNT_ID,
+          context.env.CF_API_TOKEN,
+          readBudgetFor(context),
+        );
         const byEmail = new Map<string, CfDestinationAddress>();
         for (const cf of cfRows) {
           byEmail.set(cf.email.toLowerCase(), cf);
@@ -235,7 +242,11 @@ const app = new Hono<ApiEnv>()
           row.verified_at = cf.verified;
         }
       } catch (err) {
-        console.error('[email] destinations refresh failed:', err);
+        if (err instanceof PlatformBusyError) {
+          console.warn('[email] destinations refresh skipped: the platform is busy');
+        } else {
+          console.error('[email] destinations refresh failed:', err);
+        }
         // Non-fatal — we still return the cached view.
       }
     }

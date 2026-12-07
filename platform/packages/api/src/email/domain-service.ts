@@ -3,8 +3,11 @@
  * provider request. */
 import { and, eq, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
+import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { CloudflareApiError } from '../provisioning/cloudflare-api.ts';
 import type { Project } from '../types.ts';
 import { createCfCustomerClient } from './cf-customer.ts';
 import { emailDomainRoutes, emailOperations, emailZoneConnections } from './connection-schema.ts';
@@ -186,9 +189,25 @@ export async function getEmailDomainStatusForProject(
     let inboundIssue: string | null = null;
     let outbound: 'ready' | 'verified_only' | 'blocked' = 'blocked';
     let outboundReason: string | null = null;
+    // Only a probe that uses the platform's own token takes the shared
+    // Cloudflare read budget, one unit per call (pages included).
+    let budget: ReadBudget | null = null;
+    // A busy platform token records nothing: a probe that never ran must not
+    // mark the credential failed or Sending blocked. The stored status is shown.
+    let busy = false;
+    const isBusy = (error: unknown): boolean =>
+      error instanceof PlatformBusyError ||
+      (budget !== null && error instanceof CloudflareApiError && error.status === 429);
     try {
+      const credential = await credentialFor(context.env, db, snapshot.connection);
+      const capped =
+        context.env.CF_API_TOKEN && credential === context.env.CF_API_TOKEN
+          ? readBudgetFor(context)
+          : null;
+      budget = capped;
       const client = createCfCustomerClient(
-        await credentialFor(context.env, db, snapshot.connection),
+        credential,
+        capped ? { beforeRequest: () => capped.spend(1) } : {},
       );
       // An outbound-only apex keeps its own MX, so there is no inbound route to inspect.
       if (snapshot.route.inbound_mode !== 'none') {
@@ -212,11 +231,19 @@ export async function getEmailDomainStatusForProject(
             : 'verified_only';
         outboundReason =
           outbound === 'ready' ? null : 'Cloudflare Sending is not enabled for this domain';
-      } catch {
+      } catch (error) {
+        if (isBusy(error)) {
+          throw error;
+        }
         outboundReason = 'Cloudflare Sending status could not be verified';
       }
     } catch (error) {
-      if (error instanceof EmailCredentialExpiredError) {
+      if (isBusy(error)) {
+        busy = true;
+        if (!(error instanceof PlatformBusyError)) {
+          await budget?.rateLimited();
+        }
+      } else if (error instanceof EmailCredentialExpiredError) {
         managementStatus = 'expired';
         managementReason = 'Cloudflare API token has expired';
       } else {
@@ -225,100 +252,102 @@ export async function getEmailDomainStatusForProject(
           'Cloudflare routing status could not be verified; check the connection credential';
       }
     }
-    await db.transaction(async (tx) => {
-      // Keep every route/connection mutation on the same lock order as setup,
-      // removal and recovery. The provider reads above may have raced a route
-      // transition, so validate that exact route before recording observations.
-      const currentRoute = (
-        await tx
-          .select()
-          .from(emailDomainRoutes)
-          .where(eq(emailDomainRoutes.id, snapshot.route.id))
-          .for('update')
-          .limit(1)
-      )[0];
-      if (
-        !currentRoute ||
-        currentRoute.project_id !== snapshot.route.project_id ||
-        currentRoute.connection_id !== snapshot.connection.id ||
-        currentRoute.desired_generation !== snapshot.route.desired_generation ||
-        currentRoute.desired_state !== 'active'
-      ) {
-        return;
-      }
-      const currentConnection = (
-        await tx
-          .select()
-          .from(emailZoneConnections)
-          .where(eq(emailZoneConnections.id, snapshot.connection.id))
-          .for('update')
-          .limit(1)
-      )[0];
-      if (
-        !currentConnection ||
-        currentConnection.desired_generation !== snapshot.connection.desired_generation
-      ) {
-        return;
-      }
-      const updated = await tx
-        .update(emailZoneConnections)
-        .set({
-          management_status: managementStatus,
-          management_reason: managementReason,
-          management_observed_at: sql`now()`,
-        })
-        .where(
-          and(
-            eq(emailZoneConnections.id, snapshot.connection.id),
-            eq(emailZoneConnections.desired_generation, snapshot.connection.desired_generation),
-          ),
-        )
-        .returning({ id: emailZoneConnections.id });
-      // A failed credential probe does not revoke independently authenticated ingress.
-      if (updated.length && managementStatus === 'healthy') {
-        // Routing reads cannot replace the setup operation's ingress identity proof.
-        const revalidateInbound =
-          snapshot.connection.inbound_status === 'ready' &&
-          (snapshot.route.inbound_status === 'ready' ||
-            snapshot.route.inbound_status === 'drifted');
-        // A setup step may have recorded a newer Sending result after the read above.
-        // Keep it: for an outbound-only route a stale 'blocked' would stop all sending.
-        const outboundUnchanged =
-          currentRoute.outbound_status === snapshot.route.outbound_status &&
-          currentRoute.outbound_observed_at === snapshot.route.outbound_observed_at;
-        await tx
-          .update(emailDomainRoutes)
+    if (!busy) {
+      await db.transaction(async (tx) => {
+        // Keep every route/connection mutation on the same lock order as setup,
+        // removal and recovery. The provider reads above may have raced a route
+        // transition, so validate that exact route before recording observations.
+        const currentRoute = (
+          await tx
+            .select()
+            .from(emailDomainRoutes)
+            .where(eq(emailDomainRoutes.id, snapshot.route.id))
+            .for('update')
+            .limit(1)
+        )[0];
+        if (
+          !currentRoute ||
+          currentRoute.project_id !== snapshot.route.project_id ||
+          currentRoute.connection_id !== snapshot.connection.id ||
+          currentRoute.desired_generation !== snapshot.route.desired_generation ||
+          currentRoute.desired_state !== 'active'
+        ) {
+          return;
+        }
+        const currentConnection = (
+          await tx
+            .select()
+            .from(emailZoneConnections)
+            .where(eq(emailZoneConnections.id, snapshot.connection.id))
+            .for('update')
+            .limit(1)
+        )[0];
+        if (
+          !currentConnection ||
+          currentConnection.desired_generation !== snapshot.connection.desired_generation
+        ) {
+          return;
+        }
+        const updated = await tx
+          .update(emailZoneConnections)
           .set({
-            ...(revalidateInbound
-              ? {
-                  inbound_status: inboundIssue ? ('drifted' as const) : ('ready' as const),
-                  inbound_reason: inboundIssue,
-                  inbound_observed_at: sql`now()`,
-                }
-              : {}),
-            ...(outboundUnchanged
-              ? {
-                  outbound_status: outbound,
-                  outbound_reason: outboundReason,
-                  outbound_observed_at: sql`now()`,
-                }
-              : {}),
-            updated_at: sql`now()`,
+            management_status: managementStatus,
+            management_reason: managementReason,
+            management_observed_at: sql`now()`,
           })
           .where(
             and(
-              eq(emailDomainRoutes.id, snapshot.route.id),
-              eq(emailDomainRoutes.project_id, project.id),
-              eq(emailDomainRoutes.connection_id, snapshot.connection.id),
-              eq(emailDomainRoutes.desired_generation, snapshot.route.desired_generation),
-              eq(emailDomainRoutes.desired_state, 'active'),
+              eq(emailZoneConnections.id, snapshot.connection.id),
+              eq(emailZoneConnections.desired_generation, snapshot.connection.desired_generation),
             ),
-          );
+          )
+          .returning({ id: emailZoneConnections.id });
+        // A failed credential probe does not revoke independently authenticated ingress.
+        if (updated.length && managementStatus === 'healthy') {
+          // Routing reads cannot replace the setup operation's ingress identity proof.
+          const revalidateInbound =
+            snapshot.connection.inbound_status === 'ready' &&
+            (snapshot.route.inbound_status === 'ready' ||
+              snapshot.route.inbound_status === 'drifted');
+          // A setup step may have recorded a newer Sending result after the read above.
+          // Keep it: for an outbound-only route a stale 'blocked' would stop all sending.
+          const outboundUnchanged =
+            currentRoute.outbound_status === snapshot.route.outbound_status &&
+            currentRoute.outbound_observed_at === snapshot.route.outbound_observed_at;
+          await tx
+            .update(emailDomainRoutes)
+            .set({
+              ...(revalidateInbound
+                ? {
+                    inbound_status: inboundIssue ? ('drifted' as const) : ('ready' as const),
+                    inbound_reason: inboundIssue,
+                    inbound_observed_at: sql`now()`,
+                  }
+                : {}),
+              ...(outboundUnchanged
+                ? {
+                    outbound_status: outbound,
+                    outbound_reason: outboundReason,
+                    outbound_observed_at: sql`now()`,
+                  }
+                : {}),
+              updated_at: sql`now()`,
+            })
+            .where(
+              and(
+                eq(emailDomainRoutes.id, snapshot.route.id),
+                eq(emailDomainRoutes.project_id, project.id),
+                eq(emailDomainRoutes.connection_id, snapshot.connection.id),
+                eq(emailDomainRoutes.desired_generation, snapshot.route.desired_generation),
+                eq(emailDomainRoutes.desired_state, 'active'),
+              ),
+            );
+        }
+      });
+      resolved = await resolveEmailDomain(db, rawDomain);
+      if (!resolved || resolved.route.project_id !== project.id) {
+        return context.json({ error: 'email domain not found' }, 404);
       }
-    });
-    resolved = await resolveEmailDomain(db, rawDomain);
-    if (!resolved || resolved.route.project_id !== project.id) {
-      return context.json({ error: 'email domain not found' }, 404);
     }
   }
   const op = (

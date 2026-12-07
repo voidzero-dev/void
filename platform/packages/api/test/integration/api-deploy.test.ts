@@ -12,6 +12,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { computeAssetHash } from '../../src/assets.ts';
+import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import {
   beginDeploymentCutover,
   cancelDeployment,
@@ -60,6 +61,7 @@ import {
   readAllEvents,
   CF_ACCOUNT_ID,
   JWT_SECRET,
+  readBudgetNamespace,
   withTestTransaction,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
@@ -784,6 +786,27 @@ describe('POST /projects/:id/deploy', () => {
       .from(deployments)
       .where(eq(deployments.id, done.deployment));
     expect(dpl?.status).toBe('live');
+  });
+
+  it('still deploys while every capped Cloudflare read is refused', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'drained-app');
+    mockCfApi();
+    // Drain the shared read budget: no units left and a Cloudflare 429 block on record.
+    const budget = readBudgetNamespace({ limit: 0 });
+    const drained = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    await readBudget(drained).rateLimited(300);
+
+    const res = await app.fetch(await buildDeployRequest(drained, project.id, user.jwt), drained);
+    expect(res.status).toBe(200);
+    const done = requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+    const [dpl] = await env.db
+      .select({ status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.id, done.deployment));
+    expect(dpl?.status).toBe('live');
+    // Deploys never ask the read budget.
+    expect(budget.calls.begin).toBe(0);
   });
 
   it('updates KV routing', async () => {

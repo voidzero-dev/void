@@ -1,4 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
+import { beginRead, recordRateLimit, storeCache } from './cloudflare-read-budget-store.ts';
+import type {
+  BeginReadInput,
+  BeginReadResult,
+  RateLimitResult,
+  RateLimitScope,
+  ReadBudgetStorage,
+} from './cloudflare-read-budget-store.ts';
 import type { ApiEnv } from './env.ts';
 import { ensureUsageSigningKey, signUsageEvent } from './usage-auth.ts';
 import type { UsageEvent } from './usage-counter.ts';
@@ -34,10 +42,72 @@ const COMPLETION_RETENTION_MS = 24 * 60 * 60 * 1000;
 const MAX_COMPLETIONS = 4096;
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 
-/** Account-wide capacity and usage, callable only through the private SandboxControl entrypoint. */
+/**
+ * Two unrelated jobs share this class so neither needs a new Durable Object
+ * migration:
+ *
+ * - `account:<userId>` instances hold account-wide Sandbox capacity and usage.
+ *   Only the private SandboxControl entrypoint and the API's teardown paths
+ *   call those methods.
+ * - The one `platform:cloudflare-read-budget` instance holds the shared
+ *   Cloudflare read budget and analytics cache (`cloudflare-read-budget.ts`).
+ *   Its methods use only their own `cf-read-*` keys, never set an alarm and
+ *   never touch the `controlled-*` keys.
+ */
 export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']> {
   private entries: EntriesMap | null = null;
   private operationTail: Promise<void> = Promise.resolve();
+  private readBudgetTail: Promise<void> = Promise.resolve();
+
+  /** Ordered separately from the Sandbox queue, so neither waits on the other. */
+  private serializeReadBudget<T>(
+    operation: (storage: ReadBudgetStorage) => Promise<T>,
+  ): Promise<T> {
+    const storage: ReadBudgetStorage = {
+      get: async <V>(key: string) => this.ctx.storage.get<V>(key),
+      put: async (key, value) => this.ctx.storage.put(key, value),
+      delete: async (key) => this.ctx.storage.delete(key),
+    };
+    const result = this.readBudgetTail.then(async () => operation(storage));
+    this.readBudgetTail = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  /** Take units from the shared Cloudflare read budget, or serve a cached copy. */
+  async beginCloudflareRead(input: BeginReadInput): Promise<BeginReadResult> {
+    return this.serializeReadBudget(async (storage) => beginRead(storage, input, Date.now()));
+  }
+
+  /**
+   * Cloudflare rate limited the token: refuse every capped read (`all`, the
+   * default) or only GraphQL reads (`graphql`) until it has passed. A Worker
+   * from before `scope` existed sends none and gets a full block, as before.
+   */
+  async recordCloudflareRateLimit(
+    retryAfterSeconds: number,
+    cacheKey?: string,
+    scope?: RateLimitScope,
+  ): Promise<RateLimitResult> {
+    return this.serializeReadBudget(async (storage) =>
+      recordRateLimit(
+        storage,
+        retryAfterSeconds,
+        cacheKey,
+        Date.now(),
+        scope === 'graphql' ? 'graphql' : 'all',
+      ),
+    );
+  }
+
+  /** Cache a response body (JSON text) for 60 s fresh and 24 h stale. */
+  async storeAnalyticsCache(cacheKey: string, body: string): Promise<boolean> {
+    return this.serializeReadBudget(async (storage) =>
+      storeCache(storage, cacheKey, body, Date.now()),
+    );
+  }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     // Queue/network I/O releases the DO input gate. Hold application ordering

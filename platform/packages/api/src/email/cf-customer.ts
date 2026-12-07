@@ -207,9 +207,20 @@ export type CfCustomerClient = Readonly<{
   deleteRelayScript: (accountId: string, scriptName: string) => Promise<void>;
 }>;
 
-export function createCfCustomerClient(credential: string): CfCustomerClient {
-  const call = <T>(path: string, init?: RequestInit): Promise<T> =>
-    cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init);
+export type CfCustomerClientOptions = Readonly<{
+  /** Runs before every Cloudflare request made with `call`; a throw stops that request. */
+  beforeRequest?: () => Promise<void>;
+}>;
+
+export function createCfCustomerClient(
+  credential: string,
+  options: CfCustomerClientOptions = {},
+): CfCustomerClient {
+  const { beforeRequest } = options;
+  const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    await beforeRequest?.();
+    return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init);
+  };
 
   return {
     verifyToken: async (accountId) => {

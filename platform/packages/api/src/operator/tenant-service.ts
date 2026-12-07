@@ -23,6 +23,7 @@ import {
 import type { UserAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { readProjectAiLoggingStatus } from '../ai-logging.ts';
 import { readProjectBrowserRateOverride } from '../browser-rate.ts';
+import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import {
   ACTIVE_BUILD_STATUSES,
   countUserDeploymentsToday,
@@ -221,12 +222,24 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
     since,
     new Date(),
   );
-  const usageMap = await queryBatchProjectUsageWindows(
-    context.env.CF_ACCOUNT_ID,
-    context.env.CF_API_TOKEN,
-    getRequestsDataset(context.env),
-    usageWindows,
-  );
+  // One unit per Analytics Engine page. Like an Analytics Engine error, a busy
+  // platform shows zero usage, so the user page (suspend, plan changes) still opens.
+  let usageMap: Awaited<ReturnType<typeof queryBatchProjectUsageWindows>>;
+  try {
+    usageMap = await queryBatchProjectUsageWindows(
+      context.env.CF_ACCOUNT_ID,
+      context.env.CF_API_TOKEN,
+      getRequestsDataset(context.env),
+      usageWindows,
+      false,
+      readBudgetFor(context),
+    );
+  } catch (error) {
+    if (!(error instanceof PlatformBusyError)) {
+      throw error;
+    }
+    usageMap = new Map();
+  }
   const projectUsages = usageWindows.map(({ project }) => ({
     projectId: project.id,
     slug: project.slug,

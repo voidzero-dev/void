@@ -6,6 +6,18 @@ import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
 import { signJwt } from '../../src/auth/jwt.ts';
+import {
+  beginRead,
+  recordRateLimit,
+  storeCache,
+  READ_BUDGET_LIMITS,
+} from '../../src/cloudflare-read-budget-store.ts';
+import type {
+  BeginReadInput,
+  BeginReadResult,
+  RateLimitResult,
+  RateLimitScope,
+} from '../../src/cloudflare-read-budget-store.ts';
 import type { CronSyncState } from '../../src/cron-scheduler-client.ts';
 import type { Db } from '../../src/db.ts';
 import { generateId } from '../../src/id.ts';
@@ -134,6 +146,12 @@ function createMockDoNamespace(): DurableObjectNamespace {
     idFromName: (name: string) => ({ toString: () => name }),
     get: (_id: unknown) => ({
       revokeDeployment: async () => {},
+      // The shared Cloudflare read budget always grants and caches nothing.
+      beginCloudflareRead: async (): Promise<BeginReadResult> => ({ status: 'granted' }),
+      recordCloudflareRateLimit: async (retryAfterSeconds: number): Promise<RateLimitResult> => ({
+        retryAfterSeconds,
+      }),
+      storeAnalyticsCache: async () => true,
       fetch: async (req: Request) => {
         const url = new URL(req.url);
         if (url.pathname === '/rollover') {
@@ -149,6 +167,79 @@ function createMockDoNamespace(): DurableObjectNamespace {
       },
     }),
   } as unknown as DurableObjectNamespace;
+}
+
+export type ReadBudgetDouble = {
+  namespace: DurableObjectNamespace<SandboxConcurrencyCounter>;
+  /** The counter's storage, as `SandboxConcurrencyCounter` would hold it. */
+  storage: Map<string, unknown>;
+  /** Calls per read-budget RPC method. */
+  calls: { begin: number; rateLimit: number; store: number };
+  /** Make every read-budget RPC throw (or stop throwing). */
+  setThrows(throws: boolean): void;
+};
+
+/**
+ * A `SANDBOX_CONCURRENCY_COUNTER` double whose read-budget methods run the
+ * real store module on in-memory storage. `limit` replaces the 300-unit cap;
+ * `throws` makes every read-budget RPC fail, as during a rollout.
+ */
+export function readBudgetNamespace(
+  options: Readonly<{ limit?: number; graphqlLimit?: number; throws?: boolean }> = {},
+): ReadBudgetDouble {
+  const storage = new Map<string, unknown>();
+  const store = {
+    get: async <T>(key: string) => structuredClone(storage.get(key)) as T | undefined,
+    put: async (key: string, value: unknown) => {
+      storage.set(key, structuredClone(value));
+    },
+    delete: async (key: string) => storage.delete(key),
+  };
+  const limits = {
+    limit: options.limit ?? READ_BUDGET_LIMITS.limit,
+    graphqlLimit: options.graphqlLimit ?? options.limit ?? READ_BUDGET_LIMITS.graphqlLimit,
+  };
+  const calls = { begin: 0, rateLimit: 0, store: 0 };
+  let throws = options.throws ?? false;
+  const fail = () => {
+    if (throws) {
+      throw new Error('read budget counter unavailable');
+    }
+  };
+  const base = createMockDoNamespace();
+  const namespace = {
+    idFromName: (name: string) => base.idFromName(name),
+    get: (id: DurableObjectId) => ({
+      ...(base.get(id) as object),
+      beginCloudflareRead: async (input: BeginReadInput) => {
+        calls.begin++;
+        fail();
+        return beginRead(store, input, Date.now(), limits);
+      },
+      recordCloudflareRateLimit: async (
+        retryAfterSeconds: number,
+        cacheKey?: string,
+        scope?: RateLimitScope,
+      ) => {
+        calls.rateLimit++;
+        fail();
+        return recordRateLimit(store, retryAfterSeconds, cacheKey, Date.now(), scope);
+      },
+      storeAnalyticsCache: async (cacheKey: string, body: string) => {
+        calls.store++;
+        fail();
+        return storeCache(store, cacheKey, body, Date.now());
+      },
+    }),
+  } as unknown as DurableObjectNamespace<SandboxConcurrencyCounter>;
+  return {
+    namespace,
+    storage,
+    calls,
+    setThrows: (value) => {
+      throws = value;
+    },
+  };
 }
 
 export function recordingBuildManager(options: Readonly<{ recordFetchCancel?: boolean }> = {}): {

@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
+import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import app from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as projectAccess from '../../src/project-access.ts';
@@ -27,6 +28,7 @@ import {
   createTestProject,
   createTestUser,
   mockCfApi,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -718,11 +720,7 @@ describe('ownership-period account usage', () => {
           const body = JSON.parse(String(init?.body)) as { query: string };
           graphqlQueries.push(body.query);
           return Response.json({
-            data: {
-              viewer: {
-                accounts: [{ aiGatewayRequests: [{ sum: { cost: 0.000022 } }] }],
-              },
-            },
+            data: { viewer: { accounts: [{ t0: [{ sum: { cost: 0.000022 } }] }] } },
           });
         }
         throw new Error(`unexpected fetch: ${url}`);
@@ -754,5 +752,205 @@ describe('ownership-period account usage', () => {
     );
     expect(graphqlQueries[0]).toContain(`datetime_geq: "${ownedFrom.toISOString()}"`);
     expect(graphqlQueries[0]).toContain(`datetime_lt: "${transferredAt.toISOString()}"`);
+  });
+});
+
+describe('usage with the shared Cloudflare read budget', () => {
+  type GraphqlAnswer = (query: string) => Response;
+  /** 2 neurons for the single project query and for every alias of a batched query. */
+  const aiCost: GraphqlAnswer = (query) => {
+    const account: Record<string, unknown> = { aiGatewayRequests: [{ sum: { cost: 0.000022 } }] };
+    const aliases = query.split('aiGatewayRequestsAdaptiveGroups(').length - 1;
+    for (let position = 0; position < aliases; position++) {
+      account[`t${position}`] = [{ sum: { cost: 0.000022 } }];
+    }
+    return Response.json({ data: { viewer: { accounts: [account] } } });
+  };
+
+  function stubUsageFetch(graphql: GraphqlAnswer = aiCost) {
+    const calls: Array<string> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        calls.push(url);
+        if (url.includes('/analytics_engine/sql')) {
+          return Response.json({ data: [{ requests: 12, bandwidth_bytes: 34, browser_ms: 0 }] });
+        }
+        if (url.includes('/graphql')) {
+          const { query } = JSON.parse(String(init?.body)) as { query: string };
+          return graphql(query);
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      }),
+    );
+    return calls;
+  }
+
+  /** A project owned over `intervals` separate periods in the last day. */
+  async function ownedProject(login: string, intervals = 1) {
+    const owner = await createTestUser(env.db, login);
+    const project = await createTestProject(env.db, owner.id, `${login}-app`);
+    const now = Date.now();
+    await env.db
+      .update(users)
+      .set({ billing_cycle_start: new Date(now - 86_400_000).toISOString() })
+      .where(eq(users.id, owner.id));
+    await env.db
+      .delete(projectOwnershipPeriods)
+      .where(eq(projectOwnershipPeriods.project_id, project.id));
+    await env.db.insert(projectOwnershipPeriods).values(
+      Array.from({ length: intervals }, (_, index) => {
+        // Periods of 60 s, oldest first; the last one stays open.
+        const startsAt = now - (intervals - index) * 120_000;
+        return {
+          id: `pown_${login}_${index}`,
+          project_id: project.id,
+          owner_user_id: owner.id,
+          starts_at: new Date(startsAt).toISOString(),
+          ends_at: index === intervals - 1 ? null : new Date(startsAt + 60_000).toISOString(),
+        };
+      }),
+    );
+    return { owner, project };
+  }
+
+  function withBudget(counter: ReturnType<typeof readBudgetNamespace>): TestEnv {
+    return { ...env, SANDBOX_CONCURRENCY_COUNTER: counter.namespace };
+  }
+
+  it('takes one REST and one GraphQL unit for project usage', async () => {
+    const { owner, project } = await ownedProject('usage-units');
+    stubUsageFetch();
+    const budget = readBudgetNamespace();
+
+    const response = await app.fetch(
+      authed(`/projects/${project.id}/usage`, owner.jwt),
+      withBudget(budget),
+    );
+    expect(response.status).toBe(200);
+    expect(budget.calls.begin).toBe(2);
+  });
+
+  for (const path of ['project', 'account'] as const) {
+    it(`answers ${path} usage with 503 busy when the budget refuses`, async () => {
+      const { owner, project } = await ownedProject(`usage-busy-${path}`);
+      const calls = stubUsageFetch();
+
+      const response = await app.fetch(
+        authed(path === 'project' ? `/projects/${project.id}/usage` : '/usage', owner.jwt),
+        withBudget(readBudgetNamespace({ limit: 0 })),
+      );
+      expect(response.status).toBe(503);
+      expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
+      expect(await response.json()).toMatchObject({ error: 'platform busy' });
+      expect(calls).toEqual([]);
+    });
+
+    it(`answers a GraphQL budget error on ${path} usage with 503 busy`, async () => {
+      const { owner, project } = await ownedProject(`usage-graphql-${path}`);
+      stubUsageFetch(() =>
+        Response.json({
+          data: null,
+          errors: [
+            {
+              message: 'Account abc has exceeded its rate limit. Please try again after 5 minutes.',
+              extensions: { code: 'budget' },
+            },
+          ],
+        }),
+      );
+      const budget = readBudgetNamespace();
+
+      const response = await app.fetch(
+        authed(path === 'project' ? `/projects/${project.id}/usage` : '/usage', owner.jwt),
+        withBudget(budget),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: 'platform busy',
+        retryAfterSeconds: 300,
+      });
+      expect(budget.calls.rateLimit).toBe(1);
+      // GraphQL's own limit: GraphQL reads wait, REST reads go on.
+      expect(await readBudget(withBudget(budget)).begin(1, 'graphql')).toMatchObject({
+        status: 'refused',
+      });
+      expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toEqual({
+        status: 'granted',
+      });
+    });
+
+    it(`blocks every capped read after an HTTP 429 from GraphQL on ${path} usage`, async () => {
+      const { owner, project } = await ownedProject(`usage-graphql-429-${path}`);
+      stubUsageFetch(() => new Response('slow down', { status: 429 }));
+      const budget = readBudgetNamespace();
+
+      const response = await app.fetch(
+        authed(path === 'project' ? `/projects/${project.id}/usage` : '/usage', owner.jwt),
+        withBudget(budget),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: 'platform busy' });
+      expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toMatchObject({
+        status: 'refused',
+      });
+    });
+  }
+
+  it('serves account usage over more than 30 ownership intervals in batched requests', async () => {
+    const { owner, project } = await ownedProject('usage-many', 35);
+    const graphqlQueries: Array<string> = [];
+    stubUsageFetch((query) => {
+      graphqlQueries.push(query);
+      return aiCost(query);
+    });
+    const budget = readBudgetNamespace();
+
+    const response = await app.fetch(authed('/usage', owner.jwt), withBudget(budget));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      aiNeurons: 70,
+      projects: [{ projectId: project.id, aiNeurons: 70 }],
+    });
+    // ceil(35 / 10) GraphQL requests, plus one Analytics Engine query.
+    expect(graphqlQueries.map((query) => query.split('datetime_lt:').length - 1)).toEqual([
+      10, 10, 10, 5,
+    ]);
+    expect(budget.calls.begin).toBe(5);
+  });
+
+  it('answers account usage as unavailable when one alias reports a GraphQL error', async () => {
+    const { owner } = await ownedProject('usage-alias-error', 12);
+    let call = 0;
+    stubUsageFetch((query) => {
+      call++;
+      return call === 2
+        ? Response.json({
+            data: null,
+            errors: [{ message: 'not authorized to access aiGatewayRequests', path: ['t1'] }],
+          })
+        : aiCost(query);
+    });
+
+    const response = await app.fetch(
+      authed('/usage', owner.jwt),
+      withBudget(readBudgetNamespace()),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'usage unavailable' });
+  });
+
+  it('keeps the GraphQL sub-cap for account usage', async () => {
+    const { owner } = await ownedProject('usage-subcap');
+    const calls = stubUsageFetch();
+
+    const response = await app.fetch(
+      authed('/usage', owner.jwt),
+      withBudget(readBudgetNamespace({ graphqlLimit: 0 })),
+    );
+    expect(response.status).toBe(503);
+    expect(calls.filter((url) => url.includes('/graphql'))).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
 import { revokeConnectionSessions } from '../../src/auth/sessions.ts';
+import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import {
   createDeployment,
   updateDeploymentStatus,
@@ -46,9 +47,10 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  readBudgetNamespace,
   withTestTransaction,
 } from './helpers.ts';
-import type { TestEnv } from './helpers.ts';
+import type { MockCfApiHandle, TestEnv } from './helpers.ts';
 import { setTestDb } from './setup.ts';
 
 let env: TestEnv;
@@ -4603,5 +4605,155 @@ describe('POST /projects — owner email destination auto-add', () => {
     expect(res.status).toBe(201);
     expect(calls).toEqual([]);
     expect(await res.json()).not.toHaveProperty('owner_email_destination');
+  });
+});
+
+describe('shared Cloudflare read budget', () => {
+  /** A counter that refuses every read and already holds a Cloudflare 429 block. */
+  async function drainedEnv() {
+    const budget = readBudgetNamespace({ limit: 0 });
+    const drained = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    await readBudget(drained).rateLimited(300);
+    return { budget, env: drained };
+  }
+
+  function analyticsCalls(cf: MockCfApiHandle) {
+    return cf.state.recordedCalls.filter((call) => call.url.includes('/analytics_engine/sql'));
+  }
+
+  async function expectBusy(res: Response) {
+    expect(res.status).toBe(503);
+    expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
+    const body = await res.json<Record<string, unknown>>();
+    expect(body).toEqual({
+      error: 'platform busy',
+      message: expect.stringContaining('The platform is busy right now. Try again in about '),
+      retryAfterSeconds: expect.any(Number),
+    });
+  }
+
+  it('lists projects with zero traffic and no Analytics Engine call when refused', async () => {
+    const user = await createTestUser(env.db);
+    await createTestProject(env.db, user.id, 'busy-list');
+    const cf = mockCfApi({ analyticsQuery: () => Response.json({ data: [] }) });
+    const refused = {
+      ...env,
+      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
+    };
+
+    const res = await app.fetch(
+      new Request('http://localhost/projects', {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      refused,
+    );
+    expect(res.status).toBe(200);
+    const [listed] = await res.json<Array<{ traffic: { requests5m: number } }>>();
+    expect(listed.traffic.requests5m).toBe(0);
+    expect(analyticsCalls(cf)).toHaveLength(0);
+  });
+
+  it('takes one unit for the project list overview', async () => {
+    const user = await createTestUser(env.db);
+    await createTestProject(env.db, user.id, 'unit-list');
+    mockCfApi({ analyticsQuery: () => Response.json({ data: [] }) });
+    const budget = readBudgetNamespace({ limit: 1 });
+
+    const first = await app.fetch(
+      new Request('http://localhost/projects', {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace },
+    );
+    expect(first.status).toBe(200);
+    expect(budget.calls.begin).toBe(1);
+  });
+
+  for (const route of ['logs', 'requests'] as const) {
+    it(`answers ${route} with 503 busy and no Cloudflare body when refused`, async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, `busy-${route}`);
+      const cf = mockCfApi({ analyticsQuery: () => Response.json({ data: [] }) });
+      const refused = {
+        ...env,
+        SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
+      };
+
+      const res = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/${route}`, {
+          headers: { Authorization: `Bearer ${user.jwt}` },
+        }),
+        refused,
+      );
+      await expectBusy(res);
+      expect(analyticsCalls(cf)).toHaveLength(0);
+    });
+
+    it(`answers a Cloudflare 429 on ${route} with 503 busy and blocks the next read`, async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, `limited-${route}`);
+      const cf = mockCfApi({
+        analyticsQuery: () =>
+          new Response('rate limited: account abc123', {
+            status: 429,
+            headers: { 'Retry-After': '120' },
+          }),
+      });
+      const budget = readBudgetNamespace();
+      const counted = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const request = () =>
+        app.fetch(
+          new Request(`http://localhost/projects/${project.id}/${route}`, {
+            headers: { Authorization: `Bearer ${user.jwt}` },
+          }),
+          counted,
+        );
+
+      const res = await request();
+      expect(res.headers.get('Retry-After')).toBe('120');
+      const text = await res.clone().text();
+      expect(text).not.toContain('abc123');
+      await expectBusy(res);
+      expect(budget.calls.rateLimit).toBe(1);
+
+      await expectBusy(await request());
+      expect(analyticsCalls(cf)).toHaveLength(1);
+    });
+  }
+
+  it('still rolls back while every capped read is refused', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'drained-rollback');
+    const d1 = await createDeployment(
+      env.db,
+      project.id,
+      JSON.stringify({ version: 3, bindings: {} }),
+    );
+    await updateDeploymentStatus(env.db, d1.id, 'live');
+    await markDeploymentRetained(env.db, d1.id, true);
+    const d2 = await createDeployment(
+      env.db,
+      project.id,
+      JSON.stringify({ version: 3, bindings: {} }),
+    );
+    await updateDeploymentStatus(env.db, d2.id, 'live');
+    await markDeploymentRetained(env.db, d2.id, true);
+    await setActiveDeployment(env.db, project.id, d2.id);
+    const drained = await drainedEnv();
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deploymentId: d1.id }),
+      }),
+      drained.env,
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json<{ deploymentId: string }>()).deploymentId).toBe(d1.id);
+    const routing = (await env.ROUTING.get(project.slug, 'json')) as { workerName: string };
+    expect(routing.workerName).toBe(`user-drained-rollback-${d1.id}`);
+    // Rollback never asks the read budget.
+    expect(drained.budget.calls.begin).toBe(0);
   });
 });

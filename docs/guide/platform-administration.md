@@ -9,6 +9,10 @@ outline: deep
 
 The operator commands for users, projects, deployments, and system status require an administrator account. Connection and installation lifecycle commands use their own authentication. If you're setting up a platform for the first time, start with [Install a Void Platform](/guide/self-hosted-platform).
 
+## Busy platform
+
+Cloudflare limits how often the platform can call its API. Dashboard pages and CLI reads, such as analytics, logs, requests and domain status, share a part of that limit, so deploys always keep the rest. When the reads use up their part, users see "The platform is busy right now" with a time to wait. Analytics shows its last numbers instead when it has them. Wait the time shown and try again. `void platform deployment logs --follow` waits on its own and keeps following.
+
 ## Administration Guides
 
 - [Sign-in and Access](/guide/platform/administration/access)

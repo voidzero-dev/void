@@ -1,6 +1,7 @@
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { capabilityMiddleware } from '../capabilities.ts';
+import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { SITE_DOMAIN } from '../constants.ts';
 import {
   createDomain,
@@ -279,12 +280,24 @@ const app = new Hono<ApiEnv>()
       return context.json({ error: 'domain not found' }, 404);
     }
 
-    const { cf, activated, awaitingDeployment } = await tryActivateDomain(
-      context.env,
-      context.get('db'),
-      domain,
-      project,
-    );
+    // The live read takes one unit from the shared Cloudflare read budget. The
+    // reconcile cron still activates domains while this answers busy.
+    const budget = readBudgetFor(context);
+    let activation: Awaited<ReturnType<typeof tryActivateDomain>>;
+    try {
+      await budget.spend(1);
+      activation = await tryActivateDomain(context.env, context.get('db'), domain, project);
+    } catch (error) {
+      if (error instanceof PlatformBusyError) {
+        return busyResponse(context, error.retryAfterSeconds);
+      }
+      if (error instanceof CloudflareApiError && error.status === 429) {
+        const limited = await budget.rateLimited();
+        return busyResponse(context, limited.retryAfterSeconds);
+      }
+      throw error;
+    }
+    const { cf, activated, awaitingDeployment } = activation;
 
     return context.json({
       ...domain,

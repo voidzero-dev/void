@@ -229,6 +229,20 @@ export interface ProjectAnalyticsBody {
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
+  /**
+   * Set when the platform is busy (its Cloudflare read budget is used up, or
+   * Cloudflare rate limited it) and this is the last copy, from `cachedAt`.
+   * `enabled` and `settingPending` are always current.
+   */
+  stale?: VisitStale;
+}
+
+export interface VisitStale {
+  /** ISO time the numbers were read. */
+  cachedAt: string;
+  reason: 'rate_limited';
+  /** Seconds until fresh numbers can load. */
+  retryAfterSeconds: number;
 }
 
 /** `PUT /projects/:id/analytics/settings`. */

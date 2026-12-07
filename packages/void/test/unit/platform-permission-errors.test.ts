@@ -289,3 +289,52 @@ describe('deploy preflight rejections', () => {
     await expect(client().preflight(project, assets)).resolves.toMatchObject({ skipped: 0 });
   });
 });
+
+describe('platform busy reads', () => {
+  const busy = (retryAfterSeconds?: number) =>
+    Response.json(
+      {
+        error: 'platform busy',
+        message: 'The platform is busy right now. Try again in about 5 minutes.',
+        ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+      },
+      { status: 503 },
+    );
+  const cases: Array<[string, (client: PlatformClient) => Promise<unknown>]> = [
+    ['logs', (c) => c.getLogs(project, '1h')],
+    ['requests', (c) => c.getRequests(project, '1h')],
+    ['domain', (c) => c.getDomainStatus(project, 'domain_1')],
+  ];
+  it.each(cases)('tells %s readers to wait and try again', async (prefix, operation) => {
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => busy(250))));
+    const error = await operation(client()).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(PlatformApiError);
+    expect(error).toMatchObject({ status: 503, code: 'platform busy' });
+    expect((error as Error).message).toBe(
+      `${prefix}: The platform is busy right now. Try again in about 5 minutes.`,
+    );
+  });
+
+  it('rounds a short wait to a minute and says a few minutes without a number', async () => {
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => busy(30))));
+    await expect(client().getLogs(project, '1h')).rejects.toThrow(
+      'logs: The platform is busy right now. Try again in about a minute.',
+    );
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => busy())));
+    await expect(client().getLogs(project, '1h')).rejects.toThrow(
+      'logs: The platform is busy right now. Try again in a few minutes.',
+    );
+  });
+
+  it('keeps the usual message for any other 503', async () => {
+    const body = JSON.stringify({ error: 'logs unavailable' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(vi.fn(async () => new Response(body, { status: 503 }))),
+    );
+    const error = await client()
+      .getLogs(project, '1h')
+      .catch((error: unknown) => error);
+    expect((error as Error).message).toBe('Failed to fetch logs (HTTP 503): logs unavailable');
+  });
+});

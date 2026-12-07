@@ -1,5 +1,7 @@
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
+import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import { uploadPool } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
@@ -34,6 +36,8 @@ const projectUsage = new Hono<ApiEnv>()
 
     const since = getCurrentBillingPeriodStart(access.owner.billing_cycle_start);
     const requestsDataset = getRequestsDataset(context.env);
+    // One Analytics Engine call and one GraphQL call, both from the shared budget.
+    const budget = readBudgetFor(context);
     let usage: UsageEntry;
     let aiUsage: { neurons: number };
     try {
@@ -44,6 +48,7 @@ const projectUsage = new Hono<ApiEnv>()
           requestsDataset,
           projectId,
           since,
+          budget,
         ),
         queryProjectAiUsage(
           context.env.CF_ACCOUNT_ID,
@@ -54,9 +59,13 @@ const projectUsage = new Hono<ApiEnv>()
           since,
           undefined,
           true,
+          budget,
         ),
       ]);
-    } catch {
+    } catch (error) {
+      if (error instanceof PlatformBusyError) {
+        return busyResponse(context, error.retryAfterSeconds);
+      }
       return context.json({ error: 'usage unavailable' }, 503);
     }
 
@@ -110,6 +119,8 @@ const accountUsage = new Hono<ApiEnv>()
     }
 
     const requestsDataset = getRequestsDataset(context.env);
+    // Each Analytics Engine page and each batched GraphQL request takes one budget unit.
+    const budget = readBudgetFor(context);
 
     let usageMap: Map<string, UsageEntry>;
     let aiUsages: Array<number>;
@@ -121,6 +132,7 @@ const accountUsage = new Hono<ApiEnv>()
           requestsDataset,
           projectWindows,
           true,
+          budget,
         ),
         sumAiUsageForWindows(
           context.env.CF_ACCOUNT_ID,
@@ -128,9 +140,13 @@ const accountUsage = new Hono<ApiEnv>()
           context.env.AI_GATEWAY_ID ?? 'void',
           context.env.JWT_SECRET,
           projectWindows.map(({ project, intervals }) => ({ projectId: project.id, intervals })),
+          budget,
         ),
       ]);
-    } catch {
+    } catch (error) {
+      if (error instanceof PlatformBusyError) {
+        return busyResponse(context, error.retryAfterSeconds);
+      }
       return context.json({ error: 'usage unavailable' }, 503);
     }
     const projectUsages = projectWindows.map(({ project }, i) => ({
@@ -215,12 +231,31 @@ export function queryAnalyticsEngine(accountId: string, apiToken: string, query:
   });
 }
 
+/**
+ * `queryAnalyticsEngine` for a user-triggered read: with a `budget`, it takes
+ * one unit first and turns a Cloudflare 429 into `PlatformBusyError`. Without
+ * one (background callers) the call is uncapped, as before.
+ */
+async function budgetedAnalyticsQuery(
+  accountId: string,
+  apiToken: string,
+  query: string,
+  budget: ReadBudget | undefined,
+): Promise<Response> {
+  if (!budget) {
+    return queryAnalyticsEngine(accountId, apiToken, query);
+  }
+  await budget.spend(1);
+  return budget.checkResponse(await queryAnalyticsEngine(accountId, apiToken, query));
+}
+
 async function queryProjectUsage(
   accountId: string,
   apiToken: string,
   requestsDataset: string,
   projectId: string,
   since: Date,
+  budget?: ReadBudget,
 ): Promise<UsageEntry> {
   const sinceStr = formatAnalyticsDate(since);
   const query = `
@@ -233,7 +268,7 @@ async function queryProjectUsage(
       AND timestamp >= toDateTime('${sinceStr}')
   `;
 
-  const response = await queryAnalyticsEngine(accountId, apiToken, query);
+  const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
 
   if (!response.ok) {
     throw new Error(`Usage query failed with HTTP ${response.status}`);
@@ -335,6 +370,7 @@ async function queryBatchProjectUsageWindows(
   requestsDataset: string,
   windows: ReadonlyArray<AccountUsageProjectWindow>,
   failOnError = false,
+  budget?: ReadBudget,
 ): Promise<Map<string, UsageEntry>> {
   if (windows.length === 0) {
     return new Map();
@@ -358,7 +394,7 @@ async function queryBatchProjectUsageWindows(
     GROUP BY blob1
   `;
 
-    const response = await queryAnalyticsEngine(accountId, apiToken, query);
+    const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
     if (!response.ok) {
       if (failOnError) {
         throw new Error(`Usage query failed with HTTP ${response.status}`);
@@ -378,29 +414,69 @@ async function queryBatchProjectUsageWindows(
   return usage;
 }
 
+/**
+ * (project, interval) pairs per GraphQL request in account usage. Cloudflare
+ * allows aliased nodes in one request but does not publish how many; going
+ * over is an HTTP 429, which blocks every capped read. Ten stays close to the
+ * seven nodes `void project analytics` already sends in one request, and to
+ * the documented 10-zone scope limit.
+ *
+ * The read budget charges one 'graphql' unit per HTTP request, not per alias.
+ * Cloudflare may count each alias toward its own GraphQL quota, so the
+ * sub-cap is looser than it looks; Cloudflare-side use is still no higher than
+ * the one-request-per-pair code this replaced.
+ */
+export const AI_USAGE_BATCH_SIZE = 10;
+/** Batched GraphQL requests in flight at once for one account usage read. */
+const AI_USAGE_BATCH_CONCURRENCY = 2;
+
+type AiUsageTask = Readonly<{ usageTag: string; interval: AccountUsageInterval; index: number }>;
+
+/**
+ * Sum AI neurons per project over its ownership intervals for `GET /usage`.
+ * Pairs go out in batches of `AI_USAGE_BATCH_SIZE` aliased nodes, each batch
+ * one GraphQL request and one budget unit. The filters and the signed tag are
+ * those of `queryProjectAiUsage`, so the totals are the same. Any error fails
+ * the whole sum. Billing (`UsageCounter`) keeps `queryProjectAiUsage`.
+ */
 export async function sumAiUsageForWindows(
   accountId: string,
   apiToken: string,
   gatewayId: string,
   jwtSecret: string,
   windows: ReadonlyArray<{ projectId: string; intervals: ReadonlyArray<AccountUsageInterval> }>,
+  budget?: ReadBudget,
 ): Promise<Array<number>> {
   const totals = windows.map(() => 0);
-  const tasks = windows.flatMap(({ projectId, intervals }, index) =>
-    intervals.map((interval) => ({ projectId, interval, index })),
-  );
-  await uploadPool(tasks, 4, async ({ projectId, interval, index }) => {
-    const usage = await queryProjectAiUsage(
-      accountId,
-      apiToken,
-      gatewayId,
-      jwtSecret,
-      projectId,
-      interval.start,
-      interval.end,
-      true,
-    );
-    totals[index] += usage.neurons;
+  const tasks: Array<AiUsageTask> = [];
+  for (const [index, { projectId, intervals }] of windows.entries()) {
+    if (intervals.length === 0) {
+      continue;
+    }
+    const usageTag = await deriveAiUsageTag(jwtSecret, projectId);
+    for (const interval of intervals) {
+      tasks.push({ usageTag, interval, index });
+    }
+  }
+  const batches: Array<ReadonlyArray<AiUsageTask>> = [];
+  for (let start = 0; start < tasks.length; start += AI_USAGE_BATCH_SIZE) {
+    batches.push(tasks.slice(start, start + AI_USAGE_BATCH_SIZE));
+  }
+  // The whole sum fails on the first error, so start no more requests after it.
+  let failed = false;
+  await uploadPool(batches, AI_USAGE_BATCH_CONCURRENCY, async (batch) => {
+    if (failed) {
+      return;
+    }
+    try {
+      const neurons = await queryAiUsageBatch(accountId, apiToken, gatewayId, batch, budget);
+      for (const [position, task] of batch.entries()) {
+        totals[task.index] += neurons[position];
+      }
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
   });
   return totals;
 }
@@ -411,6 +487,7 @@ async function queryTopProjectTraffic(
   requestsDataset: string,
   since: Date,
   limit: number,
+  budget?: ReadBudget,
 ): Promise<ReadonlyArray<TopProjectTrafficEntry>> {
   if (limit <= 0) {
     return [];
@@ -432,7 +509,7 @@ async function queryTopProjectTraffic(
     LIMIT ${limit}
   `;
 
-  const response = await queryAnalyticsEngine(accountId, apiToken, query);
+  const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
 
   if (!response.ok) {
     return [];
@@ -484,6 +561,7 @@ async function queryProjectRequestOverview(
   requestsDataset: string,
   projectIds: ReadonlyArray<string>,
   now = new Date(),
+  budget?: ReadBudget,
 ): Promise<Map<string, ProjectRequestOverview>> {
   const bucketSizeSeconds = 15;
   const bucketCount = 20;
@@ -515,9 +593,10 @@ async function queryProjectRequestOverview(
     ORDER BY bucket ASC
   `;
 
+  // A refused budget or a Cloudflare 429 also falls back to the zeros.
   let json: { data: ReadonlyArray<ProjectRequestOverviewRow> };
   try {
-    const response = await queryAnalyticsEngine(accountId, apiToken, query);
+    const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
 
     if (!response.ok) {
       return overview;
@@ -583,6 +662,25 @@ type AiGatewayResponse = Readonly<{
 
 const COST_PER_NEURON = 0.000011;
 
+/** Cloudflare GraphQL answers a spent rate limit with `extensions.code: 'budget'`. */
+function isGraphqlBudgetError(errors: unknown): boolean {
+  return (
+    Array.isArray(errors) &&
+    errors.some((error: unknown) => {
+      if (!error || typeof error !== 'object' || !('extensions' in error)) {
+        return false;
+      }
+      const extensions: unknown = error.extensions;
+      return (
+        !!extensions &&
+        typeof extensions === 'object' &&
+        'code' in extensions &&
+        extensions.code === 'budget'
+      );
+    })
+  );
+}
+
 export function aiUsageGraphqlErrors(errors: ReadonlyArray<unknown>, apiToken: string): string {
   return errors
     .slice(0, 3)
@@ -622,6 +720,7 @@ async function queryProjectAiUsage(
   since: Date,
   until?: Date,
   failOnError = false,
+  budget?: ReadBudget,
 ): Promise<{ neurons: number }> {
   // The platform AI Gateway accepts requests from anyone who knows its URL, so
   // anyone can write a log row with any metadata. The proxy tags its rows with
@@ -647,7 +746,9 @@ async function queryProjectAiUsage(
   }
 }`;
 
-  const response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+  // A user read takes one GraphQL unit. UsageCounter passes no budget and stays uncapped.
+  await budget?.spend(1, 'graphql');
+  let response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiToken}`,
@@ -655,6 +756,9 @@ async function queryProjectAiUsage(
     },
     body: JSON.stringify({ query }),
   });
+  if (budget) {
+    response = await budget.checkResponse(response);
+  }
 
   if (!response.ok) {
     if (failOnError) {
@@ -672,6 +776,12 @@ async function queryProjectAiUsage(
       throw new Error('AI usage query returned invalid JSON');
     }
     throw error;
+  }
+
+  if (budget && isGraphqlBudgetError(result?.errors)) {
+    // GraphQL's own limit: GraphQL reads wait, so UsageCounter keeps its share. REST reads go on.
+    const limited = await budget.graphqlRateLimited();
+    throw new PlatformBusyError(limited.retryAfterSeconds);
   }
 
   if (failOnError && result?.errors !== null && result?.errors !== undefined) {
@@ -708,6 +818,114 @@ async function queryProjectAiUsage(
 
   const cost = requests?.[0]?.sum?.cost ?? 0;
   return { neurons: Math.round(cost / COST_PER_NEURON) };
+}
+
+type AiUsageBatchResponse = Readonly<{
+  data?: {
+    viewer?: {
+      accounts?: ReadonlyArray<unknown> | null;
+    } | null;
+  } | null;
+  errors?: unknown;
+}>;
+
+/**
+ * One GraphQL request for a batch of (project, interval) pairs, with the
+ * strict checks of `queryProjectAiUsage(..., failOnError = true)` for each
+ * alias. Returns neurons in batch order. Not for billing: see
+ * `sumAiUsageForWindows`.
+ */
+async function queryAiUsageBatch(
+  accountId: string,
+  apiToken: string,
+  gatewayId: string,
+  batch: ReadonlyArray<AiUsageTask>,
+  budget: ReadBudget | undefined,
+): Promise<Array<number>> {
+  const nodes = batch.map(
+    ({ usageTag, interval }, position) => `      t${position}: aiGatewayRequestsAdaptiveGroups(
+        limit: 1
+        filter: {
+          gateway: "${gatewayId}"
+          metadataRaw: ${JSON.stringify(JSON.stringify({ projectId: usageTag }))}
+          datetime_geq: "${interval.start.toISOString()}"
+          datetime_lt: "${interval.end.toISOString()}"
+        }
+      ) {
+        sum { cost }
+      }`,
+  );
+  const query = `query {
+  viewer {
+    accounts(filter: { accountTag: "${accountId}" }) {
+${nodes.join('\n')}
+    }
+  }
+}`;
+
+  await budget?.spend(1, 'graphql');
+  let response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query }),
+  });
+  if (budget) {
+    response = await budget.checkResponse(response);
+  }
+  if (!response.ok) {
+    throw new Error(`AI usage query failed with HTTP ${response.status}`);
+  }
+
+  let result: AiUsageBatchResponse | null;
+  try {
+    result = await response.json<AiUsageBatchResponse | null>();
+  } catch {
+    // The upstream JSON parser error may contain response data.
+    throw new Error('AI usage query returned invalid JSON');
+  }
+
+  if (budget && isGraphqlBudgetError(result?.errors)) {
+    const limited = await budget.graphqlRateLimited();
+    throw new PlatformBusyError(limited.retryAfterSeconds);
+  }
+  if (result?.errors !== null && result?.errors !== undefined) {
+    if (!Array.isArray(result.errors)) {
+      throw new Error('AI usage query returned invalid GraphQL errors');
+    }
+    if (result.errors.length > 0) {
+      throw new Error(`AI usage query failed: ${aiUsageGraphqlErrors(result.errors, apiToken)}`);
+    }
+  }
+
+  const accounts = result?.data?.viewer?.accounts;
+  if (!Array.isArray(accounts) || accounts.length !== 1) {
+    throw new Error('AI usage query returned no account data');
+  }
+  const account: unknown = accounts[0];
+  return batch.map((_task, position) => {
+    const requests: unknown =
+      account && typeof account === 'object'
+        ? (account as Record<string, unknown>)[`t${position}`]
+        : undefined;
+    if (!Array.isArray(requests) || requests.length > 1) {
+      throw new Error('AI usage query returned invalid request data');
+    }
+    if (requests.length === 0) {
+      return 0;
+    }
+    const cost = (requests[0] as { sum?: { cost?: unknown } } | undefined)?.sum?.cost;
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) {
+      throw new Error('AI usage query returned invalid cost data');
+    }
+    const neurons = Math.round(cost / COST_PER_NEURON);
+    if (!Number.isFinite(neurons)) {
+      throw new Error('AI usage query returned invalid cost data');
+    }
+    return neurons;
+  });
 }
 
 export {

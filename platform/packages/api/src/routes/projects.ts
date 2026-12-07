@@ -13,6 +13,7 @@ import { hmacSignState } from '../auth/hmac.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
+import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import {
   clearCronScheduler,
@@ -130,6 +131,30 @@ import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
+
+/**
+ * One user-triggered Analytics Engine read from the shared Cloudflare read
+ * budget. A refusal or a Cloudflare 429 answers 503 `platform busy` and never
+ * passes Cloudflare's body on.
+ */
+async function cappedAnalyticsQuery(
+  context: Context<ApiEnv>,
+  query: string,
+): Promise<{ response: Response } | { busy: Response }> {
+  const budget = readBudgetFor(context);
+  try {
+    await budget.spend(1);
+    const response = await budget.checkResponse(
+      await queryAnalyticsEngine(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN, query),
+    );
+    return { response };
+  } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      return { busy: busyResponse(context, error.retryAfterSeconds) };
+    }
+    throw error;
+  }
+}
 
 const DESTRUCTIVE_PATTERNS = [
   /\bDROP\s+TABLE\b/i,
@@ -595,6 +620,8 @@ const app = new Hono<ApiEnv>()
                   context.env.CF_API_TOKEN,
                   getRequestsDataset(context.env),
                   projectIds,
+                  undefined,
+                  readBudgetFor(context),
                 ),
           ])
         : ([new Map<string, never>(), new Map<string, never>(), new Map<string, never>()] as const);
@@ -2570,11 +2597,11 @@ const app = new Hono<ApiEnv>()
       LIMIT ${limit}
     `;
 
-    const response = await queryAnalyticsEngine(
-      context.env.CF_ACCOUNT_ID,
-      context.env.CF_API_TOKEN,
-      query,
-    );
+    const read = await cappedAnalyticsQuery(context, query);
+    if ('busy' in read) {
+      return read.busy;
+    }
+    const { response } = read;
 
     const responseText = await response.text();
     if (!response.ok) {
@@ -2695,11 +2722,11 @@ const app = new Hono<ApiEnv>()
       LIMIT ${limit}
     `;
 
-    const response = await queryAnalyticsEngine(
-      context.env.CF_ACCOUNT_ID,
-      context.env.CF_API_TOKEN,
-      query,
-    );
+    const read = await cappedAnalyticsQuery(context, query);
+    if ('busy' in read) {
+      return read.busy;
+    }
+    const { response } = read;
 
     const responseText = await response.text();
     if (!response.ok) {

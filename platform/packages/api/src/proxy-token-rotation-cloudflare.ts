@@ -75,11 +75,10 @@ type CfEnvelope<T> = Readonly<{
   result: T;
 }>;
 
-function parseRetryAfter(value: string | null): number {
+/** Whole seconds from a `Retry-After` header, or `defaultSeconds` when it is missing or not a number. */
+export function parseRetryAfter(value: string | null, defaultSeconds: number): number {
   const seconds = Number(value?.trim() || Number.NaN);
-  return Number.isFinite(seconds) && seconds >= 0
-    ? Math.ceil(seconds)
-    : DEFAULT_RETRY_AFTER_SECONDS;
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : defaultSeconds;
 }
 
 export function createRotationCloudflareClient(
@@ -114,7 +113,9 @@ export function createRotationCloudflareClient(
       signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingMs)),
     });
     if (response.status === 429) {
-      throw new CloudflareRateLimitError(parseRetryAfter(response.headers.get('Retry-After')));
+      throw new CloudflareRateLimitError(
+        parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RETRY_AFTER_SECONDS),
+      );
     }
     let json: CfEnvelope<T>;
     try {

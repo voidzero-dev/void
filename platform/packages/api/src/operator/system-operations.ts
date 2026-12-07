@@ -2,6 +2,7 @@ import { platformHealthHostname, readPlatformApplication } from '@void/platform'
 import { sql } from 'drizzle-orm';
 import { backfillQueueTokens } from '../admin/backfill-queue-tokens.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
+import { PlatformBusyError, readBudget } from '../cloudflare-read-budget.ts';
 import { DEFAULT_DISPATCH_NAMESPACE, SITE_DOMAIN } from '../constants.ts';
 import {
   getAllDeploymentsWithProject,
@@ -106,13 +107,24 @@ export async function getTopProjectsLastHour(db: Db, env: ApiEnv['Bindings']) {
     return [];
   }
 
-  const topTraffic = await queryTopProjectTraffic(
-    env.CF_ACCOUNT_ID,
-    env.CF_API_TOKEN,
-    getRequestsDataset(env),
-    new Date(Date.now() - TOP_PROJECT_WINDOW_MS),
-    TOP_PROJECT_LIMIT,
-  );
+  // One unit from the shared Cloudflare read budget. Like an Analytics Engine
+  // error, a busy platform shows no top projects instead of failing the overview.
+  let topTraffic: Awaited<ReturnType<typeof queryTopProjectTraffic>>;
+  try {
+    topTraffic = await queryTopProjectTraffic(
+      env.CF_ACCOUNT_ID,
+      env.CF_API_TOKEN,
+      getRequestsDataset(env),
+      new Date(Date.now() - TOP_PROJECT_WINDOW_MS),
+      TOP_PROJECT_LIMIT,
+      readBudget(env),
+    );
+  } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      return [];
+    }
+    throw error;
+  }
   if (topTraffic.length === 0) {
     return [];
   }

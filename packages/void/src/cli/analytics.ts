@@ -1,6 +1,7 @@
 import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { ProjectAnalyticsBody } from './analytics-api-types.ts';
 import type { CloudflareAnalyticsBody } from './analytics-cloudflare.ts';
+import { aboutMinutes } from './client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
 import type { ProjectAnalyticsArgs } from './project-args.ts';
@@ -175,11 +176,19 @@ const number = (value: number) => Math.round(value).toLocaleString('en-US');
  */
 export function analyticsLines(
   body: ProjectAnalyticsBody,
-  options: { columns: number; source?: 'void' | 'cloudflare' },
+  options: { columns: number; source?: 'void' | 'cloudflare'; now?: Date },
 ): Array<string> {
   const columns = Math.max(options.columns, 20);
   const zone = options.source === 'cloudflare';
   const lines: Array<string> = [];
+  if (body.stale) {
+    const age = formatAge(body.stale.cachedAt, (options.now ?? new Date()).getTime());
+    lines.push(
+      dim(
+        `Showing data from ${age} because the platform is busy. Run again in ${aboutMinutes(body.stale.retryAfterSeconds)} for fresh numbers.`,
+      ),
+    );
+  }
   if (body.settingPending) {
     lines.push(
       dim(
@@ -265,6 +274,20 @@ export function analyticsLines(
     ),
   );
   return lines;
+}
+
+/** "less than a minute ago", "N minutes ago" or "N hours ago". */
+export function formatAge(cachedAt: string, now: number): string {
+  const seconds = Math.max(0, (now - Date.parse(cachedAt)) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 60) {
+    return 'less than a minute ago';
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
+  }
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
 }
 
 /** One bar per bucket; neighbouring buckets are summed when the line would not fit. */

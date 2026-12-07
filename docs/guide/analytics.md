@@ -27,6 +27,8 @@ Counts are estimates, marked with `≈`: on busy projects the platform samples r
 
 If your platform runs the dashboard, the project's Analytics page shows the same numbers.
 
+The numbers refresh at most once a minute. When the platform is busy, the dashboard and the CLI show the last numbers they have, with a line that says how old they are, or ask you to try again in a few minutes.
+
 ## Choose what to see
 
 ```sh

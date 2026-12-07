@@ -13,15 +13,19 @@ import {
 import type {
   ProjectAnalyticsBody,
   ProjectAnalyticsSettingsBody,
+  VisitQuery,
   VisitQueryName,
   VisitRows,
   VisitTraffic,
 } from '../analytics/visit-queries.ts';
-import { uploadPool } from '../concurrency.ts';
+import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
+import { busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
+import type { CachedBody } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import { getDomainsByProjectId } from '../db/domains.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { parseRetryAfter } from '../proxy-token-rotation-cloudflare.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projects } from '../schema.ts';
 import type { Project } from '../types.ts';
@@ -76,6 +80,15 @@ async function projectHosts(
 
 class AnalyticsUnavailableError extends Error {}
 
+/** Cloudflare answered 429. */
+class AnalyticsRateLimitedError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super('Analytics Engine rate limited');
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 async function runVisitQuery(
   env: ApiEnv['Bindings'],
   sql: string,
@@ -85,6 +98,12 @@ async function runVisitQuery(
     response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql);
   } catch (error) {
     throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
+  }
+  if (response.status === 429) {
+    await response.body?.cancel();
+    throw new AnalyticsRateLimitedError(
+      parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
+    );
   }
   if (!response.ok) {
     // Discard the body unread: it can carry the query and account details.
@@ -104,6 +123,65 @@ async function runVisitQuery(
   return data.filter(
     (row): row is Record<string, unknown> => row !== null && typeof row === 'object',
   );
+}
+
+/**
+ * Runs the queries three at a time. The first error stops every query not yet
+ * started, so a 429 does not spend more calls on a blocked token.
+ */
+async function runVisitQueries(
+  env: ApiEnv['Bindings'],
+  queries: ReadonlyArray<VisitQuery>,
+): Promise<Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>> {
+  const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  let rateLimit: AnalyticsRateLimitedError | undefined;
+  async function worker(): Promise<void> {
+    while (!failed && next < queries.length) {
+      const query = queries[next++];
+      try {
+        results.set(query.name, await runVisitQuery(env, query.sql));
+      } catch (error) {
+        if (!failed) {
+          firstError = error;
+        }
+        failed = true;
+        if (error instanceof AnalyticsRateLimitedError) {
+          rateLimit ??= error;
+        }
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(QUERY_CONCURRENCY, queries.length) }, async () => worker()),
+  );
+  if (failed) {
+    // A 429 wins over other errors so the stale copy can be served.
+    throw rateLimit ?? firstError;
+  }
+  return results;
+}
+
+/** One key per project, dataset, filter and host list. Hosts change the referrer list. */
+async function visitCacheKey(parts: ReadonlyArray<unknown>): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(JSON.stringify(['v1', ...parts])),
+  );
+  let hex = '';
+  for (const byte of new Uint8Array(digest)) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function cachedBody(copy: CachedBody): ProjectAnalyticsBody | null {
+  const body = copy.body;
+  return body && typeof body === 'object' && !Array.isArray(body)
+    ? (body as ProjectAnalyticsBody)
+    : null;
 }
 
 class AnalyticsSettingUnavailableError extends Error {}
@@ -252,8 +330,9 @@ const projectAnalytics = new Hono<ApiEnv>()
       return context.json(body, 200, headers);
     }
 
+    const dataset = getRequestsDataset(context.env);
     const queries = buildVisitQueries({
-      dataset: getRequestsDataset(context.env),
+      dataset,
       projectId,
       window,
       host: hostParam,
@@ -262,12 +341,62 @@ const projectAnalytics = new Hono<ApiEnv>()
       pathsHidden,
       referrerLimit: 10 + hosts.length,
     });
-    const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
+    const cacheKey = await visitCacheKey([
+      projectId,
+      dataset,
+      rangeParam,
+      trafficParam,
+      hostParam,
+      path,
+      pathsHidden,
+      [...hosts].sort(),
+    ]);
+    // The setting is always current; only the numbers come from a cached copy.
+    const live = { enabled: setting.enabled, settingPending: setting.settingPending };
+    const staleAnswer = (retryAfterSeconds: number, copy: CachedBody | undefined): Response => {
+      const body = copy ? cachedBody(copy) : null;
+      if (!body || !copy) {
+        return busyResponse(context, retryAfterSeconds);
+      }
+      const answer: ProjectAnalyticsBody = {
+        ...body,
+        ...live,
+        stale: {
+          cachedAt: new Date(copy.cachedAt).toISOString(),
+          reason: 'rate_limited',
+          retryAfterSeconds,
+        },
+      };
+      return context.json(answer, 200, { 'Cache-Control': 'private, no-store' });
+    };
+
+    const budget = readBudgetFor(context);
+    const begun = await budget.begin(queries.length, 'rest', cacheKey);
+    if (begun.status === 'fresh') {
+      const body = cachedBody(begun);
+      if (body) {
+        const age = Math.max(0, Math.floor((Date.now() - begun.cachedAt) / 1000));
+        const answer: ProjectAnalyticsBody = { ...body, ...live };
+        return context.json(answer, 200, {
+          'Cache-Control': `private, max-age=${Math.max(0, 60 - age)}`,
+        });
+      }
+    }
+    if (begun.status === 'refused') {
+      return staleAnswer(begun.retryAfterSeconds, begun.stale);
+    }
+
+    let results: Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>;
     try {
-      await uploadPool(queries, QUERY_CONCURRENCY, async (query) => {
-        results.set(query.name, await runVisitQuery(context.env, query.sql));
-      });
+      results = await runVisitQueries(context.env, queries);
     } catch (error) {
+      if (error instanceof AnalyticsRateLimitedError) {
+        console.warn(
+          `[analytics] Cloudflare rate limited the visit queries for project ${projectId}`,
+        );
+        const limited = await budget.rateLimited(error.retryAfterSeconds, cacheKey);
+        return staleAnswer(limited.retryAfterSeconds, limited.stale);
+      }
       if (!(error instanceof AnalyticsUnavailableError)) {
         throw error;
       }
@@ -284,6 +413,7 @@ const projectAnalytics = new Hono<ApiEnv>()
       browsers: results.get('browsers') ?? [],
     };
     const body: ProjectAnalyticsBody = buildVisitBody({ ...bodyInput, rows });
+    await budget.store(cacheKey, body);
     return context.json(body, 200, headers);
   })
 
