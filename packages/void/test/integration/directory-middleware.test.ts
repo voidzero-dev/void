@@ -105,6 +105,31 @@ it('applies and removes directory middleware in a running watch build', async ()
 }, 45_000);
 
 describe('directory middleware on actual Node dev requests', () => {
+  it('runs guards named with JSX file extensions', async () => {
+    await withServer(
+      (write) => {
+        write(
+          'app/routes/tsx/_middleware.tsx',
+          `/** @jsxImportSource hono/jsx */
+export default c => c.html(<p>Sign in to see the report.</p>, 401);`,
+        );
+        write('app/routes/jsx/_middleware.jsx', 'export default c => c.text("jsx guard", 401);');
+        write('app/routes/tsx/report.ts', textRoute);
+        write('app/routes/jsx/report.ts', textRoute);
+      },
+      async (load) => {
+        for (const [path, body] of [
+          ['/tsx/report', '<p>Sign in to see the report.</p>'],
+          ['/jsx/report', 'jsx guard'],
+        ]) {
+          const response = await load(path);
+          expect(response.status, path).toBe(401);
+          expect(await response.text(), path).toBe(body);
+        }
+      },
+    );
+  });
+
   it('keeps the response a route assigns before returning void', async () => {
     await withServer(
       (write) => {
