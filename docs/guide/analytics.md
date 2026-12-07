@@ -99,6 +99,8 @@ Note: counts every page load on these hosts, also paths another Worker serves; n
 
 It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. Zone analytics count the whole host, so a route counts only when it covers every path, such as `example.com/*` or `https://example.com/*`. A route limited to a path (`example.com/blog/*`), a route with no path (`example.com`, which serves only the home page) and an `http://` route are left out. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
 
+The hosts come from your Wrangler config. After [`void project rollback`](/reference/cli/project#void-project-rollback-deployid) restores different routes, the numbers follow the config again once you run `void deploy`.
+
 What is different from a Void platform:
 
 - **Whole hosts.** The counts cover every page on the app's hosts, also paths that another Worker or a more specific route serves.
