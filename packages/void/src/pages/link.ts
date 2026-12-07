@@ -4,7 +4,7 @@ import { isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 import type { NavigationMethod, NavigationState, VoidRouter } from './client.ts';
 import type { PrefetchOptions } from './navigation-engine.ts';
 import type { CacheForInput, LinkPrefetchValue, LinkPrefetchStrategy } from './prefetch.ts';
-import { decodePagePath } from './url.ts';
+import { currentRouterUrl, decodePagePath } from './url.ts';
 
 export type { LinkPrefetchValue, LinkPrefetchStrategy };
 export type LinkNavigateEvent = { preventDefault(): void };
@@ -221,7 +221,7 @@ export function matchResolvedLink(
   link: ResolvedLink,
   match: LinkActiveMatch = 'exact',
 ): LinkStatusMatch {
-  const current = router?.url;
+  const current = router ? currentRouterUrl(router) : undefined;
   const target = current && resolveSameOrigin(link.href, current);
   if (!current || !target) {
     return { current: false, active: false, pending: NEVER_PENDING };

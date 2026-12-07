@@ -28,7 +28,7 @@ import type {
 } from './navigation-engine.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
-import { isSameOrigin, pageUrlQuery } from './url.ts';
+import { createUrlCache, currentRouterUrl, isSameOrigin, pageUrlQuery } from './url.ts';
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 export {
@@ -76,6 +76,7 @@ export {
 } from './form-reset.ts';
 export { interpolateRouteParams };
 export { toUrlString };
+export { createUrlCache, currentRouterUrl };
 export {
   createPageNavigationEngine,
   hasFiles,
@@ -106,6 +107,8 @@ export type VoidRouter = {
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
   _prefetchDefaultStrategy?: LinkPrefetchValue;
   readonly url: URL;
+  /** The current URL, shared instead of copied like `url`. Links read it and must not modify it. */
+  _currentUrl?(): URL;
   readonly path: string;
   /** Raw query string values of the current URL, unparsed. */
   readonly query: URLSearchParams;
@@ -226,6 +229,7 @@ export function createRouterFacade(
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
 ): VoidRouter {
+  const parseUrl = createUrlCache();
   return {
     get _hoverDelay() {
       return router._hoverDelay;
@@ -241,6 +245,10 @@ export function createRouterFacade(
 
     get url() {
       return new URL(getCurrentUrl() || '/', router.url);
+    },
+
+    _currentUrl() {
+      return parseUrl(getCurrentUrl() || '/', currentRouterUrl(router));
     },
 
     get path() {
@@ -283,10 +291,14 @@ export function createSsrRouter(
   requestUrl?: string,
   pageQuery: Record<string, unknown> = pageUrlQuery(url),
 ): VoidRouter {
+  const parseUrl = createUrlCache();
   const router = {
     _hoverDelay: 75,
     get url() {
       return new URL(url || '/', requestUrl ?? getUrlBase());
+    },
+    _currentUrl() {
+      return parseUrl(url || '/', requestUrl ?? getUrlBase());
     },
     get path() {
       return this.url.pathname;
@@ -595,12 +607,17 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     }
   }
 
+  const parseUrl = createUrlCache();
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 
     get url() {
       return toUrl(routeUrl);
+    },
+
+    _currentUrl() {
+      return parseUrl(routeUrl || '/', getUrlBase());
     },
 
     get path() {
