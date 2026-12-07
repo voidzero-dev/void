@@ -48,11 +48,12 @@ describe('defineFlags', () => {
     const flags = defineFlags({ checkout: false });
     const shared = { n: 1, nil: null };
     const context = { attributes: [shared, shared, true] };
-    await expect(
-      envContext.run({ ...proxyEnv, FLAGS: { getBooleanValue } }, () =>
-        flags.getBoolean('checkout', context),
-      ),
-    ).resolves.toBe(true);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const enabled = await envContext.run({ ...proxyEnv, FLAGS: { getBooleanValue } }, () =>
+      flags.getBoolean('checkout', context),
+    );
+    expect(stringify).not.toHaveBeenCalled();
+    expect(enabled).toBe(true);
     expect(getBooleanValue).toHaveBeenCalledWith('checkout', false, context);
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -141,6 +142,17 @@ describe('native dev proxy evaluation', () => {
         body: JSON.stringify({ flagKey: 'checkout', context, projectId: 'proj_test' }),
       }),
     );
+  });
+
+  it('uses the fallback without fetching when the request cannot be encoded', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.spyOn(JSON, 'stringify').mockImplementationOnce(() => {
+      throw new RangeError('Invalid string length');
+    });
+    const value = await read();
+    expect(value).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('falls back when the platform has Flagship disabled', async () => {

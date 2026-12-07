@@ -46,9 +46,7 @@ function isJsonValue(value: unknown, ancestors: Set<object>): boolean {
 
 function validContext(context: FlagshipEvaluationContext): boolean {
   try {
-    return (
-      isRecord(context) && isJsonValue(context, new Set()) && JSON.stringify(context) !== undefined
-    );
+    return isRecord(context) && isJsonValue(context, new Set());
   } catch {
     return false;
   }
@@ -112,6 +110,12 @@ export function defineFlags<const Defaults extends Record<string, boolean>>(
       if ((globalThis as { __VOID_FLAGSHIP_PROXY__?: true }).__VOID_FLAGSHIP_PROXY__) {
         const { __VOID_TOKEN: token, __VOID_PROJECT_ID: projectId, __VOID_PROXY_URL: url } = env;
         if (typeof token === 'string' && typeof projectId === 'string' && typeof url === 'string') {
+          let body: string;
+          try {
+            body = JSON.stringify({ flagKey: key, context, projectId });
+          } catch {
+            return fallback;
+          }
           const response = await fetch(url + '/flags/evaluate', {
             method: 'POST',
             headers: {
@@ -120,7 +124,7 @@ export function defineFlags<const Defaults extends Record<string, boolean>>(
               'Content-Type': 'application/json',
             },
             redirect: 'manual',
-            body: JSON.stringify({ flagKey: key, context, projectId }),
+            body,
           });
           // Older managed proxies return Hono's plain-text 404 for this route.
           if (response.status === 404 && (await response.text()) === '404 Not Found') {
