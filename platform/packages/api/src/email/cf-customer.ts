@@ -22,7 +22,12 @@ type CfCustomerResult<T> = Readonly<{
  * cfFetch with a customer credential: same envelope handling and typed error,
  * but FormData bodies keep their multipart Content-Type.
  */
-async function cfCustomerFetch<T>(url: string, credential: string, init?: RequestInit): Promise<T> {
+async function cfCustomerFetch<T>(
+  url: string,
+  credential: string,
+  init?: RequestInit,
+  checkResponse?: (response: Response) => Promise<Response>,
+): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${credential}`);
@@ -35,6 +40,7 @@ async function cfCustomerFetch<T>(url: string, credential: string, init?: Reques
     signal: init?.signal ?? AbortSignal.timeout(15_000),
     headers,
   });
+  await checkResponse?.(response);
   const json = await response.json<CfCustomerResult<T>>();
   if (!json.success) {
     const message = json.errors.map((error) => error.message).join(', ');
@@ -210,16 +216,22 @@ export type CfCustomerClient = Readonly<{
 export type CfCustomerClientOptions = Readonly<{
   /** Runs before every Cloudflare request made with `call`; a throw stops that request. */
   beforeRequest?: () => Promise<void>;
+  /**
+   * Sees each raw response from `call` before its body is parsed; a throw
+   * stops that call. Capped reads pass the read budget's `checkResponse`, so
+   * a 429 with any body (plain text, empty) is recorded with its `Retry-After`.
+   */
+  checkResponse?: (response: Response) => Promise<Response>;
 }>;
 
 export function createCfCustomerClient(
   credential: string,
   options: CfCustomerClientOptions = {},
 ): CfCustomerClient {
-  const { beforeRequest } = options;
+  const { beforeRequest, checkResponse } = options;
   const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
     await beforeRequest?.();
-    return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init);
+    return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init, checkResponse);
   };
 
   return {

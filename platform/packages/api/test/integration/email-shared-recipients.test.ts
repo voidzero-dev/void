@@ -682,6 +682,40 @@ describe('managed shared subdomain recipients', () => {
       expect(budget.calls.rateLimit).toBe(1);
       expect(await ledger()).toMatchObject({ status: 'ready' });
     });
+
+    for (const [label, body] of [
+      ['a plain-text body', 'rate limited'],
+      ['an empty body', null],
+    ] as const) {
+      it(`records a Cloudflare 429 with ${label} and keeps the stored status`, async () => {
+        const config: NonNullable<Parameters<typeof stubCustomerCf>[0]> = { failOn: {} };
+        const { project, provider, user } = await setup(config);
+        await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+        config.failOn!.literalRuleGet = {
+          status: 429,
+          message: 'rate limited',
+          response: () =>
+            new Response(body, {
+              status: 429,
+              headers: { 'Content-Type': 'text/plain', 'Retry-After': '120' },
+            }),
+        };
+        const budget = readBudgetNamespace();
+
+        const response = await readSettings(project.id, user.jwt, budget);
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ sharedInbound: { status: 'ready' } });
+        expect(budget.calls.rateLimit).toBeGreaterThan(0);
+        expect(await ledger()).toMatchObject({ status: 'ready' });
+
+        // The block holds: the next settings read skips the check.
+        const before = verifyCalls(provider);
+        const next = await readSettings(project.id, user.jwt, budget);
+        expect(next.status).toBe(200);
+        expect(verifyCalls(provider)).toBe(before);
+      });
+    }
   });
 
   it('keeps a reusable slug reserved through the real teardown route after an uncertain recipient create', async () => {

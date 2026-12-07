@@ -36,7 +36,21 @@ export class InvalidHyperdriveConnectionStringError extends Error {
   }
 }
 
-export async function cfFetch<T>(url: string, apiToken: string, init?: RequestInit): Promise<T> {
+export type CfFetchOptions = Readonly<{
+  /**
+   * Sees the raw response before its body is parsed; a throw stops the call.
+   * Capped reads pass the read budget's `checkResponse`, so a 429 with any
+   * body (plain text, empty) is recorded with its `Retry-After`.
+   */
+  checkResponse?: (response: Response) => Promise<Response>;
+}>;
+
+export async function cfFetch<T>(
+  url: string,
+  apiToken: string,
+  init?: RequestInit,
+  options: CfFetchOptions = {},
+): Promise<T> {
   const deadline = new AbortController();
   const method = init?.method ?? 'GET';
   const pathname = new URL(url).pathname;
@@ -65,6 +79,7 @@ export async function cfFetch<T>(url: string, apiToken: string, init?: RequestIn
       signal,
       headers,
     });
+    await options.checkResponse?.(response);
     // Keep the same deadline through the body read: receiving headers does
     // not prove a stalled provider response has completed. Never replay writes.
     const json = await response.json<CfApiResult<T>>();
@@ -532,10 +547,13 @@ export async function getCustomHostname(
   zoneId: string,
   apiToken: string,
   hostnameId: string,
+  options?: CfFetchOptions,
 ): Promise<CustomHostnameInfo> {
   return cfFetch<CustomHostnameInfo>(
     `${CF_ZONE_API_BASE}/${zoneId}/custom_hostnames/${hostnameId}`,
     apiToken,
+    undefined,
+    options,
   );
 }
 

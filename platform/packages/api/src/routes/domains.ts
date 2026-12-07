@@ -280,13 +280,16 @@ const app = new Hono<ApiEnv>()
       return context.json({ error: 'domain not found' }, 404);
     }
 
-    // The live read takes one unit from the shared Cloudflare read budget. The
-    // reconcile cron still activates domains while this answers busy.
+    // The live read takes one unit from the shared Cloudflare read budget, and
+    // its raw response goes to the budget first, so a 429 with any body is
+    // recorded. The reconcile cron still activates domains while this answers busy.
     const budget = readBudgetFor(context);
     let activation: Awaited<ReturnType<typeof tryActivateDomain>>;
     try {
       await budget.spend(1);
-      activation = await tryActivateDomain(context.env, context.get('db'), domain, project);
+      activation = await tryActivateDomain(context.env, context.get('db'), domain, project, {
+        checkResponse: (response) => budget.checkResponse(response),
+      });
     } catch (error) {
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);

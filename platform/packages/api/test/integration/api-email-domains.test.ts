@@ -503,7 +503,9 @@ describe('project email domain authority', () => {
 
 describe('email domain status with the shared Cloudflare read budget', () => {
   /** The status read with `CF_API_TOKEN` set to the connection's credential, as a platform connection has. */
-  type StubFailures = Partial<Record<StubFailTag, { message: string; status: number }>>;
+  type StubFailures = Partial<
+    Record<StubFailTag, { message: string; status: number; response?: () => Response }>
+  >;
 
   function platformStatus(
     projectId: string,
@@ -571,6 +573,46 @@ describe('email domain status with the shared Cloudflare read budget', () => {
     expect(budget.calls.rateLimit).toBe(1);
     expect(budget.calls.begin).toBeGreaterThan(0);
   });
+
+  for (const [label, body] of [
+    ['a plain-text body', 'rate limited'],
+    ['an empty body', null],
+  ] as const) {
+    it(`records a Cloudflare 429 with ${label} and keeps the stored status`, async () => {
+      const failures: StubFailures = {};
+      const slug = label === 'an empty body' ? 'empty-429-mail' : 'text-429-mail';
+      const { owner, project, stub } = await connectedDomain(slug, failures);
+      failures.routingRulesGet = {
+        status: 429,
+        message: 'rate limited',
+        response: () =>
+          new Response(body, {
+            status: 429,
+            headers: { 'Content-Type': 'text/plain', 'Retry-After': '120' },
+          }),
+      };
+      const before = (await env.db.select().from(emailZoneConnections))[0];
+      const budget = readBudgetNamespace();
+
+      const res = await platformStatus(project.id, owner.jwt, budget.namespace);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ readiness: { management: { status: 'healthy' } } });
+      expect(budget.calls.rateLimit).toBeGreaterThan(0);
+      const after = (await env.db.select().from(emailZoneConnections))[0];
+      expect(after.management_status).toBe(before.management_status);
+      expect(after.management_observed_at).toBe(before.management_observed_at);
+
+      // The block holds: the next probe makes no Cloudflare call.
+      const checkpoint = stub.calls.length;
+      const next = await platformStatus(project.id, owner.jwt, budget.namespace);
+      expect(next.status).toBe(200);
+      expect(
+        stub.calls
+          .slice(checkpoint)
+          .filter((entry) => entry.url.startsWith('https://api.cloudflare.com/')),
+      ).toEqual([]);
+    });
+  }
 
   it('leaves a probe with a customer credential uncapped', async () => {
     const { owner, project, stub, checkpoint } = await connectedDomain('customer-mail');

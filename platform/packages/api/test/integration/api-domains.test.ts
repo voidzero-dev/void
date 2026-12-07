@@ -3077,3 +3077,73 @@ describe('GET /projects/:id/domains/:domainId with the shared Cloudflare read bu
     expect(budget.calls).toMatchObject({ begin: 1, rateLimit: 1 });
   });
 });
+
+describe('GET /projects/:id/domains/:domainId with a Cloudflare 429 that is not JSON', () => {
+  for (const [label, body] of [
+    ['a plain-text body', 'rate limited'],
+    ['an empty body', null],
+  ] as const) {
+    it(`answers 503 busy for ${label}, keeps Retry-After, and blocks the next read`, async () => {
+      const user = await createTestUser(env.db);
+      const slug = label === 'an empty body' ? 'empty-429' : 'text-429';
+      const project = await createTestProject(env.db, user.id, slug);
+      await env.db.insert(domains).values({
+        id: `dom_${slug}`,
+        project_id: project.id,
+        hostname: `${slug}.example.com`,
+        cf_hostname_id: `ch-${slug}`,
+        status: 'pending',
+      });
+      const cf = mockCfApi({
+        getCustomHostname: () =>
+          new Response(body, {
+            status: 429,
+            headers: { 'Content-Type': 'text/plain', 'Retry-After': '120' },
+          }),
+      });
+      const budget = readBudgetNamespace();
+      const counted = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const read = () =>
+        app.fetch(
+          new Request(`http://localhost/projects/${project.id}/domains/dom_${slug}`, {
+            headers: { Authorization: `Bearer ${user.jwt}` },
+          }),
+          counted,
+        );
+      const hostnameCalls = () =>
+        cf.state.recordedCalls.filter((call) => call.url.includes('/custom_hostnames')).length;
+
+      const res = await read();
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('120');
+      expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 120 });
+      expect(budget.calls.rateLimit).toBe(1);
+      expect(hostnameCalls()).toBe(1);
+
+      const next = await read();
+      expect(next.status).toBe(503);
+      expect(hostnameCalls()).toBe(1);
+    });
+  }
+
+  it('leaves the uncapped reconcile path with a plain-text 429 as before', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'cron-text-429');
+    await env.db.insert(domains).values({
+      id: 'dom_cron-text-429',
+      project_id: project.id,
+      hostname: 'cron-text-429.example.com',
+      cf_hostname_id: 'ch-cron-text-429',
+      status: 'pending',
+    });
+    const [domain] = await env.db.select().from(domains).where(eq(domains.id, 'dom_cron-text-429'));
+    mockCfApi({
+      getCustomHostname: () =>
+        new Response('rate limited', { status: 429, headers: { 'Retry-After': '120' } }),
+    });
+
+    await expect(
+      tryActivateDomain(makeBindings(env), env.db, domain, project as unknown as Project),
+    ).rejects.toBeInstanceOf(SyntaxError);
+  });
+});

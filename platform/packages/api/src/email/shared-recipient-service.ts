@@ -796,14 +796,20 @@ async function recipientReadiness(
   let reason =
     row?.reason ?? (shared.route.inbound_status !== 'ready' ? shared.route.inbound_reason : null);
   if (verifyProvider && status === 'ready' && row?.rule_id) {
-    let capped: ReadBudget | undefined;
     try {
       const credential = await credentialFor(env, db, shared.connection);
-      capped = budget && env.CF_API_TOKEN && credential === env.CF_API_TOKEN ? budget : undefined;
-      const spend = capped;
+      const capped =
+        budget && env.CF_API_TOKEN && credential === env.CF_API_TOKEN ? budget : undefined;
+      // Raw responses go to the budget first, so a Cloudflare 429 (whatever its
+      // body) is recorded and arrives below as `PlatformBusyError`.
       const client = createCfCustomerClient(
         credential,
-        spend ? { beforeRequest: async () => spend.spend(1) } : {},
+        capped
+          ? {
+              beforeRequest: async () => capped.spend(1),
+              checkResponse: (response) => capped.checkResponse(response),
+            }
+          : {},
       );
       const [domainIssue, rule, rules] = await Promise.all([
         inspectEmailInboundRoute(client, shared.connection, shared.route.domain, 'shared'),
@@ -821,14 +827,7 @@ async function recipientReadiness(
             ? 'An unrelated rule conflicts with this shared recipient or its plus addresses'
             : null);
     } catch (error) {
-      if (
-        capped &&
-        (error instanceof PlatformBusyError ||
-          (error instanceof CloudflareApiError && error.status === 429))
-      ) {
-        if (!(error instanceof PlatformBusyError)) {
-          await capped.rateLimited();
-        }
+      if (error instanceof PlatformBusyError) {
         // A check that could not run records nothing: the stored status stands.
         return { recipient, status, reason, observedAt: row.observed_at ?? null };
       }

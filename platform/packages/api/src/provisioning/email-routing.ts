@@ -11,7 +11,6 @@
  * fresh status to the caller.
  */
 
-import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import { cfFetch, CF_API_BASE, CloudflareApiError } from './cloudflare-api.ts';
 
@@ -62,7 +61,7 @@ const LIST_PAGE_WARN = 500;
  * would silently miss rows once the platform account exceeds page 1.
  *
  * A user-triggered read passes `budget`: each page takes one unit, and a
- * refusal or a Cloudflare 429 throws `PlatformBusyError`.
+ * refusal or a Cloudflare 429 (whatever its body) throws `PlatformBusyError`.
  */
 export async function listDestinations(
   accountId: string,
@@ -80,15 +79,9 @@ export async function listDestinations(
     let batch: Array<CfDestinationAddress>;
     if (budget) {
       await budget.spend(1);
-      try {
-        batch = await cfFetch<Array<CfDestinationAddress>>(url, apiToken);
-      } catch (error) {
-        if (error instanceof CloudflareApiError && error.status === 429) {
-          const limited = await budget.rateLimited();
-          throw new PlatformBusyError(limited.retryAfterSeconds);
-        }
-        throw error;
-      }
+      batch = await cfFetch<Array<CfDestinationAddress>>(url, apiToken, undefined, {
+        checkResponse: (response) => budget.checkResponse(response),
+      });
     } else {
       batch = await cfFetch<Array<CfDestinationAddress>>(url, apiToken);
     }

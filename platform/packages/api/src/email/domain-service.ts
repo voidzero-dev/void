@@ -4,10 +4,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
-import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { CloudflareApiError } from '../provisioning/cloudflare-api.ts';
 import type { Project } from '../types.ts';
 import { createCfCustomerClient } from './cf-customer.ts';
 import { emailDomainRoutes, emailOperations, emailZoneConnections } from './connection-schema.ts';
@@ -190,24 +188,26 @@ export async function getEmailDomainStatusForProject(
     let outbound: 'ready' | 'verified_only' | 'blocked' = 'blocked';
     let outboundReason: string | null = null;
     // Only a probe that uses the platform's own token takes the shared
-    // Cloudflare read budget, one unit per call (pages included).
-    let budget: ReadBudget | null = null;
+    // Cloudflare read budget, one unit per call (pages included). Its raw
+    // responses go to the budget first, so a Cloudflare 429 (whatever its body)
+    // is recorded and arrives here as `PlatformBusyError`.
     // A busy platform token records nothing: a probe that never ran must not
     // mark the credential failed or Sending blocked. The stored status is shown.
     let busy = false;
-    const isBusy = (error: unknown): boolean =>
-      error instanceof PlatformBusyError ||
-      (budget !== null && error instanceof CloudflareApiError && error.status === 429);
     try {
       const credential = await credentialFor(context.env, db, snapshot.connection);
       const capped =
         context.env.CF_API_TOKEN && credential === context.env.CF_API_TOKEN
           ? readBudgetFor(context)
           : null;
-      budget = capped;
       const client = createCfCustomerClient(
         credential,
-        capped ? { beforeRequest: () => capped.spend(1) } : {},
+        capped
+          ? {
+              beforeRequest: () => capped.spend(1),
+              checkResponse: (response) => capped.checkResponse(response),
+            }
+          : {},
       );
       // An outbound-only apex keeps its own MX, so there is no inbound route to inspect.
       if (snapshot.route.inbound_mode !== 'none') {
@@ -232,17 +232,14 @@ export async function getEmailDomainStatusForProject(
         outboundReason =
           outbound === 'ready' ? null : 'Cloudflare Sending is not enabled for this domain';
       } catch (error) {
-        if (isBusy(error)) {
+        if (error instanceof PlatformBusyError) {
           throw error;
         }
         outboundReason = 'Cloudflare Sending status could not be verified';
       }
     } catch (error) {
-      if (isBusy(error)) {
+      if (error instanceof PlatformBusyError) {
         busy = true;
-        if (!(error instanceof PlatformBusyError)) {
-          await budget?.rateLimited();
-        }
       } else if (error instanceof EmailCredentialExpiredError) {
         managementStatus = 'expired';
         managementReason = 'Cloudflare API token has expired';
