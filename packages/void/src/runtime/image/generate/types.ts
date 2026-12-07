@@ -42,14 +42,19 @@ type RendererSettings<Renderer extends AnyImageRenderer> =
 
 type SharedSettingKey = keyof ImageRenderSettings<string, string, unknown>;
 
+interface ImageScale {
+  /** Device pixel ratio for the PNG. Defaults to 1 with Browser Run. */
+  scale?: 1 | 1.5 | 2 | 3 | 4 | (number & {});
+}
+
 /**
  * Selects a renderer, optionally with its own options. A renderer with required
  * options must be passed in a tuple; renderer options cannot repeat shared
  * settings such as `width`, which would replace them.
  */
-export type ImageRendererOption<Renderer extends AnyImageRenderer> =
-  | (Record<never, never> extends RendererOptions<Renderer> ? Renderer : never)
-  | [Renderer, NoInfer<RendererOptions<Renderer>> & { [Key in SharedSettingKey]?: never }];
+type ImageRendererOption<Renderer, Options> =
+  | (Record<never, never> extends Options ? Renderer : never)
+  | [Renderer, NoInfer<Options> & { [Key in SharedSettingKey]?: never }];
 
 /** The renderer's own options, read from its signature without the shared settings. */
 type RendererOptions<Renderer extends AnyImageRenderer> = Renderer extends (
@@ -69,17 +74,30 @@ type IsDefaultRenderer<Renderer extends AnyImageRenderer> = [Renderer] extends [
     : false
   : false;
 
+type ScaleOf<Options> = Pick<Options, Extract<'scale', keyof Options>>;
+
+// Preserve unions of renderer settings that accept the same outer scale.
+type OptionsForScale<Options, Scale> = Options extends unknown
+  ? Scale extends ScaleOf<Options>
+    ? Omit<Options, 'scale'> & { scale?: never }
+    : never
+  : never;
+
+type CustomRendererSelection<Renderer, Options, Variant = Options> =
+  | { renderer: ImageRendererOption<Renderer, Options>; scale?: never }
+  | (Variant extends unknown
+      ? ImageScale &
+          ScaleOf<Variant> & {
+            renderer: ImageRendererOption<Renderer, OptionsForScale<Options, ScaleOf<Variant>>>;
+          }
+      : never);
+
 /** Only the default renderer may be omitted; other renderers type fonts differently. */
 export type RendererSelection<Renderer extends AnyImageRenderer> =
   IsDefaultRenderer<Renderer> extends true
-    ? {
-        /** Defaults to Cloudflare Browser Run using the BROWSER binding. */
-        renderer?: ImageRendererOption<Renderer>;
-      }
-    : {
-        /** Defaults to Cloudflare Browser Run using the BROWSER binding. */
-        renderer: ImageRendererOption<Renderer>;
-      };
+    ? | ({ renderer?: Renderer } & ImageScale)
+      | CustomRendererSelection<Renderer, RendererOptions<Renderer>>
+    : CustomRendererSelection<Renderer, RendererOptions<Renderer>>;
 
 /** The shared settings typed for a renderer's fonts. */
 export type RendererRenderSettings<
@@ -106,10 +124,6 @@ interface ImageRenderSettings<
   width: number;
   /** Layout height in CSS pixels (PNG height is multiplied by `scale`). */
   height: number;
-  /** Pixel density multiplier (device scale factor). Multiplies the encoded PNG
-   * pixel dimensions while keeping `width` and `height` as the CSS layout size.
-   * Defaults to `1`. */
-  scale?: 1 | 1.5 | 2 | 3 | 4 | (number & {});
   /** Language of the text, such as `ja` or `zh-TW`. */
   lang?: string;
   /** Draws a border around every box. */
@@ -134,5 +148,9 @@ export type ImageRenderer<
 > = <FontFamily extends string>(
   element: ImageInput,
   options: ImageRenderSettings<RendererDefaultFontFamily, FontFamily, RendererFontData> &
-    (RendererOptions extends Record<never, never> ? RendererOptions : Record<never, never>),
+    (RendererOptions extends Record<never, never>
+      ? 'scale' extends keyof RendererOptions
+        ? RendererOptions
+        : RendererOptions & ImageScale
+      : ImageScale),
 ) => Promise<Uint8Array<ArrayBuffer>>;

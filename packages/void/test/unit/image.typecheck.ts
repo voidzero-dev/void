@@ -6,7 +6,11 @@ import {
   renderImage,
   renderOgImage,
 } from '../../src/runtime/image/index.ts';
-import type { ImageRenderer, RenderImageOptions } from '../../src/runtime/image/index.ts';
+import type {
+  ImageRenderer,
+  RenderImageOptions,
+  RenderOgImageOptions,
+} from '../../src/runtime/image/index.ts';
 
 declare const paletteRenderer: ImageRenderer<'Brand', Uint8Array, { palette: Array<string> }>;
 declare const optionalRenderer: ImageRenderer<'Brand', Uint8Array, { palette?: Array<string> }>;
@@ -45,6 +49,11 @@ describe('custom image renderer settings', () => {
     const input = html`<div>Hello</div>`;
     void renderOgImage(input, { renderer: [renderer, { mode: 'custom', palette: ['red'] }] });
     void renderOgImage(input, { renderer: [renderer, { mode: 'preset', theme: 'dark' }] });
+    const draw = (options: Options) => {
+      void renderOgImage(input, { renderer: [renderer, options] });
+      void renderOgImage(input, { renderer: [renderer, options], scale: 2 });
+    };
+    draw({ mode: 'preset', theme: 'dark' });
     // @ts-expect-error Custom mode requires the palette.
     void renderOgImage(input, { renderer: [renderer, { mode: 'custom' }] });
     // @ts-expect-error The palette belongs to custom mode.
@@ -112,13 +121,27 @@ describe('custom image renderer settings', () => {
       renderer: [fixedWidthRenderer, { width: 16 }],
     });
     void renderImage(input, { width: 16, height: 1, renderer: fixedWidthRenderer });
+  });
 
-    void renderImage(input, {
-      width: 100,
-      height: 1,
-      // @ts-expect-error `scale` is a shared setting; the outer value would replace this one.
-      renderer: [fixedScaleRenderer, { scale: 2 }],
-    });
-    void renderImage(input, { width: 16, height: 1, scale: 2, renderer: fixedScaleRenderer });
+  it('preserves a custom renderer’s required scale and its supported values', () => {
+    const input = html`<div>Hello</div>`;
+    const size = { width: 16, height: 1 };
+    const draw = <R extends typeof fixedScaleRenderer>(options: RenderOgImageOptions<R>) =>
+      renderOgImage(input, options);
+    void renderImage(input, { ...size, renderer: [fixedScaleRenderer, { scale: 2 }] });
+    void draw({ renderer: fixedScaleRenderer, scale: 2 });
+    new ImageResponse(input, { ...size, renderer: fixedScaleRenderer, scale: 2 });
+    // @ts-expect-error The renderer requires scale.
+    void renderOgImage(input, { renderer: fixedScaleRenderer });
+    // @ts-expect-error The renderer accepts only 2.
+    new OgImageResponse(input, { renderer: fixedScaleRenderer, scale: 7 });
+    // @ts-expect-error An outer scale cannot override the tuple's scale.
+    void renderImage(input, { ...size, renderer: [fixedScaleRenderer, { scale: 2 }], scale: 7 });
+
+    const fitRenderer: ImageRenderer<'Brand', Uint8Array, { scale: 'fit' }> = async (
+      _input,
+      { scale },
+    ) => new TextEncoder().encode(scale.toUpperCase());
+    void renderOgImage(input, { renderer: [fitRenderer, { scale: 'fit' }] });
   });
 });

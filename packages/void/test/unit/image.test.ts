@@ -595,6 +595,17 @@ describe('void/image', () => {
     },
   );
 
+  it('preserves a scale supplied by the renderer tuple when the outer scale is undefined', async () => {
+    const renderer: ImageRenderer<'Roboto', Uint8Array, { scale: 2 }> = async (_input, options) => {
+      expect(options.scale).toBe(2);
+      return png;
+    };
+    await renderOgImage(html`<div>Hello</div>`, {
+      renderer: [renderer, { scale: 2 }],
+      scale: undefined,
+    });
+  });
+
   it('forwards scale to a third-party renderer only when provided across all APIs', async () => {
     const calls: Array<Record<string, unknown>> = [];
     const renderer: ImageRenderer<'Roboto', Uint8Array> = async (_input, options) => {

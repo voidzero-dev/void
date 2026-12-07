@@ -30,6 +30,9 @@ export async function renderImage<
   }
   const [renderer, rendererOptions] =
     typeof selection === 'function' ? ([selection, undefined] as const) : selection;
+  if (rendererOptions && renderOptions.scale === undefined) {
+    delete renderOptions.scale;
+  }
   // The callable signature sees the renderer-specific options flattened alongside
   // the shared options, whether they were supplied in a tuple or omitted.
   // oxlint-disable-next-line quality/no-chained-type-assertions -- A renderer is generic over its font family; this call passes concrete settings.
