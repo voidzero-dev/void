@@ -22,7 +22,7 @@ import {
 } from '../../src/admin/fate/views.ts';
 import { PLAN_AI_LOGGING_SETTING } from '../../src/ai-logging-policy.ts';
 import { setProjectAiLogging } from '../../src/ai-logging.ts';
-import { respondToProjectInvitation } from '../../src/db.ts';
+import { createResource, respondToProjectInvitation } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -2559,11 +2559,13 @@ describe('GET /admin/projects/:id', () => {
     const admin = await createTestUser(env.db, 'admin8', 'github', undefined, 'free', 'admin');
     const user = await createTestUser(env.db, 'projowner2');
     const project = await createTestProject(env.db, user.id, 'detail-proj');
+    await createResource(env.db, project.id, 'flagship', 'flags-app', 'FLAGS');
 
     const res = await req(`/admin/projects/${project.id}`, admin.adminJwt);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('detail-proj');
+    expect(visibleMarkup(html)).toContain('Feature flags');
     expect(html).toContain('Resources');
     expect(html).toContain('Recent Deployments');
     expect(html).toContain('Transfer Ownership');
@@ -3016,7 +3018,11 @@ describe('GET /admin/deployments/:id', () => {
     const n = ++manifestCounter;
     const id = `dpl_manifest${n}`;
     const manifest = JSON.stringify({
-      bindings: { d1: ['DB'], kv: ['CACHE', '</code><script>alert("unsafe")</script>'] },
+      bindings: {
+        d1: ['DB'],
+        kv: ['CACHE', '</code><script>alert("unsafe")</script>'],
+        flagship: true,
+      },
       migrations: { dialect: 'sqlite', pending: 1 },
       schedules: [{ name: 'sync', cron: '0 * * * *' }],
     });
@@ -3031,6 +3037,7 @@ describe('GET /admin/deployments/:id', () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('Manifest');
+    expect(visibleMarkup(html)).toContain('Feature flags');
     expect(html).toContain('D1');
     expect(html).toContain('DB');
     expect(html).toContain('KV');

@@ -866,16 +866,13 @@ async function flagshipOperation(
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) {
-        throw Object.assign(
-          new Error(`Cloudflare Flagship request failed (HTTP ${response.status}).`),
-          {
-            status: response.status,
-          },
-        );
+        throw Object.assign(new Error(`Cloudflare flag update failed (HTTP ${response.status}).`), {
+          status: response.status,
+        });
       }
       const body = object(await response.json());
       if (body.success !== true) {
-        throw new Error('Cloudflare Flagship returned an unsuccessful response.');
+        throw new Error('Cloudflare did not confirm the flag update.');
       }
       return object(body.result) as Awaited<ReturnType<Parameters<typeof setFlagshipBoolean>[0]>>;
     },

@@ -439,7 +439,7 @@ export async function installPlatform(
         dependencies.databaseRollbackSource?.manifest.flagship === 1)
     ) {
       if (!lock.assertFlagshipRollbackSafe) {
-        throw new Error('platform: Cannot check Flagship state on the platform database.');
+        throw new Error('platform: Cannot check feature flag resources in the platform database.');
       }
       await lock.assertFlagshipRollbackSafe();
     }

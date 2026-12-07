@@ -2202,7 +2202,7 @@ export const FRIENDLY_BINDING_NAMES = {
   ratelimits: 'Rate Limit',
   assets: 'Assets',
   unsafe_hello_world: 'Hello World',
-  flagship: 'Flagship',
+  flagship: 'Feature flags',
   worker_loaders: 'Worker Loader',
   vpc_services: 'VPC Service',
   vpc_networks: 'VPC Network',

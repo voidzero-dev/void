@@ -169,8 +169,8 @@ describe('native dev proxy evaluation', () => {
     [403, { error: 'Forbidden' }, /403/],
     [404, { error: 'Project not found' }, /404/],
     [502, { error: 'Provider failed' }, /502/],
-    [501, { error: 'unknown' }, /Invalid Flagship evaluation response/],
-    [200, { value: 'false' }, /Invalid Flagship evaluation response/],
+    [501, { error: 'unknown' }, /Invalid flag evaluation response/],
+    [200, { value: 'false' }, /Invalid flag evaluation response/],
   ] as const)('propagates proxy error status %i', async (status, body, message) => {
     vi.stubGlobal(
       'fetch',

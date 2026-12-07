@@ -843,12 +843,12 @@ export class PlatformClient {
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check Flagship support', response, 'deploy');
+      await throwPlatformApiError('Failed to check feature flag support', response, 'deploy');
     }
     const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
     if (capabilities?.flagship !== true) {
       throw new Error(
-        'deploy: Flagship is unavailable on this Void platform. Use a platform with Flagship enabled, or deploy directly to Cloudflare with a configured Flagship app. See https://void.cloud/guide/flags.',
+        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
       );
     }
   }

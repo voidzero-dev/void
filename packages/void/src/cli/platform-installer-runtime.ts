@@ -21,7 +21,7 @@ export function assertPlatformFlagshipSupported(
   runtime: PlatformRuntimeManifest,
 ): void {
   if (deployment.capabilities.flagship && runtime.flagship !== 1) {
-    throw new Error('platform: Flagship is enabled. Choose a runtime that supports Flagship.');
+    throw new Error('platform: Feature flags are enabled. Choose a runtime that supports them.');
   }
 }
 

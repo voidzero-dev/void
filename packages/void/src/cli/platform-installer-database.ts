@@ -1124,7 +1124,7 @@ export async function assertFlagshipRollbackSafe(client: QueryConnection): Promi
     AS in_use`);
   if (result.rows[0]?.in_use !== false) {
     throw new Error(
-      'platform: This installation has Flagship apps or pending cleanup jobs. Choose a runtime that supports Flagship.',
+      'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
     );
   }
 }

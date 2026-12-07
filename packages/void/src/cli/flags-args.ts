@@ -16,7 +16,7 @@ export function parseFlagArgs(args: Array<string>): FlagArgs {
     (value !== 'true' && value !== 'false')
   ) {
     throw new Error(
-      'flags: Use `void flags set <key> <true|false>` with a Flagship key of 1–64 letters, digits, underscores or hyphens.',
+      'flags: Use `void flags set <key> <true|false>` with a flag key of 1–64 letters, digits, underscores or hyphens.',
     );
   }
   return { key, value: value === 'true' };

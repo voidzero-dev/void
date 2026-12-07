@@ -157,7 +157,10 @@ describe('Flagship managed deploys', () => {
     expect(await oldCapabilities.json()).toMatchObject({ flagship: false });
     const off = await deploy(test, FLAGSHIP, { enabled: false });
     expect(off.status).toBe(501);
-    expect(await off.json()).toMatchObject({ capability: 'flagship' });
+    expect(await off.json()).toMatchObject({
+      capability: 'flagship',
+      message: 'This Void platform does not enable feature flags.',
+    });
     const invalid = [
       { manifest: FLAGSHIP, worker: '', message: /Worker/ },
       { manifest: { ...FLAGSHIP, type: 'spa' }, message: /Worker/ },
@@ -465,7 +468,7 @@ describe('Flagship name and write authorization', () => {
     expect(denied.status).toBe(403);
     const missing = await request(path, test.jwt, 'PUT', { value: true }, withFlagship());
     expect(missing.status).toBe(404);
-    expect(await missing.text()).toContain('provision the app');
+    expect(await missing.text()).toContain('Deploy a Worker that imports void/flags');
     expect(provider).not.toHaveBeenCalled();
   });
 

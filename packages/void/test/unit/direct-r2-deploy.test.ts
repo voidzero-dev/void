@@ -656,7 +656,7 @@ describe('Worker module uploads', () => {
       };
       const disabled = installPlatformMocks({ capabilities: { flagship: false } });
       await expect(deployWorker(origin, workerFiles(), ['/index.html'], manifest)).rejects.toThrow(
-        'Flagship is unavailable',
+        'Feature flags are unavailable',
       );
       expect(disabled.workerUploadUrlsCalls).toHaveLength(0);
       expect(disabled.uploadUrlsCalls).toHaveLength(0);
@@ -682,7 +682,7 @@ describe('Worker module uploads', () => {
     };
     await expect(
       deployWorker(directOrigin, workerFiles(), ['/index.html'], manifest),
-    ).rejects.toThrow('FLAGS is reserved for Flagship');
+    ).rejects.toThrow('FLAGS is reserved for feature flags');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

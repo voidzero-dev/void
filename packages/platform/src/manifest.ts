@@ -519,7 +519,7 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     throw new Error('Deployment schema version 7 requires capabilities.securityAudits.');
   }
   if (capabilities.flagship && Number(value.schemaVersion) < 8) {
-    throw new Error('Flagship requires deployment schema version 8.');
+    throw new Error('Feature flags require deployment schema version 8.');
   }
   if (value.schemaVersion === 8 && !capabilities.flagship) {
     throw new Error('Deployment schema version 8 requires capabilities.flagship.');

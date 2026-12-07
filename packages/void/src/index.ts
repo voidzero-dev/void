@@ -693,7 +693,7 @@ export function voidPlugin(options?: {
             lines.push(`  STORAGE ${pc.dim('→ remote R2')}`);
           }
           if (flagsCredentials?.status === 'ok') {
-            lines.push('  FLAGS   ' + pc.dim('→ remote Flagship'));
+            lines.push('  FLAGS   ' + pc.dim('→ remote feature flags'));
           }
           afterServerReady(server, () => {
             console.log();
@@ -795,7 +795,7 @@ export function voidPlugin(options?: {
             newBindings.push('Browser Run (void/image)');
           }
           if (fileBindings.needsFlagship && !bindings.needsFlagship) {
-            newBindings.push('Flagship (void/flags)');
+            newBindings.push('Feature flags (void/flags)');
           }
           if (autoDetectAuth && fileBindings.needsAuth) {
             newBindings.push('Auth (void/auth)');

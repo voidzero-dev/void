@@ -99,7 +99,7 @@ describe('platform post-success rollback', () => {
     });
     expect(() =>
       assertPlatformRollbackCompatibility({ ...installation, deployment }, target, source),
-    ).toThrow('Flagship');
+    ).toThrow('Feature flags are enabled');
     expect(() => assertPlatformRollbackCompatibility(installation, target, source)).not.toThrow();
     expect(() =>
       assertPlatformRollbackCompatibility(

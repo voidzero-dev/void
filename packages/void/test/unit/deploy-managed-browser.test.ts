@@ -168,7 +168,7 @@ describe.each([
 it.each([false, true])(
   'checks Flagship before packaging a managed framework Worker (skipBuild: %s)',
   async (skipBuild) => {
-    const unavailable = new Error('Flagship is unavailable');
+    const unavailable = new Error('Feature flags are unavailable');
     requireFlagshipSupport.mockRejectedValueOnce(unavailable);
     await expect(
       deployedManifest(

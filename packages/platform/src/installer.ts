@@ -104,7 +104,7 @@ export function platformDatabaseSchemaDigest(
 export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeManifest {
   const root = record(value, 'runtime manifest');
   if (root.flagship !== undefined && root.flagship !== 1) {
-    throw new Error('Unsupported Flagship protocol.');
+    throw new Error('Unsupported feature flag protocol.');
   }
   if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
     throw new Error('Unsupported managed Workflow protocol.');

@@ -65,7 +65,7 @@ export function capabilityUnavailable(
     {
       error: 'platform capability unavailable',
       capability,
-      message: `This Void platform does not enable ${capability}.`,
+      message: `This Void platform does not enable ${capability === 'flagship' ? 'feature flags' : capability}.`,
     },
     501,
   );

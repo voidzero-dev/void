@@ -586,7 +586,7 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
     throw new Error('Unsupported managed Workflow protocol.');
   }
   if (value.flagship !== undefined && value.flagship !== 1) {
-    throw new Error('Unsupported Flagship protocol.');
+    throw new Error('Unsupported feature flag protocol.');
   }
   return {
     ...next,

@@ -32,7 +32,7 @@ app.post('/:projectId', async (context) => {
   }
 
   if (type === 'flagship' && binding !== FLAGSHIP_BINDING) {
-    return context.json({ error: 'Flagship binding must be FLAGS' }, 400);
+    return context.json({ error: 'Feature flags require the FLAGS binding' }, 400);
   }
   const resource = await getResourceByBinding(context.get('db'), projectId, type, binding);
   if (!resource) {

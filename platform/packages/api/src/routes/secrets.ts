@@ -120,7 +120,7 @@ const app = new Hono<ApiEnv>()
       if (secretName === FLAGSHIP_BINDING && project.active_deployment_id) {
         const active = await getDeployment(db, project.active_deployment_id);
         if (active?.manifest && isFlagshipWorkerManifest(JSON.parse(active.manifest))) {
-          return context.json({ error: 'The active Worker uses FLAGS for Flagship.' }, 400);
+          return context.json({ error: 'The active Worker uses FLAGS for feature flags.' }, 400);
         }
       }
 
@@ -162,13 +162,16 @@ const app = new Hono<ApiEnv>()
     const key = context.req.param('key');
     const body: unknown = await context.req.json().catch(() => null);
     if (!isFlagshipFlagKey(key) || !isRecord(body) || typeof body.value !== 'boolean') {
-      return context.json({ error: 'A valid Flagship key and Boolean value are required.' }, 400);
+      return context.json({ error: 'A valid flag key and Boolean value are required.' }, 400);
     }
     const { value } = body;
     return withProjectConfiguration(context, 'flag', async (db, project) => {
       const resource = await getResourceByBinding(db, project.id, 'flagship', FLAGSHIP_BINDING);
       if (!resource) {
-        return context.json({ error: 'Deploy a Worker with Flagship to provision the app.' }, 404);
+        return context.json(
+          { error: 'Deploy a Worker that imports void/flags before setting a flag.' },
+          404,
+        );
       }
       const base = flagshipAppUrl(context.env.CF_ACCOUNT_ID, resource.cf_id);
       try {
@@ -179,7 +182,7 @@ const app = new Hono<ApiEnv>()
         );
       } catch (error) {
         return context.json(
-          { error: error instanceof Error ? error.message : 'Flagship update failed' },
+          { error: error instanceof Error ? error.message : 'Flag update failed' },
           502,
         );
       }

@@ -127,7 +127,7 @@ export function defineFlags<const Defaults extends Record<string, boolean>>(
             return fallbackWithoutBinding(fallback);
           }
           if (!response.ok && response.status !== 501) {
-            throw new Error('remote: Flagship evaluation failed (HTTP ' + response.status + ').');
+            throw new Error('remote: Flag evaluation failed (HTTP ' + response.status + ').');
           }
           const result: unknown = await response.json();
           if (isRecord(result)) {
@@ -142,7 +142,7 @@ export function defineFlags<const Defaults extends Record<string, boolean>>(
               return result.value ?? fallback;
             }
           }
-          throw new Error('remote: Invalid Flagship evaluation response.');
+          throw new Error('remote: Invalid flag evaluation response.');
         }
       }
       return fallbackWithoutBinding(fallback);

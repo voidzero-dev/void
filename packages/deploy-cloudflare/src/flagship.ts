@@ -16,12 +16,12 @@ function booleanDefault(flag: FlagDefinition, key: string): boolean {
       return value;
     }
   }
-  throw new Error(`Flagship flag "${key}" must have a Boolean default variation.`);
+  throw new Error(`Flag "${key}" must have a Boolean default variation.`);
 }
 
 function verifyDefault(flag: FlagDefinition, key: string, value: boolean): void {
   if (booleanDefault(flag, key) !== value) {
-    throw new Error(`Cloudflare returned a different default for Flagship flag "${key}".`);
+    throw new Error(`Cloudflare returned a different default for flag "${key}".`);
   }
 }
 
@@ -31,7 +31,7 @@ export async function setFlagshipBoolean(
   value: boolean,
 ): Promise<void> {
   if (!isFlagshipFlagKey(key)) {
-    throw new Error('Invalid Flagship flag key.');
+    throw new Error('Invalid flag key.');
   }
   const path = `/flags/${key}`;
   const flag = await request(path).catch(async (error: unknown) => {
@@ -64,7 +64,7 @@ export async function setFlagshipBoolean(
   }
   const variation = Object.keys(flag.variations).find((name) => flag.variations[name] === value);
   if (variation === undefined) {
-    throw new Error(`Flagship flag "${key}" has no variation for ${value}.`);
+    throw new Error(`Flag "${key}" has no variation for ${value}.`);
   }
   const updated = await request(path, {
     method: 'PATCH',

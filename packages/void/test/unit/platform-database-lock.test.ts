@@ -182,9 +182,9 @@ it('allows Flagship downgrades once the last app and pending cleanup job are gon
     INSERT INTO project_cleanup_jobs VALUES ('cf-resource', '{"type":"flagship"}');
   `);
   const check = () => assertFlagshipRollbackSafe({ query: (text) => database.query(text) });
-  await expect(check()).rejects.toThrow('Flagship');
+  await expect(check()).rejects.toThrow('feature flag resources');
   await database.exec("DELETE FROM resources WHERE type='flagship'");
-  await expect(check()).rejects.toThrow('Flagship');
+  await expect(check()).rejects.toThrow('feature flag resources');
   await database.exec('DELETE FROM project_cleanup_jobs');
   await expect(check()).resolves.toBeUndefined();
 });

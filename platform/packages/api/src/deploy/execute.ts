@@ -660,7 +660,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   if (flagship) {
     if (!hasWorkerFiles) {
       return context.json(
-        { event: 'error', message: 'Flagship requires a Worker deployment.' },
+        { event: 'error', message: 'Feature flags require a Worker deployment.' },
         400,
       );
     }

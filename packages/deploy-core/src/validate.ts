@@ -714,7 +714,7 @@ export function validateManifestShape(manifest: unknown): string | null {
       return 'invalid manifest shape: bindings.flagship must be true';
     }
     if (!isFlagshipWorkerManifest(manifest)) {
-      return 'invalid manifest shape: Flagship requires a Worker deployment';
+      return 'invalid manifest shape: feature flags require a Worker deployment';
     }
     const names = otherBindingNames(manifest, bindings);
     if (isRecord(manifest.sandbox)) {
@@ -738,7 +738,7 @@ export function validateManifestShape(manifest: unknown): string | null {
       }
     }
     if (names.has(FLAGSHIP_BINDING)) {
-      return `invalid manifest shape: ${FLAGSHIP_BINDING} is reserved for Flagship`;
+      return `invalid manifest shape: ${FLAGSHIP_BINDING} is reserved for feature flags`;
     }
   }
   return null;

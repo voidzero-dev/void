@@ -16,7 +16,7 @@ flags.post('/evaluate', async (context) => {
   }
   const { flagKey, context: attributes } = context.get('body');
   if (!isFlagshipFlagKey(flagKey)) {
-    return context.json({ error: 'A valid Flagship flag key is required.' }, 400);
+    return context.json({ error: 'A valid flag key is required.' }, 400);
   }
   if (attributes !== undefined && !isRecord(attributes)) {
     return context.json({ value: null });
@@ -62,8 +62,8 @@ flags.post('/evaluate', async (context) => {
         return context.json({ value: typeof result.value === 'boolean' ? result.value : null });
       }
     }
-    return context.json({ error: 'Flagship evaluation failed', status: response.status }, 502);
+    return context.json({ error: 'Flag evaluation failed', status: response.status }, 502);
   } catch {
-    return context.json({ error: 'Flagship evaluation failed' }, 502);
+    return context.json({ error: 'Flag evaluation failed' }, 502);
   }
 });

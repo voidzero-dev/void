@@ -67,7 +67,7 @@ export async function resolveResource(
 
   const data = await res.json<{ cf_id: string }>();
   if (type === 'flagship' && (!isRecord(data) || typeof data.cf_id !== 'string' || !data.cf_id)) {
-    throw new Error('Invalid Flagship app resolution response');
+    throw new Error('Invalid response while resolving the FLAGS binding');
   }
   cache.set(cacheKey, data.cf_id);
   return data.cf_id;

@@ -141,9 +141,9 @@ The project-secret keyring is a JSON object mapping key versions to base64-encod
 
 The API and proxy share their JWT signing configuration. Change it as a coordinated operation because existing sessions and remote-binding clients depend on it. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
 
-### Flagship
+### Feature flags
 
-To let teams roll out features on a platform you deploy from this repository, grant the runtime account token Flagship Read, Write, and Evaluate. Platforms managed with `void platform install` and `void platform upgrade` keep Flagship disabled. [Cloudflare token permissions](https://developers.cloudflare.com/flagship/api-tokens/)
+To let teams roll out features on a platform you deploy from this repository, grant the runtime account token Flagship Read, Write, and Evaluate. Platforms managed with `void platform install` and `void platform upgrade` keep feature flags disabled. [Cloudflare token permissions](https://developers.cloudflare.com/flagship/api-tokens/)
 
 Choose the environment where you want to enable flags, such as staging. In both `platform/packages/api/wrangler.jsonc` and `platform/packages/proxy/wrangler.jsonc`, find that environment’s `vars` object. If it already defines `PLATFORM_CAPABILITIES`, set `flagship` to `true` in the existing JSON string. If the property is absent, add it with the stock capabilities shown below.
 
@@ -155,7 +155,7 @@ Choose the environment where you want to enable flags, such as staging. In both 
 
 Deploy both Workers. Teams can then deploy a project that imports `void/flags` and set its first flag. [Feature flags guide](../../docs/guide/flags.md)
 
-After provisioning the first Flagship app or recording a Flagship cleanup job, keep the API runtime on a version that understands the `flagship` resource type until those rows and jobs are gone. Worker rollbacks and flagless deploys keep the project's Flagship app and its settings. Turning off the capability blocks new flag writes. Project teardown can still delete the app.
+Once a project uses feature flags, keep the API on a version that supports the `flagship` resource type until all such resources and cleanup jobs are gone. Rolling back a Worker or deploying code that no longer uses flags preserves the project's flags and targeting rules. Disabling the capability blocks changes to flags. Deleting the project still cleans up its Flagship app.
 
 ## GitHub Deployment Integration
 
