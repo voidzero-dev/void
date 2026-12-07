@@ -1,3 +1,5 @@
+import type { VoidRouter } from './client.ts';
+
 export function isSameOrigin(url: URL, origin: string): boolean {
   // Custom schemes have an opaque URL.origin, even for different hosts.
   if (url.protocol === 'capacitor:') {
@@ -84,4 +86,24 @@ export function decodePagePath(path: string): string {
     }
   }
   return decoded;
+}
+
+/** Parses a URL once for each href and base, so a router can share it between Links. */
+export function createUrlCache(): (href: string, base: string | URL) => URL {
+  let lastHref: string | undefined;
+  let lastBase: string | URL | undefined;
+  let lastUrl: URL | undefined;
+  return (href, base) => {
+    if (lastUrl === undefined || href !== lastHref || base !== lastBase) {
+      lastUrl = new URL(href, base);
+      lastHref = href;
+      lastBase = base;
+    }
+    return lastUrl;
+  };
+}
+
+/** The router's current URL, shared when the router supports it. Callers must not modify it. */
+export function currentRouterUrl(router: VoidRouter): URL {
+  return router._currentUrl ? router._currentUrl() : router.url;
 }
