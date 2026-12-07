@@ -78,6 +78,37 @@ function installed(source: PlatformRuntime) {
 }
 
 describe('platform post-success rollback', () => {
+  it('rejects a runtime without Flagship when the installation advertises it', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.1.0',
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+      schemaDigest: 'c'.repeat(64),
+    });
+    const installation = installed(source);
+    const deployment = createPlatformDeploymentManifest({
+      ...installation.deployment,
+      capabilities: { ...installation.deployment.capabilities, flagship: true },
+    });
+    expect(() =>
+      assertPlatformRollbackCompatibility({ ...installation, deployment }, target, source),
+    ).toThrow('Flagship');
+    expect(() => assertPlatformRollbackCompatibility(installation, target, source)).not.toThrow();
+    expect(() =>
+      assertPlatformRollbackCompatibility(
+        { ...installation, deployment },
+        { ...target, manifest: { ...target.manifest, flagship: 1 } },
+        source,
+      ),
+    ).not.toThrow();
+  });
   it('requires a storage-aware runtime while a default location hint is configured', () => {
     const target = runtime({
       digest: 'a'.repeat(64),

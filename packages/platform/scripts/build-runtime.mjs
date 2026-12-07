@@ -162,6 +162,7 @@ try {
     },
     applicationRoutingVersion: 1,
     privatePreviews: 1,
+    flagship: 1,
     managedWorkflows: 1,
     authenticationProtocolVersion: 1,
     deploymentExecution: 1,

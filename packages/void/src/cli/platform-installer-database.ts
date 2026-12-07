@@ -765,6 +765,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     );
   release.prepareSandboxDrain = (requiredAdmissionProtocol) =>
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
+  release.assertFlagshipRollbackSafe = () => assertFlagshipRollbackSafe(client);
   release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
@@ -1113,6 +1114,18 @@ async function claimPlatformDatabaseConnection(
   } catch (error) {
     await client.query('ROLLBACK').catch(() => ({ rows: [] }));
     throw error;
+  }
+}
+
+export async function assertFlagshipRollbackSafe(client: QueryConnection): Promise<void> {
+  const result = await client.query<{ in_use: boolean }>(`SELECT
+    EXISTS (SELECT 1 FROM resources WHERE type='flagship')
+    OR EXISTS (SELECT 1 FROM project_cleanup_jobs WHERE kind='cf-resource' AND payload->>'type'='flagship')
+    AS in_use`);
+  if (result.rows[0]?.in_use !== false) {
+    throw new Error(
+      'platform: This installation has Flagship apps or pending cleanup jobs. Choose a runtime that supports Flagship.',
+    );
   }
 }
 
