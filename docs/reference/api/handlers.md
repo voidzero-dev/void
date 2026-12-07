@@ -92,15 +92,6 @@ export const actions = {
 };
 ```
 
-**Signature:**
-
-```ts
-function definePageAction<V extends ValidatorSlots, R>(
-  handler: TypedHandler<V, R>,
-  options: { reload: false },
-): TypedHandler<V, R>;
-```
-
 ## `defineMiddleware(handler)` {#definemiddleware-handler}
 
 Type-safe wrapper for Hono middleware.
