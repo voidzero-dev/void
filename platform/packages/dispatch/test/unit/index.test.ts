@@ -2,7 +2,10 @@ import { isrEdgeCacheUrl } from '@void/isr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { Mock } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../../../packages/edge/src/pages-protocol.ts';
-import { clearAnalyticsSettingCache } from '../../src/analytics-setting.ts';
+import {
+  ANALYTICS_SETTING_DEADLINE_MS,
+  clearAnalyticsSettingCache,
+} from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
 import app, { rebuildRequest } from '../../src/index.ts';
 import {
@@ -7752,6 +7755,70 @@ describe('page-view fields on the usage row', () => {
     expect(new URL(workerFetch.mock.calls[0][0].url).pathname).toBe('/en/docs');
     expect(analyticsWrites).toHaveLength(1);
     expect((analyticsWrites[0] as Row).blobs[7]).toBe('/docs');
+  });
+
+  it('writes one plain row within the deadline when the setting read stalls', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { env, analyticsWrites } = createEnv({
+        routing: ssrRouting,
+        workerResponse: htmlPage(),
+        analyticsMarker: () => new Promise<string | null>(() => {}),
+      });
+      const ctx = createCtx();
+      const response = await app.fetch(new Request('https://my-app.void.app/'), env, ctx);
+      expect(response.status).toBe(200);
+      expect(analyticsWrites).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(ANALYTICS_SETTING_DEADLINE_MS);
+      expect(analyticsWrites).toHaveLength(1);
+      await waitForBackgroundTasks(ctx);
+      expect(analyticsWrites).toHaveLength(1);
+      const row = analyticsWrites[0] as Row;
+      expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
+      expect(row.doubles).toHaveLength(3);
+      expect(row.doubles[0]).toBe(1);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps one row when the stalled read answers after the deadline', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let release!: (value: string | null) => void;
+      const marker = vi.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const { env, analyticsWrites } = createEnv({
+        routing: ssrRouting,
+        workerResponse: htmlPage(),
+        analyticsMarker: marker,
+      });
+      const ctx = createCtx();
+      await app.fetch(new Request('https://my-app.void.app/'), env, ctx);
+      await vi.advanceTimersByTimeAsync(ANALYTICS_SETTING_DEADLINE_MS);
+      release(null);
+      await waitForBackgroundTasks(ctx);
+      expect(analyticsWrites).toHaveLength(1);
+      expect((analyticsWrites[0] as Row).blobs).toHaveLength(6);
+
+      // The late answer is a real KV value, so the next request uses it.
+      const next = createCtx();
+      await app.fetch(new Request('https://my-app.void.app/'), env, next);
+      await waitForBackgroundTasks(next);
+      expect(marker).toHaveBeenCalledOnce();
+      expect(analyticsWrites).toHaveLength(2);
+      expect((analyticsWrites[1] as Row).blobs[6]).toBe('document');
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps today’s row shape when the project turned analytics off', async () => {

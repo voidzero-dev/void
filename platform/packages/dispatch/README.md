@@ -112,8 +112,12 @@ redirects (`X-VoidPages-Redirect`), previews and uptime monitors are not counted
 The per-project off switch is the `project-analytics-off:<projectId>` ROUTING key
 (`projectAnalyticsOffKey`). Dispatch starts that read for GET requests right
 after routing resolves and caches the answer for 60 seconds per isolate. A read
-error counts as off. When the read is still pending at `meter()` time, the row
-is written from `ctx.waitUntil` instead; it is still the only row.
+error, or a read that has not answered within one second
+(`ANALYTICS_SETTING_DEADLINE_MS`), counts as off and is not cached. When the read
+is still pending at `meter()` time, the row is written from `ctx.waitUntil`
+instead; it is still the only row. The deadline keeps that write well inside the
+30 seconds Workers allows `waitUntil` work after the response, so a stalled KV
+read cannot drop the usage row.
 
 Analytics Engine is the source for usage reporting. Dispatch also publishes
 lightweight usage events to `USAGE_QUEUE` when the routing entry includes a

@@ -874,6 +874,8 @@ const dispatcher = {
         recordRequest(env, usage, view);
       } else {
         const pendingView = view;
+        // `done` settles within ANALYTICS_SETTING_DEADLINE_MS, so this write
+        // happens long before Workers cancels `waitUntil` work.
         ctx.waitUntil(
           analyticsSetting.done.then((enabled) =>
             recordRequest(env, usage, enabled ? pendingView : undefined),
