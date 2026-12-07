@@ -87,17 +87,47 @@ Call `await renderBadge(label)` in your handler to catch a rendering error befor
 
 For shared options, import `RenderImageOptions` or `ImageResponseOptions` from `void/image`.
 
-| Option                            | Behavior                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------ |
-| `width`, `height`                 | Required image dimensions in pixels. Use positive integers.                          |
-| `font`, `fonts`                   | Select a font family or fallback stack and supply custom faces. See [Fonts](#fonts). |
-| `lang`                            | Set the document language, for example `'ja'`.                                       |
-| `debug`                           | Set to `true` to outline each element.                                               |
-| `status`, `statusText`, `headers` | HTTP options for `ImageResponse`. The content type defaults to `image/png`.          |
+| Option                            | Behavior                                                                                                                                                   |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `width`, `height`                 | Required layout dimensions in CSS pixels. Use positive integers.                                                                                           |
+| `scale`                           | Optional positive pixel density multiplier (`1` by default). Multiplies PNG pixel size without changing layout; fractional products round to whole pixels. |
+| `font`, `fonts`                   | Select a font family or fallback stack and supply custom faces. See [Fonts](#fonts).                                                                       |
+| `lang`                            | Set the document language, for example `'ja'`.                                                                                                             |
+| `debug`                           | Set to `true` to outline each element.                                                                                                                     |
+| `status`, `statusText`, `headers` | HTTP options for `ImageResponse`. The content type defaults to `image/png`.                                                                                |
+
+### High-DPI images
+
+Set `scale: 2` to render a sharp image for high-density screens without changing your CSS sizes. `width` and `height` still set the layout size; `scale` multiplies only the PNG pixels:
+
+```ts
+// routes/badge.png.ts
+import { defineHandler } from 'void';
+import { html } from 'void/html';
+import { ImageResponse } from 'void/image';
+
+export const GET = defineHandler((c) => {
+  const label = c.req.query('label') ?? 'Built with Void';
+  return new ImageResponse(
+    html`<div style="padding: 12px; background: #0f172a; color: white; font-size: 24px">
+      ${label}
+    </div>`,
+    { width: 320, height: 64, scale: 2 },
+  );
+});
+```
+
+That route returns a 640 × 128 PNG laid out at 320 × 64, which stays sharp when displayed at its layout size:
+
+```html
+<img src="/badge.png?label=Preview" width="320" height="64" />
+```
+
+Higher scales produce larger PNGs and take more browser time, so `2` is usually enough for high-density screens.
 
 ### CSS and images
 
-Use inline CSS or a `<style>` block. The browser does not run JavaScript. Use public HTTPS URLs or data URLs for images. If a request supplies an image URL, check that it points to a source you trust.
+Use inline CSS or a `<style>` block. The browser does not run JavaScript. Use public HTTPS URLs or data URLs for images. If a request supplies an image URL, check that it points to a source you trust. When `scale` is set, the browser reports that device pixel ratio to `srcset`, `image-set()`, and `min-resolution` media queries.
 
 ## Fonts
 
@@ -139,4 +169,4 @@ Void skips paths under `/api`. For an image that changes with a query parameter,
 
 ## Third-party renderers {#third-party-renderer}
 
-Pass a `renderer` to use another backend, such as [void-image-takumi](https://github.com/yangshun/void-image-takumi) for browser-free rendering. If every image in your app uses a third-party renderer, set [`inference.bindings.browser`](../reference/config.md#inference-bindings) to `false` to leave out the Browser Run binding.
+Pass a `renderer` to use another backend, such as [void-image-takumi](https://github.com/yangshun/void-image-takumi) for browser-free rendering. Check a renderer’s own documentation to see whether it supports `scale`. If every image in your app uses a third-party renderer, set [`inference.bindings.browser`](../reference/config.md#inference-bindings) to `false` to leave out the Browser Run binding.

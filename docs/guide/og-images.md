@@ -72,6 +72,8 @@ The default size works for most landscape previews. To make a square thumbnail, 
 
 If one service needs a different crop, give it its own route and point its image tag there. For example, `twitter:image` can point to a 1200 × 600 card while `og:image` points to the 1200 × 630 version for other services.
 
+`OgImageResponse` and `renderOgImage` also accept [`scale`](./image-generation.md#high-dpi-images), but leave social cards at the default `1`: link previews expect 1200 × 630 images, and higher scales produce much larger files.
+
 ## Caching
 
 In production, `OgImageResponse` sets `Cache-Control: public, max-age=86400`. A browser can reuse the same URL for 24 hours. Social apps may keep a preview longer. When a cover changes and you need readers to see it right away, give it a new URL and update `og:image`. Purging Void’s cache won’t remove a social app’s copy.

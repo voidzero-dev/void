@@ -92,6 +92,11 @@ function decodePng(bytes: Uint8Array) {
       const start = (y * width + x) * channels;
       return Array.from(pixels.subarray(start, start + 3));
     },
+    rgba(x: number, y: number) {
+      const start = (y * width + x) * channels;
+      const rgb = Array.from(pixels.subarray(start, start + 3));
+      return [...rgb, channels === 4 ? pixels[start + 3] : 255];
+    },
   };
 }
 
@@ -119,7 +124,7 @@ export const prerender = true;
 export const loader = defineHandler(async () => {
   const png = await renderImage(
     html\`<div style="width: 100%; height: 100%; background: red"></div>\`,
-    { width: 4, height: 4 },
+    { width: 4, height: 4, scale: 2 },
   );
   return { src: \`data:image/png;base64,\${btoa(String.fromCharCode(...png))}\` };
 });
@@ -150,8 +155,8 @@ export const loader = defineHandler(async () => {
     )?.[1];
     expect(src, 'image data URL in the prerendered page').toBeDefined();
     const image = decodePng(Uint8Array.from(atob(src!), (char) => char.charCodeAt(0)));
-    expect([image.width, image.height]).toEqual([4, 4]);
-    expect(image.pixel(2, 2)).toEqual([255, 0, 0]);
+    expect([image.width, image.height]).toEqual([8, 8]);
+    expect(image.pixel(4, 4)).toEqual([255, 0, 0]);
   }, 150_000);
 });
 
@@ -172,6 +177,42 @@ import { ImageResponse } from 'void/image';
 const red = css\`width:100%; height:100%; background:red;\`;
 function Box({ color }: { color: typeof red }) { return <div class={color} />; }
 export const GET = (c) => new ImageResponse(<><Style />{c.req.query('prop') ? <Box color={red} /> : <div class={red} />}</>, { width: 64, height: 64 });
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'routes/scaled-red.ts'),
+      `import { html } from 'void/html';
+import { ImageResponse } from 'void/image';
+export const GET = () =>
+  new ImageResponse(
+    html\`<div style="width: 2px; height: 4px; background: red"></div>\`,
+    { width: 4, height: 4, scale: 2 },
+  );
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'routes/scaled-fractional.ts'),
+      `import { html } from 'void/html';
+import { ImageResponse } from 'void/image';
+export const GET = () =>
+  new ImageResponse(
+    html\`<div style="width: 100%; height: 100%; background: red"></div>\`,
+    { width: 3, height: 3, scale: 1.5 },
+  );
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'routes/dpr-media.ts'),
+      `import { html } from 'void/html';
+import { ImageResponse } from 'void/image';
+export const GET = () =>
+  new ImageResponse(
+    html\`<style>
+      div { width: 100%; height: 100%; background: red; }
+      @media (min-resolution: 2dppx) { div { background: rgb(0, 255, 0); } }
+    </style><div></div>\`,
+    { width: 4, height: 4, scale: 2 },
+  );
 `,
     );
     execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
@@ -206,4 +247,53 @@ export const GET = (c) => new ImageResponse(<><Style />{c.req.query('prop') ? <B
     },
     60_000,
   );
+
+  it('multiplies pixel dimensions with scale while preserving layout and transparency', async () => {
+    const response = await fetch(`${base}/scaled-red`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+    expect([image.width, image.height]).toEqual([8, 8]);
+    // 2px CSS width at scale 2 paints physical x = 0..3 and leaves x = 4..7 transparent.
+    expect(image.rgba(3, 4)).toEqual([255, 0, 0, 255]);
+    expect(image.rgba(4, 4)).toEqual([0, 0, 0, 0]);
+  }, 60_000);
+
+  it('rounds fractional scaled dimensions to nearest whole pixels', async () => {
+    const response = await fetch(`${base}/scaled-fractional`);
+    expect(response.status).toBe(200);
+    const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+    expect([image.width, image.height]).toEqual([5, 5]);
+    expect(image.pixel(2, 2)).toEqual([255, 0, 0]);
+  }, 60_000);
+
+  it('renders the playground scale example across its select options', async () => {
+    const page = await fetch(`${base}/examples/scale?scale=1.5`);
+    expect(page.status).toBe(200);
+    const markup = await page.text();
+    expect(markup).toContain('name="scale"');
+    expect(markup).toContain('/og/scale?scale=1.5');
+
+    for (const [scale, expected] of [
+      ['1', [320, 64]],
+      ['1.5', [480, 96]],
+      ['2', [640, 128]],
+      ['3', [960, 192]],
+      ['4', [1280, 256]],
+    ] as const) {
+      const response = await fetch(`${base}/og/scale?scale=${scale}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('image/png');
+      const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+      expect([image.width, image.height]).toEqual(expected);
+    }
+  }, 60_000);
+
+  it('matches resolution media queries for scaled images', async () => {
+    const response = await fetch(`${base}/dpr-media`);
+    expect(response.status).toBe(200);
+    const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+    expect([image.width, image.height]).toEqual([8, 8]);
+    expect(image.pixel(4, 4)).toEqual([0, 255, 0]);
+  }, 60_000);
 });
