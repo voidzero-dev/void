@@ -157,8 +157,10 @@ export function classifyPageView(
   const pageDataPath = pagesApp ? staticPageDataPath(pathname) : null;
   if (pageDataPath !== null) {
     // A page-data file fetched after an HTML answer belongs to a navigation
-    // that was already counted on that answer.
-    if (headerIs(request, PAGE_DATA_FOLLOWUP_HEADER, 'true')) {
+    // that was already counted on that answer. An HTML answer to the file
+    // itself (an SPA or catch-all fallback for a missing file) is not page
+    // data: the client rejects it and requests the page, which is the view.
+    if (headerIs(request, PAGE_DATA_FOLLOWUP_HEADER, 'true') || isHtmlResponse(response)) {
       return null;
     }
     kind = 'nav';

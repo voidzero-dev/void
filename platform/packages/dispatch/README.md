@@ -106,7 +106,8 @@ document load or a Void Pages client navigation on a `void` or `static` app:
 an `X-VoidPages: true` request answered with page data (marked `X-VoidPages`)
 or with a static HTML page, or a `/_void/pages/*.json` page-data file mapped back
 to its page path. Prefetches (`Purpose`, `Sec-Purpose`, `X-Moz`, `X-Purpose`),
-page-data fetches that follow an HTML answer (`X-VoidPages-Followup`), Pages
+page-data fetches that follow an HTML answer (`X-VoidPages-Followup`), an HTML
+answer to a page-data file (a fallback for a missing file), Pages
 redirects (`X-VoidPages-Redirect`), previews and uptime monitors are not counted.
 
 The per-project off switch is the `project-analytics-off:<projectId>` ROUTING key

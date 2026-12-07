@@ -195,6 +195,21 @@ describe('classifyPageView', () => {
     expect(view).toMatchObject({ kind: 'nav', path: '/blog/hello' });
   });
 
+  it('does not count the HTML a fallback serves for a missing page-data file', () => {
+    // The client rejects the HTML and then requests the page with X-VoidPages,
+    // which is the counted view.
+    const request = page('/_void/pages/blog/missing.json', {
+      headers: { Accept: 'application/json' },
+    });
+    expect(classify(request, html())).toBeNull();
+    expect(classify(request, html(), { type: 'static' })).toBeNull();
+    // A revalidated real file carries no Content-Type and is still a view.
+    expect(classify(request, new Response(null, { status: 304 }))).toMatchObject({
+      kind: 'nav',
+      path: '/blog/missing',
+    });
+  });
+
   it.each([
     ['/_void/pages/index.json', '/'],
     ['/_void/pages/docs/index.json', '/docs/'],
