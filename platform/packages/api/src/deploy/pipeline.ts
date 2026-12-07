@@ -62,6 +62,7 @@ import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
   assertDeploymentNotCanceled,
   assertDeploymentCanProceed,
+  assertProjectNotDeleting,
 } from './guards.ts';
 import { migrateDeploymentWorker } from './migrate-worker.ts';
 import { readPreviousDeployManifest } from './persisted-manifest.ts';
@@ -669,7 +670,10 @@ export async function runDeploymentPipeline(input: {
         }
       }
 
-      await ensureProjectIngress(context.env, project);
+      // Teardown deletes the ingress; never create it for a project being deleted.
+      await ensureProjectIngress(context.env, project, () =>
+        assertProjectNotDeleting(context.get('db'), projectId),
+      );
 
       // === MANIFEST VALIDATION & DEDUPE ===
       currentStep = 'validating';

@@ -1,3 +1,8 @@
+import {
+  platformProjectIngressName,
+  platformProjectWorkersDevHostname,
+  platformWorkersDevAliasKey,
+} from '@void/platform';
 import { eq, sql } from 'drizzle-orm';
 import {
   describe,
@@ -1003,6 +1008,225 @@ async function addEmailDestination(
     cf_destination_id: cfDestinationId,
   });
 }
+
+describe('DELETE /projects/:id — workers.dev ingress', () => {
+  const INSTALLATION_ID = 'team-123456abcdef';
+  const workersDev = { subdomain: 'test', installationId: INSTALLATION_ID };
+  /** The name and alias key `ensureProjectIngress` gives a project's ingress. */
+  function ingressOf(project: { id: string; slug: string }) {
+    return {
+      name: platformProjectIngressName(project, workersDev),
+      aliasKey: platformWorkersDevAliasKey(platformProjectWorkersDevHostname(project, workersDev)),
+    };
+  }
+  function workersDevEnv(): TestEnv {
+    return {
+      ...env,
+      PLATFORM_APPLICATION: JSON.stringify({
+        baseDomain: 'test.workers.dev',
+        zoneName: '',
+        dedicatedZone: false,
+        workersDev,
+      }),
+      PLATFORM_INSTALLATION_ID: INSTALLATION_ID,
+      DISPATCH_WORKER_NAME: 'void-team-dispatch',
+    } as TestEnv;
+  }
+  /** The Worker and alias a deploy creates, with the bindings ensureProjectIngress uploads. */
+  async function seedIngress(
+    cf: ReturnType<typeof mockCfApi>,
+    project: { id: string; slug: string },
+  ) {
+    const ingress = ingressOf(project);
+    cf.seedHostScript({
+      scriptName: ingress.name,
+      bindings: [
+        {
+          type: 'plain_text',
+          name: 'VOID_APP_HOSTNAME',
+          text: `${ingress.name}.test.workers.dev`,
+        },
+        { type: 'plain_text', name: 'VOID_PROJECT_ID', text: project.id },
+        { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: INSTALLATION_ID },
+        { type: 'service', name: 'PLATFORM_DISPATCH', service: 'void-team-dispatch' },
+      ],
+    });
+    await env.ROUTING.put(ingress.aliasKey, JSON.stringify(project));
+    return ingress;
+  }
+  /** Calls to account Workers (not dispatch-namespace scripts), as `METHOD name[/sub]`. */
+  function accountWorkerCalls(cf: ReturnType<typeof mockCfApi>): Array<string> {
+    return cf.mock.calls.flatMap(([input, init]) => {
+      const url = String(input);
+      const marker = '/workers/scripts/';
+      if (!url.includes(marker) || url.includes('/workers/dispatch/')) {
+        return [];
+      }
+      return [
+        `${(init as RequestInit | undefined)?.method ?? 'GET'} ${url.slice(url.indexOf(marker) + marker.length)}`,
+      ];
+    });
+  }
+  function deleteProject(target: TestEnv, project: { id: string }, jwt: string) {
+    return app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      target,
+    );
+  }
+
+  it('deletes the ingress Worker and its alias that the deploy created', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'ingress-app');
+    const target = workersDevEnv();
+    const cf = mockCfApi();
+    const ingress = await seedIngress(cf, project);
+
+    const response = await deleteProject(target, project, user.jwt);
+    expect(response.status).toBe(200);
+    expect((await response.json<{ warnings?: unknown }>()).warnings).toBeUndefined();
+    expect(cf.state.hostScripts.has(ingress.name)).toBe(false);
+    expect(await env.ROUTING.get(ingress.aliasKey)).toBeNull();
+    // Proven before its DELETE, then checked once more after the cascade.
+    expect(accountWorkerCalls(cf)).toEqual([
+      `GET ${ingress.name}/settings`,
+      `DELETE ${ingress.name}`,
+      `GET ${ingress.name}/settings`,
+    ]);
+    expect((await env.db.execute(sql`SELECT target FROM project_cleanup_jobs`)).rows).toEqual([]);
+  });
+
+  it('keeps a Worker under the ingress name whose bindings name another project', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'ingress-foreign');
+    const target = workersDevEnv();
+    const cf = mockCfApi();
+    const ingress = ingressOf(project);
+    cf.seedHostScript({
+      scriptName: ingress.name,
+      bindings: [
+        { type: 'plain_text', name: 'VOID_PROJECT_ID', text: 'proj_someoneelse' },
+        { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: INSTALLATION_ID },
+      ],
+    });
+    await env.ROUTING.put(ingress.aliasKey, JSON.stringify(project));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await deleteProject(target, project, user.jwt);
+    expect(response.status).toBe(200);
+    expect(cf.state.hostScripts.has(ingress.name)).toBe(true);
+    expect(accountWorkerCalls(cf).filter((call) => call.startsWith('DELETE'))).toEqual([]);
+    // The alias key holds this project's hostname, so it goes either way.
+    expect(await env.ROUTING.get(ingress.aliasKey)).toBeNull();
+    expect(await db.getProject(env.db, project.id)).toBeNull();
+  });
+
+  it('retries a failed ingress delete from the cleanup queue after the project is gone', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'ingress-retry');
+    const target = workersDevEnv();
+    let refusals = 2;
+    const cf = mockCfApi({
+      deleteWorker: (url) => {
+        if (!url.includes('/workers/dispatch/') && refusals > 0) {
+          refusals--;
+          return cfError('temporary Workers failure', 500);
+        }
+        const name = decodeURIComponent(url.split('/scripts/')[1] ?? '');
+        cf.state.hostScripts.delete(name);
+        return cfSuccess(null);
+      },
+    });
+    const ingress = await seedIngress(cf, project);
+
+    const response = await deleteProject(target, project, user.jwt);
+    expect(response.status).toBe(200);
+    expect(await db.getProject(env.db, project.id)).toBeNull();
+    expect(cf.state.hostScripts.has(ingress.name)).toBe(true);
+    const pending = await env.db.execute<{ kind: string; target: string }>(sql`
+      SELECT kind, target FROM project_cleanup_jobs WHERE kind = 'project-ingress'
+    `);
+    expect(pending.rows).toEqual([
+      {
+        kind: 'project-ingress',
+        target: `project-ingress:${project.id}:${ingress.name}`,
+      },
+    ]);
+
+    await reconcileProjectCleanupJobs(
+      env.db,
+      target as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+    );
+    expect(cf.state.hostScripts.has(ingress.name)).toBe(false);
+    expect(await env.ROUTING.get(ingress.aliasKey)).toBeNull();
+    expect(
+      (
+        await env.db.execute(
+          sql`SELECT target FROM project_cleanup_jobs WHERE kind = 'project-ingress'`,
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it('makes no ingress call on a platform without workers.dev', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'domain-only');
+    const cf = mockCfApi();
+    const response = await deleteProject(env, project, user.jwt);
+    expect(response.status).toBe(200);
+    expect(accountWorkerCalls(cf)).toEqual([]);
+    expect((await env.db.execute(sql`SELECT target FROM project_cleanup_jobs`)).rows).toEqual([]);
+  });
+
+  it('does not create the ingress for a deploy whose project started deleting', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'racing-app');
+    const target = workersDevEnv();
+    const cf = mockCfApi();
+    const ingress = ingressOf(project);
+    const cfFetch = globalThis.fetch;
+    // Teardown marks the project while the deploy is between its earlier
+    // checks and the ingress upload: here, during the ingress lookup.
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(`/workers/scripts/${ingress.name}/settings`)) {
+        await env.db
+          .update(projects)
+          .set({ status: 'deleting' })
+          .where(eq(projects.id, project.id));
+      }
+      return cfFetch(input, init);
+    });
+    const workerSource = new TextEncoder().encode(
+      "export default { fetch() { return new Response('ok'); } }",
+    );
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          manifest: { version: 6, assetManifestVersion: 2, bindings: {} },
+          assetManifest: {},
+          source: null,
+          commit: null,
+          repositoryUrl: null,
+          commitUrl: null,
+          gitRef: null,
+          preflight: null,
+          workerFiles: { 'index.js': btoa(String.fromCharCode(...workerSource)) },
+        }),
+      }),
+      target,
+    );
+    const body = await response.text();
+
+    expect(accountWorkerCalls(cf)).toEqual([`GET ${ingress.name}/settings`]);
+    expect(cf.state.hostScripts.has(ingress.name)).toBe(false);
+    expect(await env.ROUTING.get(ingress.aliasKey)).toBeNull();
+    expect(body).toContain('"event":"error"');
+  });
+});
 
 describe('DELETE /projects/:id — CF email destination cleanup', () => {
   it('DELETEs a destination this project is the only referent of', async () => {

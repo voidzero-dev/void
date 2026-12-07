@@ -57,7 +57,7 @@ void platform uninstall [id] --purge-resources --plan
 void platform uninstall [id] --purge-resources
 ```
 
-`--purge-resources` includes `--purge-data`. It also deletes the platform Workers, Queues, the application Workers left in the dispatch namespace, the R2 bucket and its objects, the AI Gateway, the platform DNS record, Worker routes and custom domains, and the Access applications and service tokens the installer created. The plan lists each resource in deletion order, and everything that stays. If Cloudflare shows that the AI Gateway was created after installation, for example because it was deleted and created again under the same name, it is kept and listed.
+`--purge-resources` includes `--purge-data`. It also deletes the platform Workers, Queues, the application Workers left in the dispatch namespace, the workers.dev forwarding Workers left by deleted apps, the R2 bucket and its objects, the AI Gateway, the platform DNS record, Worker routes and custom domains, and the Access applications and service tokens the installer created. The plan lists each resource in deletion order, and everything that stays. If Cloudflare shows that the AI Gateway was created after installation, for example because it was deleted and created again under the same name, it is kept and listed.
 
 If you enabled [security audits](/guide/platform/administration/security-audits), even a standard uninstall removes the scanner Worker, its container applications and registry images, the scan copy namespace and its sandbox Worker, and leftover scan copies. The CLI lists scanner resources owned by another installation and leaves them in place.
 
@@ -86,7 +86,7 @@ After an uninstall without `--purge-resources`, Cloudflare refuses to delete a r
 1. Delete the platform DNS record, Worker routes, and custom domains.
 2. If the platform sends email, open **Email Routing** for the sender domain's zone. Delete the routing rules and any catch-all rule that send mail to the platform email gateway Worker. Then remove the sender subdomain from Email Routing, or disable Email Routing if you enabled it only for the platform.
 3. Open each platform Queue and remove the platform API Worker from its consumers.
-4. Delete the platform Workers, except the tail Worker (its name ends in `-tail`).
+4. Delete the platform Workers, except the tail Worker (its name ends in `-tail`). On a platform installed with `--workers-dev`, first delete the app forwarding Workers: their names start with `void-` followed by the last 12 characters of the installation ID, and Cloudflare refuses to delete the dispatch Worker while they exist.
 5. Delete the platform Queues.
 6. Delete the application Workers in the dispatch namespace, then delete the namespace.
 7. Delete the tail Worker. Cloudflare refuses while other Workers still send logs to it.

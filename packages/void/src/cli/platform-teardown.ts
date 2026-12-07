@@ -1,11 +1,16 @@
 import {
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
+  platformProjectIngressPrefix,
   recordInstallationResource,
   recordInstallationStep,
 } from '@void/platform';
-import type { InstallationResource, PlatformInstallationManifest } from '@void/platform';
+import type {
+  InstallationResource,
+  PlatformApplication,
+  PlatformInstallationManifest,
+} from '@void/platform';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
-import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import type { CloudflareWorkerBinding, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import { PLATFORM_WORKERS_PERMISSION } from './platform-credential-label.ts';
 import { platformTrafficAttachmentWorker } from './platform-traffic.ts';
 import { readPlatformDatabase } from './platform-zero-trust-uninstall.ts';
@@ -15,7 +20,7 @@ import { readPlatformDatabase } from './platform-zero-trust-uninstall.ts';
  * installation created, in an order Cloudflare accepts:
  *
  *   traffic (routes, custom domains, DNS) -> Access -> Email Routing rules
- *   -> queue consumers -> Workers except tail -> Queues -> dispatch namespace
+ *   -> queue consumers -> workers.dev project ingress Workers -> Workers except tail -> Queues -> dispatch namespace
  *   -> tail Worker -> Hyperdrive and KV -> R2 -> AI Gateway -> routing KV (last)
  *
  * Each resource is proven to belong to this installation right before its
@@ -50,6 +55,7 @@ export type PurgeResourcesClient = Pick<
   | 'forceDeleteWorker'
   | 'getAccessResource'
   | 'getEmailRoutingCatchAll'
+  | 'getWorkerBindings'
   | 'listAiGateways'
   | 'listDispatchNamespaceScripts'
   | 'listDispatchNamespaces'
@@ -92,7 +98,42 @@ type Target =
         | 'routing';
       resource: InstallationResource;
     }>
-  | Readonly<{ phase: 'access'; access: AccessResource }>;
+  | Readonly<{ phase: 'access'; access: AccessResource }>
+  // The platform API creates a forwarding Worker per project on workers.dev.
+  // None is recorded, so they are found by name and proven by their bindings.
+  | Readonly<{ phase: 'ingress'; workersDev: WorkersDev }>;
+
+type WorkersDev = NonNullable<PlatformApplication['workersDev']>;
+
+/**
+ * Whether a Worker is a project ingress this installation's API created:
+ * `ensureProjectIngress` gives each one exactly these bindings, and its name
+ * ends with the project id.
+ */
+function isInstallationProjectIngress(
+  manifest: PlatformInstallationManifest,
+  workersDev: WorkersDev,
+  name: string,
+  bindings: ReadonlyArray<CloudflareWorkerBinding>,
+): boolean {
+  const text = (key: string) =>
+    bindings.find((binding) => binding.type === 'plain_text' && binding.name === key)?.text;
+  const projectId = text('VOID_PROJECT_ID') ?? '';
+  return (
+    name.startsWith(platformProjectIngressPrefix(workersDev)) &&
+    text('PLATFORM_INSTALLATION_ID') === workersDev.installationId &&
+    projectId.startsWith('proj_') &&
+    projectId.length > 'proj_'.length &&
+    name.endsWith(`-${projectId.slice('proj_'.length)}`) &&
+    text('VOID_APP_HOSTNAME') === `${name}.${workersDev.subdomain}.workers.dev` &&
+    bindings.some(
+      (binding) =>
+        binding.type === 'service' &&
+        binding.name === 'PLATFORM_DISPATCH' &&
+        binding.service === manifest.deployment.resources.dispatchWorker,
+    )
+  );
+}
 
 // Workers deleted in this order before the tail Worker. Cloudflare accepted it
 // without force; anything else that sends logs to the tail Worker goes first.
@@ -278,6 +319,12 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
       targets.push({ phase: 'queue-consumers', resource });
     }
   }
+  // Project ingress Workers bind to the dispatch Worker, which Cloudflare
+  // refuses to delete while they exist.
+  const workersDev = manifest.deployment.application.workersDev;
+  if (workersDev) {
+    targets.push({ phase: 'ingress', workersDev });
+  }
   for (const resource of workers
     .filter((worker) => !isPlatformTailWorker(manifest, worker))
     .sort((left, right) => rank(left) - rank(right) || left.key.localeCompare(right.key))) {
@@ -368,6 +415,10 @@ export function describePurgeResourcesPlan(manifest: PlatformInstallationManifes
       lines.push(
         `${prefix}Access ${target.access.kind}: ${target.access.name} (${target.access.id})`,
       );
+    } else if (target.phase === 'ingress') {
+      lines.push(
+        `${prefix}workers.dev project Workers named ${platformProjectIngressPrefix(target.workersDev)}*, each only if its bindings show this installation created it`,
+      );
     } else if (target.phase === 'queue-consumers') {
       consumerQueues.push(target.resource.name);
       if (consumerQueues.length === 1) {
@@ -425,6 +476,10 @@ export function purgeResourcesPermissions(manifest: PlatformInstallationManifest
     }
     if (target.phase === 'email') {
       needed.add(PERMISSIONS.emailRouting);
+      continue;
+    }
+    if (target.phase === 'ingress') {
+      needed.add(PERMISSIONS.workers);
       continue;
     }
     const { kind } = target.resource;
@@ -497,7 +552,11 @@ export async function checkPurgeResourcesCredentials(
     }
   }
   const probes: Array<[string, () => Promise<object | null>]> = [];
-  if (has('worker') || has('worker-custom-domain')) {
+  if (
+    has('worker') ||
+    has('worker-custom-domain') ||
+    targets.some((target) => target.phase === 'ingress')
+  ) {
     probes.push([PERMISSIONS.workers, () => client.listWorkerNames(manifest.account.id)]);
   }
   if (has('worker-custom-domain')) {
@@ -829,7 +888,40 @@ export async function runPurgeResourcesTeardown(
     await markDeleted(resource.key);
   };
 
+  /**
+   * Delete each leftover project ingress Worker this installation created.
+   * Every project was deleted before this run, so each is an orphan. A Worker
+   * that only shares the name prefix is left alone; if it binds to the
+   * dispatch Worker, Cloudflare's refusal to delete that names it.
+   */
+  const removeProjectIngresses = async (workersDev: WorkersDev) => {
+    const prefix = platformProjectIngressPrefix(workersDev);
+    const recorded = new Set(
+      next.resources
+        .filter((resource) => resource.kind === 'worker')
+        .map((resource) => resource.name),
+    );
+    for (const name of await client.listWorkerNames(accountId)) {
+      if (!name.startsWith(prefix) || recorded.has(name)) {
+        continue;
+      }
+      const bindings = await client.getWorkerBindings(accountId, name);
+      if (!bindings || !isInstallationProjectIngress(next, workersDev, name, bindings)) {
+        continue;
+      }
+      try {
+        await client.deleteResource(accountId, { id: name, kind: 'worker', name });
+      } catch (error) {
+        throw cloudflareRefusal(next, `project ingress Worker ${name}`, error, workerHint);
+      }
+    }
+  };
+
   for (const target of purgeResourcesTargets(initial)) {
+    if (target.phase === 'ingress') {
+      await removeProjectIngresses(target.workersDev);
+      continue;
+    }
     if (target.phase === 'access') {
       const { access } = target;
       const live = await client.getAccessResource(access.accountId, access.kind, access.id);

@@ -184,6 +184,13 @@ export type CloudflareWorkerDependents = Readonly<{
   /** A Pages project binds to it; Cloudflare does not name the project. */
   pagesFunction: boolean;
 }>;
+/** A Worker binding as `/settings` reports it; `text` for plain text, `service` for a service binding. */
+export type CloudflareWorkerBinding = Readonly<{
+  type: string;
+  name: string;
+  text?: string;
+  service?: string;
+}>;
 export type CloudflareQueueConsumer = Readonly<{
   id: string;
   /** Worker that consumes the Queue (`script_name`); null for an HTTP pull consumer. */
@@ -1275,6 +1282,36 @@ export class PlatformCloudflareClient {
       }
     }
     return bindings;
+  }
+
+  /** Every binding of a Worker; null when the Worker does not exist. */
+  async getWorkerBindings(
+    accountId: string,
+    workerName: string,
+  ): Promise<ReadonlyArray<CloudflareWorkerBinding> | null> {
+    let settings: { bindings?: ReadonlyArray<Record<string, unknown>> };
+    try {
+      settings = await this.request(
+        `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`,
+      );
+    } catch (error) {
+      if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+    return (settings.bindings ?? []).flatMap((binding) =>
+      typeof binding.type === 'string' && typeof binding.name === 'string'
+        ? [
+            {
+              type: binding.type,
+              name: binding.name,
+              ...(typeof binding.text === 'string' ? { text: binding.text } : {}),
+              ...(typeof binding.service === 'string' ? { service: binding.service } : {}),
+            },
+          ]
+        : [],
+    );
   }
 
   /**

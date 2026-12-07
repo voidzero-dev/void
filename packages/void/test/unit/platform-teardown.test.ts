@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { printSuccess } from '../../src/cli/output.ts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
+import type { CloudflareWorkerBinding } from '../../src/cli/platform-cloudflare.ts';
 import { readPlatformProjectSlugsConnection } from '../../src/cli/platform-installer-database.ts';
 import { uninstallPlatform } from '../../src/cli/platform-management.ts';
 import {
@@ -83,6 +84,17 @@ const emailDeployment = createPlatformDeploymentManifest({
   installationSlug: 'example',
 });
 const INSTALLATION_ID = 'example-a1b2c3d4';
+// A workers.dev installation that later added a domain keeps its workers.dev identity.
+const workersDevDeployment = createPlatformDeploymentManifest({
+  application: {
+    baseDomain: 'apps.example.com',
+    zoneName: 'example.com',
+    workersDev: { subdomain: 'account', installationId: INSTALLATION_ID },
+  },
+  controlPlane: { apiHostname: 'api.example.com' },
+  displayName: 'Example',
+  installationSlug: 'example',
+});
 const FINGERPRINT = '2026-09-14T00:00:00.000Z';
 const RESUME = `void platform uninstall ${INSTALLATION_ID} --purge-resources`;
 // The installer records its intent right before it creates the AI Gateway.
@@ -93,12 +105,16 @@ function hash(value: unknown): string {
 }
 
 function installedManifest(
-  options: { dispatchNamespace?: boolean; email?: boolean } = {},
+  options: { dispatchNamespace?: boolean; email?: boolean; workersDev?: boolean } = {},
 ): PlatformInstallationManifest {
   let manifest = createPlatformInstallationManifest({
     account: { id: 'account', name: 'Account' },
     createdAt: '2026-09-14T00:00:00.000Z',
-    deployment: options.email ? emailDeployment : deployment,
+    deployment: options.email
+      ? emailDeployment
+      : options.workersDev
+        ? workersDevDeployment
+        : deployment,
     id: INSTALLATION_ID,
     ownershipNonce: '0123456789abcdef0123456789abcdef',
     platformVersion: '1.0.0',
@@ -303,6 +319,8 @@ function cloudflare(manifest: PlatformInstallationManifest) {
     ],
     // Workers outside the installation, which bind like any other Worker.
     foreignWorkers: new Set<string>(),
+    // Bindings of Workers the platform API created (project ingress Workers).
+    workerBindings: new Map<string, ReadonlyArray<CloudflareWorkerBinding>>(),
     emailRules: [] as Array<{ id: string; enabled: boolean; workerName: string | null }>,
     catchAll: null as { enabled: boolean; workerName: string | null } | null,
   };
@@ -486,6 +504,20 @@ function cloudflare(manifest: PlatformInstallationManifest) {
       const value = live.workers.get(name);
       return value ? { PLATFORM_OWNERSHIP_MARKER: value } : {};
     },
+    getWorkerBindings: async (
+      _account: string,
+      name: string,
+    ): Promise<ReadonlyArray<CloudflareWorkerBinding> | null> => {
+      calls.push(`GET worker-bindings ${name}`);
+      if (!live.workers.has(name) && !live.foreignWorkers.has(name)) {
+        return null;
+      }
+      const marker = live.workers.get(name);
+      return (
+        live.workerBindings.get(name) ??
+        (marker ? [{ type: 'plain_text', name: 'PLATFORM_OWNERSHIP_MARKER', text: marker }] : [])
+      );
+    },
     listAiGateways: async () => [...live.aiGateways],
     listDispatchNamespaces: async () => {
       calls.push('GET dispatch-namespaces');
@@ -513,7 +545,7 @@ function cloudflare(manifest: PlatformInstallationManifest) {
         name,
       })),
     listWorkerDomains: async () => [...live.domains],
-    listWorkerNames: async () => [...live.workers.keys()],
+    listWorkerNames: async () => [...live.workers.keys(), ...live.foreignWorkers],
     listWorkerRoutes: async () => [...live.routes],
     listWorkerServiceRoutes: async (): Promise<Array<{ pattern: string; zoneName: string }>> => [],
     putKvValue: async (_account: string, _namespace: string, key: string, value: string) => {
@@ -1137,6 +1169,181 @@ describe('uninstall --purge-resources', () => {
 
     expect(changes(fake).slice(before)).toEqual([]);
     expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
+  });
+
+  describe('workers.dev project ingress Workers', () => {
+    // platformProjectIngressPrefix: the last 12 characters of the installation id.
+    const prefix = `void-${INSTALLATION_ID.slice(-12)}-`;
+    const owned = `${prefix}shop-ownedproj01`;
+    function ingressBindings(
+      name: string,
+      overrides: Record<string, string> = {},
+    ): Array<CloudflareWorkerBinding> {
+      return [
+        { type: 'plain_text', name: 'VOID_APP_HOSTNAME', text: `${name}.account.workers.dev` },
+        {
+          type: 'plain_text',
+          name: 'VOID_PROJECT_ID',
+          text: `proj_${name.slice(name.lastIndexOf('-') + 1)}`,
+        },
+        { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: INSTALLATION_ID },
+        { type: 'service', name: 'PLATFORM_DISPATCH', service: names.dispatchWorker },
+      ].map((binding) =>
+        overrides[binding.name] === undefined
+          ? binding
+          : binding.type === 'service'
+            ? { ...binding, service: overrides[binding.name] }
+            : { ...binding, text: overrides[binding.name] },
+      );
+    }
+    /** A Worker the platform API created for a project that was then deleted. */
+    function leakIngress(
+      fake: ReturnType<typeof cloudflare>,
+      name: string,
+      bindings = ingressBindings(name),
+    ) {
+      fake.live.foreignWorkers.add(name);
+      fake.live.workerBindings.set(name, bindings);
+      const dispatch = bindings.find((binding) => binding.name === 'PLATFORM_DISPATCH');
+      if (dispatch?.service) {
+        fake.live.serviceBindings.push({ from: name, to: dispatch.service });
+      }
+    }
+    // The fake deletes only recorded Workers; an ingress is a foreign Worker to it.
+    function deletableIngress(fake: ReturnType<typeof cloudflare>) {
+      const deleteResource = fake.deleteResource;
+      fake.deleteResource = async (account, resource, zoneId) => {
+        if (resource.kind === 'worker' && fake.live.foreignWorkers.has(resource.name)) {
+          fake.calls.push(`DELETE worker ${resource.name}`);
+          fake.live.foreignWorkers.delete(resource.name);
+          return;
+        }
+        return deleteResource(account, resource, zoneId);
+      };
+    }
+
+    it('plans the leftover ingress Workers before the dispatch Worker they bind to', async () => {
+      const manifest = installedManifest({ workersDev: true });
+      persistInstallation(manifest, directories);
+      const fake = cloudflare(manifest);
+      leakIngress(fake, owned);
+
+      await uninstallPlatform(
+        fake,
+        manifest,
+        { ...purgeResourcesArgs, plan: true },
+        dependencies(),
+      );
+
+      expectInOrder(noteText('Uninstall plan'), [
+        "4. queue consumers run by this installation's Workers on:",
+        `5. workers.dev project Workers named ${prefix}*, each only if its bindings show this installation created it`,
+        `6. worker: ${names.emailGatewayWorker}`,
+        `6. worker: ${names.dispatchWorker}`,
+      ]);
+      expect(changes(fake)).toEqual([]);
+      expect(fake.live.foreignWorkers.has(owned)).toBe(true);
+    });
+
+    it('deletes an ingress Worker this installation created before the dispatch Worker', async () => {
+      const manifest = installedManifest({ workersDev: true });
+      persistInstallation(manifest, directories);
+      const fake = cloudflare(manifest);
+      deletableIngress(fake);
+      leakIngress(fake, owned);
+      // Shares the prefix but is no project ingress: no project id, no dispatch binding.
+      const lookalike = `${prefix}customer-tool`;
+      leakIngress(fake, lookalike, []);
+
+      await uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies());
+
+      const sent = deletes(fake);
+      expect(sent).toContain(`DELETE worker ${owned}`);
+      expect(sent.indexOf(`DELETE worker ${owned}`)).toBeLessThan(
+        sent.indexOf(`DELETE worker ${names.emailGatewayWorker}`),
+      );
+      expect(sent.indexOf(`DELETE worker ${owned}`)).toBeLessThan(
+        sent.indexOf(`DELETE worker ${names.dispatchWorker}`),
+      );
+      expect(sent.filter((call) => !call.includes(owned))).toEqual(FULL_ORDER);
+      expect(fake.live.foreignWorkers).toEqual(new Set([lookalike]));
+      expect(fake.calls.some((call) => call.includes('force') && call.includes(prefix))).toBe(
+        false,
+      );
+      expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
+    });
+
+    it('never deletes a Worker whose bindings name another installation, and names it when it blocks the dispatch Worker', async () => {
+      const manifest = installedManifest({ workersDev: true });
+      persistInstallation(manifest, directories);
+      const fake = cloudflare(manifest);
+      deletableIngress(fake);
+      const foreign = `${prefix}shop-foreignpr01`;
+      leakIngress(
+        fake,
+        foreign,
+        ingressBindings(foreign, { PLATFORM_INSTALLATION_ID: 'other-a1b2c3d4' }),
+      );
+
+      const error = await uninstallPlatform(
+        fake,
+        manifest,
+        purgeResourcesArgs,
+        dependencies(),
+      ).catch((caught: unknown) => caught as Error);
+
+      expect(error?.message).toContain(
+        `Cloudflare refused to delete worker ${names.dispatchWorker}: Cloudflare API error: Cannot delete service`,
+      );
+      expect(error?.message).toContain(
+        `Workers outside this installation still use it: ${foreign}.`,
+      );
+      expect(fake.live.foreignWorkers.has(foreign)).toBe(true);
+      expect(deletes(fake)).not.toContain(`DELETE worker ${foreign}`);
+      expect(
+        fake.calls.some((call) => call.includes('force') && call.includes(names.dispatchWorker)),
+      ).toBe(false);
+      expect(listInstallationManifests()[0]?.status).toBe('failed');
+
+      // Once the owner removes it, the rerun finishes.
+      fake.live.foreignWorkers.delete(foreign);
+      await uninstallPlatform(
+        fake,
+        listInstallationManifests()[0],
+        purgeResourcesArgs,
+        dependencies(),
+      );
+      expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
+    });
+
+    it('keeps a Worker whose name or bindings do not match a project ingress', async () => {
+      const manifest = installedManifest({ workersDev: true });
+      persistInstallation(manifest, directories);
+      const fake = cloudflare(manifest);
+      deletableIngress(fake);
+      const cases = [
+        // Its project id is not the one in its name.
+        [`${prefix}shop-namedproj01`, { VOID_PROJECT_ID: 'proj_otherproj01' }],
+        // It serves another hostname.
+        [`${prefix}shop-hostproj001`, { VOID_APP_HOSTNAME: 'shop.example.workers.dev' }],
+        // It forwards to another dispatch Worker.
+        [`${prefix}shop-servproj001`, { PLATFORM_DISPATCH: 'someone-dispatch' }],
+      ] as const;
+      for (const [name, overrides] of cases) {
+        leakIngress(fake, name, ingressBindings(name, overrides));
+      }
+      // Bindings that would match, but outside the prefix.
+      leakIngress(fake, 'void-other-shop-proj0001', ingressBindings('void-other-shop-proj0001'));
+      fake.live.serviceBindings = fake.live.serviceBindings.filter(
+        (binding) => binding.to !== names.dispatchWorker,
+      );
+
+      await uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies());
+
+      expect(deletes(fake)).toEqual(FULL_ORDER);
+      expect(fake.live.foreignWorkers.size).toBe(4);
+      expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
+    });
   });
 
   it('never forces a Worker that a Worker outside the installation binds to, and names it', async () => {

@@ -41,6 +41,7 @@ import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
+import { deleteProjectIngress, projectIngressCleanup } from '../project-ingress.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projectRouteKey } from '../routing.ts';
@@ -122,6 +123,20 @@ function jobValue(job: ProjectCleanupJobInput, key: string): string {
   return value;
 }
 
+/**
+ * The workers.dev ingress Worker and alias of a project; none on a platform
+ * without workers.dev. Its name carries the project id, which is never reused,
+ * so a failed delete never keeps the project row.
+ */
+function projectIngressJobs(
+  env: ApiEnv['Bindings'],
+  projectId: string,
+  project: Pick<Project, 'slug'>,
+): Array<ProjectCleanupJobInput> {
+  const ingress = projectIngressCleanup(env, { id: projectId, slug: project.slug });
+  return ingress ? [cleanupJob(projectId, 'project-ingress', ingress.name, { ...ingress })] : [];
+}
+
 async function ignoreMissingProviderObject(operation: () => Promise<void>): Promise<void> {
   try {
     await operation();
@@ -145,6 +160,7 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'routing-put',
   'cron',
   'custom-hostname',
+  'project-ingress',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 
 async function executeCleanupJob(
@@ -210,6 +226,14 @@ async function executeCleanupJob(
           jobValue(job, 'hostnameId'),
         ),
       );
+      return;
+    case 'project-ingress':
+      await deleteProjectIngress(env, {
+        name: jobValue(job, 'name'),
+        projectId: jobValue(job, 'projectId'),
+        installationId: jobValue(job, 'installationId'),
+        aliasKey: jobValue(job, 'aliasKey'),
+      });
       return;
     default:
       throw new Error(`unknown cleanup job kind: ${String((job as { kind: string }).kind)}`);
@@ -474,6 +498,8 @@ async function cleanupBestEffortResources(
   // missing on older entries; the PG manifest is the authoritative source,
   // and unconditional clear avoids a stale-KV gate.
   cleanup.push(
+    // The forwarding Worker a workers.dev platform created for this project.
+    ...projectIngressJobs(context.env, projectId, project),
     cleanupJob(projectId, 'cron', projectId, { projectId }),
     // KV routing entry
     cleanupJob(projectId, 'routing-key', projectRouteKey(project), {
@@ -974,12 +1000,22 @@ export async function teardownProject(
   // The visit-analytics off marker goes at the same point, so a project that
   // turned analytics off records no page views while teardown runs. An orphan
   // left by a failed delete is inert: project IDs are never reused.
+  // A deploy that checked the project before teardown began can still create
+  // the workers.dev ingress during it, so delete it once more (idempotent).
   const lateKeys = await runCleanupBatch(context.env, [
     cleanupJob(projectId, 'routing-key', aiLoggingKey(projectId), { key: aiLoggingKey(projectId) }),
     cleanupJob(projectId, 'routing-key', projectAnalyticsOffKey(projectId), {
       key: projectAnalyticsOffKey(projectId),
     }),
+    ...projectIngressJobs(context.env, projectId, project),
   ]);
+  // The ingress has no other record once the row is gone; keep its retry.
+  await enqueueProjectCleanupJobs(
+    context.get('db'),
+    lateKeys.failed.filter((job) => job.kind === 'project-ingress'),
+  ).catch((error: unknown) =>
+    console.error('[project-cleanup] ingress retry record failed:', error),
+  );
   return { warnings: [...bestEffortWarnings, ...orphanWarnings, ...lateKeys.warnings] };
 }
 

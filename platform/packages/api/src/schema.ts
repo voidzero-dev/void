@@ -772,6 +772,7 @@ export const projectCleanupJobs = pgTable(
         | 'routing-put'
         | 'cron'
         | 'custom-hostname'
+        | 'project-ingress'
         | 'proxy-token-rotation'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
