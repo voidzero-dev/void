@@ -11,6 +11,7 @@ import type {
 } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { basename } from 'pathslash';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
@@ -23,7 +24,7 @@ import { formatUrl, note, printSuccess } from './output.ts';
 /** Where the user sets a top-level Cloudflare config key, for messages. */
 export function cloudflareConfigKey(configPath: string, key: string): string {
   const file = basename(configPath);
-  return file === 'wrangler.jsonc' || file === 'wrangler.json'
+  return WRANGLER_JSON_FILES.includes(file)
     ? `${key} in ${file}`
     : `cloudflare.${key} in void.config.ts`;
 }

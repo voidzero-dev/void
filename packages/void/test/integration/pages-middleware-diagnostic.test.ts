@@ -58,9 +58,9 @@ it.each(['node', 'cloudflare'])(
         expect(diagnostics()).toHaveLength(1);
         expect(diagnostics()[0]).toContain('src/pages/admin/_middleware.ts');
         expect(diagnostics()[0]).not.toMatch(/\.css|\.test\./);
-        writeFileSync(join(pages, '_middleware.mjs'), 'export {};');
+        writeFileSync(join(pages, '_middleware.tsx'), 'export {};');
         await vi.waitFor(() =>
-          expect(diagnostics().some((message) => message.includes('_middleware.mjs'))).toBe(true),
+          expect(diagnostics().some((message) => message.includes('_middleware.tsx'))).toBe(true),
         );
         await ready();
       } finally {

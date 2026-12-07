@@ -7,6 +7,7 @@ import { TYPED_CONFIG_FILE } from './config-loader.ts';
 import { readConfig } from './config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { ensureGitignoreLines } from './shared/gitignore.ts';
+import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
 
 export const MATERIALIZED_CLOUDFLARE_FILE = '.void-wrangler.jsonc';
 export const VOID_LOCK_FILE = 'void.lock.json';
@@ -179,7 +180,7 @@ function provenance(text: string): string {
 /** Resolve the config file passed to Cloudflare tooling. Typed projects use a generated file. */
 export function materializeCloudflareConfig(root: string): string {
   if (!existsSync(join(root, TYPED_CONFIG_FILE))) {
-    for (const name of ['wrangler.jsonc', 'wrangler.json']) {
+    for (const name of WRANGLER_JSON_FILES) {
       if (existsSync(join(root, name))) {
         return join(root, name);
       }
@@ -187,7 +188,7 @@ export function materializeCloudflareConfig(root: string): string {
     return join(root, 'wrangler.jsonc');
   }
 
-  if (['wrangler.jsonc', 'wrangler.json'].some((name) => existsSync(join(root, name)))) {
+  if (WRANGLER_JSON_FILES.some((name) => existsSync(join(root, name)))) {
     throw new Error(
       'config: Run `void migrate` to move the root Wrangler config into void.config.ts.',
     );

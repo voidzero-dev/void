@@ -17,6 +17,7 @@ import {
   renderBoundary404,
 } from './prerender-render.ts';
 import type { PrerenderResult } from './prerender-render.ts';
+import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
 export type { PrerenderResult } from './prerender-render.ts';
 import { renderDefaultErrorPage } from './runtime/routing/error-pages/index.ts';
 import { scopedAccessCredentials } from './shared/cf-access.ts';
@@ -52,7 +53,7 @@ function resolveWorkerModuleType(relativePath: string): PrerenderWorkerModuleTyp
   if (normalized.includes('/.vite/') || normalized.startsWith('.vite/')) {
     return null;
   }
-  if (normalized === 'wrangler.json' || normalized === 'wrangler.jsonc') {
+  if (WRANGLER_JSON_FILES.includes(normalized)) {
     return null;
   }
   if (normalized.endsWith('.mjs') || normalized.endsWith('.js')) {

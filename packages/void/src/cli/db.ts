@@ -39,6 +39,7 @@ import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import type { SeedFn } from '../runtime/db/seed.ts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { loadLocalEnv } from '../shared/env.ts';
+import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { getProxyUrl, getToken } from './auth.ts';
 import {
   ensurePlatformAccessToken,
@@ -76,14 +77,8 @@ import { printSuccess, dim, formatCount, formatUrl, getErrorMessage, pc } from '
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
-const DEFAULT_SEED_FILES = [
-  'db/seed.ts',
-  'db/seed.mts',
-  'db/seed.js',
-  'db/seed.mjs',
-  'db/seed.sql',
-];
-const MODULE_SEED_EXTENSIONS = new Set(['.ts', '.mts', '.js', '.mjs']);
+const DEFAULT_SEED_FILES = [...SCRIPT_EXTENSIONS, 'sql'].map((ext) => `db/seed.${ext}`);
+const MODULE_SEED_EXTENSIONS = new Set(SCRIPT_EXTENSIONS.map((ext) => `.${ext}`));
 
 export function getLocalD1Target(root: string): LocalD1Target {
   const detected = detectFramework(root);
@@ -2799,11 +2794,7 @@ function collectSchemaModuleFiles(dir: string): Array<string> {
       files.push(...collectSchemaModuleFiles(fullPath));
       continue;
     }
-    if (
-      MODULE_SEED_EXTENSIONS.has(extname(entry.name)) &&
-      !entry.name.endsWith('.d.ts') &&
-      !entry.name.endsWith('.d.mts')
-    ) {
+    if (MODULE_SEED_EXTENSIONS.has(extname(entry.name)) && !isDeclarationFile(entry.name)) {
       files.push(fullPath);
     }
   }

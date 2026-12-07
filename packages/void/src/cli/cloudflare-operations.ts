@@ -15,6 +15,7 @@ import {
   resolveD1MigrateTarget,
 } from '@void/deploy-cloudflare';
 import type { CloudflareVersionMetadata } from '@void/deploy-cloudflare';
+import { FLAGSHIP_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { createCloudflareProcessRunner } from './cloudflare-process.ts';
@@ -29,6 +30,7 @@ import {
   resolvePinnedApiBaseUrl,
 } from './provision.ts';
 import {
+  readProvisionedBindingEntry,
   readWranglerCustomDomains,
   readWranglerPublishedTrafficSnapshot,
   writeWranglerPublishedTrafficSnapshot,
@@ -132,6 +134,36 @@ export async function listCloudflareSecrets(
     })
     .filter((name): name is string => name !== null)
     .sort();
+}
+
+export function requireFlagshipAppId(config: Record<string, unknown> | undefined): string {
+  const id = readProvisionedBindingEntry(
+    config ?? {},
+    'flagship',
+    FLAGSHIP_BINDING,
+    'void.config.ts',
+  )?.app_id;
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) {
+    throw new Error(
+      'void/flags requires an existing Cloudflare Flagship app. Set cloudflare.flagship to [{ binding: "FLAGS", app_id: "<app ID>" }] in void.config.ts.',
+    );
+  }
+  return id;
+}
+
+export async function setCloudflareFlag(
+  context: CloudflareOperationContext,
+  appId: string,
+  key: string,
+  value: boolean,
+): Promise<void> {
+  await run(context, {
+    type: 'flagship.flag.set',
+    configPath: context.configPath,
+    appId,
+    key,
+    value,
+  });
 }
 
 export async function putCloudflareSecret(

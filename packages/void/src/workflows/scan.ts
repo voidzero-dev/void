@@ -1,5 +1,10 @@
 import { join } from 'pathslash';
 import { globSync } from 'tinyglobby';
+import {
+  COMMONJS_EXTENSIONS,
+  DECLARATION_GLOB,
+  ROUTE_EXTENSIONS,
+} from '../shared/file-extensions.ts';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
 import { resourceNameWords } from '../shared/resource-name.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
@@ -16,8 +21,9 @@ export type WorkflowModule = {
   name?: string;
 };
 
-const MODULE_PATTERN = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const MODULE_GLOB = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
+const WORKFLOW_EXTENSIONS = [...ROUTE_EXTENSIONS, ...COMMONJS_EXTENSIONS];
+const MODULE_PATTERN = new RegExp(`\\.(?:${WORKFLOW_EXTENSIONS.join('|')})$`);
+const MODULE_GLOB = `**/*.{${WORKFLOW_EXTENSIONS.join(',')}}`;
 
 const WORKFLOW_HELPERS = ['defineWorkflow', 'defineWorkflowEntrypoint'] as const;
 
@@ -53,7 +59,7 @@ export function scanWorkflowModules(root: string): Array<WorkflowModule> {
   const directory = join(root, 'workflows');
   const files = globSync(MODULE_GLOB, {
     cwd: directory,
-    ignore: ['**/_*', '**/_*/**', '**/node_modules/**', '**/*.d.{ts,mts,cts}'],
+    ignore: ['**/_*', '**/_*/**', '**/node_modules/**', DECLARATION_GLOB],
   }).sort((a, b) => a.localeCompare(b));
   const modules: Array<WorkflowModule> = [];
   const seen = new Set<string>();

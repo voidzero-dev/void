@@ -33,7 +33,9 @@ export function DeploymentManifestCard({
                 </TableRow>
               ) : value === true ? (
                 <TableRow key={type}>
-                  <TableHeaderCell>{type.toUpperCase()}</TableHeaderCell>
+                  <TableHeaderCell>
+                    {type === 'flagship' ? 'Feature flags' : type.toUpperCase()}
+                  </TableHeaderCell>
                   <TableCell>enabled</TableCell>
                 </TableRow>
               ) : null,

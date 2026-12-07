@@ -25,6 +25,8 @@ const REACT_OPTIMIZE_DEPS = ['react', 'react/jsx-runtime', 'react/jsx-dev-runtim
 const CLIENT_OPTIMIZE_DEPS = [...REACT_OPTIMIZE_DEPS, 'react-dom/client'];
 const WORKER_OPTIMIZE_DEPS = [...REACT_OPTIMIZE_DEPS, 'react-dom/server'];
 const NODE_MODULES_SEGMENT = /[\\/]node_modules[\\/]/;
+export const ISLAND_PAGE_PATTERN: RegExp = /\.island\.[jt]sx$/;
+export const ISLAND_COMPONENT_EXTENSIONS = ['.tsx', '.jsx', '.ts', '.js'] as const;
 
 // SSR HTML bypasses transformIndexHtml, so @vitejs/plugin-react cannot inject
 // its Fast Refresh preamble. Without it, the dev client entry fails to load.
@@ -174,11 +176,11 @@ function clientOptimizeEntries(
   // Only hydrated components run in the browser; island pages and their
   // unmarked imports may depend on Worker-only packages.
   for (const file of islandFiles) {
-    if (!/\.island\.(tsx|jsx)$/.test(file)) {
+    if (!ISLAND_PAGE_PATTERN.test(file)) {
       continue;
     }
     for (const { specifier } of findIslandImports(readFileSync(file, 'utf8'), file)) {
-      const component = resolveSpecifier(specifier, dirname(file), ['.tsx', '.jsx', '.ts', '.js']);
+      const component = resolveSpecifier(specifier, dirname(file), ISLAND_COMPONENT_EXTENSIONS);
       if (component) {
         browserFiles.add(component);
       }

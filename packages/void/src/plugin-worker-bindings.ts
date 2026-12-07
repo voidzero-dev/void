@@ -94,6 +94,7 @@ export function mergeWorkerBindings(
     readonly liveConfig: ReturnType<typeof resolveLiveBindingConfig> | undefined;
     readonly root: string;
     readonly remoteMode: boolean;
+    readonly flagsCredentials?: ReturnType<typeof readVoidDevCredentials>;
   },
 ): WorkerBindingPatch {
   const {
@@ -117,6 +118,7 @@ export function mergeWorkerBindings(
     liveConfig,
     root,
     remoteMode,
+    flagsCredentials,
   } = input;
 
   const environmentWebsocketRoutes = websocketRoutes.filter((route) =>
@@ -529,23 +531,23 @@ export function mergeWorkerBindings(
   // Remote bindings — inject proxy credentials when remote mode is enabled.
   // In remote mode, D1/KV/R2 bindings are replaced with proxy-backed versions
   // that forward operations to the platform proxy over HTTPS.
-  if (
+  const remoteResources =
     viteCommand === 'serve' &&
     remoteMode &&
-    (bindings.needsD1 || bindings.needsKV || bindings.needsR2)
-  ) {
-    const credentials = readVoidDevCredentials(root);
-    if (credentials.status === 'ok') {
-      const vars = (result.vars as Record<string, string>) ?? {};
-      vars.__VOID_PROXY_URL = credentials.proxyUrl;
-      if (credentials.accessCredentials) {
-        vars.__VOID_ACCESS_CREDENTIALS = credentials.accessCredentials;
-      }
-      vars.__VOID_TOKEN = credentials.token;
-      vars.__VOID_PROJECT_ID = credentials.projectId;
-      vars.__VOID_REMOTE = '1';
-      result.vars = vars;
+    (bindings.needsD1 || bindings.needsKV || bindings.needsR2);
+  const credentials = remoteResources ? readVoidDevCredentials(root) : flagsCredentials;
+  if (credentials?.status === 'ok') {
+    const vars = (result.vars as Record<string, string>) ?? {};
+    vars.__VOID_PROXY_URL = credentials.proxyUrl;
+    if (credentials.accessCredentials) {
+      vars.__VOID_ACCESS_CREDENTIALS = credentials.accessCredentials;
     }
+    vars.__VOID_TOKEN = credentials.token;
+    vars.__VOID_PROJECT_ID = credentials.projectId;
+    if (remoteResources) {
+      vars.__VOID_REMOTE = '1';
+    }
+    result.vars = vars;
   }
 
   const versionMetadataBinding = selectNativeVersionMetadataBinding(

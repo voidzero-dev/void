@@ -4,6 +4,8 @@ import { provisionBindings } from '../../src/provisioning/provision.ts';
 import type { DeployManifest, Resource } from '../../src/types.ts';
 
 vi.mock('../../src/provisioning/cloudflare-api', () => ({
+  ensureFlagshipApp: vi.fn().mockResolvedValue({ id: 'created-app', created: true }),
+  deleteFlagshipApp: vi.fn().mockResolvedValue(undefined),
   createD1Database: vi.fn().mockResolvedValue({ uuid: 'd1-uuid-123', name: 'test-DB' }),
   setD1ReadReplication: vi.fn().mockResolvedValue(undefined),
   ensureHyperdriveCachingDisabled: vi.fn().mockResolvedValue(undefined),
@@ -39,6 +41,8 @@ vi.mock('../../src/db', () => ({
 import { getProjectResources, createResource } from '../../src/db.ts';
 import {
   createD1Database,
+  ensureFlagshipApp,
+  deleteFlagshipApp,
   setD1ReadReplication,
   ensureHyperdriveCachingDisabled,
   createKVNamespace,
@@ -773,3 +777,31 @@ describe('ensureResource — already exists fallback', () => {
     expect(getD1DatabaseByName).not.toHaveBeenCalled();
   });
 });
+
+it.each([false, true])(
+  'Flagship failed row save compensates only a new app, adopted %s',
+  async (adopted) => {
+    vi.mocked(ensureFlagshipApp).mockResolvedValueOnce({
+      id: adopted ? 'adopted-app' : 'created-app',
+      created: !adopted,
+    });
+    const failedSave = new Error('resource row write failed');
+    vi.mocked(createResource).mockRejectedValueOnce(failedSave);
+    if (!adopted) {
+      vi.mocked(deleteFlagshipApp).mockRejectedValueOnce(new Error('DELETE also failed'));
+    }
+    const manifest = { version: 8, bindings: { flagship: true } } as const;
+    await expect(
+      provisionBindings(mockDb, ACCOUNT_ID, API_TOKEN, PROJECT_ID, manifest, 'void-proxy', {
+        projectSlug: PROJECT_SLUG,
+        proxyToken: PROXY_TOKEN,
+      }),
+    ).rejects.toBe(failedSave);
+    expect(ensureFlagshipApp).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-flags');
+    if (adopted) {
+      expect(deleteFlagshipApp).not.toHaveBeenCalled();
+    } else {
+      expect(deleteFlagshipApp).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'created-app');
+    }
+  },
+);

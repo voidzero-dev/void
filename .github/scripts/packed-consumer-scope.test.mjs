@@ -27,6 +27,7 @@ void test('runs the full matrix for dependencies, adapters, scaffolding, and pac
     'package.json',
     'packages/void/package.json',
     'packages/void/vite.config.ts',
+    'vite.config.mts',
     'packages/solid/src/plugin.ts',
     'packages/vue/src/runtime/index.ts',
     'packages/create-void/src/pm.ts',

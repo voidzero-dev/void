@@ -108,6 +108,8 @@ describe('scanPages', () => {
       writeFile('admin/_middleware.css', '');
       writeFile('admin/_middleware.test.ts', 'export {};');
       writeFile('admin/_middleware.ts', 'export {};');
+      writeFile('members/_middleware.tsx', 'export {};');
+      writeFile('docs/_middleware.jsx', 'export {};');
       writeFile('other/_Middleware.js', 'export {};');
       writeFile('_helpers/_middleware.ts', 'export {};');
       writeFile('.drafts/_middleware.yml', '');
@@ -116,7 +118,11 @@ describe('scanPages', () => {
 
       const result = await scanPages(TMP, { environment });
       expect(result.pages).toEqual([]);
-      expect(result.misplacedMiddleware).toEqual(['admin/_middleware.ts']);
+      expect(result.misplacedMiddleware).toEqual([
+        'admin/_middleware.ts',
+        'docs/_middleware.jsx',
+        'members/_middleware.tsx',
+      ]);
       expect(
         (await scanPages(TMP, { environment, checkRoutes: false })).misplacedMiddleware,
       ).toBeUndefined();

@@ -18,6 +18,8 @@ export type CloudflareOperation =
       type: 'd1.list' | 'kv.namespace.list' | 'containers.list' | 'workers.subdomain.get';
     } & ConfigTarget)
   | ({ type: 'd1.info'; name: string } & ConfigTarget)
+  | ({ type: 'flagship.app.get'; appId: string } & ConfigTarget)
+  | ({ type: 'flagship.flag.set'; appId: string; key: string; value: boolean } & ConfigTarget)
   | ({
       type: 'workflows.entitlement';
       fedramp: boolean;

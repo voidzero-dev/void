@@ -288,6 +288,7 @@ export async function enableInstallationServices(input: {
     ...state.manifest,
     deployment: plan.deployment,
     deploymentExecution: runtime.deploymentExecution,
+    flagship: runtime.flagship,
     managedWorkflows: runtime.managedWorkflows ?? 0,
     schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
     platformVersion: version,

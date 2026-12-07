@@ -17,20 +17,34 @@ function setup(file: string, source: string): void {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('framework config migration', () => {
-  it('wires both SvelteKit build and local proxy to the generated config', () => {
+  it.each(['nuxt.config.cjs', 'nuxt.config.cts'])('migrates the Nitro config in %s', (file) => {
     setup(
-      'vite.config.ts',
-      "import adapter from '@sveltejs/adapter-cloudflare';\nexport default { adapter: adapter() };\n",
+      file,
+      "module.exports = { nitro: { preset: 'cloudflare-module', modules: ['nitro-cloudflare-dev'] } };",
     );
     expect(migrateLegacyVoidConfig(root)).toBe(true);
-    const source = readFileSync(join(root, 'vite.config.ts'), 'utf8');
-    expect(source).toContain("config: './.void-wrangler.jsonc'");
-    expect(source).toContain("platformProxy: { configPath: './.void-wrangler.jsonc' }");
-    expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
-    expect(readFileSync(join(root, '.void/config-migration/vite.config.ts'), 'utf8')).toContain(
-      'adapter()',
+    expect(readFileSync(join(root, file), 'utf8')).toContain(
+      "configPath: './.void-wrangler.jsonc'",
     );
   });
+
+  it.each(['vite.config.ts', 'svelte.config.mjs', 'svelte.config.mts'])(
+    'wires the SvelteKit build and local proxy in %s to the generated config',
+    (file) => {
+      setup(
+        file,
+        "import adapter from '@sveltejs/adapter-cloudflare';\nexport default { adapter: adapter() };\n",
+      );
+      expect(migrateLegacyVoidConfig(root)).toBe(true);
+      const source = readFileSync(join(root, file), 'utf8');
+      expect(source).toContain("config: './.void-wrangler.jsonc'");
+      expect(source).toContain("platformProxy: { configPath: './.void-wrangler.jsonc' }");
+      expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
+      expect(readFileSync(join(root, '.void/config-migration', file), 'utf8')).toContain(
+        'adapter()',
+      );
+    },
+  );
 
   it('migrates a SvelteKit adapter followed by another option', () => {
     setup(

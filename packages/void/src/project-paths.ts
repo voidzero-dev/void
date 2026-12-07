@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'pathslash';
 import { getConfigFileName, loadVoidConfig, TYPED_CONFIG_FILE } from './config-loader.ts';
 import type { VoidConfig } from './config.ts';
+import { MODULE_EXTENSIONS, SCRIPT_EXTENSIONS } from './shared/file-extensions.ts';
 
 const SOURCE_CONVENTION_DIRECTORIES = [
   'routes',
@@ -13,16 +14,8 @@ const SOURCE_CONVENTION_DIRECTORIES = [
   'db',
 ] as const;
 
-const AUTH_CONFIG_FILES = [
-  'auth.ts',
-  'auth.mts',
-  'auth.js',
-  'auth.mjs',
-  'auth.cts',
-  'auth.cjs',
-] as const;
-
-const ENV_CONFIG_FILES = ['env.ts', 'env.mts', 'env.js', 'env.mjs'] as const;
+const AUTH_CONFIG_FILES = MODULE_EXTENSIONS.map((ext) => `auth.${ext}`);
+const ENV_CONFIG_FILES = SCRIPT_EXTENSIONS.map((ext) => `env.${ext}`);
 
 const SOURCE_CONVENTIONS = new Set<string>([
   ...SOURCE_CONVENTION_DIRECTORIES,

@@ -15,11 +15,16 @@ import {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { isWebSocketPatternFile } from './router/websocket.ts';
 import { conventionFileGlobs, isRouteFile } from './shared/convention-files.ts';
+import {
+  COMMONJS_EXTENSIONS,
+  DECLARATION_GLOB,
+  ROUTE_EXTENSIONS,
+} from './shared/file-extensions.ts';
 import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
 import { scanWorkflowModules } from './workflows/scan.ts';
 
-const SOURCE_GLOB = '**/*.{ts,tsx,mts,js,jsx,mjs,astro}';
+const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro}`;
 
 /** Framework class determines integration depth. */
 export type FrameworkClass = 'a' | 'b' | 'c';
@@ -170,12 +175,12 @@ export function inferProjectBindings(
     const withinWorkflows = dirPath === workflowsDir || dirPath.startsWith(`${workflowsDir}/`);
     const prefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
     if (hasWorkflows && prefix !== '..' && !prefix.startsWith('../')) {
-      patterns.push(join(prefix, '**/*.{cts,cjs}'));
+      patterns.push(join(prefix, `**/*.{${COMMONJS_EXTENSIONS.join(',')}}`));
     }
     return globSync(patterns, {
       cwd: dirPath,
       absolute: true,
-      ignore: [join(prefix, '**/node_modules/**')],
+      ignore: [join(prefix, '**/node_modules/**'), DECLARATION_GLOB],
     });
   };
   const addFile = (file: string): void => {

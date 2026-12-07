@@ -22,6 +22,7 @@ const base = {
     managedBuilds: false,
     sandbox: false,
     securityAudits: false,
+    flagship: false,
   },
 };
 const modern = {

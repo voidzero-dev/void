@@ -20,9 +20,11 @@ import {
   editIslandSource,
 } from 'void/pages-islands-plugin';
 import type { IslandSourceEdit } from 'void/pages-islands-plugin';
-import { REACT_REFRESH_PREAMBLE } from './plugin-pages.ts';
-
-const COMPONENT_EXTENSIONS = ['.tsx', '.jsx', '.ts', '.js'];
+import {
+  ISLAND_COMPONENT_EXTENSIONS,
+  ISLAND_PAGE_PATTERN,
+  REACT_REFRESH_PREAMBLE,
+} from './plugin-pages.ts';
 
 const HYDRATE_ISLAND = `
 async function hydrateIsland(el, mod, props, frontmatter) {
@@ -50,7 +52,7 @@ export function islandsPlugin(
   let pageScan: PageScanResult | null = null;
   let isDev = false;
   const root = options?.root ?? dirname(pagesDir);
-  const islandManifest = createIslandManifest(root, COMPONENT_EXTENSIONS);
+  const islandManifest = createIslandManifest(root, ISLAND_COMPONENT_EXTENSIONS);
   let cssFiles = new Set<string>();
   let resolvedConfig: ResolvedConfig | null = null;
 
@@ -131,7 +133,7 @@ export function islandsPlugin(
       //   2. An inline wrapper that adds data-island/data-props/data-hydrate attributes
       // This also populates the islandManifest for the client entry.
       transform: {
-        filter: { id: /\.island\.(tsx|jsx)$/ },
+        filter: { id: ISLAND_PAGE_PATTERN },
         handler(code, id) {
           if (/import\s+\{[^}]*\buseForm\b/.test(code)) {
             this.warn(

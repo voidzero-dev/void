@@ -377,6 +377,7 @@ export default extendConfig(
                 ],
               },
               { text: 'Sandboxes', link: '/guide/sandboxes' },
+              { text: 'Feature Flags', link: '/guide/flags' },
               { text: 'Cron Jobs', link: '/guide/jobs' },
               { text: 'Queues', link: '/guide/queues' },
               { text: 'Workflows', link: '/guide/workflows' },

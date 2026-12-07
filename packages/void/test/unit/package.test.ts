@@ -41,6 +41,17 @@ afterEach(() => {
 });
 
 describe('worker packaging', () => {
+  it('packages inferred Flagship in both Worker manifests', () => {
+    const bindings = makeBindings({ needsFlagship: true });
+    for (const manifest of [
+      buildVoidManifest({ bindings }),
+      buildFrameworkManifest({ frameworkName: 'astro', workerMain: 'index.mjs', bindings }),
+    ]) {
+      expect(manifest).toMatchObject({ version: 8, bindings: { flagship: true } });
+      expect(validateManifestShape(manifest)).toBeNull();
+    }
+  });
+
   it.each([undefined, false, true])(
     'publishes explicit D1 replication settings: %s',
     (readReplication) => {

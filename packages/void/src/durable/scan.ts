@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
+import { isDeclarationFile, MODULE_EXTENSIONS } from '../shared/file-extensions.ts';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
 import { resourceNameWords } from '../shared/resource-name.ts';
 
@@ -14,7 +15,7 @@ export type DurableObjectModule = DurableResourceIdentity & {
   name?: string;
 };
 
-const MODULE_PATTERN = /\.(?:[cm]?[jt]s)$/;
+const MODULE_PATTERN = new RegExp(`\\.(?:${MODULE_EXTENSIONS.join('|')})$`);
 
 export function inferDurableResourceName(filePath: string): string {
   return filePath.replaceAll('\\', '/').split('/').at(-1)?.replace(MODULE_PATTERN, '') ?? '';
@@ -40,7 +41,8 @@ export function scanDurableObjectModules(root: string): Array<DurableObjectModul
 
   const modules = readdirSync(directory, { withFileTypes: true })
     .filter(
-      (entry) => entry.isFile() && MODULE_PATTERN.test(entry.name) && !entry.name.endsWith('.d.ts'),
+      (entry) =>
+        entry.isFile() && MODULE_PATTERN.test(entry.name) && !isDeclarationFile(entry.name),
     )
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((entry) => {

@@ -11,10 +11,13 @@ export {
 export {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
+  FLAGSHIP_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
+
+export { FLAGSHIP_BINDING, isFlagshipFlagKey, isFlagshipWorkerManifest } from './flagship.ts';
 
 export type MigrationMeta = {
   name: string;
@@ -287,6 +290,8 @@ export type DeployManifest = {
     hyperdrive?: Array<string>;
     /** Browser Run binding name. Requires manifest version 6 or later. */
     browser?: string;
+    /** Provisions the FLAGS binding on a manifest v8 Worker. */
+    flagship?: true;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

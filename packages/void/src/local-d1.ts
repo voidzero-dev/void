@@ -4,16 +4,9 @@ import { isRecord } from '@void/deploy-core';
 import { isAbsolute, join, resolve } from 'pathslash';
 import { readRootWranglerConfig } from './cli/wrangler.ts';
 import { getMiniflareDatabasePath } from './migrations/runner.ts';
+import { findViteConfig } from './shared/vite-config.ts';
 
 const LOCAL_D1_STATE_FILE = 'local-d1.json';
-const VITE_CONFIG_NAMES = [
-  'vite.config.ts',
-  'vite.config.mts',
-  'vite.config.js',
-  'vite.config.mjs',
-  'vite.config.cts',
-  'vite.config.cjs',
-];
 
 type LocalD1PersistState = {
   version: 1;
@@ -105,10 +98,6 @@ function statePath(root: string): string {
 
 function hashFile(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
-
-function findViteConfig(root: string): string | undefined {
-  return VITE_CONFIG_NAMES.map((name) => join(root, name)).find(existsSync);
 }
 
 /**

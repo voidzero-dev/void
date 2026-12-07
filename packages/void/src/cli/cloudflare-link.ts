@@ -14,6 +14,7 @@ import type { ParseError } from 'jsonc-parser';
 import { basename, join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { isUnchangedDeploySeed } from '../config-write.ts';
+import { WRANGLER_CONFIG_FILES } from '../shared/wrangler-config-files.ts';
 import { isVersionIdChain } from './cloudflare-candidate.ts';
 import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
@@ -137,6 +138,7 @@ export async function prepareExistingCloudflareDeploy(options: {
   runWrangler: CloudflareCommandRunner;
   readExistingWorker?: typeof readExistingCloudflareWorker;
   approvedKv?: ReadonlyArray<ApprovedCloudflareKvBinding>;
+  flagshipAppId?: string;
 }): Promise<ExistingCloudflareWorker | null> {
   if (options.pinnedLink !== undefined) {
     assertCloudflareLinkUnchanged(options.root, options.pinnedLink);
@@ -178,7 +180,13 @@ export async function prepareExistingCloudflareDeploy(options: {
     config.version_metadata = metadata;
     patch.version_metadata = metadata;
   }
-  assertExistingCloudflareConfig(existing, config, false, options.approvedKv);
+  assertExistingCloudflareConfig(
+    existing,
+    config,
+    false,
+    options.approvedKv,
+    options.flagshipAppId,
+  );
   let updated = text;
   for (const key of ['compatibility_date', 'compatibility_flags', 'limits'] as const) {
     if (config[key] === undefined && existing.runtime[key] !== undefined) {
@@ -220,9 +228,7 @@ export async function maybeLinkCloudflareDeploy(
   }
   const files = [
     ...new Set([
-      ...['wrangler.jsonc', 'wrangler.json', 'wrangler.toml'].filter((name) =>
-        existsSync(join(root, name)),
-      ),
+      ...WRANGLER_CONFIG_FILES.filter((name) => existsSync(join(root, name))),
       ...discoverFrameworkWranglerFiles(root),
     ]),
   ];

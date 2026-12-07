@@ -153,6 +153,13 @@ export function ensureProjectTsconfig(
  * A missing or unreadable tsconfig is left for those writers to create.
  */
 export function syncAuthTypesInProjectTsconfig(root: string): boolean {
+  return syncTypeInProjectTsconfig(root, 'auth.d.ts');
+}
+
+export function syncTypeInProjectTsconfig(
+  root: string,
+  declaration: 'auth.d.ts' | 'bindings.d.ts',
+): boolean {
   const outDir = join(root, '.void');
   const tsconfigPath = join(outDir, 'tsconfig.json');
   let tsconfig: ProjectTsconfig;
@@ -162,9 +169,11 @@ export function syncAuthTypesInProjectTsconfig(root: string): boolean {
     return false;
   }
   const files = Array.isArray(tsconfig.files) ? tsconfig.files : [];
-  const others = files.filter((file) => file !== 'auth.d.ts');
-  tsconfig.files = existsSync(join(outDir, 'auth.d.ts')) ? [...others, 'auth.d.ts'] : others;
-  syncAuthSchemaPath(tsconfig, outDir);
+  const others = files.filter((file) => file !== declaration);
+  tsconfig.files = existsSync(join(outDir, declaration)) ? [...others, declaration] : others;
+  if (declaration === 'auth.d.ts') {
+    syncAuthSchemaPath(tsconfig, outDir);
+  }
   return writeFileIfChanged(tsconfigPath, JSON.stringify(tsconfig, null, 2) + '\n');
 }
 

@@ -160,6 +160,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   liftProjectZeroTrustFence?: () => Promise<void>;
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
   assertWorkflowRollbackSafe?: () => Promise<void>;
+  assertFlagshipRollbackSafe?: () => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -286,6 +287,7 @@ export type PlatformInstallerDependencies = Readonly<{
   /** The upgrade command already holds this lock before the installer can write any state. */
   upgradePreflightLock?: Pick<
     PlatformDatabaseLifecycleLock,
+    | 'assertFlagshipRollbackSafe'
     | 'assertWorkflowRollbackSafe'
     | 'preflightDatabaseUpgrade'
     | 'readAuthenticationState'

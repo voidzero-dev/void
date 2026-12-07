@@ -132,7 +132,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
             <TableBody>
               {resources.map((r) => (
                 <TableRow key={r.id}>
-                  <TableCell>{r.type}</TableCell>
+                  <TableCell>{r.type === 'flagship' ? 'Feature flags' : r.type}</TableCell>
                   <TableCell>{r.binding_name}</TableCell>
                   <TableCell>
                     {cfAccountId && (r.type === 'd1' || r.type === 'kv' || r.type === 'r2') ? (

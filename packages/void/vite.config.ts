@@ -35,6 +35,7 @@ function injectWorkersTypesReferencePlugin() {
           'runtime/email/index.d.mts',
           'runtime/email/testing.d.mts',
           'runtime/workflows/index.d.mts',
+          'runtime/flags/index.d.mts',
         ]);
         if (!targets.has(output.fileName)) {
           continue;
@@ -128,6 +129,7 @@ export default defineConfig({
       'src/runtime/jsx/jsx-runtime.ts',
       'src/runtime/jsx/jsx-dev-runtime.ts',
       'src/runtime/image/index.ts',
+      'src/runtime/flags/index.ts',
       'src/runtime/email/testing.ts',
       'src/runtime/sandbox/index.ts',
       'src/runtime/sandbox/container.ts',

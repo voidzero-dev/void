@@ -1,14 +1,16 @@
 import {
+  FLAGSHIP_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
   isSandboxRegistryImage,
+  isFlagshipWorkerManifest,
 } from '@void/deploy-core';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { verifyOAuthDeployment, OAuthError } from '../auth/oauth.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
+import { capabilityUnavailable, getPlatformCapabilities } from '../capabilities.ts';
 import {
   getProject,
   getDeployment,
@@ -16,6 +18,7 @@ import {
   updateDeploymentStatus,
   updateProjectType,
   getActiveDeployment,
+  listProjectSecretNames,
   setActiveDeployment,
   markDeploymentRetained,
   getBuild,
@@ -653,6 +656,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
   }
   const hasWorkerFiles = workerFiles.length > 0;
+  const flagship = isFlagshipWorkerManifest(incomingManifest);
+  if (flagship) {
+    if (!hasWorkerFiles) {
+      return context.json(
+        { event: 'error', message: 'Feature flags require a Worker deployment.' },
+        400,
+      );
+    }
+    if (!getPlatformCapabilities(context.env).flagship) {
+      return capabilityUnavailable(context, 'flagship');
+    }
+  }
 
   // Reject worker files for static manifest types. Without this check a
   // malformed CLI could send `workerFiles` for a `'spa'` / `'static'`
@@ -758,6 +773,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       }
     | { receipt: string }
     | { canceling: string }
+    | { flagshipSecret: string }
     | { recoveryFailed: string }
     | { cpuLimit: Readonly<{ requested: number; maximum: number }> };
   // Set only inside the admission transaction; read only after it commits.
@@ -777,6 +793,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
       }
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
+      if (flagship) {
+        const secrets = await listProjectSecretNames(tx, projectId);
+        const collision = secrets.find(({ name }) => name === FLAGSHIP_BINDING);
+        if (collision) {
+          return { flagshipSecret: collision.name } as const;
+        }
+      }
       const requestedCpuMs = incomingManifest.limits?.cpuMs;
       const maxCpuMs = (await resolvePlanLimits(tx, lockedAccess.owner.plan)).maxCpuMsPerRequest;
       if (requestedCpuMs !== undefined && maxCpuMs > 0 && requestedCpuMs > maxCpuMs) {
@@ -1178,6 +1201,15 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // stale-input sweep removes it.
   if (stagedInput && !workerInput && !('deployment' in precheckResult)) {
     await paginatedR2Delete(context.env.STATIC_ASSETS_R2, stagedInput.prefix).catch(() => {});
+  }
+  if ('flagshipSecret' in precheckResult) {
+    return context.json(
+      {
+        event: 'error',
+        message: `project secrets use binding names: ${precheckResult.flagshipSecret}. Remove or rename these project secrets, then deploy again.`,
+      },
+      400,
+    );
   }
   if ('receipt' in precheckResult) {
     return deploymentReceiptResponse(context.get('db'), precheckResult.receipt);

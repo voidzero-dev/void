@@ -7,6 +7,7 @@ import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
+import { DECLARATION_GLOB, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { detectHttpExports } from './detect-exports.ts';
 import type { DirectoryMiddlewareScan } from './directory-middleware.ts';
 import type { EmailHandlersScan } from './email.ts';
@@ -92,7 +93,12 @@ export function scanMiddlewareSync(
   root: string,
   paths: ProjectPaths = readProjectPaths(root),
 ): Array<MiddlewareDefinition> {
-  return parseMiddlewareDefinitions(globSync('**/*.{ts,mts,js,mjs}', { cwd: paths.middlewareDir }));
+  return parseMiddlewareDefinitions(
+    globSync(`**/*.{${SCRIPT_EXTENSIONS.join(',')}}`, {
+      cwd: paths.middlewareDir,
+      ignore: [DECLARATION_GLOB],
+    }),
+  );
 }
 
 export function scanRoutePatternsSync(

@@ -6,6 +6,7 @@ import { buildSync, transformSync } from 'esbuild';
 import { createPathsMatcher, getTsconfig } from 'get-tsconfig';
 import { createJiti } from 'jiti';
 import { basename, dirname, extname, isAbsolute, join, toSlash } from 'pathslash';
+import { isDeclarationFile } from '../shared/file-extensions.ts';
 
 export type SeedModuleImporter = (path: string) => Promise<Record<string, unknown>>;
 
@@ -15,17 +16,12 @@ export interface SeedModuleLoader {
   close: () => void;
 }
 
-const DECLARATION_SUFFIXES = ['.d.ts', '.d.mts', '.d.cts'];
 const TYPESCRIPT_SUFFIXES = ['.ts', '.mts', '.cts', '.tsx'];
 const MISSING_MODULE_CODES = new Set([
   'MODULE_NOT_FOUND',
   'ERR_MODULE_NOT_FOUND',
   'ERR_UNSUPPORTED_DIR_IMPORT',
 ]);
-
-function isDeclarationFile(path: string): boolean {
-  return DECLARATION_SUFFIXES.some((suffix) => path.endsWith(suffix));
-}
 
 function isTypeScriptFile(path: string): boolean {
   return TYPESCRIPT_SUFFIXES.some((suffix) => path.endsWith(suffix));
