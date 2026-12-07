@@ -80,7 +80,14 @@ async function readAnalytics(
   if (filters.host !== null) {
     url.searchParams.set('host', filters.host);
   }
-  const response = await fetchApi(context, `${url.pathname}${url.search}`);
+  let response: Response;
+  try {
+    response = await fetchApi(context, `${url.pathname}${url.search}`);
+  } catch {
+    // A timeout or transport failure reads like the API's 503: the project is
+    // known, so the page still shows the on/off switch.
+    return { error: ANALYTICS_UNAVAILABLE };
+  }
   if (response.ok) {
     const body = await readApiJson<ProjectAnalyticsBody>(response);
     return body ? { body } : { error: ANALYTICS_UNAVAILABLE };

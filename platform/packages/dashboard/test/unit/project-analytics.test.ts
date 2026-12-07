@@ -396,6 +396,24 @@ describe('analytics switch while the analytics read fails', () => {
     expect(calls).toEqual([{ method: 'PUT', path, search: '', body: { enabled: false } }]);
   });
 
+  it('keeps the project and the switch when the analytics read times out', async () => {
+    stubApi({
+      'GET /projects': projectList('owner'),
+      [`GET ${PROJECT_PATH}`]: () => {
+        throw new DOMException('The operation timed out.', 'TimeoutError');
+      },
+    });
+    const props = await load();
+    expect(props.project).toEqual({ id: 'proj_1', role: 'owner', analyticsEnabled: true });
+    expect(props.analytics).toBeNull();
+    expect(props.notices).toEqual([
+      { kind: 'error', text: 'Analytics is unavailable right now. Try again shortly.' },
+    ]);
+    const html = render(props);
+    expect(html).toContain('action="?settings"');
+    expect(switchTag(html)).toContain('checked');
+  });
+
   it('shows the saved "off" from the project list', async () => {
     stubApi({ 'GET /projects': projectList('owner', false), [`GET ${PROJECT_PATH}`]: unavailable });
     const html = render(await load());
