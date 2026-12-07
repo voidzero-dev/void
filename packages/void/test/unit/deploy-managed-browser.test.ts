@@ -36,7 +36,7 @@ const requireFlagshipSupport = vi.fn(async () => {});
 const createPrerenderToken = vi.fn(async () => {
   throw new Error('Prerender started before the platform capability check');
 });
-const getResources = vi.fn(async () => []);
+const getResources = vi.fn(async () => [{ type: 'hyperdrive', binding_name: 'HYPERDRIVE' }]);
 const provisionDatabase = vi.fn(async () => ({ ok: true }));
 const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
 const client = {
@@ -165,19 +165,26 @@ describe.each([
   );
 });
 
-it('requires Flagship readiness before building a managed framework Worker', async () => {
-  requireFlagshipSupport.mockRejectedValue(new Error('Flagship is unavailable'));
-  await expect(
-    deployedManifest(
-      'framework',
-      { inference: { build: buildMarker } },
-      "import 'void/flags'; export const GET = () => 'ok';",
-      false,
-    ),
-  ).rejects.toThrow('Flagship is unavailable');
-  expect(existsSync(join(root, 'built'))).toBe(false);
-  expect(upload).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  'checks Flagship before packaging a managed framework Worker (skipBuild: %s)',
+  async (skipBuild) => {
+    const unavailable = new Error('Flagship is unavailable');
+    requireFlagshipSupport.mockRejectedValueOnce(unavailable);
+    await expect(
+      deployedManifest(
+        'framework',
+        { database: 'pg', inference: { build: buildMarker } },
+        "import 'void/db'; import 'void/flags'; export const GET = () => 'ok';",
+        skipBuild,
+      ),
+    ).rejects.toBe(unavailable);
+    expect(requireFlagshipSupport).toHaveBeenCalledOnce();
+    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(getResources).not.toHaveBeenCalled();
+    expect(preflight).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
 
 // Browser Run requires manifest v6, so platforms that support only v3–v5 refuse the app.
 describe.each(['void', 'framework'] as const)('managed deployment of a %s app', (kind) => {

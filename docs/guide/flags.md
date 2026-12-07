@@ -22,6 +22,8 @@ Keys can contain 1–64 letters, digits, underscores, or hyphens. Each call uses
 
 On a Void platform with Flagship enabled, `void deploy` provisions the project's Flagship app when your Worker imports `void/flags`. The project needs a Worker deployment before you can set its flags.
 
+On a Void platform without Flagship, `void deploy` stops before building an app that imports `void/flags`, including a fully prerendered site. To publish only the static site, build it locally and run `void deploy --platform void --dir dist/client`.
+
 For `void deploy --platform cloudflare`, [create a Flagship app in the deployment account](https://developers.cloudflare.com/flagship/get-started/) and add its ID to `void.config.ts`.
 
 ```ts

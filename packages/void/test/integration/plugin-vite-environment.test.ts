@@ -17,9 +17,12 @@ import type { Plugin, PluginOption } from 'vite';
 import { createBuilder, createServer, normalizePath, resolveConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pagesPlugin as reactPagesPlugin } from '../../../react/src/plugin-pages.ts';
+import { writeFileIfChanged } from '../../src/codegen/write-if-changed.ts';
 import { voidPlugin } from '../../src/index.ts';
 import { findVoidDependentPackages } from '../../src/installed-packages.ts';
 import { getHookHandler, loadVirtualModule } from '../helpers/vite-hooks.ts';
+
+vi.mock('../../src/codegen/write-if-changed.ts', { spy: true });
 
 const roots: Array<string> = [];
 
@@ -49,6 +52,35 @@ afterEach(() => {
 });
 
 describe('voidPlugin Vite environments', () => {
+  it('generates Flagship types during plugin setup and writes them once during dev startup', async () => {
+    const root = createProjectRoot();
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
+    writeFileSync(
+      join(root, 'void.json'),
+      JSON.stringify({ cloudflare: { ratelimits: [{ name: 'CUSTOM_LIMITER' }] } }),
+    );
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src/flags.ts'), "import 'void/flags';");
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    const write = vi.mocked(writeFileIfChanged);
+    write.mockClear();
+
+    const bindings = join(root, '.void/bindings.d.ts');
+    const plugins = voidPlugin();
+    expect.soft(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
+    expect(JSON.parse(readFileSync(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
+      'bindings.d.ts',
+    );
+
+    await resolveConfig({ root, configFile: false, plugins }, 'serve', 'development');
+
+    const bindingWrites = write.mock.calls.filter(
+      ([path], index) =>
+        path === normalizePath(bindings) && write.mock.results[index]?.value === true,
+    );
+    expect(bindingWrites).toHaveLength(1);
+  });
+
   it('does not create void.json during Vite config resolution', async () => {
     const root = createProjectRoot();
     rmSync(join(root, 'void.json'), { force: true });

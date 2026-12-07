@@ -226,7 +226,7 @@ export function voidPlugin(options?: {
   };
   let application = analyzeApplicationSync(root, { config });
   const hasFlagshipSource = application.bindings.needsFlagship;
-  syncBindingTypes(root, config, application.workflows);
+  syncBindingTypes(root, config, application.workflows, hasFlagshipSource);
   const { paths, dialect, bindingNames, authConfigPath } = application;
   const analyses = new Map<RouteEnvironment, ApplicationAnalysis>();
   const getApplicationAnalysis = (environment: RouteEnvironment, refresh = false) => {

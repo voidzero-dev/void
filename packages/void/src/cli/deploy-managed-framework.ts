@@ -67,7 +67,7 @@ export async function runFrameworkDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
-  if (!skipBuild && preBuildBindings.needsFlagship) {
+  if (preBuildBindings.needsFlagship) {
     await client.requireFlagshipSupport();
   }
 

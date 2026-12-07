@@ -65,10 +65,8 @@ it.each([
   ['set', 'checkout', '1'],
   ['set', 'checkout', 'true', '--project'],
   ['set', 'checkout true'],
-])('rejects invalid flags arguments %j before reading credentials', (...args) => {
+])('rejects invalid flags arguments %j', (...args) => {
   expect(() => parseFlagArgs(args)).toThrow(/void flags set/);
-  expect(getToken).not.toHaveBeenCalled();
-  expect(runWrangler).not.toHaveBeenCalled();
 });
 
 it('accepts exact Boolean arguments and exposes command help and a picker entry', () => {
