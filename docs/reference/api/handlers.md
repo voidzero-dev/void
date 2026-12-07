@@ -77,6 +77,21 @@ interface ValidatorSlots {
 
 The inferred output types of each validator slot. For a `ValidatorSlots` with `body` and `query`, the input object has `{ body: ..., query: ... }` with types inferred from the schema output.
 
+## `definePageAction(handler, options)` {#definepageaction-handler-options}
+
+Wraps a page action so it returns its value to `action()` and skips the loader. See [Returning a result without refreshing](../../guide/pages-routing/actions-and-forms.md#returning-a-result-without-refreshing).
+
+```ts
+import { defineHandler, definePageAction } from 'void';
+
+export const actions = {
+  preview: definePageAction(
+    defineHandler(() => ({ validRows: 3 })),
+    { reload: false },
+  ),
+};
+```
+
 ## `defineMiddleware(handler)` {#definemiddleware-handler}
 
 Type-safe wrapper for Hono middleware.
