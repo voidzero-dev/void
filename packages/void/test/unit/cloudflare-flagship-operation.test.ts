@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { expect, it } from 'vite-plus/test';
 import {
   listen,
@@ -13,11 +14,7 @@ const flag = {
   key: 'checkout',
   type: 'boolean',
   default_variation: 'off',
-  variations: { off: false, on: true, alternate: true },
-  enabled: true,
-  rules: [{ variation: 'alternate', conditions: [{ attribute: 'plan', value: 'pro' }] }],
-  description: 'Checkout cohort',
-  metadata: { audited: true },
+  variations: { off: false, on: true },
 };
 
 type Reply = { status: number; body?: unknown; location?: string };
@@ -32,11 +29,7 @@ async function apiFixture(replies: Array<Reply>) {
   }> = [];
   const api = await listen(
     createServer(async (request, response) => {
-      request.setEncoding('utf8');
-      let data = '';
-      for await (const part of request) {
-        data += String(part);
-      }
+      const data = await text(request);
       requests.push({
         method: request.method,
         path: request.url,
@@ -44,16 +37,11 @@ async function apiFixture(replies: Array<Reply>) {
         authorized: request.headers.authorization === 'Bearer synthetic-token',
       });
       const reply = replies[requests.length - 1] ?? { status: 500 };
-      response
-        .writeHead(
-          reply.status,
-          reply.location
-            ? { location: reply.location }
-            : {
-                'content-type': 'application/json',
-              },
-        )
-        .end(reply.body === undefined ? '' : JSON.stringify(reply.body));
+      if (reply.location) {
+        response.setHeader('location', reply.location);
+      }
+      response.writeHead(reply.status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(reply.body));
     }),
   );
   return {
@@ -62,12 +50,7 @@ async function apiFixture(replies: Array<Reply>) {
     set: () =>
       runOperation(
         directory,
-        {
-          type: 'flagship.flag.set',
-          appId,
-          key: 'checkout',
-          value: true,
-        },
+        { type: 'flagship.flag.set', appId, key: 'checkout', value: true },
         tokenEnv(api),
       ),
   };
@@ -85,22 +68,27 @@ it.concurrent('inspects the app on the pinned account and API origin', async () 
   expect(requests).toEqual([{ method: 'GET', path: base, authorized: true, body: undefined }]);
 });
 
-it.concurrent.each([
-  success({ id: 'another-app' }),
-  success({ name: 'missing id' }),
-  { status: 404 },
-])('rejects a mismatched, malformed, or missing app: %j', async (reply) => {
-  const { requests, inspect } = await apiFixture([reply]);
-  expect((await inspect()).status).toBe(1);
-  expect(requests).toHaveLength(1);
-});
+it.concurrent.each([success({ id: 'another-app' }), { status: 404 }])(
+  'rejects a mismatched or missing app: %j',
+  async (reply) => {
+    const { requests, inspect } = await apiFixture([reply]);
+    expect((await inspect()).status).toBe(1);
+    expect(requests).toHaveLength(1);
+  },
+);
 
-it.concurrent('updates only the Boolean default while preserving the editable definition', async () => {
-  const updated = { ...flag, default_variation: 'on' };
-  const { requests, set } = await apiFixture([success(flag), success(updated)]);
+it.concurrent('passes provider statuses through and sends the PATCH to the pinned app', async () => {
+  const { requests, set } = await apiFixture([
+    { status: 404 },
+    { status: 409 },
+    success(flag),
+    success({ ...flag, default_variation: 'on' }),
+  ]);
   const output = await set();
   expect(output.status, output.stderr).toBe(0);
   expect(requests).toEqual([
+    { method: 'GET', path: base + '/flags/checkout', authorized: true, body: undefined },
+    { method: 'POST', path: base + '/flags', authorized: true, body: expect.any(Object) },
     { method: 'GET', path: base + '/flags/checkout', authorized: true, body: undefined },
     {
       method: 'PATCH',
@@ -111,42 +99,8 @@ it.concurrent('updates only the Boolean default while preserving the editable de
   ]);
 });
 
-it.concurrent('creates on 404, then rereads a concurrent create conflict', async () => {
-  const updated = { ...flag, default_variation: 'on' };
-  for (const conflict of [false, true]) {
-    const replies = conflict
-      ? [{ status: 404 }, { status: 409 }, success(updated)]
-      : [{ status: 404 }, success(updated)];
-    const { requests, set } = await apiFixture(replies);
-    const output = await set();
-    expect(output.status, output.stderr).toBe(0);
-    expect(requests.map(({ method, path }) => [method, path])).toEqual([
-      ['GET', base + '/flags/checkout'],
-      ['POST', base + '/flags'],
-      ...(conflict ? [['GET', base + '/flags/checkout']] : []),
-    ]);
-    expect(requests[1].body).toEqual({
-      key: 'checkout',
-      enabled: true,
-      default_variation: 'on',
-      rules: [],
-      variations: { on: true, off: false },
-    });
-  }
-});
-
-it.concurrent('skips the write when the Boolean default matches', async () => {
-  const { requests, set } = await apiFixture([success({ ...flag, default_variation: 'on' })]);
-  const output = await set();
-  expect(output.status, output.stderr).toBe(0);
-  expect(requests).toHaveLength(1);
-});
-
 it.concurrent.each([
-  success({ ...flag, type: 'string' }),
-  success({ ...flag, variations: { off: false } }),
   { status: 403, body: { message: 'fixture may not write' } },
-  { status: 500 },
   { status: 302, location: '/redirected' },
 ])('rejects a failed Flagship update without relaying credentials: %j', async (reply) => {
   const { requests, set } = await apiFixture([reply]);

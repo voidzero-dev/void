@@ -6,21 +6,32 @@ const flag = {
   type: 'boolean',
   default_variation: 'off',
   variations: { canary: true, off: false },
-  enabled: false,
-  rules: [{ priority: 1, conditions: [], serve_variation: 'off' }],
-  description: 'Probe targeting rule',
-  metadata: { example: true },
-  updated_at: '2026-12-01T00:00:00Z',
 };
 
 function providerError(status: number) {
   return Object.assign(new Error(`Provider ${status}`), { status });
 }
 
-it('Flagship leaves a matching Boolean default and its targeting rules alone', async () => {
+it('Flagship skips the write when the default already matches', async () => {
   const request = vi.fn().mockResolvedValue(flag);
   await setFlagshipBoolean(request, 'probe', false);
   expect(request.mock.calls).toEqual([['/flags/probe']]);
+});
+
+it('Flagship creates a missing Boolean flag with the requested default', async () => {
+  const request = vi.fn().mockRejectedValueOnce(providerError(404)).mockResolvedValueOnce(flag);
+  await setFlagshipBoolean(request, 'probe', false);
+  expect(request.mock.calls).toEqual([
+    ['/flags/probe'],
+    ['/flags', { method: 'POST', body: expect.any(String) }],
+  ]);
+  expect(JSON.parse(String(request.mock.calls[1][1].body))).toEqual({
+    key: 'probe',
+    enabled: true,
+    rules: [],
+    variations: { on: true, off: false },
+    default_variation: 'off',
+  });
 });
 
 it('Flagship rereads after a concurrent create and updates only the default variation', async () => {
@@ -42,11 +53,17 @@ it('Flagship rereads after a concurrent create and updates only the default vari
   });
 });
 
-it('Flagship rejects an incompatible flag before any write', async () => {
-  const request = vi.fn().mockResolvedValue({ ...flag, type: 'string' });
-  await expect(setFlagshipBoolean(request, 'probe', true)).rejects.toThrow('Boolean default');
-  expect(request).toHaveBeenCalledOnce();
-});
+it.each([
+  [{ ...flag, type: 'string' }, 'Boolean default'],
+  [{ ...flag, variations: { off: false } }, 'no variation for true'],
+] as const)(
+  'Flagship rejects an incompatible definition before any write: %s',
+  async (definition, error) => {
+    const request = vi.fn().mockResolvedValue(definition);
+    await expect(setFlagshipBoolean(request, 'probe', true)).rejects.toThrow(error);
+    expect(request).toHaveBeenCalledOnce();
+  },
+);
 
 it('Flagship fails from the update response even when a reread would return the desired value', async () => {
   const request = vi

@@ -11,12 +11,7 @@
  *   hyperdrive, sandbox,    left out (named in `dropped`)
  *   assets, cron, consumers
  */
-import {
-  createDeployIntent,
-  FLAGSHIP_BINDING,
-  FLAGSHIP_FALLBACK_BINDING,
-  isFlagshipWorkerManifest,
-} from '@void/deploy-core';
+import { createDeployIntent, FLAGSHIP_BINDING, isFlagshipWorkerManifest } from '@void/deploy-core';
 import type { SecurityEngine } from '@void/platform/security-models';
 import type { DeployManifest } from '../types.ts';
 import { runtimeCopyStoreName } from './runtime-copy-names.ts';
@@ -155,9 +150,12 @@ export function planSecurityRuntimeCopy(
   }
   const flagship = isFlagshipWorkerManifest(manifest);
   const fakes = new Set<string>(options.secretNames);
+  if (flagship) {
+    fakes.delete(FLAGSHIP_BINDING);
+  }
   const vars: Array<{ name: string; value: string }> = [];
   for (const [name, value] of Object.entries(manifest.vars ?? {})) {
-    if (flagship && (name === FLAGSHIP_BINDING || name === FLAGSHIP_FALLBACK_BINDING)) {
+    if (flagship && name === FLAGSHIP_BINDING) {
       continue;
     }
     if (looksSecretName(name)) {
@@ -165,11 +163,6 @@ export function planSecurityRuntimeCopy(
     } else if (!fakes.has(name)) {
       vars.push({ name, value });
     }
-  }
-  if (flagship) {
-    fakes.delete(FLAGSHIP_BINDING);
-    fakes.delete(FLAGSHIP_FALLBACK_BINDING);
-    vars.push({ name: FLAGSHIP_FALLBACK_BINDING, value: '1' });
   }
   return {
     kind: 'copy',
@@ -199,6 +192,7 @@ export type SecurityCopyIds = Readonly<{
 }>;
 
 interface SecurityCopyScriptMetadata {
+  bindings: Array<Record<string, unknown>>;
   [field: string]: unknown;
 }
 

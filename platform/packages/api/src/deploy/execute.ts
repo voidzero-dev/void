@@ -1,6 +1,5 @@
 import {
   FLAGSHIP_BINDING,
-  FLAGSHIP_FALLBACK_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
   isSandboxRegistryImage,
@@ -796,9 +795,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
       if (flagship) {
         const secrets = await listProjectSecretNames(tx, projectId);
-        const collision = secrets.find(
-          ({ name }) => name === FLAGSHIP_BINDING || name === FLAGSHIP_FALLBACK_BINDING,
-        );
+        const collision = secrets.find(({ name }) => name === FLAGSHIP_BINDING);
         if (collision) {
           return { flagshipSecret: collision.name } as const;
         }

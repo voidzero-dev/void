@@ -2,7 +2,6 @@ import { isRecord } from './is-record.ts';
 import { FLAGSHIP_MANIFEST_VERSION } from './manifest-version.ts';
 
 export const FLAGSHIP_BINDING = 'FLAGS';
-export const FLAGSHIP_FALLBACK_BINDING = '__VOID_FLAGS_FALLBACK';
 
 export function isFlagshipWorkerManifest(manifest: unknown): boolean {
   return (

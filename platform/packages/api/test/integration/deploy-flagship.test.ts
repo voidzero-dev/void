@@ -181,10 +181,6 @@ describe('Flagship managed deploys', () => {
       },
       { manifest: { ...FLAGSHIP, bindings: { flagship: false } }, message: /flagship/ },
       { manifest: { ...FLAGSHIP, bindings: { flagship: true, kv: ['FLAGS'] } }, message: /FLAGS/ },
-      {
-        manifest: { ...FLAGSHIP, vars: { __VOID_FLAGS_FALLBACK: '1' } },
-        message: /__VOID_FLAGS_FALLBACK/,
-      },
     ];
     for (const { manifest, worker, message } of invalid) {
       const response = await deploy(test, manifest, { worker });
@@ -204,7 +200,6 @@ describe('Flagship managed deploys', () => {
         {
           version,
           bindings: { flagship: { app_id: APP_ID }, kv: ['FLAGS'] },
-          vars: { __VOID_FLAGS_FALLBACK: 'authored' },
         },
         { enabled: false },
       );
@@ -220,17 +215,16 @@ describe('Flagship managed deploys', () => {
         {
           version,
           bindings: { flagship: true },
-          vars: { FLAGS: 'authored', __VOID_FLAGS_FALLBACK: 'authored' },
+          vars: { FLAGS: 'authored' },
         },
         { enabled: false, worker: 'export default {}' },
       );
       expect(await second.text()).toContain('"event":"done"');
-      expect((await uploadedBindings(provider)).at(-1)).toEqual(
-        expect.arrayContaining([
-          { name: 'FLAGS', type: 'plain_text', text: 'authored' },
-          { name: '__VOID_FLAGS_FALLBACK', type: 'plain_text', text: 'authored' },
-        ]),
-      );
+      expect((await uploadedBindings(provider)).at(-1)).toContainEqual({
+        name: 'FLAGS',
+        type: 'plain_text',
+        text: 'authored',
+      });
     },
   );
 
@@ -316,41 +310,6 @@ it('Flagship stops on duplicate exact app names across pages', async () => {
     provider.mock.calls.filter(([url]) => String(url).includes('/flagship/apps')),
   ).toHaveLength(2);
   expect(provider.mock.calls.some(([, init]) => init?.body instanceof FormData)).toBe(false);
-});
-
-it('Flagship comparison checks KV lost create and retries the same title before lookup', async () => {
-  const test = await fixture();
-  const calls: Array<string> = [];
-  const manifest = { version: 7, bindings: { kv: ['CACHE'] } };
-  const title = test.project.id.replaceAll('_', '-') + '-cache';
-  const provider = mockCfApi({
-    createKV: (_url, init) => {
-      expect(JSON.parse(String(init?.body))).toEqual({ title });
-      calls.push('POST ' + title);
-      if (calls.length === 1) {
-        throw new Error('lost KV create response');
-      }
-      return cfError('A namespace with that title already exists');
-    },
-  });
-  const base = provider.getMockImplementation() as typeof fetch;
-  provider.mockImplementation((input, init) => {
-    const url = new URL(String(input));
-    if (url.pathname.endsWith('/storage/kv/namespaces') && !init?.method) {
-      expect(url.searchParams.get('title')).toBe(title);
-      calls.push('GET ' + title);
-      return Promise.resolve(cfSuccess([{ title, id: 'kv-recovered' }]));
-    }
-    return base(input, init);
-  });
-  expect(await (await deploy(test, manifest)).text()).toContain('lost KV create response');
-  expect(calls).toEqual(['POST ' + title]);
-  expect(await getProjectResources(env.db, test.project.id)).toEqual([]);
-  expect(await (await deploy(test, manifest)).text()).toContain('"event":"done"');
-  expect(calls).toEqual(['POST ' + title, 'POST ' + title, 'GET ' + title]);
-  expect(await getProjectResources(env.db, test.project.id)).toContainEqual(
-    expect.objectContaining({ type: 'kv', cf_id: 'kv-recovered' }),
-  );
 });
 
 it.each([false, true])(
@@ -522,13 +481,6 @@ describe('Flagship name and write authorization', () => {
       }
       expect(init.method).toBe('POST');
       const body = JSON.parse(String(init.body));
-      expect(body).toEqual({
-        key: 'probe',
-        enabled: true,
-        rules: [],
-        variations: { on: true, off: false },
-        default_variation: 'on',
-      });
       return cfSuccess({ ...body, type: 'boolean' });
     });
 

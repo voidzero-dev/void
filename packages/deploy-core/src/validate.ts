@@ -1,8 +1,4 @@
-import {
-  FLAGSHIP_BINDING,
-  FLAGSHIP_FALLBACK_BINDING,
-  isFlagshipWorkerManifest,
-} from './flagship.ts';
+import { FLAGSHIP_BINDING, isFlagshipWorkerManifest } from './flagship.ts';
 import { isRecord } from './is-record.ts';
 import {
   BROWSER_MANIFEST_VERSION,
@@ -741,10 +737,8 @@ export function validateManifestShape(manifest: unknown): string | null {
         }
       }
     }
-    for (const name of [FLAGSHIP_BINDING, FLAGSHIP_FALLBACK_BINDING]) {
-      if (names.has(name)) {
-        return `invalid manifest shape: ${name} is reserved for Flagship`;
-      }
+    if (names.has(FLAGSHIP_BINDING)) {
+      return `invalid manifest shape: ${FLAGSHIP_BINDING} is reserved for Flagship`;
     }
   }
   return null;
