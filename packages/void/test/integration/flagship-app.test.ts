@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -27,7 +28,7 @@ const route = [
 ].join('\n');
 
 function app(remote: boolean, devOnly = false): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-flags-app-'));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-flags-app-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   for (const directory of ['node_modules', 'routes', '.void']) {
     mkdirSync(join(root, directory));
