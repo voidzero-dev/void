@@ -45,7 +45,10 @@ import {
   hash,
   saveInstalledPlatformConnection,
 } from './platform-installer-resources.ts';
-import { verifyRuntimeArtifacts } from './platform-installer-runtime.ts';
+import {
+  assertPlatformFlagshipSupported,
+  verifyRuntimeArtifacts,
+} from './platform-installer-runtime.ts';
 import {
   sanitizeWorkerSecretUpdates,
   assertRequiredPlatformSecrets,
@@ -245,6 +248,7 @@ export async function installPlatform(
     throw new Error('platform: This runtime does not support the installation’s app access setup.');
   }
   assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
+  assertPlatformFlagshipSupported(plan.deployment, runtime);
   assertPlatformSecurityAuditsSupported(plan.deployment, runtime);
   assertPlatformStorageSupported(plan.deployment, runtime);
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
@@ -423,9 +427,22 @@ export async function installPlatform(
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
-  const checkWorkflowCompatibility = async (
-    lock: Pick<PlatformDatabaseLifecycleLock, 'assertWorkflowRollbackSafe'>,
+  const checkResourceCompatibility = async (
+    lock: Pick<
+      PlatformDatabaseLifecycleLock,
+      'assertWorkflowRollbackSafe' | 'assertFlagshipRollbackSafe'
+    >,
   ) => {
+    if (
+      runtime.flagship !== 1 &&
+      (state.manifest.flagship === 1 ||
+        dependencies.databaseRollbackSource?.manifest.flagship === 1)
+    ) {
+      if (!lock.assertFlagshipRollbackSafe) {
+        throw new Error('platform: Cannot check feature flag resources in the platform database.');
+      }
+      await lock.assertFlagshipRollbackSafe();
+    }
     if (
       runtime.managedWorkflows !== 1 &&
       (state.manifest.managedWorkflows === 1 ||
@@ -438,7 +455,7 @@ export async function installPlatform(
     }
   };
   if (upgradePreflightLock) {
-    await checkWorkflowCompatibility(upgradePreflightLock);
+    await checkResourceCompatibility(upgradePreflightLock);
     assertSecretUpdateAuthority();
     assertPlatformRuntimeSafety(
       runtime,
@@ -510,7 +527,7 @@ export async function installPlatform(
   }
   if (!upgradePreflightLock) {
     try {
-      await checkWorkflowCompatibility(releaseDatabaseLock);
+      await checkResourceCompatibility(releaseDatabaseLock);
       assertSecretUpdateAuthority();
     } catch (error) {
       await releaseDatabaseLock();
@@ -914,6 +931,7 @@ export async function installPlatform(
         ...state.manifest,
         deployment: state.plan.deployment,
         deploymentExecution: runtime.deploymentExecution,
+        flagship: runtime.flagship,
         managedWorkflows: runtime.managedWorkflows ?? 0,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,

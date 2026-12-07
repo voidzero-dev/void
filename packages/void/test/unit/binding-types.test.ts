@@ -9,6 +9,20 @@ const roots: Array<string> = [];
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
 
 describe('custom Cloudflare binding types', () => {
+  it.each([
+    { kind: 'inferred', config: {}, declaration: '"FLAGS"?: Flagship;' },
+    {
+      kind: 'authored',
+      config: { cloudflare: { flagship: [{ binding: 'FLAGS', app_id: 'existing-app' }] } },
+      declaration: '"FLAGS": Flagship;',
+    },
+  ])('writes the $kind Flagship binding type', ({ config, declaration }) => {
+    const root = mkdtempSync(join(tmpdir(), 'void-binding-types-'));
+    roots.push(root);
+    syncBindingTypes(root, config, [], true);
+    expect(readFileSync(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(declaration);
+  });
+
   it('generates nested, array and singleton bindings, with quoted names and stable ordering', () => {
     const dts = generateBindingTypes({
       cloudflare: {

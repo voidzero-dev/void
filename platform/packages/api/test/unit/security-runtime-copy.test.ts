@@ -62,8 +62,7 @@ it('binds new copy stores, the stub sandbox and fake secret values only', () => 
       projectSlug: 'app',
     },
   );
-  const bindings = metadata.bindings as Array<Record<string, unknown>>;
-  const byName = new Map(bindings.map((binding) => [binding.name, binding]));
+  const byName = new Map(metadata.bindings.map((binding) => [binding.name, binding]));
   expect(byName.get('DB')).toEqual({ type: 'd1', name: 'DB', id: 'd1-copy-uuid' });
   expect(byName.get('FILES')).toMatchObject({ bucket_name: `${SCRIPT}-r0` });
   expect(byName.get('JOBS')).toMatchObject({ service: TARGET.sandbox, entrypoint: 'QueueStub' });
@@ -147,3 +146,26 @@ it('deletes every store and the script it made when the upload fails', async () 
     ]),
   );
 });
+
+it.each([7, 8] as const)(
+  'omits only managed Flagship bindings from v%i scan uploads',
+  (version) => {
+    const copy = planSecurityRuntimeCopy(
+      { version, bindings: { flagship: true } },
+      { engine: 'void_loop', script: SCRIPT, secretNames: ['FLAGS'] },
+    );
+    if (copy.kind !== 'copy') {
+      throw new Error('Expected a Worker copy');
+    }
+    const { bindings } = securityRuntimeCopyMetadata(copy, TARGET, {
+      projectId: INPUT.projectId,
+      projectSlug: INPUT.projectSlug,
+      ids: new Map(),
+      fakes: new Map([['FLAGS', 'fake']]),
+    });
+    expect(bindings).not.toContainEqual(expect.objectContaining({ type: 'flagship' }));
+    expect(bindings.filter(({ name }) => name === 'FLAGS')).toEqual(
+      version === 8 ? [] : [{ type: 'secret_text', name: 'FLAGS', text: 'fake' }],
+    );
+  },
+);

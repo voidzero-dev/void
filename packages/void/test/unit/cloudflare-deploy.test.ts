@@ -1223,6 +1223,68 @@ describe('Cloudflare activation diagnostics', () => {
   });
 });
 
+describe('direct Flagship preflight', () => {
+  const binding = { binding: 'FLAGS', app_id: 'checkout-app', remote: true };
+
+  function flagshipProject(cloudflare: Record<string, unknown>): string {
+    return makeProject({
+      'package.json': '{"name":"flagship-site","dependencies":{"void":"*"}}',
+      'void.config.ts':
+        'export default ' +
+        JSON.stringify({
+          cloudflare: { name: 'flagship-site', account_id: 'fixture-account', ...cloudflare },
+        }),
+      'routes/index.ts':
+        "import { defineFlags } from 'void/flags'; export const GET = () => defineFlags({ checkout: false }).getBoolean('checkout');",
+    });
+  }
+
+  it.each([
+    {},
+    { flagship: [binding, binding] },
+    { flagship: [binding], services: [{ binding: 'FLAGS', service: 'another-worker' }] },
+  ])('rejects absent or conflicting pins before account operations %j', async (config) => {
+    const root = flagshipProject(config);
+    const { deps, trace } = harness();
+    await expect(runCloudflareDeploy(root, {}, silentCliLog, deps)).rejects.toThrow(
+      /Flagship|FLAGS/,
+    );
+    expect(trace).toEqual([]);
+  });
+
+  it.each(['checkout-app', 'different-app', undefined])(
+    'verifies the app before writes or build (reply %s)',
+    async (appId) => {
+      const root = flagshipProject({ flagship: [binding] });
+      const { deps, trace } = harness();
+      const defaultRunner = deps.runWrangler!;
+      deps.runWrangler = (operation, options) => {
+        if (operation.type === 'flagship.app.get') {
+          expect(operation.appId).toBe(binding.app_id);
+          trace.push('flagship:get');
+          return { ...cleanExit, status: appId === undefined ? 1 : 0, data: appId };
+        }
+        return defaultRunner(operation, options);
+      };
+      deps.runBuild = () => {
+        trace.push('build');
+        throw new Error('fixture reached build');
+      };
+      if (appId === binding.app_id) {
+        await expect(
+          runCloudflareDeploy(root, { provision: true }, silentCliLog, deps),
+        ).rejects.toBeInstanceOf(ExitError);
+        expect(trace).toEqual(['wrangler:whoami', 'flagship:get', 'provision', 'build']);
+      } else {
+        await expect(
+          runCloudflareDeploy(root, { provision: true }, silentCliLog, deps),
+        ).rejects.toThrow(/Could not verify FLAGS/);
+        expect(trace).toEqual(['wrangler:whoami', 'flagship:get']);
+      }
+    },
+  );
+});
+
 /** No-schema (nothing-to-gate) env-insensitive facts. */
 const NO_SCHEMA_FACTS: SelfHostSchemaFacts = { hasSchema: false, serverKeys: [], requiredKeys: [] };
 

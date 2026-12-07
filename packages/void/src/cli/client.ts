@@ -867,6 +867,21 @@ export class PlatformClient {
     }
   }
 
+  async requireFlagshipSupport(): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check feature flag support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
+    if (capabilities?.flagship !== true) {
+      throw new Error(
+        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+      );
+    }
+  }
+
   /** Reads the platform version from public discovery, without credentials. */
   private async probePlatformVersion(): Promise<PlatformVersionProbe> {
     let response: Response;
@@ -1975,6 +1990,17 @@ export class PlatformClient {
       'Failed to set secret',
       { method: 'PUT', body: { value }, permission: 'configure' },
     );
+  }
+
+  async setFlag(projectId: string, key: string, value: boolean): Promise<void> {
+    const result = await this.json<{ ok?: boolean; key?: string; value?: boolean }>(
+      `${this.baseUrl}/projects/${encodeURIComponent(projectId)}/flags/${encodeURIComponent(key)}`,
+      'Failed to set flag',
+      { method: 'PUT', body: { value }, permission: 'configure' },
+    );
+    if (result?.ok !== true || result.key !== key || result.value !== value) {
+      throw new Error('flags: The platform did not confirm the flag update.');
+    }
   }
 
   async deleteProject(projectId: string): Promise<DeleteProjectResponse> {

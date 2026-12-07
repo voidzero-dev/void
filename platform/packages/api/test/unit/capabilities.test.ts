@@ -13,6 +13,7 @@ describe('platform capabilities', () => {
       managedBuilds: true,
       sandbox: true,
       securityAudits: true,
+      flagship: false,
     });
   });
 

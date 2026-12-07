@@ -14,6 +14,7 @@ const HOSTED_CAPABILITIES: PlatformCapabilities = {
   sandbox: true,
   // The admin Security page turns scanning on (Scan defaults to Off).
   securityAudits: true,
+  flagship: false,
 };
 
 const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;
@@ -64,7 +65,7 @@ export function capabilityUnavailable(
     {
       error: 'platform capability unavailable',
       capability,
-      message: `This Void platform does not enable ${capability}.`,
+      message: `This Void platform does not enable ${capability === 'flagship' ? 'feature flags' : capability}.`,
     },
     501,
   );

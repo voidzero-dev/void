@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
   BROWSER_MANIFEST_VERSION,
+  FLAGSHIP_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
@@ -380,7 +381,7 @@ export function detectNonSpaFallbackWarning(
   );
 }
 
-/** Add the database, KV, R2, and AI bindings shared by Void and framework manifests. */
+/** Add inferred resource bindings shared by Void and framework Worker manifests. */
 function applyResourceBindings(
   manifest: DeployManifest,
   bindings: InferredBindings,
@@ -407,6 +408,10 @@ function applyResourceBindings(
   }
   if (bindings.needsAI) {
     manifest.bindings.ai = true;
+  }
+  if (bindings.needsFlagship) {
+    manifest.bindings.flagship = true;
+    requireManifestVersion(manifest, FLAGSHIP_MANIFEST_VERSION);
   }
 }
 

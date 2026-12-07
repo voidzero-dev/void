@@ -7,6 +7,7 @@ type CfApiResult<T> = Readonly<{
   success: boolean;
   errors: ReadonlyArray<{ code: number; message: string }>;
   result: T;
+  result_info?: { cursor?: string | null };
 }>;
 
 /**
@@ -37,6 +38,15 @@ export class InvalidHyperdriveConnectionStringError extends Error {
 }
 
 export async function cfFetch<T>(url: string, apiToken: string, init?: RequestInit): Promise<T> {
+  const { result } = await cfFetchEnvelope<T>(url, apiToken, init);
+  return result;
+}
+
+async function cfFetchEnvelope<T>(
+  url: string,
+  apiToken: string,
+  init?: RequestInit,
+): Promise<CfApiResult<T>> {
   const deadline = new AbortController();
   const method = init?.method ?? 'GET';
   const pathname = new URL(url).pathname;
@@ -76,7 +86,7 @@ export async function cfFetch<T>(url: string, apiToken: string, init?: RequestIn
         json.errors.map((error) => error.code),
       );
     }
-    return json.result;
+    return json;
   } catch (error) {
     if (deadline.signal.aborted && !init?.signal?.aborted) {
       throw deadline.signal.reason;
@@ -135,6 +145,67 @@ export async function createKVNamespace(
     method: 'POST',
     body: JSON.stringify({ title }),
   });
+}
+
+type FlagshipApp = Readonly<{ id: string; name: string }>;
+
+function flagshipAppsUrl(accountId: string) {
+  return `${CF_API_BASE}/${encodeURIComponent(accountId)}/flagship/apps`;
+}
+
+export function flagshipAppUrl(accountId: string, appId: string): string {
+  return `${flagshipAppsUrl(accountId)}/${encodeURIComponent(appId)}`;
+}
+
+export async function ensureFlagshipApp(
+  accountId: string,
+  apiToken: string,
+  name: string,
+): Promise<{ id: string; created: boolean }> {
+  const url = flagshipAppsUrl(accountId);
+  const pageUrl = new URL(url);
+  const seenCursors = new Set<string>();
+  let found: FlagshipApp | undefined;
+  while (true) {
+    const page = await cfFetchEnvelope<ReadonlyArray<FlagshipApp>>(pageUrl.href, apiToken);
+    for (const app of page.result) {
+      if (app.name === name) {
+        if (found) {
+          throw new Error(
+            `Multiple Flagship apps are named "${name}". Resolve the duplicates before deploying again.`,
+          );
+        }
+        found = app;
+      }
+    }
+    const cursor = page.result_info?.cursor;
+    if (!cursor) {
+      break;
+    }
+    if (seenCursors.has(cursor)) {
+      throw new Error('Cloudflare returned a repeated cursor when listing Flagship apps.');
+    }
+    seenCursors.add(cursor);
+    pageUrl.searchParams.set('cursor', cursor);
+  }
+  const app =
+    found ??
+    (await cfFetch<FlagshipApp>(url, apiToken, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }));
+  if (typeof app?.id !== 'string' || !app.id) {
+    throw new Error(`Cloudflare did not return the ID for Flagship app "${name}".`);
+  }
+  return { id: app.id, created: !found };
+}
+
+export async function deleteFlagshipApp(
+  accountId: string,
+  apiToken: string,
+  appId: string,
+): Promise<void> {
+  await cfFetch(flagshipAppUrl(accountId, appId), apiToken, { method: 'DELETE' });
 }
 
 export type R2BucketInfo = Readonly<{

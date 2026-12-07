@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -30,43 +30,68 @@ vi.mock('../../src/cli/deploy-managed-events.ts', async (original) => ({
 const browserConfig: VoidConfig = { cloudflare: { browser: { binding: 'BROWSER' } } };
 const imageRoute =
   'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
+const buildMarker = `node -e "require('node:fs').writeFileSync('built', '')"`;
 const requireBrowserRunSupport = vi.fn(async () => {});
+const requireFlagshipSupport = vi.fn(async () => {});
+const createPrerenderToken = vi.fn(async () => {
+  throw new Error('Prerender started before the platform capability check');
+});
+const getResources = vi.fn(async () => [{ type: 'hyperdrive', binding_name: 'HYPERDRIVE' }]);
+const provisionDatabase = vi.fn(async () => ({ ok: true }));
+const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
+const client = {
+  preflight,
+  requireBrowserRunSupport,
+  requireFlagshipSupport,
+  createPrerenderToken,
+  getResources,
+  provisionDatabase,
+} as unknown as PlatformClient;
+const project = { projectId: 'proj_test', slug: 'managed-browser' };
+const builtWorker = {
+  'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+  'dist/client/index.html': '<h1>Image</h1>',
+};
 let root: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
   upload.mockClear();
   requireBrowserRunSupport.mockReset();
+  requireFlagshipSupport.mockReset();
+  createPrerenderToken.mockClear();
+  getResources.mockClear();
+  provisionDatabase.mockClear();
+  preflight.mockClear();
 });
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+function writeProjectFiles(files: Record<string, string>) {
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+}
+
 /** Deploys a built app to a mocked platform and returns the uploaded manifest. */
 async function deployedManifest(
   kind: 'void' | 'framework',
   config: VoidConfig,
   route = 'export const GET = () => "ok";',
+  skipBuild = true,
 ) {
-  for (const [path, content] of Object.entries({
+  writeProjectFiles({
     'package.json': '{"name":"managed-browser"}',
     'void.json': JSON.stringify(config),
     'routes/index.ts': route,
-    'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
-    'dist/client/index.html': '<h1>Image</h1>',
-  })) {
-    const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content);
-  }
-  const client = {
-    preflight: async () => ({ needed: [], skipped: 0 }),
-    requireBrowserRunSupport,
-  } as unknown as PlatformClient;
-  const project = { projectId: 'proj_test', slug: 'managed-browser' };
+    ...builtWorker,
+  });
   if (kind === 'void') {
-    await runFullDeploy(root, project, client, config, undefined, true);
+    await runFullDeploy(root, project, client, config, undefined, skipBuild);
   } else {
     await runFrameworkDeploy(
       root,
@@ -81,12 +106,85 @@ async function deployedManifest(
         assetsDir: 'dist/client',
       },
       config,
-      true,
+      skipBuild,
     );
   }
   expect(upload).toHaveBeenCalledOnce();
   return upload.mock.calls[0][0].manifest;
 }
+
+describe.each([
+  { capability: 'Browser Run', importPath: 'void/image', check: requireBrowserRunSupport },
+  { capability: 'Flagship', importPath: 'void/flags', check: requireFlagshipSupport },
+])('$capability readiness in native managed deployments', ({ importPath, check }) => {
+  const worker = {
+    'routes/index.ts': `import '${importPath}'; export const GET = () => new Response('ok');`,
+  };
+  const pages = {
+    'pages/index.vue': '<template><p>Prerendered page</p></template>',
+    'pages/index.server.ts': `import '${importPath}'; export const loader = () => ({});`,
+  };
+  it.each([
+    { app: 'Worker', config: {}, files: worker, skipBuild: false },
+    {
+      app: 'hybrid static Worker',
+      config: { output: 'static', database: 'pg' },
+      files: {
+        ...pages,
+        'routes/index.ts': `import 'void/db'; ${worker['routes/index.ts']}`,
+      },
+      skipBuild: false,
+    },
+    { app: 'prerender-only site', config: { output: 'static' }, files: pages, skipBuild: false },
+    { app: 'prebuilt Worker', config: {}, files: { ...worker, ...builtWorker }, skipBuild: true },
+  ] as const)(
+    'checks platform support before deploying a $app',
+    async ({ config, files, skipBuild }) => {
+      const unavailable = new Error('Platform capability unavailable');
+      check.mockRejectedValueOnce(unavailable);
+      writeProjectFiles({ 'package.json': '{"name":"managed-browser"}', ...files });
+
+      await expect(
+        runFullDeploy(
+          root,
+          project,
+          client,
+          { ...config, inference: { build: buildMarker } },
+          undefined,
+          skipBuild,
+        ),
+      ).rejects.toBe(unavailable);
+      expect(check).toHaveBeenCalledOnce();
+      expect(existsSync(join(root, 'built'))).toBe(false);
+      expect(createPrerenderToken).not.toHaveBeenCalled();
+      expect(getResources).not.toHaveBeenCalled();
+      expect(provisionDatabase).not.toHaveBeenCalled();
+      expect(preflight).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it.each([false, true])(
+  'checks Flagship before packaging a managed framework Worker (skipBuild: %s)',
+  async (skipBuild) => {
+    const unavailable = new Error('Feature flags are unavailable');
+    requireFlagshipSupport.mockRejectedValueOnce(unavailable);
+    await expect(
+      deployedManifest(
+        'framework',
+        { database: 'pg', inference: { build: buildMarker } },
+        "import 'void/db'; import 'void/flags'; export const GET = () => 'ok';",
+        skipBuild,
+      ),
+    ).rejects.toBe(unavailable);
+    expect(requireFlagshipSupport).toHaveBeenCalledOnce();
+    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(getResources).not.toHaveBeenCalled();
+    expect(preflight).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
 
 // Browser Run requires manifest v6, so platforms that support only v3–v5 refuse the app.
 describe.each(['void', 'framework'] as const)('managed deployment of a %s app', (kind) => {
@@ -106,6 +204,15 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
     const manifest = await deployedManifest(kind, {}, imageRoute);
     expect(manifest.version).toBe(6);
     expect(manifest.bindings).toMatchObject({ browser: 'BROWSER' });
+  });
+
+  it('packages v8 when prebuilt Worker source imports void/flags', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      {},
+      "import 'void/flags'; export const GET = () => 'ok';",
+    );
+    expect(manifest).toMatchObject({ version: 8, bindings: { flagship: true } });
   });
 
   it('uses the inference.bindings.browser name for an inferred binding', async () => {

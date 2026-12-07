@@ -18,6 +18,7 @@ export const CF_ONLY_IMPORTS: Array<string> = [
   'void/storage',
   'void/ai',
   'void/sandbox',
+  'void/flags',
   'void/env',
 ];
 

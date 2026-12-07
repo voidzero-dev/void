@@ -7,6 +7,7 @@ import {
   afterEach,
   describe,
   it,
+  onTestFinished,
   expect,
   vi,
 } from 'vite-plus/test';
@@ -23,10 +24,12 @@ import {
 } from '../../src/auth/oauth.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
 import { createHumanSession, revokeConnectionSessions } from '../../src/auth/sessions.ts';
+import { getProjectResources } from '../../src/db.ts';
 import { processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
+import { reapExpiredPreviews } from '../../src/provisioning/cleanup.ts';
 import {
   oauthClients,
   oauthGrants,
@@ -45,6 +48,7 @@ import {
   createTestProject,
   createMockExecutionContext,
   mockCfApi,
+  cfSuccess,
   readAllEvents,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -213,6 +217,122 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('registered OAuth applications', () => {
+  it('Flagship gives private previews separate apps and reaps the expired preview with readiness off', async () => {
+    await setOAuthPreviewPermission(env.db, registration.client.id, true);
+    const { token } = await connect({ scope: 'profile preview:deploy' });
+    const headers = {
+      Authorization: 'Bearer ' + token.access_token,
+      'Content-Type': 'application/json',
+    };
+    const prepared = createDeployArtifact({
+      ...artifact,
+      manifest: { ...artifact.manifest, version: 8, bindings: { flagship: true } },
+    });
+    const cloudflare = mockCfApi();
+    const base = cloudflare.getMockImplementation() as typeof fetch;
+    const apps: Array<{ id: string; name: string }> = [];
+    const deleted: Array<string> = [];
+    cloudflare.mockImplementation(async (url, init) => {
+      if (!String(url).includes('/flagship/apps')) {
+        return base(url, init);
+      }
+      if (init?.method === 'POST') {
+        const made = { id: 'app-' + apps.length, name: JSON.parse(String(init.body)).name };
+        apps.push(made);
+        return cfSuccess(made);
+      }
+      if (init?.method === 'DELETE') {
+        deleted.push(String(url).split('/').at(-1)!);
+        return cfSuccess(null);
+      }
+      return cfSuccess(apps);
+    });
+    const ids: Array<string> = [];
+    onTestFinished(() => {
+      delete env.PLATFORM_CAPABILITIES;
+    });
+    env.PLATFORM_CAPABILITIES = JSON.stringify({
+      ai: true,
+      customDomains: true,
+      email: true,
+      githubActions: true,
+      githubOAuth: true,
+      googleOAuth: true,
+      managedBuilds: true,
+      sandbox: true,
+      flagship: true,
+    });
+    for (const workspace of ['flagship-preview-a', 'flagship-preview-b']) {
+      const created = await request('/oauth/previews', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ workspace }),
+      });
+      const { project_id: projectId } = await created.json<{ project_id: string }>();
+      const issue = (input: typeof prepared) =>
+        request('/oauth/preview-deployment-requests', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ project_id: projectId, checkpoint: 'head', artifact: input }),
+        });
+      const invalid = await issue(
+        createDeployArtifact({
+          ...prepared,
+          manifest: { ...prepared.manifest, vars: { FLAGS: 'collision' } },
+        }),
+      );
+      expect(invalid.status).toBe(400);
+
+      const approved = await issue(prepared);
+      expect(approved.status).toBe(201);
+      const { access_token: access, approval_id: approvalId } = await approved.json<{
+        access_token: string;
+        approval_id: string;
+      }>();
+      const deploy = await request('/projects/' + projectId + '/deploy', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          Authorization: 'Bearer ' + access,
+          'x-void-deploy-idempotency-key': approvalId,
+        },
+        body: JSON.stringify(prepared),
+      });
+      expect(await readAllEvents(deploy)).toContainEqual(
+        expect.objectContaining({ event: 'done' }),
+      );
+      const resources = await getProjectResources(env.db, projectId);
+      expect(resources).toEqual([
+        expect.objectContaining({
+          type: 'flagship',
+          binding_name: 'FLAGS',
+          cf_id: apps.at(-1)?.id,
+        }),
+      ]);
+      const denied = await request('/projects/' + projectId + '/flags/probe', {
+        method: 'PUT',
+        headers: { ...headers, Authorization: 'Bearer ' + access },
+        body: JSON.stringify({ value: true }),
+      });
+      expect(denied.status).toBe(403);
+      ids.push(projectId);
+    }
+    expect(apps.map(({ name }) => name)).toEqual(
+      ids.map((id) => id.replaceAll('_', '-') + '-flags'),
+    );
+    await env.db
+      .update(projects)
+      .set({ preview_expires_at: '2000-01-01T00:00:00Z' })
+      .where(eq(projects.id, ids[0]));
+    delete env.PLATFORM_CAPABILITIES;
+    await reapExpiredPreviews(env.db, env as unknown as ApiEnv['Bindings']);
+    expect(deleted).toEqual([apps[0].id]);
+    expect(await getProjectResources(env.db, ids[0])).toEqual([]);
+    expect(await getProjectResources(env.db, ids[1])).toEqual([
+      expect.objectContaining({ cf_id: apps[1].id }),
+    ]);
+  });
+
   it('signs only the assets declared by a private preview receipt', async () => {
     await setOAuthPreviewPermission(env.db, registration.client.id, true);
     const { token } = await connect({ scope: 'profile preview:deploy' });

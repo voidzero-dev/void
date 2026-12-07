@@ -1,3 +1,4 @@
+import { FLAGSHIP_BINDING, isFlagshipWorkerManifest } from './flagship.ts';
 import type { DeployManifest, QueueMeta } from './index.ts';
 
 export type DeployResource =
@@ -5,7 +6,8 @@ export type DeployResource =
   | { type: 'kv'; bindingName: string }
   | { type: 'r2'; bindingName: string }
   | { type: 'queue'; bindingName: string; resourceName: string; consumer: QueueMeta }
-  | { type: 'hyperdrive'; bindingName: string };
+  | { type: 'hyperdrive'; bindingName: string }
+  | { type: 'flagship'; bindingName: typeof FLAGSHIP_BINDING };
 
 export type DeployResourcePlan = {
   resources: Array<DeployResource>;
@@ -52,6 +54,10 @@ export function createDeployResourcePlan(manifest: DeployManifest): DeployResour
   }
   for (const bindingName of manifest.bindings.hyperdrive ?? []) {
     resources.push({ type: 'hyperdrive', bindingName });
+  }
+
+  if (isFlagshipWorkerManifest(manifest)) {
+    resources.push({ type: 'flagship', bindingName: FLAGSHIP_BINDING });
   }
 
   return {

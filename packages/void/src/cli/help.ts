@@ -1007,6 +1007,16 @@ const HELP_TREE = {
       },
     },
   },
+  flags: {
+    summary: 'Manage Boolean feature flags on the saved deployment destination.',
+    usage: ['void flags set <key> <true|false>'],
+    children: {
+      set: basicSubcommand(
+        'Set a Boolean feature flag default.',
+        'void flags set <key> <true|false>',
+      ),
+    },
+  },
   secret: {
     summary: 'Manage production secrets for Void projects.',
     usage: ['void secret <command>'],
@@ -1786,6 +1796,7 @@ export function printGlobalHelp(): void {
       '',
       categoryTitle('secrets'),
       ...globalCommandLines('secret'),
+      globalCommandLine(['flags', 'set'], 'void flags set <key> <true|false>'),
       '',
       ...globalCommandGroup('domain'),
       '',
@@ -1852,7 +1863,11 @@ export function getHelpPath(args: Array<string>): Array<string> | null {
     return [command, ...args.slice(2)];
   }
 
-  const helpIndex = args.findIndex((arg) => arg === '--help' || arg === '-h');
+  const helpIndex = args.findIndex(
+    (arg, index) =>
+      (arg === '--help' || arg === '-h') &&
+      !(index === 2 && args.length === 4 && command === 'flags' && args[1] === 'set'),
+  );
   if (helpIndex === -1) {
     return null;
   }

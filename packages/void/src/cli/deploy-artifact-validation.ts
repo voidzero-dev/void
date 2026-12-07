@@ -636,6 +636,7 @@ export async function validateCloudflarePostBuildEnv(options: {
   authEnabled: boolean;
   existingWorker: ExistingCloudflareWorker | null;
   approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
+  flagshipAppId?: string;
   deps: CloudflareDeployDeps;
   assertUploaderStillPinned: () => boolean;
 }): Promise<boolean> {
@@ -660,7 +661,13 @@ export async function validateCloudflarePostBuildEnv(options: {
     const config = options.preparedConfigPath
       ? readGeneratedWranglerConfigFile(options.preparedConfigPath)
       : readGeneratedDeployConfig(root).config;
-    assertExistingCloudflareConfig(existingWorker, config, true, approvedHandoffKv);
+    assertExistingCloudflareConfig(
+      existingWorker,
+      config,
+      true,
+      approvedHandoffKv,
+      options.flagshipAppId,
+    );
   }
   if (!emitted.ok) {
     log.error(

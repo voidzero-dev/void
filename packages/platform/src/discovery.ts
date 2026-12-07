@@ -183,6 +183,7 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
     managedBuilds: readCapability('managedBuilds'),
     sandbox: readCapability('sandbox'),
     securityAudits: readCapability('securityAudits'),
+    flagship: readCapability('flagship'),
   };
   const providers = document.authenticationProviders;
   if (

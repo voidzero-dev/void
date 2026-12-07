@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createDeployArtifact, createDeployUploadPayload } from '@void/deploy-core';
+import {
+  createDeployArtifact,
+  createDeployUploadPayload,
+  FLAGSHIP_MANIFEST_VERSION,
+  isFlagshipWorkerManifest,
+  validateManifestShape,
+} from '@void/deploy-core';
 import { getContentType } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
@@ -310,6 +316,13 @@ export async function streamDirectR2Deploy({
   spinner: SpinnerResult;
   cliLog?: CliLogger;
 }): Promise<StreamDeployResult> {
+  if (manifest.version === FLAGSHIP_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
+    const invalid = validateManifestShape(manifest);
+    if (invalid || !isFlagshipWorkerManifest(manifest)) {
+      throw new Error(invalid ?? 'Feature flags require a version 8 Worker manifest.');
+    }
+    await client.requireFlagshipSupport();
+  }
   // Check before any upload: an older platform would accept the manifest and
   // leave replication on.
   if (manifest.database?.readReplication !== undefined) {

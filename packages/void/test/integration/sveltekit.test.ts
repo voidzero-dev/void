@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -55,6 +55,13 @@ describe.each([2, 3])('SvelteKit %i compatibility', (major) => {
       }
     }
     rmSync(join(pg, 'wrangler.jsonc'), { force: true });
+    mkdirSync(join(pg, 'src/routes/flagship'));
+    writeFileSync(
+      join(pg, 'src/routes/flagship/+server.ts'),
+      "import { defineFlags } from 'void/flags';\n" +
+        'const flags = defineFlags({ checkout: false });\n' +
+        "export const GET = async () => Response.json(await flags.getBoolean('checkout'));\n",
+    );
     writeFileSync(
       join(pg, 'src/void-bindings.typecheck.ts'),
       `import { db } from 'void/db';
@@ -130,6 +137,12 @@ export function checkSchema() {
     expect(wranglerConfig.d1_databases?.some((b) => b.binding === 'DB')).toBe(true);
     expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
     expect(existsSync(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
+  });
+
+  it('reads the declared Boolean fallback in Kit dev', async () => {
+    const response = await fetch(DEV_BASE + '/flagship');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toBe(false);
   });
 
   it('typechecks generated database and schema imports', () => {

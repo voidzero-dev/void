@@ -6,6 +6,8 @@ import { getProjectQueueName } from '../naming.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import {
   createD1Database,
+  deleteFlagshipApp,
+  ensureFlagshipApp,
   createKVNamespace,
   createR2Bucket,
   createQueue,
@@ -21,10 +23,19 @@ import {
 } from './cloudflare-api.ts';
 
 export type WorkerBinding = Readonly<{
-  type: 'd1' | 'kv_namespace' | 'r2_bucket' | 'queue' | 'service' | 'plain_text' | 'hyperdrive';
+  type:
+    | 'd1'
+    | 'kv_namespace'
+    | 'r2_bucket'
+    | 'queue'
+    | 'service'
+    | 'plain_text'
+    | 'hyperdrive'
+    | 'flagship';
   name: string;
   id?: string;
   namespace_id?: string;
+  app_id?: string;
   bucket_name?: string;
   queue_name?: string;
   queue_id?: string;
@@ -110,6 +121,12 @@ export async function provisionBindings(
           })),
         );
         break;
+      case 'flagship': {
+        const { type, bindingName: name } = resource;
+        const app = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
+        tasks.push(app.then((row) => ({ type, name, app_id: row.cf_id })));
+        break;
+      }
       case 'r2':
         tasks.push(
           ensureResource(db, accountId, apiToken, projectId, 'r2', resource.bindingName, existing, {
@@ -248,10 +265,18 @@ async function ensureResource(
   let createdByUs = false;
 
   try {
-    cfId = await createCfResource(type, accountId, apiToken, resourceName, options);
-    createdByUs = true;
+    if (type === 'flagship') {
+      ({ id: cfId, created: createdByUs } = await ensureFlagshipApp(
+        accountId,
+        apiToken,
+        resourceName,
+      ));
+    } else {
+      cfId = await createCfResource(type, accountId, apiToken, resourceName, options);
+      createdByUs = true;
+    }
   } catch (err) {
-    if (isAlreadyExistsError(err)) {
+    if (type !== 'flagship' && isAlreadyExistsError(err)) {
       cfId = await lookupCfResource(type, accountId, apiToken, resourceName);
       if (type === 'd1' && options.readReplication !== undefined) {
         await setD1ReadReplication(accountId, apiToken, cfId, options.readReplication);
@@ -291,6 +316,8 @@ function deleteCfResource(
       return deleteD1Database(accountId, apiToken, cfId);
     case 'kv':
       return deleteKVNamespace(accountId, apiToken, cfId);
+    case 'flagship':
+      return deleteFlagshipApp(accountId, apiToken, cfId);
     case 'r2':
       return deleteR2Bucket(accountId, apiToken, cfId);
     case 'queue':
@@ -306,7 +333,7 @@ function deleteCfResource(
 }
 
 async function createCfResource(
-  type: Resource['type'],
+  type: Exclude<Resource['type'], 'flagship'>,
   accountId: string,
   apiToken: string,
   resourceName: string,
@@ -344,7 +371,7 @@ async function createCfResource(
 }
 
 async function lookupCfResource(
-  type: Resource['type'],
+  type: Exclude<Resource['type'], 'flagship'>,
   accountId: string,
   apiToken: string,
   resourceName: string,

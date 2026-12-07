@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { PlatformDeploymentManifest } from '@void/platform';
 import type {
   PlatformRuntime,
   PlatformRuntimeDatabaseManifest,
@@ -13,6 +14,15 @@ export function loadPlatformRuntime(customRuntimeDirectory: string): PlatformRun
   const runtime = resolvePlatformRuntime(customRuntimeDirectory || undefined);
   verifyRuntimeArtifacts(runtime.directory, runtime.manifest);
   return runtime;
+}
+
+export function assertPlatformFlagshipSupported(
+  deployment: PlatformDeploymentManifest,
+  runtime: PlatformRuntimeManifest,
+): void {
+  if (deployment.capabilities.flagship && runtime.flagship !== 1) {
+    throw new Error('platform: Feature flags are enabled. Choose a runtime that supports them.');
+  }
 }
 
 export function verifyRuntimeArtifacts(

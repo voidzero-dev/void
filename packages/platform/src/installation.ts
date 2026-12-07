@@ -169,6 +169,8 @@ export type PlatformInstallationManifest = Readonly<{
   deployment: PlatformDeploymentManifest;
   /** Last durable deployment execution protocol activated by the installer. */
   deploymentExecution?: 1;
+  /** Flagship support in the last activated runtime, independent of operator readiness. */
+  flagship?: 1;
   /** Workflow support in the last activated runtime. Unrecorded on earlier installations. */
   managedWorkflows?: 0 | 1;
   /** Desired domain while DNS/TLS activation is pending; current addressing remains live. */
@@ -583,9 +585,13 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
   ) {
     throw new Error('Unsupported managed Workflow protocol.');
   }
+  if (value.flagship !== undefined && value.flagship !== 1) {
+    throw new Error('Unsupported feature flag protocol.');
+  }
   return {
     ...next,
     schemaVersion: value.schemaVersion,
+    ...(value.flagship === 1 && { flagship: 1 }),
     ...(value.managedWorkflows !== undefined && { managedWorkflows: value.managedWorkflows }),
     databaseSchemaDigest: recordedDatabaseSchemaDigest,
     updatedAt,

@@ -33,6 +33,7 @@
     "@cloudflare/sandbox": "catalog:",
     "@nkzw/fate": "catalog:",
     "@stylexjs/stylex": "catalog:",
+    "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
     "@void/edge": "workspace:*",
     "@void/isr": "workspace:*",
