@@ -10,7 +10,10 @@ export interface ParsedUserAgent {
   device: VisitDevice;
   /** Browser name such as `Chrome`; `Bot` for every bot, `Other` when unknown. */
   browser: string;
-  /** Friendly bot name such as `GPTBot`; `''` for a human visitor. */
+  /**
+   * Friendly bot name such as `GPTBot`, taken only from the curated list below;
+   * `Other bot` for any other bot, `''` for a human visitor.
+   */
   botLabel: string;
   /** Bot group; `''` for a human visitor. */
   group: VisitBotGroup | '';
@@ -76,7 +79,7 @@ const BOT_TOKENS: ReadonlyArray<BotToken> = [
   ['qwantbot', 'Qwantbot', 'search'],
   ['mojeekbot', 'MojeekBot', 'search'],
 
-  // Web archives. The dot in the name would cut a generic label short.
+  // Web archives.
   ['archive.org_bot', 'archive.org_bot', 'other'],
 
   // Link previews in social and chat apps.
@@ -157,8 +160,10 @@ const BOT_TOKENS: ReadonlyArray<BotToken> = [
 // built-in fetch() sends just `node`.
 const EXACT_BOT_UAS: ReadonlyArray<BotToken> = [['node', 'Node.js', 'tool']];
 
+// Unknown bots all share one label. The name a visitor sends is never kept, so
+// a label cannot carry a full user agent and the label set stays bounded.
 const GENERIC_BOT_WORDS: ReadonlyArray<string> = ['bot', 'crawl', 'spider', 'scraper', 'fetcher'];
-const MAX_GENERIC_LABEL = 40;
+const OTHER_BOT_LABEL = 'Other bot';
 
 const TABLET_TOKENS: ReadonlyArray<string> = ['ipad', 'tablet', 'kindle', 'silk/', 'playbook'];
 const MOBILE_TOKENS: ReadonlyArray<string> = [
@@ -237,7 +242,7 @@ export function parseUserAgent(
   }
   const lower = original.toLowerCase();
 
-  const bot = matchBot(original, lower);
+  const bot = matchBot(lower);
   if (bot) {
     return { device: 'bot', browser: 'Bot', botLabel: bot.label, group: bot.group };
   }
@@ -250,7 +255,7 @@ export function parseUserAgent(
   };
 }
 
-function matchBot(original: string, lower: string): { label: string; group: VisitBotGroup } | null {
+function matchBot(lower: string): { label: string; group: VisitBotGroup } | null {
   for (const [token, label, group] of EXACT_BOT_UAS) {
     if (lower === token) {
       return { label, group };
@@ -261,19 +266,15 @@ function matchBot(original: string, lower: string): { label: string; group: Visi
       return { label, group };
     }
   }
-  const index = genericBotIndex(lower);
-  if (index !== -1) {
-    return { label: nameAround(original, index), group: 'other' };
-  }
-  if (lower.includes('+http')) {
-    return { label: 'Other bot', group: 'other' };
+  if (hasGenericBotWord(lower) || lower.includes('+http')) {
+    return { label: OTHER_BOT_LABEL, group: 'other' };
   }
   return null;
 }
 
-// Finds the first generic bot word. `bot` inside `cubot` is a phone brand
+// Looks for a generic bot word. `bot` inside `cubot` is a phone brand
 // (`CUBOT_X30`), not a crawler.
-function genericBotIndex(lower: string): number {
+function hasGenericBotWord(lower: string): boolean {
   for (const word of GENERIC_BOT_WORDS) {
     let from = 0;
     while (true) {
@@ -283,36 +284,12 @@ function genericBotIndex(lower: string): number {
       }
       const isCubot = word === 'bot' && index >= 2 && lower.slice(index - 2, index) === 'cu';
       if (!isCubot) {
-        return index;
+        return true;
       }
       from = index + word.length;
     }
   }
-  return -1;
-}
-
-// Returns the word around `index`, e.g. `FooBot` in `compatible; FooBot/1.0`.
-function nameAround(original: string, index: number): string {
-  let start = index;
-  while (start > 0 && isNameChar(original.charCodeAt(start - 1))) {
-    start--;
-  }
-  let end = index;
-  while (end < original.length && isNameChar(original.charCodeAt(end))) {
-    end++;
-  }
-  const name = original.slice(start, end);
-  return name.length > MAX_GENERIC_LABEL ? 'Other bot' : name;
-}
-
-function isNameChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) || // 0-9
-    (code >= 65 && code <= 90) || // A-Z
-    (code >= 97 && code <= 122) || // a-z
-    code === 45 || // -
-    code === 95 // _
-  );
+  return false;
 }
 
 function matchDevice(lower: string, secChUaMobile: string | null | undefined): VisitDevice {

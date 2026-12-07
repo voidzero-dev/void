@@ -192,22 +192,29 @@ describe('parseUserAgent bots', () => {
     ).toMatchObject({ botLabel: 'ChatGPT-User', group: 'ai' });
   });
 
-  it('names an unknown crawler after the word that contains the bot keyword', () => {
-    expect(
-      parseUserAgent('Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)'),
-    ).toEqual({ device: 'bot', browser: 'Bot', botLabel: 'ExampleBot', group: 'other' });
-    expect(parseUserAgent('SomeCrawler/2.1')).toMatchObject({
-      botLabel: 'SomeCrawler',
-      group: 'other',
-    });
-    expect(parseUserAgent('Mozilla/5.0 (compatible; Foo/1.0; +http://foo.example)')).toMatchObject({
+  it.each([
+    'Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)',
+    'ExampleBot',
+    'SomeCrawler/2.1',
+    'my-spider',
+    'PageScraper/3',
+    'FeedFetcher',
+    'Mozilla/5.0 (compatible; Foo/1.0; +http://foo.example)',
+    `${'x'.repeat(60)}bot/1.0`,
+  ])('labels the unknown bot %s as Other bot, never by its own name', (ua) => {
+    expect(parseUserAgent(ua)).toEqual({
+      device: 'bot',
+      browser: 'Bot',
       botLabel: 'Other bot',
       group: 'other',
     });
   });
 
-  it('caps a very long generic label', () => {
-    expect(parseUserAgent(`${'x'.repeat(60)}bot/1.0`).botLabel).toBe('Other bot');
+  it('gives every unknown bot the same label', () => {
+    const labels = new Set(
+      ['aabot/1.0', 'visitor-123-bot', 'ZZcrawler'].map((ua) => parseUserAgent(ua).botLabel),
+    );
+    expect([...labels]).toEqual(['Other bot']);
   });
 
   it.each(['', '   ', null, undefined])('treats %j as a tool with no user agent', (ua) => {
@@ -233,8 +240,11 @@ describe('parseUserAgent bots', () => {
   });
 
   it('still catches a bot word after a Cubot model name', () => {
-    expect(parseUserAgent('Mozilla/5.0 (Linux; Android 10; CUBOT_X30) ProbeBot/1.0').group).toBe(
-      'other',
+    expect(parseUserAgent('Mozilla/5.0 (Linux; Android 10; CUBOT_X30) ProbeBot/1.0')).toMatchObject(
+      {
+        botLabel: 'Other bot',
+        group: 'other',
+      },
     );
   });
 });
