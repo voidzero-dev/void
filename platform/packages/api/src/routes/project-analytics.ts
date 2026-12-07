@@ -106,6 +106,9 @@ async function runVisitQuery(
   );
 }
 
+class AnalyticsSettingUnavailableError extends Error {}
+
+/** Puts (off) or deletes (on) the marker, with retries. Throws AnalyticsSettingUnavailableError. */
 async function writeAnalyticsMarker(
   routing: KVNamespace,
   projectId: string,
@@ -119,7 +122,9 @@ async function writeAnalyticsMarker(
     } catch (error) {
       const delay = KV_RETRY_DELAYS_MS[attempt];
       if (delay === undefined) {
-        throw error;
+        throw new AnalyticsSettingUnavailableError('analytics marker write failed', {
+          cause: error,
+        });
       }
       await new Promise((resolve) => {
         setTimeout(resolve, delay);
@@ -128,7 +133,28 @@ async function writeAnalyticsMarker(
   }
 }
 
-class AnalyticsSettingUnavailableError extends Error {}
+/**
+ * Removes the off marker after `analytics_enabled = true` has committed. It runs
+ * under the project row lock and checks the committed value again, so a
+ * concurrent "off" that committed in between keeps its marker.
+ */
+async function publishCommittedAnalyticsOn(
+  db: Db,
+  routing: KVNamespace,
+  projectId: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ enabled: projects.analytics_enabled })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .for('update')
+      .limit(1);
+    if (row?.enabled) {
+      await writeAnalyticsMarker(routing, projectId, true);
+    }
+  });
+}
 
 const projectAnalytics = new Hono<ApiEnv>()
   .get('/:id/analytics', async (context) => {
@@ -258,12 +284,17 @@ const projectAnalytics = new Hono<ApiEnv>()
       );
     }
 
-    // The column and the ROUTING marker change together under the project row
-    // lock. A marker write that still fails after retries rolls the column
-    // back, so the stored setting never disagrees with what dispatch reads.
+    // Dispatch reads only the ROUTING marker, and KV is not part of the
+    // transaction. Each step is ordered so that a failure at any point (KV
+    // error, unknown KV outcome, failed commit) leaves collection off, never
+    // on while the column says off:
+    //   off: put marker -> commit false
+    //   on:  commit true -> delete marker (under the row lock, if still true)
+    // A failure answers an error; sending the setting again repairs it.
+    const db = context.get('db');
     let locked: Response | null;
     try {
-      locked = await context.get('db').transaction(async (tx) => {
+      locked = await db.transaction(async (tx) => {
         await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
         const lockedAccess = await requireProjectRouteCapability(
           context,
@@ -274,19 +305,18 @@ const projectAnalytics = new Hono<ApiEnv>()
         if (lockedAccess instanceof Response) {
           return lockedAccess;
         }
+        if (!enabled) {
+          await writeAnalyticsMarker(context.env.ROUTING, projectId, false);
+        }
         await tx
           .update(projects)
           .set({ analytics_enabled: enabled })
           .where(eq(projects.id, projectId));
-        try {
-          await writeAnalyticsMarker(context.env.ROUTING, projectId, enabled);
-        } catch (error) {
-          throw new AnalyticsSettingUnavailableError('analytics marker write failed', {
-            cause: error,
-          });
-        }
         return null;
       });
+      if (!locked && enabled) {
+        await publishCommittedAnalyticsOn(db, context.env.ROUTING, projectId);
+      }
     } catch (error) {
       if (!(error instanceof AnalyticsSettingUnavailableError)) {
         throw error;

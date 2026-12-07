@@ -1,5 +1,14 @@
 import { eq } from 'drizzle-orm';
-import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterAll,
+  onTestFinished,
+  vi,
+} from 'vite-plus/test';
 import app from '../../src/index.ts';
 import { projectAnalyticsOffKey } from '../../src/routing-records.ts';
 import { domains, projectMembers, projects } from '../../src/schema.ts';
@@ -11,8 +20,10 @@ import {
   createTestProject,
   mockCfApi,
   skipOrphanSweepDelay,
+  withTestTransaction,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { setTestDb } from './setup.ts';
 
 let env: TestEnv;
 
@@ -318,6 +329,36 @@ describe('GET /projects/:id/analytics', () => {
   });
 });
 
+/**
+ * The stored column and whether dispatch would see the off marker. Every test
+ * also checks that dispatch never collects while the column says off.
+ */
+async function storedState(projectId: string): Promise<{ enabled: boolean; marker: boolean }> {
+  const [row] = await env.db.select().from(projects).where(eq(projects.id, projectId));
+  const marker = (await env.ROUTING.get(projectAnalyticsOffKey(projectId))) !== null;
+  expect(row.analytics_enabled || marker).toBe(true);
+  return { enabled: row.analytics_enabled, marker };
+}
+
+/** Make the next transaction fail at commit: its work, KV writes included, runs first. */
+function failNextCommit(): void {
+  const realTransaction = env.db.transaction.bind(env.db);
+  let failed = false;
+  setTestDb(
+    withTestTransaction(env.db, async (fn) => {
+      if (failed) {
+        return realTransaction(fn);
+      }
+      failed = true;
+      return realTransaction(async (tx) => {
+        await fn(tx);
+        throw new Error('COMMIT failed');
+      });
+    }),
+  );
+  onTestFinished(() => setTestDb(env.db));
+}
+
 describe('PUT /projects/:id/analytics/settings', () => {
   it('is on by default', async () => {
     const { project } = await setup();
@@ -385,6 +426,78 @@ describe('PUT /projects/:id/analytics/settings', () => {
     expect(res.status).toBe(503);
     const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
     expect(row.analytics_enabled).toBe(true);
+  });
+
+  it('keeps collection off when committing "on" fails', async () => {
+    const { owner, project } = await setup();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    failNextCommit();
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: true });
+
+    expect(res.status).toBe(500);
+    expect(await storedState(project.id)).toEqual({ enabled: false, marker: true });
+  });
+
+  it('keeps collection off when committing "off" fails', async () => {
+    const { owner, project } = await setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    failNextCommit();
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: false });
+
+    expect(res.status).toBe(500);
+    // The column stays on, but the marker already stops collection.
+    expect(await storedState(project.id)).toEqual({ enabled: true, marker: true });
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    expect(await storedState(project.id)).toEqual({ enabled: false, marker: true });
+  });
+
+  it('keeps collection off when the marker cannot be removed after "on" commits', async () => {
+    const { owner, project } = await setup();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    const remove = vi
+      .spyOn(env.ROUTING, 'delete')
+      .mockRejectedValue(new Error('KV DELETE failed: 500'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: true });
+
+    expect(res.status).toBe(503);
+    expect(await storedState(project.id)).toEqual({ enabled: true, marker: true });
+    // Sending the setting again repairs it.
+    remove.mockRestore();
+    expect((await putSettings(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    expect(await storedState(project.id)).toEqual({ enabled: true, marker: false });
+  });
+
+  it('keeps the marker when "off" commits between "on" and its marker removal', async () => {
+    const { owner, project } = await setup();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    const realTransaction = env.db.transaction.bind(env.db);
+    let calls = 0;
+    setTestDb(
+      withTestTransaction(env.db, async (fn) => {
+        calls++;
+        if (calls === 2) {
+          // A concurrent "off" commits after "on" but before its marker removal.
+          await env.db
+            .update(projects)
+            .set({ analytics_enabled: false })
+            .where(eq(projects.id, project.id));
+        }
+        return realTransaction(fn);
+      }),
+    );
+    try {
+      expect((await putSettings(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    } finally {
+      setTestDb(env.db);
+    }
+
+    expect(calls).toBe(2);
+    expect(await storedState(project.id)).toEqual({ enabled: false, marker: true });
   });
 
   it('removes the marker when the project is deleted', async () => {
