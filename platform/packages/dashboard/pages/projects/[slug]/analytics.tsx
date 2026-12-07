@@ -270,20 +270,15 @@ function Charts({ analytics }: { analytics: Analytics }) {
   );
 }
 
-function SettingsForm({ analytics, projectId }: { analytics: Analytics; projectId: string }) {
+/** `on` is the saved setting: checked means "on" is saved. */
+function SettingsForm({ on, projectId }: { on: boolean; projectId: string }) {
   return (
     <section className="security-section">
       <h2>Settings</h2>
       <form className="security-form" method="post" action="?settings">
         <input type="hidden" name="projectId" value={projectId} />
         <label className="security-check">
-          <input
-            type="checkbox"
-            name="enabled"
-            value="1"
-            // A change that failed part way still has "on" saved.
-            defaultChecked={analytics.enabled || analytics.settingPending}
-          />
+          <input type="checkbox" name="enabled" value="1" defaultChecked={on} />
           Record page views for this project
         </label>
         <p className="dashboard-description">
@@ -332,7 +327,11 @@ function Body({
         Times are in UTC.
       </p>
       {canChangeSettings(project.role) && (
-        <SettingsForm analytics={analytics} projectId={project.id} />
+        <SettingsForm
+          // A change that failed part way still has "on" saved.
+          on={analytics.enabled || analytics.settingPending}
+          projectId={project.id}
+        />
       )}
     </>
   );
@@ -359,7 +358,15 @@ export default function ProjectAnalyticsPage({
         ) : (
           <>
             <Filters slug={slug} filters={filters} hosts={analytics?.hosts ?? []} />
-            {analytics && <Body analytics={analytics} project={project} />}
+            {analytics ? (
+              <Body analytics={analytics} project={project} />
+            ) : (
+              // The switch does not need the analytics read, so an owner can
+              // still turn collection off while that read fails.
+              canChangeSettings(project.role) && (
+                <SettingsForm on={project.analyticsEnabled} projectId={project.id} />
+              )
+            )}
           </>
         )}
       </section>

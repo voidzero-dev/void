@@ -31,8 +31,9 @@ function stubApi(routes: Record<string, (url: URL) => Response>) {
   return calls;
 }
 
-function projectList(role = 'owner') {
-  return () => Response.json([{ id: 'proj_1', slug: 'acme-web', role }]);
+function projectList(role = 'owner', analyticsEnabled = true) {
+  return () =>
+    Response.json([{ id: 'proj_1', slug: 'acme-web', role, analytics_enabled: analyticsEnabled }]);
 }
 
 function analyticsBody(overrides: Partial<ProjectAnalyticsBody> = {}): ProjectAnalyticsBody {
@@ -272,7 +273,7 @@ function switchTag(html: string): string {
 describe('analytics page', () => {
   const base: Props = {
     slug: 'acme-web',
-    project: { id: 'proj_1', role: 'owner' },
+    project: { id: 'proj_1', role: 'owner', analyticsEnabled: true },
     filters: { range: '7d', host: null, traffic: 'human' },
     analytics: analyticsBody(),
     notices: [],
@@ -365,7 +366,46 @@ describe('analytics page', () => {
   });
 
   it('hides the switch from readers', () => {
-    const html = render({ ...base, project: { id: 'proj_1', role: 'reader' } });
+    const html = render({
+      ...base,
+      project: { id: 'proj_1', role: 'reader', analyticsEnabled: true },
+    });
+    expect(html).not.toContain('action="?settings"');
+  });
+});
+
+describe('analytics switch while the analytics read fails', () => {
+  const unavailable = () => Response.json({ error: 'analytics unavailable' }, { status: 503 });
+
+  it('lets an admin turn collection off while analytics answers 503', async () => {
+    stubApi({ 'GET /projects': projectList('admin'), [`GET ${PROJECT_PATH}`]: unavailable });
+    const props = await load();
+    expect(props.analytics).toBeNull();
+    const html = render(props);
+    expect(html).toContain('Analytics is unavailable right now.');
+    expect(html).toContain('action="?settings"');
+    expect(html).toContain('name="projectId" value="proj_1"');
+    expect(switchTag(html)).toContain('checked');
+
+    const path = `${PROJECT_PATH}/settings`;
+    const calls = stubApi({
+      [`PUT ${path}`]: () => Response.json({ projectId: 'proj_1', enabled: false }),
+    });
+    const response = await submit({});
+    expect(response.status).toBe(303);
+    expect(calls).toEqual([{ method: 'PUT', path, search: '', body: { enabled: false } }]);
+  });
+
+  it('shows the saved "off" from the project list', async () => {
+    stubApi({ 'GET /projects': projectList('owner', false), [`GET ${PROJECT_PATH}`]: unavailable });
+    const html = render(await load());
+    expect(html).toContain('action="?settings"');
+    expect(switchTag(html)).not.toContain('checked');
+  });
+
+  it('still hides the switch from readers', async () => {
+    stubApi({ 'GET /projects': projectList('reader'), [`GET ${PROJECT_PATH}`]: unavailable });
+    const html = render(await load());
     expect(html).not.toContain('action="?settings"');
   });
 });
