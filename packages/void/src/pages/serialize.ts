@@ -16,9 +16,11 @@ export function requestAppSetup<T>(setup: () => T, request: AppRequest): Promise
 }
 
 /**
- * Serialize Pages data without losing supported JavaScript values. The envelope
- * keeps deferred metadata visible to existing ISR caches, which must not cache
- * an initial payload whose deferred groups still need to stream.
+ * Serialize Pages data without losing supported JavaScript values. Data that
+ * plain JSON round-trips exactly is written as JSON, which `decodePageData`
+ * already accepts. Everything else uses the devalue envelope, which also keeps
+ * deferred metadata visible to existing ISR caches: they must not cache an
+ * initial payload whose deferred groups still need to stream.
  */
 export function serializePageData(pageObj: unknown): string {
   const { deferred, deferredKeys } = (pageObj ?? {}) as {
@@ -26,9 +28,63 @@ export function serializePageData(pageObj: unknown): string {
     deferredKeys?: unknown;
   };
   const pending = deferred !== undefined || deferredKeys !== undefined;
+  if (
+    !pending &&
+    pageObj !== null &&
+    typeof pageObj === 'object' &&
+    !Object.hasOwn(pageObj, '__void') &&
+    isPlainJson(pageObj, new Set())
+  ) {
+    return escapeScriptJson(JSON.stringify(pageObj));
+  }
   return escapeScriptJson(
     `{"__void":"devalue","data":${stringify(pageObj)}${pending ? ',"deferred":true' : ''}}`,
   );
+}
+
+/**
+ * Whether `JSON.parse(JSON.stringify(value))` restores `value` exactly: only
+ * plain objects, arrays, strings, booleans, null, and finite numbers, with no
+ * shared or cyclic references, which devalue would preserve.
+ */
+function isPlainJson(value: unknown, seen: Set<object>): boolean {
+  switch (typeof value) {
+    case 'string':
+    case 'boolean':
+      return true;
+    case 'number':
+      return Number.isFinite(value) && (value !== 0 || 1 / value > 0);
+    case 'object':
+      break;
+    default:
+      return false;
+  }
+  if (value === null) {
+    return true;
+  }
+  if (seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto === Array.prototype) {
+    const items = value as Array<unknown>;
+    for (let index = 0; index < items.length; index++) {
+      if (!isPlainJson(items[index], seen)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (proto !== Object.prototype || Object.getOwnPropertySymbols(value).length > 0) {
+    return false;
+  }
+  for (const key in value) {
+    if (key === '__proto__' || !isPlainJson((value as Record<string, unknown>)[key], seen)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Decode a parsed Pages payload, also accepting cached pre-devalue JSON. */

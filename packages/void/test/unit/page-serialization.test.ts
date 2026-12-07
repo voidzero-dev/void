@@ -52,6 +52,46 @@ describe('page serialization', () => {
     expect(normalizePageDataForJsonCache(complete)).toBe(complete);
   });
 
+  it('writes JSON-safe pages as plain JSON', () => {
+    const page = {
+      component: 'home',
+      props: { rows: [{ id: 1, label: '</script><!--', done: false }], ratio: 0.5, empty: null },
+    };
+    const text = serializePageData(page);
+    expect(text).not.toContain('__void');
+    expect(text).not.toContain('</script>');
+    expect(JSON.parse(text)).toEqual(page);
+    expect(deserializePageData(text)).toEqual(page);
+    expect(normalizePageDataForJsonCache(text)).toBe(text);
+  });
+
+  it.each([
+    ['undefined', { value: undefined }],
+    ['NaN', { value: Number.NaN }],
+    ['Infinity', { value: -Infinity }],
+    ['negative zero', { value: -0 }],
+    ['array holes', { value: new Array<number>(3).fill(1, 0, 1) }],
+    ['Date', { value: new Date(0) }],
+    ['null prototype', { value: Object.assign(Object.create(null), { a: 1 }) }],
+    [
+      'shared reference',
+      (() => {
+        const shared = { a: 1 };
+        return { a: shared, b: [shared] };
+      })(),
+    ],
+    ['envelope key', { __void: 'devalue', data: [] }],
+  ])('keeps values JSON cannot restore exactly: %s', (_name, page) => {
+    const text = serializePageData(page);
+    expect(text.startsWith('{"__void":"devalue"')).toBe(true);
+    expect(deserializePageData(text)).toEqual(page);
+  });
+
+  it('keeps rejecting symbol and own __proto__ keys', () => {
+    expect(() => serializePageData(JSON.parse('{"value":{"__proto__":{"a":1}}}'))).toThrow();
+    expect(() => serializePageData({ props: { [Symbol('key')]: 1 } })).toThrow();
+  });
+
   it('rejects functions and custom classes instead of silently dropping values', () => {
     expect(() => serializePageData({ fn() {} })).toThrow();
     expect(() => serializePageData({ instance: new (class Custom {})() })).toThrow();
