@@ -86,6 +86,30 @@ export const examples: Array<Example> = [
     controls: [],
   },
   {
+    id: 'scale',
+    title: 'High-DPI render scale',
+    description:
+      'Lay out a 320 × 64 badge in CSS pixels and multiply the encoded PNG pixels with scale.',
+    file: 'routes/og/scale.ts',
+    code: 'new ImageResponse(badge, { width: 320, height: 64, scale: 2 });',
+    checks: [
+      'At scale 2, the PNG is 640 × 128 while keeping the 320 × 64 badge layout.',
+      'Switch to 1.5 (480 × 96) and 1 (320 × 64) to compare PNG size and sharpness.',
+    ],
+    controls: [
+      {
+        name: 'scale',
+        label: 'Scale',
+        value: '2',
+        options: [
+          { value: '2', label: '2x (640 × 128)' },
+          { value: '1.5', label: '1.5x (480 × 96)' },
+          { value: '1', label: '1x (320 × 64)' },
+        ],
+      },
+    ],
+  },
+  {
     id: 'fonts',
     title: 'Load a custom font',
     description: 'Compare the default typeface with Caveat, a custom WOFF2 font from Google Fonts.',

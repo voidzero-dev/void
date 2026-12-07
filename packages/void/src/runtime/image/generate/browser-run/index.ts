@@ -10,9 +10,19 @@ export const browserRunRenderer: ImageRenderer<
   BrowserRunDefaultFontFamily,
   BrowserRunFontData
 > = async (input, options) => {
-  const { width, height } = options;
+  const { width, height, scale } = options;
   if (![width, height].every((size) => Number.isSafeInteger(size) && size > 0)) {
     throw new TypeError('void/image: Browser Run requires positive integer dimensions.');
+  }
+  if (scale !== undefined) {
+    if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+      throw new TypeError('void/image: Browser Run requires a positive finite scale.');
+    }
+    if (Math.round(width * scale) < 1 || Math.round(height * scale) < 1) {
+      throw new TypeError(
+        'void/image: Browser Run requires scaled dimensions of at least 1 pixel.',
+      );
+    }
   }
 
   let browser: BrowserRun | undefined;
@@ -36,7 +46,7 @@ export const browserRunRenderer: ImageRenderer<
   const fontCss = browserFontCss(options.fonts);
   const response = await browser.quickAction('screenshot', {
     html: await imageDocument(input, options, fontCss),
-    viewport: { width, height, deviceScaleFactor: 1 },
+    viewport: { width, height, deviceScaleFactor: scale ?? 1 },
     screenshotOptions: { type: 'png', omitBackground: true },
     setJavaScriptEnabled: false,
     gotoOptions: { waitUntil: fontCss ? 'networkidle0' : 'load' },

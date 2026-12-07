@@ -106,6 +106,10 @@ interface ImageRenderSettings<
   width: number;
   /* Image height. */
   height: number;
+  /** Pixel density multiplier (device scale factor). Multiplies the encoded PNG
+   * pixel dimensions while keeping `width` and `height` as the CSS layout size.
+   * Defaults to `1`. */
+  scale?: 1 | 1.5 | 2 | 3 | 4 | (number & {});
   /** Language of the text, such as `ja` or `zh-TW`. */
   lang?: string;
   /** Draws a border around every box. */
@@ -118,7 +122,10 @@ interface ImageRenderSettings<
   fonts?: Array<ImageFont<FontFamily, RendererFontData>>;
 }
 
-/** Takes the original image input and returns encoded PNG bytes. */
+/**
+ * Takes the original image input and returns encoded PNG bytes sized to
+ * `width × scale` by `height × scale` pixels (`scale` defaults to `1`).
+ */
 export type ImageRenderer<
   RendererDefaultFontFamily extends string,
   RendererFontData,

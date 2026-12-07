@@ -92,6 +92,11 @@ function decodePng(bytes: Uint8Array) {
       const start = (y * width + x) * channels;
       return Array.from(pixels.subarray(start, start + 3));
     },
+    rgba(x: number, y: number) {
+      const start = (y * width + x) * channels;
+      const rgb = Array.from(pixels.subarray(start, start + 3));
+      return [...rgb, channels === 4 ? pixels[start + 3] : 255];
+    },
   };
 }
 
@@ -174,6 +179,31 @@ function Box({ color }: { color: typeof red }) { return <div class={color} />; }
 export const GET = (c) => new ImageResponse(<><Style />{c.req.query('prop') ? <Box color={red} /> : <div class={red} />}</>, { width: 64, height: 64 });
 `,
     );
+    writeFileSync(
+      join(fixture.root, 'routes/scaled-red.ts'),
+      `import { html } from 'void/html';
+import { ImageResponse } from 'void/image';
+export const GET = () =>
+  new ImageResponse(
+    html\`<div style="width: 50%; height: 100%; background: red"></div>\`,
+    { width: 4, height: 4, scale: 2 },
+  );
+`,
+    );
+    writeFileSync(
+      join(fixture.root, 'routes/dpr-media.ts'),
+      `import { html } from 'void/html';
+import { ImageResponse } from 'void/image';
+export const GET = () =>
+  new ImageResponse(
+    html\`<style>
+      div { width: 100%; height: 100%; background: red; }
+      @media (min-resolution: 2dppx) { div { background: rgb(0, 255, 0); } }
+    </style><div></div>\`,
+    { width: 4, height: 4, scale: 2 },
+  );
+`,
+    );
     execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'preview', port);
@@ -206,4 +236,22 @@ export const GET = (c) => new ImageResponse(<><Style />{c.req.query('prop') ? <B
     },
     60_000,
   );
+
+  it('multiplies pixel dimensions with scale while preserving layout and transparency', async () => {
+    const response = await fetch(`${base}/scaled-red`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+    expect([image.width, image.height]).toEqual([8, 8]);
+    expect(image.rgba(1, 4)).toEqual([255, 0, 0, 255]);
+    expect(image.rgba(6, 4)).toEqual([0, 0, 0, 0]);
+  }, 60_000);
+
+  it('matches resolution media queries for scaled images', async () => {
+    const response = await fetch(`${base}/dpr-media`);
+    expect(response.status).toBe(200);
+    const image = decodePng(new Uint8Array(await response.arrayBuffer()));
+    expect([image.width, image.height]).toEqual([8, 8]);
+    expect(image.pixel(4, 4)).toEqual([0, 255, 0]);
+  }, 60_000);
 });

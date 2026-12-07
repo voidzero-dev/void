@@ -258,14 +258,24 @@ describe('void/image', () => {
   );
 
   it.each([
-    ['invalid dimensions', '{ BROWSER: { quickAction: async () => new Response(png) } }', 0],
-    ['a missing Browser Run binding', '{}', 2],
+    [
+      'invalid dimensions',
+      '{ BROWSER: { quickAction: async () => new Response(png) } }',
+      0,
+      undefined,
+    ],
+    ['an invalid scale', '{ BROWSER: { quickAction: async () => new Response(png) } }', 2, 0],
+    ['a missing Browser Run binding', '{}', 2, undefined],
   ])(
     'survives an async template that rejects after renderImage fails on %s',
-    (_reason, env, width) => {
+    (_reason, env, width, scale) => {
+      const options =
+        scale === undefined
+          ? `{ width: ${width}, height: 2 }`
+          : `{ width: ${width}, height: 2, scale: ${scale} }`;
       runInStrictNode(`
         const outcome = envContext
-          .run(${env}, () => renderImage(html\`<p>\${promise}</p>\`, { width: ${width}, height: 2 }))
+          .run(${env}, () => renderImage(html\`<p>\${promise}</p>\`, ${options}))
           .then(() => 'resolved', (error) => error);
         const error = await outcome;
         assert.ok(error instanceof Error && error !== failure, String(error));
@@ -456,5 +466,97 @@ describe('void/image', () => {
     ).rejects.toThrow(
       'Browser Run screenshot failed (HTTP 422): Navigation timeout of 30000 ms exceeded.',
     );
+  });
+
+  it.each([
+    [undefined, 1],
+    [1, 1],
+    [1.5, 1.5],
+    [2, 2],
+    [4, 4],
+  ] as const)(
+    'passes scale %s to Browser Run as deviceScaleFactor %s',
+    async (scale, expectedDeviceScaleFactor) => {
+      const quickAction = vi.fn(async () => new Response(png));
+      await envContext.run({ BROWSER: { quickAction } }, () =>
+        renderImage(
+          html`<div>Hello</div>`,
+          scale === undefined ? { width: 320, height: 64 } : { width: 320, height: 64, scale },
+        ),
+      );
+      expect(quickAction).toHaveBeenCalledExactlyOnceWith(
+        'screenshot',
+        expect.objectContaining({
+          viewport: { width: 320, height: 64, deviceScaleFactor: expectedDeviceScaleFactor },
+        }),
+      );
+    },
+  );
+
+  it.each([
+    0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '2' as unknown as number,
+  ])('rejects invalid scale %s before calling Browser Run', async (scale) => {
+    const quickAction = vi.fn(async () => new Response(png));
+    await expect(
+      envContext.run({ BROWSER: { quickAction } }, () =>
+        renderImage(html`<div>Hello</div>`, { width: 320, height: 64, scale }),
+      ),
+    ).rejects.toThrow(new TypeError('void/image: Browser Run requires a positive finite scale.'));
+    expect(quickAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { width: 1, height: 10, scale: 0.4 },
+    { width: 10, height: 1, scale: 0.4 },
+  ])(
+    'rejects sub-pixel scaled dimensions ($width × $height @ $scale) before calling Browser Run',
+    async (options) => {
+      const quickAction = vi.fn(async () => new Response(png));
+      await expect(
+        envContext.run({ BROWSER: { quickAction } }, () =>
+          renderImage(html`<div>Hello</div>`, options),
+        ),
+      ).rejects.toThrow(
+        new TypeError('void/image: Browser Run requires scaled dimensions of at least 1 pixel.'),
+      );
+      expect(quickAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('forwards scale to a third-party renderer only when provided across all APIs', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const renderer: ImageRenderer<'Roboto', Uint8Array> = async (_input, options) => {
+      calls.push({ ...options });
+      return png;
+    };
+    const input = html`<div>Hello</div>`;
+
+    await renderImage(input, { width: 320, height: 64, renderer });
+    await renderImage(input, { width: 320, height: 64, scale: 2, renderer });
+    await renderOgImage(input, { renderer });
+    await renderOgImage(input, { scale: 2, renderer });
+    await new ImageResponse(input, { width: 320, height: 64, renderer }).arrayBuffer();
+    await new ImageResponse(input, { width: 320, height: 64, scale: 1.5, renderer }).arrayBuffer();
+    await new OgImageResponse(input, { renderer }).arrayBuffer();
+    await new OgImageResponse(input, { scale: 3, renderer }).arrayBuffer();
+
+    expect(calls).toEqual([
+      { width: 320, height: 64 },
+      { width: 320, height: 64, scale: 2 },
+      { width: 1200, height: 630 },
+      { width: 1200, height: 630, scale: 2 },
+      { width: 320, height: 64 },
+      { width: 320, height: 64, scale: 1.5 },
+      { width: 1200, height: 630 },
+      { width: 1200, height: 630, scale: 3 },
+    ]);
+    for (const index of [0, 2, 4, 6]) {
+      expect('scale' in calls[index]).toBe(false);
+    }
   });
 });
