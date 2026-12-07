@@ -50,4 +50,4 @@ The first set creates a Boolean flag. Later updates keep existing targeting rule
 
 When no Flagship binding is available, reads use the defaults declared in `defineFlags`. This applies to prerendering and to local preview without a native binding.
 
-A linked, signed-in Void project can use `remote: true` or `VOID_REMOTE=1` with the native Void dev server to read flags from its managed app. An available native `FLAGS` binding takes precedence. For a direct Cloudflare project, `remote: true` on the `cloudflare.flagship` entry uses the configured Cloudflare app.
+A linked, signed-in Void project can use `remote: true` or `VOID_REMOTE=1` with the native Void dev server to read flags from its managed app. If the platform does not support Flagship, reads use the declared defaults. An available native `FLAGS` binding takes precedence. For a direct Cloudflare project, `remote: true` on the `cloudflare.flagship` entry uses the configured Cloudflare app.

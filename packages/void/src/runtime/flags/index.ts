@@ -122,6 +122,10 @@ export function defineFlags<const Defaults extends Record<string, boolean>>(
             redirect: 'manual',
             body: JSON.stringify({ flagKey: key, context, projectId }),
           });
+          // Older managed proxies return Hono's plain-text 404 for this route.
+          if (response.status === 404 && (await response.text()) === '404 Not Found') {
+            return fallbackWithoutBinding(fallback);
+          }
           if (!response.ok && response.status !== 501) {
             throw new Error('remote: Flagship evaluation failed (HTTP ' + response.status + ').');
           }

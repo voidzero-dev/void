@@ -848,7 +848,7 @@ export class PlatformClient {
     const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
     if (capabilities?.flagship !== true) {
       throw new Error(
-        'deploy: Flagship is unavailable on this Void platform. Ask its administrator to enable Flagship and upgrade the platform runtime with `void platform upgrade`.',
+        'deploy: Flagship is unavailable on this Void platform. Use a platform with Flagship enabled, or deploy directly to Cloudflare with a configured Flagship app. See https://void.cloud/guide/flags.',
       );
     }
   }

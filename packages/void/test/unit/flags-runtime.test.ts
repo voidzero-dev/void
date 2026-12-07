@@ -156,9 +156,18 @@ describe('native dev proxy evaluation', () => {
     await expect(read()).resolves.toBe(true);
   });
 
+  it('falls back when an older proxy has no evaluation route', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('404 Not Found', { status: 404 })),
+    );
+    await expect(read()).resolves.toBe(true);
+  });
+
   it.each([
     [401, { error: 'Unauthorized' }, /401/],
     [403, { error: 'Forbidden' }, /403/],
+    [404, { error: 'Project not found' }, /404/],
     [502, { error: 'Provider failed' }, /502/],
     [501, { error: 'unknown' }, /Invalid Flagship evaluation response/],
     [200, { value: 'false' }, /Invalid Flagship evaluation response/],
