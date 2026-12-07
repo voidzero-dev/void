@@ -77,7 +77,15 @@ const ZONES: Array<Zone> = [
 ];
 
 function emptyRows(): Record<string, Array<unknown>> {
-  return { series: [], pages: [], countries: [], devices: [], browsers: [], agents: [] };
+  return {
+    series: [],
+    pages: [],
+    countries: [],
+    devices: [],
+    browsers: [],
+    categories: [],
+    agents: [],
+  };
 }
 
 /**
@@ -148,6 +156,7 @@ function rows(overrides: Partial<ZoneRows>): ZoneRows {
     countries: [],
     devices: [],
     browsers: [],
+    categories: [],
     agents: [],
     ...overrides,
   };
@@ -176,6 +185,9 @@ describe('buildZoneQuery', () => {
     for (const field of ['clientCountryName', 'clientDeviceType', 'userAgentBrowser']) {
       expect(query).toContain(`{ count dimensions { ${field} } }`);
     }
+    expect(query).toContain(
+      'categories: httpRequestsAdaptiveGroups(limit: 100, orderBy: [count_DESC], filter: $filter) { count dimensions { verifiedBotCategory } }',
+    );
     expect(query).toContain(
       'agents: httpRequestsAdaptiveGroups(limit: 1000, orderBy: [count_DESC], filter: $filter) { count dimensions { userAgent verifiedBotCategory } }',
     );
@@ -332,6 +344,55 @@ describe('folding', () => {
       views: 7,
     });
   });
+
+  it('counts every verified bot and flags unchecked page loads when the user agents are cut', () => {
+    // Cloudflare returns only the 1,000 most common user agents: here all human.
+    const agents = Array.from({ length: 1000 }, (_, index) => ({
+      count: 11,
+      dimensions: { userAgent: `Mozilla/5.0 Browser/${index}`, verifiedBotCategory: '' },
+    }));
+    agents[0] = {
+      count: 11,
+      dimensions: {
+        userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1)',
+        verifiedBotCategory: 'Search Engine Crawler',
+      },
+    };
+    const folded = foldAgents([
+      rows({
+        agents,
+        categories: [
+          { count: 12_000, dimensions: { verifiedBotCategory: '' } },
+          { count: 9000, dimensions: { verifiedBotCategory: 'Search Engine Crawler' } },
+          { count: 1000, dimensions: { verifiedBotCategory: 'AI Crawler' } },
+        ],
+      }),
+    ]);
+    expect(folded.botViews).toBe(10_000);
+    expect(folded.uncheckedViews).toBe(12_000 - 999 * 11);
+    expect(folded.labels).toEqual([
+      {
+        key: 'Search Engine Crawler',
+        name: 'Search Engine Crawler',
+        category: 'search',
+        views: 8989,
+      },
+      { key: 'AI Crawler', name: 'AI Crawler', category: 'ai', views: 1000 },
+      { key: 'Googlebot', name: 'Googlebot', category: 'search', views: 11 },
+    ]);
+  });
+
+  it('flags no unchecked page loads when every user agent was read', () => {
+    const folded = foldAgents([
+      rows({
+        agents: [
+          { count: 5, dimensions: { userAgent: 'Mozilla/5.0 Browser/1', verifiedBotCategory: '' } },
+        ],
+        categories: [{ count: 6, dimensions: { verifiedBotCategory: '' } }],
+      }),
+    ]);
+    expect(folded).toEqual({ botViews: 0, labels: [], uncheckedViews: 0 });
+  });
 });
 
 describe('readCloudflareAnalytics', () => {
@@ -381,6 +442,7 @@ describe('readCloudflareAnalytics', () => {
       { id: 'zone_shop', name: 'shop.dev', hosts: ['shop.dev'] },
     ]);
     expect(body.totals).toEqual({ views: 40, humanViews: 36, botViews: 4 });
+    expect(body.bots.uncheckedViews).toBe(0);
     expect(body.topPages).toEqual([
       { path: '/', views: 36 },
       { path: '/cart', views: 4 },
@@ -395,6 +457,37 @@ describe('readCloudflareAnalytics', () => {
       to: '2026-12-06T13:20:00Z',
     });
     expect(body).not.toHaveProperty('referrers');
+  });
+
+  it('keeps verified bots out of the human count when the user agents are cut', async () => {
+    // 11,000 human page loads fill the 1,000 most common user agents; 10,000 verified bot page
+    // loads spread over rarer user agents that the reply leaves out.
+    const api = cloudflare(() =>
+      zoneData({
+        series: [{ count: 21_000, dimensions: { datetimeHour: '2026-12-06T12:00:00Z' } }],
+        categories: [
+          { count: 11_000, dimensions: { verifiedBotCategory: '' } },
+          { count: 10_000, dimensions: { verifiedBotCategory: 'Monitoring & Analytics' } },
+        ],
+        agents: Array.from({ length: 1000 }, (_, index) => ({
+          count: 11,
+          dimensions: { userAgent: `Mozilla/5.0 Browser/${index}`, verifiedBotCategory: '' },
+        })),
+      }),
+    );
+    const body = await readCloudflareAnalytics(input({ fetchImpl: api.fetchImpl }));
+    expect(body.totals).toEqual({ views: 21_000, humanViews: 11_000, botViews: 10_000 });
+    expect(body.bots).toEqual({
+      labels: [
+        {
+          key: 'Monitoring & Analytics',
+          name: 'Monitoring & Analytics',
+          category: 'monitor',
+          views: 10_000,
+        },
+      ],
+      uncheckedViews: 0,
+    });
   });
 
   it('includes route-pattern hosts and skips partial and foreign zones with a note', async () => {
@@ -749,7 +842,10 @@ describe('cloudflareAnalyticsLines', () => {
     filter: { host: null, path: null, traffic: 'human' },
     totals: { views: 3120, humanViews: 2900, botViews: 220 },
     series: [10, 20, 40].map((views, index) => ({ t: `2026-12-0${index + 1}T00:00:00Z`, views })),
-    bots: { labels: [{ key: 'GPTBot', name: 'GPTBot', category: 'ai', views: 220 }] },
+    bots: {
+      labels: [{ key: 'GPTBot', name: 'GPTBot', category: 'ai', views: 220 }],
+      uncheckedViews: 0,
+    },
     topPages: [{ path: '/', views: 2000 }],
     countries: [{ code: 'DE', views: 1500 }],
     devices: [{ device: 'desktop', views: 2500 }],
@@ -770,6 +866,17 @@ describe('cloudflareAnalyticsLines', () => {
     expect(lines).toContain('Top pages  Views   Countries  Views');
     expect(lines.slice(-2)).toEqual([
       'Skipped *.example.com/*: a wildcard route names no single host.',
+      'Note: counts page loads only; numbers are not comparable with Void hosting.',
+    ]);
+  });
+
+  it('says how many page loads were not checked for bots', () => {
+    const lines = cloudflareAnalyticsLines(
+      { ...body, skipped: [], bots: { ...body.bots, uncheckedViews: 1200 } },
+      { columns: 120 },
+    ).map((line) => stripVTControlCharacters(line));
+    expect(lines.slice(-2)).toEqual([
+      'Note: ≈1,200 page loads from less common user agents were not checked for bots and count as human.',
       'Note: counts page loads only; numbers are not comparable with Void hosting.',
     ]);
   });

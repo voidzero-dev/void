@@ -31,6 +31,8 @@ export function isCloudflareAnalyticsRange(range: VisitRangeId): range is Cloudf
 const GRAPHQL_TIMEOUT_MS = 30_000;
 const TOP_LIMIT = 10;
 const AGENT_LIMIT = 1000;
+/** Cloudflare has a few dozen verified bot categories, so this part is never cut. */
+const CATEGORY_LIMIT = 100;
 const SERIES_LIMIT = 1000;
 const BOT_LABEL_LIMIT = 6;
 const OTHER_BOTS_KEY = 'other';
@@ -61,7 +63,14 @@ export type CloudflareAnalyticsBody = {
   /** Humans and bots, whatever `filter.traffic` is: `views` = `humanViews` + `botViews`. */
   totals: { views: number; humanViews: number; botViews: number };
   series: Array<{ t: string; views: number }>;
-  bots: { labels: Array<{ key: string; name: string; category: string; views: number }> };
+  bots: {
+    labels: Array<{ key: string; name: string; category: string; views: number }>;
+    /**
+     * Page loads Cloudflare did not verify whose user agent was outside the most common ones
+     * read, so it was not checked for a bot name. They count in `humanViews`.
+     */
+    uncheckedViews: number;
+  };
   topPages: Array<{ path: string; views: number }>;
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
@@ -154,7 +163,9 @@ function topPart(name: string, field: string): string {
 /**
  * One GraphQL request for one zone. Every value travels as a variable; the query text is built
  * from fixed parts only. A page load is a GET from a visitor (`eyeball`) answered 2xx with HTML.
- * `series` and `agents` count all traffic; the four top lists honour `--traffic`.
+ * `series`, `categories` and `agents` count all traffic; the four top lists honour `--traffic`.
+ * `agents` keeps only the most common user agents, so `categories` gives the complete count of
+ * bots Cloudflare verified.
  */
 export function buildZoneQuery(input: ZoneQueryInput): ZoneQuery {
   const dimension = seriesDimension(input.range);
@@ -187,6 +198,7 @@ export function buildZoneQuery(input: ZoneQueryInput): ZoneQuery {
     `      ${topPart('countries', 'clientCountryName')}`,
     `      ${topPart('devices', 'clientDeviceType')}`,
     `      ${topPart('browsers', 'userAgentBrowser')}`,
+    `      categories: httpRequestsAdaptiveGroups(limit: ${CATEGORY_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { verifiedBotCategory } }`,
     `      agents: httpRequestsAdaptiveGroups(limit: ${AGENT_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { userAgent verifiedBotCategory } }`,
     '    }',
     '  }',
@@ -284,6 +296,7 @@ export type ZoneRows = {
   countries: Array<Row>;
   devices: Array<Row>;
   browsers: Array<Row>;
+  categories: Array<Row>;
   agents: Array<Row>;
 };
 
@@ -317,6 +330,7 @@ function readZoneRows(data: unknown): ZoneRows {
     countries: read('countries'),
     devices: read('devices'),
     browsers: read('browsers'),
+    categories: read('categories'),
     agents: read('agents'),
   };
 }
@@ -383,32 +397,52 @@ function verifiedGroup(category: string): VisitBotGroup {
   return 'other';
 }
 
-/** Page loads by bots, and the top bot labels. */
+/** Page loads by bots, the top bot labels, and the page loads no bot check reached. */
 export type AgentFold = {
   botViews: number;
   labels: CloudflareAnalyticsBody['bots']['labels'];
+  uncheckedViews: number;
 };
 
 /**
  * Split page loads into humans and bots. A row is a bot when Cloudflare verified it or the
  * shared parser names it; the parser's label wins, so hosted and native labels match.
+ * `agents` holds only the most common user agents: verified bots beyond it come from
+ * `categories` under their category name, and unverified page loads beyond it are unchecked.
  */
 export function foldAgents(zones: ReadonlyArray<ZoneRows>): AgentFold {
   const byLabel = new Map<string, Map<string, number>>();
+  const add = (label: string, group: string, count: number) => {
+    const groups = byLabel.get(label) ?? new Map<string, number>();
+    groups.set(group, (groups.get(group) ?? 0) + count);
+    byLabel.set(label, groups);
+  };
   let botViews = 0;
+  let uncheckedViews = 0;
   for (const zone of zones) {
+    const seen = new Map<string, number>();
     for (const row of zone.agents) {
       const verified = text(row.dimensions.verifiedBotCategory);
+      seen.set(verified, (seen.get(verified) ?? 0) + row.count);
       const parsed = parseUserAgent(text(row.dimensions.userAgent));
       if (!verified && !parsed.botLabel) {
         continue;
       }
       botViews += row.count;
-      const label = parsed.botLabel || verified;
-      const group = parsed.group || verifiedGroup(verified);
-      const groups = byLabel.get(label) ?? new Map<string, number>();
-      groups.set(group, (groups.get(group) ?? 0) + row.count);
-      byLabel.set(label, groups);
+      add(parsed.botLabel || verified, parsed.group || verifiedGroup(verified), row.count);
+    }
+    for (const row of zone.categories) {
+      const category = text(row.dimensions.verifiedBotCategory);
+      const rest = row.count - (seen.get(category) ?? 0);
+      if (rest <= 0) {
+        continue;
+      }
+      if (category) {
+        botViews += rest;
+        add(category, verifiedGroup(category), rest);
+      } else if (zone.agents.length >= AGENT_LIMIT) {
+        uncheckedViews += rest;
+      }
     }
   }
   const labels: CloudflareAnalyticsBody['bots']['labels'] = [];
@@ -436,7 +470,7 @@ export function foldAgents(zones: ReadonlyArray<ZoneRows>): AgentFold {
       views: rest.reduce((sum, label) => sum + label.views, 0),
     });
   }
-  return { botViews, labels: kept };
+  return { botViews, labels: kept, uncheckedViews: Math.round(uncheckedViews) };
 }
 
 /** Merge one top list across zones and keep the biggest entries. */
@@ -584,7 +618,7 @@ export async function readCloudflareAnalytics(
     },
     totals: { views, humanViews: views - botViews, botViews },
     series,
-    bots: { labels: bots.labels },
+    bots: { labels: bots.labels, uncheckedViews: Math.min(views - botViews, bots.uncheckedViews) },
     topPages: foldTop(rows, 'pages', 'clientRequestPath').map(({ value, views: count }) => ({
       path: value,
       views: count,

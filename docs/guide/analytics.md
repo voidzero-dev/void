@@ -104,7 +104,7 @@ What is different from a Void platform:
 - **Page loads only.** A view is a successful `GET` from a visitor that returns HTML. Client-side moves in a Pages app are not counted, and pages prefetched by the browser can count.
 - **No referrers.** Cloudflare does not offer them on every plan, so there is no Referrers list.
 - **Up to 30 days.** Use `--range 24h`, `7d` or `30d`. Cloudflare keeps 31 days, so `90d` is not available.
-- **Bots.** Bots that Cloudflare verifies and bots Void recognizes by user agent are both counted under "AI & bots". In the top lists, `--traffic human` drops only the bots Cloudflare verifies, so other bots can still show there, and `--traffic bots` shows only the bots Cloudflare verifies.
+- **Bots.** Bots that Cloudflare verifies and bots Void recognizes by user agent are both counted under "AI & bots". Void checks only the 1,000 most common user agents for bot names. When page loads come from more user agents than that, a note says how many were not checked; they count as human unless Cloudflare verified them. In the top lists, `--traffic human` drops only the bots Cloudflare verifies, so other bots can still show there, and `--traffic bots` shows only the bots Cloudflare verifies.
 - **No switch.** Cloudflare zone analytics are always on, so `on` and `off` are not available: the command stops with an error.
 
 A browser login (`void cloudflare login`) can read zone analytics. If yours is older and is refused, run `void cloudflare logout`, then `void cloudflare login`. An API token in `CLOUDFLARE_API_TOKEN` needs **Zone → Analytics → Read** and **Zone → Zone → Read** for the app's zones.

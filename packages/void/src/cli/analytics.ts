@@ -98,6 +98,13 @@ export function cloudflareAnalyticsLines(
   for (const entry of body.skipped) {
     lines.push(dim(`Skipped ${cleanLine(entry.host)}: ${cleanLine(entry.reason)}.`));
   }
+  if (body.bots.uncheckedViews > 0) {
+    lines.push(
+      dim(
+        `Note: ≈${number(body.bots.uncheckedViews)} page loads from less common user agents were not checked for bots and count as human.`,
+      ),
+    );
+  }
   lines.push(dim('Note: counts page loads only; numbers are not comparable with Void hosting.'));
   return lines;
 }
