@@ -61,6 +61,32 @@ describe('scanRoutes', () => {
     });
   });
 
+  it('accepts directory middleware with every route file extension', async () => {
+    const guard = 'export default (_c, next) => next();';
+    const extensions = ['ts', 'tsx', 'js', 'jsx', 'mts', 'mjs'];
+    for (const extension of extensions) {
+      createFile(`routes/${extension}/index.ts`);
+      createFile(`routes/${extension}/_middleware.${extension}`, guard);
+    }
+    createFile('routes/both/index.ts');
+    createFile('routes/both/_middleware.ts', guard);
+    createFile('routes/both/_middleware.tsx', guard);
+
+    const { directoryMiddleware } = await scanRoutes(TMP);
+    expect(directoryMiddleware?.chains).toEqual({
+      ...Object.fromEntries(
+        extensions.map((extension) => [
+          `${extension}/index.ts`,
+          [`${extension}/_middleware.${extension}`],
+        ]),
+      ),
+      'both/index.ts': ['both/_middleware.ts'],
+    });
+    expect(directoryMiddleware?.diagnostic).toContain(
+      'routes/both/_middleware.ts, routes/both/_middleware.tsx',
+    );
+  });
+
   it('finds directory middleware only for environment-active file ancestry', async () => {
     createFile('void.config.ts', 'export default { sourceDir: "app" };');
     const guard = 'export default (_c, next) => next();';
@@ -72,7 +98,6 @@ describe('scanRoutes', () => {
       'dev/_middleware.ts',
       'dev/_middleware.mjs',
       '_middleware.dev.ts',
-      '_middleware.tsx',
     ]) {
       createFile(`app/routes/${file}`, guard);
     }

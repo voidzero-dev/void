@@ -264,7 +264,7 @@ Use `c.set()` to share data with downstream handlers. Augment `CloudContextVaria
 
 Put a section guard in `middleware/`. For an admin section, check `c.req.path === '/admin' || c.req.path.startsWith('/admin/')` before allowing the request to proceed. The check must match the route that ultimately serves the request, because configured rewrites run before application middleware. Return 401 when sign-in is required and 403 when a signed-in user lacks permission. The same guard covers document requests, navigation data and action submissions.
 
-You can also share a guard across each affected page's [loader](./pages-routing/loaders.md) and [actions](./pages-routing/actions-and-forms.md), including default and named actions. Prefer this approach for sections that use rewrites. Void warns during development and build if you put `_middleware.ts`, `_middleware.mts`, `_middleware.js`, or `_middleware.mjs` under `pages/`. The file does not protect any pages.
+You can also share a guard across each affected page's [loader](./pages-routing/loaders.md) and [actions](./pages-routing/actions-and-forms.md), including default and named actions. Prefer this approach for sections that use rewrites. Void warns during development and build if you put a `_middleware` file with a `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs` extension under `pages/`. The file does not protect any pages.
 
 Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
 
@@ -283,7 +283,7 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-Use one `_middleware.ts`, `_middleware.mts`, `_middleware.js`, or `_middleware.mjs` per directory with an active route below it. Default-export a callable middleware. Return a response, set `c.res`, or await `next()` once. Rename an existing helper with one of these filenames if you want to keep importing it yourself.
+Use one `_middleware` file per directory with an active route below it. It takes the same extensions as route files: `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs`. Default-export a callable middleware. Return a response, set `c.res`, or await `next()` once. Rename an existing helper with one of these filenames if you want to keep importing it yourself.
 
 After global middleware, Void runs the guards from `routes/` down to the directory containing the selected file. Guards see that file's route params and can edit the response after `await next()`, in reverse order. For example, `routes/admin.ts` and `routes/admin/index.ts` can answer different methods at `/admin`. Only the second uses `routes/admin/_middleware.ts`.
 
