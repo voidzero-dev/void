@@ -48,6 +48,7 @@ export {
   resolveLink,
   getResolvedLinkStatus,
   matchResolvedLink,
+  navigationPendingPath,
   type BaseLinkProps,
   type LinkActiveAttributes,
   type LinkActiveMatch,
