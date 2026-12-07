@@ -13,6 +13,8 @@ Hono `Context` pre-typed with [`CloudEnv`](#cloudenv). This is the type of the `
 import type { CloudContext } from 'void';
 ```
 
+After [validator middleware](../../integrations/hono.md#third-party-middleware), the handler's `c` is a `CloudContext<{ out: { json: ... } }>`. The type argument is Hono's input type, which types `c.req.valid()`.
+
 ## `CloudEnv` {#cloudenv}
 
 Hono environment type for Void workers. Extends Hono's `Env` with Cloudflare bindings and context variables.
