@@ -207,13 +207,20 @@ describe('project workers.dev ingress cleanup', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(projectIngressCleanup(bindings, project)).toBeNull();
   });
-  it('deletes the Worker its bindings prove is this project, then its alias', async () => {
-    const calls = provider(owned);
-    const bindings = env();
-    await deleteProjectIngress(bindings, projectIngressCleanup(bindings, project)!);
-    expect(calls).toEqual([`GET ${url}/settings`, `DELETE ${url}`]);
-    expect(bindings.ROUTING.delete).toHaveBeenCalledWith(aliasKey);
-  });
+  it.each([{}, { entrypoint: 'default', environment: 'production' }])(
+    'deletes the Worker on the default dispatch target (%o), then its alias',
+    async (destination) => {
+      const calls = provider(
+        owned.map((binding) =>
+          binding.type === 'service' ? { ...binding, ...destination } : binding,
+        ),
+      );
+      const bindings = env();
+      await deleteProjectIngress(bindings, projectIngressCleanup(bindings, project)!);
+      expect(calls).toEqual([`GET ${url}/settings`, `DELETE ${url}`]);
+      expect(bindings.ROUTING.delete).toHaveBeenCalledWith(aliasKey);
+    },
+  );
   it('counts a missing Worker, or one gone before its DELETE, as deleted', async () => {
     const bindings = env();
     const target = projectIngressCleanup(bindings, project)!;
@@ -244,13 +251,18 @@ describe('project workers.dev ingress cleanup', () => {
       owned.map((binding) =>
         binding.name === 'PLATFORM_DISPATCH' ? { ...binding, service: 'other-dispatch' } : binding,
       ),
+      ...[{ entrypoint: 'PreviewDispatcher' }, { environment: 'staging' }].map((destination) =>
+        owned.map((binding) =>
+          binding.name === 'PLATFORM_DISPATCH' ? { ...binding, ...destination } : binding,
+        ),
+      ),
       [],
     ]) {
       const calls = provider(foreign);
       await deleteProjectIngress(bindings, target);
       expect(calls).toEqual([`GET ${url}/settings`]);
     }
-    expect(warn).toHaveBeenCalledTimes(5);
+    expect(warn).toHaveBeenCalledTimes(7);
   });
   it('fails so the cleanup job retries when Cloudflare refuses the DELETE', async () => {
     provider(owned, 500);

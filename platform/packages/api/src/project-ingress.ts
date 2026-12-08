@@ -1,4 +1,6 @@
 import {
+  matchesPlatformProjectIngressBindings,
+  platformProjectIngressBindings,
   platformProjectIngressName,
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
@@ -12,31 +14,6 @@ import { cfFetch, CF_API_BASE, CloudflareApiError } from './provisioning/cloudfl
 
 /** All application policy remains in the shared dispatcher, including suspension and maintenance. */
 export const PROJECT_INGRESS_SOURCE = PLATFORM_PROJECT_INGRESS_SOURCE;
-
-function ingressBindings(
-  projectId: string,
-  installationId: string,
-  hostname: string,
-  dispatchWorker: string,
-) {
-  return [
-    { type: 'plain_text', name: 'VOID_APP_HOSTNAME', text: hostname },
-    { type: 'plain_text', name: 'VOID_PROJECT_ID', text: projectId },
-    { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: installationId },
-    { type: 'service', name: 'PLATFORM_DISPATCH', service: dispatchWorker },
-  ];
-}
-
-function hasIngressBindings(
-  actual: ReadonlyArray<Record<string, unknown>>,
-  expected: ReturnType<typeof ingressBindings>,
-): boolean {
-  return expected.every((binding) =>
-    actual.some((current) =>
-      Object.entries(binding).every(([key, value]) => current[key] === value),
-    ),
-  );
-}
 
 export async function ensureProjectIngress(
   env: ApiEnv['Bindings'],
@@ -58,7 +35,12 @@ export async function ensureProjectIngress(
     return;
   }
   const url = `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/scripts/${name}`;
-  const bindings = ingressBindings(project.id, installationId, hostname, env.DISPATCH_WORKER_NAME);
+  const bindings = platformProjectIngressBindings(
+    project.id,
+    installationId,
+    hostname,
+    env.DISPATCH_WORKER_NAME,
+  );
   let exists = false;
   try {
     const settings = await cfFetch<{ bindings: Array<Record<string, unknown>> }>(
@@ -66,7 +48,7 @@ export async function ensureProjectIngress(
       env.CF_API_TOKEN,
     );
     exists = true;
-    if (!hasIngressBindings(settings.bindings, bindings)) {
+    if (!matchesPlatformProjectIngressBindings(settings.bindings, bindings)) {
       throw new Error(
         `Refusing to replace workers.dev ingress ${name}: ownership or bindings differ.`,
       );
@@ -208,9 +190,9 @@ export async function deleteProjectIngress(
     }
     const hostname = `${ingress.name}.${workersDev.subdomain}.workers.dev`;
     if (
-      hasIngressBindings(
+      matchesPlatformProjectIngressBindings(
         bindings,
-        ingressBindings(
+        platformProjectIngressBindings(
           ingress.projectId,
           ingress.installationId,
           hostname,

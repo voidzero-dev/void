@@ -1164,6 +1164,20 @@ describe('platform Cloudflare client', () => {
     ]);
   });
 
+  it('preserves the destination of an ingress service binding', async () => {
+    const binding = {
+      type: 'service',
+      name: 'PLATFORM_DISPATCH',
+      service: 'dispatch',
+      environment: 'staging',
+      entrypoint: 'PreviewDispatcher',
+    };
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async () => Response.json({ success: true, result: { bindings: [binding] } }),
+    });
+    await expect(client.getWorkerBindings('account', 'ingress')).resolves.toEqual([binding]);
+  });
+
   it('checks the class on the API Worker even when a different Worker binds a class with the same name', async () => {
     const client = new PlatformCloudflareClient('token', {
       fetcher: async () =>

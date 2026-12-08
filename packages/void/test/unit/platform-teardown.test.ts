@@ -1336,6 +1336,28 @@ describe('uninstall --purge-resources', () => {
       expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
     });
 
+    it.each([{ entrypoint: 'PreviewDispatcher' }, { environment: 'staging' }])(
+      'keeps a forwarder with a changed dispatch destination (%o)',
+      async (destination) => {
+        const manifest = installedManifest({ workersDev: true });
+        persistInstallation(manifest, directories);
+        const fake = cloudflare(manifest);
+        deletableIngress(fake);
+        leakIngress(
+          fake,
+          owned,
+          ingressBindings(owned).map((binding) =>
+            binding.type === 'service' ? { ...binding, ...destination } : binding,
+          ),
+        );
+        await expect(
+          uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies()),
+        ).rejects.toThrow();
+        expect(fake.live.foreignWorkers.has(owned)).toBe(true);
+        expect(deletes(fake)).not.toContain(`DELETE worker ${owned}`);
+      },
+    );
+
     it('keeps a Worker whose name or bindings do not match a project ingress', async () => {
       const manifest = installedManifest({ workersDev: true });
       persistInstallation(manifest, directories);

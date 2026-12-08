@@ -1,5 +1,7 @@
 import {
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
+  matchesPlatformProjectIngressBindings,
+  platformProjectIngressBindings,
   platformProjectIngressPrefix,
   recordInstallationResource,
   recordInstallationStep,
@@ -116,21 +118,23 @@ function isInstallationProjectIngress(
   name: string,
   bindings: ReadonlyArray<CloudflareWorkerBinding>,
 ): boolean {
-  const text = (key: string) =>
-    bindings.find((binding) => binding.type === 'plain_text' && binding.name === key)?.text;
-  const projectId = text('VOID_PROJECT_ID') ?? '';
+  const projectId = bindings.find(
+    (binding) => binding.type === 'plain_text' && binding.name === 'VOID_PROJECT_ID',
+  )?.text;
   return (
     name.startsWith(platformProjectIngressPrefix(workersDev)) &&
-    text('PLATFORM_INSTALLATION_ID') === workersDev.installationId &&
+    typeof projectId === 'string' &&
     projectId.startsWith('proj_') &&
     projectId.length > 'proj_'.length &&
     name.endsWith(`-${projectId.slice('proj_'.length)}`) &&
-    text('VOID_APP_HOSTNAME') === `${name}.${workersDev.subdomain}.workers.dev` &&
-    bindings.some(
-      (binding) =>
-        binding.type === 'service' &&
-        binding.name === 'PLATFORM_DISPATCH' &&
-        binding.service === manifest.deployment.resources.dispatchWorker,
+    matchesPlatformProjectIngressBindings(
+      bindings,
+      platformProjectIngressBindings(
+        projectId,
+        workersDev.installationId,
+        `${name}.${workersDev.subdomain}.workers.dev`,
+        manifest.deployment.resources.dispatchWorker,
+      ),
     )
   );
 }

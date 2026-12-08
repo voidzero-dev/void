@@ -190,6 +190,8 @@ export type CloudflareWorkerBinding = Readonly<{
   name: string;
   text?: string;
   service?: string;
+  environment?: string;
+  entrypoint?: string;
 }>;
 export type CloudflareQueueConsumer = Readonly<{
   id: string;
@@ -1289,7 +1291,7 @@ export class PlatformCloudflareClient {
     accountId: string,
     workerName: string,
   ): Promise<ReadonlyArray<CloudflareWorkerBinding> | null> {
-    let settings: { bindings?: ReadonlyArray<Record<string, unknown>> };
+    let settings: { bindings?: ReadonlyArray<CloudflareWorkerBinding> };
     try {
       settings = await this.request(
         `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`,
@@ -1300,18 +1302,7 @@ export class PlatformCloudflareClient {
       }
       throw error;
     }
-    return (settings.bindings ?? []).flatMap((binding) =>
-      typeof binding.type === 'string' && typeof binding.name === 'string'
-        ? [
-            {
-              type: binding.type,
-              name: binding.name,
-              ...(typeof binding.text === 'string' ? { text: binding.text } : {}),
-              ...(typeof binding.service === 'string' ? { service: binding.service } : {}),
-            },
-          ]
-        : [],
-    );
+    return settings.bindings ?? [];
   }
 
   /**
