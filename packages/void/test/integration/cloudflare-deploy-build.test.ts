@@ -59,12 +59,19 @@ const OVERLAY_WRANGLER = {
 type ExpectedPayload = Parameters<typeof verifyGeneratedDeployConfig>[1];
 
 let pristineEmitted: Record<string, unknown> = {};
+let worker: string;
 let expectedPayload: ExpectedPayload;
 
 describe('playground/kitchen-sink --platform cloudflare real-build deploy guard', () => {
   beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
     pg = playground.root;
+    writeFileSync(
+      join(pg, 'crons/weekdays.ts'),
+      `import { schedule } from 'void';
+export const cron = schedule({ minute: 30, hour: 9, dayOfWeek: ['mon', 'tue', 'wed', 'thu', 'fri'] });
+export default () => console.log(cron);`,
+    );
     const typedPath = join(pg, 'void.config.ts');
     // A normal deploy syncs the inferred Sandbox before Vite resolves its config.
     // Exercise that existing entry, rather than only the initially empty config.
@@ -122,6 +129,10 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     pristineEmitted = JSON.parse(
       readFileSync(join(pg, 'dist', 'ssr', 'wrangler.json'), 'utf8'),
     ) as Record<string, unknown>;
+    worker = readdirSync(join(pg, 'dist', 'ssr'), { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.js'))
+      .map((file) => readFileSync(join(pg, 'dist', 'ssr', file), 'utf8'))
+      .join('\n');
   });
 
   afterAll(() => {
@@ -159,7 +170,7 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
       expect.objectContaining({ name: 'void-sandbox-v1', class_name: 'SandboxV1' }),
     );
     expect(pristineEmitted.ai).toEqual({ binding: 'AI' });
-    expect(pristineEmitted.triggers).toEqual({ crons: ['* * * * *'] });
+    expect(pristineEmitted.triggers).toEqual({ crons: ['* * * * *', '30 9 * * MON-FRI'] });
     const queues = pristineEmitted.queues as {
       producers: Array<{ queue: string }>;
       consumers: Array<{ queue: string }>;
@@ -173,11 +184,12 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
     );
   });
 
+  it('builds the job with a cron literal and no runtime formatter', () => {
+    expect(worker).toContain('30 9 * * MON-FRI');
+    expect(worker).not.toContain('Schedule object must specify at least one field');
+  });
+
   it('routes the Worker-scoped queue name to its handler by exact match', () => {
-    const worker = readdirSync(join(pg, 'dist', 'ssr'), { recursive: true, encoding: 'utf8' })
-      .filter((file) => file.endsWith('.js'))
-      .map((file) => readFileSync(join(pg, 'dist', 'ssr', file), 'utf8'))
-      .join('\n');
     const queueIndex = worker.match(
       new RegExp(String.raw`(?<![\w$])([\w$]+)\s*=\s*\{\s*"${WORKER_NAME}-demo-queue":\s*0\b`),
     )?.[1];

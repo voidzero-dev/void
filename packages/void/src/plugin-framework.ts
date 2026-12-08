@@ -15,6 +15,7 @@ import {
 } from './cli/wrangler.ts';
 import type { readConfig } from './config.ts';
 import { getDatabaseCasing } from './config.ts';
+import { cronSchedulePlugin } from './crons/plugin.ts';
 import { findDependencyClosure, findVoidDependentPackages } from './installed-packages.ts';
 import type { resolveLocalD1Target } from './local-d1.ts';
 import { voidLog } from './log.ts';
@@ -533,6 +534,7 @@ ${wrapped}
       : undefined;
 
   return [
+    cronSchedulePlugin(application.paths.cronsDir),
     devTriggerSecretGuardPlugin(),
     createCloudflareBuiltinsExternalPlugin(),
     wranglerCompatPlugin,

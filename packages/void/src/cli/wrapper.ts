@@ -16,6 +16,7 @@ import { build } from 'vite';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { getDatabaseDialect, readConfig } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
+import { cronSchedulePlugin } from '../crons/plugin.ts';
 import type { MigrationPlanBundle } from '../migrations/plan.ts';
 import { voidDbBundlerPlugin } from '../plugin-drizzle.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -127,7 +128,8 @@ export async function generateWrapper(
     const tmpDir = join(root, '.void', 'handlers');
     mkdirSync(tmpDir, { recursive: true });
     const config = readConfig(root);
-    const handlersSource = generateHandlersSource(root, features, getDatabaseDialect(config));
+    const paths = readProjectPaths(root);
+    const handlersSource = generateHandlersSource(paths, features, getDatabaseDialect(config));
     const handlersEntry = join(tmpDir, 'handlers.ts');
     writeFileSync(handlersEntry, handlersSource);
 
@@ -138,6 +140,7 @@ export async function generateWrapper(
       // This focused build does not run voidPlugin(), so give it the app's `void/db` and
       // `@schema`. A PostgreSQL or MySQL driver comes prebuilt for workerd.
       plugins: [
+        cronSchedulePlugin(paths.cronsDir),
         voidDbBundlerPlugin(root, {
           config,
           sqlDriver: (dialect, entry) =>
@@ -792,12 +795,12 @@ function generateWrapperSource(
 }
 
 function generateHandlersSource(
-  root: string,
+  paths: ReturnType<typeof readProjectPaths>,
   features: WrapperFeatures,
   dialect: DatabaseDialect,
 ): string {
   const lines: Array<string> = [];
-  const paths = readProjectPaths(root);
+  const { root } = paths;
   // PostgreSQL and MySQL jobs run each event in Void's request scope, as a Void app's do, so
   // void/db keeps one pool for the event instead of opening one for each query. D1 jobs keep
   // their reads on the primary: in a request scope, void/db reads D1 through a replica-capable

@@ -65,6 +65,31 @@ describe('schedule()', () => {
 });
 
 describe('scanJobsSync with schedule()', () => {
+  it('resolves named and namespace imports from the public Void entries', () => {
+    const dir = createCronsDir({
+      'alias.ts': `import { schedule as at } from 'void';
+        export const cron = at({ hour: 17, minute: 0 });`,
+      'namespace.ts': `import * as jobs from 'void/handler';
+        export const cron = [jobs.schedule({ minute: 30 }), '0 17 * * *'];`,
+    });
+    expect(scanJobsSync(dir).map((job) => job.crons)).toEqual([
+      ['0 17 * * *'],
+      ['30 * * * *', '0 17 * * *'],
+    ]);
+  });
+
+  it.each([
+    "const schedule = () => '0 17 * * *';",
+    "import { schedule } from './other';",
+    "import { type schedule } from 'void';",
+    "import type { schedule } from 'void';",
+  ])('rejects calls without a Void schedule value import: %s', (binding) => {
+    const dir = createCronsDir({
+      'daily.ts': `${binding}\nexport const cron = schedule({ minute: 30 });`,
+    });
+    expect(() => scanJobsSync(dir)).toThrow(/daily\.ts/);
+  });
+
   it('compiles structured schedule exports at scan time without executing the module', () => {
     const dir = createCronsDir({
       'weekdays.ts': `import { defineScheduled, schedule } from 'void';

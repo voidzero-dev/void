@@ -1,18 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'pathslash';
+import { parseSync } from 'vite';
 import {
+  asAstProgram,
   isCallExpression,
   isIdentifier,
+  isMemberExpression,
   isObjectExpression,
   moduleExportName,
 } from '../shared/ast.ts';
-import type { AstNode, AstProperty } from '../shared/ast.ts';
+import type { AstCallExpression, AstNode, AstProperty } from '../shared/ast.ts';
 import { listConventionFiles } from '../shared/convention-files.ts';
-import {
-  readStaticExports,
-  staticLiteral,
-  unwrapStaticExpression,
-} from '../shared/static-exports.ts';
+import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
 import { formatCronSchedule } from './schedule.ts';
 import type { StaticFieldValue } from './schedule.ts';
 
@@ -21,7 +20,7 @@ export type JobDefinition = {
   filePath: string;
   /** Deterministic job name (path without extension) */
   name: string;
-  /** Cron expressions from `export const cron = "..."` or `export const cron = ["...", "..."]` */
+  /** Compiled cron expressions from the job's `cron` export. */
   crons: Array<string>;
 };
 
@@ -79,10 +78,41 @@ function readStaticJsonValue(node: AstNode | null | undefined, filePath: string)
   );
 }
 
-function readScheduleCall(node: AstNode, filePath: string): Array<string> {
-  if (!isCallExpression(node) || !isIdentifier(node.callee) || node.callee.name !== 'schedule') {
+type StaticImports = ReturnType<typeof parseSync>['module']['staticImports'];
+
+function isVoidSchedule(callee: AstNode | undefined, imports: StaticImports): boolean {
+  const namespace = isMemberExpression(callee);
+  if (
+    namespace &&
+    (callee.computed ? staticLiteral(callee.property) : moduleExportName(callee.property)) !==
+      'schedule'
+  ) {
+    return false;
+  }
+  const local = namespace ? callee.object : callee;
+  return (
+    isIdentifier(local) &&
+    imports.some(
+      ({ moduleRequest, entries }) =>
+        (moduleRequest.value === 'void' || moduleRequest.value === 'void/handler') &&
+        entries.some(
+          ({ isType, importName, localName }) =>
+            !isType &&
+            localName.value === local.name &&
+            (namespace ? importName.kind === 'NamespaceObject' : importName.name === 'schedule'),
+        ),
+    )
+  );
+}
+
+function readScheduleCall(
+  node: AstCallExpression,
+  filePath: string,
+  imports: StaticImports,
+): string | Array<string> {
+  if (!isVoidSchedule(node.callee, imports)) {
     throw new Error(
-      `cron: Invalid job file '${filePath}'. Cron expression must be a nonempty string literal or schedule(...) call.`,
+      `cron: Invalid job file '${filePath}'. Import schedule from 'void' or 'void/handler', or use a cron string literal.`,
     );
   }
   const args = node.arguments ?? [];
@@ -102,20 +132,20 @@ function readScheduleCall(node: AstNode, filePath: string): Array<string> {
     }
     return elements.map((element) => formatCronSchedule(readStaticJsonValue(element, filePath)));
   }
-  return [formatCronSchedule(readStaticJsonValue(arg, filePath))];
+  return formatCronSchedule(readStaticJsonValue(arg, filePath));
 }
 
-function extractCronExpressions(source: string, filePath: string): Array<string> {
+export function readCronExport(
+  source: string,
+  filePath: string,
+  onSchedule?: (call: AstCallExpression, value: string | Array<string>) => void,
+): Array<string> | undefined {
+  const parsed = parseSync(filePath, source);
   const initializer = unwrapStaticExpression(
-    readStaticExports(filePath, source, new Set(['cron'])).initializers.get('cron'),
+    staticExports(asAstProgram(parsed.program), new Set(['cron'])).initializers.get('cron'),
   );
   if (!initializer) {
-    throw new Error(
-      `cron: Invalid job file '${filePath}'. Add \`export const cron = "<schedule>"\`.`,
-    );
-  }
-  if (isCallExpression(initializer)) {
-    return readScheduleCall(initializer, filePath);
+    return;
   }
   const values =
     initializer.type === 'ArrayExpression'
@@ -132,7 +162,9 @@ function extractCronExpressions(source: string, filePath: string): Array<string>
       );
     }
     if (isCallExpression(unwrapped)) {
-      return readScheduleCall(unwrapped, filePath);
+      const compiled = readScheduleCall(unwrapped, filePath, parsed.module.staticImports);
+      onSchedule?.(unwrapped, compiled);
+      return compiled;
     }
     const cron = staticLiteral(unwrapped);
     if (typeof cron !== 'string' || !cron.trim()) {
@@ -149,10 +181,16 @@ export function scanJobsSync(cronsDir: string): Array<JobDefinition> {
     .sort((leftFilePath, rightFilePath) => leftFilePath.localeCompare(rightFilePath))
     .map((filePath) => {
       const source = readFileSync(join(cronsDir, filePath), 'utf8');
+      const crons = readCronExport(source, filePath);
+      if (!crons) {
+        throw new Error(
+          `cron: Invalid job file '${filePath}'. Add \`export const cron = "<schedule>"\`.`,
+        );
+      }
       return {
         filePath,
         name: extractJobName(filePath),
-        crons: extractCronExpressions(source, filePath),
+        crons,
       };
     });
 }

@@ -13,7 +13,7 @@ Create files in `crons/**/*.ts` (`.mts`, `.js`, `.mjs` also supported).
 
 Each job file must export:
 
-- `export const cron = "<expression>"` (or an array of expressions)
+- a `cron` export with a cron string, an array of expressions, or a structured `schedule()`
 - a default handler (recommended: wrapped with `defineScheduled`)
 
 Example:
@@ -26,6 +26,21 @@ export const cron = '0 * * * *';
 
 export default defineScheduled(async (controller, env) => {
   await env.KV.put('jobs:last-heartbeat', controller.scheduledTime.toString());
+});
+```
+
+### Structured schedules (experimental)
+
+Import `schedule` from `void` to write a schedule with named fields. Write the values directly in the `cron` export. Times are in UTC and omitted fields match every value.
+
+```ts
+import { schedule } from 'void';
+
+// At 09:30 UTC, Monday through Friday
+export const cron = schedule({
+  hour: 9,
+  minute: 30,
+  dayOfWeek: ['mon', 'tue', 'wed', 'thu', 'fri'],
 });
 ```
 

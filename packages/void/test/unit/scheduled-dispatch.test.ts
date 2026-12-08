@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -122,6 +122,43 @@ it('authenticates framework cron HTTP requests while leaving native events usabl
     expect((await worker.fetch(request(token), { ...bindings, calls }, {})).status).toBe(200);
   }
   expect(calls).toHaveLength(3);
+});
+
+it('compiles only the Void schedule calls in the cron export of a framework job', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'void-cron-compile-'));
+  roots.push(root);
+  mkdirSync(join(root, 'crons'));
+  writeFileSync(join(root, 'index.mjs'), 'export default {};');
+  writeFileSync(
+    join(root, 'crons/job.mjs'),
+    `import { schedule } from 'void';
+// 📅
+export const cron = [schedule({ minute: 30 }), schedule([{ hour: 17, minute: 0 }])];
+export default (_controller, env) => {
+  const schedule = () => 'local';
+  env.calls.push(cron, schedule());
+};`,
+  );
+  const crons = ['30 * * * *', '0 17 * * *'];
+  await generateWrapper(root, 'index.mjs', root, {
+    queues: [],
+    crons: [{ name: 'job', filePath: 'job.mjs', crons }],
+  });
+  expect(readFileSync(join(root, '__void_handlers.mjs'), 'utf8')).not.toContain(
+    'Schedule object must specify at least one field',
+  );
+  const { default: worker } = (await import(pathToFileURL(join(root, 'index.mjs')).href)) as {
+    default: {
+      scheduled(
+        controller: { cron: string },
+        env: { calls: Array<unknown> },
+        ctx: Record<string, never>,
+      ): Promise<void>;
+    };
+  };
+  const calls: Array<unknown> = [];
+  await worker.scheduled({ cron: crons[0] }, { calls }, {});
+  expect(calls).toEqual([[crons[0], [crons[1]]], 'local']);
 });
 
 it.each(['native', 'framework'])(

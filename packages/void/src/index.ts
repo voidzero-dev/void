@@ -31,6 +31,7 @@ import {
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
+import { cronSchedulePlugin } from './crons/plugin.ts';
 import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
@@ -955,6 +956,7 @@ export function voidPlugin(options?: {
         : undefined;
 
     return [
+      cronSchedulePlugin(paths.cronsDir),
       createCloudflareBuiltinsExternalPlugin(),
       createBareVoidRedirectPlugin(),
       createWorkerEnvironmentSanitizerPlugin([
@@ -1084,6 +1086,7 @@ export function voidPlugin(options?: {
     }
 
     return [
+      cronSchedulePlugin(paths.cronsDir),
       devTriggerSecretGuardPlugin(),
       restartPlugin(),
       envPlugin,
@@ -1234,6 +1237,7 @@ export function voidPlugin(options?: {
   });
 
   return [
+    cronSchedulePlugin(paths.cronsDir),
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),
