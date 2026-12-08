@@ -1,0 +1,472 @@
+import { isRecord } from '@void/deploy-core';
+import type { PrerenderBrowserCache } from './prerender-browser-cache.ts';
+import type { PrerenderThrottleController } from './prerender-render.ts';
+import { cfAccessHeaders } from './shared/cf-access.ts';
+
+export const DEFAULT_CLOUDFLARE_API_BASE_URL = 'https://api.cloudflare.com/client/v4';
+export const BROWSER_SHIM_WORKER_NAME = '__void_browser_shim';
+export const BROWSER_SHIM_ENTRYPOINT = 'BrowserRunShim';
+
+const DEFAULT_RATE_LIMIT_WAIT_MS = 10_000;
+const MIN_RATE_LIMIT_WAIT_MS = 1000;
+const MAX_RATE_LIMIT_WAIT_MS = 65_000;
+const RATE_LIMIT_JITTER_MS = 250;
+const DEFAULT_MAX_RATE_LIMIT_RETRIES = 6;
+
+export type PrerenderBrowserBackend =
+  | {
+      kind: 'cloudflare';
+      accountId: string;
+      apiToken: string;
+      apiBaseUrl?: string;
+      authType?: 'oauth' | 'api_token';
+    }
+  | {
+      kind: 'void-proxy';
+      proxyUrl: string;
+      token: string;
+      projectId: string;
+      accessEnv?: Record<string, unknown>;
+    }
+  | {
+      kind: 'local';
+    };
+
+export type BrowserHostBridgeOptions = {
+  backend: PrerenderBrowserBackend;
+  cache?: PrerenderBrowserCache;
+  throttle?: PrerenderThrottleController;
+  onWarning?: (message: string) => void;
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  maxRateLimitRetries?: number;
+};
+
+function cacheBackendKey(backend: PrerenderBrowserBackend): string {
+  switch (backend.kind) {
+    case 'cloudflare':
+      return 'remote-cloudflare';
+    case 'void-proxy':
+      return 'remote-void';
+    case 'local':
+      return 'local-chromium';
+  }
+}
+
+export type CloudflareBrowserRestRequest = {
+  url: string;
+  body: Record<string, unknown>;
+};
+
+export type PrerenderBrowserBridgeStats = {
+  cacheHits: number;
+  cacheMisses: number;
+  rateLimitRetries: number;
+};
+
+export type PrerenderBrowserHostHandler = {
+  handle: (request: Request) => Promise<Response>;
+  stats: PrerenderBrowserBridgeStats;
+};
+
+/**
+ * Build the Cloudflare Browser Rendering REST API URL and body from Quick Action
+ * arguments, lifting `cacheTTL` and `browser` to query parameters as required
+ * by `POST /accounts/{accountId}/browser-rendering/{action}`.
+ */
+export function buildCloudflareBrowserRestRequest(
+  accountId: string,
+  action: string,
+  options: Record<string, unknown>,
+  apiBaseUrl: string = DEFAULT_CLOUDFLARE_API_BASE_URL,
+): CloudflareBrowserRestRequest {
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  const url = new URL(
+    `${base}/accounts/${encodeURIComponent(accountId)}/browser-rendering/${encodeURIComponent(action)}`,
+  );
+  const body: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (key === 'cacheTTL' || key === 'browser') {
+      url.searchParams.set(key, String(value));
+    } else {
+      body[key] = value;
+    }
+  }
+  return { url: url.toString(), body };
+}
+
+function browserJsonError(status: number, message: string): Response {
+  return Response.json({ success: false, errors: [{ message }] }, { status });
+}
+
+function isMonthlyQuotaError(body: unknown): boolean {
+  if (!isRecord(body)) {
+    return false;
+  }
+  if (body.code === 'usage_limit' && body.reason === 'monthly_quota') {
+    return true;
+  }
+  if (Array.isArray(body.errors)) {
+    for (const item of body.errors) {
+      if (
+        isRecord(item) &&
+        typeof item.message === 'string' &&
+        /\b(?:daily|monthly)\s+(?:quota|limit)\b/i.test(item.message)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function computeRateLimitWaitMs(response: Response, body: unknown, nowMs: number): number {
+  if (isRecord(body) && typeof body.retryAt === 'string') {
+    const targetMs = Date.parse(body.retryAt);
+    if (Number.isFinite(targetMs)) {
+      const delta = targetMs - nowMs + RATE_LIMIT_JITTER_MS;
+      return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(MIN_RATE_LIMIT_WAIT_MS, delta));
+    }
+  }
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) {
+    const trimmed = retryAfter.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const delta = Number(trimmed) * 1000 + RATE_LIMIT_JITTER_MS;
+      return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(MIN_RATE_LIMIT_WAIT_MS, delta));
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate)) {
+      const delta = parsedDate - nowMs + RATE_LIMIT_JITTER_MS;
+      return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(MIN_RATE_LIMIT_WAIT_MS, delta));
+    }
+  }
+  return DEFAULT_RATE_LIMIT_WAIT_MS;
+}
+
+/**
+ * Create the tiny Miniflare `WorkerEntrypoint` module that exposes `.quickAction()`
+ * on the app Worker's `BROWSER` binding and delegates to the Node host handler.
+ */
+export function createBrowserShimWorkerScript(hasLocalBrowser: boolean): string {
+  if (!hasLocalBrowser) {
+    return [
+      'import { WorkerEntrypoint } from "cloudflare:workers";',
+      'export class BrowserRunShim extends WorkerEntrypoint {',
+      '  async quickAction(action, options) {',
+      '    return this.env.HOST.fetch("http://void-browser-host/quick-action", {',
+      '      method: "POST",',
+      '      headers: { "content-type": "application/json" },',
+      '      body: JSON.stringify({ action, options }),',
+      '    });',
+      '  }',
+      '  async fetch() {',
+      '    return Response.json(',
+      '      {',
+      '        success: false,',
+      '        errors: [{',
+      '          message:',
+      '            "Browser Sessions (Puppeteer/Playwright) are not available during remote Browser Run prerendering. Use quickAction() / void/image, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.",',
+      '        }],',
+      '      },',
+      '      { status: 501 },',
+      '    );',
+      '  }',
+      '}',
+      'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
+    ].join('\n');
+  }
+
+  return [
+    'import { WorkerEntrypoint } from "cloudflare:workers";',
+    'export class BrowserRunShim extends WorkerEntrypoint {',
+    '  async quickAction(action, options) {',
+    '    const cached = await this.env.HOST.fetch("http://void-browser-host/cache-get", {',
+    '      method: "POST",',
+    '      headers: { "content-type": "application/json" },',
+    '      body: JSON.stringify({ action, options }),',
+    '    });',
+    '    if (cached.status === 200) {',
+    '      return cached;',
+    '    }',
+    '    const response = await this.env.LOCAL_BROWSER.quickAction(action, options);',
+    '    if (response.ok) {',
+    '      const bytes = new Uint8Array(await response.arrayBuffer());',
+    '      const contentType = response.headers.get("content-type") ?? "";',
+    '      const metaBytes = new TextEncoder().encode(JSON.stringify({ action, options, contentType }));',
+    '      const framed = new Uint8Array(4 + metaBytes.byteLength + bytes.byteLength);',
+    '      new DataView(framed.buffer).setUint32(0, metaBytes.byteLength, false);',
+    '      framed.set(metaBytes, 4);',
+    '      framed.set(bytes, 4 + metaBytes.byteLength);',
+    '      await this.env.HOST.fetch("http://void-browser-host/cache-set", {',
+    '        method: "POST",',
+    '        headers: { "content-type": "application/octet-stream" },',
+    '        body: framed,',
+    '      }).catch(() => {});',
+    '      return new Response(bytes, { status: response.status, headers: response.headers });',
+    '    }',
+    '    return response;',
+    '  }',
+    '  async fetch(request) {',
+    '    return this.env.LOCAL_BROWSER.fetch(request);',
+    '  }',
+    '}',
+    'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
+  ].join('\n');
+}
+
+/**
+ * Host-side handler backing `BrowserRunShim` inside Miniflare prerendering.
+ * Handles cross-build disk caching, direct Cloudflare Browser Rendering REST API
+ * calls, Void Platform Proxy `/browser/quick-action` calls, and adaptive `429`
+ * rate-limit throttling.
+ */
+export function createPrerenderBrowserHostHandler(
+  options: BrowserHostBridgeOptions,
+): PrerenderBrowserHostHandler {
+  const { backend, cache, throttle, onWarning } = options;
+  const fetchImpl = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
+  const sleep =
+    options.sleep ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      }));
+  const now = options.now ?? (() => Date.now());
+  const maxRetries = options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES;
+  const backendKey = cacheBackendKey(backend);
+  const stats = { cacheHits: 0, cacheMisses: 0, rateLimitRetries: 0 };
+
+  let warnedRateLimit = false;
+  // Once a 429 triggers throttling, serialize remote calls so any already-in-flight
+  // workers don't wake up simultaneously and burst into another 429.
+  let serialChain: Promise<void> = Promise.resolve();
+
+  async function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = serialChain;
+    let release!: () => void;
+    serialChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  async function invokeRemoteOnce(
+    action: string,
+    actionOptions: Record<string, unknown>,
+  ): Promise<Response> {
+    if (backend.kind === 'cloudflare') {
+      const { url, body } = buildCloudflareBrowserRestRequest(
+        backend.accountId,
+        action,
+        actionOptions,
+        backend.apiBaseUrl,
+      );
+      const response = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${backend.apiToken}`,
+        },
+        body: JSON.stringify(body),
+      });
+      if (response.status === 403) {
+        await response.body?.cancel().catch(() => {});
+        const hint =
+          backend.authType === 'oauth'
+            ? 'Your Cloudflare session lacks Browser Rendering permission. Run `void cloudflare login` again, or set CLOUDFLARE_API_TOKEN with Account → Browser Rendering: Edit, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.'
+            : 'CLOUDFLARE_API_TOKEN is missing Account → Browser Rendering: Edit permission. Add that permission to the token, run `void cloudflare login`, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.';
+        return browserJsonError(403, hint);
+      }
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => {});
+        return browserJsonError(
+          401,
+          'Cloudflare authentication failed for remote Browser Run (HTTP 401). Run `void cloudflare login`, check CLOUDFLARE_API_TOKEN, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.',
+        );
+      }
+      return response;
+    }
+
+    if (backend.kind === 'void-proxy') {
+      const endpoint = `${backend.proxyUrl.replace(/\/+$/, '')}/browser/quick-action`;
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${backend.token}`,
+          ...cfAccessHeaders(backend.accessEnv ?? {}, endpoint),
+        },
+        body: JSON.stringify({
+          projectId: backend.projectId,
+          action,
+          options: actionOptions,
+        }),
+      });
+      if (response.status === 404 || response.status === 405) {
+        await response.body?.cancel().catch(() => {});
+        return browserJsonError(
+          501,
+          'The connected Void platform does not support remote Browser Run prerendering yet (`POST /browser/quick-action` returned ' +
+            `HTTP ${response.status}). Upgrade your Void platform installation, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.`,
+        );
+      }
+      return response;
+    }
+
+    return browserJsonError(500, 'Local Browser Run backend cannot handle /quick-action directly.');
+  }
+
+  async function invokeRemoteWithRetry(
+    action: string,
+    actionOptions: Record<string, unknown>,
+  ): Promise<Response> {
+    let attempt = 0;
+    while (true) {
+      const execute = () => invokeRemoteOnce(action, actionOptions);
+      const response = throttle?.throttled ? await runSerialized(execute) : await execute();
+      if (response.status !== 429) {
+        return response;
+      }
+
+      const text = await response.text().catch(() => '');
+      let parsedBody: Record<string, unknown> | null = null;
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (isRecord(parsed)) {
+            parsedBody = parsed;
+          }
+        } catch {
+          // Ignore non-JSON error bodies.
+        }
+      }
+
+      // Monthly/daily quota exhaustion will not clear on a short retry — fail immediately.
+      if (isMonthlyQuotaError(parsedBody)) {
+        return new Response(text, {
+          status: 429,
+          headers: response.headers,
+        });
+      }
+
+      throttle?.throttleToSerial();
+      if (!warnedRateLimit) {
+        warnedRateLimit = true;
+        onWarning?.(
+          'prerender: Remote Browser Run rate limit reached (HTTP 429) — lowering concurrency to 1 and waiting to retry. Tip: set VOID_BROWSER_REMOTE=never (or browser.remote: "never") to render locally with Chromium.',
+        );
+      }
+
+      if (attempt >= maxRetries) {
+        return new Response(text, {
+          status: 429,
+          headers: response.headers,
+        });
+      }
+
+      attempt++;
+      stats.rateLimitRetries++;
+      const waitMs = computeRateLimitWaitMs(response, parsedBody, now());
+      // Sleep inside the serial lock so queued retries space themselves cleanly.
+      await runSerialized(() => sleep(waitMs));
+    }
+  }
+
+  async function handle(request: Request): Promise<Response> {
+    const pathname = new URL(request.url).pathname;
+
+    if (pathname === '/cache-get') {
+      const payload = await request.json<{
+        action: string;
+        options: Record<string, unknown>;
+      }>();
+      const cached = await cache?.get(backendKey, payload.action, payload.options);
+      if (cached) {
+        stats.cacheHits++;
+        return new Response(new Uint8Array(cached.bytes), {
+          status: 200,
+          headers: cached.contentType ? { 'content-type': cached.contentType } : undefined,
+        });
+      }
+      stats.cacheMisses++;
+      return new Response(null, { status: 204 });
+    }
+
+    if (pathname === '/cache-set') {
+      if (cache) {
+        const buf = new Uint8Array(await request.arrayBuffer());
+        if (buf.byteLength >= 4) {
+          const metaLen = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(
+            0,
+            false,
+          );
+          if (4 + metaLen <= buf.byteLength) {
+            const meta = JSON.parse(new TextDecoder().decode(buf.subarray(4, 4 + metaLen))) as {
+              action: string;
+              options: Record<string, unknown>;
+              contentType?: string;
+            };
+            const bytes = buf.subarray(4 + metaLen);
+            await cache.set(backendKey, meta.action, meta.options, {
+              bytes,
+              contentType: meta.contentType || null,
+            });
+          }
+        }
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (pathname === '/quick-action') {
+      const payload = await request.json<{
+        action: unknown;
+        options: unknown;
+      }>();
+      if (typeof payload.action !== 'string' || !isRecord(payload.options)) {
+        return browserJsonError(
+          400,
+          'Browser Run quickAction requires an action name and options object.',
+        );
+      }
+
+      const cached = await cache?.get(backendKey, payload.action, payload.options);
+      if (cached) {
+        stats.cacheHits++;
+        return new Response(new Uint8Array(cached.bytes), {
+          status: 200,
+          headers: cached.contentType ? { 'content-type': cached.contentType } : undefined,
+        });
+      }
+      stats.cacheMisses++;
+
+      const response = await invokeRemoteWithRetry(payload.action, payload.options);
+      if (response.ok && cache) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const contentType = response.headers.get('content-type');
+        await cache.set(backendKey, payload.action, payload.options, {
+          bytes,
+          contentType,
+        });
+        return new Response(new Uint8Array(bytes), {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+      return response;
+    }
+
+    return new Response('Not Found', { status: 404 });
+  }
+
+  return { handle, stats };
+}

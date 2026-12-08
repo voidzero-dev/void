@@ -6,25 +6,41 @@ import { dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
 import { getApiUrl, getProxyUrl, getToken } from './cli/auth.ts';
 import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
-import { readProjectIdField } from './cli/project.ts';
+import { readDeploymentPlatform, readProjectIdField } from './cli/project.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import { readConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import {
+  BROWSER_SHIM_ENTRYPOINT,
+  BROWSER_SHIM_WORKER_NAME,
+  createBrowserShimWorkerScript,
+  createPrerenderBrowserHostHandler,
+} from './prerender-browser-bridge.ts';
+import type { PrerenderBrowserBackend } from './prerender-browser-bridge.ts';
+import { PrerenderBrowserCache } from './prerender-browser-cache.ts';
+import {
+  cleanPrerenderedRoutesOutput,
+  createPrerenderThrottleController,
   outputFileForPath,
-  readPrerenderPathsResponse,
-  renderPrerenderPaths,
+  readPrerenderCollectionResponse,
   renderBoundary404,
+  renderPrerenderPaths,
+  renderPrerenderRoutes,
 } from './prerender-render.ts';
-import type { PrerenderResult } from './prerender-render.ts';
+import type { PrerenderCollection, PrerenderResult } from './prerender-render.ts';
 export type { PrerenderResult } from './prerender-render.ts';
 import { renderDefaultErrorPage } from './runtime/routing/error-pages/index.ts';
+import { resolveBrowserRemoteMode, shouldUseRemoteBrowser } from './shared/browser-remote.ts';
+import type { BrowserRemotePhase } from './shared/browser-remote.ts';
 import { scopedAccessCredentials } from './shared/cf-access.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { stripInternalEnvKeys } from './shared/env.ts';
 import { buildEnv } from './shared/untrusted-env.ts';
 
 const PRERENDER_PATHS_ENDPOINT = '/__void/prerender-paths';
+const LOCAL_BROWSER_CONCURRENCY = 4;
+const REMOTE_BROWSER_CONCURRENCY = 12;
+
 const nodeRendererUrl = new URL(
   import.meta.url.endsWith('.ts') ? './prerender-render.ts' : './prerender-render.mjs',
   import.meta.url,
@@ -40,6 +56,14 @@ export type PrerenderWorkerModule = {
 
 export type PrerenderRunResult = PrerenderResult & {
   paths: Array<string>;
+  routes: Array<string>;
+};
+
+export type CloudflareBrowserPrerenderAuth = {
+  accountId: string;
+  apiToken: string;
+  apiBaseUrl?: string;
+  authType?: 'oauth' | 'api_token';
 };
 
 function normalizeWorkerModulePath(path: string): string {
@@ -164,20 +188,144 @@ export function buildPrerenderBindings(input: PrerenderBindingsInput): Prerender
   return { ...wranglerVars, ...voidBindings };
 }
 
+type PrerenderServiceBinding =
+  | ((request: Request) => Response | Promise<Response>)
+  | { name: string; entrypoint?: string };
+
 type PrerenderMiniflareOptions = Pick<
   V4WorkerOptionsShape,
   'd1Databases' | 'kvNamespaces' | 'r2Buckets' | 'browserRendering'
 > & {
+  name?: string;
   modules: Array<PrerenderWorkerModule>;
   modulesRoot: string;
   compatibilityDate: string;
   compatibilityFlags: Array<string>;
-  bindings: PrerenderBindings;
-  serviceBindings?: Record<string, (request: Request) => Response>;
+  bindings?: PrerenderBindings;
+  serviceBindings?: Record<string, PrerenderServiceBinding>;
   resourcePersistencePath?: string;
 };
 
-async function createCloudflarePrerenderRunner(options: {
+async function resolveCloudflareSessionToken(
+  root: string,
+): Promise<{ token: string; authType: 'oauth' | 'api_token' } | null> {
+  const envToken = process.env.CLOUDFLARE_API_TOKEN?.trim() || process.env.CF_API_TOKEN?.trim();
+  if (envToken) {
+    return { token: envToken, authType: 'api_token' };
+  }
+  try {
+    const { createCloudflareProcessRunner, isCleanCloudflareExit } =
+      await import('./cli/cloudflare-process.ts');
+    const run = createCloudflareProcessRunner({ root });
+    const result = run({ type: 'auth.token' }, { capture: true });
+    if (isCleanCloudflareExit(result)) {
+      const data = result.data as { type?: unknown; token?: unknown } | undefined;
+      if (
+        (data?.type === 'oauth' || data?.type === 'api_token') &&
+        typeof data.token === 'string' &&
+        data.token.length > 0
+      ) {
+        return { token: data.token, authType: data.type };
+      }
+    }
+  } catch {
+    // Fall back cleanly if bundled cf auth is unavailable.
+  }
+  return null;
+}
+
+async function resolvePrerenderBrowserBackend(input: {
+  root: string;
+  phase: BrowserRemotePhase;
+  wranglerAccountId: string | undefined;
+  wranglerBrowserRemote: boolean | undefined;
+  configBrowserRemote: ReturnType<typeof readConfig>['browser'];
+  configAccountId: string | undefined;
+  explicitBackend?: PrerenderBrowserBackend;
+  cloudflareBrowser?: CloudflareBrowserPrerenderAuth;
+  voidProjectId?: string;
+  voidToken?: string | null;
+  voidProxyUrl?: string;
+}): Promise<PrerenderBrowserBackend> {
+  if (input.explicitBackend) {
+    return input.explicitBackend;
+  }
+
+  const mode = resolveBrowserRemoteMode(
+    input.configBrowserRemote?.remote,
+    input.wranglerBrowserRemote,
+  );
+  if (!shouldUseRemoteBrowser(mode, input.phase)) {
+    return { kind: 'local' };
+  }
+
+  if (input.cloudflareBrowser) {
+    return {
+      kind: 'cloudflare',
+      ...input.cloudflareBrowser,
+    };
+  }
+
+  const platform = readDeploymentPlatform(input.root);
+  const accountId =
+    input.wranglerAccountId ??
+    input.configAccountId ??
+    process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ??
+    process.env.CF_ACCOUNT_ID?.trim();
+
+  const tryCloudflare = async (): Promise<PrerenderBrowserBackend | null> => {
+    if (!accountId) {
+      return null;
+    }
+    const credential = await resolveCloudflareSessionToken(input.root);
+    if (!credential) {
+      return null;
+    }
+    return {
+      kind: 'cloudflare',
+      accountId,
+      apiToken: credential.token,
+      authType: credential.authType,
+      apiBaseUrl: process.env.CLOUDFLARE_API_BASE_URL?.trim() || undefined,
+    };
+  };
+
+  const tryVoidProxy = (): PrerenderBrowserBackend | null => {
+    if (input.voidProjectId && input.voidToken && input.voidProxyUrl) {
+      return {
+        kind: 'void-proxy',
+        proxyUrl: input.voidProxyUrl,
+        token: input.voidToken,
+        projectId: input.voidProjectId,
+        accessEnv: process.env,
+      };
+    }
+    return null;
+  };
+
+  if (platform === 'cloudflare') {
+    const cf = await tryCloudflare();
+    if (cf) {
+      return cf;
+    }
+  } else {
+    const voidProxy = tryVoidProxy();
+    if (voidProxy) {
+      return voidProxy;
+    }
+    const cf = await tryCloudflare();
+    if (cf) {
+      return cf;
+    }
+  }
+
+  voidWarn(
+    'prerender: Remote Browser Run is unavailable (no connected Cloudflare account or Void platform session). Falling back to local Chromium. Run `void connect` to use remote Browser Run, or set `browser.remote: "never"` to silence this warning.',
+  );
+  return { kind: 'local' };
+}
+
+type CloudflarePrerenderOptions = {
   root: string;
   workerDir: string;
   persistDir: string;
@@ -185,7 +333,13 @@ async function createCloudflarePrerenderRunner(options: {
   remoteMode?: boolean;
   projectId?: string;
   voidToken?: string;
-}) {
+  phase?: BrowserRemotePhase;
+  cloudflareBrowser?: CloudflareBrowserPrerenderAuth;
+  browserBackend?: PrerenderBrowserBackend;
+  prerenderStaticPages?: boolean;
+};
+
+async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptions) {
   const { root, workerDir, persistDir, clientDir, remoteMode } = options;
 
   const wranglerPath = join(workerDir, 'wrangler.json');
@@ -194,14 +348,16 @@ async function createCloudflarePrerenderRunner(options: {
   }
   const wranglerConfig = JSON.parse(readFileSync(wranglerPath, 'utf8')) as {
     main?: string;
+    account_id?: string;
     vars?: Record<string, unknown>;
     assets?: { binding?: string };
     d1_databases?: Array<{ binding: string; database_id: string }>;
     kv_namespaces?: Array<{ binding: string; id: string }>;
     r2_buckets?: Array<{ binding: string; bucket_name: string }>;
-    browser?: { binding?: string };
+    browser?: { binding?: string; remote?: boolean };
   };
-  const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
+  const voidConfig = readConfig(root);
+  const wranglerCompat = ensureWranglerCompat(root, voidConfig, workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
 
   // Resolve Void projectId via a three-level chain:
@@ -252,8 +408,24 @@ async function createCloudflarePrerenderRunner(options: {
       dispatchFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
       dispose(): Promise<void>;
     };
-    convertV4MiniflareOptions: (options: PrerenderMiniflareOptions) => Record<string, unknown>;
+    convertV4MiniflareOptions: (options: PrerenderMiniflareOptions) => {
+      workers: Array<Record<string, unknown>>;
+    };
   };
+
+  const serviceBindings: Record<string, PrerenderServiceBinding> = {};
+  if (clientDir) {
+    serviceBindings[wranglerConfig.assets?.binding ?? 'ASSETS'] = (request: Request) => {
+      const url = new URL(request.url);
+      const filePath = join(clientDir, url.pathname);
+      try {
+        const content = readFileSync(filePath);
+        return new Response(content);
+      } catch {
+        return new Response('Not Found', { status: 404 });
+      }
+    };
+  }
 
   const mfOptions: PrerenderMiniflareOptions = {
     modules: collectPrerenderWorkerModules(workerDir, workerMain),
@@ -264,20 +436,6 @@ async function createCloudflarePrerenderRunner(options: {
     // built app answers path discovery. Deployed Workers never carry it.
     bindings: { ...bindings, __VOID_PRERENDER: '1' },
   };
-  if (clientDir) {
-    mfOptions.serviceBindings = {
-      [wranglerConfig.assets?.binding ?? 'ASSETS'](request: Request) {
-        const url = new URL(request.url);
-        const filePath = join(clientDir, url.pathname);
-        try {
-          const content = readFileSync(filePath);
-          return new Response(content);
-        } catch {
-          return new Response('Not Found', { status: 404 });
-        }
-      },
-    };
-  }
 
   const d1 = wranglerConfig.d1_databases;
   if (Array.isArray(d1) && d1.length > 0) {
@@ -306,10 +464,69 @@ async function createCloudflarePrerenderRunner(options: {
     mfOptions.r2Buckets = buckets;
   }
 
-  // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.
+  const throttle = createPrerenderThrottleController();
   const browserBinding = wranglerConfig.browser?.binding;
+  let browserConcurrency = LOCAL_BROWSER_CONCURRENCY;
+  let shimWorkerConfig: { workers: Array<Record<string, unknown>> } | undefined;
+
   if (typeof browserBinding === 'string') {
-    mfOptions.browserRendering = { binding: browserBinding };
+    const backend = await resolvePrerenderBrowserBackend({
+      root,
+      phase: options.phase ?? 'build',
+      wranglerAccountId: wranglerConfig.account_id,
+      wranglerBrowserRemote:
+        typeof wranglerConfig.browser?.remote === 'boolean'
+          ? wranglerConfig.browser.remote
+          : undefined,
+      configBrowserRemote: voidConfig.browser,
+      configAccountId:
+        typeof voidConfig.cloudflare?.account_id === 'string'
+          ? voidConfig.cloudflare.account_id
+          : undefined,
+      explicitBackend: options.browserBackend,
+      cloudflareBrowser: options.cloudflareBrowser,
+      voidProjectId,
+      voidToken,
+      voidProxyUrl,
+    });
+    browserConcurrency =
+      backend.kind === 'local' ? LOCAL_BROWSER_CONCURRENCY : REMOTE_BROWSER_CONCURRENCY;
+    const browserCache = new PrerenderBrowserCache({
+      cacheDir: join(persistDir, 'cache', 'browser-run'),
+    });
+    const hostBridge = createPrerenderBrowserHostHandler({
+      backend,
+      cache: browserCache,
+      throttle,
+      onWarning: voidWarn,
+    });
+
+    serviceBindings[browserBinding] = {
+      name: BROWSER_SHIM_WORKER_NAME,
+      entrypoint: BROWSER_SHIM_ENTRYPOINT,
+    };
+
+    shimWorkerConfig = convertV4MiniflareOptions({
+      name: BROWSER_SHIM_WORKER_NAME,
+      modules: [
+        {
+          type: 'ESModule',
+          path: join(workerDir, '__void_browser_shim.mjs'),
+          contents: createBrowserShimWorkerScript(backend.kind === 'local'),
+        },
+      ],
+      modulesRoot: workerDir,
+      compatibilityDate: wranglerCompat.compatibilityDate,
+      compatibilityFlags: wranglerCompat.compatibilityFlags ?? [],
+      serviceBindings: {
+        HOST: hostBridge.handle,
+      },
+      ...(backend.kind === 'local' ? { browserRendering: { binding: 'LOCAL_BROWSER' } } : {}),
+    });
+  }
+
+  if (Object.keys(serviceBindings).length > 0) {
+    mfOptions.serviceBindings = serviceBindings;
   }
 
   // One persistence root for every local resource: miniflare 5 replaced the
@@ -325,11 +542,17 @@ async function createCloudflarePrerenderRunner(options: {
     mfOptions.resourcePersistencePath = join(persistDir, 'v3');
   }
 
-  const mf = new Miniflare(convertV4MiniflareOptions(mfOptions));
+  const mainConfig = convertV4MiniflareOptions(mfOptions);
+  if (shimWorkerConfig) {
+    mainConfig.workers.push(...shimWorkerConfig.workers);
+  }
+  const mf = new Miniflare(mainConfig);
 
   return {
-    async collectPaths(): Promise<Array<string>> {
-      return readPrerenderPathsResponse(
+    throttle,
+    routeConcurrency: browserConcurrency,
+    async collect(): Promise<PrerenderCollection> {
+      return readPrerenderCollectionResponse(
         await mf.dispatchFetch(`http://localhost${PRERENDER_PATHS_ENDPOINT}`, { method: 'POST' }),
       );
     },
@@ -352,18 +575,12 @@ async function createCloudflarePrerenderRunner(options: {
   };
 }
 
-export async function collectPrerenderPaths(options: {
-  root: string;
-  workerDir: string;
-  persistDir: string;
-  clientDir?: string;
-  remoteMode?: boolean;
-  projectId?: string;
-  voidToken?: string;
-}): Promise<Array<string>> {
+export async function collectPrerenderPaths(
+  options: CloudflarePrerenderOptions,
+): Promise<Array<string>> {
   const runner = await createCloudflarePrerenderRunner(options);
   try {
-    return await runner.collectPaths();
+    return (await runner.collect()).paths;
   } finally {
     await runner.close();
   }
@@ -379,45 +596,75 @@ function ensureStatic404(clientDir: string): void {
 }
 
 /**
- * Prerender pages by spinning up Miniflare with the built worker.
- * Collects paths through the built worker's internal endpoint and then
- * fetches each page, writing HTML responses to `clientDir`.
+ * Prerender static pages (`output: "static"`) and/or flagged `GET` routes
+ * (`export const prerender = true`) by spinning up Miniflare with the built worker.
  */
-export async function prerenderPages(options: {
-  root: string;
-  workerDir: string;
-  clientDir: string;
-  persistDir: string;
-  remoteMode?: boolean;
-  projectId?: string;
-  voidToken?: string;
-}): Promise<PrerenderRunResult> {
+export async function prerenderPages(
+  options: CloudflarePrerenderOptions & { clientDir: string },
+): Promise<PrerenderRunResult> {
+  const prerenderStaticPages = options.prerenderStaticPages ?? true;
   const runner = await createCloudflarePrerenderRunner(options);
   try {
-    const paths = await runner.collectPaths();
-    if (paths.length === 0) {
-      await renderBoundary404(options.clientDir, () =>
-        runner.fetchPath('/__void/static-not-found'),
-      );
-      return { paths, rendered: [], failed: [] };
+    const collected = await runner.collect();
+    const paths = prerenderStaticPages ? collected.paths : [];
+    const routes = collected.routes;
+
+    let pageResult: PrerenderResult = { rendered: [], failed: [] };
+    if (prerenderStaticPages) {
+      if (paths.length === 0) {
+        await renderBoundary404(options.clientDir, () =>
+          runner.fetchPath('/__void/static-not-found'),
+        );
+      } else {
+        pageResult = await renderPrerenderPaths(
+          paths,
+          options.clientDir,
+          (path) => runner.fetchPath(path),
+          (path) => runner.fetchPageData(path),
+          (path, outputFile, error) => {
+            if (error !== undefined) {
+              voidWarn(`prerender ${path} failed: ${error}`);
+            } else {
+              voidLog(`prerender ${pc.blue(outputFile)}`);
+            }
+          },
+        );
+        await renderBoundary404(options.clientDir, () =>
+          runner.fetchPath('/__void/static-not-found'),
+        );
+        ensureStatic404(options.clientDir);
+      }
     }
 
-    const result = await renderPrerenderPaths(
+    let routeResult: PrerenderResult = { rendered: [], failed: [] };
+    if (routes.length > 0) {
+      routeResult = await renderPrerenderRoutes(
+        routes,
+        options.clientDir,
+        (path) => runner.fetchPath(path),
+        (path, error) => {
+          if (error !== undefined) {
+            voidWarn(`prerender route ${path} failed: ${error}`);
+          } else {
+            voidLog(`prerender ${pc.blue(path)}`);
+          }
+        },
+        {
+          concurrency: runner.routeConcurrency,
+          throttle: runner.throttle,
+          onWarning: voidWarn,
+        },
+      );
+    } else {
+      cleanPrerenderedRoutesOutput(options.clientDir);
+    }
+
+    return {
       paths,
-      options.clientDir,
-      (path) => runner.fetchPath(path),
-      (path) => runner.fetchPageData(path),
-      (path, outputFile, error) => {
-        if (error !== undefined) {
-          voidWarn(`prerender ${path} failed: ${error}`);
-        } else {
-          voidLog(`prerender ${pc.blue(outputFile)}`);
-        }
-      },
-    );
-    await renderBoundary404(options.clientDir, () => runner.fetchPath('/__void/static-not-found'));
-    ensureStatic404(options.clientDir);
-    return { paths, ...result };
+      routes,
+      rendered: [...pageResult.rendered, ...routeResult.rendered],
+      failed: [...pageResult.failed, ...routeResult.failed],
+    };
   } finally {
     await runner.close();
   }
@@ -425,7 +672,12 @@ export async function prerenderPages(options: {
 
 type NodeRunnerConfig =
   | { mode: 'collect'; ssrDir: string; clientDir?: string }
-  | { mode: 'collect-and-render'; ssrDir: string; clientDir: string };
+  | {
+      mode: 'collect-and-render';
+      ssrDir: string;
+      clientDir: string;
+      prerenderStaticPages: boolean;
+    };
 
 async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig): Promise<T> {
   const runnerPath = join(root, '.void', 'prerender-runner.mjs');
@@ -434,11 +686,17 @@ async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig)
     runnerPath,
     `
 import { pathToFileURL } from "node:url";
-import { dirname, join } from "node:path";
-import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404 } from ${JSON.stringify(nodeRendererUrl)};
+import { join } from "node:path";
+import {
+  cleanPrerenderedRoutesOutput,
+  readPrerenderCollectionResponse,
+  renderBoundary404,
+  renderPrerenderPaths,
+  renderPrerenderRoutes,
+} from ${JSON.stringify(nodeRendererUrl)};
 
 const config = JSON.parse(process.argv[2]);
-const { mode, ssrDir, clientDir } = config;
+const { mode, ssrDir, clientDir, prerenderStaticPages = true } = config;
 
 const appUrl = pathToFileURL(join(ssrDir, "app.js")).href;
 const app = await import(appUrl);
@@ -449,9 +707,10 @@ if (!fetch) {
 }
 
 // The second argument is the Hono env. Its marker is what lets the built app
-// answer path discovery; HTTP servers never pass it.
-async function collectPaths() {
-  return readPrerenderPathsResponse(
+// answer path discovery and bypass the prerendered-route manifest during builds;
+// HTTP servers never pass it.
+async function collect() {
+  return readPrerenderCollectionResponse(
     await fetch(
       new Request("http://localhost${PRERENDER_PATHS_ENDPOINT}", { method: "POST" }),
       { __VOID_PRERENDER: "1" },
@@ -460,7 +719,7 @@ async function collectPaths() {
 }
 
 async function renderPaths(paths) {
-  if (!clientDir) return { rendered: [], failed: [] };
+  if (!clientDir || paths.length === 0) return { rendered: [], failed: [] };
   return renderPrerenderPaths(
     paths, clientDir,
     (path) => fetch(new Request("http://localhost" + path)),
@@ -472,13 +731,39 @@ async function renderPaths(paths) {
   );
 }
 
+async function renderRoutes(routes) {
+  if (!clientDir) return { rendered: [], failed: [] };
+  if (routes.length === 0) {
+    cleanPrerenderedRoutesOutput(clientDir);
+    return { rendered: [], failed: [] };
+  }
+  return renderPrerenderRoutes(
+    routes,
+    clientDir,
+    (path) => fetch(new Request("http://localhost" + path), { __VOID_PRERENDER: "1" }),
+  );
+}
+
 if (mode === "collect") {
-  process.stdout.write(JSON.stringify({ paths: await collectPaths() }));
+  const collected = await collect();
+  process.stdout.write(JSON.stringify(collected));
 } else {
-  const paths = await collectPaths();
-  const result = await renderPaths(paths);
-  if (clientDir) await renderBoundary404(clientDir, () => fetch(new Request("http://localhost/__void/static-not-found"), { __VOID_PRERENDER: "1" }));
-  process.stdout.write(JSON.stringify({ paths, ...result }));
+  const collected = await collect();
+  const paths = prerenderStaticPages ? collected.paths : [];
+  const routes = collected.routes;
+  const pageResult = prerenderStaticPages ? await renderPaths(paths) : { rendered: [], failed: [] };
+  if (prerenderStaticPages && clientDir) {
+    await renderBoundary404(clientDir, () => fetch(new Request("http://localhost/__void/static-not-found"), { __VOID_PRERENDER: "1" }));
+  }
+  const routeResult = await renderRoutes(routes);
+  process.stdout.write(JSON.stringify({
+    paths,
+    routes,
+    pageRendered: pageResult.rendered,
+    routeRendered: routeResult.rendered,
+    rendered: [...pageResult.rendered, ...routeResult.rendered],
+    failed: [...pageResult.failed, ...routeResult.failed],
+  }));
 }
 `,
   );
@@ -520,7 +805,7 @@ export async function collectPrerenderPathsNode(options: {
   ssrDir: string;
   clientDir?: string;
 }): Promise<Array<string>> {
-  const result = await runNodePrerenderRunner<{ paths: Array<string> }>(options.root, {
+  const result = await runNodePrerenderRunner<PrerenderCollection>(options.root, {
     mode: 'collect',
     ssrDir: options.ssrDir,
     clientDir: options.clientDir,
@@ -529,33 +814,45 @@ export async function collectPrerenderPathsNode(options: {
 }
 
 /**
- * Prerender pages for Node.js targets by spawning a child process.
+ * Prerender pages and/or flagged routes for Node.js targets by spawning a child process.
  *
  * Uses a child process to avoid mutating `process.env` in the parent Vite
  * build process. The child imports the built app, collects prerender paths
- * from the internal endpoint, renders each page, and returns the result.
+ * from the internal endpoint, renders each page/route, and returns the result.
  */
 export async function prerenderPagesNode(options: {
   root: string;
   ssrDir: string;
   clientDir: string;
+  prerenderStaticPages?: boolean;
 }): Promise<PrerenderRunResult> {
-  const result = await runNodePrerenderRunner<PrerenderRunResult>(options.root, {
+  const prerenderStaticPages = options.prerenderStaticPages ?? true;
+  const result = await runNodePrerenderRunner<
+    PrerenderRunResult & { pageRendered: Array<string>; routeRendered: Array<string> }
+  >(options.root, {
     mode: 'collect-and-render',
     ssrDir: options.ssrDir,
     clientDir: options.clientDir,
+    prerenderStaticPages,
   });
-  if (result.paths.length === 0) {
-    return result;
+  if (prerenderStaticPages && result.paths.length > 0) {
+    ensureStatic404(options.clientDir);
   }
-  ensureStatic404(options.clientDir);
 
-  for (const path of result.rendered) {
+  for (const path of result.pageRendered ?? []) {
     voidLog(`prerender ${pc.blue(outputFileForPath(path, 'node'))}`);
+  }
+  for (const path of result.routeRendered ?? []) {
+    voidLog(`prerender ${pc.blue(path)}`);
   }
   for (const { path, error } of result.failed) {
     voidWarn(`prerender ${path} failed: ${error}`);
   }
 
-  return result;
+  return {
+    paths: result.paths,
+    routes: result.routes,
+    rendered: result.rendered,
+    failed: result.failed,
+  };
 }

@@ -20,6 +20,7 @@ import {
   prerenderPagesNode,
 } from '../prerender.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import { isPrerenderedRoute } from '../router/parse-filename.ts';
 import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -159,16 +160,22 @@ export async function runFullDeploy(
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
 
-  // Managed static prerender is deliberately outside the Vite subprocess. The
+  const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
+  const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
+  const hasPrerenderedRoutes = !isFrameworkMode && routeScan.routes.some(isPrerenderedRoute);
+
+  // Managed prerendering is deliberately outside the Vite subprocess. The
   // build runs arbitrary project plugins with every platform credential
   // scrubbed; only this trusted parent receives the proxy-only token and
   // injects it into the built worker's Miniflare bindings.
-  if (voidConfig.output === 'static' && !isFrameworkMode) {
+  if ((voidConfig.output === 'static' || hasPrerenderedRoutes) && !isFrameworkMode) {
+    const isStatic = voidConfig.output === 'static';
     const result = isNodeTarget(voidConfig.target)
       ? await prerenderPagesNode({
           root,
           ssrDir: join(distDir, 'ssr'),
           clientDir: join(distDir, 'client'),
+          prerenderStaticPages: isStatic,
         })
       : await prerenderPages({
           root,
@@ -178,17 +185,16 @@ export async function runFullDeploy(
           remoteMode: resolveRemoteMode(voidConfig.remote),
           projectId: config.projectId,
           voidToken: await client.createPrerenderToken(config.projectId),
+          phase: 'deploy',
+          prerenderStaticPages: isStatic,
         });
 
-    if (result.paths.length === 0) {
+    if (isStatic && result.paths.length === 0 && result.routes.length === 0) {
       log.info('No pages to prerender');
     } else {
-      assertNoPrerenderFailures(result.failed);
+      assertNoPrerenderFailures(result.failed, isStatic ? 'page' : 'route');
     }
   }
-
-  const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
-  const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
 
   if (isFrameworkMode && authEnabled) {
     log.error(

@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { ai } from './ai.ts';
 import { asString } from './body.ts';
+import { browser } from './browser.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { d1 } from './d1.ts';
 import { email } from './email.ts';
@@ -318,6 +319,7 @@ app.post('/email/*', async (context, next) => {
 
 // Route groups
 app.route('/ai', ai);
+app.route('/browser', browser);
 app.route('/d1', d1);
 app.route('/kv', kv);
 app.route('/r2', r2);

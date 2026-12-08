@@ -65,6 +65,59 @@ export const revalidate = 3600;
 
 If the cached page expires before your next deploy, the next request waits for a fresh render.
 
+## Prerendering routes
+
+Any `GET` handler under `routes/` (images, RSS/Atom feeds, JSON feeds, sitemaps, or binary assets) can opt into build-time prerendering by exporting `export const prerender = true`. Unlike pages, route prerendering is always opt-in and runs at build time in both `output: "server"` and `output: "static"`.
+
+For a static route, export `prerender = true` next to `GET`:
+
+```ts
+// routes/feed.xml.ts
+import { defineHandler } from 'void';
+
+export const prerender = true;
+
+export const GET = defineHandler(
+  () =>
+    new Response('<rss>...</rss>', {
+      headers: { 'Content-Type': 'application/xml; charset=utf-8' },
+    }),
+);
+```
+
+For a dynamic route, also export `getPrerenderPaths()` and annotate it with [`RouteParams`](../../reference/api/types.md#route-types):
+
+```ts
+// routes/og/[slug].ts
+import { defineHandler } from 'void';
+import { html } from 'void/html';
+import { OgImageResponse } from 'void/image';
+import type { RouteParams } from 'void/routes';
+import { getPost, getPostSlugs } from '../../src/posts.ts';
+
+export const prerender = true;
+
+export async function getPrerenderPaths(): Promise<RouteParams<'/og/[slug]'>[]> {
+  return (await getPostSlugs()).map((slug) => ({ slug }));
+}
+
+export const GET = defineHandler(async (c) => {
+  const { slug } = c.req.param() as RouteParams<'/og/[slug]'>;
+  const post = await getPost(slug);
+  if (!post) {
+    return c.notFound();
+  }
+  return new OgImageResponse(html`<h1>${post.title}</h1>`);
+});
+```
+
+Route prerendering behavior:
+
+- **Static assets with headers:** Void writes each response body to static assets and replays its response headers on `GET` and `HEAD` requests without re-running the handler.
+- **Query strings:** prerendered routes match by URL pathname only; query strings are ignored when serving a prerendered entry.
+- **Dynamic fallback and other methods:** paths not returned by `getPrerenderPaths()` and non-`GET` exports (`POST`, `PUT`, `DELETE`, etc.) in the same file continue running live on request.
+- **Build checks:** a prerendered route must return HTTP `200` and must not emit `Set-Cookie`. Non-`200` statuses, `Set-Cookie` headers, and stream rendering errors fail the build.
+
 ## Behavior details
 
 - Prerender happens once per deployment, before traffic is routed to the new version. Prerendered pages are cached at the edge.

@@ -609,5 +609,14 @@ export {
   prerenderPathsResponse,
 } from './worker.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
+export {
+  createPrerenderedHttpRouteHandler,
+  createPrerenderedRouteManifestLoader,
+} from './prerender-route.ts';
+export type {
+  PrerenderedRouteEntry,
+  PrerenderedRouteManifest,
+  PrerenderedRouteManifestLoader,
+} from './prerender-route.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';

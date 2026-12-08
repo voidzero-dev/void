@@ -144,6 +144,7 @@ Import these types from `void/routes`:
 | --------------------- | ------------------------------------------------------------------------------------------------- |
 | `RoutePathMap`        | Generated map of page, HTTP, and WebSocket route patterns to their parameter names.               |
 | `RoutePath`           | Union of the known route patterns in `RoutePathMap`.                                              |
+| `RouteParams<P>`      | The params route `P` receives, such as `{ slug: string }` for `/og/[slug]`.                       |
 | `PagePathMap`         | Generated map of page patterns to their parameter names.                                          |
 | `PagePath`            | Union of the page patterns in `PagePathMap`; accepted by `useParams()`.                           |
 | `PageParams<P>`       | The params page `P` receives, such as `{ id: string }` for `/users/[id]`.                         |
@@ -158,6 +159,6 @@ Import these types from `void/routes`:
 | `RouteQuery`          | Query keys mapped to `RouteQueryValue` or readonly arrays of those values.                        |
 | `RouteQueryValue`     | `string`, `number`, `boolean`, `null`, or `undefined`.                                            |
 
-Annotate a dynamic page's `getPrerenderPaths()` as `Promise<PageParams<P>[]>` so TypeScript checks those param names. See [Prerender paths](../../guide/type-safety.md#prerender-paths).
+Annotate a dynamic page's `getPrerenderPaths()` as `Promise<PageParams<P>[]>` — or a dynamic route's as `Promise<RouteParams<P>[]>` — so TypeScript checks those param names. See [Prerender paths](../../guide/type-safety.md#prerender-paths).
 
 `typedRoutes` is [`routing.typedRoutes`](../config.md#routing-typedroutes). See [Checked URL strings](../../guide/type-safety.md#checked-url-strings).

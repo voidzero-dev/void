@@ -211,7 +211,7 @@ export default {
 
   it('does not emit a 404 when there are no pages to prerender', async () => {
     const { clientDir, render } = fixture();
-    expect(await render()).toEqual({ paths: [], rendered: [], failed: [] });
+    expect(await render()).toEqual({ paths: [], routes: [], rendered: [], failed: [] });
     expect(existsSync(join(clientDir, '404.html'))).toBe(false);
   });
 
@@ -231,7 +231,12 @@ export default {
 
   it('preserves the application page prerendered at /404', async () => {
     const { clientDir, customPage, render } = fixture(['/404']);
-    expect(await render()).toEqual({ paths: ['/404'], rendered: ['/404'], failed: [] });
+    expect(await render()).toEqual({
+      paths: ['/404'],
+      routes: [],
+      rendered: ['/404'],
+      failed: [],
+    });
     expect(readFileSync(join(clientDir, '404.html'), 'utf8')).toBe(customPage);
   });
 });

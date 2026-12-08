@@ -7,6 +7,7 @@ import {
   browserRateKey,
   runBrowserQuickAction,
 } from '../../src/browser.ts';
+import worker from '../../src/index.ts';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '../../src/platform-lifecycle.ts';
 import type { Env } from '../../src/types.ts';
 
@@ -341,5 +342,119 @@ describe('BrowserRun entrypoint', () => {
     ] as const) {
       expect(() => target[method]()).toThrow(BROWSER_SESSIONS_UNAVAILABLE);
     }
+  });
+});
+
+async function signPrerenderJwt(
+  payload: { sub: string; login: string; project: string; aud?: string },
+  secret: string,
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const encodeB64Url = (data: Uint8Array) => {
+    let binary = '';
+    for (const byte of data) {
+      binary += String.fromCharCode(byte);
+    }
+    return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  };
+  const header = encodeB64Url(encoder.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+  const body = encodeB64Url(
+    encoder.encode(
+      JSON.stringify({
+        ...payload,
+        aud: payload.aud ?? 'prerender',
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    ),
+  );
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(`${header}.${body}`));
+  return `${header}.${body}.${encodeB64Url(new Uint8Array(sig))}`;
+}
+
+describe('POST /browser/quick-action HTTP endpoint', () => {
+  const JWT_SECRET = 'test-prerender-secret';
+
+  it('authenticates a prerender JWT and delegates to runBrowserQuickAction', async () => {
+    const { env, quickAction, send } = createEnv();
+    const pending: Array<Promise<unknown>> = [];
+    const proxyEnv = {
+      ...env,
+      JWT_SECRET,
+      API: {
+        fetch: vi.fn(async () => Response.json({ active: true })),
+      },
+    };
+    const token = await signPrerenderJwt(
+      { sub: 'usr_1', login: 'alice', project: PROJECT_ID },
+      JWT_SECRET,
+    );
+
+    const response = await worker.fetch(
+      new Request('https://proxy.void.test/browser/quick-action', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectId: PROJECT_ID,
+          action: 'screenshot',
+          options: { html: '<p>og</p>', cacheTTL: 0 },
+        }),
+      }),
+      proxyEnv,
+      { waitUntil: (p: Promise<unknown>) => pending.push(p) } as unknown as ExecutionContext,
+    );
+    await Promise.all(pending);
+
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(PNG);
+    expect(quickAction).toHaveBeenCalledWith('screenshot', { html: '<p>og</p>', cacheTTL: 0 });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects missing auth and mismatched prerender project tokens', async () => {
+    const { env, quickAction } = createEnv();
+    const proxyEnv = {
+      ...env,
+      JWT_SECRET,
+      API: { fetch: vi.fn(async () => Response.json({ active: true })) },
+    };
+
+    const unauth = await worker.fetch(
+      new Request('https://proxy.void.test/browser/quick-action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId: PROJECT_ID, action: 'screenshot', options: {} }),
+      }),
+      proxyEnv,
+    );
+    expect(unauth.status).toBe(401);
+
+    const otherToken = await signPrerenderJwt(
+      { sub: 'usr_1', login: 'alice', project: 'proj_other123456' },
+      JWT_SECRET,
+    );
+    const wrongProject = await worker.fetch(
+      new Request('https://proxy.void.test/browser/quick-action', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${otherToken}`,
+        },
+        body: JSON.stringify({ projectId: PROJECT_ID, action: 'screenshot', options: {} }),
+      }),
+      proxyEnv,
+    );
+    expect(wrongProject.status).toBe(403);
+    expect(quickAction).not.toHaveBeenCalled();
   });
 });

@@ -1,19 +1,37 @@
 import { join } from 'pathslash';
 import { globSync } from 'tinyglobby';
 import type { JobDefinition } from '../crons/scan.ts';
+import { voidWarn } from '../log.ts';
 import { scanPages } from '../pages/scan.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
-import { detectHttpExports } from './detect-exports.ts';
+import { detectRouteExports } from './detect-exports.ts';
 import type { EmailHandlersScan } from './email.ts';
-import { isRouteEnabledForEnvironment, parseRouteFilename } from './parse-filename.ts';
+import {
+  isPrerenderedRoute,
+  isRouteEnabledForEnvironment,
+  parseRouteFilename,
+} from './parse-filename.ts';
 import type { RouteDefinition, RouteEnvironment } from './parse-filename.ts';
 import { compareRouteSpecificity } from './route-order.ts';
 import { isWebSocketPatternFile } from './websocket.ts';
 import type { WebSocketRouteDefinition } from './websocket.ts';
+
+/** Route prerender warnings already reported; dev servers rescan on file changes. */
+const warnedRouteSettings = new Set<string>();
+
+function warnRouteSettings(routesDir: string, warnings: ReadonlyArray<string>): void {
+  for (const warning of warnings) {
+    const key = `${routesDir}\0${warning}`;
+    if (!warnedRouteSettings.has(key)) {
+      warnedRouteSettings.add(key);
+      voidWarn(warning);
+    }
+  }
+}
 
 export type ScanResult = {
   routes: Array<RouteDefinition>;
@@ -73,14 +91,38 @@ export async function scanRoutes(
   });
   const routes = inventory.routes
     .map((route) => {
-      const methods = detectHttpExports(join(paths.routesDir, route.filePath));
+      const detected = detectRouteExports(join(paths.routesDir, route.filePath), route.filePath);
+      const { methods, hasGetPrerenderPaths } = detected;
+      const warnings = [...detected.warnings];
       // Hono runs the GET handler for HEAD requests and has no way to register a HEAD one.
       if (methods.includes('HEAD')) {
         throw new Error(
           `routes: '${route.filePath}' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.`,
         );
       }
-      return { ...route, methods };
+      const isDynamic = route.params.length > 0 || route.catchAll;
+      if (detected.prerender === true) {
+        if (!methods.includes('GET')) {
+          warnings.push(
+            `routes: '${route.filePath}' sets \`prerender = true\` without a \`GET\` export; only \`GET\` routes can be prerendered.`,
+          );
+        } else if (isDynamic && !hasGetPrerenderPaths) {
+          warnings.push(
+            `routes: '${route.filePath}' sets \`prerender = true\` on a dynamic route without exporting \`getPrerenderPaths()\`, so no URLs will be prerendered.`,
+          );
+        }
+      } else if (detected.prerender === undefined && hasGetPrerenderPaths) {
+        warnings.push(
+          `routes: '${route.filePath}' exports \`getPrerenderPaths()\` without \`export const prerender = true\`, so it will not be prerendered.`,
+        );
+      }
+      warnRouteSettings(paths.routesDir, warnings);
+      return {
+        ...route,
+        methods,
+        prerender: detected.prerender === true,
+        hasGetPrerenderPaths,
+      };
     })
     .sort(compareRouteSpecificity);
   return { ...inventory, routes, pages };
@@ -103,4 +145,30 @@ export function scanRoutePatternsSync(
     .map((f) => parseRouteFilename(f))
     .filter((route) => isRouteEnabledForEnvironment(route, environment))
     .sort(compareRouteSpecificity);
+}
+
+/**
+ * Synchronously check whether any production route exports `export const prerender = true`
+ * (and `GET`, plus `getPrerenderPaths` for dynamic routes). Used by the prerender plugin
+ * and deploy orchestrators to decide whether `output: "server"` needs a build-time prerender pass.
+ */
+export function hasPrerenderedRoutesSync(
+  root: string,
+  paths: ProjectPaths = readProjectPaths(root),
+  environment: RouteEnvironment = 'prod',
+): boolean {
+  for (const route of scanRoutePatternsSync(root, paths, environment)) {
+    const detected = detectRouteExports(join(paths.routesDir, route.filePath), route.filePath);
+    if (
+      isPrerenderedRoute({
+        ...route,
+        methods: detected.methods,
+        prerender: detected.prerender === true,
+        hasGetPrerenderPaths: detected.hasGetPrerenderPaths,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

@@ -23,10 +23,14 @@ import type { RoutingConfig, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
+import { assertNoPrerenderFailures } from '../prerender-render.ts';
+import { prerenderPages } from '../prerender.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import { CLOUDFLARE_DEPLOY_BUILD_ENV, resolveRemoteMode } from '../shared/env.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
+import { resolveDistDir } from './build-output-dir.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
 import { createActiveSecretPinner } from './cf-version-runner.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
@@ -38,6 +42,7 @@ import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './clo
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
 import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
+import { resolveCloudflareBrowserPrerenderAuth } from './deploy-cloudflare-build.ts';
 import {
   discoverRootWranglerConfig,
   activateCloudflareVersionWithProgress,
@@ -358,7 +363,7 @@ export function planStaticEdgeRouting(options: {
 
 export async function runCloudflareStaticDeploy(
   root: string,
-  options: RunDeployOptions,
+  options: RunDeployOptions & { prerender?: boolean },
   voidConfig: VoidConfig,
   preset: StaticPreset,
   cliLog: CliLogger,
@@ -446,6 +451,10 @@ export async function runCloudflareStaticDeploy(
     );
     deleteEnvVarCaseAware(buildChildEnv, 'NODE_ENV');
     buildChildEnv.NODE_ENV = 'production';
+    if (options.prerender) {
+      deleteEnvVarCaseAware(buildChildEnv, CLOUDFLARE_DEPLOY_BUILD_ENV);
+      buildChildEnv[CLOUDFLARE_DEPLOY_BUILD_ENV] = '1';
+    }
     const runStaticBuild =
       deps.runStaticBuild ??
       ((command: string, env: NodeJS.ProcessEnv) => {
@@ -459,11 +468,43 @@ export async function runCloudflareStaticDeploy(
     }
   }
   log.step('Preparing deployment...');
-  if (!existsSync(preset.outputDir)) {
-    log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
+  if (!assertUploaderStillPinned()) {
     return exit(1);
   }
-  if (!assertUploaderStillPinned()) {
+  if (options.prerender && !options.skipBuild) {
+    const distDir = resolveDistDir(root);
+    const workerDir = ['ssr', 'rsc', 'server']
+      .map((name) => join(distDir, name))
+      .find((dir) => existsSync(join(dir, 'wrangler.json')));
+    const clientDir = join(distDir, 'client');
+    if (workerDir) {
+      const cloudflareBrowser = await resolveCloudflareBrowserPrerenderAuth({
+        accountId,
+        apiBaseUrl,
+        configPath,
+        voidConfig,
+        workerDir,
+        runWrangler,
+      });
+      const result = await prerenderPages({
+        root,
+        workerDir,
+        clientDir,
+        persistDir: join(root, '.void'),
+        remoteMode: resolveRemoteMode(voidConfig.remote),
+        phase: 'deploy',
+        prerenderStaticPages: true,
+        cloudflareBrowser,
+      });
+      if (result.paths.length === 0 && result.routes.length === 0) {
+        log.info('No pages to prerender');
+      } else {
+        assertNoPrerenderFailures(result.failed, 'page');
+      }
+    }
+  }
+  if (!existsSync(preset.outputDir)) {
+    log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
     return exit(1);
   }
   const rootConfigAfterBuild = existsSync(configPath) ? readFileSync(configPath, 'utf8') : null;

@@ -8,6 +8,9 @@ import { loadVoidConfig } from './config-loader.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
+import { VALID_BROWSER_REMOTE_MODES } from './shared/browser-remote.ts';
+import type { BrowserRemoteMode } from './shared/browser-remote.ts';
+export type { BrowserRemoteMode } from './shared/browser-remote.ts';
 import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
 
 /** Redirect destination — string (302) or object with explicit status. */
@@ -183,6 +186,15 @@ export type CloudflareConfig = Record<string, unknown> & {
   addresses?: Array<string>;
 };
 
+/** Browser Run configuration for `void/image` and `env.BROWSER`. */
+export type BrowserConfig = {
+  /**
+   * When to use remote Cloudflare Browser Run instead of local Chromium.
+   * Defaults to `"build"` (remote in `vp build` and `void deploy`, local in `vp dev`).
+   */
+  remote?: BrowserRemoteMode;
+};
+
 /** Shape of the Void project config. All fields optional. */
 export type VoidConfig = {
   storage?: StorageConfig;
@@ -202,6 +214,7 @@ export type VoidConfig = {
   deploy?: DeployConfig;
   database?: 'pg' | 'mysql' | DatabaseConfig;
   ai?: AiConfig;
+  browser?: BrowserConfig;
   email?: EmailConfig;
 };
 
@@ -1058,6 +1071,28 @@ function validateConfigObject(obj: unknown): VoidConfig {
       (typeof aiCfg.gateway !== 'string' || aiCfg.gateway.length === 0)
     ) {
       throw new Error(`config: "ai.gateway" in ${CONFIG_FILE} must be a non-empty string.`);
+    }
+  }
+
+  if (obj.browser !== undefined) {
+    if (!isRecord(obj.browser)) {
+      throw new Error(`config: "browser" in ${CONFIG_FILE} must be an object.`);
+    }
+
+    const browserCfg = obj.browser;
+    for (const key of Object.keys(browserCfg)) {
+      if (key !== 'remote') {
+        throw new Error(`config: Unknown key 'browser.${key}' in ${CONFIG_FILE}. Valid: remote.`);
+      }
+    }
+
+    if (
+      browserCfg.remote !== undefined &&
+      (typeof browserCfg.remote !== 'string' || !VALID_BROWSER_REMOTE_MODES.has(browserCfg.remote))
+    ) {
+      throw new Error(
+        `config: "browser.remote" in ${CONFIG_FILE} must be one of: always, build, deploy, never.`,
+      );
     }
   }
 

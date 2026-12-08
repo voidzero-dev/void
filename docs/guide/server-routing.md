@@ -283,3 +283,25 @@ export const GET = defineHandler(cors({ origin: 'https://app.example.com' }), (c
 Up to 5 middleware can be passed before the handler, with full type inference for each position.
 
 See the [Hono integration guide](../integrations/hono.md) for more examples.
+
+## Prerendering routes {#prerendering}
+
+Export `export const prerender = true` from a `GET` route file to render its response at build time and serve it directly from static assets in both `output: "server"` and `output: "static"`. For dynamic routes, also export `getPrerenderPaths()` typed with [`RouteParams`](../reference/api/types.md#route-types):
+
+```ts
+// routes/og/[slug].ts
+import { defineHandler } from 'void';
+import { html } from 'void/html';
+import { OgImageResponse } from 'void/image';
+import type { RouteParams } from 'void/routes';
+
+export const prerender = true;
+
+export function getPrerenderPaths(): RouteParams<'/og/[slug]'>[] {
+  return [{ slug: 'hello-world' }];
+}
+
+export const GET = defineHandler((c) => new OgImageResponse(html`<h1>${c.req.param('slug')}</h1>`));
+```
+
+Unlisted dynamic paths and non-`GET` methods in the same file continue running live on request. See [Prerendering routes](./edge/prerendering.md#prerendering-routes) for details.

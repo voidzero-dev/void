@@ -52,21 +52,75 @@ To use Hono JSX for every `.tsx` file, set `jsxImportSource` in your [TypeScript
 
 ## Where images render {#setup}
 
-Void uses local Chromium in development, preview, and [prerendering](./edge/prerendering.md). Importing `void/image` adds a Browser Run binding named `BROWSER` for deployment.
+Importing `void/image` adds a Browser Run binding named `BROWSER` for deployment.
 
-- **Your Cloudflare account:** `void deploy --platform cloudflare` uses your account’s [Browser Run allowance](https://developers.cloudflare.com/browser-run/limits/). [Quick Actions](https://developers.cloudflare.com/browser-run/quick-actions/) require a Worker compatibility date of `2026-03-24` or later. If your app pins an older date, update `worker.compatibility_date` in `void.config.ts`.
+- **Development (`vp dev`):** renders locally with Chromium by default.
+- **Your Cloudflare account:** `void deploy --platform cloudflare` uses your account’s [Browser Run allowance](https://developers.cloudflare.com/browser-run/limits/). [Quick Actions](https://developers.cloudflare.com/browser-run/quick-actions/) require a Worker compatibility date of `2026-03-24` or later. If your app pins an older date, update `worker.compatibility_date` in `void.config.ts`. When using `CLOUDFLARE_API_TOKEN`, grant `Account → Browser Rendering: Edit` for remote build-time rendering.
 - **A Void platform:** each render counts toward your account’s [monthly browser time](./platform/administration/plans.md) and your app’s request rate. The binding supports Quick Actions on the default browser, except `json`. For Browser Sessions, deploy to your own Cloudflare account. If the platform predates Browser Run support, ask its administrator to upgrade before deploying.
+- **Builds and deploys (`vp build`, `void deploy`):** when connected to Cloudflare or a Void platform (`void connect`), prerendered pages and routes render on remote Cloudflare Browser Run so fonts, emoji, and layout match production. Unlinked standalone builds fall back to local Chromium. Rendered images are cached across builds in `.void/cache/browser-run/` (set `VOID_PRERENDER_CACHE=0` to bypass).
 
-To test against your Cloudflare account during development, run `void connect --platform cloudflare` and set `remote: true`:
+Control when remote Browser Run is used with [`browser.remote`](../reference/config.md#browser) in `void.config.ts` (or the `VOID_BROWSER_REMOTE` environment variable). For example, to render with remote Browser Run even during `vp dev` (defaults to `"build"`):
 
 ```ts
 // void.config.ts
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
-  cloudflare: { browser: { binding: 'BROWSER', remote: true } },
+  browser: {
+    remote: 'always', // Use Browser Run even in dev (defaults to "build")
+  },
 });
 ```
+
+## Prerender images at build time {#prerendering}
+
+Export `prerender = true` from a `GET` route to render the image once at build time and serve it directly from static assets in both `output: "server"` and `output: "static"`:
+
+```tsx
+/** @jsxImportSource void/jsx */
+// routes/favicon.png.tsx
+import { ImageResponse } from 'void/image';
+
+export const prerender = true;
+
+export const GET = () =>
+  new ImageResponse(
+    <div style={{ background: '#0f172a', color: 'white', fontSize: 48, textAlign: 'center' }}>
+      V
+    </div>,
+    { width: 64, height: 64 },
+  );
+```
+
+### Prerendering Open Graph images {#prerendering-og-images}
+
+For a dynamic image route such as `routes/og/[slug].tsx`, also export `getPrerenderPaths()` so Void knows which slugs to build ahead of time. Annotate its return type with [`RouteParams`](../reference/api/types.md#route-types) to type-check parameter names:
+
+```tsx
+/** @jsxImportSource void/jsx */
+// routes/og/[slug].tsx
+import { defineHandler } from 'void';
+import { OgImageResponse } from 'void/image';
+import type { RouteParams } from 'void/routes';
+import { getPost, getPostSlugs } from '../../src/posts.ts';
+
+export const prerender = true;
+
+export async function getPrerenderPaths(): Promise<RouteParams<'/og/[slug]'>[]> {
+  return (await getPostSlugs()).map((slug) => ({ slug }));
+}
+
+export const GET = defineHandler(async (c) => {
+  const { slug } = c.req.param() as RouteParams<'/og/[slug]'>;
+  const post = await getPost(slug);
+  if (!post) {
+    return c.notFound();
+  }
+  return new OgImageResponse(<h1>{post.title}</h1>);
+});
+```
+
+Every slug returned by `getPrerenderPaths()` is built as a static asset, while unlisted slugs still render on demand. See [Prerendering routes](./edge/prerendering.md#prerendering-routes) for full rules.
 
 ## Await rendering
 

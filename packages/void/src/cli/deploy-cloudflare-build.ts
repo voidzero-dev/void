@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process';
-import { existsSync, lstatSync } from 'node:fs';
-import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { cleanBuildOutputDir, getWorkerAssetsDir } from '@cloudflare/build-output-utils';
 import {
   parseRootWranglerConfig,
   readStoredResourceName,
@@ -12,15 +12,23 @@ import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { assertNoPrerenderFailures } from '../prerender-render.ts';
+import { prerenderPages } from '../prerender.ts';
+import type { CloudflareBrowserPrerenderAuth } from '../prerender.ts';
+import { hasPrerenderedRoutesSync } from '../router/scan.ts';
+import { resolveBrowserRemoteMode, shouldUseRemoteBrowser } from '../shared/browser-remote.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
   CLOUDFLARE_QUEUE_NAMES_BUILD_ENV,
   CLOUDFLARE_WORKER_NAME_BUILD_ENV,
+  resolveRemoteMode,
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
+import { resolveDistDir } from './build-output-dir.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { prepareNativeWorkerDeploy } from './cf-worker-deploy-output.ts';
+import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import {
   readGeneratedDeployConfig,
   verifyCloudflareDeployArtifact,
@@ -49,6 +57,73 @@ import type { FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 
 export type CloudflareBuild = Awaited<ReturnType<typeof buildCloudflareWorker>>;
+
+/**
+ * Resolve Cloudflare Browser Run credentials in the trusted parent CLI when the
+ * built Worker declares a Browser Run binding and `browser.remote` enables remote
+ * rendering for deploys. Apps without a Browser Run binding perform no auth call.
+ */
+export async function resolveCloudflareBrowserPrerenderAuth(options: {
+  accountId: string;
+  apiBaseUrl: string;
+  configPath: string;
+  voidConfig: VoidConfig;
+  workerDir: string;
+  runWrangler: CloudflarePreflight['runWrangler'];
+}): Promise<CloudflareBrowserPrerenderAuth | undefined> {
+  const wranglerPath = join(options.workerDir, 'wrangler.json');
+  if (!existsSync(wranglerPath)) {
+    return undefined;
+  }
+  let browserConfig: { binding?: unknown; remote?: unknown } | undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(wranglerPath, 'utf8')) as {
+      browser?: { binding?: unknown; remote?: unknown };
+    };
+    browserConfig = parsed.browser;
+  } catch {
+    return undefined;
+  }
+  if (typeof browserConfig?.binding !== 'string') {
+    return undefined;
+  }
+  const mode = resolveBrowserRemoteMode(
+    options.voidConfig.browser?.remote,
+    typeof browserConfig.remote === 'boolean' ? browserConfig.remote : undefined,
+  );
+  if (!shouldUseRemoteBrowser(mode, 'deploy')) {
+    return undefined;
+  }
+  const envToken = process.env.CLOUDFLARE_API_TOKEN?.trim() || process.env.CF_API_TOKEN?.trim();
+  if (envToken) {
+    return {
+      accountId: options.accountId,
+      apiToken: envToken,
+      apiBaseUrl: options.apiBaseUrl,
+      authType: 'api_token',
+    };
+  }
+  const auth = await options.runWrangler(
+    { type: 'auth.token', configPath: options.configPath },
+    { capture: true },
+  );
+  if (isCleanCloudflareExit(auth)) {
+    const data = auth.data as { type?: unknown; token?: unknown } | undefined;
+    if (
+      (data?.type === 'oauth' || data?.type === 'api_token') &&
+      typeof data.token === 'string' &&
+      data.token.length > 0
+    ) {
+      return {
+        accountId: options.accountId,
+        apiToken: data.token,
+        apiBaseUrl: options.apiBaseUrl,
+        authType: data.type,
+      };
+    }
+  }
+  return undefined;
+}
 
 /** Build the Worker without Cloudflare credentials, then run the post-build gates. */
 export async function buildCloudflareWorker(input: {
@@ -143,21 +218,75 @@ export async function buildCloudflareWorker(input: {
     return exit(getExitCode(err));
   }
   log.step('Preparing deployment...');
-  let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;
-  if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
-    const path = (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+  const hasNativeOutput = nativeBuild && existsSync(join(root, '.cloudflare/output'));
+  let verifiedNativeConfigPath: string | undefined;
+  if (hasNativeOutput) {
+    verifiedNativeConfigPath = (
+      deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault
+    )(root);
     if (
       !verifyCloudflareDeployArtifact(root, deps, {
         ...input.preflight.verification,
-        preparedConfigPath: path,
+        preparedConfigPath: verifiedNativeConfigPath,
         requiredSecretNames: schemaFacts.requiredKeys,
       })
     ) {
       return exit(1);
     }
+  }
+
+  // Direct Cloudflare prerender runs here in the trusted parent CLI so the
+  // Vite build subprocess stays completely scrubbed of Cloudflare credentials
+  // while Browser Run prerendering still uses the user's remote Cloudflare account.
+  const isStaticOutput = voidConfig.output === 'static';
+  const hasPrerenderedRoutes =
+    !detectedFramework && hasPrerenderedRoutesSync(root, input.source.analysis.paths, 'prod');
+  if (!detectedFramework && (isStaticOutput || hasPrerenderedRoutes)) {
+    const distDir = resolveDistDir(root);
+    const workerDir = ['ssr', 'rsc', 'server']
+      .map((name) => join(distDir, name))
+      .find((dir) => existsSync(join(dir, 'wrangler.json')));
+    const clientDir = join(distDir, 'client');
+    if (workerDir) {
+      if (!assertUploaderStillPinned()) {
+        return exit(1);
+      }
+      const cloudflareBrowser = await resolveCloudflareBrowserPrerenderAuth({
+        accountId,
+        apiBaseUrl,
+        configPath,
+        voidConfig,
+        workerDir,
+        runWrangler,
+      });
+      const result = await prerenderPages({
+        root,
+        workerDir,
+        clientDir,
+        persistDir: join(root, '.void'),
+        remoteMode: resolveRemoteMode(voidConfig.remote),
+        phase: 'deploy',
+        prerenderStaticPages: isStaticOutput,
+        cloudflareBrowser,
+      });
+      if (isStaticOutput && result.paths.length === 0 && result.routes.length === 0) {
+        log.info('No pages to prerender');
+      } else {
+        assertNoPrerenderFailures(result.failed, isStaticOutput ? 'page' : 'route');
+      }
+      if (hasNativeOutput && existsSync(clientDir)) {
+        const assets = getWorkerAssetsDir(root);
+        mkdirSync(assets, { recursive: true });
+        cpSync(clientDir, assets, { recursive: true });
+      }
+    }
+  }
+
+  let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;
+  if (hasNativeOutput && verifiedNativeConfigPath) {
     native = await prepareNativeWorkerDeploy(
       root,
-      path,
+      verifiedNativeConfigPath,
       accountId,
       input.preflight.complianceRegion,
     );

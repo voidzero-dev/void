@@ -475,6 +475,19 @@
       },
       "additionalProperties": false
     },
+    "browser": {
+      "type": "object",
+      "description": "Browser Run configuration for void/image and env.BROWSER.",
+      "properties": {
+        "remote": {
+          "type": "string",
+          "enum": ["always", "build", "deploy", "never"],
+          "default": "build",
+          "description": "When to run Browser Run calls against remote Cloudflare Browser Run instead of local Chromium. Can be overridden with VOID_BROWSER_REMOTE."
+        }
+      },
+      "additionalProperties": false
+    },
     "email": {
       "type": "object",
       "description": "Email configuration for void/email.",

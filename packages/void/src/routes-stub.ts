@@ -1,3 +1,4 @@
+import type { RoutePath } from './runtime/routing/route-url.ts';
 export { routeUrl } from './runtime/routing/route-url.ts';
 export type {
   Href,
@@ -19,6 +20,17 @@ export interface PagePathMap {}
 
 /** Union of the app's page URL patterns, such as `/users/[id]`. */
 export type PagePath = keyof PagePathMap & string;
+
+/**
+ * Params a route receives: `{ slug: string }` for `/og/article/[slug]`. An
+ * unnamed `[...]` catch-all has no param. A union of patterns gives a union of
+ * params.
+ */
+export type RouteParams<Path extends RoutePath> = Path extends RoutePath
+  ? [Exclude<RoutePathMap[Path], '*'> & string] extends [never]
+    ? Record<string, never>
+    : { [K in Exclude<RoutePathMap[Path], '*'> & string]: string }
+  : never;
 
 /**
  * Params a page receives: `{ id: string }` for `/users/[id]`. An unnamed `[...]`

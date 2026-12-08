@@ -31,6 +31,7 @@ import {
   assertSandboxNamespaceConfig,
 } from './sandbox/config.ts';
 import { assertBrowserCompatibility } from './shared/browser-compat.ts';
+import { resolveBrowserRemoteMode, shouldUseRemoteBrowser } from './shared/browser-remote.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, CLOUDFLARE_WORKER_NAME_BUILD_ENV } from './shared/env.ts';
 import {
   CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV,
@@ -256,6 +257,16 @@ export function mergeWorkerBindings(
     assertBrowserCompatibility(result.compatibility_date);
   }
   const resolvedBrowser = (resolved as { browser?: unknown }).browser;
+  const resolvedBrowserRemote =
+    typeof resolvedBrowser === 'object' &&
+    resolvedBrowser !== null &&
+    'remote' in resolvedBrowser &&
+    typeof resolvedBrowser.remote === 'boolean'
+      ? resolvedBrowser.remote
+      : undefined;
+  const browserRemoteMode = resolveBrowserRemoteMode(config.browser?.remote, resolvedBrowserRemote);
+  const useRemoteBrowserInDev =
+    viteCommand === 'serve' && shouldUseRemoteBrowser(browserRemoteMode, 'dev');
   let browserBindingName =
     typeof resolvedBrowser === 'object' &&
     resolvedBrowser !== null &&
@@ -265,7 +276,20 @@ export function mergeWorkerBindings(
       : undefined;
   if (browserBindingName === undefined && bindings.needsBrowser) {
     browserBindingName = bindingNames?.browser ?? 'BROWSER';
-    result.browser = { binding: browserBindingName };
+    result.browser = {
+      binding: browserBindingName,
+      ...(useRemoteBrowserInDev && directCloudflareDestination && { remote: true }),
+    };
+  } else if (
+    browserBindingName !== undefined &&
+    viteCommand === 'serve' &&
+    directCloudflareDestination
+  ) {
+    if (useRemoteBrowserInDev && resolvedBrowserRemote !== true) {
+      result.browser = { ...(resolvedBrowser as Record<string, unknown>), remote: true };
+    } else if (!useRemoteBrowserInDev && resolvedBrowserRemote === true) {
+      result.browser = { ...(resolvedBrowser as Record<string, unknown>), remote: false };
+    }
   }
   if (browserBindingName !== undefined && browserBindingName !== 'BROWSER') {
     const vars = (result.vars as Record<string, string>) ?? {};
@@ -519,6 +543,28 @@ export function mergeWorkerBindings(
       vars.__VOID_TOKEN = credentials.token;
       vars.__VOID_PROJECT_ID = credentials.projectId;
       vars.__VOID_PROXY_URL = credentials.proxyUrl;
+      if (credentials.accessCredentials) {
+        vars.__VOID_ACCESS_CREDENTIALS = credentials.accessCredentials;
+      }
+      result.vars = vars;
+    }
+  }
+
+  // Browser Run — in local dev with `browser.remote: "always"` on a Void platform
+  // project, inject Void credentials so `void/image` calls the platform proxy's
+  // `/browser/quick-action` endpoint instead of local Chromium.
+  if (
+    useRemoteBrowserInDev &&
+    !directCloudflareDestination &&
+    (bindings.needsBrowser || browserBindingName !== undefined)
+  ) {
+    const credentials = readVoidDevCredentials(root);
+    if (credentials.status === 'ok') {
+      const vars = (result.vars as Record<string, string>) ?? {};
+      vars.__VOID_TOKEN = credentials.token;
+      vars.__VOID_PROJECT_ID = credentials.projectId;
+      vars.__VOID_PROXY_URL = credentials.proxyUrl;
+      vars.__VOID_BROWSER_REMOTE = '1';
       if (credentials.accessCredentials) {
         vars.__VOID_ACCESS_CREDENTIALS = credentials.accessCredentials;
       }

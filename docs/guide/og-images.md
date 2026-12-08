@@ -76,7 +76,18 @@ If one service needs a different crop, give it its own route and point its image
 
 In production, `OgImageResponse` sets `Cache-Control: public, max-age=86400`. A browser can reuse the same URL for 24 hours. Social apps may keep a preview longer. When a cover changes and you need readers to see it right away, give it a new URL and update `og:image`. Purging Void’s cache won’t remove a social app’s copy.
 
-Override `headers` to choose a different lifetime. Development has no default cache header. To avoid rendering again when another visitor requests the same cover, [cache the route at the edge](./image-generation.md#cache-generated-images).
+Override `headers` to choose a different lifetime. Development has no default cache header. To avoid rendering again when another visitor requests the same cover, [cache the route at the edge](./image-generation.md#cache-generated-images) or [prerender known slugs at build time](./image-generation.md#prerendering):
+
+```ts
+// routes/og/[slug].ts
+import type { RouteParams } from 'void/routes';
+
+export const prerender = true;
+
+export async function getPrerenderPaths(): Promise<RouteParams<'/og/[slug]'>[]> {
+  return [{ slug: 'hello-world' }];
+}
+```
 
 ## Await rendering
 

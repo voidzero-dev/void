@@ -117,9 +117,11 @@ export async function runCloudflareDeploy(
     return exit(1);
   }
 
-  const staticPreset =
-    resolveCloudflareStaticPreset(root, voidConfig, options) ??
-    (await resolveCloudflareVoidStaticPreset(root, voidConfig));
+  const externalStaticPreset = resolveCloudflareStaticPreset(root, voidConfig, options);
+  const voidStaticPreset = externalStaticPreset
+    ? null
+    : await resolveCloudflareVoidStaticPreset(root, voidConfig);
+  const staticPreset = externalStaticPreset ?? voidStaticPreset;
   if (staticPreset) {
     if (atomic && options.preview !== undefined) {
       log.error('deploy: --atomic is unavailable for static previews.');
@@ -127,7 +129,7 @@ export async function runCloudflareDeploy(
     }
     return runCloudflareStaticDeploy(
       root,
-      { ...options, atomic },
+      { ...options, atomic, prerender: voidStaticPreset !== null },
       voidConfig,
       staticPreset,
       cliLog,

@@ -128,6 +128,28 @@ Supported values for `auth.providers`:
 - `vk`
 - `zoom`
 
+### `browser`
+
+Configure when Cloudflare Browser Run (`void/image` and `env.BROWSER`) runs remotely instead of using local Chromium.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  browser: { remote: 'build' },
+});
+```
+
+| Value               | `vp dev`       | `vp build` / `vp preview`                | `void deploy`  |
+| ------------------- | -------------- | ---------------------------------------- | -------------- |
+| `"always"`          | Remote         | Remote                                   | Remote         |
+| `"build"` (default) | Local Chromium | Remote (falls back to local if unlinked) | Remote         |
+| `"deploy"`          | Local Chromium | Local Chromium                           | Remote         |
+| `"never"`           | Local Chromium | Local Chromium                           | Local Chromium |
+
+Override for a single command with `VOID_BROWSER_REMOTE=always|build|deploy|never`. Build-time Browser Run outputs are cached in `.void/cache/browser-run/` across builds; set `VOID_PRERENDER_CACHE=0` to force fresh renders.
+
 ### `database`
 
 Database backend. Omit for D1/SQLite (default). Set to `"pg"` or `"mysql"` for an external database through Hyperdrive.
@@ -227,7 +249,7 @@ Output mode. Controls the default rendering strategy for pages.
 
 When set to `"static"`, pages are prerendered to HTML in `dist/client/`. Individual pages can opt out with `export const prerender = false`. Dynamic pages need [`getPrerenderPaths()`](../guide/ssg.md#per-page-overrides) to be prerendered. Annotate its return type with [`PageParams`](./api/types.md#route-types) so TypeScript checks the param names.
 
-When omitted or set to `"server"`, pages are server-rendered on request. Individual pages can opt into deploy-time prerendering with `export const prerender = true`, or opt out of server-rendered component HTML with `export const ssr = false`.
+When omitted or set to `"server"`, pages are server-rendered on request. Individual pages can opt into deploy-time prerendering with `export const prerender = true`, or opt out of server-rendered component HTML with `export const ssr = false`. Individual `GET` routes under `routes/` can also opt into build-time prerendering with `export const prerender = true` in either output mode — see [Prerendering routes](../guide/edge/prerendering.md#prerendering-routes).
 
 ```json
 { "output": "static" }

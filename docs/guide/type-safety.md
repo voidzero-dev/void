@@ -298,13 +298,26 @@ Pages without a query schema accept any `RouteQuery`. HTTP handlers don't partic
 
 ### Prerender paths
 
-Annotate `getPrerenderPaths()` with `PageParams` to check that every path includes the page's required parameters:
+Annotate `getPrerenderPaths()` with `PageParams` to check that every path includes a dynamic page's required parameters:
 
 ```ts
 // pages/blog/[slug].server.ts
 import type { PageParams } from 'void/routes';
 
 export async function getPrerenderPaths(): Promise<PageParams<'/blog/[slug]'>[]> {
+  return [{ slug: 'hello-world' }];
+}
+```
+
+For dynamic routes under `routes/`, annotate `getPrerenderPaths()` with `RouteParams`:
+
+```ts
+// routes/og/[slug].ts
+import type { RouteParams } from 'void/routes';
+
+export const prerender = true;
+
+export async function getPrerenderPaths(): Promise<RouteParams<'/og/[slug]'>[]> {
   return [{ slug: 'hello-world' }];
 }
 ```

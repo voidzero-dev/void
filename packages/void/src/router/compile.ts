@@ -13,6 +13,8 @@ import { generateQueueResolverSource } from '../queues/dispatch.ts';
 import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runtime/env/raw.ts';
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
+import { isPrerenderedRoute } from './parse-filename.ts';
+import type { RouteDefinition } from './parse-filename.ts';
 import type { ScanResult } from './scan.ts';
 
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
@@ -186,6 +188,8 @@ export function compileRouteTable(
   const lines: Array<string> = [];
   const auth = options.auth;
   const webSockets = scan.websockets ?? [];
+  const prerenderedRoutes = scan.routes.filter(isPrerenderedRoute);
+  const hasPrerenderedRoutes = prerenderedRoutes.length > 0;
   const managedDispatch =
     options.nodeTarget !== true && options.dev !== true && options.managedDispatch === true;
 
@@ -193,6 +197,11 @@ export function compileRouteTable(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
     `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
+  if (hasPrerenderedRoutes && options.dev !== true) {
+    lines.push(
+      `import { createPrerenderedHttpRouteHandler as __createPrerenderedHttpRouteHandler, createPrerenderedRouteManifestLoader as __createPrerenderedRouteManifestLoader } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    );
+  }
   if (pages) {
     lines.push(
       `import { createPageErrorHandler as __createPageErrorHandler } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
@@ -374,6 +383,12 @@ export function compileRouteTable(
   // Register routes with lazy-loaded handlers (shared loader per file)
   const seenFiles = new Set<string>();
   const routeNames = createIdentifierNames();
+  if (hasPrerenderedRoutes && options.dev !== true) {
+    lines.push(
+      'const __loadPrerenderedRoutes = __createPrerenderedRouteManifestLoader();',
+      'const __isPrerenderingRoute = (c) => __getRawEnv()?.__VOID_PRERENDER === "1" || c.env?.__VOID_PRERENDER === "1";',
+    );
+  }
   for (const route of scan.routes) {
     const filePath = `${routesDir}/${route.filePath}`;
     const loaderName = `_load_${routeNames(route.filePath)}`;
@@ -393,9 +408,15 @@ export function compileRouteTable(
     } else {
       for (const method of route.methods) {
         const honoMethod = method.toLowerCase();
-        lines.push(
-          `app.${honoMethod}(${JSON.stringify(route.pattern)}, __createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)}));`,
-        );
+        if (options.dev !== true && method === 'GET' && isPrerenderedRoute(route)) {
+          lines.push(
+            `app.${honoMethod}(${JSON.stringify(route.pattern)}, __createPrerenderedHttpRouteHandler(${loaderName}, ${JSON.stringify(method)}, __loadPrerenderedRoutes, __isPrerenderingRoute));`,
+          );
+        } else {
+          lines.push(
+            `app.${honoMethod}(${JSON.stringify(route.pattern)}, __createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)}));`,
+          );
+        }
       }
     }
   }
@@ -504,7 +525,16 @@ export function compileRouteTable(
     );
   }
 
-  compilePrerenderCollector(lines, scan, ssr, options, pageNames, pages?.pagesDirRelative);
+  compilePrerenderCollector(
+    lines,
+    scan,
+    ssr,
+    options,
+    pageNames,
+    pages?.pagesDirRelative,
+    routeNames,
+    prerenderedRoutes,
+  );
 
   if (ssr) {
     lines.push(
@@ -908,6 +938,8 @@ function compilePrerenderCollector(
   options: CompileOptions,
   pageNames: (componentId: string) => string,
   pagesDirRelative: string | undefined,
+  routeNames: (filePath: string) => string,
+  prerenderedRoutes: ReadonlyArray<RouteDefinition>,
 ): void {
   const staticPaths = scan.pages.pages
     .filter((page) => page.shouldPrerender && page.params.length === 0 && !page.catchAll)
@@ -919,6 +951,12 @@ function compilePrerenderCollector(
       (page.params.length > 0 || page.catchAll),
   );
   const explicitPaths = options.explicitPrerenderPaths ?? [];
+  const staticRoutes = prerenderedRoutes.filter(
+    (route) => route.params.length === 0 && !route.catchAll,
+  );
+  const dynamicRoutes = prerenderedRoutes.filter(
+    (route) => route.hasGetPrerenderPaths && (route.params.length > 0 || route.catchAll),
+  );
 
   lines.push(
     `export async function __voidCollectPrerenderPaths(request, env, ctx) {`,
@@ -976,6 +1014,40 @@ function compilePrerenderCollector(
 
   for (const path of explicitPaths) {
     lines.push(`      paths.push(${JSON.stringify(path)});`);
+  }
+
+  if (prerenderedRoutes.length > 0) {
+    lines.push(`      const routes = [];`);
+    for (const route of staticRoutes) {
+      lines.push(`      routes.push(${JSON.stringify(route.pattern)});`);
+    }
+    for (const route of dynamicRoutes) {
+      const loaderName = `_load_${routeNames(route.filePath)}`;
+      const file = `routes/${route.filePath}`;
+      lines.push(
+        `      {`,
+        `        const mod = await ${loaderName}();`,
+        `        if (typeof mod.getPrerenderPaths === "function") {`,
+        `          const paramSets = await mod.getPrerenderPaths();`,
+        `          if (Array.isArray(paramSets)) {`,
+        `            for (let index = 0; index < paramSets.length; index++) {`,
+        `              routes.push(__buildPrerenderPath(${JSON.stringify(route.pattern)}, paramSets[index], ${JSON.stringify(file)}, index));`,
+        `            }`,
+        `          }`,
+        `        }`,
+        `      }`,
+      );
+    }
+    lines.push(
+      options.trailingSlash
+        ? `      return { paths: [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))], routes: [...new Set(routes)] };`
+        : `      return { paths: [...new Set(paths)], routes: [...new Set(routes)] };`,
+      `    });`,
+      `  });`,
+      `}`,
+      '',
+    );
+    return;
   }
 
   lines.push(

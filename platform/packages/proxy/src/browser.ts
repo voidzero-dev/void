@@ -3,8 +3,9 @@ import { usageLimitResponse } from '@void/edge';
 import { isProjectId } from '@voidcloud/api/id';
 import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { Hono } from 'hono';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
-import type { Env } from './types.ts';
+import type { Env, ProxyEnv } from './types.ts';
 
 /**
  * Identity the API sets on a tenant's Browser Run service binding. Cloudflare
@@ -319,3 +320,23 @@ export class BrowserRun extends WorkerEntrypoint<Env, BrowserRunProps> {
     return sessionsUnavailable();
   }
 }
+
+export const browser = new Hono<ProxyEnv>();
+
+browser.post('/quick-action', async (context) => {
+  const body = context.get('body');
+  const waitUntil = (promise: Promise<unknown>) => {
+    try {
+      context.executionCtx.waitUntil(promise);
+    } catch {
+      void promise;
+    }
+  };
+  return runBrowserQuickAction(
+    context.env,
+    waitUntil,
+    context.get('projectId'),
+    body.action,
+    body.options,
+  );
+});

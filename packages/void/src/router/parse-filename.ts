@@ -15,6 +15,10 @@ export type RouteDefinition = {
   env: RouteEnvironment | null;
   /** Original relative file path */
   filePath: string;
+  /** Whether the route exports `export const prerender = true`. */
+  prerender?: boolean;
+  /** Whether the route exports `getPrerenderPaths`. */
+  hasGetPrerenderPaths?: boolean;
 };
 
 const ENV_SUFFIXES: Array<RouteEnvironment> = ['dev', 'prod'];
@@ -97,7 +101,18 @@ function parsePath(relativePath: string, isWebSocketRoute: boolean): RouteDefini
     catchAll,
     env,
     filePath,
+    prerender: false,
+    hasGetPrerenderPaths: false,
   };
+}
+
+/** Whether a route is flagged to prerender its `GET` responses at build time. */
+export function isPrerenderedRoute(route: RouteDefinition): boolean {
+  if (route.prerender !== true || !route.methods.includes('GET')) {
+    return false;
+  }
+  const isDynamic = route.params.length > 0 || route.catchAll;
+  return !isDynamic || route.hasGetPrerenderPaths === true;
 }
 
 /**

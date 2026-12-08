@@ -173,6 +173,10 @@ export function filterInternalBindings<E extends Record<string, unknown>>(
   });
 }
 
+export type PrerenderPathsCollection =
+  | Array<string>
+  | { paths: Array<string>; routes?: Array<string> };
+
 export type WorkerFetchOptions = {
   app: {
     fetch: (
@@ -196,7 +200,7 @@ export type WorkerFetchOptions = {
     request: Request,
     env: RuntimeEnvironment,
     ctx: ExecutionContext,
-  ) => Promise<Array<string>>;
+  ) => Promise<PrerenderPathsCollection>;
   staticNotFound?: (request: Request, env: RuntimeEnvironment) => Promise<Response>;
   emailReceipt?: (
     request: Request,
@@ -215,13 +219,21 @@ export type WorkerFetchOptions = {
 };
 /**
  * Answer the prerender runner. A getPrerenderPaths() error is returned in the
- * body so the build can show which page and entry to fix, not only HTTP 500.
+ * body so the build can show which page or route entry to fix, not only HTTP 500.
  */
 export async function prerenderPathsResponse(
-  collect: () => Promise<Array<string>>,
+  collect: () => Promise<PrerenderPathsCollection>,
 ): Promise<Response> {
   try {
-    return Response.json({ paths: await collect() });
+    const collected = await collect();
+    if (Array.isArray(collected)) {
+      return Response.json({ paths: collected });
+    }
+    return Response.json(
+      collected.routes && collected.routes.length > 0
+        ? { paths: collected.paths, routes: collected.routes }
+        : { paths: collected.paths },
+    );
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : String(error) },

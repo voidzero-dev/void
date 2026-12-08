@@ -1,13 +1,49 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
+import type { PrerenderedRouteManifest } from './runtime/routing/prerender-route.ts';
 
 const PAGE_DATA_SCRIPT_ID = '__VOID_PAGE_DATA__';
+const PRERENDERED_ROUTES_DIR = '_void/prerendered';
+const PRERENDERED_ROUTES_MANIFEST = '_void/prerendered.json';
+const CLOUDFLARE_MAX_ASSET_BYTES = 25 * 1024 * 1024;
+const CLOUDFLARE_FREE_MAX_ASSET_FILES = 20_000;
+const STRIPPED_ROUTE_HEADERS = new Set([
+  'set-cookie',
+  'content-length',
+  'content-encoding',
+  'transfer-encoding',
+  'date',
+]);
 
 export type PrerenderResult = {
   rendered: Array<string>;
   failed: Array<{ path: string; error: string }>;
 };
+
+export type PrerenderCollection = {
+  paths: Array<string>;
+  routes: Array<string>;
+};
+
+export type PrerenderThrottleController = {
+  /** Called by the remote Browser Run bridge on a `429` rate-limit response to drop concurrency to 1. */
+  throttleToSerial(): void;
+  readonly throttled: boolean;
+};
+
+export function createPrerenderThrottleController(): PrerenderThrottleController {
+  let throttled = false;
+  return {
+    throttleToSerial() {
+      throttled = true;
+    },
+    get throttled() {
+      return throttled;
+    },
+  };
+}
 
 /** Error artifacts are documents, not successful prerender routes or page-data entries. */
 export async function renderBoundary404(
@@ -30,12 +66,15 @@ export async function renderBoundary404(
   writeFileSync(file, await response.text());
 }
 
-export function assertNoPrerenderFailures(failed: PrerenderResult['failed']): void {
+export function assertNoPrerenderFailures(
+  failed: PrerenderResult['failed'],
+  kind: 'page' | 'route' | 'path' = 'page',
+): void {
   if (failed.length === 0) {
     return;
   }
   const details = failed.map(({ path, error }) => `  ${path}: ${error}`).join('\n');
-  throw new Error(`${failed.length} page(s) failed to prerender:\n${details}`);
+  throw new Error(`${failed.length} ${kind}(s) failed to prerender:\n${details}`);
 }
 
 /**
@@ -74,7 +113,9 @@ export function outputFileForPath(path: string, host: PrerenderHost = 'cloudflar
   return path === '/' ? 'index.html' : `${filePathForPath(path, host).slice(1)}.html`;
 }
 
-export async function readPrerenderPathsResponse(response: Response): Promise<Array<string>> {
+export async function readPrerenderCollectionResponse(
+  response: Response,
+): Promise<PrerenderCollection> {
   if (!response.ok) {
     // The app returns getPrerenderPaths() errors as { error }.
     const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
@@ -82,16 +123,26 @@ export async function readPrerenderPathsResponse(response: Response): Promise<Ar
     throw new Error(`prerender: Failed to collect prerender paths. ${detail}`);
   }
 
-  const payload = await response.json<{ paths?: unknown } | null>();
+  const payload = await response.json<{ paths?: unknown; routes?: unknown } | null>();
   if (
     !payload ||
     !Array.isArray(payload.paths) ||
-    !payload.paths.every((path) => typeof path === 'string')
+    !payload.paths.every((path) => typeof path === 'string') ||
+    (payload.routes !== undefined &&
+      (!Array.isArray(payload.routes) ||
+        !payload.routes.every((route) => typeof route === 'string')))
   ) {
     throw new Error('prerender: Failed to collect prerender paths. Response payload is invalid.');
   }
 
-  return payload.paths;
+  return {
+    paths: payload.paths,
+    routes: payload.routes ?? [],
+  };
+}
+
+export async function readPrerenderPathsResponse(response: Response): Promise<Array<string>> {
+  return (await readPrerenderCollectionResponse(response)).paths;
 }
 
 function pageDataFileForPath(path: string, host: PrerenderHost): string {
@@ -270,4 +321,134 @@ export async function renderPrerenderPaths(
     rendered: results.flatMap((result) => result.rendered),
     failed: results.flatMap((result) => result.failed),
   };
+}
+
+/** Remove prior prerendered route bytes and manifest so rebuilds never serve stale artifacts. */
+export function cleanPrerenderedRoutesOutput(clientDir: string): void {
+  rmSync(join(clientDir, PRERENDERED_ROUTES_DIR), { recursive: true, force: true });
+  rmSync(join(clientDir, PRERENDERED_ROUTES_MANIFEST), { force: true });
+}
+
+export type RenderPrerenderRoutesOptions = {
+  concurrency?: number;
+  throttle?: PrerenderThrottleController;
+  onWarning?: (message: string) => void;
+};
+
+/**
+ * Render flagged `GET` routes to content-addressed SHA-256 files under
+ * `dist/client/_void/prerendered/` and write `dist/client/_void/prerendered.json`.
+ */
+export async function renderPrerenderRoutes(
+  routes: Array<string>,
+  clientDir: string,
+  fetchRoute: (path: string) => Promise<Response>,
+  onResult?: (path: string, error?: string) => void,
+  options: RenderPrerenderRoutesOptions = {},
+): Promise<PrerenderResult> {
+  cleanPrerenderedRoutesOutput(clientDir);
+  if (routes.length === 0) {
+    return { rendered: [], failed: [] };
+  }
+
+  if (routes.length > CLOUDFLARE_FREE_MAX_ASSET_FILES) {
+    options.onWarning?.(
+      `prerender: ${routes.length} prerendered route files exceed Cloudflare Workers Free's 20,000 static asset limit.`,
+    );
+  }
+
+  const maxConcurrency = Math.max(1, Math.min(routes.length, options.concurrency ?? 4));
+  const results = routes.map((): PrerenderResult => ({ rendered: [], failed: [] }));
+  const manifestEntries: Array<{
+    path: string;
+    file: string;
+    headers: Array<[string, string]>;
+  } | null> = routes.map(() => null);
+  const outputDir = join(clientDir, PRERENDERED_ROUTES_DIR);
+  mkdirSync(outputDir, { recursive: true });
+
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: maxConcurrency }, async (_unused, workerIndex) => {
+      while (next < routes.length) {
+        // When a remote Browser Run rate limit triggers, workers other than #0 exit
+        // cleanly so the remaining routes run serially without bursting into 429s.
+        if (workerIndex > 0 && options.throttle?.throttled) {
+          return;
+        }
+        const index = next++;
+        const path = routes[index];
+        const result = results[index];
+        try {
+          const response = await fetchRoute(path);
+          if (response.status !== 200) {
+            await response.body?.cancel().catch(() => {});
+            const error = `HTTP ${response.status} (prerendered routes must return 200)`;
+            result.failed.push({ path, error });
+            onResult?.(path, error);
+            continue;
+          }
+          const hasSetCookie =
+            response.headers.has('set-cookie') ||
+            (typeof response.headers.getSetCookie === 'function' &&
+              response.headers.getSetCookie().length > 0);
+          if (hasSetCookie) {
+            await response.body?.cancel().catch(() => {});
+            const error = 'prerendered route response must not set cookies (Set-Cookie header)';
+            result.failed.push({ path, error });
+            onResult?.(path, error);
+            continue;
+          }
+
+          // Always read the full body: lazy responses such as ImageResponse render
+          // while their stream is consumed, so render errors surface here.
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.byteLength > CLOUDFLARE_MAX_ASSET_BYTES) {
+            options.onWarning?.(
+              `prerender: ${path} is ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MiB, exceeding Cloudflare's 25 MiB per-asset limit.`,
+            );
+          }
+
+          const headers: Array<[string, string]> = [];
+          for (const [name, value] of response.headers.entries()) {
+            if (!STRIPPED_ROUTE_HEADERS.has(name.toLowerCase())) {
+              headers.push([name, value]);
+            }
+          }
+
+          const digest = createHash('sha256').update(bytes).digest('hex');
+          const file = `${PRERENDERED_ROUTES_DIR}/${digest}`;
+          writeFileSync(join(clientDir, file), bytes);
+          manifestEntries[index] = { path, file, headers };
+          result.rendered.push(path);
+          onResult?.(path);
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          result.failed.push({ path, error });
+          onResult?.(path, error);
+        }
+      }
+    }),
+  );
+
+  const rendered = results.flatMap((result) => result.rendered);
+  const failed = results.flatMap((result) => result.failed);
+  if (rendered.length > 0) {
+    const manifest: PrerenderedRouteManifest = {};
+    for (const entry of manifestEntries) {
+      if (entry) {
+        manifest[entry.path] = { file: entry.file, headers: entry.headers };
+      }
+    }
+    const sortedManifest: PrerenderedRouteManifest = {};
+    for (const key of Object.keys(manifest).sort()) {
+      sortedManifest[key] = manifest[key];
+    }
+    writeFileSync(
+      join(clientDir, PRERENDERED_ROUTES_MANIFEST),
+      JSON.stringify(sortedManifest, null, 2),
+    );
+  }
+
+  return { rendered, failed };
 }

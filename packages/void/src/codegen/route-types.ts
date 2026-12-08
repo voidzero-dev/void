@@ -199,9 +199,6 @@ export function generateRouteTypes(
     'type ExtractOutput<S> =',
     '  S extends StandardSchemaV1 ? StandardSchemaV1.InferOutput<S> : never;',
     '',
-    'type RouteParams<P extends readonly string[]> =',
-    '  P extends readonly [] ? Record<string, never> : { [K in P[number]]: string };',
-    '',
     'declare module "void/routes" {',
     '  export interface RouteMap {}',
     '  export interface WebSocketRouteMap {}',
@@ -368,6 +365,11 @@ export function generateRouteTypes(
   }
   lines.push(
     '  }',
+    '  export type RouteParams<P extends RoutePath> = P extends RoutePath',
+    '    ? [Exclude<RoutePathMap[P], "*"> & string] extends [never]',
+    '      ? Record<string, never>',
+    '      : { [K in Exclude<RoutePathMap[P], "*"> & string]: string }',
+    '    : never;',
     '  export type PagePath = keyof PagePathMap & string;',
     '  export type PageParams<P extends PagePath> = P extends PagePath',
     '    ? { [K in Exclude<PagePathMap[P], "*"> & string]: string }',
@@ -533,9 +535,10 @@ export function generateRouteTypes(
       const importPath = relative(outDir, `${routesDir}/${route.filePath}`);
       return `(typeof import(${JSON.stringify(importPath)}))["default"]["messages"]`;
     });
+    const publicPattern = publicRoutePattern(pattern);
     lines.push(
-      `    ${JSON.stringify(publicRoutePattern(pattern))}: {`,
-      `      params: RouteParams<${JSON.stringify(sources[0].params)}>;`,
+      `    ${JSON.stringify(publicPattern)}: {`,
+      `      params: RouteParams<${JSON.stringify(publicPattern)}>;`,
       `      client: ${imports.map((source) => `ExtractInput<${source}["client"]>`).join(' & ')};`,
       `      server: ${imports.map((source) => `ExtractOutput<${source}["server"]>`).join(' | ')};`,
     );

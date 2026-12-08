@@ -80,6 +80,8 @@ When hosting `dist/client/` yourself, configure your host to serve `404.html` wi
 
 With the default `output: "server"`, use `export const prerender = true` for deploy-time [edge prerendering](./edge/prerendering.md).
 
+Unlike pages, `GET` routes under `routes/` are always opt-in (`export const prerender = true`) and prerender at build time in both `"server"` and `"static"` output modes. See [Prerendering routes](./edge/prerendering.md#prerendering-routes).
+
 ## Deployment behavior
 
 `void deploy` chooses the deployment automatically:
