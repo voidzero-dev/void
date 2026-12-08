@@ -1,4 +1,13 @@
-import { hostRegistryKey, htmlEdgeKey, isrKey, isrPrefix, jsonEdgeKey } from '@void/isr/runtime';
+import {
+  DEFAULT_ISR_KV_RETENTION_SECONDS,
+  hostRegistryKey,
+  htmlEdgeKey,
+  isrKey,
+  isrPrefix,
+  jsonEdgeKey,
+  resolveIsrKvExpirationTtl,
+  writeIsrCache,
+} from '@void/isr/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { revalidate } from '../../src/runtime/isr/index.ts';
@@ -311,5 +320,77 @@ describe('revalidate — unconfigured (silent no-op)', () => {
     });
     expect(store.has(isrKey(DPL, HOST, '/'))).toBe(true);
     expect(kvDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe('KV retention and host registry renewal', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('bounds KV lifetime beyond freshness ttl and renews long-lived host registrations', async () => {
+    expect(resolveIsrKvExpirationTtl(60)).toBe(60 + DEFAULT_ISR_KV_RETENTION_SECONDS);
+    expect(resolveIsrKvExpirationTtl(1, 0)).toBe(60);
+
+    const puts: Array<{ key: string; options?: { expirationTtl?: number } }> = [];
+    const kv = {
+      put: vi.fn(
+        async (key: string, _value: ArrayBuffer | string, options?: { expirationTtl?: number }) => {
+          puts.push({ key, options });
+        },
+      ),
+      list: vi.fn(async () => ({ keys: [], list_complete: true, cursor: '' })),
+    } as unknown as KVNamespace;
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    await writeIsrCache(
+      { ISR_CACHE: kv, __VOID_ISR_DEPLOYMENT_ID: 'dpl_retention' },
+      'retain.example',
+      '/post',
+      new Response('hello', { status: 200, headers: { 'content-type': 'text/html' } }),
+      30,
+      null,
+      120,
+    );
+
+    expect(puts).toHaveLength(2);
+    expect(puts[0]).toMatchObject({
+      key: isrKey('dpl_retention', 'retain.example', '/post'),
+      options: { expirationTtl: 150 },
+    });
+    expect(puts[1]).toMatchObject({
+      key: hostRegistryKey('dpl_retention', 'retain.example'),
+      options: { expirationTtl: 120 },
+    });
+
+    // Immediate subsequent write skips redundant host registration.
+    now.mockReturnValue(1_000_000 + 30_000);
+    await writeIsrCache(
+      { ISR_CACHE: kv, __VOID_ISR_DEPLOYMENT_ID: 'dpl_retention' },
+      'retain.example',
+      '/post-2',
+      new Response('hello 2', { status: 200, headers: { 'content-type': 'text/html' } }),
+      30,
+      null,
+      120,
+    );
+    expect(puts).toHaveLength(3);
+
+    // Past half of the host TTL (60_000ms for retention=120s), the isolate renews the host entry.
+    now.mockReturnValue(1_000_000 + 61_000);
+    await writeIsrCache(
+      { ISR_CACHE: kv, __VOID_ISR_DEPLOYMENT_ID: 'dpl_retention' },
+      'retain.example',
+      '/post-3',
+      new Response('hello 3', { status: 200, headers: { 'content-type': 'text/html' } }),
+      30,
+      null,
+      120,
+    );
+    expect(puts).toHaveLength(5);
+    expect(puts[4]).toMatchObject({
+      key: hostRegistryKey('dpl_retention', 'retain.example'),
+      options: { expirationTtl: 120 },
+    });
   });
 });

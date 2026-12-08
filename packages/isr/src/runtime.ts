@@ -75,11 +75,17 @@ export type HandleIsrOptions = Readonly<{
   pathRevalidate?: Record<string, number>;
   deploymentId: string;
   queryAllowlist?: QueryAllowlist;
+  /** Physical KV retention window in seconds after freshness `ttl` expires (default 7 days). */
+  kvRetentionSeconds?: number;
 }>;
 
 // Caps rewrite-variant entries per path, so random values of an allowlisted
 // query param cannot grow KV without bound. Existing variants still update.
 export const MAX_ISR_VARIANTS_PER_PATH = 200;
+// Keep stale entries available past freshness for SWR / error fallback and rollbacks,
+// while bounding KV storage lifetime across deployments.
+export const DEFAULT_ISR_KV_RETENTION_SECONDS: number = 7 * 24 * 60 * 60;
+const MIN_KV_EXPIRATION_TTL_SECONDS = 60;
 // Match managed ISR: tolerate removal responses for 24 hours after expiry.
 const ISR_STALE_EVICT_GRACE_MS = 86_400_000;
 
@@ -167,6 +173,15 @@ export async function readIsrCache(
   return decodeIsrCacheEntry(value, metadata);
 }
 
+export function resolveIsrKvExpirationTtl(
+  ttlSeconds: number,
+  retentionSeconds: number = DEFAULT_ISR_KV_RETENTION_SECONDS,
+): number {
+  const fresh = Math.max(0, Math.ceil(ttlSeconds));
+  const retention = Math.max(0, Math.ceil(retentionSeconds));
+  return Math.max(MIN_KV_EXPIRATION_TTL_SECONDS, fresh + retention);
+}
+
 /**
  * Write an ISR entry to KV. The response is cloned before any `await`, so the
  * caller can stream the original body to the client. KV errors are ignored.
@@ -178,6 +193,7 @@ export async function writeIsrCache(
   response: Response,
   ttl: number,
   variantUrl?: string | null,
+  retentionSeconds: number = DEFAULT_ISR_KV_RETENTION_SECONDS,
 ): Promise<void> {
   const kv = env.ISR_CACHE;
   if (!kv) {
@@ -191,12 +207,13 @@ export async function writeIsrCache(
   try {
     const key = isrKey(id, host, pathname, variantUrl);
     if (variantUrl && !(await isVariantWriteAllowed(kv, id, host, pathname, key))) {
-      await registerIsrHost(kv, id, host);
+      await registerIsrHost(kv, id, host, retentionSeconds);
       return;
     }
     const body = await responseClone.arrayBuffer();
     const packed = packIsrValue(headers, body);
     await kv.put(key, packed, {
+      expirationTtl: resolveIsrKvExpirationTtl(ttl, retentionSeconds),
       metadata: {
         s: status,
         c: Date.now(),
@@ -207,7 +224,7 @@ export async function writeIsrCache(
   } catch {
     // Fail open.
   }
-  await registerIsrHost(kv, id, host);
+  await registerIsrHost(kv, id, host, retentionSeconds);
 }
 
 async function isVariantWriteAllowed(
@@ -227,21 +244,34 @@ async function isVariantWriteAllowed(
   );
 }
 
-/** `${id}/${host}` pairs this isolate has registered: one registry write per pair, not per page. */
-const registeredHosts = new Set<string>();
+/** `${id}/${host}` pairs this isolate has registered, mapped to the last registration timestamp. */
+const registeredHosts = new Map<string, number>();
 
-async function registerIsrHost(kv: KVNamespace, deploymentId: string, host: string): Promise<void> {
+async function registerIsrHost(
+  kv: KVNamespace,
+  deploymentId: string,
+  host: string,
+  retentionSeconds: number = DEFAULT_ISR_KV_RETENTION_SECONDS,
+): Promise<void> {
   const guardKey = `${deploymentId}/${host}`;
-  if (registeredHosts.has(guardKey)) {
+  const hostTtlSeconds = resolveIsrKvExpirationTtl(0, retentionSeconds);
+  const renewAfterMs = (hostTtlSeconds * 1000) / 2;
+  const now = Date.now();
+  const previous = registeredHosts.get(guardKey);
+  if (previous !== undefined && now - previous < renewAfterMs) {
     return;
   }
-  // Mark before the await so concurrent writes skip the put; clear on failure so
+  // Mark before the await so concurrent writes skip duplicate puts; restore on failure so
   // a later write retries instead of leaving the host out of `listIsrHosts()`.
-  registeredHosts.add(guardKey);
+  registeredHosts.set(guardKey, now);
   try {
-    await kv.put(hostRegistryKey(deploymentId, host), '');
+    await kv.put(hostRegistryKey(deploymentId, host), '', { expirationTtl: hostTtlSeconds });
   } catch {
-    registeredHosts.delete(guardKey);
+    if (previous === undefined) {
+      registeredHosts.delete(guardKey);
+    } else {
+      registeredHosts.set(guardKey, previous);
+    }
   }
 }
 
@@ -462,6 +492,7 @@ async function revalidateInBackground(
   variantUrl: string | null,
   htmlOnly: boolean,
   staleSinceMs: number,
+  kvRetentionSeconds?: number,
 ): Promise<void> {
   try {
     const response = await render(request);
@@ -474,7 +505,7 @@ async function revalidateInBackground(
       return;
     }
     if (isStorableRender(response, ttl, htmlOnly)) {
-      await writeIsrCache(env, host, pathname, response, ttl, variantUrl);
+      await writeIsrCache(env, host, pathname, response, ttl, variantUrl, kvRetentionSeconds);
       await safeCachePut(
         cache,
         keys.htmlKey,
@@ -665,6 +696,7 @@ async function handleIsrInternal(
             variantUrl,
             htmlOnly,
             cached.createdAt + cached.ttl * 1000,
+            options.kvRetentionSeconds,
           ),
         );
       }
@@ -694,7 +726,9 @@ async function handleIsrInternal(
   if (isStorableRender(response, ttl, htmlOnly)) {
     // Every clone below is taken synchronously (before `response.body` is read
     // for the client) so no consumer races the body away.
-    ctx.waitUntil(writeIsrCache(env, host, pathname, response, ttl, variantUrl));
+    ctx.waitUntil(
+      writeIsrCache(env, host, pathname, response, ttl, variantUrl, options.kvRetentionSeconds),
+    );
     if (!htmlOnly) {
       ctx.waitUntil(populateJsonEdgeCache(cache, jsonKey, response, ttl, 'HIT'));
     }
