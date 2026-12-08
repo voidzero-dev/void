@@ -24,6 +24,7 @@ import { note } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { printSuccess } from '../../src/cli/output.ts';
+import type { CloudflareWorkerBinding } from '../../src/cli/platform-cloudflare.ts';
 import {
   disablePlatform,
   resolvePlatformRuntimeTokenToPreflight,
@@ -225,6 +226,8 @@ function client(manifest: PlatformInstallationManifest) {
       );
       return resource ? ownershipMarker(manifest, resource) : null;
     },
+    // Only project ingress Workers are read this way; none exists here.
+    getWorkerBindings: async (): Promise<ReadonlyArray<CloudflareWorkerBinding> | null> => null,
     getWorkerPlainTextBindings: async (
       _account: string,
       name: string,

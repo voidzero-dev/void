@@ -106,6 +106,8 @@ export {
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,
+  matchesPlatformProjectIngressBindings,
+  platformProjectIngressBindings,
   platformProjectIngressName,
   platformProjectIngressPrefix,
   platformProjectWorkersDevHostname,
