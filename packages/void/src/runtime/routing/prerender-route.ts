@@ -125,12 +125,11 @@ export function createPrerenderedRouteManifestLoader(): PrerenderedRouteManifest
 
 function prerenderErrorResponse(error: unknown): Response {
   const message = error instanceof Error ? error.message : String(error);
-  const headerMessage = message.replaceAll(/[\r\n]+/g, ' ').trim();
   return new Response(message, {
     status: 500,
     headers: {
       'content-type': 'text/plain; charset=utf-8',
-      ...(headerMessage ? { [PRERENDER_ERROR_HEADER]: headerMessage } : {}),
+      [PRERENDER_ERROR_HEADER]: '1',
     },
   });
 }

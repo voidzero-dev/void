@@ -767,9 +767,12 @@ export default {
       return new Response("target-ok", { status: 200 });
     }
     if (url.pathname === "/lazy-fail") {
-      return new Response("Browser Run permission denied.", {
+      return new Response("CLOUDFLARE_API_TOKEN is missing Account → Browser Run - Edit permission…", {
         status: 500,
-        headers: { ${JSON.stringify(PRERENDER_ERROR_HEADER)}: "Browser Run permission denied." },
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          ${JSON.stringify(PRERENDER_ERROR_HEADER)}: "1",
+        },
       });
     }
     return new Response("Not Found", { status: 404 });
@@ -788,11 +791,15 @@ export default {
     expect(result.rendered).toEqual([]);
     expect(result.failed).toEqual([
       { path: '/redirect-me', error: 'HTTP 302 (prerendered routes must return 200)' },
-      { path: '/lazy-fail', error: 'Browser Run permission denied.' },
+      {
+        path: '/lazy-fail',
+        error: 'CLOUDFLARE_API_TOKEN is missing Account → Browser Run - Edit permission…',
+      },
     ]);
   });
 
-  it('materializes failing lazy streams during prerender so the real error message is returned in PRERENDER_ERROR_HEADER', async () => {
+  it('materializes failing lazy streams during prerender and returns UTF-8 error bodies safely', async () => {
+    const message = 'CLOUDFLARE_API_TOKEN is missing Account → Browser Run - Edit permission…';
     const app = new Hono();
     app.get(
       '/og/boom',
@@ -802,7 +809,7 @@ export default {
             new Response(
               new ReadableStream({
                 pull(controller) {
-                  controller.error(new Error('void/image: Browser Run quota exceeded'));
+                  controller.error(new Error(message));
                 },
               }),
               { status: 200, headers: { 'content-type': 'image/png' } },
@@ -816,7 +823,8 @@ export default {
 
     const res = await app.fetch(new Request('https://example.com/og/boom'));
     expect(res.status).toBe(500);
-    expect(res.headers.get(PRERENDER_ERROR_HEADER)).toBe('void/image: Browser Run quota exceeded');
+    expect(res.headers.get(PRERENDER_ERROR_HEADER)).toBe('1');
+    expect(await res.text()).toBe(message);
   });
 
   it('scopes __voidCollectPrerenderPaths via JSON body when flagged routes exist and omits scope boilerplate otherwise', () => {

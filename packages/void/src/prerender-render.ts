@@ -457,8 +457,12 @@ export async function renderPrerenderRoutes(
         try {
           const response = await fetchRoute(canonicalPath);
           if (response.status !== 200) {
-            const renderError = response.headers.get(PRERENDER_ERROR_HEADER);
-            await response.body?.cancel().catch(() => {});
+            let renderError = '';
+            if (response.headers.get(PRERENDER_ERROR_HEADER) === '1') {
+              renderError = (await response.text()).trim();
+            } else {
+              await response.body?.cancel().catch(() => {});
+            }
             const error =
               renderError || `HTTP ${response.status} (prerendered routes must return 200)`;
             result.failed.push({ path, error });
