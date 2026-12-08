@@ -58,12 +58,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows runs on branch/tag pushes and on PRs labeled "test: windows",
-        # unless a reusable workflow caller explicitly disables it.
-        os: '${{ ((github.event_name == ''push'' || contains(github.event.pull_request.labels.*.name, ''test: windows'')) && !inputs.skip_windows) && fromJSON(''["ubuntu-latest","windows-latest"]'') || fromJSON(''["ubuntu-latest"]'') }}'
         # Weighted integration shards own separate checkouts and build only the
         # fixtures they exercise. No generated playground state crosses runners.
+        os: [ubuntu-latest]
         shard: [unit, '1/2', '2/2']
+        # Windows uses one integration worker per runner to reduce browser socket pressure.
+        # Run four shards in parallel to keep the same number of integration workers overall.
+        include: >-
+          ${{ ((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'test: windows')) && !inputs.skip_windows) &&
+            fromJSON('[
+              {"os":"windows-latest","shard":"unit"},
+              {"os":"windows-latest","shard":"1/4"},
+              {"os":"windows-latest","shard":"2/4"},
+              {"os":"windows-latest","shard":"3/4"},
+              {"os":"windows-latest","shard":"4/4"}
+            ]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,7 +93,7 @@ jobs:
       - run: vp run build
         if: ${{ matrix.shard != 'unit' }}
 
-      - run: vp test run --project parallel-integration --shard=${{ matrix.shard }}
+      - run: vp test run --project parallel-integration --shard=${{ matrix.shard }} --maxWorkers=${{ runner.os == 'Windows' && 1 || 2 }}
         if: ${{ matrix.shard != 'unit' }}
 
   # Credentialed live Cloudflare deploy e2e, ISOLATED from `test` so the account token exists ONLY in

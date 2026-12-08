@@ -333,10 +333,9 @@ Another process that took the port can answer on it too, so answers count only a
 prints its own URL with the port (`Local: http://…:<port>/` or `Listening on http://…:<port>`).
 For a server that prints no URL, pass `printsUrl: false` and an `expectBody` only that app serves.
 
-Windows integration tests also use `maxConcurrency: 2`. `maxWorkers` caps files, not concurrent
-tests inside each file: two CI workers with Vitest's default concurrency of five can open ten
-isolated browser contexts at once. The Windows cap reduces that to four without serializing
-files or changing Linux/macOS concurrency. Do not retry browser navigation to hide
+Windows integration tests use `maxConcurrency: 2` to cap concurrent tests within each file.
+Windows CI runs four integration shards with one file worker per runner so browser-heavy files
+do not compete for sockets on the same runner. Do not retry browser navigation to hide
 `ERR_NO_BUFFER_SPACE`; it reports a Windows socket resource failure, not a readiness timeout.
 
 The Windows setup hook prints one resource snapshot per integration file at the first failed
