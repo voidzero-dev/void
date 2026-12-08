@@ -489,9 +489,14 @@ export class FakeLocalBrowser extends WorkerEntrypoint {
   async fetch() { return new Response("local-fetch"); }
   async launch(opts) { return { method: "launch", opts }; }
   async acquire(opts) { return { method: "acquire", opts }; }
+  async connectSession(opts) { return { method: "connectSession", opts }; }
+  async getLiveView(opts) { return { method: "getLiveView", opts }; }
   async listSessions() { return [{ id: "sess_1" }]; }
   async limits() { return { maxConcurrentSessions: 2 }; }
   async history() { return [{ id: "hist_1" }]; }
+  async getSession(opts) { return { method: "getSession", opts }; }
+  async closeSession(opts) { return { method: "closeSession", opts }; }
+  async script(opts) { return { method: "script", opts }; }
   async sessions() { return [{ id: "sess_2" }]; }
 }
 export default { fetch() { return new Response("ok"); } };
@@ -522,7 +527,20 @@ export default {
 };
 `;
 
-    // 1. Remote mode: all 6 session RPC methods throw the actionable remote-mode error.
+    // 1. Remote mode: all Browser Run session RPC methods throw the actionable remote-mode error.
+    const allSessionMethods = [
+      'acquire',
+      'launch',
+      'connectSession',
+      'getLiveView',
+      'listSessions',
+      'history',
+      'limits',
+      'getSession',
+      'closeSession',
+      'script',
+      'sessions',
+    ];
     const remoteBridge = createPrerenderBrowserHostHandler({
       backend: { kind: 'cloudflare', accountId: 'acc', apiToken: 'tok' },
     });
@@ -552,7 +570,7 @@ export default {
     );
 
     try {
-      for (const method of ['launch', 'acquire', 'listSessions', 'limits', 'history', 'sessions']) {
+      for (const method of allSessionMethods) {
         const res = await remoteMf.dispatchFetch(`http://localhost/?method=${method}`);
         expect(res.status).toBe(500);
         const body = (await res.json()) as { ok: boolean; error: string };
@@ -628,6 +646,18 @@ export default {
       expect(await listRes.json()).toEqual({
         ok: true,
         result: [{ id: 'sess_1' }],
+      });
+
+      const connectRes = await lazyLocalMf.dispatchFetch('http://localhost/?method=connectSession');
+      expect(await connectRes.json()).toEqual({
+        ok: true,
+        result: { method: 'connectSession', opts: { id: 'arg' } },
+      });
+
+      const scriptRes = await lazyLocalMf.dispatchFetch('http://localhost/?method=script');
+      expect(await scriptRes.json()).toEqual({
+        ok: true,
+        result: { method: 'script', opts: { id: 'arg' } },
       });
     } finally {
       await lazyLocalMf.dispose();

@@ -1,5 +1,4 @@
 import { getRawRuntimeEnv } from '../../../env/raw.ts';
-import type { RuntimeEnv } from '../../../env/raw.ts';
 import { limitFromResponse } from '../../../limits/index.ts';
 import type { ImageRenderer } from '../types.ts';
 import { browserFontCss } from './fonts.ts';
@@ -16,11 +15,10 @@ export const browserRunRenderer: ImageRenderer<
     throw new TypeError('void/image: Browser Run requires positive integer dimensions.');
   }
 
-  let env: RuntimeEnv | undefined;
   let browser: BrowserRun | undefined;
   let bindingName = 'BROWSER';
   try {
-    env = getRawRuntimeEnv();
+    const env = getRawRuntimeEnv();
     // Set by Void for a `cloudflare.browser` binding with a custom name.
     if (typeof env.__VOID_BROWSER_BINDING === 'string') {
       bindingName = env.__VOID_BROWSER_BINDING;

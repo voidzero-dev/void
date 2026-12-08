@@ -131,11 +131,12 @@ export function detectRouteExports(absPath: string, displayPath?: string): Route
           `routes: prerender in '${label}' is ignored. It must be \`true\` or \`false\`.`,
         );
       }
-    } else if (settings.exportsAll) {
-      result.warnings.push(
-        `routes: '${label}' uses \`export * from\`. Void does not read a prerender export through it, so declare \`export const prerender = true\` in that file.`,
-      );
     }
+  }
+  if (settings.exportsAll) {
+    result.warnings.push(
+      `routes: '${label}' uses \`export * from\`. Void does not see route exports through it, so export handlers by name (for example \`export { GET } from '...'\` or \`getPrerenderPaths\`) and declare \`prerender\` in that file with \`export const\`.`,
+    );
   }
 
   return result;

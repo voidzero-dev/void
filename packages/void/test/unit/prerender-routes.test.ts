@@ -1079,9 +1079,15 @@ export default {
       const invalidWarnings = messages.filter((m) => m.includes('invalid.ts'));
       expect(invalidWarnings).toHaveLength(1);
       expect(invalidWarnings[0]).toContain('is ignored');
-      expect(messages.some((m) => m.includes('wildcard.ts') && m.includes('export * from'))).toBe(
-        true,
-      );
+      expect(
+        messages.some(
+          (m) =>
+            m.includes('wildcard.ts') &&
+            m.includes('export * from') &&
+            m.includes('Void does not see route exports through it') &&
+            m.includes('export { GET }'),
+        ),
+      ).toBe(true);
       expect(
         messages.some((m) => m.includes('post-only.ts') && m.includes('without a `GET`')),
       ).toBe(true);

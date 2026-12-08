@@ -182,11 +182,16 @@ const LOCAL_FALLBACK_HEADER = 'x-void-browser-fallback';
 const REMOTE_SESSION_MESSAGE =
   'Browser Sessions (Puppeteer/Playwright) are not available during remote Browser Run prerendering. Use quickAction() / void/image, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.';
 const BROWSER_SESSION_METHODS = [
-  'launch',
   'acquire',
+  'launch',
+  'connectSession',
+  'getLiveView',
   'listSessions',
-  'limits',
   'history',
+  'limits',
+  'getSession',
+  'closeSession',
+  'script',
   'sessions',
 ] as const;
 
