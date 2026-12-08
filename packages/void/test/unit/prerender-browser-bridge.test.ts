@@ -1,9 +1,13 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import {
+  BROWSER_SHIM_ENTRYPOINT,
+  BROWSER_SHIM_WORKER_NAME,
   buildCloudflareBrowserRestRequest,
+  createBrowserShimWorkerScript,
   createPrerenderBrowserHostHandler,
 } from '../../src/prerender-browser-bridge.ts';
 import { PrerenderBrowserCache } from '../../src/prerender-browser-cache.ts';
@@ -80,7 +84,7 @@ describe('createPrerenderBrowserHostHandler', () => {
     expect(bridge.stats).toEqual({ cacheHits: 1, cacheMisses: 1, rateLimitRetries: 0 });
   });
 
-  it('returns an actionable Browser Rendering: Edit message on Cloudflare 403', async () => {
+  it('returns an actionable Browser Run - Edit message on Cloudflare 403', async () => {
     const fetchImpl = vi.fn(async () => new Response('Forbidden', { status: 403 }));
     const bridge = createPrerenderBrowserHostHandler({
       backend: {
@@ -95,6 +99,7 @@ describe('createPrerenderBrowserHostHandler', () => {
     const res = await bridge.handle(quickActionReq('screenshot', { html: '<p>a</p>' }));
     expect(res.status).toBe(403);
     const body = await res.json<{ errors: Array<{ message: string }> }>();
+    expect(body.errors[0].message).toContain('Browser Run - Edit');
     expect(body.errors[0].message).toContain('Browser Rendering: Edit');
     expect(body.errors[0].message).toContain('VOID_BROWSER_REMOTE=never');
   });
@@ -239,5 +244,292 @@ describe('createPrerenderBrowserHostHandler', () => {
     const modeRes = await bridge.handle(new Request('http://void-browser-host/session-mode'));
     expect(await modeRes.json()).toEqual({ local: true });
     expect(resolveBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes 12 concurrent requests cleanly under a 1 req / 10s Workers Free rate limit', async () => {
+    let clockMs = 1_700_000_000_000;
+    let lastAcceptedAt = -Infinity;
+    const throttle = createPrerenderThrottleController();
+    const sleeps: Array<number> = [];
+
+    const fetchImpl = vi.fn(async () => {
+      if (clockMs - lastAcceptedAt < 10_000) {
+        const remainingSec = Math.max(1, Math.ceil((10_000 - (clockMs - lastAcceptedAt)) / 1000));
+        return Response.json(
+          { success: false, errors: [{ code: 10_000, message: 'Rate limit exceeded' }] },
+          { status: 429, headers: { 'retry-after': String(remainingSec) } },
+        );
+      }
+      lastAcceptedAt = clockMs;
+      return new Response(PNG, { status: 200, headers: { 'content-type': 'image/png' } });
+    });
+
+    const bridge = createPrerenderBrowserHostHandler({
+      backend: {
+        kind: 'cloudflare',
+        accountId: 'acc_free',
+        apiToken: 'tok_free',
+      },
+      throttle,
+      fetchImpl,
+      now: () => clockMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clockMs += ms;
+      },
+    });
+
+    const responses = await Promise.all(
+      Array.from({ length: 12 }, (_, idx) =>
+        bridge.handle(quickActionReq('screenshot', { html: `<p>${idx}</p>` })),
+      ),
+    );
+
+    expect(responses.every((res) => res.status === 200)).toBe(true);
+    expect(throttle.throttled).toBe(true);
+    // 11 initial burst 429s + 1 probe 429 to learn 10s spacing, zero retries wasted thereafter.
+    expect(bridge.stats.rateLimitRetries).toBeLessThanOrEqual(13);
+    expect(sleeps.length).toBeGreaterThanOrEqual(11);
+  });
+
+  it('fails immediately without retrying on Workers Free daily quota exhaustion', async () => {
+    const sleeps: Array<number> = [];
+    const throttle = createPrerenderThrottleController();
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        {
+          success: false,
+          errors: [{ code: 10_000, message: 'Browser time limit exceeded for today' }],
+        },
+        {
+          status: 429,
+          headers: {
+            'content-encoding': 'gzip',
+            'content-length': '12',
+            'transfer-encoding': 'chunked',
+          },
+        },
+      ),
+    );
+
+    const bridge = createPrerenderBrowserHostHandler({
+      backend: {
+        kind: 'cloudflare',
+        accountId: 'acc_free',
+        apiToken: 'tok_free',
+      },
+      throttle,
+      fetchImpl,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    const res = await bridge.handle(quickActionReq('screenshot', { html: '<p>quota</p>' }));
+    expect(res.status).toBe(429);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+    expect(throttle.throttled).toBe(false);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('content-length')).toBeNull();
+    expect(res.headers.get('transfer-encoding')).toBeNull();
+  });
+
+  it('strips stale content-encoding, content-length, and transfer-encoding headers after decoding cached bodies', async () => {
+    const htmlBody = '<html><body>Hello decoded world</body></html>';
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(htmlBody, {
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'content-encoding': 'gzip',
+            'content-length': '10',
+            'transfer-encoding': 'chunked',
+            'x-custom': 'preserved',
+          },
+        }),
+    );
+
+    const cache = new PrerenderBrowserCache({ cacheDir: join(TMP, 'cache-headers') });
+    const bridge = createPrerenderBrowserHostHandler({
+      backend: { kind: 'cloudflare', accountId: 'acc_1', apiToken: 'tok' },
+      cache,
+      fetchImpl,
+    });
+
+    const res = await bridge.handle(quickActionReq('content', { url: 'https://example.com' }));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(htmlBody);
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('x-custom')).toBe('preserved');
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('content-length')).toBeNull();
+    expect(res.headers.get('transfer-encoding')).toBeNull();
+  });
+});
+
+describe('BrowserRunShim WorkerEntrypoint', () => {
+  it('exposes Browser Sessions RPC methods with actionable remote errors and local forwarding, and strips stale encoding headers', async () => {
+    const fakeLocalBrowserScript = `
+import { WorkerEntrypoint } from "cloudflare:workers";
+export class FakeLocalBrowser extends WorkerEntrypoint {
+  async quickAction(action, options) {
+    return new Response(JSON.stringify({ action, options }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "content-length": "5",
+        "transfer-encoding": "chunked",
+      },
+    });
+  }
+  async fetch() { return new Response("local-fetch"); }
+  async launch(opts) { return { method: "launch", opts }; }
+  async acquire(opts) { return { method: "acquire", opts }; }
+  async listSessions() { return [{ id: "sess_1" }]; }
+  async limits() { return { maxConcurrentSessions: 2 }; }
+  async history() { return [{ id: "hist_1" }]; }
+  async sessions() { return [{ id: "sess_2" }]; }
+}
+export default { fetch() { return new Response("ok"); } };
+`;
+
+    const appScript = `
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const method = url.searchParams.get("method");
+    if (method === "quickAction") {
+      const res = await env.BROWSER.quickAction("content", { html: "<p>hi</p>" });
+      return Response.json({
+        status: res.status,
+        body: await res.json(),
+        contentEncoding: res.headers.get("content-encoding"),
+        contentLength: res.headers.get("content-length"),
+        transferEncoding: res.headers.get("transfer-encoding"),
+      });
+    }
+    try {
+      const result = await env.BROWSER[method]({ id: "arg" });
+      return Response.json({ ok: true, result });
+    } catch (error) {
+      return Response.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    }
+  },
+};
+`;
+
+    // 1. Remote mode: all 6 session RPC methods throw the actionable remote-mode error.
+    const remoteBridge = createPrerenderBrowserHostHandler({
+      backend: { kind: 'cloudflare', accountId: 'acc', apiToken: 'tok' },
+    });
+    const remoteMf = new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            name: 'app',
+            modules: true,
+            script: appScript,
+            compatibilityDate: '2026-03-24',
+            serviceBindings: {
+              BROWSER: { name: BROWSER_SHIM_WORKER_NAME, entrypoint: BROWSER_SHIM_ENTRYPOINT },
+            },
+          },
+          {
+            name: BROWSER_SHIM_WORKER_NAME,
+            modules: true,
+            script: createBrowserShimWorkerScript('remote'),
+            compatibilityDate: '2026-03-24',
+            serviceBindings: {
+              HOST: (request) => remoteBridge.handle(request as unknown as Request) as never,
+            },
+          },
+        ],
+      }),
+    );
+
+    try {
+      for (const method of ['launch', 'acquire', 'listSessions', 'limits', 'history', 'sessions']) {
+        const res = await remoteMf.dispatchFetch(`http://localhost/?method=${method}`);
+        expect(res.status).toBe(500);
+        const body = (await res.json()) as { ok: boolean; error: string };
+        expect(body.ok).toBe(false);
+        expect(body.error).toContain('VOID_BROWSER_REMOTE=never');
+      }
+    } finally {
+      await remoteMf.dispose();
+    }
+
+    // 2. Lazy -> local mode: forwards all 6 session RPC methods and strips encoding headers on local quickAction.
+    const cache = new PrerenderBrowserCache({ cacheDir: join(TMP, 'cache-shim-local') });
+    const localBridge = createPrerenderBrowserHostHandler({
+      backend: async () => ({ kind: 'local' }),
+      cache,
+    });
+    const lazyLocalMf = new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            name: 'app',
+            modules: true,
+            script: appScript,
+            compatibilityDate: '2026-03-24',
+            serviceBindings: {
+              BROWSER: { name: BROWSER_SHIM_WORKER_NAME, entrypoint: BROWSER_SHIM_ENTRYPOINT },
+            },
+          },
+          {
+            name: BROWSER_SHIM_WORKER_NAME,
+            modules: true,
+            script: createBrowserShimWorkerScript('lazy'),
+            compatibilityDate: '2026-03-24',
+            serviceBindings: {
+              HOST: (request) => localBridge.handle(request as unknown as Request) as never,
+              LOCAL_BROWSER: { name: 'fake-local-browser', entrypoint: 'FakeLocalBrowser' },
+            },
+          },
+          {
+            name: 'fake-local-browser',
+            modules: true,
+            script: fakeLocalBrowserScript,
+            compatibilityDate: '2026-03-24',
+          },
+        ],
+      }),
+    );
+
+    try {
+      const qaRes = await lazyLocalMf.dispatchFetch('http://localhost/?method=quickAction');
+      expect(qaRes.status).toBe(200);
+      expect(await qaRes.json()).toEqual({
+        status: 200,
+        body: { action: 'content', options: { html: '<p>hi</p>' } },
+        contentEncoding: null,
+        contentLength: null,
+        transferEncoding: null,
+      });
+
+      const launchRes = await lazyLocalMf.dispatchFetch('http://localhost/?method=launch');
+      expect(await launchRes.json()).toEqual({
+        ok: true,
+        result: { method: 'launch', opts: { id: 'arg' } },
+      });
+
+      const limitsRes = await lazyLocalMf.dispatchFetch('http://localhost/?method=limits');
+      expect(await limitsRes.json()).toEqual({
+        ok: true,
+        result: { maxConcurrentSessions: 2 },
+      });
+
+      const listRes = await lazyLocalMf.dispatchFetch('http://localhost/?method=listSessions');
+      expect(await listRes.json()).toEqual({
+        ok: true,
+        result: [{ id: 'sess_1' }],
+      });
+    } finally {
+      await lazyLocalMf.dispose();
+    }
   });
 });

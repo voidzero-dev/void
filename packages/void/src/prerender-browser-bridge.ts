@@ -107,11 +107,37 @@ function browserJsonError(status: number, message: string): Response {
   return Response.json({ success: false, errors: [{ message }] }, { status });
 }
 
-function isMonthlyQuotaError(body: unknown): boolean {
+function decodedResponseHeaders(source: Headers): Headers {
+  const headers = new Headers(source);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  headers.delete('transfer-encoding');
+  return headers;
+}
+
+function parseJsonBody(text: string): Record<string, unknown> | null {
+  if (!text) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const QUOTA_EXHAUSTION_PATTERN =
+  /\b(?:daily|monthly)\s+(?:quota|limit)\b|\bbrowser\s+time\s+limit\s+exceeded\b|\blimit\s+exceeded\s+for\s+today\b/i;
+
+function isQuotaExhaustionError(body: unknown): boolean {
   if (!isRecord(body)) {
     return false;
   }
   if (body.code === 'usage_limit' && body.reason === 'monthly_quota') {
+    return true;
+  }
+  if (typeof body.message === 'string' && QUOTA_EXHAUSTION_PATTERN.test(body.message)) {
     return true;
   }
   if (Array.isArray(body.errors)) {
@@ -119,7 +145,7 @@ function isMonthlyQuotaError(body: unknown): boolean {
       if (
         isRecord(item) &&
         typeof item.message === 'string' &&
-        /\b(?:daily|monthly)\s+(?:quota|limit)\b/i.test(item.message)
+        QUOTA_EXHAUSTION_PATTERN.test(item.message)
       ) {
         return true;
       }
@@ -153,6 +179,16 @@ function computeRateLimitWaitMs(response: Response, body: unknown, nowMs: number
 }
 
 const LOCAL_FALLBACK_HEADER = 'x-void-browser-fallback';
+const REMOTE_SESSION_MESSAGE =
+  'Browser Sessions (Puppeteer/Playwright) are not available during remote Browser Run prerendering. Use quickAction() / void/image, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.';
+const BROWSER_SESSION_METHODS = [
+  'launch',
+  'acquire',
+  'listSessions',
+  'limits',
+  'history',
+  'sessions',
+] as const;
 
 /**
  * Create the tiny Miniflare `WorkerEntrypoint` module that exposes `.quickAction()`
@@ -163,10 +199,7 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
     '    return Response.json(',
     '      {',
     '        success: false,',
-    '        errors: [{',
-    '          message:',
-    '            "Browser Sessions (Puppeteer/Playwright) are not available during remote Browser Run prerendering. Use quickAction() / void/image, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.",',
-    '        }],',
+    `        errors: [{ message: ${JSON.stringify(REMOTE_SESSION_MESSAGE)} }],`,
     '      },',
     '      { status: 501 },',
     '    );',
@@ -187,12 +220,21 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
     '        headers: { "content-type": "application/octet-stream" },',
     '        body: framed,',
     '      }).catch(() => {});',
-    '      return new Response(bytes, { status: response.status, headers: response.headers });',
+    '      const headers = new Headers(response.headers);',
+    '      headers.delete("content-encoding");',
+    '      headers.delete("content-length");',
+    '      headers.delete("transfer-encoding");',
+    '      return new Response(bytes, { status: response.status, headers });',
     '    }',
     '    return response;',
   ];
 
   if (mode === 'remote') {
+    const remoteSessionMethodLines = BROWSER_SESSION_METHODS.flatMap((method) => [
+      `  async ${method}() {`,
+      `    throw new Error(${JSON.stringify(REMOTE_SESSION_MESSAGE)});`,
+      '  }',
+    ]);
     return [
       'import { WorkerEntrypoint } from "cloudflare:workers";',
       'export class BrowserRunShim extends WorkerEntrypoint {',
@@ -206,12 +248,18 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
       '  async fetch() {',
       ...remoteSessionErrorLines,
       '  }',
+      ...remoteSessionMethodLines,
       '}',
       'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
     ].join('\n');
   }
 
   if (mode === 'local') {
+    const localSessionMethodLines = BROWSER_SESSION_METHODS.flatMap((method) => [
+      `  async ${method}(...args) {`,
+      `    return this.env.LOCAL_BROWSER.${method}(...args);`,
+      '  }',
+    ]);
     return [
       'import { WorkerEntrypoint } from "cloudflare:workers";',
       'export class BrowserRunShim extends WorkerEntrypoint {',
@@ -229,10 +277,24 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
       '  async fetch(request) {',
       '    return this.env.LOCAL_BROWSER.fetch(request);',
       '  }',
+      ...localSessionMethodLines,
       '}',
       'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
     ].join('\n');
   }
+
+  const lazySessionMethodLines = BROWSER_SESSION_METHODS.flatMap((method) => [
+    `  async ${method}(...args) {`,
+    '    if (this.env.LOCAL_BROWSER) {',
+    '      const modeRes = await this.env.HOST.fetch("http://void-browser-host/session-mode");',
+    '      const resolved = await modeRes.json();',
+    '      if (resolved.local) {',
+    `        return this.env.LOCAL_BROWSER.${method}(...args);`,
+    '      }',
+    '    }',
+    `    throw new Error(${JSON.stringify(REMOTE_SESSION_MESSAGE)});`,
+    '  }',
+  ]);
 
   return [
     'import { WorkerEntrypoint } from "cloudflare:workers";',
@@ -258,6 +320,7 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
     '    }',
     ...remoteSessionErrorLines,
     '  }',
+    ...lazySessionMethodLines,
     '}',
     'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
   ].join('\n');
@@ -298,8 +361,13 @@ export function createPrerenderBrowserHostHandler(
   }
 
   let warnedRateLimit = false;
-  // Once a 429 triggers throttling, serialize remote calls so any already-in-flight
-  // workers don't wake up simultaneously and burst into another 429.
+  let rateLimited = false;
+  let nextAllowedAt = 0;
+  let learnedSpacingMs = 0;
+  let hadSerializedSuccess = false;
+  // Once a 429 triggers throttling, serialize remote calls (including their
+  // backoff sleep and 429 inspection) so queued workers never wake up together
+  // and burst into another 429.
   let serialChain: Promise<void> = Promise.resolve();
 
   async function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -340,8 +408,8 @@ export function createPrerenderBrowserHostHandler(
         await response.body?.cancel().catch(() => {});
         const hint =
           backend.authType === 'oauth'
-            ? 'Your Cloudflare session lacks Browser Rendering permission. Run `void cloudflare login` again, or set CLOUDFLARE_API_TOKEN with Account → Browser Rendering: Edit, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.'
-            : 'CLOUDFLARE_API_TOKEN is missing Account → Browser Rendering: Edit permission. Add that permission to the token, run `void cloudflare login`, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.';
+            ? 'Your Cloudflare session lacks Browser Run permission. Run `void cloudflare login` again, or set CLOUDFLARE_API_TOKEN with Account → Browser Run - Edit (formerly Browser Rendering: Edit), or set VOID_BROWSER_REMOTE=never to render locally with Chromium.'
+            : 'CLOUDFLARE_API_TOKEN is missing Account → Browser Run - Edit (formerly Browser Rendering: Edit) permission. Add that permission to the token, run `void cloudflare login`, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.';
         return browserJsonError(403, hint);
       }
       if (response.status === 401) {
@@ -390,53 +458,80 @@ export function createPrerenderBrowserHostHandler(
   ): Promise<Response> {
     let attempt = 0;
     while (true) {
-      const execute = () => invokeRemoteOnce(backend, action, actionOptions);
-      const response = throttle?.throttled ? await runSerialized(execute) : await execute();
-      if (response.status !== 429) {
-        return response;
-      }
+      const serialized = rateLimited || Boolean(throttle?.throttled);
 
-      const text = await response.text().catch(() => '');
-      let parsedBody: Record<string, unknown> | null = null;
-      if (text) {
-        try {
-          const parsed = JSON.parse(text) as unknown;
-          if (isRecord(parsed)) {
-            parsedBody = parsed;
+      const runAttempt = async (): Promise<
+        { kind: 'done'; response: Response } | { kind: 'retry' }
+      > => {
+        if (serialized) {
+          while (nextAllowedAt > 0) {
+            const target = nextAllowedAt;
+            const waitForSlot = target - now();
+            if (waitForSlot > 0) {
+              await sleep(waitForSlot);
+            }
+            if (nextAllowedAt <= target) {
+              nextAllowedAt = 0;
+              break;
+            }
           }
-        } catch {
-          // Ignore non-JSON error bodies.
         }
-      }
 
-      // Monthly/daily quota exhaustion will not clear on a short retry — fail immediately.
-      if (isMonthlyQuotaError(parsedBody)) {
-        return new Response(text, {
-          status: 429,
-          headers: response.headers,
-        });
-      }
+        const requestStartedAt = now();
+        const response = await invokeRemoteOnce(backend, action, actionOptions);
+        if (response.status !== 429) {
+          if (serialized) {
+            hadSerializedSuccess = true;
+            if (learnedSpacingMs > 0) {
+              nextAllowedAt = Math.max(nextAllowedAt, requestStartedAt + learnedSpacingMs);
+            }
+          }
+          return { kind: 'done', response };
+        }
 
-      throttle?.throttleToSerial();
-      if (!warnedRateLimit) {
-        warnedRateLimit = true;
-        onWarning?.(
-          'prerender: Remote Browser Run rate limit reached (HTTP 429) — lowering concurrency to 1 and waiting to retry. Tip: set VOID_BROWSER_REMOTE=never (or browser.remote: "never") to render locally with Chromium.',
-        );
-      }
+        const text = await response.text().catch(() => '');
+        const parsedBody = parseJsonBody(text);
+        const headers = decodedResponseHeaders(response.headers);
 
-      if (attempt >= maxRetries) {
-        return new Response(text, {
-          status: 429,
-          headers: response.headers,
-        });
-      }
+        // Monthly/daily quota exhaustion will not clear on a short retry — fail immediately.
+        if (isQuotaExhaustionError(parsedBody)) {
+          return {
+            kind: 'done',
+            response: new Response(text, { status: 429, headers }),
+          };
+        }
 
-      attempt++;
-      stats.rateLimitRetries++;
-      const waitMs = computeRateLimitWaitMs(response, parsedBody, now());
-      // Sleep inside the serial lock so queued retries space themselves cleanly.
-      await runSerialized(() => sleep(waitMs));
+        rateLimited = true;
+        throttle?.throttleToSerial();
+        if (!warnedRateLimit) {
+          warnedRateLimit = true;
+          onWarning?.(
+            'prerender: Remote Browser Run rate limit reached (HTTP 429) — lowering concurrency to 1 and waiting to retry. Tip: set VOID_BROWSER_REMOTE=never (or browser.remote: "never") to render locally with Chromium.',
+          );
+        }
+
+        const waitMs = computeRateLimitWaitMs(response, parsedBody, now());
+        nextAllowedAt = Math.max(nextAllowedAt, now() + waitMs);
+        if (serialized && hadSerializedSuccess) {
+          learnedSpacingMs = Math.max(learnedSpacingMs, waitMs);
+        }
+
+        if (attempt >= maxRetries) {
+          return {
+            kind: 'done',
+            response: new Response(text, { status: 429, headers }),
+          };
+        }
+
+        attempt++;
+        stats.rateLimitRetries++;
+        return { kind: 'retry' };
+      };
+
+      const outcome = serialized ? await runSerialized(runAttempt) : await runAttempt();
+      if (outcome.kind === 'done') {
+        return outcome.response;
+      }
     }
   }
 
@@ -535,7 +630,7 @@ export function createPrerenderBrowserHostHandler(
         });
         return new Response(new Uint8Array(bytes), {
           status: response.status,
-          headers: response.headers,
+          headers: decodedResponseHeaders(response.headers),
         });
       }
       return response;

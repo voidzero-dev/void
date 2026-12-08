@@ -448,7 +448,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
 
 ### High-Impact Correctness & Runtime Bugs
 
-6. [ ] **Rate-limit (`429`) retry serialization sleeps separately from retried fetches, causing serial sleep amplification, retry bursts, and Workers Free build failures**
+6. [x] **Rate-limit (`429`) retry serialization sleeps separately from retried fetches, causing serial sleep amplification, retry bursts, and Workers Free build failures**
    - **Refs:** `REVIEW-ASTRA-1 #11`, `REVIEW-FABLE-1 #1`, `REVIEW-NEON-1 #5`
    - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:329-383`). Concurrent workers hitting `429` compute `waitMs` independently and queue `runSerialized(() => sleep(waitMs))` separately from `runSerialized(() => invokeRemoteOnce(...))`. All sleeps drain sequentially before retries fire back-to-back, exhausting `maxRetries` (6) and failing Workers Free builds (e.g. 5/12 renders fail against Cloudflare's 1 req/10s limit).
    - **Fix:** Maintain a shared `nextAllowedAt` timestamp updated from `retryAt`/`Retry-After` on each `429`, and wait until `nextAllowedAt` inside the same `runSerialized` critical section as `invokeRemoteOnce()` (preserving spacing learned from `Retry-After`).
@@ -463,7 +463,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
    - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:26-106`, `packages/void/src/plugin-node-target.ts:229-244`). Vite creates separate per-environment plugin instances (`sharedPlugins: false`), so the closure-local `ran` flag is not shared between the `client` environment's `closeBundle()` and `buildApp.handler()`. Both run `prerenderPagesNode()`, rendering every page and route twice.
    - **Fix:** Run Node prerendering in `buildApp.handler()` only (after both `ssr` and `client` builds finish) and remove the duplicate `closeBundle()` trigger, or share run state across environments.
 
-9. [ ] **Decompressed upstream bodies paired with stale `Content-Encoding` / `Content-Length` headers in the Browser Run bridge**
+9. [x] **Decompressed upstream bodies paired with stale `Content-Encoding` / `Content-Length` headers in the Browser Run bridge**
    - **Refs:** `REVIEW-NEON-1 #3`
    - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:210,356-359,371-374,454-463`). After decoding responses via `arrayBuffer()` / `text()`, the host bridge and local shim re-wrap uncompressed bytes with raw `response.headers`, keeping upstream `content-encoding` and compressed `content-length` from gzip/br responses (`content`, `markdown`, `scrape`, `snapshot`, JSON `429`s).
    - **Fix:** Clone `response.headers` and delete `content-encoding`, `content-length`, and `transfer-encoding` before constructing the new `Response`.
@@ -493,7 +493,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/prerender-render.ts:12-18,412-417`; confirmed present 4 times in `playground/prerender/dist/client/_void/prerendered.json` on `/api/posts.json`, `/feed.xml`, `/llms.txt`, and `/sitemap.xml`).
     - **Fix:** Add `'mf-content-encoding'` to `STRIPPED_ROUTE_HEADERS` (and/or pass `Accept-Encoding: identity` when fetching prerendered routes from Miniflare).
 
-15. [ ] **Workers Free daily Browser Run quota error (`"Browser time limit exceeded for today"`) is not recognized by `isMonthlyQuotaError()`**
+15. [x] **Workers Free daily Browser Run quota error (`"Browser time limit exceeded for today"`) is not recognized by `isMonthlyQuotaError()`**
     - **Refs:** `REVIEW-FABLE-1 #7`
     - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:106-125`; confirmed against Cloudflare Browser Run docs). The documented Workers Free daily limit message `"Browser time limit exceeded for today"` does not match `/\b(?:daily|monthly)\s+(?:quota|limit)\b/i`, causing 6 wasted retries instead of immediate failure per §4.7.
     - **Fix:** Extend `isMonthlyQuotaError()` to match `"Browser time limit exceeded"` / `limit exceeded for today` (and `exceeded.*today`) in addition to existing patterns.
@@ -530,7 +530,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/plugin-worker-bindings.ts:283-293`). The `else if (!useRemoteBrowserInDev && resolvedBrowserRemote === true)` branch setting `remote: false` is nested inside `&& directCloudflareDestination`, leaving `remote: true` active on unsaved or Void-linked projects even when `browser.remote: "never"` or `VOID_BROWSER_REMOTE=never` is set.
     - **Fix:** Clear `remote: false` whenever `!useRemoteBrowserInDev && resolvedBrowserRemote === true` regardless of destination, gating only `remote: true` on `directCloudflareDestination`.
 
-22. [ ] **`BrowserRunShim` omits Browser Sessions RPC methods (`launch`, `acquire`, `listSessions`, `limits`, etc.) in both remote and local modes**
+22. [x] **`BrowserRunShim` omits Browser Sessions RPC methods (`launch`, `acquire`, `listSessions`, `limits`, etc.) in both remote and local modes**
     - **Refs:** `REVIEW-NEON-1 #7`
     - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:155-220`; compare `platform/packages/proxy/src/browser.ts:292-321`). Remote mode only guards `fetch()`, so RPC session methods throw opaque workerd `TypeError`s instead of the actionable `VOID_BROWSER_REMOTE=never` message; local mode wraps `LOCAL_BROWSER` without forwarding those RPC methods, breaking local prerendering code that uses them.
     - **Fix:** Throw the actionable remote-mode error for those RPC methods in remote mode and forward them to `this.env.LOCAL_BROWSER` in local mode.
@@ -576,7 +576,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Refs:** `REVIEW-FABLE-1 #17`
     - **Verified:** Confirmed (`platform/packages/proxy/src/request-body.ts:4,26`, `platform/packages/proxy/src/index.ts:243-261,322`, `platform/packages/proxy/src/browser.ts:191`). `REQUEST_BODY_DEADLINE_MS` is 5s for up to 8 MiB JSON payloads and `prerender-browser-bridge.ts` does not retry `408`; additionally, any deployed tenant holding `__VOID_PROXY` + `aiToken` can call `/browser/quick-action` (it is authenticated to `projectId`, rate-limited, and metered, but lacks a `proxyCapabilityEnabled` gate unlike `/ai/*` and `/email/*` — confirm this is intended).
 
-31. [ ] **Live Cloudflare API contract not end-to-end verified, and 403 error hint uses legacy permission name `Browser Rendering: Edit`**
+31. [x] **Live Cloudflare API contract not end-to-end verified, and 403 error hint uses legacy permission name `Browser Rendering: Edit`**
     - **Refs:** `REVIEW-FABLE-1 #14`
     - **Verified:** Partially confirmed (`packages/void/src/prerender-browser-bridge.ts:86,286-287`). Cross-checking against Cloudflare's current Browser Run docs and installed `cf` v1.0.0-rc.7 confirms:
       - Cloudflare's current API token permission label is **`Browser Run - Edit`** (formerly `Browser Rendering: Edit`) — update the 403 hint to name the current label (or both).
