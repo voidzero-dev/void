@@ -135,15 +135,23 @@ export async function verifyPlatformHealth(
     request(`${dispatchUrl}/health`),
     emailGatewayHealthUrl ? request(emailGatewayHealthUrl) : undefined,
   ]);
+  // Public path override guidance applies ONLY to dispatch `/health`; control-plane
+  // hosts (API, proxy, email gateway) stay behind Platform Protection service tokens.
+  const controlPlaneContext = context ? { ...context, publicPathOverrides: false } : undefined;
   if (!health.ok) {
-    throw await platformProbeFailure('Health check', `${apiUrl}/health`, health, context);
+    throw await platformProbeFailure(
+      'Health check',
+      `${apiUrl}/health`,
+      health,
+      controlPlaneContext,
+    );
   }
   if (!discovery.ok) {
     throw await platformProbeFailure(
       'Discovery check',
       `${apiUrl}/.well-known/void-platform`,
       discovery,
-      context,
+      controlPlaneContext,
     );
   }
   const body = await discovery.json<{
@@ -163,7 +171,12 @@ export async function verifyPlatformHealth(
     );
   }
   if (!proxy.ok) {
-    throw await platformProbeFailure('Proxy health check', `${proxyUrl}/health`, proxy, context);
+    throw await platformProbeFailure(
+      'Proxy health check',
+      `${proxyUrl}/health`,
+      proxy,
+      controlPlaneContext,
+    );
   }
   if (!dispatch.ok) {
     throw await platformProbeFailure(
@@ -173,13 +186,25 @@ export async function verifyPlatformHealth(
       context,
     );
   }
+  const dispatchIdentity = await dispatch
+    .json<{ ok?: unknown; installationId?: unknown }>()
+    .catch(() => null);
+  if (
+    dispatchIdentity?.ok !== true ||
+    ((dispatchIdentity.installationId !== undefined || context?.requireDispatchInstallationId) &&
+      dispatchIdentity.installationId !== installationId)
+  ) {
+    throw new Error(
+      'platform: Deployed dispatch health identity does not match this installation.',
+    );
+  }
   if (emailGateway && emailGatewayHealthUrl) {
     if (!emailGateway.ok) {
       throw await platformProbeFailure(
         'Email gateway health check',
         emailGatewayHealthUrl,
         emailGateway,
-        context,
+        controlPlaneContext,
       );
     }
     const identity = await emailGateway.json<{

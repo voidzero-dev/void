@@ -1019,8 +1019,41 @@ describe('ZeroTrustCloudflareClient', () => {
           'void-platform-health.apps.example.com',
           'probe-secret',
           'inst-1',
+          { retryDelaysMs: [0, 0] },
         ),
       ).rejects.toThrow('HTTP 302');
+      expect(blocked).toHaveBeenCalledTimes(3);
+
+      // Retries transient 403 propagation lag and succeeds when the override takes effect.
+      let attempt = 0;
+      const eventual = vi.fn(async () => {
+        attempt += 1;
+        return attempt < 3
+          ? new Response('Default-Deny', { status: 403 })
+          : Response.json({ ok: true, installationId: 'inst-1' });
+      });
+      const eventualClient = new ZeroTrustCloudflareClient('account-1', 'secret', eventual);
+      await expect(
+        eventualClient.probeDispatchHealth(
+          'void-platform-health.apps.example.com',
+          'probe-secret',
+          'inst-1',
+          { retryDelaysMs: [0, 0, 0] },
+        ),
+      ).resolves.toBeUndefined();
+      expect(eventual).toHaveBeenCalledTimes(3);
+
+      // Missing installationId must be rejected when expectedInstallationId is provided.
+      const missingId = vi.fn(async () => Response.json({ ok: true }));
+      const missingIdClient = new ZeroTrustCloudflareClient('account-1', 'secret', missingId);
+      await expect(
+        missingIdClient.probeDispatchHealth(
+          'void-platform-health.apps.example.com',
+          'probe-secret',
+          'inst-1',
+          { retryDelaysMs: [] },
+        ),
+      ).rejects.toThrow('did not match this installation');
     });
   });
 });

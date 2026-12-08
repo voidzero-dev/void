@@ -10,6 +10,7 @@ import { clientRevalidateResponse, isEventStreamResponse } from '@void/isr/runti
 import {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   platformHealthHostname,
+  platformProjectIngressPrefix,
   readPlatformApplication,
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
@@ -659,21 +660,28 @@ const dispatcher = {
     // remains closed. This endpoint exposes no application data and is already
     // reserved for the installer's exact health-check header.
     if (
+      request.method === 'GET' &&
       env.PLATFORM_HEALTH_PROBE_TOKEN &&
       url.pathname === '/health' &&
       request.headers.get('X-Void-Platform-Probe') === env.PLATFORM_HEALTH_PROBE_TOKEN
     ) {
       return Response.json({
         ok: true,
-        ...(env.PLATFORM_APPLICATION ? { installationId: env.PLATFORM_INSTALLATION_ID } : {}),
+        ...(env.PLATFORM_INSTALLATION_ID ? { installationId: env.PLATFORM_INSTALLATION_ID } : {}),
       });
     }
     // Project Zero Trust leaves `/health` on this hostname outside Cloudflare
     // Access for the probe above. Nothing else on that path may reach a
     // project; every other path stays behind Access and is routed normally.
+    const application = readPlatformApplication(env);
+    const isWorkersDevHealthHost =
+      !!application.workersDev &&
+      url.hostname.endsWith(`.${application.workersDev.subdomain}.workers.dev`) &&
+      !url.hostname.startsWith(platformProjectIngressPrefix(application.workersDev));
     if (
-      url.hostname.startsWith(`${PLATFORM_HEALTH_HOSTNAME_LABEL}.`) &&
-      url.hostname === platformHealthHostname(readPlatformApplication(env)) &&
+      ((url.hostname.startsWith(`${PLATFORM_HEALTH_HOSTNAME_LABEL}.`) &&
+        url.hostname === platformHealthHostname(application)) ||
+        isWorkersDevHealthHost) &&
       platformHealthExceptionPath(request, url)
     ) {
       return createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' });

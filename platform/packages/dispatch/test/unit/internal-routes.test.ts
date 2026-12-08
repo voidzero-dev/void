@@ -172,7 +172,7 @@ describe('HTTPS redirects', () => {
       createCtx(),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true });
+    expect(await response.json()).toEqual({ ok: true, installationId: 'installation-id' });
   });
 
   it('preserves the legacy HTTP admin health probe', async () => {
@@ -220,7 +220,7 @@ describe('internal route blocking', () => {
       createCtx(),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true });
+    expect(await response.json()).toEqual({ ok: true, installationId: 'installation-id' });
   });
 
   it('admits installer health checks while public traffic is disabled', async () => {
@@ -232,7 +232,7 @@ describe('internal route blocking', () => {
       createCtx(),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true });
+    expect(await response.json()).toEqual({ ok: true, installationId: 'installation-id' });
   });
 
   it('rejects the legacy public installer header while disabled', async () => {
@@ -451,9 +451,58 @@ describe('platform health hostname', () => {
       createCtx(),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true });
+    expect(await response.json()).toEqual({ ok: true, installationId: 'installation-id' });
     expect(env.ROUTING.get).not.toHaveBeenCalled();
     expect(env.DISPATCH.get).not.toHaveBeenCalled();
+
+    // Non-GET methods on /health must never succeed even with a valid probe token.
+    const postProbe = await app.fetch(
+      new Request(`${healthHost}/health`, {
+        method: 'POST',
+        headers: { 'X-Void-Platform-Probe': 'probe-token' },
+      }),
+      env,
+      createCtx(),
+    );
+    expect(postProbe.status).toBe(404);
+    expect(postProbe.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('guards workers.dev dispatch health hostnames before maintenance and routing', async () => {
+    const base = createEnv(false, true, 'probe-token');
+    const env: Env = {
+      ...base,
+      ROUTING: {
+        ...base.ROUTING,
+        get: vi.fn(async () => null),
+      } as unknown as Env['ROUTING'],
+      PLATFORM_TRAFFIC_STATE: 'staging',
+      PLATFORM_APPLICATION: JSON.stringify({
+        baseDomain: 'team.workers.dev',
+        zoneName: '',
+        dedicatedZone: false,
+        workersDev: { subdomain: 'team', installationId: 'installation-id' },
+      }),
+    };
+    const okProbe = await app.fetch(
+      new Request('https://void-test-dispatch.team.workers.dev/health', {
+        headers: { 'X-Void-Platform-Probe': 'probe-token' },
+      }),
+      env,
+      createCtx(),
+    );
+    expect(okProbe.status).toBe(200);
+    expect(await okProbe.json()).toEqual({ ok: true, installationId: 'installation-id' });
+
+    for (const path of ['/health', '/health/', '/healthz', '/HEALTH']) {
+      const blocked = await app.fetch(
+        new Request(`https://void-test-dispatch.team.workers.dev${path}`),
+        env,
+        createCtx(),
+      );
+      expect(blocked.status, path).toBe(404);
+      expect(blocked.headers.get('Cache-Control')).toBe('no-store');
+    }
   });
 
   it('returns the normal not found response without a project', async () => {

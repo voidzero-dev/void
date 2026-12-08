@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   createApplicationRoutes,
   createPlatformDeploymentManifest,
@@ -208,6 +209,27 @@ export async function applyPlatformDomain(
   // Project Zero Trust leaves only this hostname of the domain outside Access.
   const healthHostname = `${PLATFORM_HEALTH_HOSTNAME_LABEL}.${target.baseDomain}`;
   const runProbe = dependencies.probe ?? probePlatformDomain;
+  const runProbeWithPropagationRetry = async (
+    options?: Readonly<{ publicPathOverrides?: boolean }>,
+  ) => {
+    const retryDelays = dependencies.probe ? [0, 0, 0] : [500, 1000, 2000];
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      if (attempt > 0) {
+        const waitMs = retryDelays[attempt - 1] ?? 0;
+        if (waitMs > 0) {
+          await delay(waitMs);
+        }
+      }
+      try {
+        await runProbe(healthHostname, manifest, options);
+        return;
+      } catch (error) {
+        if (attempt === retryDelays.length || !(error instanceof PlatformAccessBlockedError)) {
+          throw error;
+        }
+      }
+    }
+  };
   let healthAccessMode: PlatformAccessHealthMode | undefined;
   try {
     await runProbe(healthHostname, manifest);
@@ -237,9 +259,7 @@ export async function applyPlatformDomain(
       }
       throw error;
     }
-    await runProbe(
-      healthHostname,
-      manifest,
+    await runProbeWithPropagationRetry(
       healthAccessMode === 'public-path-override' ? { publicPathOverrides: true } : undefined,
     );
   }
@@ -262,9 +282,7 @@ export async function applyPlatformDomain(
   }
   // Re-verify the live dispatch health endpoint once activation has published the
   // new domain's final Access rules (including when Default-Deny was off pre-activation).
-  await runProbe(
-    healthHostname,
-    manifest,
+  await runProbeWithPropagationRetry(
     healthAccessMode === 'public-path-override' ? { publicPathOverrides: true } : undefined,
   );
   const { pendingDomain: _pending, ...ready } = manifest;

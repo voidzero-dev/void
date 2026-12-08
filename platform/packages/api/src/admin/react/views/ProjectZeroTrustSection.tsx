@@ -120,10 +120,15 @@ export function ProjectZeroTrustSection({
       {zeroTrust.available ? (
         <div className="void-admin-team-actions">
           {gate.request ? (
-            <form method="post" action={`/admin/projects/${projectId}/zero-trust`}>
-              <input type="hidden" name="protected" value="true" />
-              <Button type="submit" label="Cancel request" variant="secondary" />
-            </form>
+            <>
+              {zeroTrust.protectedProjectsOnly && (
+                <p>This installation requires all projects to stay protected.</p>
+              )}
+              <form method="post" action={`/admin/projects/${projectId}/zero-trust`}>
+                <input type="hidden" name="protected" value="true" />
+                <Button type="submit" label="Cancel request" variant="secondary" />
+              </form>
+            </>
           ) : zeroTrust.protectedProjectsOnly && state?.desired_protected ? (
             <p>This installation requires all projects to stay protected.</p>
           ) : (
@@ -171,17 +176,25 @@ export function ProjectZeroTrustSection({
           />
         </SectionStack>
       )}
-      {gate.request && gate.bypassable && zeroTrust.available && (
-        <SectionStack
-          as="form"
-          method="post"
-          action={`/admin/projects/${projectId}/security/bypass`}
-          data-confirm="Bypass the scan? The project goes public without a clean security scan and without a check that fixed findings are really fixed. Every installation admin is told, and the reason is kept on record."
-        >
-          <FormTextArea label="Reason for bypassing the scan" name="reason" required width={420} />
-          <Button type="submit" label="Bypass scan" variant="destructive" />
-        </SectionStack>
-      )}
+      {gate.request &&
+        gate.bypassable &&
+        zeroTrust.available &&
+        !zeroTrust.protectedProjectsOnly && (
+          <SectionStack
+            as="form"
+            method="post"
+            action={`/admin/projects/${projectId}/security/bypass`}
+            data-confirm="Bypass the scan? The project goes public without a clean security scan and without a check that fixed findings are really fixed. Every installation admin is told, and the reason is kept on record."
+          >
+            <FormTextArea
+              label="Reason for bypassing the scan"
+              name="reason"
+              required
+              width={420}
+            />
+            <Button type="submit" label="Bypass scan" variant="destructive" />
+          </SectionStack>
+        )}
     </SectionStack>
   );
 }

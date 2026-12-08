@@ -24,6 +24,7 @@ import {
 } from '../../src/zero-trust/configuration.ts';
 import type { ZeroTrustConfigureInput } from '../../src/zero-trust/configuration.ts';
 import {
+  allowPublicProjectsPlatformZeroTrust,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   preparePlatformDomainHealth,
@@ -914,7 +915,12 @@ describe('project Zero Trust reconciliation', () => {
         reconcilePlatformZeroTrust(bindings, env.db, { healthAccessMode: 'public-path-override' }),
       ).rejects.toThrow('Dispatch health probe');
       expect(cloudflare.applications.has(legacyHealthId ?? '')).toBe(false);
-      expect(probeCalls).toEqual(['/health:probe-secret-1']);
+      expect(probeCalls).toEqual([
+        '/health:probe-secret-1',
+        '/health:probe-secret-1',
+        '/health:probe-secret-1',
+        '/health:probe-secret-1',
+      ]);
       const interrupted = await readZeroTrustConfigurationStrict(env.db);
       expect(interrupted?.healthApplication?.id).toBe(legacyHealthId);
 
@@ -927,7 +933,7 @@ describe('project Zero Trust reconciliation', () => {
         healthApplication: null,
         healthApplicationName: null,
       });
-      expect(probeCalls).toEqual(['/health:probe-secret-1', '/health:probe-secret-1']);
+      expect(probeCalls).toHaveLength(5);
       expect(cloudflare.applications.size).toBe(1);
     });
 
@@ -1138,24 +1144,32 @@ describe('project Zero Trust reconciliation', () => {
   });
 
   describe('protectedProjectsOnly', () => {
-    it('forbids public projects, blocks disabling until turned off, and allows pre-login uninstall', async () => {
+    it('allows first enable with --existing-projects protected, rejects public projects once enabled, blocks disabling until turned off, and allows pre-login uninstall', async () => {
       const cloudflare = accessApi();
       vi.stubGlobal('fetch', cloudflare.fetcher);
       const owner = await createTestUser(env.db, 'protected-only-owner');
       const project = await createTestProject(env.db, owner.id, 'protected-only-app');
 
-      // Enabling with existing public project fails before creating Access apps.
+      // Enabling with existingProjects: 'public' first leaves the project public, so enabling
+      // protectedProjectsOnly afterward must fail naming the public project.
+      await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        existingProjects: 'public',
+      });
       await expect(
         configurePlatformZeroTrust(platformBindings(), env.db, {
-          ...PROTECTED_CONFIGURATION,
+          apiToken: 'access-management-token',
+          identityProviderIds: ['idp-1'],
+          policyIds: ['policy-1'],
+          protectNewProjects: true,
           protectedProjectsOnly: true,
         }),
       ).rejects.toThrow(
         'Protect these projects before enabling protected-projects-only: protected-only-app',
       );
 
-      // Protect all projects first, then enable protectedProjectsOnly.
-      await configurePlatformZeroTrust(platformBindings(), env.db, PROTECTED_CONFIGURATION);
+      // Protect the project, then enable protectedProjectsOnly.
+      await setProjectZeroTrustProtection(platformBindings(), env.db, project.id, true);
       const enabled = await configurePlatformZeroTrust(platformBindings(), env.db, {
         apiToken: 'access-management-token',
         identityProviderIds: ['idp-1'],
@@ -1180,6 +1194,61 @@ describe('project Zero Trust reconciliation', () => {
         uninstallBeforeFirstLogin: true,
       });
       expect(disabled.enabled).toBe(false);
+
+      // First-time enable with --existing-projects protected and --protected-projects-only
+      // succeeds even when existing projects exist and protects them.
+      const firstEnable = await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        existingProjects: 'protected',
+        protectedProjectsOnly: true,
+      });
+      expect(firstEnable).toMatchObject({ enabled: true, protectedProjectsOnly: true });
+      const row = await getProjectZeroTrustState(env.db, project.id);
+      expect(row?.effective_protected).toBe(true);
+    });
+
+    it('cancels a failed initial setup with protectedProjectsOnly and unlocks without Cloudflare validation', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        protectedProjectsOnly: true,
+      });
+      const saved = (await readZeroTrustConfigurationStrict(env.db))!;
+      // Simulate a failed initial setup (enabled: false, protectedProjectsOnly: true).
+      await writeZeroTrustConfiguration(env.db, {
+        ...saved,
+        revision: saved.revision + 1,
+        enabled: false,
+        operation: {
+          id: 'op-failed-init',
+          kind: 'configure',
+          phase: 'wildcard',
+          owner: null,
+          leaseExpiresAt: null,
+          startedAt: '2026-01-01 00:00:00',
+          existingProjects: 'protected',
+        },
+        lastError: 'initial wildcard failure',
+      });
+      const cancelled = await disablePlatformZeroTrust(platformBindings(), env.db);
+      expect(cancelled).toMatchObject({ enabled: false, status: 'ready' });
+      expect(
+        (await readZeroTrustConfigurationStrict(env.db))?.protectedProjectsOnly,
+      ).toBeUndefined();
+
+      // Re-enable with protectedProjectsOnly, then unlock without any Cloudflare calls.
+      await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        protectedProjectsOnly: true,
+      });
+      const callsBefore = cloudflare.fetcher.mock.calls.length;
+      const unlocked = await allowPublicProjectsPlatformZeroTrust(env.db);
+      expect(unlocked).toMatchObject({ enabled: true });
+      expect(
+        (await readZeroTrustConfigurationStrict(env.db))?.protectedProjectsOnly,
+      ).toBeUndefined();
+      expect(cloudflare.fetcher.mock.calls.length).toBe(callsBefore);
     });
   });
 });

@@ -469,6 +469,7 @@ export type PlatformHealthCheckContext = Readonly<{
   accountName: string;
   accessProtected?: boolean;
   publicPathOverrides?: boolean;
+  requireDispatchInstallationId?: boolean;
   workers: ReadonlyArray<string>;
   resumeCommand?: string;
   emailGatewayUrl?: string;

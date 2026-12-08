@@ -761,6 +761,7 @@ describe('platform installer', () => {
           );
           expect(context).toEqual({
             accountName: plan.account.name,
+            requireDispatchInstallationId: true,
             workers: [
               plan.deployment.resources.apiWorker,
               plan.deployment.resources.proxyWorker,
@@ -3082,6 +3083,7 @@ describe('platform installer', () => {
     { failure: 'unsupported protocol', status: 200, body: { emailProtocolVersion: 2 } },
   ])('rejects an email gateway that is $failure before cutover', async ({ status, body }) => {
     const identity = {
+      ok: true,
       installationId: 'example-a1b2c3d4',
       platformVersion: '1.2.3',
       usageProtocolVersion: 1,

@@ -596,36 +596,68 @@ export class ZeroTrustCloudflareClient {
     hostname: string,
     probeToken: string,
     expectedInstallationId?: string,
+    options?: Readonly<{ retryDelaysMs?: ReadonlyArray<number> }>,
   ): Promise<void> {
     const url = `https://${hostname}/health`;
-    const response = await this.fetcher(url, {
-      headers: { 'X-Void-Platform-Probe': probeToken },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `Dispatch health probe at ${url} failed after retiring the legacy Bypass application (HTTP ${response.status}). Verify the public path override in Cloudflare Access.`,
-      );
+    const delays = options?.retryDelaysMs ?? [250, 500, 1000];
+    let lastError: Error | undefined;
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      if (attempt > 0) {
+        const waitMs = delays[attempt - 1] ?? 0;
+        if (waitMs > 0) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, waitMs);
+          });
+        }
+      }
+      let response: Response;
+      try {
+        response = await this.fetcher(url, {
+          headers: { 'X-Void-Platform-Probe': probeToken },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (error) {
+        lastError = new Error(
+          `Dispatch health probe at ${url} could not reach dispatch after retiring the legacy Bypass application.`,
+          { cause: error },
+        );
+        continue;
+      }
+      if (!response.ok) {
+        lastError = new Error(
+          `Dispatch health probe at ${url} failed after retiring the legacy Bypass application (HTTP ${response.status}). Verify the public path override in Cloudflare Access.`,
+        );
+        // Retry Access edge-propagation statuses (302/403) and transient 5xx responses.
+        if (response.status === 302 || response.status === 403 || response.status >= 500) {
+          continue;
+        }
+        throw lastError;
+      }
+      let body: { ok?: unknown; installationId?: unknown } | null;
+      try {
+        body = await response.json<{ ok?: unknown; installationId?: unknown }>();
+      } catch {
+        throw new Error(
+          `Dispatch health probe at ${url} did not return a valid health response after retiring the legacy Bypass application.`,
+        );
+      }
+      if (
+        body?.ok !== true ||
+        (expectedInstallationId && body.installationId !== expectedInstallationId)
+      ) {
+        throw new Error(
+          `Dispatch health probe at ${url} did not match this installation after retiring the legacy Bypass application.`,
+        );
+      }
+      return;
     }
-    let body: { ok?: unknown; installationId?: unknown } | null;
-    try {
-      body = await response.json<{ ok?: unknown; installationId?: unknown }>();
-    } catch {
-      throw new Error(
-        `Dispatch health probe at ${url} did not return a valid health response after retiring the legacy Bypass application.`,
-      );
-    }
-    if (
-      body?.ok !== true ||
-      (expectedInstallationId &&
-        body.installationId !== undefined &&
-        body.installationId !== expectedInstallationId)
-    ) {
-      throw new Error(
-        `Dispatch health probe at ${url} did not match this installation after retiring the legacy Bypass application.`,
-      );
-    }
+    throw (
+      lastError ??
+      new Error(
+        `Dispatch health probe at ${url} failed after retiring the legacy Bypass application.`,
+      )
+    );
   }
 
   async applicationExists(id: string): Promise<boolean> {

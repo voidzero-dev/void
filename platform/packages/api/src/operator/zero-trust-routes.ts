@@ -22,6 +22,7 @@ import {
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import {
+  allowPublicProjectsPlatformZeroTrust,
   checkProtectedProjectsOnly,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
@@ -90,8 +91,48 @@ zeroTrustOperatorRoutes.get('/zero-trust', async (context) =>
   ),
 );
 
+function isAllowPublicProjectsOnlyRequest(body: Record<string, unknown>): boolean {
+  if (body.protectedProjectsOnly !== false) {
+    return false;
+  }
+  const hasIdps = Array.isArray(body.identityProviderIds) && body.identityProviderIds.length > 0;
+  const hasPolicies = Array.isArray(body.policyIds) && body.policyIds.length > 0;
+  return (
+    !body.apiToken &&
+    !hasIdps &&
+    !hasPolicies &&
+    body.publicAccess === undefined &&
+    body.protectNewProjects === undefined &&
+    body.existingProjects === undefined &&
+    body.healthAccessMode === undefined
+  );
+}
+
 zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
   const body = await readBody(context);
+  if (isAllowPublicProjectsOnlyRequest(body)) {
+    if (dryRun(body)) {
+      const saved = await readZeroTrustConfigurationStrict(context.get('db'));
+      if (!saved) {
+        operationError(new ZeroTrustUnavailableError('Project Zero Trust is not configured.'));
+      }
+      return context.json(
+        preview('zero-trust.configure', 'platform', {
+          accountId: context.env.CF_ACCOUNT_ID,
+          protectedProjectsOnly: false,
+          credential: 'keep-existing',
+        }),
+      );
+    }
+    try {
+      return context.json({
+        ok: true,
+        configuration: await allowPublicProjectsPlatformZeroTrust(context.get('db')),
+      });
+    } catch (error) {
+      operationError(error);
+    }
+  }
   let input;
   try {
     input = normalizeZeroTrustConfigureInput(body);

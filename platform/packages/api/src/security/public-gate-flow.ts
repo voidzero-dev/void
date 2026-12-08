@@ -9,7 +9,10 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { ZeroTrustConfigurationError } from '../zero-trust/configuration.ts';
+import {
+  ZeroTrustConfigurationError,
+  readZeroTrustConfigurationStrict,
+} from '../zero-trust/configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { reconcileProjectZeroTrustGated } from '../zero-trust/project.ts';
 import type { GatedReconciliation } from '../zero-trust/project.ts';
@@ -18,7 +21,11 @@ import type { RoutingBudget } from '../zero-trust/routing.ts';
 import { pokeSecurityScanScheduler, securityAuditsOn } from './enqueue.ts';
 import { SecurityApiError } from './errors.ts';
 import { securityWorkPaused } from './paused.ts';
-import { parseBypassReason, readOpenPublicRequest } from './public-gate.ts';
+import {
+  cancelOpenRequestForProtect,
+  parseBypassReason,
+  readOpenPublicRequest,
+} from './public-gate.ts';
 import type { GateActor, PublicRequestRow } from './public-gate.ts';
 import {
   SECURITY_PUBLIC_REQUEST_OPEN_STATES,
@@ -42,6 +49,16 @@ export async function recheckPublicRequest(
   const open = await readOpenPublicRequest(db, projectId);
   if (!open) {
     return null;
+  }
+  const configuration = await readZeroTrustConfigurationStrict(db).catch(() => null);
+  if (configuration?.protectedProjectsOnly) {
+    return (
+      (await cancelOpenRequestForProtect(db, projectId, {
+        kind: 'system',
+        userId: null,
+        role: null,
+      })) ?? open
+    );
   }
   try {
     const result = await reconcileProjectZeroTrustGated(env, db, projectId, {

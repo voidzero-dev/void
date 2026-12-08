@@ -291,6 +291,15 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                 <form method="post" action={`${HOME}/reconcile`}>
                   <Button type="submit" label="Reconcile drift" variant="secondary" />
                 </form>
+                {enabled && protectedProjectsOnly && (
+                  <form
+                    method="post"
+                    action={`${HOME}/allow-public-projects`}
+                    data-confirm="Allow individual projects to be made public? Existing protected projects stay protected until changed individually."
+                  >
+                    <Button type="submit" label="Allow public projects" variant="secondary" />
+                  </form>
+                )}
                 {(enabled || operation) && (
                   <form
                     method="post"
@@ -301,11 +310,17 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                       type="submit"
                       label={enabled ? 'Disable Zero Trust' : 'Cancel setup and clean up'}
                       variant="destructive"
-                      isDisabled={publicGate || protectedProjectsOnly}
+                      isDisabled={publicGate || (enabled && protectedProjectsOnly)}
                     />
                   </form>
                 )}
                 {publicGate && <p>{GATE_ON_COPY}</p>}
+                {enabled && protectedProjectsOnly && (
+                  <p>
+                    Turn off &ldquo;Require all projects to stay protected&rdquo; (or click Allow
+                    public projects) before disabling Zero Trust.
+                  </p>
+                )}
               </div>
             </AdminCard>
           </section>

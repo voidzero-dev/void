@@ -11,7 +11,7 @@ import type { ApiEnv } from '../env.ts';
 import { armFastMaintenance } from '../fast-maintenance.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
 import { encryptPlatformCredential } from '../project-secrets.ts';
-import { assertPublicGateOff } from '../security/public-gate.ts';
+import { assertPublicGateOff, listOpenRequestSlugs } from '../security/public-gate.ts';
 import {
   applicationTargetEnvironment,
   PLATFORM_APPLICATION_SETTING,
@@ -339,6 +339,16 @@ export async function checkProtectedProjectsOnly(
       'Finish the current Zero Trust operation before requiring protected projects.',
     );
   }
+  const openRequests = await listOpenRequestSlugs(db);
+  if (openRequests.length) {
+    throw new ZeroTrustUnavailableError(
+      `Cancel open public-access requests before enabling protected-projects-only: ${openRequests.slice(0, 25).join(', ')}.`,
+    );
+  }
+  // First-time enable with --existing-projects protected will protect every existing project.
+  if (!current?.enabled && input.existingProjects === 'protected') {
+    return;
+  }
   const { rows } = await db.execute(sql`
     SELECT p.slug FROM projects p LEFT JOIN project_zero_trust z ON z.project_id = p.id
     WHERE p.status <> 'deleting' AND (
@@ -351,6 +361,34 @@ export async function checkProtectedProjectsOnly(
       `Protect these projects before enabling protected-projects-only: ${rows.map((row) => row.slug).join(', ')}.`,
     );
   }
+}
+
+/** Turn off protected-projects-only in PostgreSQL without requiring live Cloudflare IdP/policy validation. */
+export async function allowPublicProjectsPlatformZeroTrust(
+  db: Db,
+): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
+  const updated = await db.transaction(async (tx) => {
+    await lockZeroTrustConfiguration(tx, 'exclusive');
+    const current = await readZeroTrustConfigurationStrict(tx);
+    if (!current) {
+      throw new ZeroTrustUnavailableError('Project Zero Trust is not configured.');
+    }
+    if (current.operation && leaseActive(current.operation)) {
+      throw new ZeroTrustUnavailableError('Another Zero Trust operation is already running.');
+    }
+    if (!current.protectedProjectsOnly) {
+      return current;
+    }
+    const { protectedProjectsOnly: _removed, ...rest } = current;
+    const next: ZeroTrustConfiguration = {
+      ...rest,
+      revision: current.revision + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeZeroTrustConfiguration(tx, next);
+    return next;
+  });
+  return redactedZeroTrustConfiguration(updated);
 }
 
 export async function configurePlatformZeroTrust(
@@ -617,14 +655,15 @@ export async function disablePlatformZeroTrust(
       if (!current) {
         throw new ZeroTrustUnavailableError('Project Zero Trust is not configured.');
       }
-      if (current.protectedProjectsOnly && !options?.uninstallBeforeFirstLogin) {
+      if (current.protectedProjectsOnly && current.enabled && !options?.uninstallBeforeFirstLogin) {
         throw new ZeroTrustUnavailableError(
           'Turn off protected-projects-only before disabling project protection.',
         );
       }
+      const { protectedProjectsOnly: _removedProtectedOnly, ...base } = current;
       const now = new Date().toISOString();
       return {
-        ...current,
+        ...base,
         revision: current.revision + 1,
         operation:
           current.operation?.kind === 'disable'

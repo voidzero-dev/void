@@ -1117,6 +1117,7 @@ export async function installPlatform(
       accountName: state.plan.account.name,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       ...(appAccessPreview ? { publicPathOverrides: true } : {}),
+      ...(runtime.accessPublicPathOverrides === 1 ? { requireDispatchInstallationId: true } : {}),
       workers: [
         state.plan.deployment.resources.apiWorker,
         state.plan.deployment.resources.proxyWorker,

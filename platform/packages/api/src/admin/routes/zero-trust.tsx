@@ -7,6 +7,7 @@ import {
   readZeroTrustConfigurationStrict,
 } from '../../zero-trust/configuration.ts';
 import {
+  allowPublicProjectsPlatformZeroTrust,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
@@ -86,6 +87,21 @@ app.post('/reconcile', async (context) =>
     }
     return { response: context.redirect('/admin/zero-trust'), succeeded: true };
   }),
+);
+
+app.post('/allow-public-projects', async (context) =>
+  executeAuditedMutation(
+    context,
+    operatorAuditIntent('zero-trust/configure', { protectedProjectsOnly: false }),
+    async () => {
+      try {
+        await allowPublicProjectsPlatformZeroTrust(context.get('db'));
+      } catch (error) {
+        adminError(error);
+      }
+      return { response: context.redirect('/admin/zero-trust'), succeeded: true };
+    },
+  ),
 );
 
 app.post('/disable', async (context) =>

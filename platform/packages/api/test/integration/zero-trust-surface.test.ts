@@ -12,6 +12,7 @@ import {
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { domains, platformSettings, projectZeroTrust } from '../../src/schema.ts';
+import { readZeroTrustConfigurationStrict } from '../../src/zero-trust/configuration.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
 import { initializeNewProjectZeroTrust } from '../../src/zero-trust/project.ts';
 import { resolveProjectZeroTrustRoutingForPublication } from '../../src/zero-trust/routing.ts';
@@ -430,6 +431,30 @@ describe('Zero Trust domain activation', () => {
       dryRun: true,
       healthAccessMode: 'public-path-override',
     });
+
+    // Standalone protectedProjectsOnly: false unlocks without IdPs, policies, or API token.
+    await configurePlatformZeroTrust(bindings(), env.db, {
+      ...input,
+      existingProjects: 'protected',
+      protectNewProjects: true,
+      protectedProjectsOnly: true,
+    });
+    const unlockPreview = await operator('/zero-trust/configure', {
+      method: 'POST',
+      body: JSON.stringify({ dryRun: true, protectedProjectsOnly: false }),
+    });
+    expect(unlockPreview.status).toBe(200);
+    expect(await unlockPreview.json()).toMatchObject({
+      dryRun: true,
+      protectedProjectsOnly: false,
+      credential: 'keep-existing',
+    });
+    const unlocked = await operator('/zero-trust/configure', {
+      method: 'POST',
+      body: JSON.stringify({ protectedProjectsOnly: false }),
+    });
+    expect(unlocked.status).toBe(200);
+    expect((await readZeroTrustConfigurationStrict(env.db))?.protectedProjectsOnly).toBeUndefined();
   });
 
   it('serves /internal/platform/domain-health-prepare without publishing PLATFORM_APPLICATION_KEY', async () => {

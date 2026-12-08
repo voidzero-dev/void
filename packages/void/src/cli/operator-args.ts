@@ -891,31 +891,44 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
         'platform: --public-apps cannot include identity policies or protected project choices.',
       );
     }
-    if (!publicAccess && (!identityProviderIds?.length || !policyIds?.length)) {
-      throw new Error(
-        'platform: zero-trust configure requires --identity-providers and --policies.',
-      );
+    const allowPublicProjectsOnly =
+      flags.has('allow-public-projects') &&
+      !publicAccess &&
+      !identityProviderIds?.length &&
+      !policyIds?.length &&
+      !flags.has('protect-new-projects') &&
+      !flags.has('protected-projects-only') &&
+      existingProjects === undefined;
+    if (allowPublicProjectsOnly) {
+      parsed.body = { protectedProjectsOnly: false };
+    } else {
+      if (!publicAccess && (!identityProviderIds?.length || !policyIds?.length)) {
+        throw new Error(
+          'platform: zero-trust configure requires --identity-providers and --policies.',
+        );
+      }
+      // Required only when enabling; the platform rejects it once enabled.
+      if (
+        existingProjects !== undefined &&
+        existingProjects !== 'protected' &&
+        existingProjects !== 'public'
+      ) {
+        throw new Error('platform: --existing-projects must be protected or public.');
+      }
+      parsed.body = {
+        identityProviderIds: identityProviderIds ?? [],
+        policyIds: policyIds ?? [],
+        ...(publicAccess ? { publicAccess: true } : {}),
+        ...(existingProjects ? { existingProjects } : {}),
+        protectNewProjects:
+          flags.has('protect-new-projects') || flags.has('protected-projects-only'),
+        ...(flags.has('protected-projects-only') ? { protectedProjectsOnly: true } : {}),
+        ...(flags.has('allow-public-projects') ? { protectedProjectsOnly: false } : {}),
+        ...(isAccessPublicPathOverridesPreviewEnabled(process.env)
+          ? { healthAccessMode: 'public-path-override' }
+          : {}),
+      };
     }
-    // Required only when enabling; the platform rejects it once enabled.
-    if (
-      existingProjects !== undefined &&
-      existingProjects !== 'protected' &&
-      existingProjects !== 'public'
-    ) {
-      throw new Error('platform: --existing-projects must be protected or public.');
-    }
-    parsed.body = {
-      identityProviderIds: identityProviderIds ?? [],
-      policyIds: policyIds ?? [],
-      ...(publicAccess ? { publicAccess: true } : {}),
-      ...(existingProjects ? { existingProjects } : {}),
-      protectNewProjects: flags.has('protect-new-projects') || flags.has('protected-projects-only'),
-      ...(flags.has('protected-projects-only') ? { protectedProjectsOnly: true } : {}),
-      ...(flags.has('allow-public-projects') ? { protectedProjectsOnly: false } : {}),
-      ...(isAccessPublicPathOverridesPreviewEnabled(process.env)
-        ? { healthAccessMode: 'public-path-override' }
-        : {}),
-    };
   } else if (group === 'zero-trust' && action === 'reconcile') {
     if (isAccessPublicPathOverridesPreviewEnabled(process.env)) {
       parsed.body.healthAccessMode = 'public-path-override';
