@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
@@ -15,7 +16,7 @@ import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
-import type { AuthState, VoidAuthConfig } from './index.ts';
+import type { AuthState, VoidAuthConfig, VoidAuthConfigObject } from './index.ts';
 import { SHARED_CACHE_HEADERS, authDependentRequests } from './response.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -432,6 +433,43 @@ function splitCacheDirectives(policy: string): Array<string> {
   });
 }
 
+function safeRequestOrigin(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function isIsolateScopedConfig(
+  userConfig: VoidAuthConfig | undefined,
+): userConfig is VoidAuthConfigObject & { instanceScope: 'isolate' } {
+  return (
+    typeof userConfig === 'object' && userConfig !== null && userConfig.instanceScope === 'isolate'
+  );
+}
+
+async function resolveIsolateTrustedOrigins(
+  request: Request | undefined,
+  userTrusted: BetterAuthOptions['trustedOrigins'],
+): Promise<Array<string>> {
+  const origins: Array<string> = [];
+  const reqOrigin = request ? safeRequestOrigin(request.url) : undefined;
+  if (reqOrigin) {
+    origins.push(reqOrigin);
+  }
+  if (typeof userTrusted === 'function') {
+    for (const origin of await userTrusted(request)) {
+      if (origin) {
+        origins.push(origin);
+      }
+    }
+  } else if (Array.isArray(userTrusted)) {
+    origins.push(...userTrusted);
+  }
+  return origins;
+}
+
 function resolveUserConfig(
   userConfig: VoidAuthConfig | undefined,
   defaults: BetterAuthOptions,
@@ -461,14 +499,66 @@ function resolveUserConfig(
     return mergeEmailAndPasswordDefaults(userConfig({ defaults, request, env, dialect }));
   }
 
-  return mergeEmailAndPasswordDefaults({ ...defaults, ...userConfig });
+  const { instanceScope, ...rest } = userConfig;
+  const merged = mergeEmailAndPasswordDefaults({ ...defaults, ...rest });
+  if (instanceScope === 'isolate') {
+    return {
+      ...merged,
+      trustedOrigins: (req?: Request) =>
+        resolveIsolateTrustedOrigins(req, userConfig.trustedOrigins),
+    };
+  }
+  return merged;
 }
+
+type CookieForwarderState = { collecting: boolean; cookies: Array<string> };
+const isolateCookieStorage = new AsyncLocalStorage<CookieForwarderState>();
+const isolateCookiePlugin: BetterAuthPlugin = {
+  id: 'void-cookies',
+  hooks: {
+    after: [
+      {
+        matcher: (ctx) =>
+          (isolateCookieStorage.getStore()?.collecting ?? false) &&
+          !('_flag' in ctx && ctx._flag === 'router'),
+        handler: createAuthMiddleware(async (ctx) => {
+          const store = isolateCookieStorage.getStore();
+          const headers = ctx.context.responseHeaders;
+          if (store && headers instanceof Headers) {
+            store.cookies.push(...headers.getSetCookie());
+          }
+        }),
+      },
+    ],
+  },
+};
 
 type CookieForwarder = {
   plugin: BetterAuthPlugin;
   start(): void;
   cookies(): Array<string>;
 };
+
+function createRequestCookieController(isolate: boolean) {
+  if (isolate) {
+    const store: CookieForwarderState = { collecting: false, cookies: [] };
+    return {
+      plugins: [] as Array<BetterAuthPlugin>,
+      start() {
+        store.collecting = true;
+      },
+      cookies: () => store.cookies,
+      run: <T>(fn: () => Promise<T>) => isolateCookieStorage.run(store, fn),
+    };
+  }
+  const forwarder = createCookieForwarder();
+  return {
+    plugins: [forwarder.plugin],
+    start: () => forwarder.start(),
+    cookies: () => forwarder.cookies(),
+    run: <T>(fn: () => Promise<T>) => fn(),
+  };
+}
 
 /**
  * Collects cookies that `auth.api.*` calls set while a request runs. Router
@@ -708,6 +798,8 @@ export function createVoidAuthRuntime(
   dialect: VoidAuthDialect,
   applyMigrations: ApplyMigrations,
 ): VoidAuthRuntimeApi {
+  const isolateInstances = new WeakMap<VoidAuthConfigObject, ReturnType<typeof betterAuth>>();
+
   function assertDialect(received: VoidAuthDialect): void {
     if (received !== dialect) {
       throw new Error(`auth: Runtime mismatch. Expected ${dialect}, received '${received}'.`);
@@ -725,6 +817,7 @@ export function createVoidAuthRuntime(
     const origin = new URL(request.url).origin;
     const emailAndPassword = resolveEmailAndPassword(runtime.providers);
     const socialProviders = resolveSocialProviders(env, runtime.providers);
+    const isolate = isIsolateScopedConfig(runtime.userConfig);
 
     const defaults: BetterAuthOptions = {
       baseURL: origin,
@@ -734,7 +827,12 @@ export function createVoidAuthRuntime(
       database,
       ...(emailAndPassword ? { emailAndPassword } : {}),
       ...(socialProviders ? { socialProviders } : {}),
-      trustedOrigins: [origin],
+      trustedOrigins: isolate
+        ? (req?: Request) => {
+            const reqOrigin = req ? safeRequestOrigin(req.url) : undefined;
+            return reqOrigin ? [reqOrigin] : [];
+          }
+        : [origin],
     };
 
     const resolved = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
@@ -751,14 +849,30 @@ export function createVoidAuthRuntime(
     database: AuthDatabase,
     plugins: Array<BetterAuthPlugin> = [],
   ): Promise<ReturnType<typeof betterAuth>> {
-    const options = await resolveVoidAuthOptions(request, env, runtime, database);
-    if (plugins.length === 0) {
-      return betterAuth(options);
+    const configObj = isIsolateScopedConfig(runtime.userConfig) ? runtime.userConfig : undefined;
+    if (configObj && plugins.length === 0) {
+      const cached = isolateInstances.get(configObj);
+      if (cached) {
+        return cached;
+      }
     }
-    return betterAuth<BetterAuthOptions>({
-      ...options,
-      plugins: [...(options.plugins ?? []), ...plugins],
-    });
+
+    // Build options and initialize Better Auth inside the active request instead of caching an
+    // in-flight promise, so concurrent/subsequent requests never await setup from an ended request.
+    const effectivePlugins = configObj && plugins.length === 0 ? [isolateCookiePlugin] : plugins;
+    const options = await resolveVoidAuthOptions(request, env, runtime, database);
+    const auth =
+      effectivePlugins.length === 0
+        ? betterAuth(options)
+        : betterAuth<BetterAuthOptions>({
+            ...options,
+            plugins: [...(options.plugins ?? []), ...effectivePlugins],
+          });
+
+    if (configObj && plugins.length === 0 && !isolateInstances.has(configObj)) {
+      isolateInstances.set(configObj, auth);
+    }
+    return auth;
   }
 
   async function resolveVoidAuthState(
@@ -793,10 +907,14 @@ export function createVoidAuthRuntime(
     }
 
     const requestUrl = c.originalUrl?.()?.href ?? c.req.raw.url;
-    const forwarder = createCookieForwarder();
-    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database, [
-      forwarder.plugin,
-    ]);
+    const forwarder = createRequestCookieController(isIsolateScopedConfig(runtime.userConfig));
+    const auth = await createVoidAuth(
+      c.req.raw,
+      c.env as VoidAuthEnv,
+      runtime,
+      database,
+      forwarder.plugins,
+    );
     c.set('__voidAuth', auth);
 
     const result = await auth.api.getSession({
@@ -816,9 +934,11 @@ export function createVoidAuthRuntime(
 
     // The session lookup's own cookies are already in `result.headers`.
     forwarder.start();
-    await authContext.run({ user: state?.user ?? null, state }, async () => {
-      await next();
-    });
+    await forwarder.run(() =>
+      authContext.run({ user: state?.user ?? null, state }, async () => {
+        await next();
+      }),
+    );
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.

@@ -52,8 +52,20 @@ export type VoidAuthConfigContext = {
   request: Request;
 };
 
+export type VoidAuthInstanceScope = 'request' | 'isolate';
+
+export type VoidAuthConfigObject = BetterAuthOptions & {
+  /**
+   * How Void scopes the Better Auth instance:
+   * - `'request'` (default): creates a fresh instance per request.
+   * - `'isolate'`: creates and reuses one instance per Worker isolate (settings must not
+   *   depend on per-request values; cookies and trusted request origins stay per request).
+   */
+  instanceScope?: VoidAuthInstanceScope;
+};
+
 export type VoidAuthConfig =
-  | BetterAuthOptions
+  | VoidAuthConfigObject
   | ((ctx: VoidAuthConfigContext) => BetterAuthOptions);
 
 /**

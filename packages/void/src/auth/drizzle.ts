@@ -107,7 +107,8 @@ function resolveSchemaUserConfig(
     });
   }
 
-  return { ...defaults, ...userConfig };
+  const { instanceScope: _instanceScope, ...rest } = userConfig;
+  return { ...defaults, ...rest };
 }
 
 function resolveSchemaOptions(
