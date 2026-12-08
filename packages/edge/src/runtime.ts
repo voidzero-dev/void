@@ -53,6 +53,20 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           { headers: { 'cache-control': 'no-store' } },
         );
       }
+      if (
+        originalUrl.pathname === '/__void' ||
+        originalUrl.pathname.startsWith('/__void/') ||
+        (() => {
+          try {
+            const decoded = decodeURIComponent(originalUrl.pathname);
+            return decoded === '/__void' || decoded.startsWith('/__void/');
+          } catch {
+            return false;
+          }
+        })()
+      ) {
+        return new Response('Not Found', { status: 404 });
+      }
       if (config.alwaysUseHttps) {
         const redirect = redirectToHttps(request);
         if (redirect) {

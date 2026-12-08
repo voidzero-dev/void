@@ -4,7 +4,7 @@ import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
-import { isVoidInternalPath } from './internal-path.ts';
+import { isInternalAssetPath, isVoidInternalPath } from './internal-path.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
@@ -118,6 +118,7 @@ export function createAssetFallback(
     if (
       response.status !== 404 ||
       intentionalNotFoundRequests.has(request) ||
+      isInternalAssetPath(new URL(request.url).pathname) ||
       !env.ASSETS ||
       (request.method !== 'GET' && request.method !== 'HEAD')
     ) {

@@ -46,6 +46,29 @@ describe('createStaticEdgeHandler', () => {
     expect(env.ASSETS.fetch).not.toHaveBeenCalled();
   });
 
+  it('blocks external requests to /__void/* internal asset paths (including percent-encoded forms)', async () => {
+    const binding = assets({
+      '/__void/prerendered.json': new Response(
+        '{"/secret":{"file":"__void/prerendered/a","headers":[]}}',
+      ),
+      '/__void/prerendered/a': new Response('secret-bytes'),
+    });
+    const handler = createStaticEdgeHandler({});
+
+    for (const path of [
+      '/__void/prerendered.json',
+      '/__void/prerendered/a',
+      '/%5F%5Fvoid/prerendered.json',
+      '/__void%2Fprerendered.json',
+    ]) {
+      const response = await handler.fetch(new Request(`https://example.com${path}`), {
+        ASSETS: binding,
+      });
+      expect(response.status).toBe(404);
+    }
+    expect(binding.fetch).not.toHaveBeenCalled();
+  });
+
   it('serves assets through the mandatory edge Worker', async () => {
     const binding = assets({ '/': new Response('home') });
     const response = await createStaticEdgeHandler({}).fetch(new Request('https://example.com/'), {

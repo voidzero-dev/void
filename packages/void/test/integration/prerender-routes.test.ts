@@ -138,6 +138,23 @@ export const GET = defineHandler((c) =>
   new ImageResponse(<div>{c.req.param('slug')}</div>, { width: 120, height: 63 }),
 );
 `,
+        'routes/protected.txt.ts': `import { defineHandler, defineMiddleware } from 'void';
+export const prerender = true;
+const addRuntimeHeader = defineMiddleware(async (c, next) => {
+  if (c.req.header('x-deny') === '1') {
+    return c.text('Forbidden', 403);
+  }
+  await next();
+  c.res.headers.set('x-mw-ran', '1');
+});
+let liveCalls = 0;
+export const GET = defineHandler(addRuntimeHeader, () => {
+  liveCalls++;
+  return new Response(\`protected:calls:\${liveCalls}\`, {
+    headers: { 'content-type': 'text/plain' },
+  });
+});
+`,
       });
 
       const buildEnv = {
@@ -157,7 +174,7 @@ export const GET = defineHandler((c) =>
 
       const clientDir = join(appDir, 'dist', 'client');
       const workerDir = join(appDir, 'dist', 'ssr');
-      const manifestPath = join(clientDir, '_void', 'prerendered.json');
+      const manifestPath = join(clientDir, '__void', 'prerendered.json');
       expect(existsSync(manifestPath)).toBe(true);
 
       const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
@@ -169,6 +186,7 @@ export const GET = defineHandler((c) =>
         '/card/two',
         '/feed.xml',
         '/og/hello',
+        '/protected.txt',
       ]);
       expect(mockCf.requests).toHaveLength(2);
       expect(mockCf.requests[0].url).toBe(
@@ -179,7 +197,7 @@ export const GET = defineHandler((c) =>
       // Also copied into Cloudflare Build Output assets dir
       expect(
         existsSync(
-          join(appDir, '.cloudflare/output/v1/workers/default/assets/_void/prerendered.json'),
+          join(appDir, '.cloudflare/output/v1/workers/default/assets/__void/prerendered.json'),
         ),
       ).toBe(true);
 
@@ -243,6 +261,22 @@ export const GET = defineHandler((c) =>
         expect(card.status).toBe(200);
         expect(card.headers.get('content-type')).toBe('image/png');
         expect(Buffer.from(await card.arrayBuffer())).toEqual(VALID_PNG);
+
+        // Per-route defineHandler(mw, handler) middleware still runs on prerender hits
+        const denied = await mf.dispatchFetch('http://localhost/protected.txt', {
+          headers: { 'x-deny': '1' },
+        });
+        expect(denied.status).toBe(403);
+        const allowed = await mf.dispatchFetch('http://localhost/protected.txt');
+        expect(allowed.status).toBe(200);
+        expect(await allowed.text()).toBe('protected:calls:1');
+        expect(allowed.headers.get('x-mw-ran')).toBe('1');
+
+        // Direct requests to internal prerender manifest and body files return 404
+        const rawManifest = await mf.dispatchFetch('http://localhost/__void/prerendered.json');
+        expect(rawManifest.status).toBe(404);
+        const rawBody = await mf.dispatchFetch(`http://localhost/${manifest['/feed.xml'].file}`);
+        expect(rawBody.status).toBe(404);
       } finally {
         await mf.dispose();
       }
@@ -292,7 +326,7 @@ export const GET = defineHandler((c) => {
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
     });
 
-    expect(existsSync(join(appDir, 'dist', 'client', '_void', 'prerendered.json'))).toBe(true);
+    expect(existsSync(join(appDir, 'dist', 'client', '__void', 'prerendered.json'))).toBe(true);
 
     const appMod = (await import(pathToFileURL(join(appDir, 'dist', 'ssr', 'app.js')).href)) as {
       default: { fetch: (req: Request) => Promise<Response> };
@@ -304,6 +338,18 @@ export const GET = defineHandler((c) => {
 
     const miss = await appMod.default.fetch(new Request('http://localhost/data/b'));
     expect(await miss.json()).toEqual({ id: 'b', calls: 1 });
+
+    // Direct requests to internal prerender manifest/body return 404 on Node too
+    const nodeManifest = JSON.parse(
+      readFileSync(join(appDir, 'dist', 'client', '__void', 'prerendered.json'), 'utf8'),
+    ) as Record<string, { file: string }>;
+    expect(
+      (await appMod.default.fetch(new Request('http://localhost/__void/prerendered.json'))).status,
+    ).toBe(404);
+    expect(
+      (await appMod.default.fetch(new Request(`http://localhost/${nodeManifest['/data/a'].file}`)))
+        .status,
+    ).toBe(404);
   }, 120_000);
 
   it('writes no prerendered manifest for output: "server" apps with no flagged routes', async () => {
@@ -328,7 +374,7 @@ export const GET = defineHandler(() => ({ ok: true }));
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
     });
 
-    expect(existsSync(join(appDir, 'dist', 'client', '_void', 'prerendered.json'))).toBe(false);
+    expect(existsSync(join(appDir, 'dist', 'client', '__void', 'prerendered.json'))).toBe(false);
   }, 120_000);
 
   it('builds playground/prerender and serves favicon, OG images, RSS, sitemap, llms.txt, and GET/POST JSON in vp preview', async () => {
@@ -342,7 +388,7 @@ export const GET = defineHandler(() => ({ ok: true }));
       });
 
       const manifest = JSON.parse(
-        readFileSync(join(fixture.root, 'dist/client/_void/prerendered.json'), 'utf8'),
+        readFileSync(join(fixture.root, 'dist/client/__void/prerendered.json'), 'utf8'),
       ) as Record<string, { file: string; headers: Array<[string, string]> }>;
       expect(Object.keys(manifest).sort()).toEqual([
         '/api/posts.json',
@@ -420,6 +466,10 @@ export const GET = defineHandler(() => ({ ok: true }));
         live: true,
         note: 'hello',
       });
+
+      // Internal prerender manifest and body files are not publicly fetchable in vp preview
+      expect((await fetch(`${base}/__void/prerendered.json`)).status).toBe(404);
+      expect((await fetch(`${base}/${manifest['/feed.xml'].file}`)).status).toBe(404);
     } finally {
       if (child) {
         await killChild(child);

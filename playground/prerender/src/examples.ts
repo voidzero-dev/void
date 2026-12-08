@@ -42,7 +42,7 @@ export const examples: Array<Example> = [
     file: 'routes/og/[slug].tsx',
     code: "export const prerender = true;\nexport function getPrerenderPaths(): RouteParams<'/og/[slug]'>[] { … }",
     checks: [
-      'hello and caching are listed in _void/prerendered.json — their X-Rendered-At stays fixed at build time in vp preview.',
+      'hello and caching are listed in __void/prerendered.json — their X-Rendered-At stays fixed at build time in vp preview.',
       'on-demand is omitted from getPrerenderPaths(), so it renders live on each request.',
       'Open /og/missing to confirm missing slugs still return HTTP 404.',
     ],

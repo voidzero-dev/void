@@ -5,8 +5,8 @@ import { dirname, isAbsolute, join, relative } from 'pathslash';
 import type { PrerenderedRouteManifest } from './runtime/routing/prerender-route.ts';
 
 const PAGE_DATA_SCRIPT_ID = '__VOID_PAGE_DATA__';
-const PRERENDERED_ROUTES_DIR = '_void/prerendered';
-const PRERENDERED_ROUTES_MANIFEST = '_void/prerendered.json';
+const PRERENDERED_ROUTES_DIR = '__void/prerendered';
+const PRERENDERED_ROUTES_MANIFEST = '__void/prerendered.json';
 const CLOUDFLARE_MAX_ASSET_BYTES = 25 * 1024 * 1024;
 const CLOUDFLARE_FREE_MAX_ASSET_FILES = 20_000;
 const STRIPPED_ROUTE_HEADERS = new Set([
@@ -337,7 +337,7 @@ export type RenderPrerenderRoutesOptions = {
 
 /**
  * Render flagged `GET` routes to content-addressed SHA-256 files under
- * `dist/client/_void/prerendered/` and write `dist/client/_void/prerendered.json`.
+ * `dist/client/__void/prerendered/` and write `dist/client/__void/prerendered.json`.
  */
 export async function renderPrerenderRoutes(
   routes: Array<string>,

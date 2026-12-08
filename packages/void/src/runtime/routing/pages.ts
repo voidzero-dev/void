@@ -20,6 +20,7 @@ import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
+import { isInternalAssetPath } from './internal-path.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
 import { createAssetCachePolicy } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -302,6 +303,8 @@ export function createPagesFallback(options: {
     if (
       path === '/api' ||
       path.startsWith('/api/') ||
+      isInternalAssetPath(path) ||
+      isInternalAssetPath(new URL(c.req.url).pathname) ||
       (c.req.method !== 'GET' && c.req.method !== 'HEAD')
     ) {
       return c.text('Not Found', 404);
@@ -450,7 +453,7 @@ export function createAssetNotFound(options: {
 }): (c: Context) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (c) => {
-    if (!options.nodeTarget) {
+    if (!options.nodeTarget && !isInternalAssetPath(new URL(c.req.url).pathname)) {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
         const response: Response = await assets.fetch(c.req.raw);

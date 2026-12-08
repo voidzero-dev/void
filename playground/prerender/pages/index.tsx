@@ -14,7 +14,7 @@ export default function Home() {
       <p>
         In <code>vp dev</code>, handlers run on every request. Run <code>vp build</code> and{' '}
         <code>vp preview</code> to see prerendered routes served directly from{' '}
-        <code>dist/client/_void/prerendered.json</code> with frozen <code>X-Rendered-At</code>{' '}
+        <code>dist/client/__void/prerendered.json</code> with frozen <code>X-Rendered-At</code>{' '}
         timestamps.
       </p>
       <div className="examples">

@@ -17,7 +17,7 @@ vp run --filter ./playground/prerender build
 vp run --filter ./playground/prerender preview
 ```
 
-Inspect `playground/prerender/dist/client/_void/prerendered.json` to see the generated manifest and content-addressed files under `dist/client/_void/prerendered/`:
+Inspect `playground/prerender/dist/client/__void/prerendered.json` to see the generated manifest and content-addressed files under `dist/client/__void/prerendered/`:
 
 - `/favicon.png` — static 64 × 64 PNG generated with `ImageResponse`.
 - `/og/hello` and `/og/caching` — dynamic 1200 × 630 Open Graph PNGs prebuilt from `getPrerenderPaths()`; `/og/on-demand` stays live on request and `/og/missing` returns `404`.

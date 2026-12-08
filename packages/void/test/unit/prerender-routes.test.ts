@@ -17,13 +17,16 @@ import { detectRouteExports } from '../../src/router/detect-exports.ts';
 import { isPrerenderedRoute, parseRouteFilename } from '../../src/router/parse-filename.ts';
 import type { RouteDefinition } from '../../src/router/parse-filename.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
+import { defineHandler, defineMiddleware } from '../../src/runtime/handler/index.ts';
+import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
+import { createAssetNotFound, createPagesFallback } from '../../src/runtime/routing/pages.ts';
 import {
   createPrerenderedHttpRouteHandler,
   createPrerenderedRouteManifestLoader,
 } from '../../src/runtime/routing/prerender-route.ts';
 import type { PrerenderedRouteManifest } from '../../src/runtime/routing/prerender-route.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
-import { prerenderPathsResponse } from '../../src/runtime/routing/worker.ts';
+import { createAssetFallback, prerenderPathsResponse } from '../../src/runtime/routing/worker.ts';
 
 const TMP = packageFixturePath(import.meta.dirname, '__tmp_prerender_routes__');
 
@@ -195,7 +198,7 @@ describe('createPrerenderedHttpRouteHandler', () => {
   it('serves cached bytes + headers (ignoring query), handles HEAD, falls back on miss, and bypasses during prerendering', async () => {
     const manifest = {
       '/og/hello': {
-        file: '_void/prerendered/abc123',
+        file: '__void/prerendered/abc123',
         headers: [
           ['content-type', 'image/png'],
           ['cache-control', 'public, max-age=3600'],
@@ -206,10 +209,10 @@ describe('createPrerenderedHttpRouteHandler', () => {
     };
     const assetsFetch = vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
-      if (path === '/_void/prerendered.json') {
+      if (path === '/__void/prerendered.json') {
         return Response.json(manifest);
       }
-      if (path === '/_void/prerendered/abc123') {
+      if (path === '/__void/prerendered/abc123') {
         return new Response(new Uint8Array([1, 2, 3, 4]));
       }
       return new Response('Not Found', { status: 404 });
@@ -239,13 +242,15 @@ describe('createPrerenderedHttpRouteHandler', () => {
     expect(hit.headers.get('x-multi')).toBe('one, two');
     expect(liveGet).not.toHaveBeenCalled();
 
-    // Second hit reuses cached manifest (no second fetch to /_void/prerendered.json)
+    // Second hit reuses cached manifest (no second fetch to /__void/prerendered.json)
     const head = await app.fetch(new Request('http://localhost/og/hello', { method: 'HEAD' }), env);
     expect(head.status).toBe(200);
     expect(head.headers.get('content-type')).toBe('image/png');
     expect(await head.text()).toBe('');
     expect(
-      assetsFetch.mock.calls.filter(([r]) => new URL(r.url).pathname === '/_void/prerendered.json'),
+      assetsFetch.mock.calls.filter(
+        ([r]) => new URL(r.url).pathname === '/__void/prerendered.json',
+      ),
     ).toHaveLength(1);
 
     // Unlisted slug falls back to live handler
@@ -259,13 +264,149 @@ describe('createPrerenderedHttpRouteHandler', () => {
     expect(await bypass.text()).toBe('live-response');
     expect(liveGet).toHaveBeenCalledTimes(2);
   });
+
+  it('executes per-route defineHandler(mw, handler) middleware on prerender hits without running the leaf', async () => {
+    const manifest: PrerenderedRouteManifest = {
+      '/reports/q1.pdf': {
+        file: '__void/prerendered/pdf123',
+        headers: [['content-type', 'application/pdf']],
+      },
+      '/reports/missing-asset.pdf': {
+        file: '__void/prerendered/does-not-exist',
+        headers: [['content-type', 'application/pdf']],
+      },
+    };
+    const assetsFetch = vi.fn(async (req: Request) => {
+      const path = new URL(req.url).pathname;
+      if (path === '/__void/prerendered.json') {
+        return Response.json(manifest);
+      }
+      if (path === '/__void/prerendered/pdf123') {
+        return new Response('prerendered-pdf-bytes');
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const mwCalls: Array<string> = [];
+    const leafCalls = vi.fn();
+
+    const requireApiKey = defineMiddleware(async (c, next) => {
+      mwCalls.push(`auth:${c.req.path}`);
+      if (c.req.header('x-api-key') !== 'secret') {
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      c.header('x-before-next', 'yes');
+      await next();
+      c.res.headers.set('x-after-next', 'yes');
+    });
+
+    const composedGet = defineHandler(requireApiKey, (c) => {
+      leafCalls(c.req.path);
+      return new Response('live-pdf-bytes', { headers: { 'content-type': 'application/pdf' } });
+    });
+
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get(
+      '/reports/:name',
+      createPrerenderedHttpRouteHandler(
+        async () => ({ GET: composedGet }),
+        'GET',
+        createPrerenderedRouteManifestLoader(),
+      ),
+    );
+    const env: RuntimeEnvironment = { ASSETS: { fetch: assetsFetch } };
+
+    // Unauthorized request is rejected by per-route middleware before fetching the asset body
+    const denied = await app.fetch(new Request('http://localhost/reports/q1.pdf'), env);
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: 'Unauthorized' });
+    expect(leafCalls).not.toHaveBeenCalled();
+    expect(
+      assetsFetch.mock.calls.filter(
+        ([r]) => new URL(r.url).pathname === '/__void/prerendered/pdf123',
+      ),
+    ).toHaveLength(0);
+
+    // Authorized request runs middleware around the prerendered asset without calling leaf
+    const allowed = await app.fetch(
+      new Request('http://localhost/reports/q1.pdf', { headers: { 'x-api-key': 'secret' } }),
+      env,
+    );
+    expect(allowed.status).toBe(200);
+    expect(await allowed.text()).toBe('prerendered-pdf-bytes');
+    expect(allowed.headers.get('content-type')).toBe('application/pdf');
+    expect(allowed.headers.get('x-before-next')).toBe('yes');
+    expect(allowed.headers.get('x-after-next')).toBe('yes');
+    expect(leafCalls).not.toHaveBeenCalled();
+
+    // Missing asset file falls back to leaf without running middleware a second time
+    mwCalls.length = 0;
+    const fallback = await app.fetch(
+      new Request('http://localhost/reports/missing-asset.pdf', {
+        headers: { 'x-api-key': 'secret' },
+      }),
+      env,
+    );
+    expect(fallback.status).toBe(200);
+    expect(await fallback.text()).toBe('live-pdf-bytes');
+    expect(mwCalls).toEqual(['auth:/reports/missing-asset.pdf']);
+    expect(leafCalls).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks external requests to /__void/* internal assets across asset fallback, pages fallback, and asset not-found', async () => {
+    const assetsFetch = vi.fn(async () => new Response('secret-manifest-or-body'));
+    const env: RuntimeEnvironment = { ASSETS: { fetch: assetsFetch } };
+    const blockedPaths = [
+      '/__void/prerendered.json',
+      '/__void/prerendered/abc123',
+      '/%5F%5Fvoid/prerendered.json',
+      '/__void%2Fprerendered.json',
+      '/foo/../__void/prerendered.json',
+    ];
+
+    const assetFallback = createAssetFallback({ serveSpaFallback: true });
+    for (const path of blockedPaths) {
+      const req = new Request(`https://example.com${path}`);
+      const res = await assetFallback(req, env, new Response('Not Found', { status: 404 }));
+      expect(res.status).toBe(404);
+    }
+
+    const pagesApp = new Hono<{ Bindings: RuntimeEnvironment }>();
+    const pagesRouting = createRoutingRuntime(pagesApp as unknown as Hono);
+    pagesApp.notFound(
+      createPagesFallback({
+        routing: pagesRouting,
+        errors: {
+          renderError: () => new Response('Not Found', { status: 404 }),
+          serveCustomPage: async () => new Response('Not Found', { status: 404 }),
+          notFound: async () => new Response('Not Found', { status: 404 }),
+          serverError: async () => new Response('Error', { status: 500 }),
+        } as never,
+      }),
+    );
+    for (const path of blockedPaths) {
+      const res = await pagesApp.fetch(new Request(`https://example.com${path}`), env);
+      expect(res.status).toBe(404);
+    }
+
+    const assetNotFoundApp = new Hono<{ Bindings: RuntimeEnvironment }>();
+    assetNotFoundApp.notFound(
+      createAssetNotFound({ routing: createRoutingRuntime(assetNotFoundApp as unknown as Hono) }),
+    );
+    for (const path of blockedPaths) {
+      const res = await assetNotFoundApp.fetch(new Request(`https://example.com${path}`), env);
+      expect(res.status).toBe(404);
+    }
+
+    expect(assetsFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
   it('writes SHA-256 deduplicated files, strips hop-by-hop headers, rejects non-200/Set-Cookie/stream errors, and cleans stale files', async () => {
     const clientDir = join(TMP, 'client');
-    mkdirSync(join(clientDir, '_void', 'prerendered'), { recursive: true });
-    writeFileSync(join(clientDir, '_void', 'prerendered', 'stale'), 'old');
+    mkdirSync(join(clientDir, '__void', 'prerendered'), { recursive: true });
+    writeFileSync(join(clientDir, '__void', 'prerendered', 'stale'), 'old');
 
     const payload = new Uint8Array([10, 20, 30, 40]);
     const res = await renderPrerenderRoutes(
@@ -311,11 +452,11 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
     ]);
 
     // Stale artifact removed
-    expect(existsSync(join(clientDir, '_void', 'prerendered', 'stale'))).toBe(false);
+    expect(existsSync(join(clientDir, '__void', 'prerendered', 'stale'))).toBe(false);
 
     // Manifest written with deduplicated SHA-256 file and stripped headers
     const manifest = JSON.parse(
-      readFileSync(join(clientDir, '_void', 'prerendered.json'), 'utf8'),
+      readFileSync(join(clientDir, '__void', 'prerendered.json'), 'utf8'),
     ) as Record<string, { file: string; headers: Array<[string, string]> }>;
     expect(manifest['/og/a'].file).toBe(manifest['/og/b'].file);
     expect(readFileSync(join(clientDir, manifest['/og/a'].file))).toEqual(Buffer.from(payload));
@@ -327,8 +468,8 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
 
     // Clean removes both directory and manifest
     cleanPrerenderedRoutesOutput(clientDir);
-    expect(existsSync(join(clientDir, '_void', 'prerendered.json'))).toBe(false);
-    expect(existsSync(join(clientDir, '_void', 'prerendered'))).toBe(false);
+    expect(existsSync(join(clientDir, '__void', 'prerendered.json'))).toBe(false);
+    expect(existsSync(join(clientDir, '__void', 'prerendered'))).toBe(false);
   });
 
   it('drops concurrency to 1 when throttle.throttleToSerial() is triggered', async () => {
@@ -389,7 +530,7 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
       paths.map((pathname) => [
         pathname,
         {
-          file: `/_void/prerendered/${encodeURIComponent(pathname)}`,
+          file: `/__void/prerendered/${encodeURIComponent(pathname)}`,
           headers: [['content-type', 'text/plain']],
         },
       ]),
@@ -415,7 +556,7 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const pathname = new URL(url).pathname;
-        if (pathname === '/_void/prerendered.json') {
+        if (pathname === '/__void/prerendered.json') {
           return new Response(JSON.stringify(manifest));
         }
         return new Response(`asset:${pathname}`);
