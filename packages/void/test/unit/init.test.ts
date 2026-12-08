@@ -1641,8 +1641,18 @@ function writeExistingAstroProject(root: string): void {
   );
 }
 
+function writeInstalledPackage(dir: string, name: string, version: string): void {
+  mkdirSync(join(dir, 'node_modules', name), { recursive: true });
+  writeFileSync(
+    join(dir, 'node_modules', name, 'package.json'),
+    JSON.stringify({ name, version }) + '\n',
+  );
+}
+
 /** The lowest Astro release that the bundled Cloudflare adapter runs on. */
 const SUPPORTED_ASTRO = /\d+\.\d+\.\d+/.exec(ASTRO_CLOUDFLARE_ADAPTER.astroRange)?.[0] ?? '';
+/** The lowest Wrangler release that the bundled Cloudflare adapter loads. */
+const SUPPORTED_WRANGLER = /\d+\.\d+\.\d+/.exec(ASTRO_CLOUDFLARE_ADAPTER.wranglerRange)?.[0] ?? '';
 
 /** The config of a new Astro app. */
 const NEW_ASTRO_CONFIG = `// @ts-check
@@ -1677,11 +1687,7 @@ function writeAstroApp(
     ) + '\n',
   );
   if (options.installed !== undefined) {
-    mkdirSync(join(root, 'node_modules', 'astro'), { recursive: true });
-    writeFileSync(
-      join(root, 'node_modules', 'astro', 'package.json'),
-      JSON.stringify({ name: 'astro', version: options.installed }) + '\n',
-    );
+    writeInstalledPackage(root, 'astro', options.installed);
   }
   if (options.config !== undefined) {
     writeFileSync(join(root, 'astro.config.mjs'), options.config);
@@ -3490,10 +3496,50 @@ export default defineConfig({
 
       // The mocked install left nothing in node_modules.
       writeInstalledVoid(root);
+      writeInstalledPackage(root, '@astrojs/cloudflare', ASTRO_CLOUDFLARE_ADAPTER.version);
       mockLogMessage.mockClear();
       await runInitWithoutExtras(root);
 
       expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(config);
+      expect(summaryMessages('✓')).toEqual(['Void is already set up. No files changed.']);
+    });
+  });
+
+  it('installs again when an Astro app declares the adapter but lacks it', async () => {
+    await withTempDirAsync(async (root) => {
+      // What an install that failed during an earlier run leaves behind.
+      const config = `import cloudflare from '@astrojs/cloudflare';
+import { defineConfig } from 'astro/config';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [voidPlugin()] },
+});
+`;
+      writeAstroApp(root, {
+        installed: SUPPORTED_ASTRO,
+        config,
+        devDependencies: {
+          void: '*',
+          '@astrojs/cloudflare': `^${ASTRO_CLOUDFLARE_ADAPTER.version}`,
+          wrangler: ASTRO_CLOUDFLARE_ADAPTER.wranglerRange,
+        },
+      });
+      writeInstalledVoid(root);
+
+      await runInitWithoutExtras(root);
+
+      expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(config);
+      expect(installCalls()).toHaveLength(1);
+      expect(summaryMessages('✓').at(-1)).toEqual(INSTALLED);
+
+      writeInstalledPackage(root, '@astrojs/cloudflare', ASTRO_CLOUDFLARE_ADAPTER.version);
+      mockSpawnSync.mockClear();
+      mockLogMessage.mockClear();
+      await runInitWithoutExtras(root);
+
+      expect(installCalls()).toHaveLength(0);
       expect(summaryMessages('✓')).toEqual(['Void is already set up. No files changed.']);
     });
   });
@@ -3649,6 +3695,70 @@ Run \`void init\` again once your dependencies are installed to set up the Cloud
       });
     },
   );
+
+  it.each([
+    [
+      '1.0.0',
+      `, and this project uses \`wrangler\` 1.0.0.
+
+Update \`wrangler\` and run \`void init\` again to set up the Cloudflare adapter.`,
+    ],
+    [
+      undefined,
+      `, and Void found no installed \`wrangler\` to check.
+
+Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`,
+    ],
+  ])(
+    'leaves an Astro app whose Wrangler the adapter cannot load (installed: %s)',
+    async (installedWrangler, next) => {
+      await withTempDirAsync(async (root) => {
+        writeAstroApp(root, {
+          installed: SUPPORTED_ASTRO,
+          config: NEW_ASTRO_CONFIG,
+          devDependencies: { wrangler: '^1.0.0' },
+        });
+        if (installedWrangler !== undefined) {
+          writeInstalledPackage(root, 'wrangler', installedWrangler);
+        }
+
+        await runInitWithoutExtras(root);
+
+        // The adapter next to this Wrangler would fail the install on its peer range.
+        expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(NEW_ASTRO_CONFIG);
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(pkg.devDependencies).toEqual({ wrangler: '^1.0.0', void: expect.any(String) });
+        const { version, wranglerRange } = ASTRO_CLOUDFLARE_ADAPTER;
+        expect(astroNotes()).toEqual([
+          `\`@astrojs/cloudflare\` ${version} needs \`wrangler\` ${wranglerRange}${next}`,
+        ]);
+      });
+    },
+  );
+
+  it('keeps the Wrangler of an Astro app when the adapter can load it', async () => {
+    await withTempDirAsync(async (root) => {
+      const wrangler = `~${SUPPORTED_WRANGLER}`;
+      writeAstroApp(root, {
+        installed: SUPPORTED_ASTRO,
+        config: NEW_ASTRO_CONFIG,
+        devDependencies: { wrangler },
+      });
+
+      await runInitWithoutExtras(root);
+
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(pkg.devDependencies).toEqual({
+        wrangler,
+        void: expect.any(String),
+        '@astrojs/cloudflare': `^${ASTRO_CLOUDFLARE_ADAPTER.version}`,
+      });
+      expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toContain(
+        `adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),`,
+      );
+      expect(astroNotes()).toEqual([]);
+    });
+  });
 
   it('edits the config of an Astro app that declares the adapter, whatever its Astro', async () => {
     await withTempDirAsync(async (root) => {

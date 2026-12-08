@@ -26,6 +26,11 @@ function isCallTo(node: Node | null | undefined, name: string): boolean {
   );
 }
 
+/** Whether an object entry sets a name that the source does not show. */
+function setsAnyName(entry: Node): boolean {
+  return entry.type === 'SpreadElement' || entry.computed === true;
+}
+
 function collectIdentifiers(value: unknown, names: Set<string>): void {
   if (Array.isArray(value)) {
     for (const item of value as Array<unknown>) {
@@ -67,6 +72,8 @@ function nextLineStart(code: string, index: number): number {
  */
 class ConfigEdit {
   readonly conflicts: Array<string> = [];
+  /** Reasons that count only when an edit is planned: the config may be complete as it is. */
+  private readonly doubts: Array<string> = [];
   /** What the planned edits add, for the summary of the run. */
   readonly added: Array<string> = [];
   readonly program: Node;
@@ -106,21 +113,41 @@ class ConfigEdit {
     return `${this.quote}${value}${this.quote}`;
   }
 
-  /** The properties of `object` that set `name`, whatever their kind. */
-  properties(object: Node, name: string): Array<Node> {
-    return (object.properties ?? []).filter(
-      (property) =>
-        property.type === 'Property' &&
-        !property.computed &&
-        (property.key?.name === name || property.key?.value === name),
+  /**
+   * The property that decides `name` in `object`, whatever its kind, or
+   * `'absent'` when the object leaves the key to a new entry. `label` names the
+   * key in a conflict.
+   *
+   * A spread or computed key can set any name, and the last entry wins.
+   * Without the property, one may set the key already, or override an entry
+   * added at the start: a conflict, like a key that is set more than once.
+   * After the property, one may replace its value. The property is returned
+   * then, and the doubt becomes a conflict only if an edit is planned, since
+   * a config that needs no edit may work as it is.
+   */
+  lookup(object: Node, name: string, label: string): Node | 'absent' | 'conflict' {
+    const entries = object.properties ?? [];
+    const [property, ...duplicates] = entries.filter(
+      (entry) =>
+        entry.type === 'Property' &&
+        !entry.computed &&
+        (entry.key?.name === name || entry.key?.value === name),
     );
-  }
-
-  /** A spread or computed key can set any name, so a key added next to one may not take effect. */
-  canAddKey(object: Node): boolean {
-    return !(object.properties ?? []).some(
-      (property) => property.type === 'SpreadElement' || property.computed,
-    );
+    if (duplicates.length > 0) {
+      this.conflict(`The config sets ${label} more than once.`);
+      return 'conflict';
+    }
+    if (!property) {
+      if (entries.some(setsAnyName)) {
+        this.conflict(`A spread or computed key may already set ${label}.`);
+        return 'conflict';
+      }
+      return 'absent';
+    }
+    if (entries.slice(entries.indexOf(property) + 1).some(setsAnyName)) {
+      this.doubts.push(`A spread or computed key after ${label} may replace it.`);
+    }
+    return property;
   }
 
   /** The local name of the default import from `source`. */
@@ -177,8 +204,11 @@ class ConfigEdit {
   }
 
   finish(): ConfigPatchResult {
-    if (this.conflicts.length > 0) {
-      return { conflicts: this.conflicts };
+    // New imports only come with an entry or an argument.
+    const planned = this.entries.size > 0 || this.callArguments.size > 0;
+    const conflicts = planned ? [...this.conflicts, ...this.doubts] : this.conflicts;
+    if (conflicts.length > 0) {
+      return { conflicts };
     }
     const source = new MagicString(this.code);
     for (const [container, entries] of this.entries) {
@@ -286,17 +316,11 @@ function parseConfig(filePath: string, code: string): ConfigEdit | undefined {
 function addAstroAdapter(edit: ConfigEdit, config: Node): void {
   const configPath = `configPath: ${edit.string(GENERATED_CONFIG_PATH)}`;
   const imported = edit.defaultImport(ASTRO_ADAPTER_PACKAGE);
-  const [adapter, ...otherAdapters] = edit.properties(config, 'adapter');
-  if (otherAdapters.length > 0) {
-    edit.conflict('`adapter` is set more than once.');
+  const adapter = edit.lookup(config, 'adapter', '`adapter`');
+  if (adapter === 'conflict') {
     return;
   }
-
-  if (!adapter) {
-    if (!edit.canAddKey(config)) {
-      edit.conflict('The config uses a spread or computed key, so `adapter` may already be set.');
-      return;
-    }
+  if (adapter === 'absent') {
     const name = imported ?? 'cloudflare';
     if (imported || edit.addImport(name, name, ASTRO_ADAPTER_PACKAGE)) {
       edit.prepend(config, `adapter: ${name}({ ${configPath} })`);
@@ -322,18 +346,11 @@ function addAstroAdapter(edit: ConfigEdit, config: Node): void {
     return;
   }
 
-  const [path, ...otherPaths] = edit.properties(options, 'configPath');
-  if (otherPaths.length > 0) {
-    edit.conflict("The Cloudflare adapter's `configPath` is set more than once.");
+  const path = edit.lookup(options, 'configPath', "the Cloudflare adapter's `configPath`");
+  if (path === 'conflict') {
     return;
   }
-  if (!path) {
-    if (!edit.canAddKey(options)) {
-      edit.conflict(
-        "The Cloudflare adapter's options use a spread or computed key, so `configPath` may already be set.",
-      );
-      return;
-    }
+  if (path === 'absent') {
     edit.prepend(options, configPath);
     edit.added.push("the adapter's configPath");
     return;
@@ -355,16 +372,11 @@ function addVitePlugin(edit: ConfigEdit, config: Node): void {
     }
   };
 
-  const [vite, ...otherVites] = edit.properties(config, 'vite');
-  if (otherVites.length > 0) {
-    edit.conflict('`vite` is set more than once.');
+  const vite = edit.lookup(config, 'vite', '`vite`');
+  if (vite === 'conflict') {
     return;
   }
-  if (!vite) {
-    if (!edit.canAddKey(config)) {
-      edit.conflict('The config uses a spread or computed key, so `vite` may already be set.');
-      return;
-    }
+  if (vite === 'absent') {
     add(config, `vite: { plugins: [${name}()] }`);
     return;
   }
@@ -374,16 +386,11 @@ function addVitePlugin(edit: ConfigEdit, config: Node): void {
     edit.conflict('`vite` is not an object literal.');
     return;
   }
-  const [plugins, ...otherPlugins] = edit.properties(viteOptions, 'plugins');
-  if (otherPlugins.length > 0) {
-    edit.conflict('`vite.plugins` is set more than once.');
+  const plugins = edit.lookup(viteOptions, 'plugins', '`vite.plugins`');
+  if (plugins === 'conflict') {
     return;
   }
-  if (!plugins) {
-    if (!edit.canAddKey(viteOptions)) {
-      edit.conflict('`vite` uses a spread or computed key, so `plugins` may already be set.');
-      return;
-    }
+  if (plugins === 'absent') {
     add(viteOptions, `plugins: [${name}()]`);
     return;
   }
