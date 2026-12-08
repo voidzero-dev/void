@@ -1071,7 +1071,10 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       values.externalHyperdriveJson = JSON.stringify(externalHyperdrive);
     }
     const checkpointProtectedProjectsOnly = Boolean(
-      appAccess && protectedProjectsOnlySelection.decided && !appAccessInitialized,
+      appAccess &&
+      appAccess !== 'public' &&
+      protectedProjectsOnlySelection.decided &&
+      !appAccessInitialized,
     );
     if (checkpointProtectedProjectsOnly) {
       values.appAccessProtectedProjectsOnly = protectedProjectsOnly ? 'true' : 'false';

@@ -1149,6 +1149,58 @@ describe('project Zero Trust reconciliation', () => {
       );
       expect(saved?.wildcardApplication?.destinations).not.toContain('*.apps.example.com');
     });
+
+    it('preparePlatformDomainHealth in publicAccess override mode updates the guard app with both exact health destinations only', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      const workersDevEnv = {
+        ...platformBindings(),
+        DISPATCH_WORKER_NAME: 'void-test-dispatch',
+        PLATFORM_APPLICATION: JSON.stringify({
+          baseDomain: 'team.workers.dev',
+          zoneName: '',
+          dedicatedZone: false,
+          workersDev: { subdomain: 'team', installationId: 'installation-test' },
+        }),
+      } as unknown as ApiEnv['Bindings'];
+      const target = {
+        baseDomain: 'apps.example.com',
+        zoneName: 'example.com',
+        zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        dedicatedZone: false,
+        workersDev: { subdomain: 'team', installationId: 'installation-test' },
+      };
+
+      await configurePlatformZeroTrust(workersDevEnv, env.db, {
+        apiToken: 'cf-zero-trust-token',
+        identityProviderIds: [],
+        policyIds: [],
+        publicAccess: true,
+        protectNewProjects: false,
+        existingProjects: 'public',
+        healthAccessMode: 'public-path-override',
+      });
+      const prepared = await preparePlatformDomainHealth(workersDevEnv, env.db, target);
+      expect(prepared).toEqual({ prepared: true, healthAccessMode: 'public-path-override' });
+      const [guardApp] = [...cloudflare.applications.values()];
+      expect(guardApp.destinations).toEqual([
+        {
+          type: 'public',
+          uri: 'void-test-dispatch.team.workers.dev',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ]);
+      const saved = await readZeroTrustConfigurationStrict(env.db);
+      expect(saved?.wildcardApplication?.destinations).toEqual([
+        'void-platform-health.apps.example.com',
+        'void-test-dispatch.team.workers.dev',
+      ]);
+    });
   });
 
   describe('protectedProjectsOnly', () => {

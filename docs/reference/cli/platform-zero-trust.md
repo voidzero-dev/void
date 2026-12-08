@@ -49,11 +49,14 @@ Mutations support `--plan`, `--yes`, and `--timeout`; use `--plan` instead of
 is accepted only on standard input. Zero Trust uses the Cloudflare account that
 hosts the platform. Omit `--protect-new-projects` to make new projects public
 by default. Pass `--protected-projects-only` to require every project to stay
-protected and forbid making individual projects public (or `--allow-public-projects`
-on a later `configure` run to re-enable public projects). Set
+protected and forbid making individual projects public; while enabled,
+`zero-trust disable` is refused until you unlock it with
+`void platform zero-trust configure --allow-public-projects --yes`. Set
 `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` on `configure` or `reconcile` to
 use a Cloudflare Access public path override on `/health` instead of a separate
-Bypass health-check application. `--existing-projects` is required when you enable Zero Trust and
+Bypass health-check application (once verified, override mode is persisted across
+later reconciliations and upgrades; disabling Project Zero Trust removes that
+override, which can block health probes under account-wide Default-Deny). `--existing-projects` is required when you enable Zero Trust and
 rejected once it is enabled; later configuration changes keep each project's
 protection. `status` reports saved state; `--check` also compares it with
 Cloudflare Access. Large changes run in steps: `configure`, `reconcile`, and

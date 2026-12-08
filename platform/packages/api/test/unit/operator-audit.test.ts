@@ -118,6 +118,16 @@ describe('operator audit intent normalization', () => {
         target: { workerName: 'api', environment: 'staging', versionId: 'ver_1' },
       },
       {
+        action: 'zero-trust/reconcile',
+        body: { healthAccessMode: 'public-path-override', apiToken: 'secret' },
+        target: { installation: 'platform', healthAccessMode: 'public-path-override' },
+      },
+      {
+        action: 'zero-trust/reconcile',
+        body: {},
+        target: { installation: 'platform' },
+      },
+      {
         action: 'workers/rollback-all',
         body: {
           environment: 'production',

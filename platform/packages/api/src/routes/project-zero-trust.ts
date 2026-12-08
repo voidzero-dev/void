@@ -122,6 +122,7 @@ const app = new Hono<ApiEnv>()
         available: false,
         platformStatus: 'invalid_configuration',
         protectNewProjects: false,
+        protectedProjectsOnly: false,
         publicGate: await publicGateOn(context),
         publicRequest: await openPublicRequestView(context.get('db'), projectId),
         lastBypass: await lastBypassView(context.get('db'), projectId, withReason),
@@ -142,6 +143,7 @@ const app = new Hono<ApiEnv>()
         ? zeroTrustConfigurationStatus(configuration)
         : 'not_configured',
       protectNewProjects: configuration?.protectNewProjects ?? false,
+      protectedProjectsOnly: configuration?.protectedProjectsOnly === true,
       project: publicProjectZeroTrustState(state),
     });
   })

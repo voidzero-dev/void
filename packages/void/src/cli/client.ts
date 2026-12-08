@@ -319,6 +319,7 @@ export type ProjectZeroTrustResponse = {
     | 'disabling'
     | 'error';
   protectNewProjects: boolean;
+  protectedProjectsOnly?: boolean;
   /** Present on platforms with security audits (the gate and the open public request). */
   publicGate?: boolean;
   publicRequest?: SecurityPublicRequest | null;

@@ -425,6 +425,18 @@ describe('uninstall with project Zero Trust', () => {
         },
       ),
     ).rejects.toThrow('Refusing to uninstall while project Zero Trust is enabled');
+    await expect(
+      uninstallPlatform(
+        fake,
+        manifest,
+        { ...uninstallArgs, plan: true },
+        {
+          interactive: false,
+          readProjectZeroTrust: async () =>
+            projectZeroTrustUninstallState(zeroTrustSetting({ protectedProjectsOnly: true }), []),
+        },
+      ),
+    ).rejects.toThrow('void platform zero-trust configure --allow-public-projects --yes');
     expectNothingChanged(fake);
   });
 

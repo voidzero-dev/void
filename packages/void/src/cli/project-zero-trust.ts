@@ -110,7 +110,12 @@ function statusLines(
     ...(result.platformStatus === 'not_configured' ||
     result.platformStatus === 'invalid_configuration'
       ? []
-      : [`Default for new projects: ${result.protectNewProjects ? 'protected' : 'public'}`]),
+      : [
+          `Default for new projects: ${result.protectNewProjects ? 'protected' : 'public'}`,
+          ...(result.protectedProjectsOnly
+            ? ['Public projects: disabled (all projects must stay protected)']
+            : []),
+        ]),
     `Desired: ${project ? (project.desired_protected ? 'protected' : 'public') : 'not initialized'}`,
     `Effective: ${project ? (project.effective_protected ? 'protected' : 'public') : 'not initialized'}`,
     `State: ${project?.state ?? 'not initialized'}`,

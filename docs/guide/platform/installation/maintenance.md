@@ -29,7 +29,7 @@ existing gate, verify that its service policy admits the installation token and
 that the application covers the printed API and proxy origins. A Cloudflare
 management API token does not authenticate an Access-protected HTTP request.
 
-For automatic setup, resuming creates or verifies an Access exception on the reserved dispatch health hostname (`void-platform-health.<your domain>` or `<dispatch-worker>.<subdomain>.workers.dev`). Void still requires its private probe token on `/health`; requests without it cannot reach an application. This lets installation check routing while employee protection and account-wide Default-Deny remain enabled. It does not bypass Access for an entire Worker or for deployed apps.
+For automatic setup, resuming creates or verifies an Access exception for `/health` on the reserved dispatch health hostname (`void-platform-health.<your domain>/health` or `<dispatch-worker>.<subdomain>.workers.dev/health`). Void still requires its private probe token on `/health`; requests without it cannot reach an application. This lets installation check routing while employee protection and account-wide Default-Deny remain enabled. It does not bypass Access for an entire Worker or for deployed apps.
 
 #### Dispatch health public path override (preview)
 

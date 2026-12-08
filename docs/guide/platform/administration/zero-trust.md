@@ -40,10 +40,10 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
 
 - `--existing-projects protected|public` decides what happens to the projects that already exist. It is required when you enable Zero Trust.
 - `--protect-new-projects` protects projects created from now on. Omit it to make new projects public.
-- `--protected-projects-only` requires every project on the installation to stay protected and prevents making individual projects public. Use `--allow-public-projects` on a later `configure` run to allow public projects again.
+- `--protected-projects-only` requires every project on the installation to stay protected and prevents making individual projects public. While it is on, `void platform zero-trust disable` is refused. Run `void platform zero-trust configure --allow-public-projects --yes` (or click **Allow public projects** in the administrator UI) to allow public projects again.
 - Use `--plan` instead of `--yes` to check the change without applying it.
 
-Set `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` when running `configure` or `reconcile` to use a Cloudflare Access public path override on `/health` instead of a separate `Bypass → Everyone` health-check application. Once enabled, the installation retains override mode across subsequent reconciliations and domain updates. To migrate an existing installation from a Void-owned legacy Bypass health application, upgrade the runtime first and run:
+Set `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` when running `configure` or `reconcile` to use a Cloudflare Access public path override on `/health` instead of a separate `Bypass → Everyone` health-check application. Once verified, override mode is persisted across subsequent reconciliations, upgrades, and domain updates (opt-in is currently one-way). To migrate an existing installation from a Void-owned legacy Bypass health application, upgrade the runtime first and run:
 
 ```sh
 VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1 void platform zero-trust reconcile --yes
@@ -93,6 +93,9 @@ void platform zero-trust disable
 
 This removes the Access applications Void created and makes all projects public. On large installations it runs in steps; run it again, or check `void platform zero-trust status`, until Zero Trust shows as disabled with no operation running.
 
+- If **Require all projects to stay protected** (`--protected-projects-only`) is enabled, turn it off first with `void platform zero-trust configure --allow-public-projects --yes` (or **Allow public projects** in the administrator UI).
+- If the installation uses public path overrides for dispatch `/health`, disabling Project Zero Trust removes the application that holds the `/health` override. When Cloudflare Access Default-Deny is enabled on the account, Admin → System Health and future upgrade or repair probes will be blocked until Project Zero Trust is re-enabled or a manual `/health` exception is configured.
+
 Disable Zero Trust and wait for its applications to be removed before [uninstalling the platform](/guide/platform/installation/uninstall). If project deletion stopped partway, retry `void project delete` for that project.
 
 ## How Protection Works
@@ -140,13 +143,13 @@ If a project must accept such requests:
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                                                                                                                  | Policy                                                                   | Exists                                                             |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Shared project application  | `*.<your domain>`, this installation's `workers.dev` testing URLs, and (with public path overrides enabled) an exact `/health` override on the dispatch health hostname | Your selected policies and identity providers                            | Once for protected-app configurations                              |
-| Public app management check | A reserved dispatch check destination (with an exact `/health` override when public path overrides are enabled)                                                         | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode           |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL                                                                                               | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                        |
-| Custom domain application   | All managed custom domains of one project                                                                                                                               | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                   |
-| Health check exception      | `void-platform-health.<your domain>/health`                                                                                                                             | A Bypass policy for Everyone, named `Void platform health check`         | Once on legacy installations without public path overrides enabled |
+| Application                 | Covers                                                                                                                                                                                                   | Policy                                                                          | Exists                                                             |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Shared project application  | `*.<your domain>`, this installation's `workers.dev` testing URLs, and (with public path overrides enabled) an exact `/health` override on the dispatch health hostname                                  | Your selected policies and identity providers                                   | Once for protected-app configurations                              |
+| Public app management check | The reserved dispatch health hostname (`void-platform-health.<your domain>` or `<dispatch-worker>.<subdomain>.workers.dev`), carrying an exact `/health` override when public path overrides are enabled | Deny Everyone; verifies management permissions without opening tenant hostnames | Once, instead of the shared wildcard in public-only mode           |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL                                                                                                                                | A Bypass policy for Everyone, named `Void project is public`                    | One for each public project                                        |
+| Custom domain application   | All managed custom domains of one project                                                                                                                                                                | Company policies for protected projects; Bypass for public ones                 | One for each project with managed custom domains                   |
+| Health check exception      | `void-platform-health.<your domain>/health`                                                                                                                                                              | A Bypass policy for Everyone, named `Void platform health check`                | Once on legacy installations without public path overrides enabled |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches

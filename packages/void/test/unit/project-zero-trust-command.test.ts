@@ -316,6 +316,41 @@ describe('project Zero Trust command', () => {
     expect(rendered).not.toContain('\u009b');
     expect(rendered).not.toContain('\u009d');
   });
+
+  it('prints when protectedProjectsOnly forbids public projects', async () => {
+    const root = linkedProject();
+    vi.stubEnv('VOID_TOKEN', 'test-token');
+    vi.stubEnv('VOID_API_URL', 'https://api.example.test');
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(
+        vi.fn(async () =>
+          Response.json({
+            available: true,
+            platformStatus: 'ready',
+            protectNewProjects: true,
+            protectedProjectsOnly: true,
+            project: {
+              project_id: 'project_1',
+              desired_protected: true,
+              effective_protected: true,
+              state: 'protected',
+              last_error: null,
+              updated_at: '2026-09-22T00:00:00Z',
+            },
+          }),
+        ),
+      ),
+    );
+    const out = captureOutput();
+    await runProjectCommand(root, {
+      subcommand: 'zero-trust',
+      action: 'status',
+      projectSlug: '',
+      json: false,
+    });
+    expect(out.output()).toContain('Public projects: disabled (all projects must stay protected)');
+  });
 });
 
 describe('project Zero Trust with a public request', () => {

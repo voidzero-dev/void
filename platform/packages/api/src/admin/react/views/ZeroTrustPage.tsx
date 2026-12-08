@@ -119,6 +119,14 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
         {lastError && (
           <Banner role="alert" status="error" title="Last error" description={lastError} />
         )}
+        {live?.legacyHealthBypassWarning && (
+          <Banner
+            role="status"
+            status="warning"
+            title="Legacy health Bypass application detected"
+            description={live.legacyHealthBypassWarning}
+          />
+        )}
 
         <section aria-labelledby="zero-trust-status-heading">
           <AdminCard
@@ -142,6 +150,20 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
               <div>
                 <dt>Protect new projects</dt>
                 <dd>{protectNewProjects === null ? '—' : protectNewProjects ? 'Yes' : 'No'}</dd>
+              </div>
+              <div>
+                <dt>Protected projects only</dt>
+                <dd>{configured ? (protectedProjectsOnly ? 'Yes' : 'No') : '—'}</dd>
+              </div>
+              <div>
+                <dt>Dispatch health access</dt>
+                <dd>
+                  {!configured
+                    ? '—'
+                    : healthAccessMode === 'public-path-override'
+                      ? 'Public path override'
+                      : 'Legacy Bypass'}
+                </dd>
               </div>
               <div>
                 <dt>Live application</dt>

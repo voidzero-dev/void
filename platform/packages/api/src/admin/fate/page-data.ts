@@ -502,6 +502,9 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
           ...(typeof status.live.defaultDeny === 'boolean'
             ? { defaultDeny: status.live.defaultDeny }
             : {}),
+          ...(typeof status.live.legacyHealthBypassWarning === 'string'
+            ? { legacyHealthBypassWarning: status.live.legacyHealthBypassWarning }
+            : {}),
         }
       : null,
     projects: status.projects.map((entry) => ({

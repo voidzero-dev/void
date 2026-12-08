@@ -335,7 +335,15 @@ function auditTarget(
         existingProjects: boundedString(body.existingProjects, 16),
       });
     }
-    if (segments[1] === 'reconcile' || segments[1] === 'disable') {
+    if (segments[1] === 'reconcile') {
+      return JSON.stringify({
+        installation: 'platform',
+        ...(body.healthAccessMode === 'public-path-override'
+          ? { healthAccessMode: 'public-path-override' }
+          : {}),
+      });
+    }
+    if (segments[1] === 'disable') {
       return JSON.stringify({ installation: 'platform' });
     }
     if (segments[1] === 'projects' && segments[2]) {

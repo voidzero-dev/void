@@ -392,7 +392,9 @@ export async function assertProjectZeroTrustAllowsUninstall(
         // Without a user there is no administrator to run zero-trust disable.
         state.usersExist === false
           ? 'No platform user exists yet. Run this command on the computer that installed the platform; it keeps the authority to turn off project Zero Trust.'
-          : 'Run `void platform zero-trust disable`, rerun it until `void platform zero-trust status` reports Zero Trust disabled with no operation running, then retry the uninstall.',
+          : state.protectedProjectsOnly
+            ? 'Protected-projects-only is enabled. Run `void platform zero-trust configure --allow-public-projects --yes`, then run `void platform zero-trust disable` until `void platform zero-trust status` reports Zero Trust disabled with no operation running, then retry the uninstall.'
+            : 'Run `void platform zero-trust disable`, rerun it until `void platform zero-trust status` reports Zero Trust disabled with no operation running, then retry the uninstall.',
         'If the platform API does not answer, bring it back with `void platform enable` or `void platform repair` first.',
         ...(state.applications.length
           ? ['Void-managed Access applications:', formatZeroTrustApplications(state.applications)]

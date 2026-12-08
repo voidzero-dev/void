@@ -436,10 +436,23 @@ describe('Zero Trust domain activation', () => {
     });
 
     // Standalone protectedProjectsOnly: false unlocks without IdPs, policies, or API token.
+    const owner = await createTestUser(env.db, 'surface-protected-only-owner');
+    const project = await createTestProject(env.db, owner.id, 'surface-protected-only');
     await configurePlatformZeroTrust(bindings(), env.db, {
       ...input,
       existingProjects: 'protected',
       protectNewProjects: true,
+      protectedProjectsOnly: true,
+    });
+    const projectStatusLocked = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/zero-trust`, {
+        headers: { Authorization: `Bearer ${owner.jwt}` },
+      }),
+      bindings(),
+    );
+    expect(projectStatusLocked.status).toBe(200);
+    expect(await projectStatusLocked.json()).toMatchObject({
+      available: true,
       protectedProjectsOnly: true,
     });
     const unlockPreview = await operator('/zero-trust/configure', {
@@ -458,6 +471,17 @@ describe('Zero Trust domain activation', () => {
     });
     expect(unlocked.status).toBe(200);
     expect((await readZeroTrustConfigurationStrict(env.db))?.protectedProjectsOnly).toBeUndefined();
+    const projectStatusUnlocked = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/zero-trust`, {
+        headers: { Authorization: `Bearer ${owner.jwt}` },
+      }),
+      bindings(),
+    );
+    expect(projectStatusUnlocked.status).toBe(200);
+    expect(await projectStatusUnlocked.json()).toMatchObject({
+      available: true,
+      protectedProjectsOnly: false,
+    });
 
     // Disable dry-run in override mode warns about losing the /health public path override.
     await reconcilePlatformZeroTrust(bindings(), env.db, {
