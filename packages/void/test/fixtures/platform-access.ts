@@ -1,7 +1,7 @@
 import { PlatformAccessClient } from '../../src/cli/platform-access-provision.ts';
 
 type RecordValue = Record<string, unknown>;
-export function platformAccessFixture(): {
+export function platformAccessFixture(options?: { defaultDeny?: boolean }): {
   client: PlatformAccessClient;
   transport: { request: <T>(path: string, init?: RequestInit) => Promise<T> };
   calls: Array<{ method: string; path: string; body?: RecordValue }>;
@@ -34,7 +34,10 @@ export function platformAccessFixture(): {
       calls.push({ method, path: target, body });
       let result: unknown;
       if (target === 'organizations') {
-        result = { auth_domain: 'company.cloudflareaccess.com' };
+        result = {
+          auth_domain: 'company.cloudflareaccess.com',
+          ...(options?.defaultDeny ? { deny_unmatched_requests: true } : {}),
+        };
       } else if (target === 'identity_providers') {
         result = identityProviders;
       } else if (target === 'policies') {

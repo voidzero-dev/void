@@ -7,7 +7,7 @@ import {
   parsePlatformAppAccessSetup,
   verifyExternalHealthPublicPathOverride,
 } from '@void/platform';
-import type { PlatformInstallationManifest } from '@void/platform';
+import type { PlatformAccessHealthMode, PlatformInstallationManifest } from '@void/platform';
 import {
   PlatformAccessClient,
   platformAccessCreateRejected,
@@ -80,9 +80,51 @@ type AccessHealthInput = {
   manifest: PlatformInstallationManifest;
   client: Partial<Pick<PlatformCloudflareClient, 'request' | 'apiBaseUrl'>>;
   checkpoint: Readonly<Record<string, string>>;
+  serverZeroTrust?: Readonly<{
+    active: boolean;
+    healthAccessMode?: PlatformAccessHealthMode | null;
+  }> | null;
   previewPublicPathOverrides?: boolean;
   probeHealth?: (hostname: string) => Promise<void>;
 };
+
+function destinationCoversHostname(uri: string, hostname: string): boolean {
+  const uriHost = (uri.split('/')[0] ?? '').toLowerCase();
+  const target = hostname.toLowerCase();
+  if (!uriHost) {
+    return false;
+  }
+  if (uriHost === target) {
+    return true;
+  }
+  if (!uriHost.includes('*')) {
+    return false;
+  }
+  const expression = uriHost
+    .split('*')
+    .map((part) => part.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
+    .join('.*');
+  return new RegExp(`^${expression}$`, 'i').test(target);
+}
+
+async function isAccessDefaultDenyEnabled(
+  access: PlatformAccessClient,
+): Promise<boolean | undefined> {
+  try {
+    const organization = (await access.get('organizations')) as Record<string, unknown> | null;
+    return organization?.deny_unmatched_requests === true;
+  } catch (error) {
+    if (
+      error instanceof PlatformCloudflareApiError &&
+      (error.status === 404 ||
+        (error.status === 403 &&
+          error.message.startsWith('Cloudflare API error: access.api.error.not_enabled:')))
+    ) {
+      return false;
+    }
+    return undefined;
+  }
+}
 
 export function verifyPlatformAccessHealthChecks(input: AccessHealthInput): Promise<void> {
   return reconcilePlatformAccessHealthChecks(input);
@@ -156,11 +198,15 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
+  const serverOverrideMode = input.serverZeroTrust?.healthAccessMode === 'public-path-override';
   const previewPublicPathOverrides =
     input.previewPublicPathOverrides ??
     (isAccessPublicPathOverridesPreviewEnabled(process.env) ||
-      appAccess?.healthAccessMode === 'public-path-override');
+      appAccess?.healthAccessMode === 'public-path-override' ||
+      serverOverrideMode);
   if (previewPublicPathOverrides) {
+    let defaultDeny: boolean | undefined;
+    let defaultDenyChecked = false;
     for (const { destination } of platformAccessHealthTargets(input.plan)) {
       const healthHostname = destination.endsWith('/health')
         ? destination.slice(0, -'/health'.length)
@@ -226,8 +272,6 @@ async function reconcilePlatformAccessHealthChecks(
       if (appAccess?.managed) {
         // Project Zero Trust (`initializeInstalledAppAccess`) runs before `verifyPlatformHealth`
         // on fresh installs and writes + read-back verifies the `/health` public path override.
-        // During upgrades of legacy installations before Zero Trust reconcile migrates the server-owned
-        // Bypass health app, allow that single valid legacy health exception to remain until reconcile.
         const covering = inventory.filter(
           (app) =>
             platformAccessPublicDestinations(app).includes(destination) &&
@@ -242,6 +286,38 @@ async function reconcilePlatformAccessHealthChecks(
           await verifyHealthException(access, covering[0], destination);
         }
         continue;
+      }
+      if (!serverOverrideMode && input.serverZeroTrust?.active) {
+        // Legacy Project Zero Trust installation upgrading under the preview flag before
+        // `zero-trust reconcile` migrates its health exception to a public path override.
+        const matching = inventory.filter((app) =>
+          platformAccessPublicDestinations(app).includes(destination),
+        );
+        if (matching.length > 1) {
+          throw new Error(
+            `platform: Multiple Access applications cover ${destination}. Reconcile them before resuming.`,
+          );
+        }
+        if (matching.length === 1) {
+          await verifyHealthException(access, matching[0], destination);
+          continue;
+        }
+      }
+      if (!firstDefect) {
+        const hasCoveringApp = inventory.some((app) =>
+          platformAccessPublicDestinations(app).some((uri) =>
+            destinationCoversHostname(uri, healthHostname),
+          ),
+        );
+        if (!hasCoveringApp) {
+          if (!defaultDenyChecked) {
+            defaultDenyChecked = true;
+            defaultDeny = await isAccessDefaultDenyEnabled(access);
+          }
+          if (defaultDeny === false) {
+            continue;
+          }
+        }
       }
       const instructions = formatManualPublicPathOverrideInstructions(healthHostname, {
         accountName: input.plan.account.name,

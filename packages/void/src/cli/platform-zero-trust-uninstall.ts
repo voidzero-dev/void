@@ -1,4 +1,5 @@
 import { isRecord } from '@void/deploy-core';
+import type { PlatformAccessHealthMode } from '@void/platform';
 /**
  * Uninstall turns off the platform API, and only that API can remove the
  * Cloudflare Access applications project Zero Trust created. The shared
@@ -61,6 +62,10 @@ export type PlatformProjectZeroTrustState = Readonly<{
   applications: ReadonlyArray<PlatformZeroTrustApplication>;
   /** Projects whose deletion stopped before it removed their applications. */
   unfinishedDeletions: ReadonlyArray<string>;
+  /** Whether every project must remain protected (`protectedProjectsOnly` in Zero Trust config). */
+  protectedProjectsOnly?: boolean;
+  /** Persisted dispatch health access mode when configured (for example `'public-path-override'`). */
+  healthAccessMode?: PlatformAccessHealthMode;
   /** Whether any platform user exists; read only while Zero Trust is active. */
   usersExist?: boolean;
 }>;
@@ -112,6 +117,8 @@ export function projectZeroTrustUninstallState(
   const applications: Array<PlatformZeroTrustApplication> = [];
   let active = false;
   let destinations: ReadonlyArray<string> = [];
+  let protectedProjectsOnly = false;
+  let healthAccessMode: PlatformAccessHealthMode | undefined;
   if (setting !== null && setting !== undefined) {
     if (!isRecord(setting) || typeof setting.enabled !== 'boolean') {
       throw new Error('the saved Zero Trust configuration is malformed');
@@ -120,6 +127,22 @@ export function projectZeroTrustUninstallState(
     if (operation !== null && !isRecord(operation)) {
       throw new Error('the saved Zero Trust operation is malformed');
     }
+    if (
+      setting.protectedProjectsOnly !== undefined &&
+      typeof setting.protectedProjectsOnly !== 'boolean'
+    ) {
+      throw new Error('the saved Zero Trust configuration is malformed');
+    }
+    if (
+      setting.healthAccessMode !== undefined &&
+      setting.healthAccessMode !== null &&
+      setting.healthAccessMode !== 'public-path-override'
+    ) {
+      throw new Error('the saved Zero Trust configuration is malformed');
+    }
+    protectedProjectsOnly = setting.protectedProjectsOnly === true;
+    healthAccessMode =
+      setting.healthAccessMode === 'public-path-override' ? 'public-path-override' : undefined;
     active = setting.enabled || operation !== null;
     const wildcard = savedApplication(setting.wildcardApplication, 'shared project application');
     const health = savedApplication(setting.healthApplication, 'health check exception');
@@ -167,7 +190,14 @@ export function projectZeroTrustUninstallState(
       unfinishedDeletions.push(row.project_slug ?? row.project_id);
     }
   }
-  return { active, destinations, applications, unfinishedDeletions };
+  return {
+    active,
+    destinations,
+    applications,
+    unfinishedDeletions,
+    ...(protectedProjectsOnly ? { protectedProjectsOnly: true } : {}),
+    ...(healthAccessMode ? { healthAccessMode } : {}),
+  };
 }
 
 /** Read the project Zero Trust state from the platform database. */

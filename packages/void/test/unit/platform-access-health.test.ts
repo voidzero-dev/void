@@ -15,8 +15,8 @@ import {
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
-function fixture(workersDev = false) {
-  const env = platformAccessFixture();
+function fixture(workersDev = false, options?: { defaultDeny?: boolean }) {
+  const env = platformAccessFixture(options);
   const deployment = createPlatformDeploymentManifest({
     installationSlug: 'team',
     displayName: 'Team',
@@ -438,14 +438,131 @@ describe('protected platform health checks', () => {
       expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
     });
 
-    it('stops with guidance and creates no Bypass app when no Project Zero Trust parent exists', async () => {
+    it('stops with guidance and creates no Bypass app when Default-Deny is on and no Project Zero Trust parent exists', async () => {
       vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
-      const { env, input } = fixture();
+      const { env, input } = fixture(false, { defaultDeny: true });
       await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
         /require a Project Zero Trust parent application[\s\S]*Existing Access protection was left unchanged/,
       );
       expect(env.apps.size).toBe(0);
       expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    });
+
+    it('allows --access-protection with unmanaged public apps when Default-Deny is off and nothing covers the health host', async () => {
+      vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+      const { env, input } = fixture(false, { defaultDeny: false });
+      input.checkpoint.appAccessSetupJson = JSON.stringify({
+        version: 1,
+        accountId: 'account',
+        mode: 'public',
+        managed: false,
+        identityProviderIds: [],
+        policyIds: [],
+      });
+      await ensurePlatformAccessHealthChecks(input);
+      expect(env.apps.size).toBe(0);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+
+      // If a wildcard app covers the health host without a /health override, fail closed even with Default-Deny off.
+      env.apps.set('wildcard-no-override', {
+        id: 'wildcard-no-override',
+        name: 'Company Wildcard',
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [{ type: 'public', uri: '*.apps.example.com' }],
+        policies: [{ id: 'employees', precedence: 1 }],
+      });
+      await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
+        /require a Project Zero Trust parent application/,
+      );
+    });
+
+    it('preserves server override mode during post-init upgrade/repair without VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', async () => {
+      const { env, input } = fixture(false, { defaultDeny: true });
+      const completedAt = new Date().toISOString();
+      const manifest = recordInstallationStep(
+        input.manifest,
+        { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+        completedAt,
+      );
+      env.apps.set('zt-parent', {
+        id: 'zt-parent',
+        name: 'void-team-project-zero-trust',
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ],
+        policies: [{ id: 'employees', precedence: 1 }],
+      });
+
+      await ensurePlatformAccessHealthChecks({
+        ...input,
+        manifest,
+        serverZeroTrust: { active: true, healthAccessMode: 'public-path-override' },
+      });
+      expect(env.apps.size).toBe(1);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+
+      // If the override was stripped on Cloudflare, fail closed instead of recreating a Bypass app.
+      env.apps.set('zt-parent', {
+        ...env.apps.get('zt-parent'),
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          { type: 'public', uri: 'void-platform-health.apps.example.com' },
+        ],
+      });
+      await expect(
+        ensurePlatformAccessHealthChecks({
+          ...input,
+          manifest,
+          serverZeroTrust: { active: true, healthAccessMode: 'public-path-override' },
+        }),
+      ).rejects.toThrow(/only exact \/health/);
+      expect(env.apps.size).toBe(1);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    });
+
+    it('allows legacy Project Zero Trust Bypass health app during post-init preview upgrade before server migration', async () => {
+      vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+      const { env, input } = fixture(false, { defaultDeny: true });
+      const completedAt = new Date().toISOString();
+      const manifest = recordInstallationStep(
+        input.manifest,
+        { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+        completedAt,
+      );
+      const destination = platformAccessHealthTargets(input.plan)[0].destination;
+      env.apps.set('legacy-health', {
+        id: 'legacy-health',
+        name: 'void-team-platform-health',
+        type: 'self_hosted',
+        domain: destination,
+        destinations: [{ type: 'public', uri: destination }],
+        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      });
+
+      await ensurePlatformAccessHealthChecks({
+        ...input,
+        manifest,
+        serverZeroTrust: { active: true, healthAccessMode: null },
+      });
+      expect(env.apps.size).toBe(1);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+
+      // Once migrated on the server, a lone legacy Bypass app without an override must fail closed.
+      await expect(
+        ensurePlatformAccessHealthChecks({
+          ...input,
+          manifest,
+          serverZeroTrust: { active: true, healthAccessMode: 'public-path-override' },
+        }),
+      ).rejects.toThrow(/require a Project Zero Trust parent application/);
     });
   });
 });

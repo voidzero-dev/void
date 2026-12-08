@@ -153,7 +153,7 @@ function installationAccessCredentials(state: PlatformInstallRunState): string |
 
 export async function preflightInstallationAuthentication(
   input: InstallationAuthenticationInput,
-  lock: Pick<PlatformDatabaseLifecycleLock, 'readAuthenticationState'>,
+  lock: Pick<PlatformDatabaseLifecycleLock, 'readAuthenticationState' | 'readProjectZeroTrust'>,
 ): Promise<PlatformLiveAuthenticationState | null> {
   const liveAuthentication = (await lock.readAuthenticationState?.()) ?? null;
   // Use the same deployment decisions as preparation while keeping the current checkpoint.
@@ -168,11 +168,13 @@ export async function preflightInstallationAuthentication(
   if (preview.state.plan.deployment.authentication.accessProtection) {
     await verifyInstallationAccessSetup(preview, liveAuthentication);
     if (!input.dependencies.prepareHealthAccess) {
+      const serverZeroTrust = (await lock.readProjectZeroTrust?.()) ?? null;
       await verifyPlatformAccessHealthChecks({
         client: preview.dependencies.client,
         manifest: preview.state.manifest,
         plan: preview.state.plan,
         checkpoint: secretCheckpoint(preview.state.secrets, preview.state.workerSecretUpdateIntent),
+        serverZeroTrust,
       });
     }
   }
@@ -370,12 +372,14 @@ export async function prepareInstallationAuthentication(
       (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true)
   ) {
     dependencies.onProgress?.('Preparing Access for authenticated platform health checks');
+    const serverZeroTrust = (await releaseDatabaseLock.readProjectZeroTrust?.()) ?? null;
     try {
       await (dependencies.prepareHealthAccess ?? ensurePlatformAccessHealthChecks)({
         client: dependencies.client,
         manifest: state.manifest,
         plan: state.plan,
         checkpoint: secretCheckpoint(state.secrets, workerSecretUpdateIntent),
+        serverZeroTrust,
         save: (accessHealthProvisioningJson) => {
           state.secrets = { ...state.secrets, accessHealthProvisioningJson };
           state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());

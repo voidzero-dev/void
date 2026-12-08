@@ -1062,8 +1062,14 @@ export async function installPlatform(
       ensurePlatformAccessToken(state.plan.apiUrl, false, true);
       ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
     }
-    const appAccessPreview = (() => {
+    const appAccessPreview = await (async () => {
       if (isAccessPublicPathOverridesPreviewEnabled(process.env)) {
+        return true;
+      }
+      if (
+        (await releaseDatabaseLock.readProjectZeroTrust?.())?.healthAccessMode ===
+        'public-path-override'
+      ) {
         return true;
       }
       try {
