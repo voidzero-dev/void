@@ -251,23 +251,25 @@ export async function buildCloudflareWorker(input: {
       if (!assertUploaderStillPinned()) {
         return exit(1);
       }
-      const cloudflareBrowser = await resolveCloudflareBrowserPrerenderAuth({
-        accountId,
-        apiBaseUrl,
-        configPath,
-        voidConfig,
-        workerDir,
-        runWrangler,
-      });
       const result = await prerenderPages({
         root,
         workerDir,
         clientDir,
         persistDir: join(root, '.void'),
+        voidConfig,
+        targetPlatform: 'cloudflare',
         remoteMode: resolveRemoteMode(voidConfig.remote),
         phase: 'deploy',
         prerenderStaticPages: isStaticOutput,
-        cloudflareBrowser,
+        resolveCloudflareBrowser: () =>
+          resolveCloudflareBrowserPrerenderAuth({
+            accountId,
+            apiBaseUrl,
+            configPath,
+            voidConfig,
+            workerDir,
+            runWrangler,
+          }),
       });
       if (isStaticOutput && result.paths.length === 0 && result.routes.length === 0) {
         log.info('No pages to prerender');

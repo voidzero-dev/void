@@ -182,6 +182,9 @@ export async function runFullDeploy(
           workerDir: join(distDir, workerDirName),
           clientDir: join(distDir, 'client'),
           persistDir: join(root, '.void'),
+          voidConfig,
+          targetPlatform: 'void',
+          needsAI: bindings.needsAI,
           remoteMode: resolveRemoteMode(voidConfig.remote),
           projectId: config.projectId,
           voidToken: await client.createPrerenderToken(config.projectId),
@@ -355,6 +358,9 @@ export async function runFullDeploy(
             workerDir: join(distDir, workerDirName),
             clientDir,
             persistDir: join(root, '.void'),
+            voidConfig,
+            targetPlatform: 'void',
+            needsAI: bindings.needsAI,
             // Match the runtime remote-mode switch so getPrerenderPaths()
             // reads real D1/KV/R2 during deploy-time path discovery when
             // the project is in remote mode. Without this the manifest

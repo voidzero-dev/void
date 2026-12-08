@@ -32,8 +32,12 @@ export type PrerenderBrowserBackend =
       kind: 'local';
     };
 
+export type BrowserShimMode = 'local' | 'remote' | 'lazy';
+
 export type BrowserHostBridgeOptions = {
-  backend: PrerenderBrowserBackend;
+  backend:
+    | PrerenderBrowserBackend
+    | (() => PrerenderBrowserBackend | Promise<PrerenderBrowserBackend>);
   cache?: PrerenderBrowserCache;
   throttle?: PrerenderThrottleController;
   onWarning?: (message: string) => void;
@@ -148,51 +152,27 @@ function computeRateLimitWaitMs(response: Response, body: unknown, nowMs: number
   return DEFAULT_RATE_LIMIT_WAIT_MS;
 }
 
+const LOCAL_FALLBACK_HEADER = 'x-void-browser-fallback';
+
 /**
  * Create the tiny Miniflare `WorkerEntrypoint` module that exposes `.quickAction()`
  * on the app Worker's `BROWSER` binding and delegates to the Node host handler.
  */
-export function createBrowserShimWorkerScript(hasLocalBrowser: boolean): string {
-  if (!hasLocalBrowser) {
-    return [
-      'import { WorkerEntrypoint } from "cloudflare:workers";',
-      'export class BrowserRunShim extends WorkerEntrypoint {',
-      '  async quickAction(action, options) {',
-      '    return this.env.HOST.fetch("http://void-browser-host/quick-action", {',
-      '      method: "POST",',
-      '      headers: { "content-type": "application/json" },',
-      '      body: JSON.stringify({ action, options }),',
-      '    });',
-      '  }',
-      '  async fetch() {',
-      '    return Response.json(',
-      '      {',
-      '        success: false,',
-      '        errors: [{',
-      '          message:',
-      '            "Browser Sessions (Puppeteer/Playwright) are not available during remote Browser Run prerendering. Use quickAction() / void/image, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.",',
-      '        }],',
-      '      },',
-      '      { status: 501 },',
-      '    );',
-      '  }',
-      '}',
-      'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
-    ].join('\n');
-  }
+export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
+  const remoteSessionErrorLines = [
+    '    return Response.json(',
+    '      {',
+    '        success: false,',
+    '        errors: [{',
+    '          message:',
+    '            "Browser Sessions (Puppeteer/Playwright) are not available during remote Browser Run prerendering. Use quickAction() / void/image, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.",',
+    '        }],',
+    '      },',
+    '      { status: 501 },',
+    '    );',
+  ];
 
-  return [
-    'import { WorkerEntrypoint } from "cloudflare:workers";',
-    'export class BrowserRunShim extends WorkerEntrypoint {',
-    '  async quickAction(action, options) {',
-    '    const cached = await this.env.HOST.fetch("http://void-browser-host/cache-get", {',
-    '      method: "POST",',
-    '      headers: { "content-type": "application/json" },',
-    '      body: JSON.stringify({ action, options }),',
-    '    });',
-    '    if (cached.status === 200) {',
-    '      return cached;',
-    '    }',
+  const runLocalQuickActionLines = [
     '    const response = await this.env.LOCAL_BROWSER.quickAction(action, options);',
     '    if (response.ok) {',
     '      const bytes = new Uint8Array(await response.arrayBuffer());',
@@ -210,9 +190,73 @@ export function createBrowserShimWorkerScript(hasLocalBrowser: boolean): string 
     '      return new Response(bytes, { status: response.status, headers: response.headers });',
     '    }',
     '    return response;',
+  ];
+
+  if (mode === 'remote') {
+    return [
+      'import { WorkerEntrypoint } from "cloudflare:workers";',
+      'export class BrowserRunShim extends WorkerEntrypoint {',
+      '  async quickAction(action, options) {',
+      '    return this.env.HOST.fetch("http://void-browser-host/quick-action", {',
+      '      method: "POST",',
+      '      headers: { "content-type": "application/json" },',
+      '      body: JSON.stringify({ action, options }),',
+      '    });',
+      '  }',
+      '  async fetch() {',
+      ...remoteSessionErrorLines,
+      '  }',
+      '}',
+      'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
+    ].join('\n');
+  }
+
+  if (mode === 'local') {
+    return [
+      'import { WorkerEntrypoint } from "cloudflare:workers";',
+      'export class BrowserRunShim extends WorkerEntrypoint {',
+      '  async quickAction(action, options) {',
+      '    const cached = await this.env.HOST.fetch("http://void-browser-host/cache-get", {',
+      '      method: "POST",',
+      '      headers: { "content-type": "application/json" },',
+      '      body: JSON.stringify({ action, options }),',
+      '    });',
+      '    if (cached.status === 200) {',
+      '      return cached;',
+      '    }',
+      ...runLocalQuickActionLines,
+      '  }',
+      '  async fetch(request) {',
+      '    return this.env.LOCAL_BROWSER.fetch(request);',
+      '  }',
+      '}',
+      'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
+    ].join('\n');
+  }
+
+  return [
+    'import { WorkerEntrypoint } from "cloudflare:workers";',
+    'export class BrowserRunShim extends WorkerEntrypoint {',
+    '  async quickAction(action, options) {',
+    '    const hostResponse = await this.env.HOST.fetch("http://void-browser-host/quick-action", {',
+    '      method: "POST",',
+    '      headers: { "content-type": "application/json" },',
+    '      body: JSON.stringify({ action, options }),',
+    '    });',
+    `    if (hostResponse.status === 204 && hostResponse.headers.get(${JSON.stringify(LOCAL_FALLBACK_HEADER)}) === "local" && this.env.LOCAL_BROWSER) {`,
+    ...runLocalQuickActionLines.map((line) => `  ${line}`),
+    '    }',
+    '    return hostResponse;',
     '  }',
     '  async fetch(request) {',
-    '    return this.env.LOCAL_BROWSER.fetch(request);',
+    '    if (this.env.LOCAL_BROWSER) {',
+    '      const modeRes = await this.env.HOST.fetch("http://void-browser-host/session-mode");',
+    '      const resolved = await modeRes.json();',
+    '      if (resolved.local) {',
+    '        return this.env.LOCAL_BROWSER.fetch(request);',
+    '      }',
+    '    }',
+    ...remoteSessionErrorLines,
     '  }',
     '}',
     'export default { fetch() { return new Response("Not Found", { status: 404 }); } };',
@@ -228,7 +272,7 @@ export function createBrowserShimWorkerScript(hasLocalBrowser: boolean): string 
 export function createPrerenderBrowserHostHandler(
   options: BrowserHostBridgeOptions,
 ): PrerenderBrowserHostHandler {
-  const { backend, cache, throttle, onWarning } = options;
+  const { cache, throttle, onWarning } = options;
   const fetchImpl = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   const sleep =
     options.sleep ??
@@ -238,8 +282,20 @@ export function createPrerenderBrowserHostHandler(
       }));
   const now = options.now ?? (() => Date.now());
   const maxRetries = options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES;
-  const backendKey = cacheBackendKey(backend);
   const stats = { cacheHits: 0, cacheMisses: 0, rateLimitRetries: 0 };
+
+  let backendPromise: Promise<PrerenderBrowserBackend> | null = null;
+  function getBackend(): Promise<PrerenderBrowserBackend> {
+    if (!backendPromise) {
+      backendPromise = Promise.resolve(
+        typeof options.backend === 'function' ? options.backend() : options.backend,
+      ).catch((error: unknown) => {
+        backendPromise = null;
+        throw error;
+      });
+    }
+    return backendPromise;
+  }
 
   let warnedRateLimit = false;
   // Once a 429 triggers throttling, serialize remote calls so any already-in-flight
@@ -261,6 +317,7 @@ export function createPrerenderBrowserHostHandler(
   }
 
   async function invokeRemoteOnce(
+    backend: PrerenderBrowserBackend,
     action: string,
     actionOptions: Record<string, unknown>,
   ): Promise<Response> {
@@ -327,12 +384,13 @@ export function createPrerenderBrowserHostHandler(
   }
 
   async function invokeRemoteWithRetry(
+    backend: PrerenderBrowserBackend,
     action: string,
     actionOptions: Record<string, unknown>,
   ): Promise<Response> {
     let attempt = 0;
     while (true) {
-      const execute = () => invokeRemoteOnce(action, actionOptions);
+      const execute = () => invokeRemoteOnce(backend, action, actionOptions);
       const response = throttle?.throttled ? await runSerialized(execute) : await execute();
       if (response.status !== 429) {
         return response;
@@ -385,7 +443,14 @@ export function createPrerenderBrowserHostHandler(
   async function handle(request: Request): Promise<Response> {
     const pathname = new URL(request.url).pathname;
 
+    if (pathname === '/session-mode') {
+      const backend = await getBackend();
+      return Response.json({ local: backend.kind === 'local' });
+    }
+
     if (pathname === '/cache-get') {
+      const backend = await getBackend();
+      const backendKey = cacheBackendKey(backend);
       const payload = await request.json<{
         action: string;
         options: Record<string, unknown>;
@@ -404,6 +469,8 @@ export function createPrerenderBrowserHostHandler(
 
     if (pathname === '/cache-set') {
       if (cache) {
+        const backend = await getBackend();
+        const backendKey = cacheBackendKey(backend);
         const buf = new Uint8Array(await request.arrayBuffer());
         if (buf.byteLength >= 4) {
           const metaLen = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(
@@ -439,6 +506,8 @@ export function createPrerenderBrowserHostHandler(
         );
       }
 
+      const backend = await getBackend();
+      const backendKey = cacheBackendKey(backend);
       const cached = await cache?.get(backendKey, payload.action, payload.options);
       if (cached) {
         stats.cacheHits++;
@@ -449,7 +518,14 @@ export function createPrerenderBrowserHostHandler(
       }
       stats.cacheMisses++;
 
-      const response = await invokeRemoteWithRetry(payload.action, payload.options);
+      if (backend.kind === 'local') {
+        return new Response(null, {
+          status: 204,
+          headers: { [LOCAL_FALLBACK_HEADER]: 'local' },
+        });
+      }
+
+      const response = await invokeRemoteWithRetry(backend, payload.action, payload.options);
       if (response.ok && cache) {
         const bytes = new Uint8Array(await response.arrayBuffer());
         const contentType = response.headers.get('content-type');

@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getMiniflareDatabasePath, openSqliteDatabase } from '../../src/migrations/runner.ts';
 import {
   buildPrerenderBindings,
@@ -11,6 +12,7 @@ import {
   collectPrerenderWorkerModules,
   prerenderPages,
   prerenderPagesNode,
+  resolvePrerenderBrowserBackend,
 } from '../../src/prerender.ts';
 import { renderDefaultErrorPage } from '../../src/runtime/routing/error-pages/index.ts';
 import { INTERNAL_ENV_KEYS, stripInternalEnvKeys } from '../../src/shared/env.ts';
@@ -371,13 +373,31 @@ describe('buildPrerenderBindings', () => {
     expect(result).toStrictEqual({});
   });
 
-  it('sets credentials and the selected proxy URL when token+projectId are present', () => {
+  it('omits Void credentials when neither remoteMode nor needsAI requires them', () => {
+    const result = buildPrerenderBindings({
+      wranglerVars: { PUBLIC_FLAG: 'yes' },
+      voidToken: 'tkn',
+      voidProjectId: 'proj',
+      voidProxyUrl: 'https://proxy.example.test',
+      accessEnv: {
+        VOID_ACCESS_CREDENTIALS: JSON.stringify({
+          'https://proxy.example.test': { CF_ACCESS_TOKEN: 'proxy-proof' },
+        }),
+      },
+      remoteMode: false,
+    });
+
+    expect(result).toStrictEqual({ PUBLIC_FLAG: 'yes' });
+  });
+
+  it('sets credentials and the selected proxy URL when needsAI is enabled in local mode', () => {
     const result = buildPrerenderBindings({
       wranglerVars: {},
       voidToken: 'tkn',
       voidProjectId: 'proj',
       voidProxyUrl: 'https://proxy.example.test',
       remoteMode: false,
+      needsAI: true,
     });
 
     expect(result.__VOID_TOKEN).toBe('tkn');
@@ -436,6 +456,7 @@ describe('buildPrerenderBindings', () => {
       voidProjectId: 'proj',
       voidProxyUrl: 'https://proxy.example.test',
       remoteMode: false,
+      needsAI: true,
     });
 
     expect(result.__VOID_TOKEN).toBe('real');
@@ -443,4 +464,358 @@ describe('buildPrerenderBindings', () => {
     expect(result.__VOID_PROXY_URL).toBe('https://proxy.example.test');
     expect(result).not.toHaveProperty('__VOID_PROXY_TOKEN');
   });
+});
+
+describe('resolvePrerenderBrowserBackend', () => {
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers void-proxy for one-off managed deploys even when .void/project.json saves cloudflare', async () => {
+    const root = createTempWorkerDir();
+    mkdirSync(join(root, '.void'), { recursive: true });
+    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+
+    const resolveCloudflareToken = vi.fn(async () => ({
+      token: 'cf-token',
+      authType: 'oauth' as const,
+    }));
+
+    const backend = await resolvePrerenderBrowserBackend({
+      root,
+      phase: 'deploy',
+      wranglerAccountId: 'acc_123',
+      wranglerBrowserRemote: undefined,
+      configBrowserRemote: undefined,
+      configAccountId: undefined,
+      targetPlatform: 'void',
+      explicitVoidCredentials: true,
+      voidProjectId: 'proj_managed',
+      voidToken: 'prerender-jwt',
+      voidProxyUrl: 'https://proxy.void.test',
+      resolveCloudflareToken,
+    });
+
+    expect(backend).toMatchObject({
+      kind: 'void-proxy',
+      proxyUrl: 'https://proxy.void.test',
+      token: 'prerender-jwt',
+      projectId: 'proj_managed',
+    });
+    expect(resolveCloudflareToken).not.toHaveBeenCalled();
+  });
+
+  it('prefers void-proxy when explicit voidProjectId and voidToken are passed without targetPlatform', async () => {
+    const root = createTempWorkerDir();
+    mkdirSync(join(root, '.void'), { recursive: true });
+    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+
+    const backend = await resolvePrerenderBrowserBackend({
+      root,
+      phase: 'deploy',
+      wranglerAccountId: 'acc_123',
+      wranglerBrowserRemote: undefined,
+      configBrowserRemote: undefined,
+      configAccountId: undefined,
+      voidProjectId: 'proj_managed',
+      voidToken: 'prerender-jwt',
+      voidProxyUrl: 'https://proxy.void.test',
+      resolveCloudflareToken: async () => ({ token: 'cf-token', authType: 'oauth' }),
+    });
+
+    expect(backend).toMatchObject({
+      kind: 'void-proxy',
+      projectId: 'proj_managed',
+    });
+  });
+
+  it('never uses Void credentials when targeting Cloudflare even with stale project.json', async () => {
+    const root = createTempWorkerDir();
+    mkdirSync(join(root, '.void'), { recursive: true });
+    writeFileSync(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'void', projectId: 'stale_proj' }),
+    );
+
+    const resolveVoidCredentials = vi.fn(() => ({
+      voidProjectId: 'stale_proj',
+      voidToken: 'leaked-token',
+      voidProxyUrl: 'https://proxy.void.test',
+    }));
+    const warnings: Array<string> = [];
+
+    const backend = await resolvePrerenderBrowserBackend({
+      root,
+      phase: 'deploy',
+      wranglerAccountId: undefined,
+      wranglerBrowserRemote: undefined,
+      configBrowserRemote: undefined,
+      configAccountId: undefined,
+      targetPlatform: 'cloudflare',
+      resolveCloudflareBrowser: async () => undefined,
+      resolveVoidCredentials,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    expect(backend).toEqual({ kind: 'local' });
+    expect(resolveVoidCredentials).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+  });
+});
+
+describe('prerender security and lazy browser resolution', () => {
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('does not re-execute void.config.ts when pre-loaded voidConfig is passed', async () => {
+    const root = createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    mkdirSync(workerDir, { recursive: true });
+    writeFileSync(
+      join(root, 'void.config.ts'),
+      'throw new Error("void.config.ts must not be re-executed post-build");\n',
+    );
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({ main: 'index.js', compatibility_date: '2026-07-01' }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/__void/prerender-paths' && env.__VOID_PRERENDER === '1') {
+      return Response.json({ paths: [], routes: ['/hello.txt'] });
+    }
+    return new Response('hello', { headers: { 'content-type': 'text/plain' } });
+  },
+};
+`,
+    );
+
+    await expect(
+      collectPrerenderPaths({
+        root,
+        workerDir,
+        persistDir: join(root, '.void'),
+        voidConfig: {},
+      }),
+    ).resolves.toEqual([]);
+
+    const result = await prerenderPages({
+      root,
+      workerDir,
+      clientDir,
+      persistDir: join(root, '.void'),
+      voidConfig: {},
+      prerenderStaticPages: false,
+    });
+    expect(result.rendered).toEqual(['/hello.txt']);
+    expect(result.failed).toEqual([]);
+  }, 60_000);
+
+  it('keeps Void tokens out of the worker isolate and ignores stale project.json on Cloudflare deploys', async () => {
+    const root = createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    mkdirSync(workerDir, { recursive: true });
+    mkdirSync(join(root, '.void'), { recursive: true });
+    // Simulate a stale Void project link left behind when deploying to Cloudflare.
+    writeFileSync(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'cloudflare', projectId: 'stale_void_proj' }),
+    );
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        main: 'index.js',
+        compatibility_date: '2026-07-01',
+        browser: { binding: 'BROWSER' },
+      }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/__void/prerender-paths' && env.__VOID_PRERENDER === '1') {
+      return Response.json({ paths: [], routes: ['/env-check.json'] });
+    }
+    return Response.json({
+      hasToken: '__VOID_TOKEN' in env,
+      hasProjectId: '__VOID_PROJECT_ID' in env,
+      hasProxyUrl: '__VOID_PROXY_URL' in env,
+      hasAccess: '__VOID_ACCESS_CREDENTIALS' in env,
+      hasBrowser: typeof env.BROWSER?.quickAction === 'function',
+    });
+  },
+};
+`,
+    );
+
+    const resolveCloudflareBrowser = vi.fn(async () => undefined);
+
+    // 1. Direct Cloudflare deploy with stale `.void/project.json` and unused BROWSER binding
+    const cfResult = await prerenderPages({
+      root,
+      workerDir,
+      clientDir,
+      persistDir: join(root, '.void'),
+      voidConfig: {},
+      targetPlatform: 'cloudflare',
+      remoteMode: false,
+      phase: 'deploy',
+      prerenderStaticPages: false,
+      resolveCloudflareBrowser,
+    });
+    expect(cfResult.failed).toEqual([]);
+    const manifestPath = join(clientDir, '__void', 'prerendered.json');
+    const cfManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
+      string,
+      { file: string }
+    >;
+    const cfBody = JSON.parse(
+      readFileSync(join(clientDir, cfManifest['/env-check.json'].file), 'utf8'),
+    );
+    expect(cfBody).toEqual({
+      hasToken: false,
+      hasProjectId: false,
+      hasProxyUrl: false,
+      hasAccess: false,
+      hasBrowser: true,
+    });
+    // Because `/env-check.json` never invoked `BROWSER.quickAction()`, the lazy resolver stayed idle.
+    expect(resolveCloudflareBrowser).not.toHaveBeenCalled();
+
+    // 2. Managed Void deploy with explicit token, remoteMode: false, and no AI binding
+    const voidResult = await prerenderPages({
+      root,
+      workerDir,
+      clientDir,
+      persistDir: join(root, '.void'),
+      voidConfig: {},
+      targetPlatform: 'void',
+      remoteMode: false,
+      projectId: 'proj_123',
+      voidToken: 'super-secret-prerender-token',
+      phase: 'deploy',
+      prerenderStaticPages: false,
+    });
+    expect(voidResult.failed).toEqual([]);
+    const voidManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
+      string,
+      { file: string }
+    >;
+    const voidBody = JSON.parse(
+      readFileSync(join(clientDir, voidManifest['/env-check.json'].file), 'utf8'),
+    );
+    expect(voidBody).toEqual({
+      hasToken: false,
+      hasProjectId: false,
+      hasProxyUrl: false,
+      hasAccess: false,
+      hasBrowser: true,
+    });
+
+    // 3. collectPrerenderPaths() exposes env.BROWSER.quickAction without calling resolveCloudflareBrowser
+    await expect(
+      collectPrerenderPaths({
+        root,
+        workerDir,
+        persistDir: join(root, '.void'),
+        voidConfig: {},
+        targetPlatform: 'cloudflare',
+        resolveCloudflareBrowser,
+      }),
+    ).resolves.toEqual([]);
+    expect(resolveCloudflareBrowser).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('resolves Cloudflare Browser Run auth lazily on the first quickAction call', async () => {
+    const root = createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    mkdirSync(workerDir, { recursive: true });
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        main: 'index.js',
+        compatibility_date: '2026-07-01',
+        browser: { binding: 'BROWSER' },
+      }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/__void/prerender-paths' && env.__VOID_PRERENDER === '1') {
+      return Response.json({ paths: [], routes: ['/og/a.png', '/og/b.png'] });
+    }
+    const res = await env.BROWSER.quickAction('screenshot', { html: '<p>' + url.pathname + '</p>' });
+    return new Response(await res.arrayBuffer(), {
+      status: res.status,
+      headers: { 'content-type': res.headers.get('content-type') || 'image/png' },
+    });
+  },
+};
+`,
+    );
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    let upstreamRequests = 0;
+    const server = createServer((req, res) => {
+      upstreamRequests++;
+      expect(req.headers.authorization).toBe('Bearer cf-lazy-token');
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end(pngBytes);
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind test HTTP server');
+    }
+    const apiBaseUrl = `http://127.0.0.1:${address.port}/client/v4`;
+
+    const resolveCloudflareBrowser = vi.fn(async () => ({
+      accountId: 'acc_lazy',
+      apiToken: 'cf-lazy-token',
+      apiBaseUrl,
+      authType: 'api_token' as const,
+    }));
+
+    try {
+      const result = await prerenderPages({
+        root,
+        workerDir,
+        clientDir,
+        persistDir: join(root, '.void'),
+        voidConfig: {},
+        targetPlatform: 'cloudflare',
+        phase: 'deploy',
+        prerenderStaticPages: false,
+        resolveCloudflareBrowser,
+      });
+
+      expect(result.failed).toEqual([]);
+      expect(result.rendered).toEqual(['/og/a.png', '/og/b.png']);
+      expect(resolveCloudflareBrowser).toHaveBeenCalledTimes(1);
+      expect(upstreamRequests).toBe(2);
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  }, 60_000);
 });

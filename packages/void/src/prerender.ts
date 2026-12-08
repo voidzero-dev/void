@@ -9,6 +9,7 @@ import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
 import { readDeploymentPlatform, readProjectIdField } from './cli/project.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import { readConfig } from './config.ts';
+import type { VoidConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import {
   BROWSER_SHIM_ENTRYPOINT,
@@ -16,7 +17,7 @@ import {
   createBrowserShimWorkerScript,
   createPrerenderBrowserHostHandler,
 } from './prerender-browser-bridge.ts';
-import type { PrerenderBrowserBackend } from './prerender-browser-bridge.ts';
+import type { BrowserShimMode, PrerenderBrowserBackend } from './prerender-browser-bridge.ts';
 import { PrerenderBrowserCache } from './prerender-browser-cache.ts';
 import {
   cleanPrerenderedRoutesOutput,
@@ -157,6 +158,7 @@ export type PrerenderBindingsInput = {
   voidProxyUrl?: string;
   accessEnv?: Record<string, unknown>;
   remoteMode: boolean | undefined;
+  needsAI?: boolean;
 };
 
 export function buildPrerenderBindings(input: PrerenderBindingsInput): PrerenderBindings {
@@ -168,7 +170,7 @@ export function buildPrerenderBindings(input: PrerenderBindingsInput): Prerender
   }
 
   const voidBindings: PrerenderPlatformBindings = {};
-  if (input.voidToken && input.voidProjectId) {
+  if ((input.remoteMode || input.needsAI) && input.voidToken && input.voidProjectId) {
     voidBindings.__VOID_TOKEN = input.voidToken;
     voidBindings.__VOID_PROJECT_ID = input.voidProjectId;
     if (!input.voidProxyUrl) {
@@ -234,18 +236,30 @@ async function resolveCloudflareSessionToken(
   return null;
 }
 
-async function resolvePrerenderBrowserBackend(input: {
+export async function resolvePrerenderBrowserBackend(input: {
   root: string;
   phase: BrowserRemotePhase;
   wranglerAccountId: string | undefined;
   wranglerBrowserRemote: boolean | undefined;
-  configBrowserRemote: ReturnType<typeof readConfig>['browser'];
+  configBrowserRemote: VoidConfig['browser'];
   configAccountId: string | undefined;
+  targetPlatform?: 'cloudflare' | 'void';
   explicitBackend?: PrerenderBrowserBackend;
   cloudflareBrowser?: CloudflareBrowserPrerenderAuth;
+  resolveCloudflareBrowser?: () => Promise<CloudflareBrowserPrerenderAuth | undefined>;
+  explicitVoidCredentials?: boolean;
   voidProjectId?: string;
   voidToken?: string | null;
   voidProxyUrl?: string;
+  resolveVoidCredentials?: () => {
+    voidProjectId?: string;
+    voidToken: string | null;
+    voidProxyUrl?: string;
+  };
+  resolveCloudflareToken?: (
+    root: string,
+  ) => Promise<{ token: string; authType: 'oauth' | 'api_token' } | null>;
+  onWarning?: (message: string) => void;
 }): Promise<PrerenderBrowserBackend> {
   if (input.explicitBackend) {
     return input.explicitBackend;
@@ -266,7 +280,64 @@ async function resolvePrerenderBrowserBackend(input: {
     };
   }
 
-  const platform = readDeploymentPlatform(input.root);
+  const warn = input.onWarning ?? voidWarn;
+
+  if (input.resolveCloudflareBrowser) {
+    const resolved = await input.resolveCloudflareBrowser();
+    if (resolved) {
+      return {
+        kind: 'cloudflare',
+        ...resolved,
+      };
+    }
+    warn(
+      'prerender: Remote Browser Run is unavailable (no connected Cloudflare account or Void platform session). Falling back to local Chromium. Run `void connect` to use remote Browser Run, or set `browser.remote: "never"` to silence this warning.',
+    );
+    return { kind: 'local' };
+  }
+
+  const getVoidCredentials = () =>
+    input.resolveVoidCredentials
+      ? input.resolveVoidCredentials()
+      : {
+          voidProjectId: input.voidProjectId,
+          voidToken: input.voidToken ?? null,
+          voidProxyUrl: input.voidProxyUrl,
+        };
+
+  const tryVoidProxy = (): PrerenderBrowserBackend | null => {
+    const creds = getVoidCredentials();
+    if (creds.voidProjectId && creds.voidToken && creds.voidProxyUrl) {
+      return {
+        kind: 'void-proxy',
+        proxyUrl: creds.voidProxyUrl,
+        token: creds.voidToken,
+        projectId: creds.voidProjectId,
+        accessEnv: process.env,
+      };
+    }
+    return null;
+  };
+
+  // Explicit managed Void deploys (`void deploy --platform void` or explicit
+  // projectId + voidToken) always route through the Void platform proxy even
+  // when `.void/project.json` saves `platform: "cloudflare"`.
+  const hasExplicitVoidTarget =
+    input.targetPlatform === 'void' ||
+    input.explicitVoidCredentials === true ||
+    Boolean(input.voidProjectId && input.voidToken);
+  if (hasExplicitVoidTarget) {
+    const voidProxy = tryVoidProxy();
+    if (voidProxy) {
+      return voidProxy;
+    }
+    warn(
+      'prerender: Remote Browser Run is unavailable (no connected Cloudflare account or Void platform session). Falling back to local Chromium. Run `void connect` to use remote Browser Run, or set `browser.remote: "never"` to silence this warning.',
+    );
+    return { kind: 'local' };
+  }
+
+  const platform = input.targetPlatform ?? readDeploymentPlatform(input.root);
   const accountId =
     input.wranglerAccountId ??
     input.configAccountId ??
@@ -277,7 +348,9 @@ async function resolvePrerenderBrowserBackend(input: {
     if (!accountId) {
       return null;
     }
-    const credential = await resolveCloudflareSessionToken(input.root);
+    const credential = await (input.resolveCloudflareToken ?? resolveCloudflareSessionToken)(
+      input.root,
+    );
     if (!credential) {
       return null;
     }
@@ -288,19 +361,6 @@ async function resolvePrerenderBrowserBackend(input: {
       authType: credential.authType,
       apiBaseUrl: process.env.CLOUDFLARE_API_BASE_URL?.trim() || undefined,
     };
-  };
-
-  const tryVoidProxy = (): PrerenderBrowserBackend | null => {
-    if (input.voidProjectId && input.voidToken && input.voidProxyUrl) {
-      return {
-        kind: 'void-proxy',
-        proxyUrl: input.voidProxyUrl,
-        token: input.voidToken,
-        projectId: input.voidProjectId,
-        accessEnv: process.env,
-      };
-    }
-    return null;
   };
 
   if (platform === 'cloudflare') {
@@ -319,7 +379,7 @@ async function resolvePrerenderBrowserBackend(input: {
     }
   }
 
-  voidWarn(
+  warn(
     'prerender: Remote Browser Run is unavailable (no connected Cloudflare account or Void platform session). Falling back to local Chromium. Run `void connect` to use remote Browser Run, or set `browser.remote: "never"` to silence this warning.',
   );
   return { kind: 'local' };
@@ -330,16 +390,22 @@ type CloudflarePrerenderOptions = {
   workerDir: string;
   persistDir: string;
   clientDir?: string;
+  voidConfig?: VoidConfig;
+  targetPlatform?: 'cloudflare' | 'void';
+  needsAI?: boolean;
   remoteMode?: boolean;
   projectId?: string;
   voidToken?: string;
   phase?: BrowserRemotePhase;
   cloudflareBrowser?: CloudflareBrowserPrerenderAuth;
+  resolveCloudflareBrowser?: () => Promise<CloudflareBrowserPrerenderAuth | undefined>;
   browserBackend?: PrerenderBrowserBackend;
   prerenderStaticPages?: boolean;
 };
 
-async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptions) {
+async function createCloudflarePrerenderRunner(
+  options: CloudflarePrerenderOptions & { collectOnly?: boolean },
+) {
   const { root, workerDir, persistDir, clientDir, remoteMode } = options;
 
   const wranglerPath = join(workerDir, 'wrangler.json');
@@ -351,51 +417,101 @@ async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptio
     account_id?: string;
     vars?: Record<string, unknown>;
     assets?: { binding?: string };
+    ai?: { binding?: string };
     d1_databases?: Array<{ binding: string; database_id: string }>;
     kv_namespaces?: Array<{ binding: string; id: string }>;
     r2_buckets?: Array<{ binding: string; bucket_name: string }>;
     browser?: { binding?: string; remote?: boolean };
   };
-  const voidConfig = readConfig(root);
+  // Deploy orchestrators pass the pre-build validated `voidConfig` so the
+  // credential-bearing parent process never re-executes `void.config.ts`
+  // after untrusted Vite build plugins have run.
+  const voidConfig = options.voidConfig ?? readConfig(root);
   const wranglerCompat = ensureWranglerCompat(root, voidConfig, workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
 
-  // Resolve Void projectId via a three-level chain:
-  //   1. explicit options.projectId — passed from runFullDeploy so the
-  //      `void deploy --project <slug>` flow works even when the in-memory
-  //      config hasn't been persisted to .void/project.json yet.
-  //   2. VOID_DEPLOY_PROJECT_ID env var — only when the caller exports it.
-  //      Managed builds skip plugin prerender (VOID_DEPLOY_BUILD=1) and
-  //      runFullDeploy passes projectId instead.
-  //   3. .void/project.json — existing on-disk fallback for linked projects.
-  let voidProjectId: string | undefined = options.projectId;
-  if (!voidProjectId) {
-    voidProjectId = process.env.VOID_DEPLOY_PROJECT_ID || undefined;
-  }
-  if (!voidProjectId) {
-    voidProjectId = readProjectIdField(root);
-  }
-  // A token is only useful alongside a project ID. Avoid touching the system
-  // keychain for ordinary unlinked builds, which also keeps parallel prerenders
-  // from contending on the platform credential store.
-  // Managed deploy passes a dedicated, short-lived prerender token explicitly.
-  // Self-hosted `vite build` keeps the existing linked-project credential
-  // fallback because it has no parent deploy orchestrator to mint one.
-  const voidToken = voidProjectId ? (options.voidToken ?? getToken(root)) : null;
-  const voidProxyUrl = voidToken && voidProjectId ? getProxyUrl(root) : undefined;
+  const explicitVoidDeploy = Boolean(options.projectId && options.voidToken);
+  const explicitCloudflareTarget =
+    options.targetPlatform === 'cloudflare' ||
+    Boolean(options.cloudflareBrowser) ||
+    Boolean(options.resolveCloudflareBrowser);
+  const savedPlatform = readDeploymentPlatform(root);
+  const effectiveTargetPlatform: 'cloudflare' | 'void' | undefined =
+    options.targetPlatform ??
+    (explicitCloudflareTarget
+      ? 'cloudflare'
+      : explicitVoidDeploy
+        ? 'void'
+        : savedPlatform === 'cloudflare'
+          ? 'cloudflare'
+          : undefined);
+  const isCloudflareTarget = effectiveTargetPlatform === 'cloudflare';
+  const needsAI = options.needsAI ?? Boolean(wranglerConfig.ai);
+  const needsVoidProxyInWorker = !isCloudflareTarget && Boolean(remoteMode || needsAI);
 
-  if (voidProxyUrl) {
-    ensurePlatformProxyAccess(getApiUrl(root), voidProxyUrl);
-  }
+  let cachedVoidCredentials:
+    | { voidProjectId?: string; voidToken: string | null; voidProxyUrl?: string }
+    | undefined;
+  const resolveVoidCredentials = () => {
+    if (cachedVoidCredentials) {
+      return cachedVoidCredentials;
+    }
+    if (isCloudflareTarget) {
+      cachedVoidCredentials = {
+        voidProjectId: undefined,
+        voidToken: null,
+        voidProxyUrl: undefined,
+      };
+      return cachedVoidCredentials;
+    }
+    // Resolve Void projectId via a three-level chain:
+    //   1. explicit options.projectId — passed from runFullDeploy so the
+    //      `void deploy --project <slug>` flow works even when the in-memory
+    //      config hasn't been persisted to .void/project.json yet.
+    //   2. VOID_DEPLOY_PROJECT_ID env var — only when the caller exports it.
+    //      Managed builds skip plugin prerender (VOID_DEPLOY_BUILD=1) and
+    //      runFullDeploy passes projectId instead.
+    //   3. .void/project.json — existing on-disk fallback for linked projects.
+    let voidProjectId: string | undefined = options.projectId;
+    if (!voidProjectId) {
+      voidProjectId = process.env.VOID_DEPLOY_PROJECT_ID || undefined;
+    }
+    if (!voidProjectId) {
+      voidProjectId = readProjectIdField(root);
+    }
+    // A token is only useful alongside a project ID. Avoid touching the system
+    // keychain for ordinary unlinked builds, which also keeps parallel prerenders
+    // from contending on the platform credential store.
+    // Managed deploy passes a dedicated, short-lived prerender token explicitly.
+    // Self-hosted `vite build` keeps the existing linked-project credential
+    // fallback because it has no parent deploy orchestrator to mint one.
+    const voidToken = voidProjectId ? (options.voidToken ?? getToken(root)) : null;
+    const voidProxyUrl = voidToken && voidProjectId ? getProxyUrl(root) : undefined;
+
+    if (voidProxyUrl) {
+      ensurePlatformProxyAccess(getApiUrl(root), voidProxyUrl);
+    }
+    cachedVoidCredentials = { voidProjectId, voidToken, voidProxyUrl };
+    return cachedVoidCredentials;
+  };
+
+  // Only inject Void proxy credentials into the Worker isolate when the Worker
+  // itself needs them (`remoteMode` or `void/ai`). Remote Browser Run executes
+  // on the Node host via `BrowserRunShim` and never exposes tokens to the Worker.
+  const workerVoidCreds = needsVoidProxyInWorker
+    ? resolveVoidCredentials()
+    : { voidProjectId: undefined, voidToken: null, voidProxyUrl: undefined };
+
   // Local `.env` values never enter a production prerender; production server
   // configuration is read at runtime from remote secrets.
   const bindings = buildPrerenderBindings({
     accessEnv: process.env,
     wranglerVars: wranglerConfig.vars,
-    voidToken,
-    voidProjectId,
-    voidProxyUrl,
+    voidToken: workerVoidCreds.voidToken,
+    voidProjectId: workerVoidCreds.voidProjectId,
+    voidProxyUrl: workerVoidCreds.voidProxyUrl,
     remoteMode,
+    needsAI,
   });
 
   // Miniflare 5 only accepts its new multi-worker
@@ -470,32 +586,75 @@ async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptio
   let shimWorkerConfig: { workers: Array<Record<string, unknown>> } | undefined;
 
   if (typeof browserBinding === 'string') {
-    const backend = await resolvePrerenderBrowserBackend({
-      root,
-      phase: options.phase ?? 'build',
-      wranglerAccountId: wranglerConfig.account_id,
-      wranglerBrowserRemote:
-        typeof wranglerConfig.browser?.remote === 'boolean'
-          ? wranglerConfig.browser.remote
-          : undefined,
-      configBrowserRemote: voidConfig.browser,
-      configAccountId:
-        typeof voidConfig.cloudflare?.account_id === 'string'
-          ? voidConfig.cloudflare.account_id
-          : undefined,
-      explicitBackend: options.browserBackend,
-      cloudflareBrowser: options.cloudflareBrowser,
-      voidProjectId,
-      voidToken,
-      voidProxyUrl,
-    });
-    browserConcurrency =
-      backend.kind === 'local' ? LOCAL_BROWSER_CONCURRENCY : REMOTE_BROWSER_CONCURRENCY;
-    const browserCache = new PrerenderBrowserCache({
-      cacheDir: join(persistDir, 'cache', 'browser-run'),
-    });
+    const phase = options.phase ?? 'build';
+    const wranglerBrowserRemote =
+      typeof wranglerConfig.browser?.remote === 'boolean'
+        ? wranglerConfig.browser.remote
+        : undefined;
+    const browserMode = resolveBrowserRemoteMode(voidConfig.browser?.remote, wranglerBrowserRemote);
+    const useRemoteByConfig = shouldUseRemoteBrowser(browserMode, phase);
+    const resolveBackendLazy = () =>
+      resolvePrerenderBrowserBackend({
+        root,
+        phase,
+        wranglerAccountId: wranglerConfig.account_id,
+        wranglerBrowserRemote,
+        configBrowserRemote: voidConfig.browser,
+        configAccountId:
+          typeof voidConfig.cloudflare?.account_id === 'string'
+            ? voidConfig.cloudflare.account_id
+            : undefined,
+        targetPlatform: effectiveTargetPlatform,
+        explicitBackend: options.browserBackend,
+        cloudflareBrowser: options.cloudflareBrowser,
+        resolveCloudflareBrowser: options.resolveCloudflareBrowser,
+        explicitVoidCredentials: explicitVoidDeploy,
+        resolveVoidCredentials,
+      });
+
+    let shimMode: BrowserShimMode;
+    let backendOrResolver: PrerenderBrowserBackend | (() => Promise<PrerenderBrowserBackend>);
+
+    if (options.collectOnly) {
+      // Path discovery (`/__void/prerender-paths`) only inspects exports; keep
+      // `env.BROWSER` bound without eagerly resolving credentials, spawning
+      // `cf auth token`, or warning on unlinked projects.
+      shimMode = 'lazy';
+      backendOrResolver = resolveBackendLazy;
+    } else if (options.browserBackend) {
+      shimMode = options.browserBackend.kind === 'local' ? 'local' : 'remote';
+      backendOrResolver = options.browserBackend;
+      browserConcurrency =
+        options.browserBackend.kind === 'local'
+          ? LOCAL_BROWSER_CONCURRENCY
+          : REMOTE_BROWSER_CONCURRENCY;
+    } else if (!useRemoteByConfig) {
+      shimMode = 'local';
+      backendOrResolver = { kind: 'local' };
+      browserConcurrency = LOCAL_BROWSER_CONCURRENCY;
+    } else if (options.cloudflareBrowser) {
+      shimMode = 'remote';
+      backendOrResolver = {
+        kind: 'cloudflare',
+        ...options.cloudflareBrowser,
+      };
+      browserConcurrency = REMOTE_BROWSER_CONCURRENCY;
+    } else {
+      // Resolve remote Browser Run lazily on the first actual Browser Run call
+      // so builds whose prerendered routes/pages never invoke `BROWSER` skip
+      // auth subprocesses and avoid spurious local-Chromium fallback warnings.
+      shimMode = 'lazy';
+      backendOrResolver = resolveBackendLazy;
+      browserConcurrency = REMOTE_BROWSER_CONCURRENCY;
+    }
+
+    const browserCache = options.collectOnly
+      ? undefined
+      : new PrerenderBrowserCache({
+          cacheDir: join(persistDir, 'cache', 'browser-run'),
+        });
     const hostBridge = createPrerenderBrowserHostHandler({
-      backend,
+      backend: backendOrResolver,
       cache: browserCache,
       throttle,
       onWarning: voidWarn,
@@ -506,13 +665,15 @@ async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptio
       entrypoint: BROWSER_SHIM_ENTRYPOINT,
     };
 
+    const attachLocalBrowser =
+      !options.collectOnly && (shimMode === 'local' || shimMode === 'lazy');
     shimWorkerConfig = convertV4MiniflareOptions({
       name: BROWSER_SHIM_WORKER_NAME,
       modules: [
         {
           type: 'ESModule',
           path: join(workerDir, '__void_browser_shim.mjs'),
-          contents: createBrowserShimWorkerScript(backend.kind === 'local'),
+          contents: createBrowserShimWorkerScript(shimMode),
         },
       ],
       modulesRoot: workerDir,
@@ -521,7 +682,7 @@ async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptio
       serviceBindings: {
         HOST: hostBridge.handle,
       },
-      ...(backend.kind === 'local' ? { browserRendering: { binding: 'LOCAL_BROWSER' } } : {}),
+      ...(attachLocalBrowser ? { browserRendering: { binding: 'LOCAL_BROWSER' } } : {}),
     });
   }
 
@@ -578,7 +739,7 @@ async function createCloudflarePrerenderRunner(options: CloudflarePrerenderOptio
 export async function collectPrerenderPaths(
   options: CloudflarePrerenderOptions,
 ): Promise<Array<string>> {
-  const runner = await createCloudflarePrerenderRunner(options);
+  const runner = await createCloudflarePrerenderRunner({ ...options, collectOnly: true });
   try {
     return (await runner.collect()).paths;
   } finally {

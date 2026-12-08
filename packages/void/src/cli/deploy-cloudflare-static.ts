@@ -478,23 +478,25 @@ export async function runCloudflareStaticDeploy(
       .find((dir) => existsSync(join(dir, 'wrangler.json')));
     const clientDir = join(distDir, 'client');
     if (workerDir) {
-      const cloudflareBrowser = await resolveCloudflareBrowserPrerenderAuth({
-        accountId,
-        apiBaseUrl,
-        configPath,
-        voidConfig,
-        workerDir,
-        runWrangler,
-      });
       const result = await prerenderPages({
         root,
         workerDir,
         clientDir,
         persistDir: join(root, '.void'),
+        voidConfig,
+        targetPlatform: 'cloudflare',
         remoteMode: resolveRemoteMode(voidConfig.remote),
         phase: 'deploy',
         prerenderStaticPages: true,
-        cloudflareBrowser,
+        resolveCloudflareBrowser: () =>
+          resolveCloudflareBrowserPrerenderAuth({
+            accountId,
+            apiBaseUrl,
+            configPath,
+            voidConfig,
+            workerDir,
+            runWrangler,
+          }),
       });
       if (result.paths.length === 0 && result.routes.length === 0) {
         log.info('No pages to prerender');

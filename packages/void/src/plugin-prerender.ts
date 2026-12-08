@@ -65,6 +65,7 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
         workerDir,
         clientDir,
         persistDir,
+        voidConfig: config,
         remoteMode,
         phase: 'build',
         prerenderStaticPages: isStatic,

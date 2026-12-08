@@ -5,6 +5,7 @@ import { join } from 'pathslash';
 import { parseJsoncObject } from './cli/generated-wrangler-config.ts';
 import { TYPED_CONFIG_FILE } from './config-loader.ts';
 import { readConfig } from './config.ts';
+import type { VoidConfig } from './config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { ensureGitignoreLines } from './shared/gitignore.ts';
 
@@ -177,7 +178,7 @@ function provenance(text: string): string {
 }
 
 /** Resolve the config file passed to Cloudflare tooling. Typed projects use a generated file. */
-export function materializeCloudflareConfig(root: string): string {
+export function materializeCloudflareConfig(root: string, config?: VoidConfig): string {
   if (!existsSync(join(root, TYPED_CONFIG_FILE))) {
     for (const name of ['wrangler.jsonc', 'wrangler.json']) {
       if (existsSync(join(root, name))) {
@@ -192,7 +193,7 @@ export function materializeCloudflareConfig(root: string): string {
       'config: Run `void migrate` to move the root Wrangler config into void.config.ts.',
     );
   }
-  const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
+  const authored = ((config ?? readConfig(root)).cloudflare ?? {}) as JsonObject;
   const state = readState(root);
   const resolved = (
     state ? mergeConfig(state.source, state.resolved, authored) : authored

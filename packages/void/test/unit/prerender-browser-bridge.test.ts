@@ -213,4 +213,31 @@ describe('createPrerenderBrowserHostHandler', () => {
     expect(sleeps).toEqual([]);
     expect(throttle.throttled).toBe(false);
   });
+
+  it('resolves a lazy backend once on first request and signals local fallback on 204', async () => {
+    const cache = new PrerenderBrowserCache({ cacheDir: join(TMP, 'cache-lazy') });
+    const resolveBackend = vi.fn(async () => ({ kind: 'local' as const }));
+
+    const bridge = createPrerenderBrowserHostHandler({
+      backend: resolveBackend,
+      cache,
+    });
+
+    expect(resolveBackend).not.toHaveBeenCalled();
+
+    const [first, second] = await Promise.all([
+      bridge.handle(quickActionReq('screenshot', { html: '<p>lazy-1</p>' })),
+      bridge.handle(quickActionReq('screenshot', { html: '<p>lazy-2</p>' })),
+    ]);
+
+    expect(resolveBackend).toHaveBeenCalledTimes(1);
+    expect(first.status).toBe(204);
+    expect(first.headers.get('x-void-browser-fallback')).toBe('local');
+    expect(second.status).toBe(204);
+    expect(second.headers.get('x-void-browser-fallback')).toBe('local');
+
+    const modeRes = await bridge.handle(new Request('http://void-browser-host/session-mode'));
+    expect(await modeRes.json()).toEqual({ local: true });
+    expect(resolveBackend).toHaveBeenCalledTimes(1);
+  });
 });

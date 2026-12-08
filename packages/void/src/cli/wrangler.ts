@@ -38,9 +38,9 @@ const NODEJS_ALS_FLAG = 'nodejs_als';
 const NODEJS_COMPAT_FLAG = 'nodejs_compat';
 const VOID_CONFIG_FILE = 'void.json';
 
-function projectWranglerPaths(root: string): Array<string> {
+function projectWranglerPaths(root: string, config?: VoidConfig): Array<string> {
   if (existsSync(join(root, TYPED_CONFIG_FILE))) {
-    return [materializeCloudflareConfig(root)];
+    return [materializeCloudflareConfig(root, config)];
   }
   return ['wrangler.jsonc', 'wrangler.json'].map((name) => join(root, name));
 }
@@ -401,7 +401,7 @@ function readWranglerCompatFields(
   const voidConfig = config ?? readVoidConfigIfExists(root);
 
   let raw: string | undefined;
-  for (const path of projectWranglerPaths(root)) {
+  for (const path of projectWranglerPaths(root, voidConfig)) {
     try {
       raw = readFileSync(path, 'utf8');
       break;
