@@ -295,6 +295,12 @@ catalogs:
     '@tanstack/react-start':
       specifier: ^1.170.1
       version: 1.170.1
+    '@tanstack/solid-router':
+      specifier: ^1.170.44
+      version: 1.170.44
+    '@tanstack/solid-start':
+      specifier: ^1.170.1
+      version: 1.170.1
     '@types/node':
       specifier: ^26.6.11
       version: 26.6.11
@@ -860,7 +866,7 @@ importers:
         version: link:../platform
       better-auth:
         specifier: 'catalog:'
-        version: 1.7.29(@tanstack/react-start@1.170.1(b500e0dc69a5e5bc71b6a3ab911a8588))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1))(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.20)(svelte@5.60.2)(vitest@5.1.2)(vue@3.5.47(typescript@7.0.2))
+        version: 1.7.29(1415a1918ffce7f85d978b25b1263241)
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
@@ -2146,6 +2152,34 @@ importers:
       wrangler:
         specifier: 'catalog:'
         version: 4.171.1(@cloudflare/workers-types@5.20261207.1)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@6.0.3)(yaml@2.9.1))(vitest@5.1.2)
+
+  playground/tanstack-solid-start:
+    dependencies:
+      '@tanstack/solid-router':
+        specifier: 'catalog:'
+        version: 1.170.44(solid-js@1.9.20)
+      '@tanstack/solid-start':
+        specifier: 'catalog:'
+        version: 1.170.1(@tanstack/react-router@1.171.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(rolldown@1.4.0)(rollup@4.70.0)(solid-js@1.9.20)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(solid-js@1.9.20)(supports-color@10.2.2))(webpack@5.113.0(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.6(@types/node@26.6.11))(svgo@4.1.0))
+      solid-js:
+        specifier: 'catalog:'
+        version: 1.9.20
+    devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vite:
+        specifier: 'catalog:'
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plugin-solid:
+        specifier: 'catalog:'
+        version: 2.11.17(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(solid-js@1.9.20)(supports-color@10.2.2)
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@astrojs/compiler-rs@0.5.3)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(playwright@1.65.2)(sass-embedded@1.108.2)(sass@1.108.2)(svelte@5.60.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(vitest@5.1.2)(yaml@2.9.1)
+      void:
+        specifier: workspace:*
+        version: link:../../packages/void
 
   playground/tanstack-start:
     dependencies:
@@ -5728,6 +5762,21 @@ packages:
     resolution: {integrity: sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ==}
     engines: {node: '>=18'}
 
+  '@solid-primitives/refs@1.1.6':
+    resolution: {integrity: sha512-8US/H10CtVmMZwna4bzl1U5DnaytaaCKm0oLVmrL9LDhgR7N08xXTkhSO8jdR6T+b8mIV11kJAGlEr4NQx+chg==}
+    peerDependencies:
+      solid-js: ^1.6.12
+
+  '@solid-primitives/utils@6.4.3':
+    resolution: {integrity: sha512-pA2KlF4s+tQEFWB403KY7+iRxykvd6GFjzTazgGSV54hi+p+Q52cChe4kU2+z0ietQu67VmHh7xxNmU1NEqUnw==}
+    peerDependencies:
+      solid-js: ^1.6.12
+
+  '@solidjs/meta@0.29.8':
+    resolution: {integrity: sha512-DkK5odQmnNJ/JlDFPf4rV6RaYN+G6ZtJyyb8jPmKAFT6HpRWnajYq4JaiDm/9UdY4rLKLVv+Q4ilkG1CD4x7mw==}
+    peerDependencies:
+      solid-js: ^1.8.4
+
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
 
@@ -5995,6 +6044,37 @@ packages:
   '@tanstack/router-utils@1.163.0':
     resolution: {integrity: sha512-OMeFv8aRwk9Xtf3JhRmQrjtMxCj7qqfnsueASuL8xUgItoblIL9eCIyt4Zv0hk3LBp/s7NqviZgQhiAfDhJb/A==}
     engines: {node: ^20.19.0 || >=22.12.0}
+
+  '@tanstack/solid-router@1.170.44':
+    resolution: {integrity: sha512-czm8FS0198ILdHVEeQjmqwWF91AMNP3dxBz9oQtXBiqyV4LBDu0M8WiPJciUDkXZ0vdZot18xsaeUgza0m3cqw==}
+    engines: {node: '>=20.19'}
+    peerDependencies:
+      solid-js: ^1.9.10
+
+  '@tanstack/solid-start-client@1.168.43':
+    resolution: {integrity: sha512-hMdtR84q1lETDS8n4dDEPrmByP+zhNXQH/vyYJulL2GIWJsnzyi9H7vfQ7z8BYppv4mGsyELs73F2q0F+SNzRQ==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      solid-js: '>=1.0.0'
+
+  '@tanstack/solid-start-server@1.167.51':
+    resolution: {integrity: sha512-CBsfJK4aVL6wxB8jAoxcWxJNwKFUzddqY9EbnvjfH2HQ0GCUff4K0u6ZxEPjqy0xMahSYuz3fGWPNj+3x1SxBw==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      solid-js: ^1.0.0
+
+  '@tanstack/solid-start@1.170.1':
+    resolution: {integrity: sha512-Ql5YjCM3xoQhICjSb6s2mqqHc8pc3lBETxUapIHfEAMs9s4dau/vpxied2YYFEHMwyYtfCe1gYeP4pMzGgXn9g==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      '@rsbuild/core': ^2.0.5
+      solid-js: '>=1.0.0'
+      vite: '>=8.0.0'
+    peerDependenciesMeta:
+      '@rsbuild/core':
+        optional: true
+      vite:
+        optional: true
 
   '@tanstack/start-client-core@1.170.40':
     resolution: {integrity: sha512-cbVMVelTW03dy7xRXywksvTVsXUHQYK2JSNSvqKvC+bJOM7eQnsJyQplV4j4+9lSjfKOdAF2+tGoxThMkHIYSQ==}
@@ -14252,6 +14332,19 @@ snapshots:
 
   '@sindresorhus/merge-streams@4.0.0': {}
 
+  '@solid-primitives/refs@1.1.6(solid-js@1.9.20)':
+    dependencies:
+      '@solid-primitives/utils': 6.4.3(solid-js@1.9.20)
+      solid-js: 1.9.20
+
+  '@solid-primitives/utils@6.4.3(solid-js@1.9.20)':
+    dependencies:
+      solid-js: 1.9.20
+
+  '@solidjs/meta@0.29.8(solid-js@1.9.20)':
+    dependencies:
+      solid-js: 1.9.20
+
   '@speed-highlight/core@1.2.24': {}
 
   '@standard-schema/spec@1.1.0': {}
@@ -14570,6 +14663,54 @@ snapshots:
       tinyglobby: 0.2.17
     transitivePeerDependencies:
       - supports-color
+
+  '@tanstack/solid-router@1.170.44(solid-js@1.9.20)':
+    dependencies:
+      '@solid-primitives/refs': 1.1.6(solid-js@1.9.20)
+      '@solidjs/meta': 0.29.8(solid-js@1.9.20)
+      '@tanstack/history': 1.162.5
+      '@tanstack/router-core': 1.172.0
+      isbot: 5.2.5
+      solid-js: 1.9.20
+
+  '@tanstack/solid-start-client@1.168.43(solid-js@1.9.20)':
+    dependencies:
+      '@tanstack/router-core': 1.172.0
+      '@tanstack/solid-router': 1.170.44(solid-js@1.9.20)
+      '@tanstack/start-client-core': 1.170.40
+      solid-js: 1.9.20
+
+  '@tanstack/solid-start-server@1.167.51(solid-js@1.9.20)':
+    dependencies:
+      '@tanstack/router-core': 1.172.0
+      '@tanstack/solid-router': 1.170.44(solid-js@1.9.20)
+      '@tanstack/start-server-core': 1.169.46
+      solid-js: 1.9.20
+
+  '@tanstack/solid-start@1.170.1(@tanstack/react-router@1.171.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(rolldown@1.4.0)(rollup@4.70.0)(solid-js@1.9.20)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(solid-js@1.9.20)(supports-color@10.2.2))(webpack@5.113.0(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.6(@types/node@26.6.11))(svgo@4.1.0))':
+    dependencies:
+      '@tanstack/solid-router': 1.170.44(solid-js@1.9.20)
+      '@tanstack/solid-start-client': 1.168.43(solid-js@1.9.20)
+      '@tanstack/solid-start-server': 1.167.51(solid-js@1.9.20)
+      '@tanstack/start-client-core': 1.170.40
+      '@tanstack/start-plugin-core': 1.173.1(@tanstack/react-router@1.171.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(rolldown@1.4.0)(rollup@4.70.0)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(solid-js@1.9.20)(supports-color@10.2.2))(webpack@5.113.0(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.6(@types/node@26.6.11))(svgo@4.1.0))
+      '@tanstack/start-server-core': 1.169.46
+      pathe: 2.0.3
+      solid-js: 1.9.20
+    optionalDependencies:
+      vite: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)'
+    transitivePeerDependencies:
+      - '@farmfe/core'
+      - '@rspack/core'
+      - '@tanstack/react-router'
+      - bun-types-no-globals
+      - esbuild
+      - rolldown
+      - rollup
+      - supports-color
+      - unloader
+      - vite-plugin-solid
+      - webpack
 
   '@tanstack/start-client-core@1.170.40':
     dependencies:
@@ -15955,7 +16096,7 @@ snapshots:
       postcss-media-query-parser: 0.2.3
       postcss-safe-parser: 7.1.0(postcss@8.5.34)
 
-  better-auth@1.7.29(@tanstack/react-start@1.170.1(b500e0dc69a5e5bc71b6a3ab911a8588))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1))(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.20)(svelte@5.60.2)(vitest@5.1.2)(vue@3.5.47(typescript@7.0.2)):
+  better-auth@1.7.29(1415a1918ffce7f85d978b25b1263241):
     dependencies:
       '@better-auth/core': 1.7.29(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.0)(kysely@0.29.9)(nanostores@1.5.5)
       '@better-auth/drizzle-adapter': 1.7.29(@better-auth/core@1.7.29(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.0)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1))
@@ -15976,6 +16117,7 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       '@tanstack/react-start': 1.170.1(b500e0dc69a5e5bc71b6a3ab911a8588)
+      '@tanstack/solid-start': 1.170.1(@tanstack/react-router@1.171.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(rolldown@1.4.0)(rollup@4.70.0)(solid-js@1.9.20)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsrs@7.1.0-beta.tsrs7)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(solid-js@1.9.20)(supports-color@10.2.2))(webpack@5.113.0(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.6(@types/node@26.6.11))(svgo@4.1.0))
       drizzle-kit: 0.31.11
       drizzle-orm: 0.45.4(@cloudflare/workers-types@5.20261207.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1)
       mysql2: 3.26.1(@types/node@26.6.11)

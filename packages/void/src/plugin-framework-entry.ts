@@ -9,6 +9,7 @@ import {
   frameworkTriggersDispatchPath,
   writeFrameworkTriggersDispatch,
 } from './plugin-framework-triggers.ts';
+import { detectFrameworkPackage } from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { compileAssetFallbackHelper } from './router/compile.ts';
 import { readPackageJson } from './shared/package-json.ts';
@@ -49,7 +50,13 @@ export function getFrameworkEntry(
   );
 }
 
-const TANSTACK_SERVER_ENTRY = '@tanstack/react-start/server-entry';
+/**
+ * The server entry of the app's TanStack Start package: `@tanstack/react-start` or
+ * `@tanstack/solid-start`.
+ */
+function getTanStackServerEntry(root: string): string {
+  return `${detectFrameworkPackage(root) ?? '@tanstack/react-start'}/server-entry`;
+}
 
 /** Include proxy.ts and custom page extensions; vinext selects the actual convention file. */
 export function hasVinextMiddleware(root: string): boolean {
@@ -94,15 +101,17 @@ export function getOriginalFrameworkEntry(
   configuredMain?: unknown,
 ): string {
   switch (framework) {
-    case 'tanstack-start':
+    case 'tanstack-start': {
+      const serverEntry = getTanStackServerEntry(root);
       if (
         configuredMain === undefined ||
-        configuredMain === TANSTACK_SERVER_ENTRY ||
-        configuredMain === `${TANSTACK_SERVER_ENTRY}.js`
+        configuredMain === serverEntry ||
+        configuredMain === `${serverEntry}.js`
       ) {
-        return TANSTACK_SERVER_ENTRY;
+        return serverEntry;
       }
       return resolveCustomWorkerEntry(framework, root, configuredMain);
+    }
     case 'react-router':
       return configuredMain === undefined
         ? generateReactRouterEntry(root)

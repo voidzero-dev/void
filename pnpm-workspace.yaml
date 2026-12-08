@@ -91,6 +91,8 @@ catalog:
   '@sveltejs/kit': ^3.5.0
   '@tanstack/react-router': ^1.171.0
   '@tanstack/react-start': ^1.170.1
+  '@tanstack/solid-router': ^1.170.44
+  '@tanstack/solid-start': ^1.170.1
   better-auth: ^1.7.29
   lucide-react: 1.88.0
   react: ^19.3.1

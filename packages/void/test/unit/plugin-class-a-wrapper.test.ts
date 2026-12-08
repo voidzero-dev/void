@@ -29,7 +29,10 @@ vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vi
 
 const roots: Array<string> = [];
 
-function createTanStackRoot(voidConfig?: Record<string, unknown>): string {
+function createTanStackRoot(
+  voidConfig?: Record<string, unknown>,
+  startPackage = '@tanstack/react-start',
+): string {
   const root = mkdtempSync(join(tmpdir(), 'void-class-a-wrapper-'));
   roots.push(root);
   writeFileSync(
@@ -37,7 +40,7 @@ function createTanStackRoot(voidConfig?: Record<string, unknown>): string {
     JSON.stringify({
       type: 'module',
       dependencies: {
-        '@tanstack/react-start': '^1.168.19',
+        [startPackage]: '^1.168.19',
       },
     }),
   );
@@ -145,20 +148,27 @@ describe('Class A framework custom entry', () => {
     },
   );
 
-  it('keeps the default TanStack server entry when no custom entry is configured', () => {
-    expect(getOriginalFrameworkEntry('tanstack-start', createTanStackRoot())).toBe(
-      '@tanstack/react-start/server-entry',
-    );
-  });
-
-  it.each(['@tanstack/react-start/server-entry', '@tanstack/react-start/server-entry.js'])(
-    'keeps the default TanStack server entry for a migrated main of %s',
-    (main) => {
-      expect(getOriginalFrameworkEntry('tanstack-start', createTanStackRoot(), main)).toBe(
-        '@tanstack/react-start/server-entry',
+  it.each(['@tanstack/react-start', '@tanstack/solid-start'])(
+    'keeps the default server entry of %s when no custom entry is configured',
+    (startPackage) => {
+      const root = createTanStackRoot(undefined, startPackage);
+      expect(getOriginalFrameworkEntry('tanstack-start', root)).toBe(
+        `${startPackage}/server-entry`,
       );
     },
   );
+
+  it.each([
+    ['@tanstack/react-start', '@tanstack/react-start/server-entry'],
+    ['@tanstack/react-start', '@tanstack/react-start/server-entry.js'],
+    ['@tanstack/solid-start', '@tanstack/solid-start/server-entry'],
+    ['@tanstack/solid-start', '@tanstack/solid-start/server-entry.js'],
+  ])('keeps the default server entry of %s for a migrated main of %s', (startPackage, main) => {
+    const root = createTanStackRoot(undefined, startPackage);
+    expect(getOriginalFrameworkEntry('tanstack-start', root, main)).toBe(
+      `${startPackage}/server-entry`,
+    );
+  });
 
   it.each(['@acme/worker/entry', '@acme/worker/entry.js', 'acme-worker/entry.js'])(
     'leaves the package entry %s for Vite to resolve',
@@ -429,6 +439,20 @@ export default {
 `);
     },
   );
+
+  it('runs the server entry of @tanstack/solid-start in the request scope', async () => {
+    const root = createTanStackRoot({ database: 'pg' }, '@tanstack/solid-start');
+
+    const { dev, build } = await generateWrappers(root);
+
+    for (const wrapper of [dev, build]) {
+      expect(wrapper).toContain(`import original from "@tanstack/solid-start/server-entry";
+export * from "@tanstack/solid-start/server-entry";
+import { withRuntimeEnv } from "void/_env";
+`);
+      expect(wrapper).toContain('return withRuntimeEnv(env, async () => {');
+    }
+  });
 
   it.each(['pg', 'mysql'])(
     'runs each dev request inside its own Void request scope with %s',

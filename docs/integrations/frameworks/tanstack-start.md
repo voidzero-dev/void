@@ -7,6 +7,8 @@ outline: deep
 
 Add `voidPlugin()` alongside the [TanStack Start](https://tanstack.com/start/latest) Vite plugin to use Void's database, storage, and deployment features. Void includes the Cloudflare adapter.
 
+Void supports TanStack Start for React (`@tanstack/react-start`) and for Solid (`@tanstack/solid-start`).
+
 ## Setup
 
 ### 1. Create a new project
@@ -24,8 +26,10 @@ npm install -D void
 
 ### 3. Configure `vite.config.ts`
 
-```ts
-import { tanstackStart } from '@tanstack/react-start/plugin';
+::: code-group
+
+```ts [React]
+import { tanstackStart } from '@tanstack/react-start/plugin/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { voidPlugin } from 'void';
@@ -38,6 +42,23 @@ export default defineConfig({
   ],
 });
 ```
+
+```ts [Solid]
+import { tanstackStart } from '@tanstack/solid-start/plugin/vite';
+import { defineConfig } from 'vite';
+import solid from 'vite-plugin-solid';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [
+    voidPlugin(), // must come before the framework plugin
+    tanstackStart(),
+    solid({ ssr: true }),
+  ],
+});
+```
+
+:::
 
 ### 4. Deploy
 
@@ -58,7 +79,7 @@ To fetch your users from a TanStack Start component, define a server function th
 
 ```tsx
 import { users } from '@schema';
-import { createServerFn } from '@tanstack/react-start';
+import { createServerFn } from '@tanstack/react-start'; // or "@tanstack/solid-start"
 import { db } from 'void/db';
 
 const getUsers = createServerFn().handler(async () => {
@@ -91,7 +112,7 @@ export default defineConfig({
 The path is relative to your app root. Default-export the TanStack request handler and add your named exports in that module:
 
 ```ts
-import handler from '@tanstack/react-start/server-entry';
+import handler from '@tanstack/react-start/server-entry'; // or "@tanstack/solid-start/server-entry"
 
 export { Counter } from './counter';
 export default handler;

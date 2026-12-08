@@ -13,14 +13,14 @@ Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Ro
 
 ## Supported Frameworks
 
-| Framework                             | Package                 | Integration                                                                  |
-| ------------------------------------- | ----------------------- | ---------------------------------------------------------------------------- |
-| [TanStack Start](./tanstack-start.md) | `@tanstack/react-start` | Vite plugin composition. `voidPlugin()` runs alongside the framework plugin. |
-| [React Router v7](./react-router.md)  | `@react-router/dev`     | Vite plugin composition. Setup matches TanStack Start.                       |
-| [SvelteKit](./sveltekit.md)           | `@sveltejs/kit`         | Vite-based, uses its own Cloudflare adapter                                  |
-| [Nuxt](./nuxt.md)                     | `nuxt`                  | Own CLI and build toolchain                                                  |
-| [Analog](./analog.md)                 | `@analogjs/platform`    | Vite-based, uses Nitro with Cloudflare preset                                |
-| [Astro **v7+**](./astro.md)           | `astro`                 | Own CLI and Cloudflare adapter (v7 required)                                 |
+| Framework                             | Package                                            | Integration                                                                  |
+| ------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------- |
+| [TanStack Start](./tanstack-start.md) | `@tanstack/react-start` or `@tanstack/solid-start` | Vite plugin composition. `voidPlugin()` runs alongside the framework plugin. |
+| [React Router v7](./react-router.md)  | `@react-router/dev`                                | Vite plugin composition. Setup matches TanStack Start.                       |
+| [SvelteKit](./sveltekit.md)           | `@sveltejs/kit`                                    | Vite-based, uses its own Cloudflare adapter                                  |
+| [Nuxt](./nuxt.md)                     | `nuxt`                                             | Own CLI and build toolchain                                                  |
+| [Analog](./analog.md)                 | `@analogjs/platform`                               | Vite-based, uses Nitro with Cloudflare preset                                |
+| [Astro **v7+**](./astro.md)           | `astro`                                            | Own CLI and Cloudflare adapter (v7 required)                                 |
 
 Detection is automatic. The CLI reads your `package.json` dependencies.
 
