@@ -44,7 +44,8 @@ export type ZeroTrustConfiguration = Readonly<{
   /** Public-only setups reserve a dispatch check path; the shared application never bypasses a wildcard. */
   publicAccessGuardDestination?: string;
   managePublicCustomDomains?: true;
-  version: 1;
+  /** Version 2 protects installations using protectedProjectsOnly or public-path-override from older runtimes. */
+  version: 1 | 2;
   /** Compare-and-swap token; every write increments it. */
   revision: number;
   enabled: boolean;
@@ -289,12 +290,21 @@ export function parseZeroTrustApplicationTarget(value: unknown): PlatformApplica
   }
 }
 
+export function zeroTrustConfigurationVersion(
+  configuration: Pick<ZeroTrustConfiguration, 'protectedProjectsOnly' | 'healthAccessMode'>,
+): 1 | 2 {
+  return configuration.protectedProjectsOnly ||
+    configuration.healthAccessMode === 'public-path-override'
+    ? 2
+    : 1;
+}
+
 function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | null {
   if (value === null || value === undefined) {
     return null;
   }
   const input = record(value, 'Zero Trust configuration');
-  if (input.version !== 1) {
+  if (input.version !== 1 && input.version !== 2) {
     throw new ZeroTrustConfigurationError('unsupported Zero Trust configuration version');
   }
   const revision = input.revision;
@@ -375,7 +385,7 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
     );
   }
   return {
-    version: 1,
+    version: input.version,
     revision,
     enabled: input.enabled,
     ...(input.protectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
@@ -478,7 +488,11 @@ export async function writeZeroTrustConfiguration(
   db: DbOrTx,
   configuration: ZeroTrustConfiguration,
 ): Promise<void> {
-  await setPlatformSetting(db, ZERO_TRUST_SETTING, configuration);
+  const persisted: ZeroTrustConfiguration = {
+    ...configuration,
+    version: zeroTrustConfigurationVersion(configuration),
+  };
+  await setPlatformSetting(db, ZERO_TRUST_SETTING, persisted);
 }
 
 export async function replaceZeroTrustConfiguration(
@@ -486,9 +500,13 @@ export async function replaceZeroTrustConfiguration(
   expectedRevision: number,
   configuration: ZeroTrustConfiguration,
 ): Promise<boolean> {
+  const persisted: ZeroTrustConfiguration = {
+    ...configuration,
+    version: zeroTrustConfigurationVersion(configuration),
+  };
   const rows = await db
     .update(platformSettings)
-    .set({ value: configuration, updated_at: sql`now()` })
+    .set({ value: persisted, updated_at: sql`now()` })
     .where(
       and(
         eq(platformSettings.key, ZERO_TRUST_SETTING),

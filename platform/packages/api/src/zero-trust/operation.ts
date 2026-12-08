@@ -35,6 +35,7 @@ import {
   readZeroTrustConfigurationStrict,
   replaceZeroTrustConfiguration,
   writeZeroTrustConfiguration,
+  zeroTrustConfigurationVersion,
   zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
@@ -144,12 +145,11 @@ export async function claimConfiguration(
     if (options?.refuseWhileGateOn && current?.operation?.kind !== 'disable') {
       await assertPublicGateOff(tx, options.refuseWhileGateOn);
     }
-    const configuration = await claim(
-      current,
-      crypto.randomUUID(),
-      await operationStartedAt(tx),
-      tx,
-    );
+    const claimed = await claim(current, crypto.randomUUID(), await operationStartedAt(tx), tx);
+    const configuration: ZeroTrustConfiguration = {
+      ...claimed,
+      version: zeroTrustConfigurationVersion(claimed),
+    };
     await writeZeroTrustConfiguration(tx, configuration);
     return configuration;
   });
@@ -160,11 +160,15 @@ async function patchConfiguration(
   current: ZeroTrustConfiguration,
   values: Partial<ZeroTrustConfiguration>,
 ): Promise<ZeroTrustConfiguration> {
-  const next: ZeroTrustConfiguration = {
+  const merged = {
     ...current,
     ...values,
     revision: current.revision + 1,
     updatedAt: new Date().toISOString(),
+  };
+  const next: ZeroTrustConfiguration = {
+    ...merged,
+    version: zeroTrustConfigurationVersion(merged),
   };
   if (!(await replaceZeroTrustConfiguration(db, current.revision, next))) {
     throw new ZeroTrustUnavailableError('A newer Zero Trust operation replaced this request.');

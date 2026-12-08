@@ -33,13 +33,19 @@ export async function selectInstallationAppAccess(
   choice?: PlatformAppAccess,
 ): Promise<PlatformAppAccess | undefined> {
   const config = authentication.file?.appAccess;
+  if (config && typeof config === 'object' && !Array.isArray(config)) {
+    if (
+      config.protectedProjectsOnly !== undefined &&
+      typeof config.protectedProjectsOnly !== 'boolean'
+    ) {
+      throw new Error('platform: appAccess.protectedProjectsOnly must be a boolean.');
+    }
+  }
   if (
     config &&
     (typeof config !== 'object' ||
       Array.isArray(config) ||
       'apiToken' in config ||
-      (config.protectedProjectsOnly !== undefined &&
-        typeof config.protectedProjectsOnly !== 'boolean') ||
       (config.tokenEnv !== undefined &&
         (typeof config.tokenEnv !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(config.tokenEnv))))
   ) {
@@ -180,6 +186,8 @@ export async function selectInstallationProtectedProjectsOnly(input: {
   defaultDeny?: boolean;
   previewPublicPathOverrides?: boolean;
   recorded?: boolean;
+  appAccessInitialized?: boolean;
+  supportsProtectedProjectsOnly?: boolean;
   checkpoint?: Readonly<Record<string, string>> | null;
 }): Promise<{ value: boolean; decided: boolean }> {
   const fromFile = input.authentication.file?.appAccess?.protectedProjectsOnly;
@@ -198,9 +206,34 @@ export async function selectInstallationProtectedProjectsOnly(input: {
     );
   }
   if (input.recorded) {
+    if (input.appAccessInitialized) {
+      if (supplied !== undefined) {
+        throw new Error(
+          'platform: App access was already initialized. Manage protected-projects-only in Admin → Zero Trust or with `void platform zero-trust configure`.',
+        );
+      }
+      return { value: false, decided: true };
+    }
+    let recordedValue: boolean | undefined;
+    if (input.checkpoint?.appAccessProtectedProjectsOnly !== undefined) {
+      recordedValue = input.checkpoint.appAccessProtectedProjectsOnly === 'true';
+    } else if (input.checkpoint?.appAccessSetupJson) {
+      try {
+        const saved = parsePlatformAppAccessSetup(JSON.parse(input.checkpoint.appAccessSetupJson));
+        recordedValue = !!saved.protectedProjectsOnly;
+      } catch {
+        // Leave undecided so preparation validates or rebuilds the checkpoint.
+      }
+    }
+    if (supplied !== undefined && recordedValue !== undefined && supplied !== recordedValue) {
+      throw new Error(
+        'platform: Resume with the saved protected-projects-only choice. Manage an installed platform’s app access in Admin → Zero Trust.',
+      );
+    }
+    const resolved = supplied ?? recordedValue;
     return {
-      value: supplied ?? input.checkpoint?.appAccessProtectedProjectsOnly === 'true',
-      decided: true,
+      value: resolved ?? false,
+      decided: resolved !== undefined,
     };
   }
   if (supplied !== undefined) {
@@ -211,7 +244,7 @@ export async function selectInstallationProtectedProjectsOnly(input: {
   }
   const preview =
     input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
-  if (input.defaultDeny === true || preview) {
+  if ((input.defaultDeny === true || preview) && input.supportsProtectedProjectsOnly !== false) {
     return {
       value: await promptProtectedProjectsOnly(input.defaultDeny === true),
       decided: true,
@@ -253,6 +286,21 @@ export async function prepareInstallationAppAccess(input: {
       throw new Error('platform: Saved app access belongs to another account or choice.');
     }
     if (saved.managed) {
+      const previewPublicPathOverrides =
+        input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
+      if (
+        input.protectedProjectsOnly !== undefined &&
+        input.protectedProjectsOnly !== !!saved.protectedProjectsOnly
+      ) {
+        throw new Error(
+          'platform: Saved app access setup has a different protected-projects-only setting. Resume with the original choice, or manage it in Admin → Zero Trust after installation.',
+        );
+      }
+      if (previewPublicPathOverrides && saved.healthAccessMode !== 'public-path-override') {
+        throw new Error(
+          'platform: Saved app access setup was prepared without public path overrides. Finish the pending installation first, then migrate with `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1 void platform zero-trust reconcile`.',
+        );
+      }
       const refreshed = explicitToken
         ? JSON.stringify({ ...saved, apiToken: explicitToken })
         : input.checkpoint.appAccessSetupJson;

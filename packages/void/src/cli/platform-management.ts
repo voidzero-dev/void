@@ -119,6 +119,7 @@ import {
 } from './platform-teardown.ts';
 import type { PurgeResourcesClient, PurgeResourcesCredential } from './platform-teardown.ts';
 import {
+  assertPlatformZeroTrustRuntimeSupported,
   assertProjectZeroTrustAllowsUninstall,
   formatZeroTrustApplications,
 } from './platform-zero-trust-uninstall.ts';
@@ -518,12 +519,24 @@ export async function runInstalledPlatformCommand(
     assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
     assertPlatformStorageSupported(plan.deployment, runtime.manifest);
     if (
-      isAccessPublicPathOverridesPreviewEnabled(process.env) &&
+      runtime.manifest.protectedProjectsOnly !== 1 ||
       runtime.manifest.accessPublicPathOverrides !== 1
     ) {
-      throw new Error(
-        'platform: This runtime does not support Cloudflare Access public path overrides. Use the current packaged runtime.',
-      );
+      const zeroTrustState = databaseLock?.readProjectZeroTrust
+        ? await databaseLock.readProjectZeroTrust()
+        : databaseUrl
+          ? await readPlatformProjectZeroTrustState(
+              databaseUrl,
+              manifest.id,
+              manifest.ownershipNonce,
+            )
+          : null;
+      assertPlatformZeroTrustRuntimeSupported(runtime.manifest, {
+        protectedProjectsOnly: zeroTrustState?.protectedProjectsOnly === true,
+        publicPathOverrides:
+          zeroTrustState?.healthAccessMode === 'public-path-override' ||
+          isAccessPublicPathOverridesPreviewEnabled(process.env),
+      });
     }
     markPhase('plan');
     note(

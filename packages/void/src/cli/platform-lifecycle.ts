@@ -785,6 +785,13 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       existing?.deployment,
       args.appAccess,
     );
+    if (appAccess && runtime.manifest.appAccessSetup !== 1) {
+      throw new Error(
+        'platform: This runtime does not support guided app access. Use the current packaged runtime.',
+      );
+    }
+    const appAccessInitialized =
+      existing?.steps.some((step) => step.key === 'app-access-initialized:v1') === true;
     const protectedProjectsOnlySelection = await selectInstallationProtectedProjectsOnly({
       appAccess,
       authentication: authenticationSelection,
@@ -792,6 +799,8 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       defaultDeny: detectedDefaultDeny,
       previewPublicPathOverrides,
       recorded: !!existing,
+      appAccessInitialized,
+      supportsProtectedProjectsOnly: runtime.manifest.protectedProjectsOnly === 1,
       checkpoint,
     });
     const protectedProjectsOnly = protectedProjectsOnlySelection.value;
@@ -813,11 +822,6 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         'Platform API hostname. Leave empty for workers.dev:',
         { placeholder: applicationDomain },
         true,
-      );
-    }
-    if (appAccess && runtime.manifest.appAccessSetup !== 1) {
-      throw new Error(
-        'platform: This runtime does not support guided app access. Use the current packaged runtime.',
       );
     }
     if (protectedProjectsOnly && runtime.manifest.protectedProjectsOnly !== 1) {
@@ -882,7 +886,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       workersDev,
       authConfig: args.authConfig,
       appAccess,
-      ...(protectedProjectsOnly ? { protectedProjectsOnly: true } : {}),
+      ...(protectedProjectsOnly && !appAccessInitialized ? { protectedProjectsOnly: true } : {}),
       authentication: authenticationSelection.authentication,
       hyperdrive:
         !existing || isPlatformSetupDraft(existing) || (externalHyperdrive && !recordedHyperdrive)
@@ -1066,7 +1070,18 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     if (externalHyperdrive) {
       values.externalHyperdriveJson = JSON.stringify(externalHyperdrive);
     }
-    if (managementApiToken || externalHyperdrive || managementAccess) {
+    const checkpointProtectedProjectsOnly = Boolean(
+      appAccess && protectedProjectsOnlySelection.decided && !appAccessInitialized,
+    );
+    if (checkpointProtectedProjectsOnly) {
+      values.appAccessProtectedProjectsOnly = protectedProjectsOnly ? 'true' : 'false';
+    }
+    if (
+      managementApiToken ||
+      externalHyperdrive ||
+      managementAccess ||
+      checkpointProtectedProjectsOnly
+    ) {
       writePendingInstallationSecrets(setupManifest, values);
     }
     const saveValues = (updates: Record<string, string>) => {
@@ -1471,7 +1486,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
                 managementToken:
                   values.managementApiToken ||
                   (operatorCredential.source !== 'oauth' ? operatorCredential.token : undefined),
-                protectedProjectsOnly,
+                ...(protectedProjectsOnlySelection.decided ? { protectedProjectsOnly } : {}),
                 protectedProjectsOnlyDecided: protectedProjectsOnlySelection.decided,
                 supportsProtectedProjectsOnly: runtime.manifest.protectedProjectsOnly === 1,
                 previewPublicPathOverrides,

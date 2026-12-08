@@ -200,6 +200,28 @@ export function projectZeroTrustUninstallState(
   };
 }
 
+export function assertPlatformZeroTrustRuntimeSupported(
+  runtime: Readonly<{
+    protectedProjectsOnly?: number;
+    accessPublicPathOverrides?: number;
+  }>,
+  requirements: Readonly<{
+    protectedProjectsOnly?: boolean;
+    publicPathOverrides?: boolean;
+  }>,
+): void {
+  if (requirements.protectedProjectsOnly && runtime.protectedProjectsOnly !== 1) {
+    throw new Error(
+      'platform: This installation uses protected-projects-only. Use a runtime with protected-projects-only support.',
+    );
+  }
+  if (requirements.publicPathOverrides && runtime.accessPublicPathOverrides !== 1) {
+    throw new Error(
+      'platform: This installation uses Cloudflare Access public path overrides. Use a runtime with public path override support.',
+    );
+  }
+}
+
 /** Read the project Zero Trust state from the platform database. */
 export async function readPlatformProjectZeroTrustStateConnection(
   client: QueryConnection,

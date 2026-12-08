@@ -6,6 +6,7 @@ import {
   PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX,
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { isPlatformAuthenticationPreparationKey } from '../../src/cli/platform-access-setup.ts';
 import {
   detectAccountDefaultDeny,
   initializeInstalledAppAccess,
@@ -20,6 +21,7 @@ import { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
 import type { PlatformAuthSelection } from '../../src/cli/platform-install-auth.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { platformInstallCommandArguments } from '../../src/cli/platform-setup.ts';
+import { assertPlatformZeroTrustRuntimeSupported } from '../../src/cli/platform-zero-trust-uninstall.ts';
 
 const prompts = vi.hoisted(() => ({
   select: vi.fn(),
@@ -501,5 +503,103 @@ describe('guided installation app access', () => {
       protectedProjectsOnly: true,
       healthAccessMode: 'public-path-override',
     });
+  });
+
+  it('preserves appAccessProtectedProjectsOnly across resume and validates conflicting checkpointed intent', async () => {
+    expect(isPlatformAuthenticationPreparationKey('appAccessProtectedProjectsOnly')).toBe(true);
+
+    // Resume command retains --protected-projects-only when requested.
+    const resumedArgs = platformInstallCommandArguments({
+      commandName: 'void',
+      accountId: 'account',
+      installationSlug: 'team',
+      displayName: 'Team',
+      applicationDomain: 'apps.example.test',
+      zoneName: 'example.test',
+      controlPlaneDomain: 'platform.example.test',
+      dedicatedZone: false,
+      workersDev: false,
+      authentication: protectedAuthentication.authentication,
+      appAccess: 'platform',
+      protectedProjectsOnly: true,
+      resumeId: 'team',
+      runtime: '',
+      yes: false,
+    });
+    expect(resumedArgs).toContain('--protected-projects-only');
+
+    // Non-boolean protectedProjectsOnly in --auth-config gives its own error rather than tokenEnv error.
+    await expect(
+      selectInstallationAppAccess({
+        ...protectedAuthentication,
+        file: {
+          connections: [],
+          appAccess: { mode: 'platform', protectedProjectsOnly: 'yes' as unknown as boolean },
+        },
+      }),
+    ).rejects.toThrow('appAccess.protectedProjectsOnly must be a boolean');
+
+    // Already-initialized resume rejects explicit --protected-projects-only.
+    await expect(
+      selectInstallationProtectedProjectsOnly({
+        appAccess: 'platform',
+        authentication: protectedAuthentication,
+        flag: true,
+        recorded: true,
+        appAccessInitialized: true,
+      }),
+    ).rejects.toThrow('App access was already initialized');
+
+    // Runtime without protectedProjectsOnly support skips the interactive prompt.
+    tty(true);
+    prompts.select.mockClear();
+    const skipped = await selectInstallationProtectedProjectsOnly({
+      appAccess: 'platform',
+      authentication: protectedAuthentication,
+      defaultDeny: true,
+      supportsProtectedProjectsOnly: false,
+    });
+    expect(skipped).toEqual({ value: false, decided: false });
+    expect(prompts.select).not.toHaveBeenCalled();
+
+    // Replaying a checkpointed managed setup rejects conflicting protectedProjectsOnly or preview override intent.
+    const { input, checkpoint } = fixture('platform', true);
+    checkpoint.appAccessSetupJson = JSON.stringify({
+      version: 1,
+      accountId: 'account',
+      mode: 'protected',
+      managed: true,
+      apiToken: 'saved-token',
+      identityProviderIds: ['company-idp'],
+      policyIds: ['employees'],
+    });
+    await expect(
+      prepareInstallationAppAccess({
+        ...input,
+        protectedProjectsOnly: true,
+        protectedProjectsOnlyDecided: true,
+      }),
+    ).rejects.toThrow('different protected-projects-only setting');
+
+    await expect(
+      prepareInstallationAppAccess({
+        ...input,
+        previewPublicPathOverrides: true,
+      }),
+    ).rejects.toThrow('prepared without public path overrides');
+
+    // Runtime compatibility helper fails closed on older runtimes lacking capabilities.
+    expect(() =>
+      assertPlatformZeroTrustRuntimeSupported(
+        { protectedProjectsOnly: undefined, accessPublicPathOverrides: 1 },
+        { protectedProjectsOnly: true },
+      ),
+    ).toThrow('protected-projects-only');
+    expect(() =>
+      assertPlatformZeroTrustRuntimeSupported(
+        { protectedProjectsOnly: 1, accessPublicPathOverrides: undefined },
+        { publicPathOverrides: true },
+      ),
+    ).toThrow('public path overrides');
   });
 });

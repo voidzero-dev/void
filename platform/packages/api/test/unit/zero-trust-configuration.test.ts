@@ -5,6 +5,7 @@ import { resolveAccessAudience } from '../../../dispatch/src/access.ts';
 import {
   normalizeZeroTrustConfigureInput,
   zeroTrustConfigurationStatus,
+  zeroTrustConfigurationVersion,
   zeroTrustWildcardDestinations,
 } from '../../src/zero-trust/configuration.ts';
 import type { ZeroTrustConfiguration } from '../../src/zero-trust/configuration.ts';
@@ -122,5 +123,17 @@ describe('Zero Trust configure input', () => {
     expect(() =>
       normalizeZeroTrustConfigureInput({ ...input, existingProjects: 'everything' }),
     ).toThrow('existingProjects must be protected or public');
+  });
+
+  it('uses schema version 2 when protectedProjectsOnly or public-path-override is active', () => {
+    expect(zeroTrustConfigurationVersion({})).toBe(1);
+    expect(zeroTrustConfigurationVersion({ protectedProjectsOnly: true })).toBe(2);
+    expect(zeroTrustConfigurationVersion({ healthAccessMode: 'public-path-override' })).toBe(2);
+    expect(
+      zeroTrustConfigurationVersion({
+        protectedProjectsOnly: true,
+        healthAccessMode: 'public-path-override',
+      }),
+    ).toBe(2);
   });
 });

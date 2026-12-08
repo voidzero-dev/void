@@ -382,11 +382,7 @@ export async function configurePlatformZeroTrust(
     assertWildcardExcludesControlPlane(env, destinations, options.requestUrl);
   }
   const application = readPlatformApplication(env);
-  const publicGuardHostname =
-    platformHealthHostname(application) ??
-    (application.workersDev && env.DISPATCH_WORKER_NAME
-      ? `${env.DISPATCH_WORKER_NAME}.${application.workersDev.subdomain}.workers.dev`
-      : null);
+  const publicGuardHostname = zeroTrustHealthHostname(application, env.DISPATCH_WORKER_NAME);
   if (input.publicAccess && !publicGuardHostname) {
     throw new ZeroTrustUnavailableError(
       'The installation’s reserved dispatch hostname is unavailable. Repair the installation before configuring public app rules.',

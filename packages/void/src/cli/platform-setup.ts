@@ -371,7 +371,7 @@ export function platformInstallCommandArguments(
   if (!options.resumeId && options.appAccess) {
     flag('--app-access', options.appAccess);
   }
-  if (!options.resumeId && options.protectedProjectsOnly) {
+  if (options.protectedProjectsOnly) {
     parts.push('--protected-projects-only');
   }
   if (!options.authConfig && !options.resumeId && options.authentication) {

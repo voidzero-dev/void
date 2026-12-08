@@ -31,7 +31,9 @@ function sameSelection(current: ZeroTrustConfiguration, setup: PlatformAppAccess
     current.accountId === setup.accountId &&
     !!current.publicAccess === (setup.mode === 'public') &&
     !!current.protectedProjectsOnly === !!setup.protectedProjectsOnly &&
-    (setup.healthAccessMode === undefined || current.healthAccessMode === setup.healthAccessMode) &&
+    (setup.healthAccessMode === undefined ||
+      current.healthAccessMode === setup.healthAccessMode ||
+      current.operation?.targetHealthAccessMode === setup.healthAccessMode) &&
     current.protectNewProjects === (setup.mode === 'protected') &&
     JSON.stringify(current.identityProviderIds) === JSON.stringify(setup.identityProviderIds) &&
     JSON.stringify(current.policyIds) === JSON.stringify(setup.policyIds)
@@ -103,6 +105,16 @@ async function initializePlatformAppAccess(
     if (current && setup.protectedProjectsOnly && !current.protectedProjectsOnly) {
       throw new ZeroTrustUnavailableError(
         'Enable protected-projects-only on the existing Zero Trust configuration before resuming installation.',
+      );
+    }
+    if (
+      current &&
+      setup.healthAccessMode === 'public-path-override' &&
+      current.healthAccessMode !== 'public-path-override' &&
+      current.operation?.targetHealthAccessMode !== 'public-path-override'
+    ) {
+      throw new ZeroTrustUnavailableError(
+        'Migrate the existing Zero Trust configuration to public path overrides before resuming installation.',
       );
     }
     if (!receipt && current) {

@@ -95,6 +95,7 @@ import { assertPlatformWorkerSecretUpdateAuthority } from './platform-secret-upd
 import { assertPlatformSecurityAuditsSupported } from './platform-security-audits.ts';
 import { assertPlatformStorageSupported } from './platform-storage.ts';
 import { platformManagedWorkerTraffic } from './platform-traffic.ts';
+import { assertPlatformZeroTrustRuntimeSupported } from './platform-zero-trust-uninstall.ts';
 
 export { PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY as REMOTE_INSTALLATION_MANIFEST_KEY } from '@void/platform';
 
@@ -246,6 +247,22 @@ export async function installPlatform(
   if (plan.deployment.appAccess && runtime.appAccessSetup !== 1) {
     throw new Error('platform: This runtime does not support the installation’s app access setup.');
   }
+  const checkpointAppAccess = (() => {
+    if (!secrets.appAccessSetupJson) {
+      return null;
+    }
+    try {
+      return parsePlatformAppAccessSetup(JSON.parse(secrets.appAccessSetupJson));
+    } catch {
+      return null;
+    }
+  })();
+  assertPlatformZeroTrustRuntimeSupported(runtime, {
+    protectedProjectsOnly:
+      checkpointAppAccess?.protectedProjectsOnly === true ||
+      secrets.authenticationPreparation?.appAccessProtectedProjectsOnly === 'true',
+    publicPathOverrides: checkpointAppAccess?.healthAccessMode === 'public-path-override',
+  });
   assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
   assertPlatformSecurityAuditsSupported(plan.deployment, runtime);
   assertPlatformStorageSupported(plan.deployment, runtime);
@@ -439,8 +456,21 @@ export async function installPlatform(
       await lock.assertWorkflowRollbackSafe();
     }
   };
+  const checkZeroTrustCompatibility = async (
+    lock: Pick<PlatformDatabaseLifecycleLock, 'readProjectZeroTrust'>,
+  ) => {
+    if (runtime.protectedProjectsOnly === 1 && runtime.accessPublicPathOverrides === 1) {
+      return;
+    }
+    const zeroTrust = await lock.readProjectZeroTrust?.();
+    assertPlatformZeroTrustRuntimeSupported(runtime, {
+      protectedProjectsOnly: zeroTrust?.protectedProjectsOnly === true,
+      publicPathOverrides: zeroTrust?.healthAccessMode === 'public-path-override',
+    });
+  };
   if (upgradePreflightLock) {
     await checkWorkflowCompatibility(upgradePreflightLock);
+    await checkZeroTrustCompatibility(upgradePreflightLock);
     assertSecretUpdateAuthority();
     assertPlatformRuntimeSafety(
       runtime,
@@ -513,6 +543,7 @@ export async function installPlatform(
   if (!upgradePreflightLock) {
     try {
       await checkWorkflowCompatibility(releaseDatabaseLock);
+      await checkZeroTrustCompatibility(releaseDatabaseLock);
       assertSecretUpdateAuthority();
     } catch (error) {
       await releaseDatabaseLock();

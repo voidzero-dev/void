@@ -289,6 +289,7 @@ export type PlatformInstallerDependencies = Readonly<{
     | 'assertWorkflowRollbackSafe'
     | 'preflightDatabaseUpgrade'
     | 'readAuthenticationState'
+    | 'readProjectZeroTrust'
     | 'requiredSafetyProtocols'
   >;
   claimDatabase?: (

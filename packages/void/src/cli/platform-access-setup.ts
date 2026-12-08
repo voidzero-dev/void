@@ -272,6 +272,7 @@ export function isPlatformAuthenticationPreparationKey(name: string): boolean {
       'appAccessTokenRejected',
       'appAccessIdentityProviderIds',
       'appAccessPolicyIds',
+      'appAccessProtectedProjectsOnly',
       'accessManagementToken',
       'accessSetupSpecJson',
       'accessExistingServiceTokenJson',
