@@ -11,16 +11,23 @@ import {
   readPrerenderCollectionResponse,
   renderPrerenderRoutes,
 } from '../../src/prerender-render.ts';
+import { prerenderPages } from '../../src/prerender.ts';
 import { compileRouteTable } from '../../src/router/compile.ts';
 import type { CompileOptions } from '../../src/router/compile.ts';
 import { detectRouteExports } from '../../src/router/detect-exports.ts';
-import { isPrerenderedRoute, parseRouteFilename } from '../../src/router/parse-filename.ts';
+import {
+  hasUnnamedCatchAll,
+  isPrerenderedRoute,
+  parseRouteFilename,
+} from '../../src/router/parse-filename.ts';
 import type { RouteDefinition } from '../../src/router/parse-filename.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 import { defineHandler, defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import { createAssetNotFound, createPagesFallback } from '../../src/runtime/routing/pages.ts';
 import {
+  PRERENDER_ERROR_HEADER,
+  canonicalizePrerenderPathname,
   createPrerenderedHttpRouteHandler,
   createPrerenderedRouteManifestLoader,
 } from '../../src/runtime/routing/prerender-route.ts';
@@ -575,5 +582,218 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
       `asset:${manifest['/og/caf%C3%A9-%E6%97%A5%E6%9C%AC%E8%AA%9E'].file}`,
     );
     expect(liveCalled).toBe(0);
+  });
+
+  it('canonicalizes static non-ASCII/space routes, sub-delims, lowercase percent-escapes, and preserves %2F boundaries', async () => {
+    expect(canonicalizePrerenderPathname('/café.txt')).toBe('/caf%C3%A9.txt');
+    expect(canonicalizePrerenderPathname('/caf%c3%a9.txt')).toBe('/caf%C3%A9.txt');
+    expect(canonicalizePrerenderPathname('/my feed.xml')).toBe('/my%20feed.xml');
+    expect(canonicalizePrerenderPathname('/tags/c:d')).toBe('/tags/c%3Ad');
+    expect(canonicalizePrerenderPathname('/tags/c%3Ad')).toBe('/tags/c%3Ad');
+    expect(canonicalizePrerenderPathname('/tags/x+y')).toBe('/tags/x%2By');
+    expect(canonicalizePrerenderPathname('/tags/a%2fb')).toBe('/tags/a%2Fb');
+    expect(canonicalizePrerenderPathname('/tags/a/b')).toBe('/tags/a/b');
+
+    const clientDir = join(TMP, 'canonical-client');
+    mkdirSync(clientDir, { recursive: true });
+    await renderPrerenderRoutes(
+      ['/café.txt', '/my feed.xml', '/tags/c%3Ad', '/tags/x%2By', '/tags/caf%C3%A9'],
+      clientDir,
+      async (path) =>
+        new Response(`body:${path}`, {
+          status: 200,
+          headers: {
+            'content-type': 'text/plain',
+            'mf-content-encoding': 'gzip',
+          },
+        }),
+    );
+
+    const rawManifest = readFileSync(join(clientDir, '__void', 'prerendered.json'), 'utf8');
+    // Compact JSON (no pretty-print newlines).
+    expect(rawManifest).not.toContain('\n');
+    const manifest = JSON.parse(rawManifest) as PrerenderedRouteManifest;
+    expect(Object.keys(manifest)).toEqual([
+      '/caf%C3%A9.txt',
+      '/my%20feed.xml',
+      '/tags/c%3Ad',
+      '/tags/caf%C3%A9',
+      '/tags/x%2By',
+    ]);
+    // Miniflare internal mf-content-encoding header must be stripped.
+    for (const entry of Object.values(manifest)) {
+      expect(entry.headers.map(([k]) => k.toLowerCase())).not.toContain('mf-content-encoding');
+    }
+
+    const app = new Hono();
+    const getManifest = createPrerenderedRouteManifestLoader();
+    let liveCalled = 0;
+    const liveHandler = () => {
+      liveCalled++;
+      return new Response('live');
+    };
+    for (const pattern of ['/café.txt', '/my feed.xml', '/tags/:tag']) {
+      app.get(
+        pattern,
+        createPrerenderedHttpRouteHandler(async () => ({ GET: liveHandler }), 'GET', getManifest),
+      );
+    }
+
+    const assets = {
+      async fetch(input: RequestInfo | URL) {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const pathname = new URL(url).pathname;
+        if (pathname === '/__void/prerendered.json') {
+          return new Response(rawManifest);
+        }
+        const filePath = join(clientDir, pathname.slice(1));
+        return new Response(readFileSync(filePath));
+      },
+    };
+
+    for (const reqUrl of [
+      'https://example.com/caf%C3%A9.txt',
+      'https://example.com/caf%c3%a9.txt',
+      'https://example.com/my%20feed.xml',
+      'https://example.com/tags/c:d',
+      'https://example.com/tags/x+y',
+      'https://example.com/tags/caf%c3%a9',
+    ]) {
+      const res = await app.fetch(new Request(reqUrl), { ASSETS: assets });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toMatch(/^body:\//);
+    }
+    expect(liveCalled).toBe(0);
+  });
+
+  it('excludes unnamed catch-all [...] routes from prerendering while keeping named [...slug]', () => {
+    const unnamed = {
+      ...parseRouteFilename('docs/[...].ts'),
+      methods: ['GET'],
+      prerender: true,
+      hasGetPrerenderPaths: true,
+    };
+    expect(hasUnnamedCatchAll(unnamed)).toBe(true);
+    expect(isPrerenderedRoute(unnamed)).toBe(false);
+
+    const named = {
+      ...parseRouteFilename('docs/[...slug].ts'),
+      methods: ['GET'],
+      prerender: true,
+      hasGetPrerenderPaths: true,
+    };
+    expect(hasUnnamedCatchAll(named)).toBe(false);
+    expect(isPrerenderedRoute(named)).toBe(true);
+  });
+
+  it('caches a verified 404 manifest per isolate while retrying transient 500 responses', async () => {
+    const loader404 = createPrerenderedRouteManifestLoader();
+    const fetch404 = vi.fn(async () => new Response('Not Found', { status: 404 }));
+    const env404 = { ASSETS: { fetch: fetch404 } } as unknown as RuntimeEnvironment;
+
+    expect(await loader404(new Request('https://example.com/a'), env404)).toEqual({});
+    expect(await loader404(new Request('https://example.com/b'), env404)).toEqual({});
+    expect(fetch404).toHaveBeenCalledTimes(1);
+
+    const loader500 = createPrerenderedRouteManifestLoader();
+    let calls = 0;
+    const fetch500 = vi.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response('Error', { status: 500 });
+      }
+      return new Response(JSON.stringify({ '/ok': { file: '__void/prerendered/x', headers: [] } }));
+    });
+    const env500 = { ASSETS: { fetch: fetch500 } } as unknown as RuntimeEnvironment;
+
+    expect(await loader500(new Request('https://example.com/ok'), env500)).toBeNull();
+    expect(await loader500(new Request('https://example.com/ok'), env500)).toEqual({
+      '/ok': { file: '__void/prerendered/x', headers: [] },
+    });
+    expect(fetch500).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects 302 redirects to 200 routes and surfaces lazy stream render errors verbatim across Miniflare', async () => {
+    const root = join(TMP, 'miniflare-prerender-errors');
+    const workerDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    const persistDir = join(root, '.void');
+    mkdirSync(workerDir, { recursive: true });
+    mkdirSync(clientDir, { recursive: true });
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        name: 'prerender-errors-test',
+        main: './index.js',
+        compatibility_date: '2026-03-24',
+      }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/__void/prerender-paths" && request.method === "POST") {
+      return Response.json({ paths: [], routes: ["/redirect-me", "/lazy-fail"] });
+    }
+    if (url.pathname === "/redirect-me") {
+      return Response.redirect("http://localhost/target", 302);
+    }
+    if (url.pathname === "/target") {
+      return new Response("target-ok", { status: 200 });
+    }
+    if (url.pathname === "/lazy-fail") {
+      return new Response("Browser Run permission denied.", {
+        status: 500,
+        headers: { ${JSON.stringify(PRERENDER_ERROR_HEADER)}: "Browser Run permission denied." },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+};
+`,
+    );
+
+    const result = await prerenderPages({
+      root,
+      workerDir,
+      persistDir,
+      clientDir,
+      prerenderStaticPages: false,
+    });
+    expect(result.rendered).toEqual([]);
+    expect(result.failed).toEqual([
+      { path: '/redirect-me', error: 'HTTP 302 (prerendered routes must return 200)' },
+      { path: '/lazy-fail', error: 'Browser Run permission denied.' },
+    ]);
+  });
+
+  it('materializes failing lazy streams during prerender so the real error message is returned in PRERENDER_ERROR_HEADER', async () => {
+    const app = new Hono();
+    app.get(
+      '/og/boom',
+      createPrerenderedHttpRouteHandler(
+        async () => ({
+          GET: () =>
+            new Response(
+              new ReadableStream({
+                pull(controller) {
+                  controller.error(new Error('void/image: Browser Run quota exceeded'));
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'image/png' } },
+            ),
+        }),
+        'GET',
+        createPrerenderedRouteManifestLoader(),
+        () => true,
+      ),
+    );
+
+    const res = await app.fetch(new Request('https://example.com/og/boom'));
+    expect(res.status).toBe(500);
+    expect(res.headers.get(PRERENDER_ERROR_HEADER)).toBe('void/image: Browser Run quota exceeded');
   });
 });

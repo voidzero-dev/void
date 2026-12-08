@@ -50,9 +50,9 @@ export const browserRunRenderer: ImageRenderer<
     if (limit) {
       throw limit;
     }
-    throw new Error(
-      `void/image: Browser Run screenshot failed (HTTP ${response.status})${await errorDetail(response)}.`,
-    );
+    const detail = await errorDetail(response);
+    const suffix = detail.endsWith('.') || detail.endsWith('…') ? detail : `${detail}.`;
+    throw new Error(`void/image: Browser Run screenshot failed (HTTP ${response.status})${suffix}`);
   }
   const png = new Uint8Array(await response.arrayBuffer());
   if (png.length < 24 || ![137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => png[i] === byte)) {

@@ -11,6 +11,7 @@ import { listRouteFiles } from '../shared/convention-files.ts';
 import { detectRouteExports } from './detect-exports.ts';
 import type { EmailHandlersScan } from './email.ts';
 import {
+  hasUnnamedCatchAll,
   isPrerenderedRoute,
   isRouteEnabledForEnvironment,
   parseRouteFilename,
@@ -105,6 +106,10 @@ export async function scanRoutes(
         if (!methods.includes('GET')) {
           warnings.push(
             `routes: '${route.filePath}' sets \`prerender = true\` without a \`GET\` export; only \`GET\` routes can be prerendered.`,
+          );
+        } else if (hasUnnamedCatchAll(route)) {
+          warnings.push(
+            `routes: '${route.filePath}' sets \`prerender = true\` on an unnamed catch-all (\`[...]\`), which cannot be prerendered. Rename it to a named catch-all such as \`[...slug]\` and export \`getPrerenderPaths()\`.`,
           );
         } else if (isDynamic && !hasGetPrerenderPaths) {
           warnings.push(

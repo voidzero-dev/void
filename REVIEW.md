@@ -453,7 +453,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
    - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:329-383`). Concurrent workers hitting `429` compute `waitMs` independently and queue `runSerialized(() => sleep(waitMs))` separately from `runSerialized(() => invokeRemoteOnce(...))`. All sleeps drain sequentially before retries fire back-to-back, exhausting `maxRetries` (6) and failing Workers Free builds (e.g. 5/12 renders fail against Cloudflare's 1 req/10s limit).
    - **Fix:** Maintain a shared `nextAllowedAt` timestamp updated from `retryAt`/`Retry-After` on each `429`, and wait until `nextAllowedAt` inside the same `runSerialized` critical section as `invokeRemoteOnce()` (preserving spacing learned from `Retry-After`).
 
-7. [ ] **Redirects (`301`/`302`/etc.) are silently followed and baked on Cloudflare instead of failing the strict `200` check**
+7. [x] **Redirects (`301`/`302`/etc.) are silently followed and baked on Cloudflare instead of failing the strict `200` check**
    - **Refs:** `REVIEW-ASTRA-1 #5`, `REVIEW-FABLE-1 #2`
    - **Verified:** Confirmed (`packages/void/src/prerender.ts:559-560`, `packages/void/src/prerender-render.ts:383-390`, verified in installed `miniflare` `followRedirects: request.redirect === "follow"`). `mf.dispatchFetch(\`http://localhost\${path}\`)` omits `{ redirect: 'manual' }`, so a `302` to a `200` route — or an external URL — is followed and baked under the original URL, violating §4.3. Unit tests mocked `fetchRoute` directly and masked this.
    - **Fix:** Pass `{ redirect: 'manual' }` in `runner.fetchPath()` (page prerendering in `renderPrerenderPaths` already explicitly handles `301/302/303/307/308` + `Location`).
@@ -473,22 +473,22 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/prerender.ts:269-320`, `packages/void/src/cli/deploy-managed-full.ts:180-190`). `resolvePrerenderBrowserBackend()` checks `readDeploymentPlatform(root) === 'cloudflare'` before checking explicit `options.projectId` + `options.voidToken` passed by `runFullDeploy()`, skipping `tryVoidProxy()` completely.
     - **Fix:** Prefer `void-proxy` unconditionally when explicit `options.projectId` + `options.voidToken` (or an explicit `browserBackend`) are supplied by `runFullDeploy()`.
 
-11. [ ] **Static routes and static prefixes with non-ASCII characters or spaces never match at runtime**
+11. [x] **Static routes and static prefixes with non-ASCII characters or spaces never match at runtime**
     - **Refs:** `REVIEW-ASTRA-1 #12`, `REVIEW-FABLE-1 #5`, `REVIEW-NEON-1 #4`
     - **Verified:** Confirmed (`packages/void/src/router/compile.ts:1022`, `packages/void/src/prerender-render.ts:422-441`, `packages/void/src/runtime/routing/prerender-route.ts:102-104`). Static patterns (e.g. `/café.txt`, `/my feed.xml`) and static prefixes of dynamic routes (`/café/one`) are written unencoded into `_void/prerendered.json`, while runtime looks up percent-encoded `new URL(c.req.url).pathname` (`/caf%C3%A9.txt`), causing silent misses on every request.
     - **Fix:** Canonicalize manifest keys and runtime lookup pathnames identically (see #12 below — simple `new URL(...).pathname` alone is not enough for dynamic sub-delims/escape casing).
 
-12. [ ] **Dynamic slugs with URL-valid sub-delims (`:`, `+`, etc.) or lowercase percent-escapes (`%c3%a9`) miss the manifest at runtime**
+12. [x] **Dynamic slugs with URL-valid sub-delims (`:`, `+`, etc.) or lowercase percent-escapes (`%c3%a9`) miss the manifest at runtime**
     - **Refs:** `REVIEW-FABLE-1 #5`
     - **Verified:** Confirmed (`packages/void/src/runtime/routing/route-url.ts:13-20`, `packages/void/src/runtime/routing/prerender-route.ts:102-104`). `buildPrerenderPath()` uses `encodeURIComponent()` (producing `/tags/c%3Ad`, `/tags/x%2By`, `/tags/caf%C3%A9`), whereas `new URL(c.req.url).pathname` keeps literal `:`/`+` and preserves lowercase `%c3%a9`, so requests to `/tags/c:d`, `/tags/x+y`, or `/tags/caf%c3%a9` fall through to the live handler.
     - **Fix:** Apply the same per-segment canonicalization (decode valid percent-escapes and re-encode with one canonical encoder, preserving `%2F` boundaries) at both manifest write time and runtime lookup time.
 
-13. [ ] **Unnamed catch-all `[...]` mismatch between `RouteParams<P>` (`Record<string, never>`) and `buildPrerenderPath()`**
+13. [x] **Unnamed catch-all `[...]` mismatch between `RouteParams<P>` (`Record<string, never>`) and `buildPrerenderPath()`**
     - **Refs:** `REVIEW-ASTRA-1 #12`
     - **Verified:** Confirmed (`packages/void/src/codegen/route-types.ts:368-372`, `packages/void/src/routes-stub.ts:29-33`, `packages/void/src/runtime/routing/prerender-path.ts:25-30`, `packages/void/src/runtime/routing/route-url.ts:46-54`). `RouteParams<'/docs/[...]'>` resolves to `Record<string, never>` (forbidding `{ '*': 'a' }`, allowing `{}`), while `buildPrerenderPath('/docs/*', {}, ...)` throws `Missing route param "*"`.
     - **Fix:** Align unnamed `[...]` catch-all handling between `RouteParams<P>` and `buildPrerenderPath()`, or explicitly warn/reject prerendering unnamed catch-all routes in favor of named `[...slug]`.
 
-14. [ ] **Miniflare's internal `mf-content-encoding: gzip` header is recorded into `_void/prerendered.json` and served**
+14. [x] **Miniflare's internal `mf-content-encoding: gzip` header is recorded into `_void/prerendered.json` and served**
     - **Refs:** `REVIEW-FABLE-1 #4`
     - **Verified:** Confirmed (`packages/void/src/prerender-render.ts:12-18,412-417`; confirmed present 4 times in `playground/prerender/dist/client/_void/prerendered.json` on `/api/posts.json`, `/feed.xml`, `/llms.txt`, and `/sitemap.xml`).
     - **Fix:** Add `'mf-content-encoding'` to `STRIPPED_ROUTE_HEADERS` (and/or pass `Accept-Encoding: identity` when fetching prerendered routes from Miniflare).
@@ -498,7 +498,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:106-125`; confirmed against Cloudflare Browser Run docs). The documented Workers Free daily limit message `"Browser time limit exceeded for today"` does not match `/\b(?:daily|monthly)\s+(?:quota|limit)\b/i`, causing 6 wasted retries instead of immediate failure per §4.7.
     - **Fix:** Extend `isMonthlyQuotaError()` to match `"Browser time limit exceeded"` / `limit exceeded for today` (and `exceeded.*today`) in addition to existing patterns.
 
-16. [ ] **Lazy `ImageResponse` render errors are lost across Miniflare as generic `"terminated"` (and `errorDetail` appends a double period)**
+16. [x] **Lazy `ImageResponse` render errors are lost across Miniflare as generic `"terminated"` (and `errorDetail` appends a double period)**
     - **Refs:** `REVIEW-FABLE-1 #8`
     - **Verified:** Confirmed (`packages/void/src/runtime/image/generate/image-response.ts:67-71`, `packages/void/src/prerender-render.ts:405,425-429`, `packages/void/src/runtime/image/generate/browser-run/index.ts:115`). When a lazy `ImageResponse` stream errors on a 403/429 inside workerd, `await response.arrayBuffer()` across Miniflare rejects with undici's generic `TypeError: terminated`, hiding the actionable permission/quota hint in stderr; additionally, line 115 appends `.` onto bridge messages that already end in `.` (`..`).
     - **Fix:** Surface the real Browser Run failure reason to the prerender failure summary (e.g., record last host-bridge error per render or eagerly render when `__VOID_PRERENDER === '1'`), and avoid doubling trailing periods in `browser-run/index.ts:115`.
@@ -567,7 +567,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/runtime/routing/prerender-route.ts:65-67,106-118`). Non-`ok` responses from `ASSETS.fetch` for both the manifest and individual asset entries are dropped without calling `body?.cancel()`.
     - **Fix:** Cancel `response.body` when `!response.ok` and `asset.body` when `!asset.ok` before falling through.
 
-29. [ ] **Missing manifest is refetched on every flagged-route request, and `_void/prerendered.json` is pretty-printed**
+29. [x] **Missing manifest is refetched on every flagged-route request, and `_void/prerendered.json` is pretty-printed**
     - **Refs:** `REVIEW-FABLE-1 #13`
     - **Verified:** Confirmed (`packages/void/src/runtime/routing/prerender-route.ts:52-79`, `packages/void/src/prerender-render.ts:449`). Every flagged-route request re-fetches `/_void/prerendered.json` if it is missing (`404`), and `JSON.stringify(sortedManifest, null, 2)` adds indentation overhead for large manifests.
     - **Fix:** Emit compact JSON (`JSON.stringify(sortedManifest)`), and optionally cache a verified `404` as an empty manifest (while still never caching rejected/transient/in-flight errors per Invariant #5).

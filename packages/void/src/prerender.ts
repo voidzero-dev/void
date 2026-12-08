@@ -718,12 +718,17 @@ async function createCloudflarePrerenderRunner(
       );
     },
     async fetchPath(path: string): Promise<Response> {
-      return mf.dispatchFetch(`http://localhost${path}`);
+      return mf.dispatchFetch(`http://localhost${path}`, {
+        redirect: 'manual',
+        headers: { 'Accept-Encoding': 'identity' },
+      });
     },
     async fetchPageData(path: string): Promise<Response> {
       return mf.dispatchFetch(`http://localhost${path}`, {
+        redirect: 'manual',
         headers: {
           Accept: 'application/json',
+          'Accept-Encoding': 'identity',
           Purpose: 'prefetch',
           'X-VoidPages': 'true',
           'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,

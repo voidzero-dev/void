@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
+import {
+  PRERENDER_ERROR_HEADER,
+  canonicalizePrerenderPathname,
+} from './runtime/routing/prerender-route.ts';
 import type { PrerenderedRouteManifest } from './runtime/routing/prerender-route.ts';
 
 const PAGE_DATA_SCRIPT_ID = '__VOID_PAGE_DATA__';
@@ -13,6 +17,7 @@ const STRIPPED_ROUTE_HEADERS = new Set([
   'set-cookie',
   'content-length',
   'content-encoding',
+  'mf-content-encoding',
   'transfer-encoding',
   'date',
 ]);
@@ -378,12 +383,15 @@ export async function renderPrerenderRoutes(
         }
         const index = next++;
         const path = routes[index];
+        const canonicalPath = canonicalizePrerenderPathname(path);
         const result = results[index];
         try {
-          const response = await fetchRoute(path);
+          const response = await fetchRoute(canonicalPath);
           if (response.status !== 200) {
+            const renderError = response.headers.get(PRERENDER_ERROR_HEADER);
             await response.body?.cancel().catch(() => {});
-            const error = `HTTP ${response.status} (prerendered routes must return 200)`;
+            const error =
+              renderError || `HTTP ${response.status} (prerendered routes must return 200)`;
             result.failed.push({ path, error });
             onResult?.(path, error);
             continue;
@@ -419,7 +427,7 @@ export async function renderPrerenderRoutes(
           const digest = createHash('sha256').update(bytes).digest('hex');
           const file = `${PRERENDERED_ROUTES_DIR}/${digest}`;
           writeFileSync(join(clientDir, file), bytes);
-          manifestEntries[index] = { path, file, headers };
+          manifestEntries[index] = { path: canonicalPath, file, headers };
           result.rendered.push(path);
           onResult?.(path);
         } catch (err) {
@@ -444,10 +452,7 @@ export async function renderPrerenderRoutes(
     for (const key of Object.keys(manifest).sort()) {
       sortedManifest[key] = manifest[key];
     }
-    writeFileSync(
-      join(clientDir, PRERENDERED_ROUTES_MANIFEST),
-      JSON.stringify(sortedManifest, null, 2),
-    );
+    writeFileSync(join(clientDir, PRERENDERED_ROUTES_MANIFEST), JSON.stringify(sortedManifest));
   }
 
   return { rendered, failed };

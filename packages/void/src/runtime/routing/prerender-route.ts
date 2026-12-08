@@ -6,6 +6,44 @@ import { markRouteHandler } from './pages.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 export const PRERENDERED_ROUTES_MANIFEST_PATH = '/__void/prerendered.json';
+export const PRERENDER_ERROR_HEADER = 'x-void-prerender-error';
+
+const EMPTY_MANIFEST: PrerenderedRouteManifest = Object.freeze(
+  Object.create(null) as PrerenderedRouteManifest,
+);
+
+/**
+ * Normalize a route pathname so build-time manifest keys and runtime request
+ * lookups agree regardless of non-ASCII static prefixes, URL sub-delimiters
+ * (`:`, `+`, etc.), or percent-escape hex casing (`%c3%a9` vs `%C3%A9`).
+ * Preserves `/` and `%2F` segment boundaries.
+ */
+export function canonicalizePrerenderPathname(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((segment) => {
+      if (segment === '') {
+        return '';
+      }
+      return segment
+        .split(/(%2f)/gi)
+        .map((part) => {
+          if (part === '') {
+            return '';
+          }
+          if (part.toLowerCase() === '%2f') {
+            return '%2F';
+          }
+          try {
+            return encodeURIComponent(decodeURIComponent(part));
+          } catch {
+            return part;
+          }
+        })
+        .join('');
+    })
+    .join('/');
+}
 
 export type PrerenderedRouteEntry = {
   file: string;
@@ -65,6 +103,10 @@ export function createPrerenderedRouteManifestLoader(): PrerenderedRouteManifest
     );
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 404) {
+        cached ??= EMPTY_MANIFEST;
+        return cached;
+      }
       return null;
     }
     try {
@@ -79,6 +121,27 @@ export function createPrerenderedRouteManifestLoader(): PrerenderedRouteManifest
     }
     return cached;
   };
+}
+
+function prerenderErrorResponse(error: unknown): Response {
+  const message = error instanceof Error ? error.message : String(error);
+  const headerMessage = message.replaceAll(/[\r\n]+/g, ' ').trim();
+  return new Response(message, {
+    status: 500,
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      ...(headerMessage ? { [PRERENDER_ERROR_HEADER]: headerMessage } : {}),
+    },
+  });
+}
+
+function isHttpException(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'getResponse' in error &&
+    typeof (error as { getResponse?: unknown }).getResponse === 'function'
+  );
 }
 
 /**
@@ -97,13 +160,14 @@ export function createPrerenderedHttpRouteHandler(
   isPrerendering?: (c: Context) => boolean,
 ): (c: Context) => Promise<Response> {
   return markRouteHandler(async (c: Context) => {
-    if (!isPrerendering?.(c)) {
+    const prerendering = Boolean(isPrerendering?.(c));
+    if (!prerendering) {
       const env = c.env as RuntimeEnvironment | undefined;
       const assets = env?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
         const manifest = await loadManifest(c.req.raw, env);
         if (manifest) {
-          const pathname = new URL(c.req.url).pathname;
+          const pathname = canonicalizePrerenderPathname(new URL(c.req.url).pathname);
           const entry = Object.hasOwn(manifest, pathname) ? manifest[pathname] : undefined;
           if (entry) {
             const mod = await load();
@@ -148,6 +212,31 @@ export function createPrerenderedHttpRouteHandler(
         }
       }
     }
-    return convertReturnValue(await (await load())[method](c as CloudContext));
+    if (!prerendering) {
+      return convertReturnValue(await (await load())[method](c as CloudContext));
+    }
+    // During build-time prerendering, materialize streaming bodies (such as lazy
+    // ImageResponse) inside the Worker so render errors surface verbatim instead
+    // of being masked as a generic HTTP stream termination across Miniflare.
+    try {
+      const response = convertReturnValue(await (await load())[method](c as CloudContext));
+      if (response.status === 200 && response.body && !response.headers.has('set-cookie')) {
+        const bytes = await response.arrayBuffer();
+        const materialized = new Response(bytes, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+        c.res = materialized;
+        return c.res;
+      }
+      return response;
+    } catch (error) {
+      if (isHttpException(error)) {
+        throw error;
+      }
+      c.res = prerenderErrorResponse(error);
+      return c.res;
+    }
   });
 }

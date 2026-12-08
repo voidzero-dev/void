@@ -106,9 +106,17 @@ function parsePath(relativePath: string, isWebSocketRoute: boolean): RouteDefini
   };
 }
 
+/** Whether the route uses an unnamed `[...]` catch-all segment (`*`). */
+export function hasUnnamedCatchAll(route: Pick<RouteDefinition, 'pattern' | 'catchAll'>): boolean {
+  return route.catchAll && route.pattern.split('/').includes('*');
+}
+
 /** Whether a route is flagged to prerender its `GET` responses at build time. */
 export function isPrerenderedRoute(route: RouteDefinition): boolean {
   if (route.prerender !== true || !route.methods.includes('GET')) {
+    return false;
+  }
+  if (hasUnnamedCatchAll(route)) {
     return false;
   }
   const isDynamic = route.params.length > 0 || route.catchAll;

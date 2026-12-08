@@ -442,7 +442,7 @@ describe('void/image', () => {
     expect(error).toMatchObject({ resource: 'browser', reason: 'monthly_quota' });
   });
 
-  it('includes the Browser Run error message in render failures', async () => {
+  it('includes the Browser Run error message in render failures without doubling trailing periods', async () => {
     const quickAction = vi.fn(async () =>
       Response.json(
         { success: false, errors: [{ message: 'Navigation timeout of 30000 ms exceeded' }] },
@@ -456,5 +456,25 @@ describe('void/image', () => {
     ).rejects.toThrow(
       'Browser Run screenshot failed (HTTP 422): Navigation timeout of 30000 ms exceeded.',
     );
+
+    const alreadyPunctuated = vi.fn(async () =>
+      Response.json(
+        {
+          success: false,
+          errors: [{ message: 'Set VOID_BROWSER_REMOTE=never to render locally with Chromium.' }],
+        },
+        { status: 403 },
+      ),
+    );
+    const err = await envContext
+      .run({ BROWSER: { quickAction: alreadyPunctuated } }, () =>
+        renderImage(html`<div>Hello</div>`, { width: 320, height: 200 }),
+      )
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(
+      'void/image: Browser Run screenshot failed (HTTP 403): Set VOID_BROWSER_REMOTE=never to render locally with Chromium.',
+    );
+    expect((err as Error).message).not.toContain('..');
   });
 });
