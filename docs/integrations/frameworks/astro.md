@@ -11,6 +11,12 @@ Use [Astro 7 or later](https://astro.build/blog/astro-7/). The setup below uses 
 
 ## Setup
 
+In an existing Astro app, install `void` and run [`void init`](../../reference/cli/setup.md#void-init). It installs `@astrojs/cloudflare`, adds the adapter and `voidPlugin()` to your Astro config, and creates `void.config.ts`. The rest of your config stays as it is.
+
+When init cannot edit the config safely, for example because another adapter is set, it leaves the file as it is and prints the changes to make. When your Astro version is older than the adapter supports, it asks you to update Astro first.
+
+To set up a project by hand, follow these steps.
+
 ### 1. Create a new project
 
 ```bash

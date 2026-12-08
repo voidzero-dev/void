@@ -1,7 +1,7 @@
 import MagicString from 'magic-string';
 import { parseSync } from 'vite';
 
-type Node = {
+export type Node = {
   type: string;
   start: number;
   end: number;
@@ -9,10 +9,13 @@ type Node = {
   value?: unknown;
   body?: Array<Node>;
   declaration?: Node;
+  declarations?: Array<Node>;
+  id?: Node;
   callee?: Node;
   arguments?: Array<Node>;
+  argument?: Node;
   properties?: Array<Node>;
-  elements?: Array<Node>;
+  elements?: Array<Node | null>;
   key?: Node;
   computed?: boolean;
   kind?: string;
@@ -20,10 +23,11 @@ type Node = {
   specifiers?: Array<Node>;
   imported?: Node;
   local?: Node;
+  importKind?: string;
   expression?: Node;
 };
 
-function unwrap(node: Node | undefined): Node | undefined {
+export function unwrap(node: Node | undefined): Node | undefined {
   while (
     node &&
     [
@@ -38,7 +42,7 @@ function unwrap(node: Node | undefined): Node | undefined {
   return node;
 }
 
-function configObject(program: Node): Node | undefined {
+export function configObject(program: Node): Node | undefined {
   const declaration = program.body?.find(
     (node) => node.type === 'ExportDefaultDeclaration',
   )?.declaration;
@@ -64,14 +68,14 @@ function propertyName(property: Node): string | undefined {
   );
 }
 
-function nodeValue(node: Node | undefined): Node | undefined {
+export function nodeValue(node: Node | undefined): Node | undefined {
   const value = node?.value;
   return value !== null && typeof value === 'object' && 'type' in value
     ? (value as Node)
     : undefined;
 }
 
-function lineIndent(code: string, index: number): string {
+export function lineIndent(code: string, index: number): string {
   const lineStart = code.lastIndexOf('\n', index) + 1;
   return code.slice(lineStart, index).match(/^\s*/)?.[0] ?? '';
 }

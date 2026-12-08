@@ -1,0 +1,304 @@
+import { describe, expect, it } from 'vite-plus/test';
+import { patchAstroConfig } from '../../src/cli/framework-config-patch.ts';
+
+/** The patched source. Also checks that a second run finds nothing to add. */
+function patched(source: string, file = 'astro.config.mjs'): string {
+  const result = patchAstroConfig(file, source);
+  if ('conflicts' in result) {
+    throw new Error(`Unexpected conflicts: ${result.conflicts.join(' ')}`);
+  }
+  expect(patchAstroConfig(file, result.code)).toEqual({ code: result.code, added: [] });
+  return result.code;
+}
+
+function conflicts(source: string, file = 'astro.config.mjs'): Array<string> {
+  const result = patchAstroConfig(file, source);
+  return 'conflicts' in result ? result.conflicts : [];
+}
+
+describe('Astro config patching', () => {
+  it('adds the Cloudflare adapter and voidPlugin() to a new Astro app', () => {
+    const source = `// @ts-check
+import { defineConfig } from 'astro/config';
+
+// https://astro.build/config
+export default defineConfig({});
+`;
+    expect(patchAstroConfig('astro.config.mjs', source)).toEqual({
+      code: `// @ts-check
+import { defineConfig } from 'astro/config';
+import cloudflare from '@astrojs/cloudflare';
+import { voidPlugin } from 'void';
+
+// https://astro.build/config
+export default defineConfig({
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [voidPlugin()] },
+});
+`,
+      added: ['the Cloudflare adapter', 'voidPlugin()'],
+    });
+  });
+
+  it('adds keys ahead of the existing ones, in their indentation', () => {
+    const source = `import { defineConfig } from 'astro/config';
+
+export default defineConfig({
+\tsite: 'https://example.com',
+\tvite: {
+\t\tserver: { port: 3000 },
+\t},
+});
+`;
+    expect(patched(source)).toBe(`import { defineConfig } from 'astro/config';
+import cloudflare from '@astrojs/cloudflare';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+\tadapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+\tsite: 'https://example.com',
+\tvite: {
+\t\tplugins: [voidPlugin()],
+\t\tserver: { port: 3000 },
+\t},
+});
+`);
+  });
+
+  it('edits a config that fits on one line', () => {
+    const source = `import { defineConfig } from 'astro/config';
+export default defineConfig({ site: 'https://example.com', vite: {} });
+`;
+    expect(patched(source)).toBe(`import { defineConfig } from 'astro/config';
+import cloudflare from '@astrojs/cloudflare';
+import { voidPlugin } from 'void';
+export default defineConfig({ adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }), site: 'https://example.com', vite: { plugins: [voidPlugin()] } });
+`);
+  });
+
+  it('keeps a leading @ts-check comment first in a config without imports', () => {
+    const source = `// @ts-check
+
+/** @type {import('astro').AstroUserConfig} */
+export default {
+  site: 'https://example.com',
+};
+`;
+    expect(patched(source)).toBe(`// @ts-check
+import cloudflare from '@astrojs/cloudflare';
+import { voidPlugin } from 'void';
+
+/** @type {import('astro').AstroUserConfig} */
+export default {
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [voidPlugin()] },
+  site: 'https://example.com',
+};
+`);
+  });
+
+  it('separates new imports from the code of a config without imports', () => {
+    expect(patched('export default {}\n')).toBe(`import cloudflare from '@astrojs/cloudflare'
+import { voidPlugin } from 'void'
+
+export default {
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [voidPlugin()] },
+}
+`);
+  });
+
+  it('finds the config object under type assertions and parentheses', () => {
+    const source = `import type { AstroUserConfig } from 'astro';
+
+export default ({ site: 'https://example.com' }) satisfies AstroUserConfig;
+`;
+    expect(patched(source, 'astro.config.ts')).toContain(
+      `export default ({ adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }), vite: { plugins: [voidPlugin()] }, site: 'https://example.com' }) satisfies AstroUserConfig;`,
+    );
+  });
+
+  it('follows the quotes, semicolons and line endings of the source', () => {
+    const source = `import { defineConfig } from "astro/config"\r\n\r\nexport default defineConfig({\r\n  site: "https://example.com",\r\n})\r\n`;
+    expect(patched(source)).toBe(
+      `import { defineConfig } from "astro/config"\r\nimport cloudflare from "@astrojs/cloudflare"\r\nimport { voidPlugin } from "void"\r\n\r\nexport default defineConfig({\r\n  adapter: cloudflare({ configPath: "./.void-wrangler.jsonc" }),\r\n  vite: { plugins: [voidPlugin()] },\r\n  site: "https://example.com",\r\n})\r\n`,
+    );
+  });
+
+  it.each([
+    ['cloudflare()', `cloudflare({ configPath: './.void-wrangler.jsonc' })`],
+    ['cloudflare({})', `cloudflare({ configPath: './.void-wrangler.jsonc' })`],
+    [
+      `cloudflare({ imageService: 'compile' })`,
+      `cloudflare({ configPath: './.void-wrangler.jsonc', imageService: 'compile' })`,
+    ],
+    [
+      `cloudflare({\n    imageService: 'compile',\n  })`,
+      `cloudflare({\n    configPath: './.void-wrangler.jsonc',\n    imageService: 'compile',\n  })`,
+    ],
+  ])('points the existing adapter %s at the generated Cloudflare config', (before, after) => {
+    const source = (adapter: string): string => `import cloudflare from '@astrojs/cloudflare';
+import { defineConfig } from 'astro/config';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  adapter: ${adapter},
+  vite: { plugins: [voidPlugin()] },
+});
+`;
+    expect(patchAstroConfig('astro.config.mjs', source(before))).toEqual({
+      code: source(after),
+      added: ["the adapter's configPath"],
+    });
+  });
+
+  it.each([
+    ['plugins: [tailwind()]', 'plugins: [voidPlugin(), tailwind()]'],
+    ['plugins: []', 'plugins: [voidPlugin()]'],
+    [
+      'plugins: [\n      tailwind(),\n    ]',
+      'plugins: [\n      voidPlugin(),\n      tailwind(),\n    ]',
+    ],
+  ])('adds voidPlugin() to the existing %s', (before, after) => {
+    const source = (plugins: string, imports = ''): string =>
+      `import cloudflare from '@astrojs/cloudflare';
+import tailwind from '@tailwindcss/vite';
+${imports}
+export default {
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: {
+    ${plugins},
+  },
+};
+`;
+    expect(patched(source(before))).toBe(source(after, `import { voidPlugin } from 'void';\n`));
+  });
+
+  it('reuses the names that the config imports the adapter and the plugin under', () => {
+    const source = `import cf from '@astrojs/cloudflare';
+import { voidPlugin as voidVite } from 'void';
+
+export default { vite: { plugins: [] } };
+`;
+    expect(patched(source)).toBe(`import cf from '@astrojs/cloudflare';
+import { voidPlugin as voidVite } from 'void';
+
+export default { adapter: cf({ configPath: './.void-wrangler.jsonc' }), vite: { plugins: [voidVite()] } };
+`);
+  });
+
+  it.each([
+    `adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),\n  vite: { plugins: [voidPlugin()] },`,
+    // The same file without the leading `./`, and the plugin's array spread into the list.
+    `adapter: cloudflare({ configPath: '.void-wrangler.jsonc' }),\n  vite: { plugins: [...voidPlugin(), other()] },`,
+    `adapter: (cloudflare({ configPath: './.void-wrangler.jsonc' })),\n  vite: { plugins: [voidPlugin() as PluginOption] },`,
+  ])('leaves a complete config as it is: %s', (keys) => {
+    const source = `import cloudflare from '@astrojs/cloudflare';
+import { defineConfig } from 'astro/config';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  ${keys}
+});
+`;
+    expect(patchAstroConfig('astro.config.ts', source)).toEqual({ code: source, added: [] });
+  });
+
+  it('ignores config text in comments and strings', () => {
+    const source = `import { defineConfig } from 'astro/config';
+// adapter: cloudflare({ configPath: './.void-wrangler.jsonc' })
+const note = 'vite: { plugins: [voidPlugin()] }';
+export default defineConfig({ site: note });
+`;
+    const updated = patched(source);
+    expect(updated).toContain(
+      `defineConfig({ adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }), vite: { plugins: [voidPlugin()] }, site: note })`,
+    );
+    expect(updated).toContain(`const note = 'vite: { plugins: [voidPlugin()] }';`);
+  });
+
+  it.each([
+    [
+      `import node from '@astrojs/node';\nexport default { adapter: node({ mode: 'standalone' }) };`,
+      '`adapter` is set to something other than the Cloudflare adapter.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: process.env.CI ? cloudflare() : undefined };`,
+      '`adapter` is set to something other than the Cloudflare adapter.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst options = {};\nexport default { adapter: cloudflare(options) };`,
+      "The Cloudflare adapter's options are not an object literal.",
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare({ configPath: './wrangler.custom.jsonc' }) };`,
+      "The Cloudflare adapter's `configPath` is not `./.void-wrangler.jsonc`.",
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare({ configPath: process.env.CONFIG }) };`,
+      "The Cloudflare adapter's `configPath` is not `./.void-wrangler.jsonc`.",
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst shared = {};\nexport default { adapter: cloudflare({ ...shared }) };`,
+      "The Cloudflare adapter's options use a spread or computed key, so `configPath` may already be set.",
+    ],
+    [
+      `import { voidPlugin } from 'void';\nconst shared = {};\nexport default { ...shared, vite: { plugins: [voidPlugin()] } };`,
+      'The config uses a spread or computed key, so `adapter` may already be set.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst key = 'vite';\nexport default { adapter: cloudflare(), [key]: {} };`,
+      'The config uses a spread or computed key, so `vite` may already be set.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare(), adapter: cloudflare() };`,
+      '`adapter` is set more than once.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst vite = {};\nexport default { adapter: cloudflare(), vite };`,
+      '`vite` is not an object literal.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare(), get vite() { return {}; } };`,
+      '`vite` is not an object literal.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst shared = {};\nexport default { adapter: cloudflare(), vite: { ...shared } };`,
+      '`vite` uses a spread or computed key, so `plugins` may already be set.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare(), vite: { plugins: getPlugins() } };`,
+      '`vite.plugins` is not an array literal.',
+    ],
+    [
+      `import { cloudflare } from '@cloudflare/vite-plugin';\nexport default { vite: { plugins: [cloudflare()] } };`,
+      'The name `cloudflare` is already in use.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst { voidPlugin } = await import('./plugins.js');\nexport default { adapter: cloudflare(), vite: { plugins: [] } };`,
+      'The name `voidPlugin` is already in use.',
+    ],
+    [`export default defineConfig();`, 'Void could not find the exported config object.'],
+    [
+      `const config = { site: 'https://example.com' };\nexport default config;`,
+      'Void could not find the exported config object.',
+    ],
+    [`module.exports = {};`, 'Void could not find the exported config object.'],
+    [`export default {`, 'The file has a syntax error.'],
+  ])('reports a config that it cannot edit safely: %s', (source, reason) => {
+    expect(patchAstroConfig('astro.config.mjs', source)).toEqual({ conflicts: [reason] });
+  });
+
+  it('reports every conflict of a config', () => {
+    const source = `import node from '@astrojs/node';
+import { defineConfig } from 'astro/config';
+import { sharedVite } from './vite.shared.js';
+
+export default defineConfig({ adapter: node({ mode: 'standalone' }), vite: sharedVite });
+`;
+    expect(conflicts(source)).toEqual([
+      '`adapter` is set to something other than the Cloudflare adapter.',
+      '`vite` is not an object literal.',
+    ]);
+  });
+});

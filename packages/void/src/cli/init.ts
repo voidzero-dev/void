@@ -28,6 +28,7 @@ import { findInstalledPackage } from '../installed-packages.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { readProjectPaths } from '../project-paths.ts';
+import { findAstroConfig } from '../shared/astro-config.ts';
 import { ensureGitignoreLines } from '../shared/gitignore.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import {
@@ -54,6 +55,7 @@ import { connectCloudflare } from './cloudflare-connect.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
 import { maybeScaffoldEnvTs } from './env-scaffold.ts';
 import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
+import { patchAstroConfig } from './framework-config-patch.ts';
 import { initialCommitCommand, setupGit } from './init-git.ts';
 import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
@@ -65,8 +67,10 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
+import { parseVersion, satisfiesRange } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
+  ASTRO_CLOUDFLARE_ADAPTER,
   createPagesStarterTemplate,
   detectScaffoldFrameworkFromDependencies,
   getGeneratedViteConfigPath,
@@ -2272,7 +2276,11 @@ function scaffoldPagesApp(
 function ensureExistingProjectPackage(
   root: string,
   report: InitReport,
-  options: { plainViteSetup?: boolean } = {},
+  options: {
+    plainViteSetup?: boolean;
+    /** More dev dependencies to add, unless the project already declares them. */
+    devDependencies?: Readonly<Record<string, string>>;
+  } = {},
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const voidSpec = resolveScaffoldDependencySpec(root, 'void', getOwnVersion());
@@ -2340,6 +2348,14 @@ function ensureExistingProjectPackage(
     dependencyAdded = true;
     addedPackages.push('vite');
   }
+  for (const [name, spec] of Object.entries(options.devDependencies ?? {})) {
+    if (!hasPackageDependency(pkg, name, DEPENDENCY_FIELDS)) {
+      devDependencies[name] = spec;
+      changed = true;
+      dependencyAdded = true;
+      addedPackages.push(name);
+    }
+  }
 
   if (isPnpmProject(root, pkg)) {
     ensurePnpmAllowBuilds(root, pkg, report);
@@ -2384,19 +2400,6 @@ function noteManualViteConfigSetup(configPath?: string): void {
 }
 
 function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
-  if (framework.name === 'astro') {
-    note(
-      `Detected Astro. Void init does not patch astro.config.* automatically.\n\n` +
-        `Add \`voidPlugin()\` to the Astro Vite plugins option:\n\n` +
-        `import { voidPlugin } from "void";\n\n` +
-        `export default defineConfig({\n` +
-        `  vite: { plugins: [voidPlugin()] },\n` +
-        `});`,
-      'Manual Astro config step',
-    );
-    return;
-  }
-
   if (framework.name === 'nuxt') {
     note(
       `Detected Nuxt. Void init does not patch nuxt.config.* automatically.\n\n` +
@@ -2483,12 +2486,143 @@ function ensureExistingProjectViteConfig(
   report.updated(configPath, 'added voidPlugin()');
 }
 
+function getAstroConfig(): string {
+  return `import cloudflare from '@astrojs/cloudflare';
+import { defineConfig } from 'astro/config';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [voidPlugin()] },
+});
+`;
+}
+
+const MANUAL_ASTRO_STEP = 'Manual Astro config step';
+
+function noteManualAstroConfigSetup(
+  configPath: string,
+  conflicts: ReadonlyArray<string>,
+  installAdapter: boolean,
+): void {
+  note(
+    `Could not safely update ${configPath} automatically:\n` +
+      `${conflicts.map((conflict) => `- ${conflict}`).join('\n')}\n\n` +
+      (installAdapter ? `Install \`${ASTRO_CLOUDFLARE_ADAPTER.name}\` as a dev dependency. ` : '') +
+      `Add the Cloudflare adapter and \`voidPlugin()\` to the Astro config:\n\n` +
+      `import cloudflare from "${ASTRO_CLOUDFLARE_ADAPTER.name}";\n` +
+      `import { voidPlugin } from "void";\n\n` +
+      `export default defineConfig({\n` +
+      `  adapter: cloudflare({ configPath: "./.void-wrangler.jsonc" }),\n` +
+      `  vite: { plugins: [voidPlugin()] },\n` +
+      `});`,
+    MANUAL_ASTRO_STEP,
+  );
+}
+
+/** The version of `name` that `start` resolves through an ancestor `node_modules`. */
+function findInstalledPackageVersion(start: string, name: string): string | undefined {
+  let dir = start;
+  while (true) {
+    const packageDir = join(dir, 'node_modules', name);
+    if (existsSync(join(packageDir, 'package.json'))) {
+      const version = readPackageJson(packageDir)?.version;
+      return typeof version === 'string' ? version : undefined;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
+  }
+}
+
+/**
+ * Whether the adapter that init adds runs on this project's Astro. The
+ * installed Astro decides. Without one, the declared range must start inside
+ * the adapter's range, so that every version it can install is supported.
+ */
+function checkAstroAdapterSupport(root: string) {
+  const installed = findInstalledPackageVersion(root, 'astro');
+  const declared = resolveScaffoldDependencySpec(root, 'astro', '');
+  const lowest = installed ?? /^[~^]?(\d+\.\d+\.\d+)$/.exec(declared)?.[1];
+  const version = lowest === undefined ? null : parseVersion(lowest);
+  let supported = false;
+  try {
+    supported = version !== null && satisfiesRange(version, ASTRO_CLOUDFLARE_ADAPTER.astroRange);
+  } catch {
+    // A range in a form that init cannot read does not confirm support.
+  }
+  return { supported, installed };
+}
+
+/**
+ * Add Void to an Astro app: the Cloudflare adapter and `voidPlugin()` in the
+ * Astro config, and the adapter's packages. An app with `voidPlugin()` but no
+ * Cloudflare adapter fails on every request, so init edits the config in full
+ * or prints the manual step, and adds the packages only next to a config that
+ * uses them. Returns whether a dependency was added.
+ */
+function setupExistingAstroProject(root: string, report: InitReport): boolean {
+  const adapter = ASTRO_CLOUDFLARE_ADAPTER;
+  const pkg = readPackageJson(root) ?? {};
+  // A project that already declares the adapter chose a release for its Astro.
+  const adapterDeclared = hasPackageDependency(pkg, adapter.name, DEPENDENCY_FIELDS);
+  const addVoidOnly = (): boolean =>
+    ensureExistingProjectPackage(root, report, { plainViteSetup: false });
+
+  if (!adapterDeclared) {
+    const { supported, installed } = checkAstroAdapterSupport(root);
+    if (!supported) {
+      const needs = `\`${adapter.name}\` ${adapter.version} needs Astro ${adapter.astroRange}`;
+      note(
+        installed === undefined
+          ? `${needs}, and Void found no installed Astro to check.\n\n` +
+              `Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`
+          : `${needs}, and this project uses Astro ${installed}.\n\n` +
+              `Update Astro and run \`void init\` again to set up the Cloudflare adapter.`,
+        MANUAL_ASTRO_STEP,
+      );
+      return addVoidOnly();
+    }
+  }
+
+  const fullPath = findAstroConfig(root);
+  const configPath = fullPath === undefined ? 'astro.config.mjs' : basename(fullPath);
+  const patch =
+    fullPath === undefined
+      ? undefined
+      : patchAstroConfig(configPath, readFileSync(fullPath, 'utf8'));
+  if (patch && 'conflicts' in patch) {
+    noteManualAstroConfigSetup(configPath, patch.conflicts, !adapterDeclared);
+    return addVoidOnly();
+  }
+
+  const dependencyAdded = ensureExistingProjectPackage(root, report, {
+    plainViteSetup: false,
+    // The adapter loads Wrangler as a peer, which not every package manager installs.
+    devDependencies: adapterDeclared
+      ? {}
+      : { [adapter.name]: `^${adapter.version}`, wrangler: adapter.wranglerRange },
+  });
+  if (fullPath === undefined || patch === undefined) {
+    writeFileIfMissing(root, configPath, getAstroConfig(), report);
+  } else if (patch.added.length > 0) {
+    writeFileSync(fullPath, patch.code);
+    report.updated(configPath, `added ${new Intl.ListFormat('en').format(patch.added)}`);
+  }
+  return dependencyAdded;
+}
+
 /** Returns whether a dependency was added. */
 function setupExistingProject(
   root: string,
   report: InitReport,
   framework?: DetectedFramework,
 ): boolean {
+  if (framework?.name === 'astro') {
+    return setupExistingAstroProject(root, report);
+  }
   const dependencyAdded = ensureExistingProjectPackage(root, report, {
     plainViteSetup: framework?.class !== 'c',
   });
@@ -2874,7 +3008,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   if (framework) {
     setupWranglerConfig(root, framework, report);
   }
-  if (!hadTypedConfig) {
+  // The Astro setup above owns the Astro config: it wrote the adapter's config
+  // path, or printed the manual step for a config that it cannot edit.
+  const astroConfigHandled = !targeted && !didScaffoldStarter && framework?.name === 'astro';
+  if (!hadTypedConfig && !astroConfigHandled) {
     migrateFrameworkAdapterPaths(root);
   }
 
