@@ -32,6 +32,8 @@ function readBooleanLiteral(node: AstNode | null | undefined): AstLiteral['value
 export interface RouteExportsMetadata {
   methods: Array<string>;
   prerender: boolean | undefined;
+  /** Set to true when `prerender` was declared in source but ignored (non-literal or re-exported). */
+  prerenderIgnored?: true;
   hasGetPrerenderPaths: boolean;
   warnings: Array<string>;
 }
@@ -113,6 +115,7 @@ export function detectRouteExports(absPath: string, displayPath?: string): Route
 
   const settings = staticExports(program, new Set(['prerender']));
   if (settings.unreadable.has('prerender')) {
+    result.prerenderIgnored = true;
     result.warnings.push(
       `routes: prerender in '${label}' is ignored. Declare it in that file as \`export const prerender = <boolean>\`; re-exported settings and other export forms are not read.`,
     );
@@ -123,10 +126,15 @@ export function detectRouteExports(absPath: string, displayPath?: string): Route
       if (typeof value === 'boolean') {
         result.prerender = value;
       } else {
+        result.prerenderIgnored = true;
         result.warnings.push(
           `routes: prerender in '${label}' is ignored. It must be \`true\` or \`false\`.`,
         );
       }
+    } else if (settings.exportsAll) {
+      result.warnings.push(
+        `routes: '${label}' uses \`export * from\`. Void does not read a prerender export through it, so declare \`export const prerender = true\` in that file.`,
+      );
     }
   }
 

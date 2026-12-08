@@ -525,6 +525,7 @@ export function compileRouteTable(
     );
   }
 
+  const routesDirRelative = relative(options.projectRoot, routesDir) || 'routes';
   compilePrerenderCollector(
     lines,
     scan,
@@ -533,6 +534,7 @@ export function compileRouteTable(
     pageNames,
     pages?.pagesDirRelative,
     routeNames,
+    routesDirRelative,
     prerenderedRoutes,
   );
 
@@ -939,6 +941,7 @@ function compilePrerenderCollector(
   pageNames: (componentId: string) => string,
   pagesDirRelative: string | undefined,
   routeNames: (filePath: string) => string,
+  routesDirRelative: string,
   prerenderedRoutes: ReadonlyArray<RouteDefinition>,
 ): void {
   const staticPaths = scan.pages.pages
@@ -1051,7 +1054,7 @@ function compilePrerenderCollector(
     }
     for (const route of dynamicRoutes) {
       const loaderName = `_load_${routeNames(route.filePath)}`;
-      const file = `routes/${route.filePath}`;
+      const file = [routesDirRelative, route.filePath].filter(Boolean).join('/');
       lines.push(
         `      {`,
         `        const mod = await ${loaderName}();`,

@@ -116,7 +116,11 @@ export async function scanRoutes(
             `routes: '${route.filePath}' sets \`prerender = true\` on a dynamic route without exporting \`getPrerenderPaths()\`, so no URLs will be prerendered.`,
           );
         }
-      } else if (detected.prerender === undefined && hasGetPrerenderPaths) {
+      } else if (
+        detected.prerender === undefined &&
+        !detected.prerenderIgnored &&
+        hasGetPrerenderPaths
+      ) {
         warnings.push(
           `routes: '${route.filePath}' exports \`getPrerenderPaths()\` without \`export const prerender = true\`, so it will not be prerendered.`,
         );

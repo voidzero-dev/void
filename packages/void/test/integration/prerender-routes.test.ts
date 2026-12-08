@@ -384,7 +384,7 @@ export const GET = defineHandler(() => ({ ok: true }));
       await execFileAsync('vp', ['build'], {
         cwd: fixture.root,
         timeout: 120_000,
-        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+        env: { ...process.env, VOID_INSPECTOR_PORT: 'false', VOID_BROWSER_REMOTE: 'never' },
       });
 
       const manifest = JSON.parse(

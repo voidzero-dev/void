@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, it } from 'vite-plus/test';
 import { routeUrl } from '../../src/routes-stub.ts';
-import type { RouteOptions, RoutePath } from '../../src/routes-stub.ts';
+import type { RouteOptions, RouteParams, RoutePath } from '../../src/routes-stub.ts';
 
 declare module 'void/routes' {
   interface RoutePathMap {
@@ -58,5 +58,39 @@ describe('routeUrl types', () => {
     // @ts-expect-error one of the possible routes requires params
     routeUrl(path);
     routeUrl(path, { params: { id: '123' } });
+  });
+});
+
+describe('RouteParams types', () => {
+  it('resolves string param records and excludes unnamed catch-all "*"', () => {
+    expectTypeOf<RouteParams<'/route-types/:id'>>().toEqualTypeOf<{ id: string }>();
+    expectTypeOf<RouteParams<'/route-types/:org/:id'>>().toEqualTypeOf<{
+      org: string;
+      id: string;
+    }>();
+    expectTypeOf<RouteParams<'/route-types/files/:path{.+}'>>().toEqualTypeOf<{
+      path: string;
+    }>();
+    expectTypeOf<RouteParams<'/route-types'>>().toEqualTypeOf<Record<string, never>>();
+    expectTypeOf<RouteParams<'/route-types/files/*'>>().toEqualTypeOf<Record<string, never>>();
+
+    const validSingle: RouteParams<'/route-types/:id'> = { id: 'hello' };
+    const validMulti: RouteParams<'/route-types/:org/:id'> = { org: 'void', id: '42' };
+    expectTypeOf(validSingle.id).toBeString();
+    expectTypeOf(validMulti.org).toBeString();
+  });
+
+  it('rejects invalid keys, missing keys, non-string values, and unknown routes', () => {
+    // @ts-expect-error wrong param name
+    const badName: RouteParams<'/route-types/:id'> = { slug: 'hello' };
+    // @ts-expect-error missing required param
+    const missing: RouteParams<'/route-types/:org/:id'> = { org: 'void' };
+    // @ts-expect-error param values must be strings
+    const badVal: RouteParams<'/route-types/:id'> = { id: 123 };
+    // @ts-expect-error unnamed catch-all "*" is excluded from RouteParams
+    const unnamedStar: RouteParams<'/route-types/files/*'> = { '*': 'a/b' };
+    // @ts-expect-error unknown route pattern
+    type _BadRoute = RouteParams<'/route-types/does-not-exist'>;
+    void [badName, missing, badVal, unnamedStar];
   });
 });

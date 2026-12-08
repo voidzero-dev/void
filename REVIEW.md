@@ -183,7 +183,7 @@ Reviewers should specifically verify these invariants:
 
 1. **Per-route middleware composed via `defineHandler(mw, handler)` is skipped on prerender hits**
    - **Where:** `packages/void/src/runtime/routing/prerender-route.ts:95-122`, `packages/void/src/runtime/handler/index.ts:298-312`, `packages/void/src/runtime/handler/composition.ts:18-61`
-   - **What happens:** `createPrerenderedHttpRouteHandler()` checks `_void/prerendered.json` and returns the cached `ASSETS` response *before* calling `load()`. Any middleware composed into the route export itself (`export const GET = defineHandler(requireAuth, rateLimit, handler)`) never executes on a prerendered path, violating the requirement that route middleware and auth middleware still run on prerendered routes.
+   - **What happens:** `createPrerenderedHttpRouteHandler()` checks `_void/prerendered.json` and returns the cached `ASSETS` response _before_ calling `load()`. Any middleware composed into the route export itself (`export const GET = defineHandler(requireAuth, rateLimit, handler)`) never executes on a prerendered path, violating the requirement that route middleware and auth middleware still run on prerendered routes.
    - **Fix:** When a route matches a prerendered manifest entry, load the route module and inspect `getHandlerComposition(mod[method])`. If composed middleware exist, execute them via `executeComposedHandler(c, composition.middlewares, servePrerenderedAsset)` so middleware still gates/modifies the response while only the leaf handler is bypassed.
 
 2. **Prerendered route bodies and manifest are publicly addressable through static assets**
@@ -193,7 +193,7 @@ Reviewers should specifically verify these invariants:
 
 3. **Trusted deploy parent re-executes `void.config.ts` after the scrubbed build**
    - **Where:** `packages/void/src/cli/deploy-cloudflare-build.ts:254-271`, `packages/void/src/cli/deploy-cloudflare-static.ts:474-504`, `packages/void/src/cli/deploy-managed-full.ts:180-190`, `packages/void/src/prerender.ts:359`, `packages/void/src/config-loader.ts:24-40`
-   - **What happens:** `createCloudflarePrerenderRunner()` calls `readConfig(root)` again inside the credential-bearing parent CLI *after* the untrusted Vite build subprocess ran. `loadTypedVoidConfigFile()` sets `moduleCache: false` and evaluates `void.config.ts` via `jiti` in the parent process, which holds Cloudflare/Void credentials and process env — breaking the credential-isolation boundary if a malicious build plugin modifies `void.config.ts` or runs code on re-import.
+   - **What happens:** `createCloudflarePrerenderRunner()` calls `readConfig(root)` again inside the credential-bearing parent CLI _after_ the untrusted Vite build subprocess ran. `loadTypedVoidConfigFile()` sets `moduleCache: false` and evaluates `void.config.ts` via `jiti` in the parent process, which holds Cloudflare/Void credentials and process env — breaking the credential-isolation boundary if a malicious build plugin modifies `void.config.ts` or runs code on re-import.
    - **Fix:** Pass the already-loaded, validated `voidConfig` object from the parent deploy orchestrator into `prerenderPages()` / `collectPrerenderPaths()` instead of re-evaluating `void.config.ts` post-build.
 
 4. **Void platform token and Access credentials still enter the app Worker isolate during prerendering**
@@ -340,7 +340,6 @@ Method: the main findings were reproduced by building throwaway fixtures in a te
 - **Manifest parsing:** it uses own-property lookup and caches no in-flight promise.
 - **Scope:** framework plugin lists and the cache-warming list are untouched.
 
-
 ---
 
 ## REVIEW-NEON-1
@@ -422,7 +421,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
 ### Critical / Security & Authorization
 
 1. [x] **Per-route middleware composed via `defineHandler(mw, handler)` is skipped on prerender hits**
-   - **Refs:** `REVIEW-ASTRA-1 #1`, `REVIEW-FABLE-1 #6`, `REVIEW-NEON-1 #10` *(spotted behavior, misclassified as a docs-only note)*
+   - **Refs:** `REVIEW-ASTRA-1 #1`, `REVIEW-FABLE-1 #6`, `REVIEW-NEON-1 #10` _(spotted behavior, misclassified as a docs-only note)_
    - **Verified:** Confirmed (`packages/void/src/runtime/routing/prerender-route.ts:95-122`, `packages/void/src/runtime/handler/index.ts:298-312`, `packages/void/src/runtime/handler/composition.ts:18-61`). `createPrerenderedHttpRouteHandler()` returns the cached `ASSETS` response before loading the route module, bypassing per-route auth, rate-limiting, or dynamic CORS middleware (freezing build-time headers) in violation of §4.4.
    - **Fix:** On a manifest hit, load the route module and check `getHandlerComposition(mod[method])`. If composed middleware exist, run `executeComposedHandler(c, composition.middlewares, servePrerenderedAsset)` so middleware execute while only the leaf handler is bypassed.
 
@@ -433,11 +432,11 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
 
 3. [x] **Trusted deploy parent CLI re-executes `void.config.ts` via `jiti` after the untrusted build subprocess**
    - **Refs:** `REVIEW-ASTRA-1 #3`
-   - **Verified:** Confirmed (`packages/void/src/prerender.ts:359`, `packages/void/src/config-loader.ts:29-35`, `packages/void/src/cli/deploy-cloudflare-build.ts:262-271`, `packages/void/src/cli/deploy-cloudflare-static.ts:489-498`, `packages/void/src/cli/deploy-managed-full.ts:180-190,353-365`). `createCloudflarePrerenderRunner()` calls `readConfig(root)` (`moduleCache: false`) inside the credential-bearing parent process *after* arbitrary Vite build plugins ran, breaking Invariant #3 if build code modifies `void.config.ts`.
+   - **Verified:** Confirmed (`packages/void/src/prerender.ts:359`, `packages/void/src/config-loader.ts:29-35`, `packages/void/src/cli/deploy-cloudflare-build.ts:262-271`, `packages/void/src/cli/deploy-cloudflare-static.ts:489-498`, `packages/void/src/cli/deploy-managed-full.ts:180-190,353-365`). `createCloudflarePrerenderRunner()` calls `readConfig(root)` (`moduleCache: false`) inside the credential-bearing parent process _after_ arbitrary Vite build plugins ran, breaking Invariant #3 if build code modifies `void.config.ts`.
    - **Fix:** Pass the already-loaded, validated `voidConfig` from the deploy orchestrator into `prerenderPages()` / `collectPrerenderPaths()` instead of re-reading `void.config.ts` post-build.
 
 4. [x] **Void platform tokens and Access credentials still enter the Miniflare app Worker isolate during prerendering (and on Cloudflare deploys with stale `.void/project.json`)**
-   - **Refs:** `REVIEW-ASTRA-1 #4`, `REVIEW-NEON-1 #2` *(note: `REVIEW-FABLE-1` falsely marked credential isolation as "Checked and fine")*
+   - **Refs:** `REVIEW-ASTRA-1 #4`, `REVIEW-NEON-1 #2` _(note: `REVIEW-FABLE-1` falsely marked credential isolation as "Checked and fine")_
    - **Verified:** Confirmed (`packages/void/src/prerender.ts:170-188,371-399,430-438`). Even though Browser Run runs on the Node host via `BrowserRunShim`, `createCloudflarePrerenderRunner()` injects `__VOID_TOKEN` (including the full platform login token from `getToken(root)` on standalone linked builds) and `__VOID_ACCESS_CREDENTIALS` into the app Worker's Miniflare `bindings`, where user code can read them via `cloudflare:workers` `env`. Moreover, when `.void/project.json` retains a prior Void `projectId`, direct Cloudflare deploys (`options.cloudflareBrowser`) still fall through to `readProjectIdField(root)` → `getToken(root)` → `ensurePlatformProxyAccess()`, leaking Void credentials or failing when the Void connection is absent.
    - **Fix:** Never read Void credentials when targeting Cloudflare (`options.cloudflareBrowser` or saved `platform === 'cloudflare'` without explicit `options.voidToken`), and omit `__VOID_TOKEN`/`__VOID_PROJECT_ID`/`__VOID_PROXY_URL`/`__VOID_ACCESS_CREDENTIALS` from app Worker bindings unless `remoteMode` (or remote D1/KV/R2/AI) requires them.
 
@@ -551,7 +550,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Fix:** Deduplicate digest writes in `renderPrerenderRoutes()` and use `writeFileAtomic` (`binPath` before `metaPath`) in `PrerenderBrowserCache`.
 
 26. [x] **Browser Run backend is resolved eagerly in `createCloudflarePrerenderRunner` (including during `collectPrerenderPaths()` and builds that never invoke Browser Run)**
-    - **Refs:** `REVIEW-FABLE-1 #10`, `REVIEW-NEON-1 #2` *(specifically for `collectPrerenderPaths()`)*
+    - **Refs:** `REVIEW-FABLE-1 #10`, `REVIEW-NEON-1 #2` _(specifically for `collectPrerenderPaths()`)_
     - **Verified:** Confirmed (`packages/void/src/prerender.ts:472-526,578-587`). Any runner startup on an app with a `BROWSER` binding spawns `cf auth token` or prints the local-Chromium fallback warning up front — even during path-only `collectPrerenderPaths()` or when prerendered routes/pages never call `BROWSER`.
     - **Fix:** Skip Browser Run shim/backend setup during `collectPrerenderPaths()`, and resolve the remote Browser Run backend lazily on first `quickAction` (or defer warnings until actually invoked).
 
@@ -581,23 +580,23 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Partially confirmed (`packages/void/src/prerender-browser-bridge.ts:86,286-287`). Cross-checking against Cloudflare's current Browser Run docs and installed `cf` v1.0.0-rc.7 confirms:
       - Cloudflare's current API token permission label is **`Browser Run - Edit`** (formerly `Browser Rendering: Edit`) — update the 403 hint to name the current label (or both).
       - All coverage is mocked; a live Cloudflare smoke check has not been verified.
-      - *(Nuance on the other two concerns in `REVIEW-FABLE-1 #14`: installed `cf` v1.0.0-rc.7 itself calls `/accounts/{id}/browser-rendering/{action}` and requests `browser:read,browser:write` in its default OAuth scopes, so those two paths match `cf` — though older adopted OAuth sessions may still lack the scope.)*
+      - _(Nuance on the other two concerns in `REVIEW-FABLE-1 #14`: installed `cf` v1.0.0-rc.7 itself calls `/accounts/{id}/browser-rendering/{action}` and requests `browser:read,browser:write` in its default OAuth scopes, so those two paths match `cf` — though older adopted OAuth sessions may still lack the scope.)_
 
 32. [x] **Failing prerendered routes in `output: "static"` are reported as `"N page(s) failed to prerender"`**
     - **Refs:** `REVIEW-ASTRA-1 (Minor)`, `REVIEW-FABLE-1 #18`, `REVIEW-NEON-1 #10`
     - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:79`, `packages/void/src/cli/deploy-cloudflare-build.ts:275`, `packages/void/src/cli/deploy-cloudflare-static.ts:502`, `packages/void/src/cli/deploy-managed-full.ts:195`). Passing `isStatic ? 'page' : 'route'` (or hardcoded `'page'`) mislabels route failures in `output: "static"` apps.
     - **Fix:** Pass `'path'` when both pages and routes ran, or assert page and route failures separately with `'page'` / `'route'`.
 
-33. [ ] **Duplicate scanner warning when `prerender` is non-literal/re-exported alongside `getPrerenderPaths()`**
+33. [x] **Duplicate scanner warning when `prerender` is non-literal/re-exported alongside `getPrerenderPaths()`**
     - **Refs:** `REVIEW-NEON-1 #10`
     - **Verified:** Confirmed (`packages/void/src/router/scan.ts:114-118`, `packages/void/src/router/detect-exports.ts:115-130`). Both the ignored-`prerender` warning and the "exports `getPrerenderPaths()` without `export const prerender = true`" warning fire for the same file.
     - **Fix:** Suppress the missing-`prerender` warning when `detected.warnings` already reported an invalid/unreadable `prerender` export.
 
-34. [ ] **`detectRouteExports()` does not warn on `export * from '...'` (`settings.exportsAll`), unlike `pages/scan.ts`**
+34. [x] **`detectRouteExports()` does not warn on `export * from '...'` (`settings.exportsAll`), unlike `pages/scan.ts`**
     - **Refs:** `REVIEW-ASTRA-1 (Minor)`
-    - **Verified:** Confirmed (`packages/void/src/router/detect-exports.ts:114-131` vs `packages/void/src/pages/scan.ts:153-160`). *(Nuance: warning unconditionally on `export * from` in every route file could produce false-positive noise for ordinary routes not intending to prerender; only warn if `hasGetPrerenderPaths` is present or handle carefully.)*
+    - **Verified:** Confirmed (`packages/void/src/router/detect-exports.ts:114-131` vs `packages/void/src/pages/scan.ts:153-160`). _(Nuance: warning unconditionally on `export * from` in every route file could produce false-positive noise for ordinary routes not intending to prerender; only warn if `hasGetPrerenderPaths` is present or handle carefully.)_
 
-35. [ ] **`compile.ts:1026` hardcodes `` `routes/${route.filePath}` `` in `buildPrerenderPath` error labels instead of configured `routesDir`**
+35. [x] **`compile.ts:1026` hardcodes `` `routes/${route.filePath}` `` in `buildPrerenderPath` error labels instead of configured `routesDir`**
     - **Refs:** `REVIEW-NEON-1 #10`
     - **Verified:** Confirmed (`packages/void/src/router/compile.ts:1026` vs `pagesDirRelative` on line 986).
     - **Fix:** Compute the relative `routesDir` path like `pagesDirRelative`.
@@ -606,15 +605,15 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Refs:** `REVIEW-FABLE-1 #18`
     - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:108-115`, `packages/void/src/cli/deploy-cloudflare-build.ts:277-281`, `packages/void/src/cli/deploy-managed-full.ts:284-291`, `packages/void/src/cli/deploy-cloudflare-static.ts:285`). `cpSync(clientDir, assets, { recursive: true })` re-copies all of `dist/client` just to add `_void/prerendered*` (could copy only the newly written paths); and adding even a single prerendered route (e.g. `routes/sitemap.xml.ts`) sets `hasRoutes = true`, moving a static Pages site off the Worker-less static deploy path (an architectural consequence of serving prerendered routes via manifest + Worker header replay).
 
-37. [ ] **Documentation and agent skill gaps (`SKILL.md` not updated; docs omit build-time local bindings behavior)**
+37. [x] **Documentation and agent skill gaps (`SKILL.md` not updated; docs omit build-time local bindings behavior)**
     - **Refs:** `REVIEW-FABLE-1 #15`
     - **Verified:** Confirmed (`packages/void/skills/void/` has no mention of route prerendering, `browser.remote`, or `RouteParams`; `docs/guide/edge/prerendering.md` omits that build-time route renders run against local bindings by default unless `remote: true` / `VOID_REMOTE=1` is set).
 
-38. [ ] **Broken/flaky existing tests: tautological throttle assertion and ambient Cloudflare credentials in integration test**
+38. [x] **Broken/flaky existing tests: tautological throttle assertion and ambient Cloudflare credentials in integration test**
     - **Refs:** `REVIEW-FABLE-1 #16`
-    - **Verified:** Confirmed (`packages/void/test/unit/prerender-routes.test.ts:334-366` sets `concurrency: 4` and asserts `expect(maxActiveAfterThrottle).toBeLessThanOrEqual(4)`, which can never fail; `packages/void/test/integration/prerender-routes.test.ts:334-342` builds `playground/prerender` inheriting `process.env` without pinning `VOID_BROWSER_REMOTE: 'never'`, risking live Cloudflare calls when ambient creds exist). *(Nuance: the no-flagged-routes test at line 309 does not start Browser Run, so only the `playground/prerender` test is affected by ambient credentials.)*
+    - **Verified:** Confirmed (`packages/void/test/unit/prerender-routes.test.ts:334-366` sets `concurrency: 4` and asserts `expect(maxActiveAfterThrottle).toBeLessThanOrEqual(4)`, which can never fail; `packages/void/test/integration/prerender-routes.test.ts:334-342` builds `playground/prerender` inheriting `process.env` without pinning `VOID_BROWSER_REMOTE: 'never'`, risking live Cloudflare calls when ambient creds exist). _(Nuance: the no-flagged-routes test at line 309 does not start Browser Run, so only the `playground/prerender` test is affected by ambient credentials.)_
 
-39. [ ] **Missing regression and compile-time type-test coverage**
+39. [x] **Missing regression and compile-time type-test coverage**
     - **Refs:** `REVIEW-ASTRA-1 (Minor)`, `REVIEW-FABLE-1 #16`, `REVIEW-NEON-1 (Test Coverage Gaps)`
     - **Verified:** Confirmed across `packages/void/test/`. Key missing coverage:
       - Real `expectTypeOf` / `@ts-expect-error` compile-time tests for `RouteParams<P>` (only `.d.ts` substring checks exist today).

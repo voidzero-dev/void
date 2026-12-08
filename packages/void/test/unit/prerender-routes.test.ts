@@ -3,8 +3,10 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { analyzeApplication } from '../../src/application-routing.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
+import { readConfig } from '../../src/config.ts';
 import { prerenderPlugin } from '../../src/plugin-prerender.ts';
 import {
   assertNoPrerenderFailures,
@@ -488,34 +490,49 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
     const clientDir = join(TMP, 'client-throttle');
     const throttle = createPrerenderThrottleController();
     let active = 0;
-    let maxActiveAfterThrottle = 0;
+    let peakInitialWave = 0;
+    let wave2Active = 0;
+    let startedInWave2 = 0;
+    let peakWave2Active = 0;
+    let startedCount = 0;
 
     const result = await renderPrerenderRoutes(
-      ['/1', '/2', '/3', '/4', '/5', '/6'],
+      ['/1', '/2', '/3', '/4', '/5', '/6', '/7', '/8'],
       clientDir,
       async (path) => {
+        const order = startedCount++;
+        const isWave2 = order >= 4;
         active++;
-        if (throttle.throttled) {
-          maxActiveAfterThrottle = Math.max(maxActiveAfterThrottle, active);
-        }
-        if (path === '/1') {
-          throttle.throttleToSerial();
+        if (isWave2) {
+          startedInWave2++;
+          wave2Active++;
+          peakWave2Active = Math.max(peakWave2Active, wave2Active);
+        } else {
+          peakInitialWave = Math.max(peakInitialWave, active);
+          if (peakInitialWave >= 2 && !throttle.throttled) {
+            throttle.throttleToSerial();
+          }
         }
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 10);
         });
         active--;
+        if (isWave2) {
+          wave2Active--;
+        }
         return new Response(path);
       },
       undefined,
       { concurrency: 4, throttle },
     );
 
-    expect(result.rendered).toHaveLength(6);
+    expect(result.rendered).toHaveLength(8);
     expect(result.failed).toEqual([]);
     // Wait until workers 1..3 exit after their first in-flight task, then only worker 0 runs
     expect(throttle.throttled).toBe(true);
-    expect(maxActiveAfterThrottle).toBeLessThanOrEqual(4);
+    expect(peakInitialWave).toBeGreaterThan(1);
+    expect(startedInWave2).toBe(4);
+    expect(peakWave2Active).toBe(1);
   });
 
   it('round-trips both paths and routes through prerenderPathsResponse', async () => {
@@ -987,5 +1004,198 @@ export default {
     }
     expect(existsSync(join(nodeClientDir, '__void', 'prerendered.json'))).toBe(false);
     expect(existsSync(join(nodeClientDir, '__void', 'prerendered', 'stale'))).toBe(false);
+  });
+
+  it('emits accurate scanner warnings without duplicates and warns on export * from', async () => {
+    const root = join(TMP, 'scanner-warnings');
+    const routesDir = join(root, 'routes');
+    mkdirSync(routesDir, { recursive: true });
+    // #33: invalid prerender alongside getPrerenderPaths() should warn once, not twice
+    writeFileSync(
+      join(routesDir, 'invalid.ts'),
+      `export const prerender = Boolean(1);\nexport function getPrerenderPaths() { return []; }\nexport const GET = () => 'ok';\n`,
+    );
+    // #34B: export * from should warn
+    writeFileSync(
+      join(routesDir, 'wildcard.ts'),
+      `export * from './shared.ts';\nexport const GET = () => 'ok';\n`,
+    );
+    // prerender = true without GET
+    writeFileSync(
+      join(routesDir, 'post-only.ts'),
+      `export const prerender = true;\nexport const POST = () => 'ok';\n`,
+    );
+    // dynamic prerender = true without getPrerenderPaths
+    mkdirSync(join(routesDir, 'items'), { recursive: true });
+    writeFileSync(
+      join(routesDir, 'items', '[id].ts'),
+      `export const prerender = true;\nexport const GET = () => 'ok';\n`,
+    );
+    // unnamed catch-all with prerender = true
+    mkdirSync(join(routesDir, 'files'), { recursive: true });
+    writeFileSync(
+      join(routesDir, 'files', '[...].ts'),
+      `export const prerender = true;\nexport const GET = () => 'ok';\n`,
+    );
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { scan } = await analyzeApplication(root, { config: readConfig(root) });
+      expect(scan.routes.find((r) => r.filePath === 'files/[...].ts')?.prerender).toBe(true);
+      const messages = logSpy.mock.calls.map((args) => args.map(String).join(' '));
+      const invalidWarnings = messages.filter((m) => m.includes('invalid.ts'));
+      expect(invalidWarnings).toHaveLength(1);
+      expect(invalidWarnings[0]).toContain('is ignored');
+      expect(messages.some((m) => m.includes('wildcard.ts') && m.includes('export * from'))).toBe(
+        true,
+      );
+      expect(
+        messages.some((m) => m.includes('post-only.ts') && m.includes('without a `GET`')),
+      ).toBe(true);
+      expect(
+        messages.some(
+          (m) =>
+            m.includes('items/[id].ts') && m.includes('without exporting `getPrerenderPaths()`'),
+        ),
+      ).toBe(true);
+      expect(
+        messages.some((m) => m.includes('files/[...].ts') && m.includes('unnamed catch-all')),
+      ).toBe(true);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('uses configured routesDir relative path in buildPrerenderPath labels and preserves trailingSlash routes', () => {
+    const baseOptions: CompileOptions = {
+      runtimeEnvPath: '/resolved/env.mjs',
+      projectRoot: '/project',
+      homeDir: '/home/test',
+      webSocketRuntimePath: '/resolved/ws.mjs',
+      reactRefresh: false,
+      auth: null,
+      trailingSlash: true,
+    };
+    const flaggedRoute: RouteDefinition = {
+      pattern: '/og/:slug',
+      methods: ['GET'],
+      params: ['slug'],
+      catchAll: false,
+      env: null,
+      filePath: 'og/[slug].ts',
+      prerender: true,
+      hasGetPrerenderPaths: true,
+    };
+
+    const compiled = compileRouteTable(
+      {
+        routes: [flaggedRoute],
+        middleware: [],
+        jobs: [],
+        queues: [],
+        pages: { pages: [], layouts: [], namedLayouts: [] },
+      },
+      '/project/src/routes',
+      '/project/src/middleware',
+      '/project/src/crons',
+      '/project/src/queues',
+      null,
+      baseOptions,
+    );
+    expect(compiled).toContain('"src/routes/og/[slug].ts"');
+    expect(compiled).not.toContain('"routes/og/[slug].ts"');
+    expect(compiled).toContain('routes: [...new Set(routes)]');
+  });
+
+  it('handles malformed manifest, prototype keys, failed manifest reload, and global middleware + headers on prerender hits', async () => {
+    // 1. Malformed manifest does not crash and falls back to live handler
+    const malformedAssets = vi.fn(async () => new Response('{not-json', { status: 200 }));
+    const liveLeaf = vi.fn(() => new Response('live-fallback'));
+    const appMalformed = new Hono<{ Bindings: RuntimeEnvironment }>();
+    appMalformed.get(
+      '/feed.xml',
+      createPrerenderedHttpRouteHandler(
+        async () => ({ GET: liveLeaf }),
+        'GET',
+        createPrerenderedRouteManifestLoader(),
+      ),
+    );
+    const malformedRes = await appMalformed.fetch(new Request('http://localhost/feed.xml'), {
+      ASSETS: { fetch: malformedAssets },
+    });
+    expect(malformedRes.status).toBe(200);
+    expect(await malformedRes.text()).toBe('live-fallback');
+
+    // 2. Prototype keys (__proto__, constructor, toString) never match inherited Object properties
+    const protoAssets = vi.fn(
+      async () =>
+        new Response(
+          '{"/ok":{"file":"__void/prerendered/ok","headers":[]},"__proto__":{"file":"bad","headers":[]}}',
+          {
+            status: 200,
+          },
+        ),
+    );
+    const protoLeaf = defineHandler((c) => c.text(`live:${new URL(c.req.url).pathname}`));
+    const appProto = new Hono<{ Bindings: RuntimeEnvironment }>();
+    appProto.get(
+      '/:key',
+      createPrerenderedHttpRouteHandler(
+        async () => ({ GET: protoLeaf }),
+        'GET',
+        createPrerenderedRouteManifestLoader(),
+      ),
+    );
+    const ctorRes = await appProto.fetch(new Request('http://localhost/constructor'), {
+      ASSETS: { fetch: protoAssets },
+    });
+    expect(await ctorRes.text()).toBe('live:/constructor');
+
+    // 3. Transient manifest failure (500) is NOT cached so a subsequent healthy ASSETS call succeeds
+    let healthy = false;
+    const flakyAssets = vi.fn(async (req: Request) => {
+      const p = new URL(req.url).pathname;
+      if (p === '/__void/prerendered.json') {
+        if (!healthy) {
+          return new Response('boom', { status: 500 });
+        }
+        return Response.json({
+          '/card': { file: '__void/prerendered/card1', headers: [['x-source', 'prerendered']] },
+        });
+      }
+      if (p === '/__void/prerendered/card1') {
+        return new Response('cached-body', { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+    const flakyLeaf = vi.fn(() => new Response('live-card'));
+    const appFlaky = new Hono<{ Bindings: RuntimeEnvironment }>();
+    // Global middleware + response header rule
+    appFlaky.use('*', async (c, next) => {
+      await next();
+      c.header('x-global-mw', 'ran');
+    });
+    appFlaky.get(
+      '/card',
+      createPrerenderedHttpRouteHandler(
+        async () => ({ GET: flakyLeaf }),
+        'GET',
+        createPrerenderedRouteManifestLoader(),
+      ),
+    );
+
+    const first = await appFlaky.fetch(new Request('http://localhost/card'), {
+      ASSETS: { fetch: flakyAssets },
+    });
+    expect(await first.text()).toBe('live-card');
+    expect(first.headers.get('x-global-mw')).toBe('ran');
+
+    healthy = true;
+    const second = await appFlaky.fetch(new Request('http://localhost/card'), {
+      ASSETS: { fetch: flakyAssets },
+    });
+    expect(await second.text()).toBe('cached-body');
+    expect(second.headers.get('x-source')).toBe('prerendered');
+    expect(second.headers.get('x-global-mw')).toBe('ran');
   });
 });
