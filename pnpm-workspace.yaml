@@ -32,8 +32,8 @@ allowBuilds:
 
 catalog:
   '@cloudflare/oxlint-config': 0.2.0
-  '@cloudflare/workers-types': ^5.20261203.1
-  '@cloudflare/workers-utils': ^0.62.0
+  '@cloudflare/workers-types': ^5.20261207.1
+  '@cloudflare/workers-utils': ^0.63.0
   '@pierre/highlights': ^0.6.0
   '@types/node': ^26.6.11
   '@voidzero-dev/vite-plus-prompts': 1.9.0
@@ -45,25 +45,25 @@ catalog:
   svelte2tsx: ^0.7.64
   vite: npm:@voidzero-dev/vite-plus-core@8.4.0
   vite-plus: 1.9.0
-  wrangler: ^4.171.1
-  cf: 1.0.0-rc.9
+  wrangler: ^4.172.0
+  cf: 1.0.0
   oauth4webapi: ^3.8.9
-  '@astryxdesign/core': 0.7.19
-  '@astryxdesign/theme-neutral': 0.7.19
+  '@astryxdesign/core': 0.7.20
+  '@astryxdesign/theme-neutral': 0.7.20
   '@stylexjs/stylex': 0.19.2
   '@angular/build': ^22.3.0
   '@astrojs/cloudflare': ^14.4.10
-  '@cloudflare/autoconfig': ^0.17.0
-  '@cloudflare/build-output-utils': 1.0.0-rc.9
-  '@cloudflare/config': 1.0.0-rc.8
-  '@cloudflare/vite-plugin': 2.0.0-rc.10
-  '@cloudflare/workers-auth': ^0.19.4
+  '@cloudflare/autoconfig': ^0.18.0
+  '@cloudflare/build-output-utils': 1.0.0
+  '@cloudflare/config': 1.0.0
+  '@cloudflare/vite-plugin': 2.0.0
+  '@cloudflare/workers-auth': ^0.19.5
   '@nkzw/fate': 2.3.2
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41
   astro: ^7.4.14
   magic-string: ^1.4.5
-  miniflare: 5.20261203.0-beta
+  miniflare: 5.20261207.0
   nuxt: ^4.7.1
   playwright: ^1.65.2
   postal-mime: ^4.2.1
@@ -72,7 +72,7 @@ catalog:
   rolldown: ^1.4.0
   solid-js: ^1.9.20
   svelte: ^5.60.2
-  shiki: ^4.6.0
+  shiki: ^4.6.1
   '@analogjs/content': ^2.9.8
   '@analogjs/platform': ^2.9.8
   '@analogjs/router': ^2.9.8
@@ -88,17 +88,17 @@ catalog:
   '@electric-sql/pglite': 0.5.17
   # Adapter 9 changes the build output layout used by Void's SvelteKit preset.
   '@sveltejs/adapter-cloudflare': ^8.0.4
-  '@sveltejs/kit': ^3.5.0
+  '@sveltejs/kit': ^3.5.2
   '@tanstack/react-router': ^1.171.0
   '@tanstack/react-start': ^1.170.1
   '@tanstack/solid-router': ^1.170.44
   '@tanstack/solid-start': ^1.170.1
-  better-auth: ^1.7.29
+  better-auth: ^1.7.30
   lucide-react: 1.88.0
   react: ^19.3.1
   react-dom: ^19.3.1
   react-server-dom-webpack: 19.3.1
-  vinext: 1.4.7
+  vinext: 1.4.8
   vitepress-plugin-group-icons: ^1.8.2
   vitepress-plugin-llms: ^1.15.0
   '@cloudflare/sandbox': ^1.0.3
@@ -119,7 +119,7 @@ catalog:
   '@hono/node-server': ^2.1.11
   markdown-exit: ^2.1.3
   markdown-it-anchor: ^10.1.0
-  minimatch: ^11.0.10
+  minimatch: ^11.0.11
   vue: ^3.5.47
   ci-info: ^4.5.0
   '@vitejs/plugin-vue': ^6.1.1
@@ -130,8 +130,8 @@ catalogs:
   angular:
     typescript: 6.0.3
   platform:
-    '@cloudflare/workers-types': ^5.20261203.1
-    wrangler: ^4.171.1
+    '@cloudflare/workers-types': ^5.20261207.1
+    wrangler: ^4.172.0
   sveltekit:
     typescript: 6.0.3
 
@@ -237,3 +237,20 @@ minimumReleaseAgeExclude:
   - oxfmt@0.81.0
   - oxlint@1.96.0
   - tsrs@7.1.0-beta.tsrs7
+  # Exact releases selected for the cf 1.0 dependency update.
+  - '@babel/*@7.29.18 || 8.1.6'
+  - '@noble/ciphers@2.5.0'
+  - '@rollup/rollup-*@4.70.1'
+  - '@sveltejs/kit@3.5.2'
+  - '@trpc/client@11.36.8'
+  - '@trpc/server@11.36.8'
+  - baseline-browser-mapping@2.11.43
+  - electron-to-chromium@1.5.503
+  - form-data@4.0.7
+  - glob@14.0.9
+  - minimatch@11.0.12
+  - minimizer-webpack-plugin@5.16.0
+  - rollup@4.70.1
+  - seroval@1.9.0
+  - seroval-plugins@1.9.0
+  - yargs@18.2.1

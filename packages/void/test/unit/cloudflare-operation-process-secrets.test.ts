@@ -16,10 +16,9 @@ import {
 
 type CfReply = { status: number; stdout?: string; stderr?: string };
 type ApiReply = { status: number; body: unknown };
-type CfCall = { label: string; file?: string };
+type CfCall = { label: string };
 
-// Replaces cf with replies scripted by command prefix, served in call order. Each call is logged
-// with the contents of its `--file` argument, which cf would read before the scratch file goes.
+// Replaces cf with replies scripted by command prefix, served in call order.
 const SCRIPTED_CF = `import child from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -29,10 +28,9 @@ child.spawnSync = (binary, args, options) => {
     return originalSpawnSync(binary, args, options);
   }
   const label = args.slice(1).join(' ');
-  const fileIndex = args.indexOf('--file');
   const log = process.env.VOID_TEST_CALL_LOG;
   const calls = existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : [];
-  calls.push({ label, ...(fileIndex >= 0 ? { file: readFileSync(args[fileIndex + 1], 'utf8') } : {}) });
+  calls.push({ label });
   writeFileSync(log, JSON.stringify(calls));
   const script = JSON.parse(readFileSync(process.env.VOID_TEST_CF_SCRIPT, 'utf8'));
   const prefix = Object.keys(script).find((key) => label.startsWith(key));
@@ -50,7 +48,7 @@ syncBuiltinESMExports();
 async function runSecretScenario(options: {
   operation: CloudflareOperation;
   input: string;
-  cf: Record<string, Array<CfReply>>;
+  cf?: Record<string, Array<CfReply>>;
   api?: (method: string, path: string) => ApiReply;
   env?: NodeJS.ProcessEnv;
 }) {
@@ -77,8 +75,10 @@ async function runSecretScenario(options: {
   const callLog = join(directory, 'cf-calls.json');
   const script = join(directory, 'cf-script.json');
   writeFileSync(config, JSON.stringify({ name: 'my-worker', account_id: 'test-account' }));
-  writeFileSync(script, JSON.stringify(options.cf));
-  writeFileSync(preload, SCRIPTED_CF);
+  if (options.cf) {
+    writeFileSync(script, JSON.stringify(options.cf));
+    writeFileSync(preload, SCRIPTED_CF);
+  }
   const child = await runOperation(
     directory,
     { ...options.operation, configPath: config },
@@ -88,7 +88,7 @@ async function runSecretScenario(options: {
       VOID_TEST_CF_SCRIPT: script,
       ...options.env,
     },
-    preload,
+    options.cf ? preload : undefined,
     options.input,
   );
   const cfCalls: Array<CfCall> = existsSync(callLog)
@@ -131,23 +131,45 @@ function workersApi(replies: { create: ApiReply; upload?: ApiReply }) {
   };
 }
 
-it('wraps Workers secrets bulk payload in a secrets object', async () => {
-  const { result, cfCalls } = await runSecretScenario({
-    operation: bulkOperation,
-    input: JSON.stringify({ ONE: 'first', TWO: 'second' }),
-    cf: { 'workers secrets bulk': [ok] },
+it.each([
+  ['  first\nsecond\n\n', '  first\nsecond\n'],
+  ['', ''],
+])('sends the exact single-secret value through installed cf (input %j)', async (input, text) => {
+  const { result, apiCalls } = await runSecretScenario({
+    operation: putOperation,
+    input,
+    api: () => success,
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(cfCalls).toHaveLength(1);
-  expect(cfCalls[0].label).toMatch(
-    /^workers secrets bulk --worker my-worker --file \S+body\.json$/,
-  );
-  expect(JSON.parse(cfCalls[0].file!)).toEqual({
-    secrets: {
-      ONE: { type: 'secret_text', text: 'first' },
-      TWO: { type: 'secret_text', text: 'second' },
+  expect(apiCalls).toEqual([
+    {
+      method: 'PUT',
+      path: '/workers/scripts/my-worker/secrets',
+      body: { name: 'S1', type: 'secret_text', text },
     },
+  ]);
+});
+
+it('sends the bulk secret file as a merge patch through installed cf', async () => {
+  const { result, apiCalls, apiHeaders } = await runSecretScenario({
+    operation: bulkOperation,
+    input: JSON.stringify({ ONE: 'first', TWO: 'second' }),
+    api: () => success,
   });
+  expect(result.status, result.stderr).toBe(0);
+  expect(apiCalls).toEqual([
+    {
+      method: 'PATCH',
+      path: '/workers/scripts/my-worker/secrets-bulk',
+      body: {
+        secrets: {
+          ONE: { type: 'secret_text', text: 'first' },
+          TWO: { type: 'secret_text', text: 'second' },
+        },
+      },
+    },
+  ]);
+  expect(apiHeaders[0]['content-type']).toBe('application/merge-patch+json');
 });
 
 const isUpload = (call: { method: string; path: string }) =>
@@ -220,7 +242,7 @@ it('fails with the recovery steps for bulk secrets on a Worker without a deploym
   const { result, apiCalls } = await runSecretScenario({
     operation: bulkOperation,
     input: JSON.stringify({ ONE: 'first' }),
-    cf: { 'workers secrets bulk': [missing, missing] },
+    cf: { 'workers secrets bulk-edit': [missing, missing] },
     api: workersApi({ create: exists, upload: success }),
   });
   expect(result.status).toBe(1);
@@ -279,7 +301,7 @@ it('returns a non-zero status when the placeholder deploy fails after Worker 100
   const { result, apiCalls } = await runSecretScenario({
     operation: bulkOperation,
     input: JSON.stringify({ ONE: 'first' }),
-    cf: { 'workers secrets bulk': [missing] },
+    cf: { 'workers secrets bulk-edit': [missing] },
     api: workersApi({
       create: success,
       upload: {
@@ -301,7 +323,7 @@ it('deploys every bulk secret with the placeholder', async () => {
   const { result, apiCalls } = await runSecretScenario({
     operation: bulkOperation,
     input: JSON.stringify({ ONE: 'first', TWO: 'second' }),
-    cf: { 'workers secrets bulk': [missing] },
+    cf: { 'workers secrets bulk-edit': [missing] },
     api: workersApi({ create: success, upload: success }),
   });
   expect(result.status, result.stderr).toBe(0);
@@ -315,11 +337,13 @@ it('sets bulk secrets on a Worker deployed after the 10007 without deploying the
   const { result, cfCalls, apiCalls } = await runSecretScenario({
     operation: bulkOperation,
     input: JSON.stringify({ ONE: 'first' }),
-    cf: { 'workers secrets bulk': [missing, ok] },
+    cf: { 'workers secrets bulk-edit': [missing, ok] },
     api: workersApi({ create: exists }),
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(cfCalls.filter((call) => call.label.startsWith('workers secrets bulk'))).toHaveLength(2);
+  expect(cfCalls.filter((call) => call.label.startsWith('workers secrets bulk-edit'))).toHaveLength(
+    2,
+  );
   expect(apiCalls.some(isUpload)).toBe(false);
 });
 

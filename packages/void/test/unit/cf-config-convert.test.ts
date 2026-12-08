@@ -16,7 +16,7 @@ async function reference(raw: Record<string, unknown>, mode = 'production') {
     writeFileSync(configPath, JSON.stringify(raw));
     writeFileSync(
       join(dir, 'package.json'),
-      JSON.stringify({ dependencies: { cf: '1.0.0', '@cloudflare/vite-plugin': '^2.0.0-rc.0' } }),
+      JSON.stringify({ dependencies: { cf: '1.0.0', '@cloudflare/vite-plugin': '^2.0.0' } }),
     );
     const settings = await migrateWranglerConfig(configPath, { force: true });
     const build = await migrateBundler(configPath, {
