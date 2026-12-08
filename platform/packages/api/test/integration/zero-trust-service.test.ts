@@ -999,7 +999,7 @@ describe('project Zero Trust reconciliation', () => {
       expect(cloudflare.applications.has('external-health')).toBe(true);
     });
 
-    it('prepares first-domain health override before publishing PLATFORM_APPLICATION_KEY', async () => {
+    it('prepares first-domain health override without adding *.new-domain and persists wildcardApplication before publishing PLATFORM_APPLICATION_KEY', async () => {
       const cloudflare = accessApi();
       vi.stubGlobal('fetch', cloudflare.fetcher);
       const workersDevEnv = {
@@ -1012,31 +1012,46 @@ describe('project Zero Trust reconciliation', () => {
           workersDev: { subdomain: 'team', installationId: 'installation-test' },
         }),
       } as unknown as ApiEnv['Bindings'];
-
-      await configurePlatformZeroTrust(workersDevEnv, env.db, {
-        ...PROTECTED_CONFIGURATION,
-        healthAccessMode: 'public-path-override',
-      });
-      const prepared = await preparePlatformDomainHealth(workersDevEnv, env.db, {
+      const target = {
         baseDomain: 'apps.example.com',
         zoneName: 'example.com',
         zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         dedicatedZone: false,
         workersDev: { subdomain: 'team', installationId: 'installation-test' },
+      };
+
+      // Returns { prepared: false } when Project Zero Trust is not enabled yet.
+      expect(await preparePlatformDomainHealth(workersDevEnv, env.db, target)).toEqual({
+        prepared: false,
       });
-      expect(prepared).toEqual({ prepared: true });
+
+      await configurePlatformZeroTrust(workersDevEnv, env.db, {
+        ...PROTECTED_CONFIGURATION,
+        healthAccessMode: 'public-path-override',
+      });
+      const prepared = await preparePlatformDomainHealth(workersDevEnv, env.db, target);
+      expect(prepared).toEqual({ prepared: true, healthAccessMode: 'public-path-override' });
       expect(await env.ROUTING.get('__void/platform/application/v1')).toBeNull();
       const [wildcard] = [...cloudflare.applications.values()];
-      expect(wildcard.destinations).toEqual(
-        expect.arrayContaining([
-          { type: 'public', uri: '*.apps.example.com' },
-          {
-            type: 'public',
-            uri: 'void-platform-health.apps.example.com',
-            overrides: [{ behavior: 'public', path_pattern: '/health' }],
-          },
-        ]),
+      expect(wildcard.destinations).toEqual([
+        { type: 'public', uri: 'void-llation-test-*.team.workers.dev' },
+        {
+          type: 'public',
+          uri: 'void-test-dispatch.team.workers.dev',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ]);
+      // Saved configuration must reflect the updated wildcard destinations.
+      const saved = await readZeroTrustConfigurationStrict(env.db);
+      expect(saved?.wildcardApplication?.destinations).toContain(
+        'void-platform-health.apps.example.com',
       );
+      expect(saved?.wildcardApplication?.destinations).not.toContain('*.apps.example.com');
     });
   });
 

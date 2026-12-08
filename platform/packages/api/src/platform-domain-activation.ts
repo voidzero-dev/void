@@ -11,34 +11,72 @@ import {
   preparePlatformDomainHealth,
 } from './zero-trust/installation.ts';
 
-/** Final installer handoff; only the service may publish application routing. */
-export async function platformDomainActivation(context: Context<ApiEnv>): Promise<Response> {
+function isAuthorizedDomainRequest(context: Context<ApiEnv>): boolean {
   const token = context.env.PLATFORM_HEALTH_PROBE_TOKEN;
-  if (
-    !token ||
-    context.req.header('X-Void-Platform-Probe') !== token ||
-    !context.env.PLATFORM_APPLICATION ||
-    !context.env.PLATFORM_INSTALLATION_ID
-  ) {
+  return Boolean(
+    token &&
+    context.req.header('X-Void-Platform-Probe') === token &&
+    context.env.PLATFORM_APPLICATION &&
+    context.env.PLATFORM_INSTALLATION_ID,
+  );
+}
+
+/** Pre-probe health exception setup; never activates or publishes the new domain. */
+export async function platformDomainHealthPrepare(context: Context<ApiEnv>): Promise<Response> {
+  if (!isAuthorizedDomainRequest(context)) {
     return context.json({ error: 'not found' }, 404);
   }
   let target;
-  let prepareHealth: boolean;
   try {
-    const body = await context.req.json<{ application: unknown; prepareHealth?: unknown }>();
+    const body = await context.req.json<{ application: unknown }>();
     target = parseZeroTrustApplicationTarget(body.application);
-    prepareHealth = body.prepareHealth === true;
   } catch {
     return context.json({ error: 'Invalid application domain target.' }, 400);
   }
   try {
-    if (prepareHealth) {
-      const prepared = await preparePlatformDomainHealth(context.env, context.get('db'), target);
+    const prepared = await preparePlatformDomainHealth(context.env, context.get('db'), target);
+    return context.json(
+      { ok: true, installationId: context.env.PLATFORM_INSTALLATION_ID, ...prepared },
+      200,
+    );
+  } catch (error) {
+    if (error instanceof ZeroTrustPublicPathOverrideUnsupportedError) {
       return context.json(
-        { ok: true, installationId: context.env.PLATFORM_INSTALLATION_ID, ...prepared },
-        200,
+        {
+          error: error.message,
+          code: 'public_path_override_unsupported',
+          healthAccessMode: 'public-path-override',
+        },
+        409,
       );
     }
+    if (
+      error instanceof ZeroTrustConfigurationError ||
+      error instanceof ZeroTrustUnavailableError
+    ) {
+      return context.json({ error: error.message }, 409);
+    }
+    console.error('[platform] application domain health preparation failed', error);
+    return context.json(
+      { error: 'Application domain health protection is not ready. Retry domain setup.' },
+      503,
+    );
+  }
+}
+
+/** Final installer handoff; only the service may publish application routing. */
+export async function platformDomainActivation(context: Context<ApiEnv>): Promise<Response> {
+  if (!isAuthorizedDomainRequest(context)) {
+    return context.json({ error: 'not found' }, 404);
+  }
+  let target;
+  try {
+    const body = await context.req.json<{ application: unknown }>();
+    target = parseZeroTrustApplicationTarget(body.application);
+  } catch {
+    return context.json({ error: 'Invalid application domain target.' }, 400);
+  }
+  try {
     const result = await activatePlatformApplication(context.env, context.get('db'), target);
     return context.json(
       { ok: true, installationId: context.env.PLATFORM_INSTALLATION_ID, ...result },

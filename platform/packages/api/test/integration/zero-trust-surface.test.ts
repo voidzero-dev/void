@@ -431,4 +431,46 @@ describe('Zero Trust domain activation', () => {
       healthAccessMode: 'public-path-override',
     });
   });
+
+  it('serves /internal/platform/domain-health-prepare without publishing PLATFORM_APPLICATION_KEY', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const workersDevBindings = {
+      ...bindings(),
+      DISPATCH_WORKER_NAME: 'void-test-dispatch',
+      PLATFORM_HEALTH_PROBE_TOKEN: 'probe-secret',
+      PLATFORM_INSTALLATION_ID: 'installation-test',
+      PLATFORM_APPLICATION: JSON.stringify({
+        baseDomain: 'team.workers.dev',
+        zoneName: '',
+        dedicatedZone: false,
+        workersDev: { subdomain: 'team', installationId: 'installation-test' },
+      }),
+    };
+    const target = {
+      baseDomain: 'apps.example.com',
+      zoneName: 'example.com',
+      zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      dedicatedZone: false,
+      workersDev: { subdomain: 'team', installationId: 'installation-test' },
+    };
+    const response = await app.fetch(
+      new Request('http://localhost/internal/platform/domain-health-prepare', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Void-Platform-Probe': 'probe-secret',
+        },
+        body: JSON.stringify({ application: target }),
+      }),
+      workersDevBindings,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      installationId: 'installation-test',
+      prepared: false,
+    });
+    expect(await env.ROUTING.get('__void/platform/application/v1')).toBeNull();
+  });
 });

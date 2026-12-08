@@ -55,15 +55,16 @@ export async function preparePlatformDomainHealth(
   env: ApiEnv['Bindings'],
   db: Db,
   value: PlatformApplication,
-): Promise<{ prepared: true }> {
+): Promise<{ prepared: boolean; healthAccessMode?: PlatformAccessHealthMode }> {
   const target = parseZeroTrustApplicationTarget(value);
   return db.transaction(async (tx) => {
     await lockZeroTrustConfiguration(tx, 'exclusive');
     const current = await readZeroTrustConfigurationStrict(tx);
     if (!current?.enabled || !current.wildcardApplication) {
-      throw new ZeroTrustUnavailableError(
-        'Project Zero Trust is not enabled to prepare domain health access.',
-      );
+      return {
+        prepared: false,
+        ...(current?.healthAccessMode ? { healthAccessMode: current.healthAccessMode } : {}),
+      };
     }
     if (current.operation) {
       throw new ZeroTrustUnavailableError(
@@ -78,56 +79,60 @@ export async function preparePlatformDomainHealth(
       throw new ZeroTrustUnavailableError('Application domain target has no health hostname.');
     }
     if (current.healthAccessMode === 'public-path-override') {
+      const currentApplication = readPlatformApplication(currentEnv);
       const currentHealthHostname = zeroTrustHealthHostname(
-        readPlatformApplication(currentEnv),
+        currentApplication,
         currentEnv.DISPATCH_WORKER_NAME,
       );
+      const healthDestinations = [
+        ...(currentHealthHostname && currentHealthHostname !== newHealthHostname
+          ? [platformHealthPublicDestination(currentHealthHostname)]
+          : []),
+        platformHealthPublicDestination(newHealthHostname),
+      ];
+      let wildcard;
       if (current.publicAccess) {
         const guardDestination = current.publicAccessGuardDestination;
         if (!guardDestination) {
           throw new ZeroTrustUnavailableError('Public app management destination is missing.');
         }
-        const destinations = [
-          ...(currentHealthHostname
-            ? [platformHealthPublicDestination(currentHealthHostname)]
-            : []),
-          platformHealthPublicDestination(newHealthHostname),
-        ];
-        await client.ensureApplication(
+        wildcard = await client.ensureApplication(
           {
-            name: current.wildcardApplicationName,
-            destinations,
-            policies: publicAppManagementApplication(
+            ...publicAppManagementApplication(
               current.wildcardApplicationName,
               guardDestination,
               newHealthHostname,
-            ).policies,
+            ),
+            destinations: healthDestinations,
           },
           { id: current.wildcardApplication.id, name: current.wildcardApplicationName },
         );
       } else {
+        // Keep only the active wildcard destinations until phased activation creates
+        // public-project bypasses for the new domain.
         assertWildcardExcludesControlPlane(currentEnv, zeroTrustWildcardDestinations(target));
-        await client.ensureApplication(
+        const activeWildcards = zeroTrustWildcardDestinations(currentApplication);
+        wildcard = await client.ensureApplication(
           {
             ...protectedWildcardApplication({
               name: current.wildcardApplicationName,
-              wildcardDestinations: zeroTrustWildcardDestinations(target),
+              wildcardDestinations: activeWildcards,
               allowedIdentityProviderIds: current.identityProviderIds,
               policyIds: current.policyIds,
               healthOverrideHostname: newHealthHostname,
             }),
-            destinations: [
-              ...zeroTrustWildcardDestinations(target),
-              ...(currentHealthHostname && currentHealthHostname !== newHealthHostname
-                ? [platformHealthPublicDestination(currentHealthHostname)]
-                : []),
-              platformHealthPublicDestination(newHealthHostname),
-            ],
+            destinations: [...activeWildcards, ...healthDestinations],
           },
           { id: current.wildcardApplication.id, name: current.wildcardApplicationName },
         );
       }
-      return { prepared: true as const };
+      await writeZeroTrustConfiguration(tx, {
+        ...current,
+        revision: current.revision + 1,
+        wildcardApplication: wildcard,
+        updatedAt: new Date().toISOString(),
+      });
+      return { prepared: true, healthAccessMode: 'public-path-override' as const };
     }
     const healthName =
       current.healthApplicationName ?? (await applicationName(env, 'platform-health'));
@@ -143,7 +148,7 @@ export async function preparePlatformDomainHealth(
       healthApplication: health,
       updatedAt: new Date().toISOString(),
     });
-    return { prepared: true as const };
+    return { prepared: true };
   });
 }
 

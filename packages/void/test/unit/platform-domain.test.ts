@@ -12,6 +12,8 @@ import {
   activatePlatformDomain,
   applyPlatformDomain,
   platformDomainTarget,
+  preparePlatformDomainHealthAccess,
+  probePlatformDomain,
 } from '../../src/cli/platform-domain.ts';
 import { PlatformAccessBlockedError } from '../../src/cli/platform-installer-health.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
@@ -265,10 +267,65 @@ describe('platform domain activation handoff', () => {
     );
   });
 
-  it('prepares domain health access and re-probes when Cloudflare Access Default-Deny blocks the initial probe', async () => {
+  it('prepares domain health access via /internal/platform/domain-health-prepare and fails closed on 404', async () => {
+    const f = fixture();
+    const calls: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+        return Response.json({
+          ok: true,
+          installationId: f.manifest.id,
+          prepared: true,
+          healthAccessMode: 'public-path-override',
+        });
+      }),
+    );
+
+    const prepared = await preparePlatformDomainHealthAccess(f.target, f.manifest);
+    expect(prepared).toEqual({ prepared: true, healthAccessMode: 'public-path-override' });
+    expect(calls).toEqual([
+      {
+        url: `${f.manifest.endpoints.apiUrl}/internal/platform/domain-health-prepare`,
+        body: { application: f.target },
+      },
+    ]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('Not Found', { status: 404 })),
+    );
+    await expect(preparePlatformDomainHealthAccess(f.target, f.manifest)).rejects.toThrow(
+      `void platform upgrade ${f.manifest.id}`,
+    );
+  });
+
+  it('treats 302 Cloudflare Access login redirects as PlatformAccessBlockedError', async () => {
+    const f = fixture();
+    const pending = { ...f.manifest, pendingDomain: f.target };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: 'https://company.cloudflareaccess.com/cdn-cgi/access/login' },
+          }),
+      ),
+    );
+    await expect(
+      probePlatformDomain('void-platform-health.example.com', pending, {
+        publicPathOverrides: true,
+      }),
+    ).rejects.toThrow(/Manage public paths/);
+  });
+
+  it('prepares domain health access, re-probes before and after activation, and preserves guidance when Zero Trust is off', async () => {
     const f = fixture();
     f.zone.status = 'active';
     let probes = 0;
+    const probeOptions: Array<boolean | undefined> = [];
     const prepared: Array<string> = [];
     const result = await applyPlatformDomain(
       f.client as unknown as PlatformCloudflareClient,
@@ -277,8 +334,9 @@ describe('platform domain activation handoff', () => {
       { ...f.plan, zone: f.zone },
       {
         ...f.dependencies,
-        probe: async (hostname) => {
+        probe: async (hostname, _manifest, options) => {
           probes += 1;
+          probeOptions.push(options?.publicPathOverrides);
           if (probes === 1) {
             throw new PlatformAccessBlockedError(`https://${hostname}/health`, {
               accountName: f.manifest.account.name,
@@ -290,11 +348,40 @@ describe('platform domain activation handoff', () => {
         },
         prepareHealth: async (application) => {
           prepared.push(application.baseDomain);
+          return { prepared: true, healthAccessMode: 'public-path-override' };
         },
       },
     );
-    expect(probes).toBe(2);
+    // Initial blocked probe, post-prepare probe, and post-activation probe.
+    expect(probes).toBe(3);
+    expect(probeOptions).toEqual([undefined, true, true]);
     expect(prepared).toEqual([f.target.baseDomain]);
     expect(result.waitingForProtection).toBe(false);
+
+    // When Project Zero Trust is disabled, preserve the original blocked guidance with override mode.
+    const disabledFixture = fixture();
+    disabledFixture.zone.status = 'active';
+    await expect(
+      applyPlatformDomain(
+        disabledFixture.client as unknown as PlatformCloudflareClient,
+        disabledFixture.manifest,
+        disabledFixture.target,
+        { ...disabledFixture.plan, zone: disabledFixture.zone },
+        {
+          ...disabledFixture.dependencies,
+          probe: async (hostname) => {
+            throw new PlatformAccessBlockedError(`https://${hostname}/health`, {
+              accountName: disabledFixture.manifest.account.name,
+              accessProtected: true,
+              workers: [disabledFixture.manifest.deployment.resources.dispatchWorker],
+            });
+          },
+          prepareHealth: async () => ({
+            prepared: false,
+            healthAccessMode: 'public-path-override',
+          }),
+        },
+      ),
+    ).rejects.toThrow(/Manage public paths/);
   });
 });

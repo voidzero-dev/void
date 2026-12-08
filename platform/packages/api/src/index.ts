@@ -93,7 +93,10 @@ import { operatorApi } from './operator/index.ts';
 import { sandboxDrainStatus } from './operator/sandbox-operations.ts';
 import { initialPlanDefaultFor } from './plans.ts';
 import { platformAppAccess, platformAppAccessTurnOff } from './platform-app-access.ts';
-import { platformDomainActivation } from './platform-domain-activation.ts';
+import {
+  platformDomainActivation,
+  platformDomainHealthPrepare,
+} from './platform-domain-activation.ts';
 import { platformDomainPreflight } from './platform-domain-preflight.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { processPlatformQueue } from './platform-queue.ts';
@@ -253,6 +256,8 @@ const app = new Hono<ApiEnv>()
         (context.req.path === '/internal/platform/app-access/turn-off' &&
           context.req.method === 'POST') ||
         (context.req.path === '/internal/platform/domain-preflight' &&
+          context.req.method === 'POST') ||
+        (context.req.path === '/internal/platform/domain-health-prepare' &&
           context.req.method === 'POST') ||
         (context.req.path === '/internal/platform/domain-activate' &&
           context.req.method === 'POST'));
@@ -440,6 +445,7 @@ const app = new Hono<ApiEnv>()
   .post('/internal/platform/app-access', platformAppAccess)
   .post('/internal/platform/app-access/turn-off', platformAppAccessTurnOff)
   .post('/internal/platform/domain-preflight', platformDomainPreflight)
+  .post('/internal/platform/domain-health-prepare', platformDomainHealthPrepare)
   .post('/internal/platform/domain-activate', platformDomainActivation)
   .post('/internal/platform/email-bootstrap', async (context) => {
     const healthProbeToken = context.env.PLATFORM_HEALTH_PROBE_TOKEN;

@@ -94,6 +94,7 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
           (path === '/internal/platform/app-access' && method === 'POST') ||
           (path === '/internal/platform/app-access/turn-off' && method === 'POST') ||
           (path === '/internal/platform/domain-preflight' && method === 'POST') ||
+          (path === '/internal/platform/domain-health-prepare' && method === 'POST') ||
           (path === '/internal/platform/domain-activate' && method === 'POST')))
     ) {
       // oxlint-disable-next-line typescript/return-await -- Downstream route failures must reach the normal HTTP error handler.
