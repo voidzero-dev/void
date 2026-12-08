@@ -194,7 +194,11 @@ const BROWSER_SESSION_METHODS = [
  * Create the tiny Miniflare `WorkerEntrypoint` module that exposes `.quickAction()`
  * on the app Worker's `BROWSER` binding and delegates to the Node host handler.
  */
-export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
+export function createBrowserShimWorkerScript(
+  mode: BrowserShimMode,
+  options?: { maxLocalConcurrency?: number },
+): string {
+  const maxLocalConcurrency = Math.max(1, Math.floor(options?.maxLocalConcurrency ?? 4));
   const remoteSessionErrorLines = [
     '    return Response.json(',
     '      {',
@@ -205,10 +209,36 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
     '    );',
   ];
 
+  const localSemaphoreLines = [
+    `const MAX_LOCAL_CONCURRENCY = ${maxLocalConcurrency};`,
+    'let activeLocal = 0;',
+    'const localWaiters = [];',
+    'async function withLocalSlot(fn) {',
+    '  if (activeLocal >= MAX_LOCAL_CONCURRENCY) {',
+    '    await new Promise((resolve) => { localWaiters.push(resolve); });',
+    '  }',
+    '  activeLocal++;',
+    '  try {',
+    '    return await fn();',
+    '  } finally {',
+    '    activeLocal--;',
+    '    const next = localWaiters.shift();',
+    '    if (next) next();',
+    '  }',
+    '}',
+  ];
+
   const runLocalQuickActionLines = [
-    '    const response = await this.env.LOCAL_BROWSER.quickAction(action, options);',
-    '    if (response.ok) {',
+    '    const localResult = await withLocalSlot(async () => {',
+    '      const response = await this.env.LOCAL_BROWSER.quickAction(action, options);',
+    '      if (!response.ok) {',
+    '        return { response };',
+    '      }',
     '      const bytes = new Uint8Array(await response.arrayBuffer());',
+    '      return { response, bytes };',
+    '    });',
+    '    if (localResult.bytes) {',
+    '      const { response, bytes } = localResult;',
     '      const contentType = response.headers.get("content-type") ?? "";',
     '      const metaBytes = new TextEncoder().encode(JSON.stringify({ action, options, contentType }));',
     '      const framed = new Uint8Array(4 + metaBytes.byteLength + bytes.byteLength);',
@@ -226,7 +256,7 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
     '      headers.delete("transfer-encoding");',
     '      return new Response(bytes, { status: response.status, headers });',
     '    }',
-    '    return response;',
+    '    return localResult.response;',
   ];
 
   if (mode === 'remote') {
@@ -262,6 +292,7 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
     ]);
     return [
       'import { WorkerEntrypoint } from "cloudflare:workers";',
+      ...localSemaphoreLines,
       'export class BrowserRunShim extends WorkerEntrypoint {',
       '  async quickAction(action, options) {',
       '    const cached = await this.env.HOST.fetch("http://void-browser-host/cache-get", {',
@@ -298,6 +329,7 @@ export function createBrowserShimWorkerScript(mode: BrowserShimMode): string {
 
   return [
     'import { WorkerEntrypoint } from "cloudflare:workers";',
+    ...localSemaphoreLines,
     'export class BrowserRunShim extends WorkerEntrypoint {',
     '  async quickAction(action, options) {',
     '    const hostResponse = await this.env.HOST.fetch("http://void-browser-host/quick-action", {',

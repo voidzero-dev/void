@@ -341,9 +341,9 @@ export async function resolvePrerenderBrowserBackend(input: {
 
   const platform = input.targetPlatform ?? readDeploymentPlatform(input.root);
   const accountId =
-    input.wranglerAccountId ??
-    input.configAccountId ??
-    process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ??
+    input.wranglerAccountId ||
+    input.configAccountId ||
+    process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ||
     process.env.CF_ACCOUNT_ID?.trim();
 
   const tryCloudflare = async (): Promise<PrerenderBrowserBackend | null> => {
@@ -369,6 +369,11 @@ export async function resolvePrerenderBrowserBackend(input: {
     const cf = await tryCloudflare();
     if (cf) {
       return cf;
+    }
+  } else if (platform === 'void') {
+    const voidProxy = tryVoidProxy();
+    if (voidProxy) {
+      return voidProxy;
     }
   } else {
     const voidProxy = tryVoidProxy();
@@ -597,8 +602,8 @@ async function createCloudflarePrerenderRunner(
         : undefined;
     const browserMode = resolveBrowserRemoteMode(voidConfig.browser?.remote, wranglerBrowserRemote);
     const useRemoteByConfig = shouldUseRemoteBrowser(browserMode, phase);
-    const resolveBackendLazy = () =>
-      resolvePrerenderBrowserBackend({
+    const resolveBackendLazy = async () => {
+      const backend = await resolvePrerenderBrowserBackend({
         root,
         phase,
         wranglerAccountId: wranglerConfig.account_id,
@@ -615,6 +620,11 @@ async function createCloudflarePrerenderRunner(
         explicitVoidCredentials: explicitVoidDeploy,
         resolveVoidCredentials,
       });
+      if (backend.kind === 'local') {
+        throttle.setMaxConcurrency(LOCAL_BROWSER_CONCURRENCY);
+      }
+      return backend;
+    };
 
     let shimMode: BrowserShimMode;
     let backendOrResolver: PrerenderBrowserBackend | (() => Promise<PrerenderBrowserBackend>);
@@ -677,7 +687,9 @@ async function createCloudflarePrerenderRunner(
         {
           type: 'ESModule',
           path: join(workerDir, '__void_browser_shim.mjs'),
-          contents: createBrowserShimWorkerScript(shimMode),
+          contents: createBrowserShimWorkerScript(shimMode, {
+            maxLocalConcurrency: LOCAL_BROWSER_CONCURRENCY,
+          }),
         },
       ],
       modulesRoot: workerDir,

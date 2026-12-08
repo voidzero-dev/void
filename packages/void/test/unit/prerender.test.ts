@@ -563,6 +563,63 @@ describe('resolvePrerenderBrowserBackend', () => {
     expect(resolveVoidCredentials).not.toHaveBeenCalled();
     expect(warnings).toHaveLength(1);
   });
+
+  it('never falls back to personal Cloudflare credentials on a Void-linked project during standalone build', async () => {
+    const root = createTempWorkerDir();
+    mkdirSync(join(root, '.void'), { recursive: true });
+    writeFileSync(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'void', projectId: 'proj_void' }),
+    );
+
+    const resolveCloudflareToken = vi.fn(async () => ({
+      token: 'personal-cf-token',
+      authType: 'oauth' as const,
+    }));
+    const warnings: Array<string> = [];
+
+    const backend = await resolvePrerenderBrowserBackend({
+      root,
+      phase: 'build',
+      wranglerAccountId: 'acc_personal',
+      wranglerBrowserRemote: undefined,
+      configBrowserRemote: undefined,
+      configAccountId: undefined,
+      resolveVoidCredentials: () => ({ voidToken: null }),
+      resolveCloudflareToken,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    expect(backend).toEqual({ kind: 'local' });
+    expect(resolveCloudflareToken).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('falls back to CF_ACCOUNT_ID when CLOUDFLARE_ACCOUNT_ID is blank', async () => {
+    const root = createTempWorkerDir();
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', '   ');
+    vi.stubEnv('CF_ACCOUNT_ID', 'acc_fallback');
+    try {
+      const backend = await resolvePrerenderBrowserBackend({
+        root,
+        phase: 'build',
+        wranglerAccountId: undefined,
+        wranglerBrowserRemote: undefined,
+        configBrowserRemote: undefined,
+        configAccountId: undefined,
+        resolveVoidCredentials: () => ({ voidToken: null }),
+        resolveCloudflareToken: async () => ({ token: 'cf-token', authType: 'api_token' }),
+      });
+
+      expect(backend).toMatchObject({
+        kind: 'cloudflare',
+        accountId: 'acc_fallback',
+        apiToken: 'cf-token',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('prerender security and lazy browser resolution', () => {

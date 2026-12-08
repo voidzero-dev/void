@@ -350,6 +350,28 @@ describe('createPrerenderBrowserHostHandler', () => {
     expect(bridge.stats.rateLimitRetries).toBeLessThanOrEqual(13);
   });
 
+  it('caps local fallback concurrency in BrowserRunShim and throttle controller', async () => {
+    const throttle = createPrerenderThrottleController();
+    expect(throttle.maxConcurrency).toBe(Infinity);
+    expect(throttle.throttled).toBe(false);
+
+    throttle.setMaxConcurrency(4);
+    expect(throttle.maxConcurrency).toBe(4);
+    expect(throttle.throttled).toBe(false);
+
+    throttle.throttleToSerial();
+    expect(throttle.maxConcurrency).toBe(1);
+    expect(throttle.throttled).toBe(true);
+
+    // Lower cap cannot be raised back up.
+    throttle.setMaxConcurrency(4);
+    expect(throttle.maxConcurrency).toBe(1);
+
+    const lazyScript = createBrowserShimWorkerScript('lazy', { maxLocalConcurrency: 4 });
+    expect(lazyScript).toContain('const MAX_LOCAL_CONCURRENCY = 4;');
+    expect(lazyScript).toContain('withLocalSlot');
+  });
+
   it('fails immediately without retrying on Workers Free daily quota exhaustion', async () => {
     const sleeps: Array<number> = [];
     const throttle = createPrerenderThrottleController();

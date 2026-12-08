@@ -35,17 +35,28 @@ export type PrerenderCollection = {
 export type PrerenderThrottleController = {
   /** Called by the remote Browser Run bridge on a `429` rate-limit response to drop concurrency to 1. */
   throttleToSerial(): void;
+  /** Lower the active worker concurrency cap (for example when lazy Browser Run falls back to local Chromium). */
+  setMaxConcurrency(limit: number): void;
+  readonly maxConcurrency: number;
   readonly throttled: boolean;
 };
 
 export function createPrerenderThrottleController(): PrerenderThrottleController {
-  let throttled = false;
+  let maxConcurrency = Infinity;
   return {
     throttleToSerial() {
-      throttled = true;
+      maxConcurrency = 1;
+    },
+    setMaxConcurrency(limit: number) {
+      if (Number.isFinite(limit) && limit >= 1) {
+        maxConcurrency = Math.min(maxConcurrency, Math.floor(limit));
+      }
+    },
+    get maxConcurrency() {
+      return maxConcurrency;
     },
     get throttled() {
-      return throttled;
+      return maxConcurrency <= 1;
     },
   };
 }
@@ -292,7 +303,7 @@ export async function renderPrerenderPaths(
       },
       async (_unused, workerIndex) => {
         while (next < paths.length) {
-          if (workerIndex > 0 && options.throttle?.throttled) {
+          if (workerIndex > 0 && workerIndex >= (options.throttle?.maxConcurrency ?? Infinity)) {
             return;
           }
           const index = next++;
@@ -445,9 +456,10 @@ export async function renderPrerenderRoutes(
   await Promise.all(
     Array.from({ length: maxConcurrency }, async (_unused, workerIndex) => {
       while (next < routes.length) {
-        // When a remote Browser Run rate limit triggers, workers other than #0 exit
-        // cleanly so the remaining routes run serially without bursting into 429s.
-        if (workerIndex > 0 && options.throttle?.throttled) {
+        // When a remote Browser Run rate limit triggers (or lazy resolution falls
+        // back to local Chromium), excess workers exit cleanly so remaining routes
+        // stay within the active concurrency cap.
+        if (workerIndex > 0 && workerIndex >= (options.throttle?.maxConcurrency ?? Infinity)) {
           return;
         }
         const index = next++;
