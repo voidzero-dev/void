@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { PAGES_PROTOCOL_VERSION } from '@void/edge';
 import type { V4WorkerOptionsShape } from 'miniflare';
 import { dirname, join, relative } from 'pathslash';
@@ -12,6 +13,7 @@ import { readConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import {
   outputFileForPath,
+  prerenderRateLimitPlugin,
   readPrerenderPathsResponse,
   renderPrerenderPaths,
   renderBoundary404,
@@ -26,7 +28,7 @@ import { stripInternalEnvKeys } from './shared/env.ts';
 import { buildEnv } from './shared/untrusted-env.ts';
 
 const PRERENDER_PATHS_ENDPOINT = '/__void/prerender-paths';
-const nodeRendererUrl = new URL(
+const prerenderRenderUrl = new URL(
   import.meta.url.endsWith('.ts') ? './prerender-render.ts' : './prerender-render.mjs',
   import.meta.url,
 ).href;
@@ -167,7 +169,7 @@ export function buildPrerenderBindings(input: PrerenderBindingsInput): Prerender
 
 type PrerenderMiniflareOptions = Pick<
   V4WorkerOptionsShape,
-  'd1Databases' | 'kvNamespaces' | 'r2Buckets' | 'browserRendering'
+  'd1Databases' | 'kvNamespaces' | 'r2Buckets' | 'browserRendering' | 'unsafeBindings'
 > & {
   modules: Array<PrerenderWorkerModule>;
   modulesRoot: string;
@@ -201,6 +203,7 @@ async function createCloudflarePrerenderRunner(options: {
     kv_namespaces?: Array<{ binding: string; id: string }>;
     r2_buckets?: Array<{ binding: string; bucket_name: string }>;
     browser?: { binding?: string };
+    ratelimits?: Array<{ name: string }>;
   };
   const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
@@ -305,6 +308,13 @@ async function createCloudflarePrerenderRunner(options: {
       buckets[bucket.binding] = bucket.bucket_name;
     }
     mfOptions.r2Buckets = buckets;
+  }
+
+  const rateLimits = wranglerConfig.ratelimits;
+  if (Array.isArray(rateLimits) && rateLimits.length > 0) {
+    const plugin = { name: prerenderRateLimitPlugin, package: fileURLToPath(prerenderRenderUrl) };
+    const bindingOptions = { type: prerenderRateLimitPlugin, plugin, options: {} };
+    mfOptions.unsafeBindings = rateLimits.map(({ name }) => ({ name, ...bindingOptions }));
   }
 
   // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.
@@ -436,7 +446,7 @@ async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig)
     `
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404 } from ${JSON.stringify(nodeRendererUrl)};
+import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404 } from ${JSON.stringify(prerenderRenderUrl)};
 
 const config = JSON.parse(process.argv[2]);
 const { mode, ssrDir, clientDir } = config;

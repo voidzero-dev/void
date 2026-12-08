@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
@@ -9,6 +9,7 @@ import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts
 import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
 import { collectPrerenderPaths } from '../../src/prerender.ts';
@@ -22,6 +23,62 @@ function removeWranglerConfig(root: string) {
   rmSync(join(root, 'wrangler.jsonc'), { force: true });
   rmSync(join(root, 'wrangler.json'), { force: true });
 }
+
+it('prerenders all 12 pages with a shared rate limit of three', () => {
+  const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  removeWranglerConfig(root);
+  const ratelimits = [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 3, period: 60 } }];
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({
+      ...readConfig(root),
+      cloudflare: {
+        d1_databases: [
+          {
+            binding: 'DB',
+            database_name: 'local',
+            database_id: '00000000-0000-0000-0000-000000000001',
+          },
+        ],
+        ratelimits,
+      },
+    }),
+  );
+
+  const pages = Array.from({ length: 12 }, (_, index) => ({ slug: `article-${index + 1}` }));
+  rmSync(join(root, 'pages'), { recursive: true });
+  mkdirSync(join(root, 'pages'));
+  writeFileSync(join(root, 'pages/[slug].vue'), '<template><h1>Article</h1></template>');
+  writeFileSync(
+    join(root, 'pages/[slug].server.ts'),
+    `export function getPrerenderPaths() { return ${JSON.stringify(pages)}; }`,
+  );
+  mkdirSync(join(root, 'middleware'), { recursive: true });
+  writeFileSync(
+    join(root, 'middleware/01.rate-limit.ts'),
+    `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  const { success } = await c.env.LIMITER.limit({ key: 'shared-key' });
+  if (!success) return c.text('Too Many Requests', 429);
+  await next();
+});
+`,
+  );
+
+  execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+
+  for (const { slug } of pages) {
+    expect(readFileSync(join(root, `dist/client/${slug}.html`), 'utf8')).toContain(
+      '<h1>Article</h1>',
+    );
+  }
+  const wrangler = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+    ratelimits?: unknown;
+  };
+  expect(wrangler.ratelimits).toEqual(ratelimits);
+  expect(existsSync(join(root, '.void/v3/ratelimit'))).toBe(false);
+});
 
 it('deploys prerendered flag fallbacks as a static site when Flagship is available', async () => {
   const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
