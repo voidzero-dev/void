@@ -65,6 +65,7 @@ export function zeroTrustOperatorError(error: unknown, failure: string): Operato
     return new OperatorError(error.status, error.message, 'zero_trust_unavailable');
   }
   if (error instanceof ZeroTrustCloudflareError && [401, 403].includes(error.status)) {
+    console.error(`[zero-trust] ${failure}`, error);
     return new OperatorError(
       502,
       'Cloudflare rejected the Zero Trust API token.',
@@ -222,9 +223,11 @@ zeroTrustOperatorRoutes.post('/zero-trust/reconcile', async (context) => {
 zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   const body = await readBody(context);
   if (dryRun(body)) {
+    let saved;
     try {
       await assertPublicGateOff(context.get('db'), context.env);
-      if ((await readZeroTrustConfigurationStrict(context.get('db')))?.protectedProjectsOnly) {
+      saved = await readZeroTrustConfigurationStrict(context.get('db'));
+      if (saved?.protectedProjectsOnly && saved.enabled) {
         throw new ZeroTrustUnavailableError(
           'Turn off protected-projects-only before disabling project protection.',
         );
@@ -234,10 +237,14 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
     }
     return context.json(
       preview('zero-trust.disable', 'platform', {
-        configuration: redactedZeroTrustConfiguration(
-          await readZeroTrustConfigurationStrict(context.get('db')),
-        ),
+        configuration: redactedZeroTrustConfiguration(saved),
         result: 'All project hostnames become public.',
+        ...(saved?.healthAccessMode === 'public-path-override'
+          ? {
+              warning:
+                'Disabling Project Zero Trust removes the dispatch /health public path override. If Cloudflare Access Default-Deny is enabled on this account, System Health and future upgrade/repair probes will be blocked until Zero Trust is re-enabled or a manual health exception is configured.',
+            }
+          : {}),
       }),
     );
   }

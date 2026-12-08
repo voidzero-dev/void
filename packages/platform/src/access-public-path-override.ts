@@ -91,22 +91,20 @@ export function extractAccessPublicDestinations(
   application: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<ParsedAccessPublicDestination> {
   const result: Array<ParsedAccessPublicDestination> = [];
-  const seen = new Set<string>();
+  const seenLower = new Set<string>();
   const rawDestinations = Array.isArray(application.destinations) ? application.destinations : [];
   for (const entry of rawDestinations) {
     if (!isRecord(entry) || entry.type !== 'public' || typeof entry.uri !== 'string') {
       continue;
     }
     const overrides = parseAccessDestinationOverrides(entry.overrides);
-    if (!seen.has(entry.uri)) {
-      seen.add(entry.uri);
-      result.push({ uri: entry.uri, overrides });
-    }
+    seenLower.add(entry.uri.toLowerCase());
+    result.push({ uri: entry.uri, overrides });
   }
   if (
     typeof application.domain === 'string' &&
     application.domain &&
-    !seen.has(application.domain)
+    !seenLower.has(application.domain.toLowerCase())
   ) {
     result.push({ uri: application.domain, overrides: [] });
   }
@@ -148,7 +146,12 @@ export function sameAccessPublicDestinations(
   if (actual.length !== expectedByUri.size) {
     return false;
   }
+  const seenActual = new Set<string>();
   for (const entry of actual) {
+    if (seenActual.has(entry.uri)) {
+      return false;
+    }
+    seenActual.add(entry.uri);
     const wanted = expectedByUri.get(entry.uri);
     if (!wanted) {
       return false;
@@ -191,16 +194,25 @@ export function verifyExternalHealthPublicPathOverride(
   if (application.type !== 'self_hosted') {
     return `The Access application covering ${hostname} must be a self-hosted application.`;
   }
+  const targetHost = hostname.toLowerCase();
   const destinations = extractAccessPublicDestinations(application);
   for (const entry of destinations) {
+    const uriLower = entry.uri.toLowerCase();
     if (entry.overrides.length > 0 && wildcardMatchesHostname(entry.uri, hostname)) {
       return `The Access application covering ${hostname} must not attach public path overrides to wildcard destination ${entry.uri}.`;
     }
+    if (entry.overrides.length > 0 && uriLower.startsWith(`${targetHost}/`)) {
+      return `The Access application covering ${hostname} must attach the override to exact hostname ${hostname}, not path destination ${entry.uri}.`;
+    }
   }
-  const exact = destinations.find((entry) => entry.uri === hostname);
-  if (!exact) {
+  const exactMatches = destinations.filter((entry) => entry.uri.toLowerCase() === targetHost);
+  if (exactMatches.length === 0) {
     return `The Access application must include exact destination ${hostname} with a public path override for ${PLATFORM_HEALTH_PATH}.`;
   }
+  if (exactMatches.length > 1) {
+    return `The Access application lists duplicate destinations for ${hostname}. Remove duplicate entries and leave a single exact ${PLATFORM_HEALTH_PATH} override.`;
+  }
+  const exact = exactMatches[0];
   if (
     exact.overrides.length !== 1 ||
     exact.overrides[0]?.behavior !== 'public' ||

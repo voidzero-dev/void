@@ -64,7 +64,12 @@ export async function zeroTrustStatus(
   }
   const checked =
     !!options.check && !!configuration?.enabled && !!configuration.wildcardApplication;
-  let live: { present: boolean; drifted: boolean; defaultDeny?: boolean } | null = null;
+  let live: {
+    present: boolean;
+    drifted: boolean;
+    defaultDeny?: boolean;
+    legacyHealthBypassWarning?: string;
+  } | null = null;
   if (checked && configuration?.wildcardApplication) {
     try {
       env = await resolveZeroTrustApplicationEnvironment(env, db, configuration);
@@ -108,6 +113,16 @@ export async function zeroTrustStatus(
           configuration.healthApplication.name === configuration.healthApplicationName
         ) {
           live = { ...live, drifted: true };
+        } else if (
+          configuration.healthApplication &&
+          configuration.healthApplication.name !== configuration.healthApplicationName &&
+          (await client.applicationExists(configuration.healthApplication.id))
+        ) {
+          live = {
+            ...live,
+            legacyHealthBypassWarning:
+              'An operator-owned Bypass application still covers the dispatch health path and may shadow the public path override. Review and remove it manually once verified.',
+          };
         }
       } else if (healthHostname) {
         // A missing health exception sends platform health probes to Access;

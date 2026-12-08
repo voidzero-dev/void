@@ -603,7 +603,7 @@ describe('ZeroTrustCloudflareClient', () => {
           ]);
           expect([...applications.keys()]).toEqual(['replacement-app']);
         } else {
-          await expect(client.deleteApplication(created.id, spec.name)).resolves.toBeUndefined();
+          await expect(client.deleteApplication(created.id, spec.name)).resolves.toBe(true);
           expect(applications.size).toBe(0);
         }
       });
@@ -637,7 +637,7 @@ describe('ZeroTrustCloudflareClient', () => {
           expect(recreated.id).not.toBe(created.id);
           expect(applications.size).toBe(1);
         } else {
-          await expect(client.deleteApplication(created.id, spec.name)).resolves.toBeUndefined();
+          await expect(client.deleteApplication(created.id, spec.name)).resolves.toBe(false);
           expect(applications.size).toBe(0);
         }
       });

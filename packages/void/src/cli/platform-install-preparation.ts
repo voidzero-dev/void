@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   createPlatformDeploymentManifest,
   platformDashboardUrl,
@@ -373,6 +374,63 @@ export async function prepareInstallationAuthentication(
   ) {
     dependencies.onProgress?.('Preparing Access for authenticated platform health checks');
     const serverZeroTrust = (await releaseDatabaseLock.readProjectZeroTrust?.()) ?? null;
+    const dispatchReady = state.manifest.resources.some(
+      (resource) => resource.key === 'dispatch-worker' && resource.state === 'ready',
+    );
+    const probeHealth = dispatchReady
+      ? async (hostname: string) => {
+          const url = `https://${hostname}/health`;
+          const probeToken = createPlatformHealthProbeToken(state.manifest.ownershipNonce);
+          const delays = [500, 1000, 2000];
+          let lastError: Error | undefined;
+          for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+            if (attempt > 0) {
+              await delay(delays[attempt - 1] ?? 0);
+            }
+            try {
+              const response = await fetch(url, {
+                redirect: 'manual',
+                signal: AbortSignal.timeout(30_000),
+                headers: { 'X-Void-Platform-Probe': probeToken },
+              });
+              if (response.ok) {
+                const body = await response
+                  .json<{ ok?: unknown; installationId?: unknown }>()
+                  .catch(() => null);
+                if (
+                  body?.ok === true &&
+                  (body.installationId === undefined || body.installationId === state.manifest.id)
+                ) {
+                  return;
+                }
+                throw new Error(
+                  `platform: Dispatch health probe at ${url} did not match this installation after retiring the legacy Bypass application.`,
+                );
+              }
+              lastError = new Error(
+                `platform: Dispatch health probe at ${url} failed after retiring the legacy Bypass application (HTTP ${response.status}). Verify the public path override in Cloudflare Access.`,
+              );
+              if (response.status !== 302 && response.status !== 403 && response.status < 500) {
+                throw lastError;
+              }
+            } catch (error) {
+              if (error instanceof Error && error.message.startsWith('platform: ')) {
+                throw error;
+              }
+              lastError = new Error(
+                `platform: Dispatch health probe at ${url} could not reach dispatch after retiring the legacy Bypass application.`,
+                { cause: error },
+              );
+            }
+          }
+          throw (
+            lastError ??
+            new Error(
+              `platform: Dispatch health probe at ${url} failed after retiring the legacy Bypass application.`,
+            )
+          );
+        }
+      : undefined;
     try {
       await (dependencies.prepareHealthAccess ?? ensurePlatformAccessHealthChecks)({
         client: dependencies.client,
@@ -380,6 +438,7 @@ export async function prepareInstallationAuthentication(
         plan: state.plan,
         checkpoint: secretCheckpoint(state.secrets, workerSecretUpdateIntent),
         serverZeroTrust,
+        ...(probeHealth ? { probeHealth } : {}),
         save: (accessHealthProvisioningJson) => {
           state.secrets = { ...state.secrets, accessHealthProvisioningJson };
           state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());

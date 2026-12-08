@@ -485,6 +485,7 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     policyIds: [...(saved?.policyIds ?? [])],
     protectNewProjects: saved?.protectNewProjects ?? null,
     protectedProjectsOnly: saved?.protectedProjectsOnly === true,
+    healthAccessMode: saved?.healthAccessMode ?? null,
     operation: saved?.operation
       ? {
           kind: saved.operation.kind,

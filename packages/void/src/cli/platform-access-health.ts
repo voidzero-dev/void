@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import {
-  extractAccessPublicDestinations,
   formatManualPublicPathOverrideInstructions,
   isAccessPublicPathOverridesPreviewEnabled,
   PLATFORM_HEALTH_HOSTNAME_LABEL,
@@ -211,8 +210,9 @@ async function reconcilePlatformAccessHealthChecks(
       const healthHostname = destination.endsWith('/health')
         ? destination.slice(0, -'/health'.length)
         : destination;
+      const targetHost = healthHostname.toLowerCase();
       const candidates = inventory.filter((app) =>
-        extractAccessPublicDestinations(app).some((entry) => entry.uri === healthHostname),
+        platformAccessPublicDestinations(app).some((uri) => uri.toLowerCase() === targetHost),
       );
       let verifiedOverrideApp: Record<string, unknown> | null = null;
       let firstDefect: string | null = null;
@@ -224,7 +224,12 @@ async function reconcilePlatformAccessHealthChecks(
           string,
           unknown
         >;
-        const defect = verifyExternalHealthPublicPathOverride(full, healthHostname);
+        let defect: string | null;
+        try {
+          defect = verifyExternalHealthPublicPathOverride(full, healthHostname);
+        } catch (error) {
+          defect = error instanceof Error ? error.message : String(error);
+        }
         if (defect === null) {
           verifiedOverrideApp = full;
           break;

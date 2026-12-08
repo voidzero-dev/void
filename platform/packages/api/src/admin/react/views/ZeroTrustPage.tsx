@@ -85,6 +85,7 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
     policyIds,
     protectNewProjects,
     protectedProjectsOnly,
+    healthAccessMode,
     operation,
     lastError,
     checked,
@@ -304,7 +305,11 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                   <form
                     method="post"
                     action={`${HOME}/disable`}
-                    data-confirm="Remove Void-managed Access protection? Apps may become public or be blocked by account-wide Default-Deny."
+                    data-confirm={
+                      healthAccessMode === 'public-path-override'
+                        ? 'Remove Void-managed Access protection? Apps may become public or be blocked by account-wide Default-Deny, and removing the dispatch /health public path override may block System Health and upgrade probes under Default-Deny.'
+                        : 'Remove Void-managed Access protection? Apps may become public or be blocked by account-wide Default-Deny.'
+                    }
                   >
                     <Button
                       type="submit"

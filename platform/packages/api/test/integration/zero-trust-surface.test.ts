@@ -13,7 +13,10 @@ import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { domains, platformSettings, projectZeroTrust } from '../../src/schema.ts';
 import { readZeroTrustConfigurationStrict } from '../../src/zero-trust/configuration.ts';
-import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
+import {
+  configurePlatformZeroTrust,
+  reconcilePlatformZeroTrust,
+} from '../../src/zero-trust/installation.ts';
 import { initializeNewProjectZeroTrust } from '../../src/zero-trust/project.ts';
 import { resolveProjectZeroTrustRoutingForPublication } from '../../src/zero-trust/routing.ts';
 import { getProjectZeroTrustState } from '../../src/zero-trust/state.ts';
@@ -455,6 +458,20 @@ describe('Zero Trust domain activation', () => {
     });
     expect(unlocked.status).toBe(200);
     expect((await readZeroTrustConfigurationStrict(env.db))?.protectedProjectsOnly).toBeUndefined();
+
+    // Disable dry-run in override mode warns about losing the /health public path override.
+    await reconcilePlatformZeroTrust(bindings(), env.db, {
+      healthAccessMode: 'public-path-override',
+    });
+    const disablePreview = await operator('/zero-trust/disable', {
+      method: 'POST',
+      body: JSON.stringify({ dryRun: true }),
+    });
+    expect(disablePreview.status).toBe(200);
+    expect(await disablePreview.json()).toMatchObject({
+      dryRun: true,
+      warning: expect.stringContaining('removes the dispatch /health public path override'),
+    });
   });
 
   it('serves /internal/platform/domain-health-prepare without publishing PLATFORM_APPLICATION_KEY', async () => {

@@ -568,11 +568,11 @@ export async function runConfigureOperation(
                 nextHealthApplicationName = null;
               }
             } else if (existingHealthApplication || configuration.healthApplicationName) {
-              const retiringLiveLegacy = existingHealthApplication !== null;
-              await client.deleteApplication(
+              const deletedLiveLegacy = await client.deleteApplication(
                 existingHealthApplication?.id,
                 configuration.healthApplicationName,
               );
+              const retiringLiveLegacy = existingHealthApplication !== null || deletedLiveLegacy;
               nextHealthApplication = null;
               nextHealthApplicationName = null;
               // While the legacy Bypass app existed it could win Access precedence.

@@ -121,7 +121,11 @@ function sameDestinations(
   application: ObjectValue,
   expectedDestinations: ReadonlyArray<AccessApplicationDestinationInput>,
 ): boolean {
-  return sameAccessPublicDestinations(application, normalizeSpecDestinations(expectedDestinations));
+  const normalized = normalizeSpecDestinations(expectedDestinations);
+  if (normalized.some((entry) => entry.overrides?.length)) {
+    return sameAccessPublicDestinations(application, normalized);
+  }
+  return sameDestinationUrisOnly(application, normalized);
 }
 
 function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>): boolean {
@@ -806,21 +810,23 @@ export class ZeroTrustCloudflareClient {
   async deleteApplication(
     id: string | null | undefined,
     expectedName?: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!id && !expectedName) {
-      return;
+      return false;
     }
     const { application } = await this.locateOwnedApplication(id, expectedName);
     if (!application) {
-      return;
+      return false;
     }
     const resolvedId = text(application.id, 'application id');
     try {
       await this.request(`apps/${encodeURIComponent(resolvedId)}`, { method: 'DELETE' });
+      return true;
     } catch (error) {
       if (!(error instanceof ZeroTrustCloudflareError && error.status === 404)) {
         throw error;
       }
+      return false;
     }
   }
 }

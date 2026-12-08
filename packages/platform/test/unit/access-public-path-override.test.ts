@@ -170,6 +170,60 @@ describe('access public path overrides', () => {
         healthHost,
       ),
     ).toContain('only exact /health');
+    // Case-insensitive exact match succeeds.
+    expect(
+      verifyExternalHealthPublicPathOverride(
+        {
+          type: 'self_hosted',
+          destinations: [
+            {
+              type: 'public',
+              uri: healthHost.toUpperCase(),
+              overrides: [{ behavior: 'public', path_pattern: '/health' }],
+            },
+          ],
+        },
+        healthHost,
+      ),
+    ).toBeNull();
+    // Duplicate exact destinations must be rejected rather than silently deduplicated.
+    expect(
+      verifyExternalHealthPublicPathOverride(
+        {
+          type: 'self_hosted',
+          destinations: [
+            {
+              type: 'public',
+              uri: healthHost,
+              overrides: [{ behavior: 'public', path_pattern: '/health' }],
+            },
+            { type: 'public', uri: healthHost },
+          ],
+        },
+        healthHost,
+      ),
+    ).toContain('duplicate destinations');
+    // Path-scoped destination with overrides on the health host must be rejected.
+    expect(
+      verifyExternalHealthPublicPathOverride(
+        {
+          type: 'self_hosted',
+          destinations: [
+            {
+              type: 'public',
+              uri: `${healthHost}/*`,
+              overrides: [{ behavior: 'public', path_pattern: '/health' }],
+            },
+            {
+              type: 'public',
+              uri: healthHost,
+              overrides: [{ behavior: 'public', path_pattern: '/health' }],
+            },
+          ],
+        },
+        healthHost,
+      ),
+    ).toContain('not path destination');
   });
 
   it('extracts domain fallback alongside destinations and formats manual instructions', () => {

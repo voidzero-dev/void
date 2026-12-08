@@ -1085,6 +1085,14 @@ describe('project Zero Trust reconciliation', () => {
       });
       expect(migrated).toMatchObject({ status: 'ready' });
       expect(cloudflare.applications.has('external-health')).toBe(true);
+
+      // Live status check surfaces a warning about the lingering operator-owned Bypass app.
+      const liveStatus = await zeroTrustStatus(platformBindings(), env.db, { check: true });
+      expect(liveStatus.live).toMatchObject({
+        present: true,
+        drifted: false,
+        legacyHealthBypassWarning: expect.stringContaining('operator-owned Bypass application'),
+      });
     });
 
     it('prepares first-domain health override without adding *.new-domain and persists wildcardApplication before publishing PLATFORM_APPLICATION_KEY', async () => {
