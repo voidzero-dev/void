@@ -439,6 +439,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@astrojs/cloudflare": "catalog:",
     "@cloudflare/autoconfig": "catalog:",
     "@electric-sql/pglite": "catalog:",
     "@types/better-sqlite3": "^9.6.0",
@@ -504,6 +505,7 @@
     "tinyglobby"
   ],
   "manifestOnlyDependencies": [
+    "@astrojs/cloudflare",
     "vite-plus"
   ]
 }

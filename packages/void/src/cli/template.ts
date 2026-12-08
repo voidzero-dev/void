@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'json' };
 import { join } from 'pathslash';
 import pc from 'picocolors';
 import vitePlus from 'vite-plus/package.json' with { type: 'json' };
@@ -54,6 +55,18 @@ export const SCAFFOLD_VITE_PLUS_SCRIPTS = {
   lint: 'vp lint',
   format: 'vp fmt',
 } as const;
+
+// Bundle the tested adapter release's metadata into the CLI. Init adds that
+// release to an Astro app, and the release itself says which Astro versions it
+// runs on and which Wrangler it loads, so the three always agree.
+export const ASTRO_CLOUDFLARE_ADAPTER: Readonly<
+  Record<'name' | 'version' | 'astroRange' | 'wranglerRange', string>
+> = {
+  name: astroCloudflare.name,
+  version: astroCloudflare.version,
+  astroRange: astroCloudflare.peerDependencies.astro,
+  wranglerRange: astroCloudflare.peerDependencies.wrangler,
+};
 
 export const SCAFFOLD_TOOLCHAIN_OPTIONS: ReadonlyArray<{
   value: ScaffoldToolchain;
