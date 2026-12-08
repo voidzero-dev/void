@@ -888,11 +888,20 @@ export async function runPurgeResourcesTeardown(
     await markDeleted(resource.key);
   };
 
+  // Older APIs can finish creating a project after the uninstall preflight.
+  const assertProjectsStillEmpty = async (description: string) => {
+    const projects = await context.readProjects();
+    if (projects.length) {
+      throw new Error(
+        `platform: Stopped before deleting ${description} because ${projects.length === 1 ? 'a project was' : 'projects were'} created while this uninstall ran: ${projects.join(', ')}. --purge-resources refuses while the platform database lists a project. Remove each one from the "projects" table once you have dealt with its Cloudflare resources, then rerun: ${purgeResourcesResumeCommand(next)}`,
+      );
+    }
+  };
+
   /**
    * Delete each leftover project ingress Worker this installation created.
-   * Every project was deleted before this run, so each is an orphan. A Worker
-   * that only shares the name prefix is left alone; if it binds to the
-   * dispatch Worker, Cloudflare's refusal to delete that names it.
+   * Snapshot Worker names before checking for projects. A new project created
+   * after the check cannot add its forwarder to the set we are deleting.
    */
   const removeProjectIngresses = async (workersDev: WorkersDev) => {
     const prefix = platformProjectIngressPrefix(workersDev);
@@ -901,7 +910,9 @@ export async function runPurgeResourcesTeardown(
         .filter((resource) => resource.kind === 'worker')
         .map((resource) => resource.name),
     );
-    for (const name of await client.listWorkerNames(accountId)) {
+    const candidates = await client.listWorkerNames(accountId);
+    await assertProjectsStillEmpty('workers.dev project Workers');
+    for (const name of candidates) {
       if (!name.startsWith(prefix) || recorded.has(name)) {
         continue;
       }
@@ -1075,15 +1086,9 @@ export async function runPurgeResourcesTeardown(
         if (!(await prove(current))) {
           break;
         }
-        // A platform API that creates projects without the configuration
-        // lock can add one after the final check, and it owns an application
-        // Worker here.
-        const projects = await context.readProjects();
-        if (projects.length) {
-          throw new Error(
-            `platform: Stopped before deleting the application Workers in dispatch namespace ${current.name} because ${projects.length === 1 ? 'a project was' : 'projects were'} created while this uninstall ran: ${projects.join(', ')}. Nothing in the namespace was deleted. --purge-resources refuses while the platform database lists a project. Remove each one from the "projects" table once you have dealt with its Cloudflare resources, then rerun: ${purgeResourcesResumeCommand(next)}`,
-          );
-        }
+        await assertProjectsStillEmpty(
+          `the application Workers in dispatch namespace ${current.name}`,
+        );
         for (const script of await client.listDispatchNamespaceScripts(accountId, current.name)) {
           try {
             await client.deleteDispatchNamespaceScript(accountId, current.name, script);

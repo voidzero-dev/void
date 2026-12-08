@@ -15,6 +15,7 @@ import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { restoreCronScheduler, snapshotCronScheduler } from '../cron-scheduler-client.ts';
 import type { CronSyncState } from '../cron-scheduler-client.ts';
 import {
+  enqueueProjectCleanupJobs,
   getProject,
   getUser,
   getDeployment,
@@ -35,7 +36,7 @@ import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { PLAN_CATALOG_SETTING, resolvePlanLimits } from '../plans.ts';
 import { getPlatformSetting } from '../platform-settings.ts';
-import { ensureProjectIngress } from '../project-ingress.ts';
+import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
 import { computeDispatchLimits, resolveRoutingUndo } from '../routing.ts';
@@ -670,10 +671,18 @@ export async function runDeploymentPipeline(input: {
         }
       }
 
-      // Teardown deletes the ingress; never create it for a project being deleted.
-      await ensureProjectIngress(context.env, project, () =>
-        assertProjectNotDeleting(context.get('db'), projectId),
-      );
+      await ensureProjectIngress(context.env, project, async (write, ingress) => {
+        const db = context.get('db');
+        await assertProjectNotDeleting(db, projectId);
+        try {
+          await write();
+        } finally {
+          // A provider write may land after teardown, even if its response was lost.
+          await assertProjectNotDeleting(db, projectId, () =>
+            enqueueProjectCleanupJobs(db, [projectIngressCleanupJob(ingress, preDeployment.id)]),
+          );
+        }
+      });
 
       // === MANIFEST VALIDATION & DEDUPE ===
       currentStep = 'validating';

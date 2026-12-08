@@ -29,6 +29,8 @@ function env() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('project workers.dev ingress', () => {
+  const activeProject = (write: () => Promise<void>) => write();
+
   it('does not create forwarding Workers for new apps after a domain is attached', async () => {
     const fetcher = vi.fn();
     vi.stubGlobal('fetch', fetcher);
@@ -39,7 +41,7 @@ describe('project workers.dev ingress', () => {
       zoneName: 'example.com',
     });
     bindings.ROUTING.get = vi.fn(async () => null) as unknown as KVNamespace['get'];
-    await ensureProjectIngress(bindings, project);
+    await ensureProjectIngress(bindings, project, activeProject);
     expect(fetcher).not.toHaveBeenCalled();
     expect(bindings.ROUTING.put).not.toHaveBeenCalled();
   });
@@ -48,7 +50,7 @@ describe('project workers.dev ingress', () => {
     vi.stubGlobal('fetch', fetcher);
     const bindings = env();
     delete bindings.PLATFORM_APPLICATION;
-    await ensureProjectIngress(bindings, project);
+    await ensureProjectIngress(bindings, project, activeProject);
     expect(fetcher).not.toHaveBeenCalled();
     expect(bindings.ROUTING.put).not.toHaveBeenCalled();
   });
@@ -79,8 +81,8 @@ describe('project workers.dev ingress', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const bindings = env();
-    await expect(ensureProjectIngress(bindings, project)).rejects.toThrow('retry');
-    await ensureProjectIngress(bindings, project);
+    await expect(ensureProjectIngress(bindings, project, activeProject)).rejects.toThrow('retry');
+    await ensureProjectIngress(bindings, project, activeProject);
     expect(uploads).toBe(1);
     expect(bindings.ROUTING.put).toHaveBeenCalledWith(
       platformWorkersDevAliasKey(platformProjectWorkersDevHostname(project, workersDev)),
@@ -90,7 +92,9 @@ describe('project workers.dev ingress', () => {
   it('never uploads over a Worker with different ownership or bindings', async () => {
     const fetcher = vi.fn(async () => Response.json({ success: true, result: { bindings: [] } }));
     vi.stubGlobal('fetch', fetcher);
-    await expect(ensureProjectIngress(env(), project)).rejects.toThrow('Refusing to replace');
+    await expect(ensureProjectIngress(env(), project, activeProject)).rejects.toThrow(
+      'Refusing to replace',
+    );
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it('refuses to create the Worker once the project is being deleted', async () => {
@@ -221,7 +225,7 @@ describe('project workers.dev ingress cleanup', () => {
     expect(calls).toEqual([`GET ${url}/settings`, `DELETE ${url}`]);
     expect(bindings.ROUTING.delete).toHaveBeenCalledTimes(2);
   });
-  it('keeps a Worker whose bindings name another project or installation', async () => {
+  it('keeps a Worker with different ownership, hostname, or dispatch bindings', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const bindings = env();
     const target = projectIngressCleanup(bindings, project)!;
@@ -234,13 +238,19 @@ describe('project workers.dev ingress cleanup', () => {
           ? { ...binding, text: 'other-123456abcdef' }
           : binding,
       ),
+      owned.map((binding) =>
+        binding.name === 'VOID_APP_HOSTNAME' ? { ...binding, text: 'other.example.com' } : binding,
+      ),
+      owned.map((binding) =>
+        binding.name === 'PLATFORM_DISPATCH' ? { ...binding, service: 'other-dispatch' } : binding,
+      ),
       [],
     ]) {
       const calls = provider(foreign);
       await deleteProjectIngress(bindings, target);
       expect(calls).toEqual([`GET ${url}/settings`]);
     }
-    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(5);
   });
   it('fails so the cleanup job retries when Cloudflare refuses the DELETE', async () => {
     provider(owned, 500);

@@ -1180,6 +1180,67 @@ describe('DELETE /projects/:id — workers.dev ingress', () => {
     expect((await env.db.execute(sql`SELECT target FROM project_cleanup_jobs`)).rows).toEqual([]);
   });
 
+  function deployProject(target: TestEnv, project: { id: string }, jwt: string) {
+    const workerSource = new TextEncoder().encode(
+      "export default { fetch() { return new Response('ok'); } }",
+    );
+    return app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          manifest: { version: 6, assetManifestVersion: 2, bindings: {} },
+          assetManifest: {},
+          source: null,
+          commit: null,
+          repositoryUrl: null,
+          commitUrl: null,
+          gitRef: null,
+          preflight: null,
+          workerFiles: { 'index.js': btoa(String.fromCharCode(...workerSource)) },
+        }),
+      }),
+      target,
+    );
+  }
+
+  it.each([true, false])(
+    'retries cleanup after a late ingress upload (acknowledged: %s)',
+    async (acknowledged) => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'late-upload');
+      const target = workersDevEnv();
+      const cf = mockCfApi();
+      const ingress = ingressOf(project);
+      const provider = globalThis.fetch;
+      let deletionStatus: number | undefined;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT' && String(input).endsWith('/workers/scripts/' + ingress.name)) {
+          deletionStatus = (await deleteProject(target, project, user.jwt)).status;
+          // Apply the upload after both teardown passes have finished.
+          await provider(input, init);
+          if (!acknowledged) {
+            throw new Error('Upload response lost');
+          }
+          return cfSuccess({ id: ingress.name });
+        }
+        return provider(input, init);
+      });
+
+      expect(await (await deployProject(target, project, user.jwt)).text()).toContain(
+        '"event":"error"',
+      );
+      expect(deletionStatus).toBe(200);
+      expect(await db.getProject(env.db, project.id)).toBeNull();
+      await reconcileProjectCleanupJobs(
+        env.db,
+        target as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+      );
+      expect(cf.state.hostScripts.has(ingress.name)).toBe(false);
+      expect(await env.ROUTING.get(ingress.aliasKey)).toBeNull();
+    },
+  );
+
   it('does not create the ingress for a deploy whose project started deleting', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'racing-app');
@@ -1198,28 +1259,7 @@ describe('DELETE /projects/:id — workers.dev ingress', () => {
       }
       return cfFetch(input, init);
     });
-    const workerSource = new TextEncoder().encode(
-      "export default { fetch() { return new Response('ok'); } }",
-    );
-    const response = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}/deploy`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          manifest: { version: 6, assetManifestVersion: 2, bindings: {} },
-          assetManifest: {},
-          source: null,
-          commit: null,
-          repositoryUrl: null,
-          commitUrl: null,
-          gitRef: null,
-          preflight: null,
-          workerFiles: { 'index.js': btoa(String.fromCharCode(...workerSource)) },
-        }),
-      }),
-      target,
-    );
-    const body = await response.text();
+    const body = await (await deployProject(target, project, user.jwt)).text();
 
     expect(accountWorkerCalls(cf)).toEqual([`GET ${ingress.name}/settings`]);
     expect(cf.state.hostScripts.has(ingress.name)).toBe(false);

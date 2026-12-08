@@ -41,7 +41,11 @@ import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
-import { deleteProjectIngress, projectIngressCleanup } from '../project-ingress.ts';
+import {
+  deleteProjectIngress,
+  projectIngressCleanup,
+  projectIngressCleanupJob,
+} from '../project-ingress.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projectRouteKey } from '../routing.ts';
@@ -134,7 +138,7 @@ function projectIngressJobs(
   project: Pick<Project, 'slug'>,
 ): Array<ProjectCleanupJobInput> {
   const ingress = projectIngressCleanup(env, { id: projectId, slug: project.slug });
-  return ingress ? [cleanupJob(projectId, 'project-ingress', ingress.name, { ...ingress })] : [];
+  return ingress ? [projectIngressCleanupJob(ingress)] : [];
 }
 
 async function ignoreMissingProviderObject(operation: () => Promise<void>): Promise<void> {

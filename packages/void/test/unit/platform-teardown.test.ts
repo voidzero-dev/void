@@ -1222,6 +1222,26 @@ describe('uninstall --purge-resources', () => {
       };
     }
 
+    it('stops before deleting a forwarder when a project appears after preflight', async () => {
+      const manifest = installedManifest({ workersDev: true });
+      persistInstallation(manifest, directories);
+      const fake = cloudflare(manifest);
+      deletableIngress(fake);
+      let projects: Array<string> = [];
+      const deps = dependencies({
+        readProjects: async () => projects,
+        fenceProjectZeroTrust: async () => {
+          projects = ['shop'];
+          leakIngress(fake, owned);
+        },
+      });
+
+      await expect(uninstallPlatform(fake, manifest, purgeResourcesArgs, deps)).rejects.toThrow(
+        'Stopped before deleting workers.dev project Workers because a project was created while this uninstall ran: shop',
+      );
+      expect(fake.live.foreignWorkers.has(owned)).toBe(true);
+    });
+
     it('plans the leftover ingress Workers before the dispatch Worker they bind to', async () => {
       const manifest = installedManifest({ workersDev: true });
       persistInstallation(manifest, directories);

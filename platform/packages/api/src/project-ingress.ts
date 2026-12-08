@@ -6,21 +6,42 @@ import {
   PLATFORM_PROJECT_INGRESS_SOURCE,
 } from '@void/platform';
 import type { PlatformApplicationProject } from '@void/platform';
+import type { ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { cfFetch, CF_API_BASE, CloudflareApiError } from './provisioning/cloudflare-api.ts';
 
 /** All application policy remains in the shared dispatcher, including suspension and maintenance. */
 export const PROJECT_INGRESS_SOURCE = PLATFORM_PROJECT_INGRESS_SOURCE;
 
+function ingressBindings(
+  projectId: string,
+  installationId: string,
+  hostname: string,
+  dispatchWorker: string,
+) {
+  return [
+    { type: 'plain_text', name: 'VOID_APP_HOSTNAME', text: hostname },
+    { type: 'plain_text', name: 'VOID_PROJECT_ID', text: projectId },
+    { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: installationId },
+    { type: 'service', name: 'PLATFORM_DISPATCH', service: dispatchWorker },
+  ];
+}
+
+function hasIngressBindings(
+  actual: ReadonlyArray<Record<string, unknown>>,
+  expected: ReturnType<typeof ingressBindings>,
+): boolean {
+  return expected.every((binding) =>
+    actual.some((current) =>
+      Object.entries(binding).every(([key, value]) => current[key] === value),
+    ),
+  );
+}
+
 export async function ensureProjectIngress(
   env: ApiEnv['Bindings'],
   project: PlatformApplicationProject,
-  /**
-   * Runs right before a new ingress is created. Project teardown deletes the
-   * ingress, so a deploy that started earlier must not create it again once
-   * the project is being deleted.
-   */
-  assertProjectActive?: () => Promise<void>,
+  whileProjectActive: (write: () => Promise<void>, ingress: ProjectIngressCleanup) => Promise<void>,
 ): Promise<void> {
   const application = readPlatformApplication(env);
   if (!application.workersDev) {
@@ -37,12 +58,7 @@ export async function ensureProjectIngress(
     return;
   }
   const url = `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/scripts/${name}`;
-  const bindings = [
-    { type: 'plain_text', name: 'VOID_APP_HOSTNAME', text: hostname },
-    { type: 'plain_text', name: 'VOID_PROJECT_ID', text: project.id },
-    { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: installationId },
-    { type: 'service', name: 'PLATFORM_DISPATCH', service: env.DISPATCH_WORKER_NAME },
-  ];
+  const bindings = ingressBindings(project.id, installationId, hostname, env.DISPATCH_WORKER_NAME);
   let exists = false;
   try {
     const settings = await cfFetch<{ bindings: Array<Record<string, unknown>> }>(
@@ -50,13 +66,7 @@ export async function ensureProjectIngress(
       env.CF_API_TOKEN,
     );
     exists = true;
-    if (
-      !bindings.every((binding) =>
-        settings.bindings.some((current) =>
-          Object.entries(binding).every(([key, value]) => current[key] === value),
-        ),
-      )
-    ) {
+    if (!hasIngressBindings(settings.bindings, bindings)) {
       throw new Error(
         `Refusing to replace workers.dev ingress ${name}: ownership or bindings differ.`,
       );
@@ -66,33 +76,40 @@ export async function ensureProjectIngress(
       throw error;
     }
   }
-  if (!exists) {
-    await assertProjectActive?.();
-    const form = new FormData();
-    form.append(
-      'metadata',
-      JSON.stringify({ main_module: 'index.js', compatibility_date: '2026-02-24', bindings }),
-    );
-    form.append(
-      'index.js',
-      new Blob([PROJECT_INGRESS_SOURCE], { type: 'application/javascript+module' }),
-      'index.js',
-    );
-    const response = await fetch(url, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'If-None-Match': '*' },
-      body: form,
-    });
-    const body = await response.json<{ success?: boolean }>();
-    if (!response.ok || body.success !== true) {
-      throw new Error(`Could not provision workers.dev ingress ${name} (HTTP ${response.status}).`);
-    }
-  }
-  await env.ROUTING.put(platformWorkersDevAliasKey(hostname), JSON.stringify(project));
-  await cfFetch(`${url}/subdomain`, env.CF_API_TOKEN, {
-    method: 'POST',
-    body: JSON.stringify({ enabled: true, previews_enabled: false }),
-  });
+  const aliasKey = platformWorkersDevAliasKey(hostname);
+  await whileProjectActive(
+    async () => {
+      if (!exists) {
+        const form = new FormData();
+        form.append(
+          'metadata',
+          JSON.stringify({ main_module: 'index.js', compatibility_date: '2026-02-24', bindings }),
+        );
+        form.append(
+          'index.js',
+          new Blob([PROJECT_INGRESS_SOURCE], { type: 'application/javascript+module' }),
+          'index.js',
+        );
+        const response = await fetch(url, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'If-None-Match': '*' },
+          body: form,
+        });
+        const body = await response.json<{ success?: boolean }>();
+        if (!response.ok || body.success !== true) {
+          throw new Error(
+            `Could not provision workers.dev ingress ${name} (HTTP ${response.status}).`,
+          );
+        }
+      }
+      await env.ROUTING.put(aliasKey, JSON.stringify(project));
+      await cfFetch(`${url}/subdomain`, env.CF_API_TOKEN, {
+        method: 'POST',
+        body: JSON.stringify({ enabled: true, previews_enabled: false }),
+      });
+    },
+    { name, projectId: project.id, installationId, aliasKey },
+  );
 }
 
 /** Everything needed to delete a project's ingress, also after the project row is gone. */
@@ -102,6 +119,20 @@ export type ProjectIngressCleanup = Readonly<{
   installationId: string;
   aliasKey: string;
 }>;
+
+export function projectIngressCleanupJob(
+  ingress: ProjectIngressCleanup,
+  deploymentId?: string,
+): ProjectCleanupJobInput {
+  // A late publish must survive an earlier cleanup job already claimed by the reconciler.
+  const target = `project-ingress:${ingress.projectId}:${ingress.name}`;
+  return {
+    project_id: ingress.projectId,
+    kind: 'project-ingress',
+    target: deploymentId ? `${target}:${deploymentId}` : target,
+    payload: { ...ingress },
+  };
+}
 
 /**
  * The ingress Worker and alias a project may own; null on a platform without
@@ -140,8 +171,8 @@ export function projectIngressCleanup(
 
 /**
  * Delete a project's ingress Worker and its routing alias. A missing Worker
- * counts as deleted. The Worker is deleted only when its bindings name this
- * project and this installation; otherwise it is kept and logged. Its name
+ * counts as deleted. Only a Worker with the original ingress bindings is
+ * deleted. A Worker with different bindings is kept and logged. Its name
  * carries the project id, which is never reused, so a kept Worker is not
  * retried. Deleting the Worker also removes its workers.dev subdomain. This is
  * a write path, so it never takes the shared Cloudflare read budget.
@@ -164,14 +195,28 @@ export async function deleteProjectIngress(
     },
   );
   if (bindings) {
-    const names = (name: string, text: string) =>
-      bindings.some(
-        (binding) =>
-          binding.type === 'plain_text' && binding.name === name && binding.text === text,
-      );
+    const workersDev = readPlatformApplication(env).workersDev;
     if (
-      names('VOID_PROJECT_ID', ingress.projectId) &&
-      names('PLATFORM_INSTALLATION_ID', ingress.installationId)
+      !workersDev ||
+      env.PLATFORM_INSTALLATION_ID !== ingress.installationId ||
+      !env.DISPATCH_WORKER_NAME ||
+      workersDev.installationId !== ingress.installationId
+    ) {
+      throw new Error(
+        'Cannot verify workers.dev ingress ownership with the current platform configuration.',
+      );
+    }
+    const hostname = `${ingress.name}.${workersDev.subdomain}.workers.dev`;
+    if (
+      hasIngressBindings(
+        bindings,
+        ingressBindings(
+          ingress.projectId,
+          ingress.installationId,
+          hostname,
+          env.DISPATCH_WORKER_NAME,
+        ),
+      )
     ) {
       // Nothing binds to an ingress, so a plain DELETE (never `force`) suffices.
       const response = await fetch(url, {
@@ -186,7 +231,7 @@ export async function deleteProjectIngress(
       void response.body?.cancel().catch(() => {});
     } else {
       console.warn(
-        `[project-ingress] kept Worker ${ingress.name}: its bindings do not name project ${ingress.projectId} of this installation`,
+        `[project-ingress] kept Worker ${ingress.name}: its bindings differ from the expected ingress for project ${ingress.projectId} of this installation`,
       );
     }
   }
