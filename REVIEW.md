@@ -458,7 +458,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
    - **Verified:** Confirmed (`packages/void/src/prerender.ts:559-560`, `packages/void/src/prerender-render.ts:383-390`, verified in installed `miniflare` `followRedirects: request.redirect === "follow"`). `mf.dispatchFetch(\`http://localhost\${path}\`)` omits `{ redirect: 'manual' }`, so a `302` to a `200` route — or an external URL — is followed and baked under the original URL, violating §4.3. Unit tests mocked `fetchRoute` directly and masked this.
    - **Fix:** Pass `{ redirect: 'manual' }` in `runner.fetchPath()` (page prerendering in `renderPrerenderPaths` already explicitly handles `301/302/303/307/308` + `Location`).
 
-8. [ ] **Node target prerenders twice when the app has `pages/`**
+8. [x] **Node target prerenders twice when the app has `pages/`**
    - **Refs:** `REVIEW-FABLE-1 #3`
    - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:26-106`, `packages/void/src/plugin-node-target.ts:229-244`). Vite creates separate per-environment plugin instances (`sharedPlugins: false`), so the closure-local `ran` flag is not shared between the `client` environment's `closeBundle()` and `buildApp.handler()`. Both run `prerenderPagesNode()`, rendering every page and route twice.
    - **Fix:** Run Node prerendering in `buildApp.handler()` only (after both `ssr` and `client` builds finish) and remove the duplicate `closeBundle()` trigger, or share run state across environments.
@@ -515,12 +515,12 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/plugin-worker-bindings.ts:553-573`, `packages/void/src/runtime/image/generate/browser-run/index.ts:14-45`, `docs/reference/config.md:133`). On Void platform projects in `vp dev`, only `void/image`'s `browserRunRenderer` checks `__VOID_BROWSER_REMOTE === '1'`; direct `env.BROWSER.quickAction()` calls stay on local Miniflare Chromium.
     - **Fix:** Either proxy `env.BROWSER` via a dev shim on Void platform projects or document the `void/image`-only limitation accurately in `docs/reference/config.md`.
 
-19. [ ] **Route-only prerender builds execute unrelated page/SSR `getPrerenderPaths()`, and managed deploys run path discovery twice**
+19. [x] **Route-only prerender builds execute unrelated page/SSR `getPrerenderPaths()`, and managed deploys run path discovery twice**
     - **Refs:** `REVIEW-ASTRA-1 #8`
     - **Verified:** Confirmed (`packages/void/src/router/compile.ts:976-1040`, `packages/void/src/prerender.ts:608-610`, `packages/void/src/cli/deploy-managed-full.ts:171-197,341-365`). `__voidCollectPrerenderPaths` unconditionally executes all dynamic page and SSR `getPrerenderPaths()` even when `prerenderStaticPages: false` (`output: "server"`), discarding `paths` afterwards; and managed deploys invoke `collectPrerenderPaths()` a second time for ISR warming, re-executing dynamic route `getPrerenderPaths()` and discarding `routes`.
     - **Fix:** Pass a scope payload (e.g. `{ pages: boolean, routes: boolean }`) to `POST /__void/prerender-paths` so route-only builds skip page discovery and ISR warming skips route discovery (or reuse `result.paths` in `deploy-managed-full.ts`).
 
-20. [ ] **Prerendered static pages (`output: "static"`) do not use remote Browser Run concurrency (`12`) or `runner.throttle`**
+20. [x] **Prerendered static pages (`output: "static"`) do not use remote Browser Run concurrency (`12`) or `runner.throttle`**
     - **Refs:** `REVIEW-NEON-1 #5`
     - **Verified:** Confirmed (`packages/void/src/prerender.ts:619-631`, `packages/void/src/prerender-render.ts:201-255`). `renderPrerenderPaths()` hardcodes concurrency `4` and accepts no `concurrency` or `throttle` option, so static pages using Browser Run do not start at concurrency `12` in remote mode and do not exit extra worker loops on `429` per §4.5/§4.7.
     - **Fix:** Pass `concurrency: runner.routeConcurrency` (bounded by collision checks) and `throttle: runner.throttle` to `renderPrerenderPaths()`.
@@ -535,7 +535,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/prerender-browser-bridge.ts:155-220`; compare `platform/packages/proxy/src/browser.ts:292-321`). Remote mode only guards `fetch()`, so RPC session methods throw opaque workerd `TypeError`s instead of the actionable `VOID_BROWSER_REMOTE=never` message; local mode wraps `LOCAL_BROWSER` without forwarding those RPC methods, breaking local prerendering code that uses them.
     - **Fix:** Throw the actionable remote-mode error for those RPC methods in remote mode and forward them to `this.env.LOCAL_BROWSER` in local mode.
 
-23. [ ] **API-only Node/Bun/Deno apps leave stale prerendered route artifacts on disk after the last route opts out**
+23. [x] **API-only Node/Bun/Deno apps leave stale prerendered route artifacts on disk after the last route opts out**
     - **Refs:** `REVIEW-ASTRA-1 #9`
     - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:37-41`, `packages/void/src/plugin-node-target.ts:218-244`). API-only Node builds only emit `dist/ssr` and never clear `dist/client/`; when the last route removes `prerender = true`, `prerenderPlugin` returns early without calling `cleanPrerenderedRoutesOutput(clientDir)`.
     - **Fix:** Call `cleanPrerenderedRoutesOutput(join(resolveDistDir(root), 'client'))` when `prerenderPlugin` sees `!hasRoutes` (cheap filesystem cleanup, no runner boot).
@@ -583,7 +583,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
       - All coverage is mocked; a live Cloudflare smoke check has not been verified.
       - *(Nuance on the other two concerns in `REVIEW-FABLE-1 #14`: installed `cf` v1.0.0-rc.7 itself calls `/accounts/{id}/browser-rendering/{action}` and requests `browser:read,browser:write` in its default OAuth scopes, so those two paths match `cf` — though older adopted OAuth sessions may still lack the scope.)*
 
-32. [ ] **Failing prerendered routes in `output: "static"` are reported as `"N page(s) failed to prerender"`**
+32. [x] **Failing prerendered routes in `output: "static"` are reported as `"N page(s) failed to prerender"`**
     - **Refs:** `REVIEW-ASTRA-1 (Minor)`, `REVIEW-FABLE-1 #18`, `REVIEW-NEON-1 #10`
     - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:79`, `packages/void/src/cli/deploy-cloudflare-build.ts:275`, `packages/void/src/cli/deploy-cloudflare-static.ts:502`, `packages/void/src/cli/deploy-managed-full.ts:195`). Passing `isStatic ? 'page' : 'route'` (or hardcoded `'page'`) mislabels route failures in `output: "static"` apps.
     - **Fix:** Pass `'path'` when both pages and routes ran, or assert page and route failures separately with `'page'` / `'route'`.
@@ -602,7 +602,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/router/compile.ts:1026` vs `pagesDirRelative` on line 986).
     - **Fix:** Compute the relative `routesDir` path like `pagesDirRelative`.
 
-36. [ ] **Redundant full `dist/client` copy in `plugin-prerender.ts` / `deploy-cloudflare-build.ts` and static-site Worker trade-off**
+36. [x] **Redundant full `dist/client` copy in `plugin-prerender.ts` / `deploy-cloudflare-build.ts` and static-site Worker trade-off**
     - **Refs:** `REVIEW-FABLE-1 #18`
     - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:108-115`, `packages/void/src/cli/deploy-cloudflare-build.ts:277-281`, `packages/void/src/cli/deploy-managed-full.ts:284-291`, `packages/void/src/cli/deploy-cloudflare-static.ts:285`). `cpSync(clientDir, assets, { recursive: true })` re-copies all of `dist/client` just to add `_void/prerendered*` (could copy only the newly written paths); and adding even a single prerendered route (e.g. `routes/sitemap.xml.ts`) sets `hasRoutes = true`, moving a static Pages site off the Worker-less static deploy path (an architectural consequence of serving prerendered routes via manifest + Worker header replay).
 

@@ -23,7 +23,7 @@ import type { RoutingConfig, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
-import { assertNoPrerenderFailures } from '../prerender-render.ts';
+import { assertNoPrerenderFailures, prerenderFailureKind } from '../prerender-render.ts';
 import { prerenderPages } from '../prerender.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
@@ -501,7 +501,7 @@ export async function runCloudflareStaticDeploy(
       if (result.paths.length === 0 && result.routes.length === 0) {
         log.info('No pages to prerender');
       } else {
-        assertNoPrerenderFailures(result.failed, 'page');
+        assertNoPrerenderFailures(result.failed, prerenderFailureKind(result, 'page'));
       }
     }
   }

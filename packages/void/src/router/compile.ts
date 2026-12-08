@@ -958,16 +958,40 @@ function compilePrerenderCollector(
     (route) => route.hasGetPrerenderPaths && (route.params.length > 0 || route.catchAll),
   );
 
-  lines.push(
-    `export async function __voidCollectPrerenderPaths(request, env, ctx) {`,
-    `  return withRuntimeEnv(env, async () => {`,
-  );
+  if (prerenderedRoutes.length > 0) {
+    lines.push(
+      `export async function __voidCollectPrerenderPaths(request, env, ctx) {`,
+      `  let includePages = true;`,
+      `  let includeRoutes = true;`,
+      `  if (request && request.headers && request.headers.get("content-type")?.includes("application/json")) {`,
+      `    try {`,
+      `      const scope = await request.json();`,
+      `      if (scope && typeof scope === "object") {`,
+      `        if (scope.pages === false) includePages = false;`,
+      `        if (scope.routes === false) includeRoutes = false;`,
+      `      }`,
+      `    } catch {}`,
+      `  }`,
+      `  return withRuntimeEnv(env, async () => {`,
+    );
+  } else {
+    lines.push(
+      `export async function __voidCollectPrerenderPaths(request, env, ctx) {`,
+      `  return withRuntimeEnv(env, async () => {`,
+    );
+  }
   if (options.nodeTarget) {
     lines.push(`    return requestContext.run({ request }, async () => {`);
   } else {
     lines.push(`    return requestContext.run({ request, executionCtx: ctx }, async () => {`);
   }
   lines.push(`      const paths = [];`);
+
+  const hasAnyPageCollector =
+    staticPaths.length > 0 || dynamicPages.length > 0 || Boolean(ssr) || explicitPaths.length > 0;
+  if (prerenderedRoutes.length > 0 && hasAnyPageCollector) {
+    lines.push(`      if (includePages) {`);
+  }
 
   for (const path of staticPaths) {
     lines.push(`      paths.push(${JSON.stringify(path)});`);
@@ -1016,8 +1040,12 @@ function compilePrerenderCollector(
     lines.push(`      paths.push(${JSON.stringify(path)});`);
   }
 
+  if (prerenderedRoutes.length > 0 && hasAnyPageCollector) {
+    lines.push(`      }`);
+  }
+
   if (prerenderedRoutes.length > 0) {
-    lines.push(`      const routes = [];`);
+    lines.push(`      const routes = [];`, `      if (includeRoutes) {`);
     for (const route of staticRoutes) {
       lines.push(`      routes.push(${JSON.stringify(route.pattern)});`);
     }
@@ -1039,6 +1067,7 @@ function compilePrerenderCollector(
       );
     }
     lines.push(
+      `      }`,
       options.trailingSlash
         ? `      return { paths: [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))], routes: [...new Set(routes)] };`
         : `      return { paths: [...new Set(paths)], routes: [...new Set(routes)] };`,

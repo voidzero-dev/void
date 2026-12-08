@@ -5,11 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
+import { prerenderPlugin } from '../../src/plugin-prerender.ts';
 import {
+  assertNoPrerenderFailures,
   cleanPrerenderedRoutesOutput,
   createPrerenderThrottleController,
+  prerenderFailureKind,
   readPrerenderCollectionResponse,
+  renderPrerenderPaths,
   renderPrerenderRoutes,
+  syncPrerenderedAssetsToWorker,
 } from '../../src/prerender-render.ts';
 import { prerenderPages } from '../../src/prerender.ts';
 import { compileRouteTable } from '../../src/router/compile.ts';
@@ -795,5 +800,192 @@ export default {
     const res = await app.fetch(new Request('https://example.com/og/boom'));
     expect(res.status).toBe(500);
     expect(res.headers.get(PRERENDER_ERROR_HEADER)).toBe('void/image: Browser Run quota exceeded');
+  });
+
+  it('scopes __voidCollectPrerenderPaths via JSON body when flagged routes exist and omits scope boilerplate otherwise', () => {
+    const baseOptions: CompileOptions = {
+      runtimeEnvPath: '/resolved/env.mjs',
+      projectRoot: '/project',
+      homeDir: '/home/test',
+      webSocketRuntimePath: '/resolved/ws.mjs',
+      reactRefresh: false,
+      auth: null,
+    };
+    const emptyPages = { pages: [], layouts: [], namedLayouts: [] };
+    const dynamicPage = {
+      componentId: 'pages/blog/[slug].tsx',
+      componentPath: '/project/pages/blog/[slug].tsx',
+      serverPath: null,
+      pattern: '/blog/:slug',
+      params: ['slug'],
+      catchAll: false,
+      methods: [],
+      ssrMode: 'auto' as const,
+      prerenderMode: 'auto' as const,
+      renderMode: 'server' as const,
+      shouldPrerender: true,
+      hasGetPrerenderPaths: true,
+    };
+    const flaggedRoute: RouteDefinition = {
+      pattern: '/og/:slug',
+      methods: ['GET'],
+      params: ['slug'],
+      catchAll: false,
+      env: null,
+      filePath: 'og/[slug].ts',
+      prerender: true,
+      hasGetPrerenderPaths: true,
+    };
+
+    const withoutFlagged = compileRouteTable(
+      {
+        routes: [],
+        middleware: [],
+        jobs: [],
+        queues: [],
+        pages: { ...emptyPages, pages: [dynamicPage] },
+      },
+      '/project/routes',
+      '/project/middleware',
+      '/project/crons',
+      '/project/queues',
+      null,
+      baseOptions,
+      { pagesDir: '/project/pages', pagesDirRelative: 'pages', clientEntryId: 'virtual:client' },
+    );
+    expect(withoutFlagged).not.toContain('includePages');
+    expect(withoutFlagged).not.toContain('includeRoutes');
+
+    const withFlagged = compileRouteTable(
+      {
+        routes: [flaggedRoute],
+        middleware: [],
+        jobs: [],
+        queues: [],
+        pages: { ...emptyPages, pages: [dynamicPage] },
+      },
+      '/project/routes',
+      '/project/middleware',
+      '/project/crons',
+      '/project/queues',
+      null,
+      baseOptions,
+      { pagesDir: '/project/pages', pagesDirRelative: 'pages', clientEntryId: 'virtual:client' },
+    );
+    expect(withFlagged).toContain('if (includePages)');
+    expect(withFlagged).toContain('if (includeRoutes)');
+  });
+
+  it('honors custom concurrency and throttleToSerial in renderPrerenderPaths', async () => {
+    const clientDir = join(TMP, 'static-pages-concurrency');
+    mkdirSync(clientDir, { recursive: true });
+    const throttle = createPrerenderThrottleController();
+    let active = 0;
+    let peakBeforeThrottle = 0;
+    let wave2Active = 0;
+    let startedAfterInitialWave = 0;
+    let peakWave2Active = 0;
+
+    const paths = Array.from({ length: 18 }, (_, idx) => `/p-${idx}`);
+    let startedCount = 0;
+    await renderPrerenderPaths(
+      paths,
+      clientDir,
+      async (path) => {
+        const order = startedCount++;
+        const isWave2 = order >= 12;
+        active++;
+        if (isWave2) {
+          startedAfterInitialWave++;
+          wave2Active++;
+          peakWave2Active = Math.max(peakWave2Active, wave2Active);
+        } else {
+          peakBeforeThrottle = Math.max(peakBeforeThrottle, active);
+          if (peakBeforeThrottle >= 6 && !throttle.throttled) {
+            throttle.throttleToSerial();
+          }
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 10);
+        });
+        active--;
+        if (isWave2) {
+          wave2Active--;
+        }
+        return new Response(`<html><body>${path}</body></html>`, {
+          headers: { 'content-type': 'text/html' },
+        });
+      },
+      undefined,
+      undefined,
+      'cloudflare',
+      { concurrency: 12, throttle },
+    );
+
+    expect(peakBeforeThrottle).toBeGreaterThan(4);
+    expect(startedAfterInitialWave).toBe(6);
+    expect(peakWave2Active).toBe(1);
+  });
+
+  it('reports page vs route vs path failure kinds accurately', () => {
+    expect(
+      prerenderFailureKind({ failedPages: [], failedRoutes: [{ path: '/a', error: 'err' }] }),
+    ).toBe('route');
+    expect(
+      prerenderFailureKind({ failedPages: [{ path: '/p', error: 'err' }], failedRoutes: [] }),
+    ).toBe('page');
+    expect(
+      prerenderFailureKind({
+        failedPages: [{ path: '/p', error: 'err' }],
+        failedRoutes: [{ path: '/a', error: 'err' }],
+      }),
+    ).toBe('path');
+    expect(() =>
+      assertNoPrerenderFailures(
+        [{ path: '/feed.xml', error: 'HTTP 500' }],
+        prerenderFailureKind({
+          failedPages: [],
+          failedRoutes: [{ path: '/feed.xml', error: 'HTTP 500' }],
+        }),
+      ),
+    ).toThrow('1 route(s) failed to prerender');
+  });
+
+  it('syncs only __void/prerendered* on server builds and cleans stale artifacts when last route opts out', async () => {
+    const clientDir = join(TMP, 'sync-client');
+    const assetsDir = join(TMP, 'sync-assets');
+    mkdirSync(join(clientDir, '__void', 'prerendered'), { recursive: true });
+    mkdirSync(join(clientDir, 'assets'), { recursive: true });
+    mkdirSync(assetsDir, { recursive: true });
+    writeFileSync(join(clientDir, 'assets', 'app.js'), 'console.log(1)');
+    writeFileSync(join(clientDir, '__void', 'prerendered.json'), '{}');
+    writeFileSync(join(clientDir, '__void', 'prerendered', 'abc'), 'body');
+
+    syncPrerenderedAssetsToWorker(clientDir, assetsDir, { fullClient: false });
+    expect(existsSync(join(assetsDir, '__void', 'prerendered.json'))).toBe(true);
+    expect(existsSync(join(assetsDir, '__void', 'prerendered', 'abc'))).toBe(true);
+    expect(existsSync(join(assetsDir, 'assets', 'app.js'))).toBe(false);
+
+    // Node prerenderPlugin has no closeBundle hook (prevents double prerender with pages/)
+    // and cleans stale dist/client/__void/prerendered* when no routes remain flagged.
+    const nodeRoot = join(TMP, 'node-stale-cleanup');
+    const nodeClientDir = join(nodeRoot, 'dist', 'client');
+    mkdirSync(join(nodeClientDir, '__void', 'prerendered'), { recursive: true });
+    mkdirSync(join(nodeRoot, 'routes'), { recursive: true });
+    writeFileSync(join(nodeRoot, 'routes', 'health.ts'), 'export const GET = () => "ok";\n');
+    writeFileSync(join(nodeClientDir, '__void', 'prerendered.json'), '{}');
+    writeFileSync(join(nodeClientDir, '__void', 'prerendered', 'stale'), 'old');
+
+    const plugin = prerenderPlugin(nodeRoot, { target: 'node', output: 'server' });
+    expect(plugin.closeBundle).toBeUndefined();
+    const buildAppHook = plugin.buildApp;
+    expect(typeof buildAppHook === 'object' && typeof buildAppHook.handler === 'function').toBe(
+      true,
+    );
+    if (typeof buildAppHook === 'object' && typeof buildAppHook.handler === 'function') {
+      await buildAppHook.handler.call({} as never, {} as never);
+    }
+    expect(existsSync(join(nodeClientDir, '__void', 'prerendered.json'))).toBe(false);
+    expect(existsSync(join(nodeClientDir, '__void', 'prerendered', 'stale'))).toBe(false);
   });
 });

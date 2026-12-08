@@ -1,4 +1,3 @@
-import { cpSync, existsSync, mkdirSync } from 'node:fs';
 import { getWorkerAssetsDir } from '@cloudflare/build-output-utils';
 import { join } from 'pathslash';
 import type { Plugin } from 'vite';
@@ -6,7 +5,12 @@ import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts'
 import { isNodeTarget } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { voidLog, setShowTimestamp } from './log.ts';
-import { assertNoPrerenderFailures } from './prerender-render.ts';
+import {
+  assertNoPrerenderFailures,
+  cleanPrerenderedRoutesOutput,
+  prerenderFailureKind,
+  syncPrerenderedAssetsToWorker,
+} from './prerender-render.ts';
 import { prerenderPages, prerenderPagesNode } from './prerender.ts';
 import { resolveProjectPaths } from './project-paths.ts';
 import { hasPrerenderedRoutesSync } from './router/scan.ts';
@@ -20,8 +24,8 @@ function isDeployManagedBuild(): boolean {
  * Vite plugin that prerenders static pages (`output: "static"`) and flagged `GET`
  * routes (`export const prerender = true`) at build time.
  *
- * Cloudflare prerender runs after Build Output and the compatible dist artifacts
- * are complete. Other targets run once when the build finishes.
+ * Runs once in `buildApp` (`order: 'post'`) after both SSR and client builds
+ * (plus Cloudflare Build Output, if applicable) have finished.
  */
 export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
   let ran = false;
@@ -36,15 +40,17 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     }
     const isStatic = config.output === 'static';
     const hasRoutes = hasPrerenderedRoutesSync(root, resolveProjectPaths(root, config), 'prod');
+    const distDir = resolveDistDir(root);
+    const clientDir = join(distDir, 'client');
     if (!isStatic && !hasRoutes) {
+      // Remove stale prerendered route artifacts if the last route opted out
+      // (API-only Node builds never clear dist/client/ themselves).
+      cleanPrerenderedRoutesOutput(clientDir);
       return false;
     }
     setShowTimestamp(false);
 
     // Prerender only applies to void apps (not meta-frameworks), so no preset needed
-    const distDir = resolveDistDir(root);
-    const clientDir = join(distDir, 'client');
-
     let result;
 
     if (isNodeTarget(config.target)) {
@@ -77,7 +83,10 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
       return true;
     }
 
-    assertNoPrerenderFailures(result.failed, isStatic ? 'page' : 'route');
+    assertNoPrerenderFailures(
+      result.failed,
+      prerenderFailureKind(result, isStatic ? 'page' : 'route'),
+    );
     return isStatic || result.routes.length > 0;
   };
 
@@ -87,12 +96,6 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     apply: 'build',
     buildStart() {
       ran = false;
-    },
-    async closeBundle() {
-      if (isNodeTarget(config.target) && this.environment?.name === 'client' && !ran) {
-        ran = true;
-        await run();
-      }
     },
     buildApp: {
       order: 'post',
@@ -107,12 +110,11 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
         }
         const wroteAssets = await run();
         if (wroteAssets && !isDeployManagedBuild()) {
-          const clientDir = join(resolveDistDir(root), 'client');
-          if (existsSync(clientDir)) {
-            const assets = getWorkerAssetsDir(root);
-            mkdirSync(assets, { recursive: true });
-            cpSync(clientDir, assets, { recursive: true });
-          }
+          syncPrerenderedAssetsToWorker(
+            join(resolveDistDir(root), 'client'),
+            getWorkerAssetsDir(root),
+            { fullClient: config.output === 'static' },
+          );
         }
       },
     },

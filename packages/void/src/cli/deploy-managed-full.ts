@@ -12,7 +12,7 @@ import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
-import { assertNoPrerenderFailures } from '../prerender-render.ts';
+import { assertNoPrerenderFailures, prerenderFailureKind } from '../prerender-render.ts';
 import {
   collectPrerenderPaths,
   collectPrerenderPathsNode,
@@ -162,7 +162,21 @@ export async function runFullDeploy(
 
   const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
   const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
+  const hasPages = existsSync(paths.pagesDir);
+  // A Class-A framework app has no Void SSR entry to validate.
+  const ssrEntry = isFrameworkMode ? null : validateSsrEntry(root, paths);
   const hasPrerenderedRoutes = !isFrameworkMode && routeScan.routes.some(isPrerenderedRoute);
+  const prerenderSourcesPresent = hasPrerenderSources({
+    hasPages,
+    hasSsrEntry: ssrEntry !== null,
+    explicitPrerenderPaths: voidConfig.routing?.prerender,
+  });
+  const needsIsrWarmingPaths =
+    voidConfig.routing?.isr !== false &&
+    voidConfig.output !== 'static' &&
+    !isFrameworkMode &&
+    prerenderSourcesPresent;
+  let collectedIsrPaths: Array<string> | undefined;
 
   // Managed prerendering is deliberately outside the Vite subprocess. The
   // build runs arbitrary project plugins with every platform credential
@@ -170,12 +184,14 @@ export async function runFullDeploy(
   // injects it into the built worker's Miniflare bindings.
   if ((voidConfig.output === 'static' || hasPrerenderedRoutes) && !isFrameworkMode) {
     const isStatic = voidConfig.output === 'static';
+    const collectPages = isStatic || needsIsrWarmingPaths;
     const result = isNodeTarget(voidConfig.target)
       ? await prerenderPagesNode({
           root,
           ssrDir: join(distDir, 'ssr'),
           clientDir: join(distDir, 'client'),
           prerenderStaticPages: isStatic,
+          collectPages,
         })
       : await prerenderPages({
           root,
@@ -190,12 +206,20 @@ export async function runFullDeploy(
           voidToken: await client.createPrerenderToken(config.projectId),
           phase: 'deploy',
           prerenderStaticPages: isStatic,
+          collectPages,
         });
+
+    if (needsIsrWarmingPaths) {
+      collectedIsrPaths = result.paths;
+    }
 
     if (isStatic && result.paths.length === 0 && result.routes.length === 0) {
       log.info('No pages to prerender');
     } else {
-      assertNoPrerenderFailures(result.failed, isStatic ? 'page' : 'route');
+      assertNoPrerenderFailures(
+        result.failed,
+        prerenderFailureKind(result, isStatic ? 'page' : 'route'),
+      );
     }
   }
 
@@ -259,15 +283,12 @@ export async function runFullDeploy(
     sandboxClassName: sandboxConfig?.className,
     cliLog,
   });
-  const hasPages = existsSync(paths.pagesDir);
   const hasRoutes = routeScan.routes.length > 0;
   const hasApiRoutes =
     routeScanHasApiRoutes(routeScan.routes) || routeScanHasApiRoutes(webSockets) || authEnabled;
   const hasDocumentRoutes = routeScanHasDocumentRoutes(routeScan.routes);
   const hasMiddleware = routeScan.middleware.length > 0;
   const hasWebSockets = webSockets.length > 0;
-  // A Class-A framework app has no Void SSR entry to validate.
-  const ssrEntry = isFrameworkMode ? null : validateSsrEntry(root, paths);
   const isSsr = isFrameworkMode
     ? true
     : Boolean(ssrEntry) || (hasPages && voidConfig.output !== 'static');
@@ -336,17 +357,10 @@ export async function runFullDeploy(
   //     `routing.prerender`) — the collector provably returns `[]`, so booting
   //     the worker in Miniflare can only fail, never contribute. See
   //     `hasPrerenderSources` for why that failure mode matters.
-  const prerenderSourcesPresent = hasPrerenderSources({
-    hasPages,
-    hasSsrEntry: ssrEntry !== null,
-    explicitPrerenderPaths: voidConfig.routing?.prerender,
-  });
-  const uniquePrerenderPaths =
-    voidConfig.routing?.isr === false ||
-    voidConfig.output === 'static' ||
-    isFrameworkMode ||
-    !prerenderSourcesPresent
-      ? []
+  const uniquePrerenderPaths = !needsIsrWarmingPaths
+    ? []
+    : collectedIsrPaths !== undefined
+      ? collectedIsrPaths
       : isNodeTarget(voidConfig.target)
         ? await collectPrerenderPathsNode({
             root,

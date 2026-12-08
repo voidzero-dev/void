@@ -227,8 +227,7 @@ export function nodeTargetPlugin(
     // Orchestrate the builds. Vite runs this hook with either builder. API-only apps use
     // the legacy single-environment builder, which creates only the `ssr` environment.
     async buildApp(builder) {
-      // SSR must build first so that dist/ssr/app.js exists when the
-      // prerender plugin runs in the client environment's closeBundle hook.
+      // SSR and client both finish here before the post-order prerender plugin runs.
       const ssr = builder.environments.ssr;
       await builder.build(ssr);
       const client = builder.environments.client;

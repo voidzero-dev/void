@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { cleanBuildOutputDir, getWorkerAssetsDir } from '@cloudflare/build-output-utils';
 import {
   parseRootWranglerConfig,
@@ -12,7 +12,11 @@ import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
-import { assertNoPrerenderFailures } from '../prerender-render.ts';
+import {
+  assertNoPrerenderFailures,
+  prerenderFailureKind,
+  syncPrerenderedAssetsToWorker,
+} from '../prerender-render.ts';
 import { prerenderPages } from '../prerender.ts';
 import type { CloudflareBrowserPrerenderAuth } from '../prerender.ts';
 import { hasPrerenderedRoutesSync } from '../router/scan.ts';
@@ -274,12 +278,15 @@ export async function buildCloudflareWorker(input: {
       if (isStaticOutput && result.paths.length === 0 && result.routes.length === 0) {
         log.info('No pages to prerender');
       } else {
-        assertNoPrerenderFailures(result.failed, isStaticOutput ? 'page' : 'route');
+        assertNoPrerenderFailures(
+          result.failed,
+          prerenderFailureKind(result, isStaticOutput ? 'page' : 'route'),
+        );
       }
-      if (hasNativeOutput && existsSync(clientDir)) {
-        const assets = getWorkerAssetsDir(root);
-        mkdirSync(assets, { recursive: true });
-        cpSync(clientDir, assets, { recursive: true });
+      if (hasNativeOutput) {
+        syncPrerenderedAssetsToWorker(clientDir, getWorkerAssetsDir(root), {
+          fullClient: isStaticOutput,
+        });
       }
     }
   }

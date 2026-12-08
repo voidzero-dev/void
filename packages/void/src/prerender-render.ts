@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
 import {
@@ -80,6 +80,27 @@ export function assertNoPrerenderFailures(
   }
   const details = failed.map(({ path, error }) => `  ${path}: ${error}`).join('\n');
   throw new Error(`${failed.length} ${kind}(s) failed to prerender:\n${details}`);
+}
+
+export function prerenderFailureKind(
+  result: {
+    failedPages?: PrerenderResult['failed'];
+    failedRoutes?: PrerenderResult['failed'];
+  },
+  fallback: 'page' | 'route' | 'path' = 'page',
+): 'page' | 'route' | 'path' {
+  const hasPageFailures = (result.failedPages?.length ?? 0) > 0;
+  const hasRouteFailures = (result.failedRoutes?.length ?? 0) > 0;
+  if (hasPageFailures && hasRouteFailures) {
+    return 'path';
+  }
+  if (hasPageFailures) {
+    return 'page';
+  }
+  if (hasRouteFailures) {
+    return 'route';
+  }
+  return fallback;
 }
 
 /**
@@ -207,6 +228,7 @@ function renderConcurrency(
   paths: ReadonlyArray<string>,
   clientDir: string,
   host: PrerenderHost,
+  requestedConcurrency = 4,
 ): number {
   const outputs = paths.map((path) => generatedFiles(path, clientDir, host));
   const ownerByOutput = new Map<string, number>();
@@ -240,8 +262,13 @@ function renderConcurrency(
       }
     }
   }
-  return 4;
+  return Math.max(1, requestedConcurrency);
 }
+
+export type RenderPrerenderPathsOptions = {
+  concurrency?: number;
+  throttle?: PrerenderThrottleController;
+};
 
 /** Shared renderer for local Workers and the isolated Node prerender child. */
 export async function renderPrerenderPaths(
@@ -251,14 +278,23 @@ export async function renderPrerenderPaths(
   fetchPageData?: (path: string) => Promise<Response>,
   onResult?: (path: string, outputFile: string, error?: string) => void,
   host: PrerenderHost = 'cloudflare',
+  options: RenderPrerenderPathsOptions = {},
 ): Promise<PrerenderResult> {
   const results = paths.map((): PrerenderResult => ({ rendered: [], failed: [] }));
   let next = 0;
   await Promise.all(
     Array.from(
-      { length: Math.min(paths.length, renderConcurrency(paths, clientDir, host)) },
-      async () => {
+      {
+        length: Math.min(
+          paths.length,
+          renderConcurrency(paths, clientDir, host, options.concurrency ?? 4),
+        ),
+      },
+      async (_unused, workerIndex) => {
         while (next < paths.length) {
+          if (workerIndex > 0 && options.throttle?.throttled) {
+            return;
+          }
           const index = next++;
           const path = paths[index];
           const result = results[index];
@@ -332,6 +368,38 @@ export async function renderPrerenderPaths(
 export function cleanPrerenderedRoutesOutput(clientDir: string): void {
   rmSync(join(clientDir, PRERENDERED_ROUTES_DIR), { recursive: true, force: true });
   rmSync(join(clientDir, PRERENDERED_ROUTES_MANIFEST), { force: true });
+}
+
+/**
+ * Sync prerender outputs from `dist/client` into the Cloudflare Build Output
+ * worker assets directory. Static builds copy the whole client tree (HTML pages,
+ * page data, 404, and routes); route-only server builds copy only `__void/prerendered*`.
+ */
+export function syncPrerenderedAssetsToWorker(
+  clientDir: string,
+  assetsDir: string,
+  options: { fullClient: boolean },
+): void {
+  if (!existsSync(clientDir)) {
+    return;
+  }
+  if (options.fullClient) {
+    mkdirSync(assetsDir, { recursive: true });
+    cpSync(clientDir, assetsDir, { recursive: true });
+    return;
+  }
+  cleanPrerenderedRoutesOutput(assetsDir);
+  const srcDir = join(clientDir, PRERENDERED_ROUTES_DIR);
+  const srcManifest = join(clientDir, PRERENDERED_ROUTES_MANIFEST);
+  if (existsSync(srcDir) || existsSync(srcManifest)) {
+    mkdirSync(join(assetsDir, '__void'), { recursive: true });
+    if (existsSync(srcDir)) {
+      cpSync(srcDir, join(assetsDir, PRERENDERED_ROUTES_DIR), { recursive: true });
+    }
+    if (existsSync(srcManifest)) {
+      cpSync(srcManifest, join(assetsDir, PRERENDERED_ROUTES_MANIFEST));
+    }
+  }
 }
 
 export type RenderPrerenderRoutesOptions = {

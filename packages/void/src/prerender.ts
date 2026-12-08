@@ -58,6 +58,8 @@ export type PrerenderWorkerModule = {
 export type PrerenderRunResult = PrerenderResult & {
   paths: Array<string>;
   routes: Array<string>;
+  failedPages?: PrerenderResult['failed'];
+  failedRoutes?: PrerenderResult['failed'];
 };
 
 export type CloudflareBrowserPrerenderAuth = {
@@ -401,6 +403,8 @@ type CloudflarePrerenderOptions = {
   resolveCloudflareBrowser?: () => Promise<CloudflareBrowserPrerenderAuth | undefined>;
   browserBackend?: PrerenderBrowserBackend;
   prerenderStaticPages?: boolean;
+  /** Also collect page/SSR prerender paths (e.g. for ISR warming) even when not rendering static HTML. */
+  collectPages?: boolean;
 };
 
 async function createCloudflarePrerenderRunner(
@@ -712,9 +716,17 @@ async function createCloudflarePrerenderRunner(
   return {
     throttle,
     routeConcurrency: browserConcurrency,
-    async collect(): Promise<PrerenderCollection> {
+    async collect(scope?: { pages?: boolean; routes?: boolean }): Promise<PrerenderCollection> {
       return readPrerenderCollectionResponse(
-        await mf.dispatchFetch(`http://localhost${PRERENDER_PATHS_ENDPOINT}`, { method: 'POST' }),
+        await mf.dispatchFetch(`http://localhost${PRERENDER_PATHS_ENDPOINT}`, {
+          method: 'POST',
+          ...(scope
+            ? {
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(scope),
+              }
+            : {}),
+        }),
       );
     },
     async fetchPath(path: string): Promise<Response> {
@@ -746,7 +758,7 @@ export async function collectPrerenderPaths(
 ): Promise<Array<string>> {
   const runner = await createCloudflarePrerenderRunner({ ...options, collectOnly: true });
   try {
-    return (await runner.collect()).paths;
+    return (await runner.collect({ pages: true, routes: false })).paths;
   } finally {
     await runner.close();
   }
@@ -769,10 +781,11 @@ export async function prerenderPages(
   options: CloudflarePrerenderOptions & { clientDir: string },
 ): Promise<PrerenderRunResult> {
   const prerenderStaticPages = options.prerenderStaticPages ?? true;
+  const collectPages = options.collectPages ?? prerenderStaticPages;
   const runner = await createCloudflarePrerenderRunner(options);
   try {
-    const collected = await runner.collect();
-    const paths = prerenderStaticPages ? collected.paths : [];
+    const collected = await runner.collect({ pages: collectPages, routes: true });
+    const paths = collectPages ? collected.paths : [];
     const routes = collected.routes;
 
     let pageResult: PrerenderResult = { rendered: [], failed: [] };
@@ -793,6 +806,11 @@ export async function prerenderPages(
             } else {
               voidLog(`prerender ${pc.blue(outputFile)}`);
             }
+          },
+          'cloudflare',
+          {
+            concurrency: runner.routeConcurrency,
+            throttle: runner.throttle,
           },
         );
         await renderBoundary404(options.clientDir, () =>
@@ -830,6 +848,8 @@ export async function prerenderPages(
       routes,
       rendered: [...pageResult.rendered, ...routeResult.rendered],
       failed: [...pageResult.failed, ...routeResult.failed],
+      ...(pageResult.failed.length > 0 ? { failedPages: pageResult.failed } : {}),
+      ...(routeResult.failed.length > 0 ? { failedRoutes: routeResult.failed } : {}),
     };
   } finally {
     await runner.close();
@@ -843,6 +863,7 @@ type NodeRunnerConfig =
       ssrDir: string;
       clientDir: string;
       prerenderStaticPages: boolean;
+      collectPages: boolean;
     };
 
 async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig): Promise<T> {
@@ -862,7 +883,7 @@ import {
 } from ${JSON.stringify(nodeRendererUrl)};
 
 const config = JSON.parse(process.argv[2]);
-const { mode, ssrDir, clientDir, prerenderStaticPages = true } = config;
+const { mode, ssrDir, clientDir, prerenderStaticPages = true, collectPages = prerenderStaticPages } = config;
 
 const appUrl = pathToFileURL(join(ssrDir, "app.js")).href;
 const app = await import(appUrl);
@@ -875,10 +896,14 @@ if (!fetch) {
 // The second argument is the Hono env. Its marker is what lets the built app
 // answer path discovery and bypass the prerendered-route manifest during builds;
 // HTTP servers never pass it.
-async function collect() {
+async function collect(scope) {
   return readPrerenderCollectionResponse(
     await fetch(
-      new Request("http://localhost${PRERENDER_PATHS_ENDPOINT}", { method: "POST" }),
+      new Request("http://localhost${PRERENDER_PATHS_ENDPOINT}", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(scope),
+      }),
       { __VOID_PRERENDER: "1" },
     ),
   );
@@ -911,11 +936,11 @@ async function renderRoutes(routes) {
 }
 
 if (mode === "collect") {
-  const collected = await collect();
+  const collected = await collect({ pages: true, routes: false });
   process.stdout.write(JSON.stringify(collected));
 } else {
-  const collected = await collect();
-  const paths = prerenderStaticPages ? collected.paths : [];
+  const collected = await collect({ pages: collectPages, routes: true });
+  const paths = collectPages ? collected.paths : [];
   const routes = collected.routes;
   const pageResult = prerenderStaticPages ? await renderPaths(paths) : { rendered: [], failed: [] };
   if (prerenderStaticPages && clientDir) {
@@ -929,6 +954,8 @@ if (mode === "collect") {
     routeRendered: routeResult.rendered,
     rendered: [...pageResult.rendered, ...routeResult.rendered],
     failed: [...pageResult.failed, ...routeResult.failed],
+    failedPages: pageResult.failed,
+    failedRoutes: routeResult.failed,
   }));
 }
 `,
@@ -991,8 +1018,10 @@ export async function prerenderPagesNode(options: {
   ssrDir: string;
   clientDir: string;
   prerenderStaticPages?: boolean;
+  collectPages?: boolean;
 }): Promise<PrerenderRunResult> {
   const prerenderStaticPages = options.prerenderStaticPages ?? true;
+  const collectPages = options.collectPages ?? prerenderStaticPages;
   const result = await runNodePrerenderRunner<
     PrerenderRunResult & { pageRendered: Array<string>; routeRendered: Array<string> }
   >(options.root, {
@@ -1000,6 +1029,7 @@ export async function prerenderPagesNode(options: {
     ssrDir: options.ssrDir,
     clientDir: options.clientDir,
     prerenderStaticPages,
+    collectPages,
   });
   if (prerenderStaticPages && result.paths.length > 0) {
     ensureStatic404(options.clientDir);
@@ -1020,5 +1050,11 @@ export async function prerenderPagesNode(options: {
     routes: result.routes,
     rendered: result.rendered,
     failed: result.failed,
+    ...(result.failedPages && result.failedPages.length > 0
+      ? { failedPages: result.failedPages }
+      : {}),
+    ...(result.failedRoutes && result.failedRoutes.length > 0
+      ? { failedRoutes: result.failedRoutes }
+      : {}),
   };
 }
