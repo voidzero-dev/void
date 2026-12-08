@@ -20,6 +20,7 @@ import type { Plugin, ResolvedConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { bundleEntry } from '../../src/cli/wrapper.ts';
 import {
+  findTanStackStartPackage,
   getOriginalFrameworkEntry,
   hasVinextMiddleware,
 } from '../../src/plugin-framework-entry.ts';
@@ -31,17 +32,16 @@ const roots: Array<string> = [];
 
 function createTanStackRoot(
   voidConfig?: Record<string, unknown>,
-  startPackage = '@tanstack/react-start',
+  ...startPackages: Array<string>
 ): string {
   const root = mkdtempSync(join(tmpdir(), 'void-class-a-wrapper-'));
   roots.push(root);
+  const names = startPackages.length > 0 ? startPackages : ['@tanstack/react-start'];
   writeFileSync(
     join(root, 'package.json'),
     JSON.stringify({
       type: 'module',
-      dependencies: {
-        [startPackage]: '^1.168.19',
-      },
+      dependencies: Object.fromEntries(names.map((name) => [name, '^1.168.19'])),
     }),
   );
   writeFileSync(
@@ -67,7 +67,8 @@ function callConfigResolved(plugin: Plugin, config: Partial<ResolvedConfig>) {
   if (typeof fn !== 'function') {
     throw new Error('configResolved not callable');
   }
-  (fn as (options: typeof config) => void)(config);
+  // A resolved Vite config always lists its plugins.
+  (fn as (options: typeof config) => void)({ plugins: [], ...config });
 }
 
 afterEach(() => {
@@ -169,6 +170,67 @@ describe('Class A framework custom entry', () => {
       `${startPackage}/server-entry`,
     );
   });
+
+  it('takes the server entry from the loaded TanStack Start package when package.json lists both', () => {
+    const root = createTanStackRoot(undefined, '@tanstack/react-start', '@tanstack/solid-start');
+    expect(getOriginalFrameworkEntry('tanstack-start', root)).toBe(
+      '@tanstack/react-start/server-entry',
+    );
+    expect(
+      getOriginalFrameworkEntry('tanstack-start', root, undefined, '@tanstack/solid-start'),
+    ).toBe('@tanstack/solid-start/server-entry');
+  });
+
+  it.each(['@tanstack/solid-start/server-entry', '@tanstack/solid-start/server-entry.js'])(
+    'keeps the server entry that a main of %s names when package.json lists both packages',
+    (main) => {
+      const root = createTanStackRoot(undefined, '@tanstack/react-start', '@tanstack/solid-start');
+      expect(getOriginalFrameworkEntry('tanstack-start', root, main)).toBe(
+        '@tanstack/solid-start/server-entry',
+      );
+    },
+  );
+
+  it.each([
+    ['tanstack-react-start:config', '@tanstack/react-start'],
+    ['tanstack-solid-start:config', '@tanstack/solid-start'],
+  ])('finds the TanStack Start package of the %s plugin', (name, startPackage) => {
+    expect(findTanStackStartPackage([{ name: 'vite:resolve' }, { name }])).toBe(startPackage);
+  });
+
+  it('finds no TanStack Start package without its Vite plugin', () => {
+    expect(findTanStackStartPackage([{ name: 'vite:resolve' }])).toBeUndefined();
+  });
+
+  it.each(['serve', 'build'] as const)(
+    'wraps the entry of the loaded TanStack Start plugin during %s when package.json lists both',
+    async (command) => {
+      const root = createTanStackRoot(undefined, '@tanstack/react-start', '@tanstack/solid-start');
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      const { voidPlugin } = await import('../../src/index.ts');
+      const wrapperPlugin = voidPlugin().find(
+        (plugin) => plugin.name === 'void:framework-build-wrapper',
+      );
+      if (!wrapperPlugin) {
+        throw new Error('Expected Class A wrapper plugin.');
+      }
+      const wrapperPath = join(root, '.void', 'tanstack-start-trigger-wrapper.ts');
+      // Written from package.json alone, before the Vite config is resolved.
+      expect(readFileSync(wrapperPath, 'utf8')).toContain(
+        'import original from "@tanstack/react-start/server-entry";',
+      );
+
+      callConfigResolved(wrapperPlugin, {
+        command,
+        plugins: [{ name: 'tanstack-solid-start:config' }],
+        build: { assetsDir: 'assets' } as ResolvedConfig['build'],
+      });
+
+      const wrapper = readFileSync(wrapperPath, 'utf8');
+      expect(wrapper).toContain('import original from "@tanstack/solid-start/server-entry";');
+      expect(wrapper).not.toContain('@tanstack/react-start');
+    },
+  );
 
   it.each(['@acme/worker/entry', '@acme/worker/entry.js', 'acme-worker/entry.js'])(
     'leaves the package entry %s for Vite to resolve',
@@ -440,25 +502,16 @@ export default {
     },
   );
 
-  it('runs the server entry of @tanstack/solid-start in the request scope', async () => {
-    const root = createTanStackRoot({ database: 'pg' }, '@tanstack/solid-start');
-
-    const { dev, build } = await generateWrappers(root);
-
-    for (const wrapper of [dev, build]) {
-      expect(wrapper).toContain(`import original from "@tanstack/solid-start/server-entry";
-export * from "@tanstack/solid-start/server-entry";
-import { withRuntimeEnv } from "void/_env";
-`);
-      expect(wrapper).toContain('return withRuntimeEnv(env, async () => {');
-    }
-  });
-
-  it.each(['pg', 'mysql'])(
-    'runs each dev request inside its own Void request scope with %s',
-    async (database) => {
-      const root = createTanStackRoot({ database });
-      const packageRoot = join(root, 'node_modules/@tanstack/react-start');
+  it.each([
+    ['pg', '@tanstack/react-start'],
+    ['mysql', '@tanstack/react-start'],
+    ['pg', '@tanstack/solid-start'],
+    ['mysql', '@tanstack/solid-start'],
+  ])(
+    'runs each dev request inside its own Void request scope with %s and %s',
+    async (database, startPackage) => {
+      const root = createTanStackRoot({ database }, startPackage);
+      const packageRoot = join(root, 'node_modules', startPackage);
       mkdirSync(packageRoot, { recursive: true });
       writeFileSync(
         join(packageRoot, 'package.json'),

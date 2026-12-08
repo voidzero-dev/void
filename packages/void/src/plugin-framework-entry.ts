@@ -9,7 +9,7 @@ import {
   frameworkTriggersDispatchPath,
   writeFrameworkTriggersDispatch,
 } from './plugin-framework-triggers.ts';
-import { detectFrameworkPackage } from './plugin-inference.ts';
+import { detectFrameworkPackage, getFrameworkPackages } from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { compileAssetFallbackHelper } from './router/compile.ts';
 import { readPackageJson } from './shared/package-json.ts';
@@ -29,6 +29,7 @@ export function getFrameworkEntry(
   dialect: DatabaseDialect,
   notFound?: NotFoundHandling,
   configuredMain?: unknown,
+  startPackage?: string,
 ): string {
   const isBuild = isViteBuildOrPreview();
   // In dev, eagerly write the dispatch file so the wrapper's dynamic
@@ -42,7 +43,7 @@ export function getFrameworkEntry(
   return generateClassATriggerWrapper(
     root,
     framework,
-    getOriginalFrameworkEntry(framework, root, configuredMain),
+    getOriginalFrameworkEntry(framework, root, configuredMain, startPackage),
     isBuild,
     dialect,
     undefined,
@@ -51,11 +52,35 @@ export function getFrameworkEntry(
 }
 
 /**
- * The server entry of the app's TanStack Start package: `@tanstack/react-start` or
- * `@tanstack/solid-start`.
+ * The TanStack Start package whose Vite plugin the app loads. Each package's plugin registers
+ * `tanstack-<ui>-start:config`, such as `tanstack-solid-start:config`.
  */
-function getTanStackServerEntry(root: string): string {
-  return `${detectFrameworkPackage(root) ?? '@tanstack/react-start'}/server-entry`;
+export function findTanStackStartPackage(
+  plugins: ReadonlyArray<{ name: string }>,
+): string | undefined {
+  return getFrameworkPackages('tanstack-start').find((pkgName) => {
+    const pluginName = `${pkgName.slice(1).replace('/', '-')}:config`;
+    return plugins.some((plugin) => plugin.name === pluginName);
+  });
+}
+
+/**
+ * The server entry that a TanStack Start package exports, or `undefined` when `main` is the
+ * app's own entry. `main` can name a package entry itself, with `.js` after a migration.
+ * Without `main`, the entry is that of `startPackage`, the package of the loaded Vite plugin:
+ * package.json can also list a package that the app no longer uses.
+ */
+function getTanStackServerEntry(
+  root: string,
+  configuredMain: unknown,
+  startPackage?: string,
+): string | undefined {
+  if (configuredMain !== undefined) {
+    return getFrameworkPackages('tanstack-start')
+      .map((pkgName) => `${pkgName}/server-entry`)
+      .find((entry) => configuredMain === entry || configuredMain === `${entry}.js`);
+  }
+  return `${startPackage ?? detectFrameworkPackage(root) ?? '@tanstack/react-start'}/server-entry`;
 }
 
 /** Include proxy.ts and custom page extensions; vinext selects the actual convention file. */
@@ -94,24 +119,22 @@ function resolveCustomWorkerEntry(framework: Framework, root: string, main: unkn
   return original;
 }
 
-/** The framework's own server entry, before our trigger wrapper. */
+/**
+ * The framework's own server entry, before our trigger wrapper. `startPackage` is the result
+ * of `findTanStackStartPackage()`, once the Vite config is resolved.
+ */
 export function getOriginalFrameworkEntry(
   framework: Framework,
   root: string,
   configuredMain?: unknown,
+  startPackage?: string,
 ): string {
   switch (framework) {
-    case 'tanstack-start': {
-      const serverEntry = getTanStackServerEntry(root);
-      if (
-        configuredMain === undefined ||
-        configuredMain === serverEntry ||
-        configuredMain === `${serverEntry}.js`
-      ) {
-        return serverEntry;
-      }
-      return resolveCustomWorkerEntry(framework, root, configuredMain);
-    }
+    case 'tanstack-start':
+      return (
+        getTanStackServerEntry(root, configuredMain, startPackage) ??
+        resolveCustomWorkerEntry(framework, root, configuredMain)
+      );
     case 'react-router':
       return configuredMain === undefined
         ? generateReactRouterEntry(root)

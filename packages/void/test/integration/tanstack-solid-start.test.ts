@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -57,5 +58,48 @@ describe('playground/tanstack-solid-start dev', () => {
     const html = await response.text();
     expect(html).toContain('Alice');
     expect(html).toContain('ok');
+  });
+});
+
+describe('playground/tanstack-solid-start dev with a leftover React dependency', () => {
+  let fixture: IsolatedPlayground;
+  let child: ChildProcess;
+  let base: string;
+
+  beforeAll(async () => {
+    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    // An app moved from React to Solid can keep the React package in package.json. The React
+    // server entry cannot render Solid routes, and this fixture does not even install it.
+    const packagePath = join(fixture.root, 'package.json');
+    const packageJson = JSON.parse(readFileSync(packagePath, 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    packageJson.dependencies['@tanstack/react-start'] = '*';
+    writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
+    const server = await startServer(
+      (port) => {
+        child = spawnFixtureServer(fixture.root, 'dev', port);
+        return child;
+      },
+      20_000,
+      { expectBody: 'TanStack Solid Start + Void' },
+    );
+    base = server.base;
+  });
+
+  afterAll(async () => {
+    if (child) {
+      await killChild(child);
+    }
+    fixture?.cleanup();
+  });
+
+  it('renders with the server entry of the loaded Solid plugin', async () => {
+    const response = await fetch(`${base}/`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('TanStack Solid Start + Void');
+    expect(
+      readFileSync(join(fixture.root, '.void/tanstack-start-trigger-wrapper.ts'), 'utf8'),
+    ).toContain('import original from "@tanstack/solid-start/server-entry";');
   });
 });

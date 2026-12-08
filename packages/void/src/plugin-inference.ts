@@ -120,6 +120,13 @@ export function detectFrameworkPackage(root: string): string | undefined {
   return findFrameworkPackage(root)?.[0];
 }
 
+/** The packages that identify the `name` framework, in detection order. */
+export function getFrameworkPackages(name: string): Array<string> {
+  return Object.entries(FRAMEWORK_PACKAGES)
+    .filter(([, framework]) => framework.name === name)
+    .map(([pkgName]) => pkgName);
+}
+
 export type InferenceOptions = {
   /** Explicit binding overrides — takes precedence over inference */
   bindings?: {

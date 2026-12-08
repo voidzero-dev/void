@@ -56,6 +56,7 @@ import { envClientGuardPlugin } from './plugin-env-client-guard.ts';
 import { envSchemaPlugin } from './plugin-env-schema.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import {
+  findTanStackStartPackage,
   getFrameworkEntry,
   generateClassATriggerWrapper,
   hasVinextMiddleware,
@@ -64,7 +65,11 @@ import {
 } from './plugin-framework-entry.ts';
 import { frameworkTriggersPlugin } from './plugin-framework-triggers.ts';
 import { createFrameworkPlugins } from './plugin-framework.ts';
-import { DEFAULT_SCAN_DIRS, FRAMEWORK_SCAN_DIRS } from './plugin-inference.ts';
+import {
+  DEFAULT_SCAN_DIRS,
+  FRAMEWORK_SCAN_DIRS,
+  detectFrameworkPackage,
+} from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
@@ -856,7 +861,23 @@ export function voidPlugin(options?: {
     const frameworkBuildWrapperPlugin: Plugin = {
       name: 'void:framework-build-wrapper',
       configResolved(resolved) {
+        // package.json can list a TanStack Start package that the app no longer uses, such as
+        // React's in an app moved to Solid. The loaded Vite plugin names the one in use.
+        const startPackage =
+          framework === 'tanstack-start' ? findTanStackStartPackage(resolved.plugins) : undefined;
         if (resolved.command !== 'build') {
+          // The wrapper written above took its entry from package.json.
+          if (startPackage !== undefined && startPackage !== detectFrameworkPackage(root)) {
+            getFrameworkEntry(
+              framework,
+              root,
+              devTriggerToken,
+              dialect,
+              config.routing?.notFound,
+              config.cloudflare?.main,
+              startPackage,
+            );
+          }
           return;
         }
         if (
@@ -876,7 +897,7 @@ export function voidPlugin(options?: {
         generateClassATriggerWrapper(
           root,
           framework,
-          getOriginalFrameworkEntry(framework, root, config.cloudflare?.main),
+          getOriginalFrameworkEntry(framework, root, config.cloudflare?.main, startPackage),
           true,
           dialect,
           resolved.build.assetsDir,
