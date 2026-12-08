@@ -3679,3 +3679,148 @@ it('settles result-only actions without a page commit and preserves newer visits
   expect(window.location.href).toBe('/preview/3?save');
   expect(fetch).toHaveBeenCalledOnce();
 });
+
+describe('shallow routing', () => {
+  it('updates history, router URL/query, and route callbacks without fetching or re-rendering', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/docs';
+    window.location.search = '?tab=overview';
+    const applyUpdate = vi.fn();
+    const matchRoute = vi.fn(() => 'home');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+
+    const routeChanges: Array<string> = [];
+    const navStates: Array<string> = [];
+    const { router } = await createTestRouter({
+      adapter: { applyUpdate },
+      matchRoute,
+      onRouteChange(url) {
+        routeChanges.push(url);
+      },
+      onNavigationChange(nav) {
+        navStates.push(nav.state);
+      },
+    });
+
+    await router.visit('?panel=info', { replace: true, shallow: true });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(applyUpdate).not.toHaveBeenCalled();
+    expect(matchRoute).not.toHaveBeenCalled();
+    expect(window.scrollTo).not.toHaveBeenCalled();
+    expect(history.pushState).not.toHaveBeenCalled();
+    expect(history.replaceState).toHaveBeenCalledWith(
+      expect.objectContaining({ __voidScrollKey: expect.any(String) }),
+      '',
+      '/docs?panel=info',
+    );
+    expect(router.url.pathname + router.url.search).toBe('/docs?panel=info');
+    expect(router.query.get('panel')).toBe('info');
+    expect(routeChanges).toEqual(['/docs?panel=info']);
+    expect(navStates).toEqual(['loading', 'idle']);
+
+    await router.visit('/docs?panel=settings', { shallow: true, preserveScroll: false });
+    expect(history.pushState).toHaveBeenCalledWith(
+      expect.objectContaining({ __voidScrollKey: expect.any(String) }),
+      '',
+      '/docs?panel=settings',
+    );
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+    expect(router.url.searchParams.get('panel')).toBe('settings');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps scroll restoration and popstate across shallow history without re-fetching, and resets after full navigation', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/docs';
+    let currentState: unknown = null;
+    vi.stubGlobal('history', {
+      get state() {
+        return currentState;
+      },
+      pushState: vi.fn((state: unknown, _title: string, url?: string | URL | null) => {
+        currentState = state;
+        if (typeof url === 'string') {
+          const parsed = new URL(url, 'http://localhost');
+          window.location.pathname = parsed.pathname;
+          window.location.search = parsed.search;
+          window.location.hash = parsed.hash;
+        }
+      }),
+      replaceState: vi.fn((state: unknown, _title: string, url?: string | URL | null) => {
+        currentState = state;
+        if (typeof url === 'string') {
+          const parsed = new URL(url, 'http://localhost');
+          window.location.pathname = parsed.pathname;
+          window.location.search = parsed.search;
+          window.location.hash = parsed.hash;
+        }
+      }),
+      scrollRestoration: 'auto',
+    });
+    const listeners = new Map<string, Array<(event: PopStateEvent) => void>>();
+    window.addEventListener = vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+      const list = listeners.get(type) ?? [];
+      list.push(cb as (event: PopStateEvent) => void);
+      listeners.set(type, list);
+    }) as typeof window.addEventListener;
+
+    const fetch = vi.fn(() => Promise.resolve(pageJson({ component: 'home', props: {} })));
+    vi.stubGlobal('fetch', fetch);
+    const applyUpdate = vi.fn();
+
+    const { router, start, commitInitialRender } = await createTestRouter({
+      adapter: { applyUpdate },
+    });
+    start();
+    commitInitialRender();
+    const initialState = currentState;
+
+    Object.assign(window, { scrollX: 0, scrollY: 240 });
+    await router.visit('?panel=drawer', { shallow: true });
+    const shallowState = currentState;
+    expect(fetch).not.toHaveBeenCalled();
+
+    Object.assign(window, { scrollX: 0, scrollY: 600 });
+    window.location.pathname = '/docs';
+    window.location.search = '';
+    currentState = initialState;
+    for (const listener of listeners.get('popstate') ?? []) {
+      listener({ state: initialState } as PopStateEvent);
+    }
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 240);
+    expect(router.url.pathname + router.url.search).toBe('/docs');
+
+    await router.visit('/other');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(applyUpdate).toHaveBeenCalledTimes(1);
+
+    window.location.pathname = '/docs';
+    window.location.search = '?panel=drawer';
+    currentState = shallowState;
+    for (const listener of listeners.get('popstate') ?? []) {
+      listener({ state: shallowState } as PopStateEvent);
+    }
+    await vi.waitFor(() => {
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(applyUpdate).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      expect(router.url.pathname + router.url.search).toBe('/docs?panel=drawer');
+    });
+  });
+
+  it('rejects non-GET and cross-origin shallow visits', async () => {
+    stubClientGlobals();
+    const { router } = await createTestRouter();
+    expect(() => router.visit('?panel=1', { method: 'POST', shallow: true })).toThrow(
+      'shallow visits only support GET requests',
+    );
+    expect(() => router.visit('https://external.example.com/page', { shallow: true })).toThrow(
+      'shallow visits require a same-origin URL',
+    );
+  });
+});

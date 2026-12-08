@@ -627,7 +627,10 @@ function App({
             if (activePendingNavigationId === prepared.id) {
               activePendingNavigationId = null;
             }
-            dispatch({ type: 'finish', resource: prepared, location: currentUrl() });
+            const location = prepared.options._popstate
+              ? currentUrl()
+              : prepared.fetchUrl + prepared.hash;
+            dispatch({ type: 'finish', resource: prepared, location });
             return result?.pageData;
           },
           (error: unknown) => {

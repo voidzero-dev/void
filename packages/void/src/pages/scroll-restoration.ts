@@ -8,6 +8,7 @@ export type RestoredScroll = ScrollPosition | 'reset' | null;
 type HistoryState = { __voidScrollKey?: unknown; scrollX?: unknown; scrollY?: unknown } | null;
 type ScrollRestoration = {
   readonly ready: boolean;
+  readonly currentKey: string | null;
   start(): RestoredScroll;
   save(): void;
   writeHistory(url: string, replace: boolean): void;
@@ -102,6 +103,10 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
   return {
     get ready() {
       return ready;
+    },
+
+    get currentKey() {
+      return renderedKey;
     },
 
     start(): RestoredScroll {

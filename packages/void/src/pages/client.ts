@@ -488,10 +488,12 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
   async function applyNavigationResource(resource: ReturnType<typeof engine.prepareVisit>) {
     activeNavigationId = resource.id;
+    let immediateSucceeded = false;
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     try {
       const result = await resource.shell;
       if (!result) {
+        immediateSucceeded = resource.immediate;
         return undefined;
       }
 
@@ -578,8 +580,12 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
         // A newer visit may have started while the committed page was applied.
         if (ownsNavigation && activeNavigationId === resource.id) {
           activeNavigationId = null;
+          const nextRouteUrl =
+            immediateSucceeded && !resource.options._popstate
+              ? resource.fetchUrl + resource.hash
+              : currentUrl();
           setRouteState(
-            currentUrl(),
+            nextRouteUrl,
             restored ? (committedPage.pageData.params ?? {}) : undefined,
             restored ? committedPage.pageData.query : undefined,
           );

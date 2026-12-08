@@ -71,6 +71,8 @@ export type VisitOptions = {
   preserveScroll?: boolean;
   preserveState?: boolean;
   replace?: boolean;
+  /** Update browser history and router URL without fetching page data or re-rendering. */
+  shallow?: boolean;
   viewTransition?: boolean;
   /** React navigation completion: page data readiness or UI commit (default). */
   resolveOn?: 'data' | 'commit';
@@ -386,6 +388,11 @@ function getStaticPageDataUrl(url: string): string {
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
 }
 
+function readScrollKey(state: unknown): string | null {
+  const key = (state as { __voidScrollKey?: unknown } | null)?.__voidScrollKey;
+  return typeof key === 'string' ? key : null;
+}
+
 export async function createPageNavigationEngine<Component>(
   config: PageNavigationEngineConfig<Component>,
 ): Promise<PageNavigationEngine<Component>> {
@@ -425,6 +432,10 @@ export async function createPageNavigationEngine<Component>(
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
+  // Scroll keys belonging to the currently mounted page render so back/forward
+  // across shallow history entries stays on screen without re-fetching.
+  const sameRenderKeys = new Set<string>();
+  let shallowPopstatePending = false;
 
   async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
@@ -798,12 +809,33 @@ export async function createPageNavigationEngine<Component>(
     options: VisitOptions,
     writeHistory: boolean,
   ): void {
+    const previousKey = scrollRestoration.currentKey ?? readScrollKey(history.state);
+    if (previousKey) {
+      sameRenderKeys.add(previousKey);
+    }
     if (writeHistory) {
       scrollRestoration.writeHistory(effectiveFetchUrl + hash, !!options.replace);
+      const writtenKey = scrollRestoration.currentKey ?? readScrollKey(history.state);
+      if (writtenKey) {
+        sameRenderKeys.add(writtenKey);
+      }
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
-    restoreScroll(options._scrollPosition, hash, !SCROLL_RESTORATION && options._popstate === true);
+    const shouldPreserveScroll = options.shallow
+      ? options.preserveScroll !== false
+      : options.preserveScroll === true;
+    const isShallowPopstate = !options.shallow && shallowPopstatePending;
+    if (
+      !shouldPreserveScroll &&
+      (!isShallowPopstate || options._scrollPosition || hash || !SCROLL_RESTORATION)
+    ) {
+      restoreScroll(
+        options._scrollPosition,
+        hash,
+        !SCROLL_RESTORATION && options._popstate === true,
+      );
+    }
   }
 
   async function loadNavigationShell(
@@ -1294,6 +1326,11 @@ export async function createPageNavigationEngine<Component>(
       applyClientHead(result.pageData.head);
       _currentFetchUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
+      sameRenderKeys.clear();
+      const committedKey = scrollRestoration.currentKey ?? readScrollKey(history.state);
+      if (committedKey) {
+        sameRenderKeys.add(committedKey);
+      }
 
       requestAnimationFrame(() => {
         if (!preserveScroll) {
@@ -1365,10 +1402,25 @@ export async function createPageNavigationEngine<Component>(
       const hash = hashIndex !== -1 ? url.slice(hashIndex) : '';
       const fetchUrl = hashIndex !== -1 ? url.slice(0, hashIndex) : url;
       const currentPath = window.location.pathname + window.location.search;
-      const effectiveFetchUrl = fetchUrl || currentPath;
+      const resolvedFetchUrl = fetchUrl
+        ? (() => {
+            const target = new URL(fetchUrl, `${window.location.origin}${currentPath}`);
+            if (options.shallow && !isSameOrigin(target, window.location.origin)) {
+              throw new Error('Void Router: shallow visits require a same-origin URL.');
+            }
+            return isSameOrigin(target, window.location.origin)
+              ? target.pathname + target.search
+              : fetchUrl;
+          })()
+        : currentPath;
+      const effectiveFetchUrl = options.shallow ? resolvedFetchUrl : fetchUrl || currentPath;
       const method = (options.method || 'GET').toUpperCase();
+      if (options.shallow && method !== 'GET') {
+        throw new Error('Void Router: shallow visits only support GET requests.');
+      }
       const id = ++_nextNavigationId;
       const hashNavigationBaseUrl = options._popstate ? _currentFetchUrl : currentPath;
+      const isShallowPopstate = Boolean(options._popstate && shallowPopstatePending);
 
       _pendingResource?.abort();
       _pendingResource = null;
@@ -1380,11 +1432,14 @@ export async function createPageNavigationEngine<Component>(
         !options.data &&
         Boolean(hash || options._popstate);
 
-      if (isSamePageHashNavigation) {
+      if (options.shallow || isShallowPopstate || isSamePageHashNavigation) {
         // A failed history write ends this visit like any other failed visit: through its shell.
         let shell: Promise<undefined> = Promise.resolve(undefined);
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
+          if (options.shallow || isShallowPopstate) {
+            _urlNavigationId = id;
+          }
         } catch (error) {
           shell = Promise.reject(error);
         }
@@ -1543,6 +1598,10 @@ export async function createPageNavigationEngine<Component>(
 
     start() {
       initialScroll = scrollRestoration.start();
+      const initialKey = scrollRestoration.currentKey ?? readScrollKey(history.state);
+      if (initialKey) {
+        sameRenderKeys.add(initialKey);
+      }
 
       initClientHead(initialPageData.head);
 
@@ -1585,13 +1644,19 @@ export async function createPageNavigationEngine<Component>(
           initialScroll = SCROLL_RESTORATION ? saved : (saved ?? initialScroll);
           return;
         }
+        const poppedKey = readScrollKey(e.state) ?? readScrollKey(history.state);
         const options = {
           preserveState: true,
           _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
         };
         if (popStateHandler) {
-          popStateHandler(url, options);
+          shallowPopstatePending = Boolean(poppedKey && sameRenderKeys.has(poppedKey));
+          try {
+            popStateHandler(url, options);
+          } finally {
+            shallowPopstatePending = false;
+          }
         }
       });
     },
