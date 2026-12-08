@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+_SRC="${BASH_SOURCE[0]}"
+while [[ -L "$_SRC" ]]; do
+  _DIR="$(cd -- "$(dirname -- "$_SRC")" && pwd)"
+  _SRC="$(readlink "$_SRC")"
+  [[ "$_SRC" == /* ]] || _SRC="${_DIR}/${_SRC}"
+done
+SCRIPT_DIR="$(cd -- "$(dirname -- "$_SRC")" && pwd)"
+# shellcheck source=platform/scripts/test/_env.sh
+source "${SCRIPT_DIR}/_env.sh"
+require_void_test_env
+require_built_void
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: platform/scripts/test/deploy.sh [playground] [project] [extra void deploy options...]
+
+Deploys a playground app to the connected Void platform and checks project status.
+  playground  Name under playground/ or path to an app directory (default: image-gen)
+  project     Project slug on the platform (default: <playground-basename>-test)
+
+Examples:
+  platform/scripts/test/deploy.sh
+  platform/scripts/test/deploy.sh image-gen image-gen-test
+  platform/scripts/test/deploy.sh kitchen-sink kitchen-sink-test
+EOF
+  exit 0
+fi
+
+PLAYGROUND="${1:-image-gen}"
+if [[ $# -ge 1 ]]; then
+  shift
+fi
+
+if [[ -d "$PLAYGROUND" ]]; then
+  APP_DIR="$(cd -- "$PLAYGROUND" && pwd)"
+elif [[ -d "$ROOT/playground/$PLAYGROUND" ]]; then
+  APP_DIR="$ROOT/playground/$PLAYGROUND"
+elif [[ -d "$ROOT/$PLAYGROUND" ]]; then
+  APP_DIR="$ROOT/$PLAYGROUND"
+else
+  echo "error: Could not find app directory for '$PLAYGROUND' (checked cwd, playground/, and \$ROOT)." >&2
+  exit 1
+fi
+
+DEFAULT_PROJECT="$(basename -- "$APP_DIR")-test"
+PROJECT="$DEFAULT_PROJECT"
+if [[ $# -ge 1 && "${1}" != -* ]]; then
+  PROJECT="$1"
+  shift
+fi
+
+echo "==> Deploying ${APP_DIR} to project ${PROJECT} (platform: ${INSTALL})"
+cd "$APP_DIR"
+if [[ $# -gt 0 ]]; then
+  void-local deploy --platform void --project "$PROJECT" "$@"
+else
+  void-local deploy --platform void --project "$PROJECT"
+fi
+
+echo "==> Checking project status: ${PROJECT}"
+void-local project status
