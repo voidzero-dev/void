@@ -590,6 +590,15 @@ export function defineScheduled(handler: ScheduledFn): ScheduledFn {
   return handler;
 }
 
+export { schedule } from '../../crons/schedule.ts';
+export type {
+  CronField,
+  CronMonth,
+  CronSchedule,
+  CronStep,
+  CronWeekday,
+} from '../../crons/schedule.ts';
+
 /**
  * Identity function that provides type inference for SSR render entry.
  * The second argument includes asset tags for client scripts/styles.
