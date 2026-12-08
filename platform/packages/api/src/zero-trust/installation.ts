@@ -420,7 +420,11 @@ export async function configurePlatformZeroTrust(
         );
       }
       await checkProtectedProjectsOnly(tx, current, input);
-      const nextHealthAccessMode = input.healthAccessMode ?? current?.healthAccessMode;
+      const targetHealthAccessMode =
+        input.healthAccessMode === 'public-path-override' &&
+        current?.healthAccessMode !== 'public-path-override'
+          ? ('public-path-override' as const)
+          : undefined;
       if (current?.operation) {
         if (
           current.accountId !== accountId ||
@@ -435,13 +439,25 @@ export async function configurePlatformZeroTrust(
             'A saved Zero Trust operation is pending. To replace its API token, configure again with the same identity providers, policies, and project selections.',
           );
         }
+        const { targetHealthAccessMode: _previousTarget, ...baseOperation } = current.operation;
+        const shouldRewind =
+          targetHealthAccessMode === 'public-path-override' &&
+          current.operation.kind !== 'disable' &&
+          current.operation.phase === 'projects';
         return {
           ...current,
-          ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
           revision: current.revision + 1,
           credential,
           teamDomain: selection.teamDomain,
-          operation: { ...current.operation, owner, leaseExpiresAt: leaseExpiresAt() },
+          operation: {
+            ...baseOperation,
+            ...(shouldRewind ? { phase: 'wildcard' as const } : {}),
+            ...(targetHealthAccessMode && current.operation.kind !== 'disable'
+              ? { targetHealthAccessMode }
+              : {}),
+            owner,
+            leaseExpiresAt: leaseExpiresAt(),
+          },
           lastError: null,
           updatedAt: new Date().toISOString(),
         };
@@ -449,10 +465,13 @@ export async function configurePlatformZeroTrust(
       const now = new Date().toISOString();
       const nextProtectedProjectsOnly =
         input.protectedProjectsOnly ?? current?.protectedProjectsOnly;
+      const effectiveOverrideMode =
+        current?.healthAccessMode === 'public-path-override' ||
+        targetHealthAccessMode === 'public-path-override';
       return {
         version: 1,
         ...(nextProtectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
-        ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
+        ...(current?.healthAccessMode ? { healthAccessMode: current.healthAccessMode } : {}),
         ...(input.publicAccess
           ? { publicAccess: true as const, publicAccessGuardDestination }
           : {}),
@@ -472,10 +491,9 @@ export async function configurePlatformZeroTrust(
         wildcardApplicationName:
           current?.wildcardApplicationName ?? (await applicationName(env, 'project-zero-trust')),
         wildcardApplication: current?.wildcardApplication ?? null,
-        healthApplicationName:
-          nextHealthAccessMode === 'public-path-override'
-            ? (current?.healthApplicationName ?? null)
-            : (current?.healthApplicationName ?? (await applicationName(env, 'platform-health'))),
+        healthApplicationName: effectiveOverrideMode
+          ? (current?.healthApplicationName ?? null)
+          : (current?.healthApplicationName ?? (await applicationName(env, 'platform-health'))),
         healthApplication: current?.healthApplication ?? null,
         operation: {
           id: crypto.randomUUID(),
@@ -485,6 +503,7 @@ export async function configurePlatformZeroTrust(
           leaseExpiresAt: leaseExpiresAt(),
           startedAt,
           existingProjects: input.existingProjects ?? null,
+          ...(targetHealthAccessMode ? { targetHealthAccessMode } : {}),
         },
         lastError: null,
         updatedAt: now,
@@ -504,21 +523,35 @@ export async function configurePlatformZeroTrust(
 
 async function claimReconcileOperation(
   db: Db,
-  options?: Readonly<{ healthAccessMode?: PlatformAccessHealthMode }>,
+  options?: Readonly<{
+    healthAccessMode?: PlatformAccessHealthMode;
+  }>,
 ): Promise<ZeroTrustConfiguration> {
   return claimConfiguration(db, (current, owner, startedAt) => {
     if (!current) {
       throw new ZeroTrustUnavailableError('Project Zero Trust is not configured.');
     }
     const now = new Date().toISOString();
-    const nextHealthAccessMode = options?.healthAccessMode ?? current.healthAccessMode;
+    const requestedTarget =
+      options?.healthAccessMode === 'public-path-override' &&
+      current.healthAccessMode !== 'public-path-override'
+        ? ('public-path-override' as const)
+        : undefined;
     if (current.operation) {
+      const { targetHealthAccessMode: previousTarget, ...baseOperation } = current.operation;
+      const nextTarget =
+        current.operation.kind === 'disable' ? undefined : (requestedTarget ?? previousTarget);
+      const shouldRewind =
+        nextTarget === 'public-path-override' &&
+        current.operation.kind !== 'disable' &&
+        current.operation.phase === 'projects';
       return {
         ...current,
-        ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
         revision: current.revision + 1,
         operation: {
-          ...current.operation,
+          ...baseOperation,
+          ...(shouldRewind ? { phase: 'wildcard' as const } : {}),
+          ...(nextTarget ? { targetHealthAccessMode: nextTarget } : {}),
           owner,
           leaseExpiresAt: leaseExpiresAt(),
         },
@@ -531,7 +564,6 @@ async function claimReconcileOperation(
     }
     return {
       ...current,
-      ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
       revision: current.revision + 1,
       operation: {
         id: crypto.randomUUID(),
@@ -541,6 +573,7 @@ async function claimReconcileOperation(
         leaseExpiresAt: leaseExpiresAt(),
         startedAt,
         existingProjects: null,
+        ...(requestedTarget ? { targetHealthAccessMode: requestedTarget } : {}),
       },
       lastError: null,
       updatedAt: now,

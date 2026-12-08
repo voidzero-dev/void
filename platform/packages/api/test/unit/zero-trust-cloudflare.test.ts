@@ -843,6 +843,10 @@ describe('ZeroTrustCloudflareClient', () => {
         if (url.pathname.endsWith('/apps/app-stripped') && !init?.method) {
           return envelope(stored.get('app-stripped'));
         }
+        if (url.pathname.endsWith('/apps/app-stripped') && init?.method === 'DELETE') {
+          stored.delete('app-stripped');
+          return envelope({ id: 'app-stripped' });
+        }
         throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
       });
       const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
@@ -850,7 +854,116 @@ describe('ZeroTrustCloudflareClient', () => {
       const error = await client.ensureApplication(overrideSpec).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
       expect(String(error)).toContain('did not retain the public path override');
+      expect(String(error)).toContain('newly created Access application was removed');
       expect(String(error)).toContain('Manage public paths');
+      expect(stored.size).toBe(0);
+    });
+
+    it('restores the previous Access app when Cloudflare silently strips overrides on PUT', async () => {
+      const previous = {
+        id: 'app-existing',
+        aud: 'aud-existing',
+        name: overrideSpec.name,
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [{ type: 'public', uri: '*.apps.example.com' }],
+        session_duration: '12h',
+        allowed_idps: ['idp-1'],
+        auto_redirect_to_identity: true,
+        policies: [{ id: 'policy-1', precedence: 1 }],
+      };
+      let live: Record<string, unknown> = { ...previous };
+      const putBodies: Array<Record<string, unknown>> = [];
+      const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/apps/app-existing') && !init?.method) {
+          return envelope(live);
+        }
+        if (url.pathname.endsWith('/apps/app-existing') && init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          putBodies.push(body);
+          live = {
+            ...live,
+            ...body,
+            destinations: (body.destinations as Array<Record<string, unknown>>).map(({ uri }) => ({
+              type: 'public',
+              uri,
+            })),
+          };
+          return envelope(live);
+        }
+        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
+      });
+      const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+      const error = await client
+        .ensureApplication(overrideSpec, { id: 'app-existing', name: overrideSpec.name })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
+      expect(String(error)).toContain('Existing Access protection was restored');
+      // First PUT attempted the override; second PUT restored the previous app destinations.
+      expect(putBodies).toHaveLength(2);
+      expect(live.destinations).toEqual([{ type: 'public', uri: '*.apps.example.com' }]);
+    });
+
+    it('skips PUT when an existing override application already matches spec (manual dashboard recovery)', async () => {
+      const existing = {
+        id: 'app-manual',
+        aud: 'aud-manual',
+        name: overrideSpec.name,
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ],
+        session_duration: '12h',
+        allowed_idps: ['idp-1'],
+        auto_redirect_to_identity: true,
+        policies: [{ id: 'policy-1', precedence: 1 }],
+      };
+      const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/apps/app-manual') && !init?.method) {
+          return envelope(existing);
+        }
+        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
+      });
+      const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+      const managed = await client.ensureApplication(overrideSpec, {
+        id: 'app-manual',
+        name: overrideSpec.name,
+      });
+      expect(managed.id).toBe('app-manual');
+      expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    });
+
+    it('does not misclassify generic 400 errors as public path override unsupported', async () => {
+      const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/apps') && !init?.method) {
+          return envelope([]);
+        }
+        if (url.pathname.endsWith('/apps') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              errors: [{ code: 12_130, message: 'access.api.error.not_enabled: plan not enabled' }],
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
+      });
+      const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+      const error = await client.ensureApplication(overrideSpec).catch((e: unknown) => e);
+      expect(error).not.toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
+      expect(String(error)).toContain('plan not enabled');
     });
 
     it('fails closed with manual instructions when Cloudflare rejects overrides with HTTP 400', async () => {

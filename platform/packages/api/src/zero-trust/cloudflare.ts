@@ -143,6 +143,23 @@ function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>
   });
 }
 
+function restorationBody(previous: ObjectValue) {
+  return {
+    name: previous.name,
+    type: previous.type ?? 'self_hosted',
+    ...(previous.domain !== undefined ? { domain: previous.domain } : {}),
+    ...(previous.destinations !== undefined ? { destinations: previous.destinations } : {}),
+    ...(previous.session_duration !== undefined
+      ? { session_duration: previous.session_duration }
+      : {}),
+    ...(previous.allowed_idps !== undefined ? { allowed_idps: previous.allowed_idps } : {}),
+    ...(previous.auto_redirect_to_identity !== undefined
+      ? { auto_redirect_to_identity: previous.auto_redirect_to_identity }
+      : {}),
+    ...(previous.policies !== undefined ? { policies: previous.policies } : {}),
+  };
+}
+
 function applicationConfigurationDrift(
   application: ObjectValue,
   spec: AccessApplicationSpec,
@@ -496,6 +513,11 @@ export class ZeroTrustCloudflareClient {
     }
     const normalizedDestinations = normalizeSpecDestinations(spec.destinations);
     const overrideDestination = normalizedDestinations.find((entry) => entry.overrides?.length);
+    if (overrideDestination && application && !applicationConfigurationDrift(application, spec)) {
+      return this.verifyApplication(application, spec);
+    }
+    const previousApplication = application;
+    const createdNew = !application;
     const body = this.applicationBody(spec);
     try {
       if (application) {
@@ -525,9 +547,7 @@ export class ZeroTrustCloudflareClient {
         overrideDestination &&
         error instanceof ZeroTrustCloudflareError &&
         (error.status === 400 || error.status === 422) &&
-        /override|path_pattern|public\s*path|not\s+supported|not\s+enabled|unknown\s+field/i.test(
-          error.message,
-        )
+        /\b(?:overrides?|path_pattern)\b|public[\s_-]+path/i.test(error.message)
       ) {
         throw new ZeroTrustPublicPathOverrideUnsupportedError(
           `Cloudflare Access rejected the public path override for ${overrideDestination.uri}/health (${error.message}). Existing Access protection was left unchanged.\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
@@ -546,8 +566,24 @@ export class ZeroTrustCloudflareClient {
         !sameAccessPublicDestinations(verified, normalizedDestinations) &&
         sameDestinationUrisOnly(verified, normalizedDestinations)
       ) {
+        let cleanupNote = 'Existing Access protection was restored.';
+        try {
+          if (createdNew) {
+            await this.request(`apps/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            cleanupNote = 'The newly created Access application was removed.';
+          } else if (previousApplication) {
+            await this.request(`apps/${encodeURIComponent(id)}`, {
+              method: 'PUT',
+              body: JSON.stringify(restorationBody(previousApplication)),
+            });
+          }
+        } catch {
+          cleanupNote = createdNew
+            ? `Failed to automatically remove the newly created Access application (${id}); review it in Cloudflare Access.`
+            : `Failed to automatically restore the previous Access application (${id}); review it in Cloudflare Access.`;
+        }
         throw new ZeroTrustPublicPathOverrideUnsupportedError(
-          `Cloudflare Access did not retain the public path override for ${overrideDestination.uri}/health on read-back. Public path overrides may not be enabled via API on this account.\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
+          `Cloudflare Access did not retain the public path override for ${overrideDestination.uri}/health on read-back. Public path overrides may not be enabled via API on this account. ${cleanupNote}\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
         );
       }
       application = verified;

@@ -27,6 +27,7 @@ import {
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import {
   ZeroTrustCloudflareError,
+  ZeroTrustPublicPathOverrideUnsupportedError,
   protectedWildcardApplication,
   publicAppManagementApplication,
 } from './cloudflare.ts';
@@ -514,7 +515,9 @@ export async function runConfigureOperation(
 
       if (operation.phase === 'wildcard') {
         const application = readPlatformApplication(env);
-        const overrideMode = configuration.healthAccessMode === 'public-path-override';
+        const overrideMode =
+          configuration.healthAccessMode === 'public-path-override' ||
+          operation.targetHealthAccessMode === 'public-path-override';
         const healthHostname = overrideMode
           ? zeroTrustHealthHostname(application, env.DISPATCH_WORKER_NAME)
           : platformHealthHostname(application);
@@ -580,6 +583,7 @@ export async function runConfigureOperation(
             }
             return advanceOperation(lockedDb, configuration, 'projects', {
               enabled: true,
+              healthAccessMode: 'public-path-override',
               wildcardApplication: wildcard,
               healthApplication: nextHealthApplication,
               healthApplicationName: nextHealthApplicationName,
@@ -663,6 +667,21 @@ export async function runConfigureOperation(
     }
     throw new Error('The Zero Trust configure operation was replaced.');
   } catch (error) {
+    if (
+      error instanceof ZeroTrustPublicPathOverrideUnsupportedError &&
+      configuration.enabled &&
+      configuration.healthAccessMode !== 'public-path-override' &&
+      configuration.operation?.kind === 'reconcile' &&
+      !configuration.operation.applicationTarget
+    ) {
+      // Leave an already-working legacy installation in its previous ready state
+      // when Cloudflare rejects or strips the preview override migration.
+      await patchConfiguration(db, configuration, {
+        operation: null,
+        lastError: null,
+      });
+      throw error;
+    }
     await failOperation(db, configuration, error);
     throw error;
   }

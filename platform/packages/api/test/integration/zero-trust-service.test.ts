@@ -18,7 +18,10 @@ import {
   projects as projectTable,
   projectZeroTrust,
 } from '../../src/schema.ts';
-import { readZeroTrustConfigurationStrict } from '../../src/zero-trust/configuration.ts';
+import {
+  readZeroTrustConfigurationStrict,
+  writeZeroTrustConfiguration,
+} from '../../src/zero-trust/configuration.ts';
 import type { ZeroTrustConfigureInput } from '../../src/zero-trust/configuration.ts';
 import {
   configurePlatformZeroTrust,
@@ -967,9 +970,88 @@ describe('project Zero Trust reconciliation', () => {
           healthAccessMode: 'public-path-override',
         }),
       ).rejects.toThrow('did not retain the public path override');
-      // Legacy Bypass app MUST still exist.
+      // Legacy Bypass app MUST still exist and installation must remain ready in legacy mode (uncommitted).
       const legacyId = legacy.configured ? legacy.healthApplication?.id : undefined;
       expect(cloudflare.applications.has(legacyId ?? '')).toBe(true);
+      const afterFailure = await readZeroTrustConfigurationStrict(env.db);
+      expect(afterFailure?.healthAccessMode).toBeUndefined();
+      expect(afterFailure?.operation).toBeNull();
+      expect(afterFailure?.lastError).toBeNull();
+
+      // After the operator adds the override manually in the dashboard, rerunning reconcile
+      // succeeds without issuing a PUT (even if PUT would reject/strip overrides).
+      stripOverrides = false;
+      const wildcardId = afterFailure?.wildcardApplication?.id ?? '';
+      const existingWildcard = cloudflare.applications.get(wildcardId)!;
+      cloudflare.applications.set(wildcardId, {
+        ...existingWildcard,
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ],
+      });
+      const putCallsBefore = cloudflare.fetcher.mock.calls.filter(
+        ([input, init]) => String(input).endsWith(`/apps/${wildcardId}`) && init?.method === 'PUT',
+      ).length;
+      const migrated = await reconcilePlatformZeroTrust(platformBindings(), env.db, {
+        healthAccessMode: 'public-path-override',
+      });
+      expect(migrated).toMatchObject({
+        status: 'ready',
+        healthAccessMode: 'public-path-override',
+        healthApplication: null,
+      });
+      const putCallsAfter = cloudflare.fetcher.mock.calls.filter(
+        ([input, init]) => String(input).endsWith(`/apps/${wildcardId}`) && init?.method === 'PUT',
+      ).length;
+      expect(putCallsAfter).toBe(putCallsBefore);
+    });
+
+    it('rewinds an interrupted reconcile in projects phase back to wildcard when migrating to public-path-override', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      await configurePlatformZeroTrust(platformBindings(), env.db, PROTECTED_CONFIGURATION);
+      const saved = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(saved.healthAccessMode).toBeUndefined();
+      expect(saved.healthApplication).not.toBeNull();
+      // Simulate an interrupted reconcile already past the wildcard phase.
+      await writeZeroTrustConfiguration(env.db, {
+        ...saved,
+        revision: saved.revision + 1,
+        operation: {
+          id: 'op-interrupted',
+          kind: 'reconcile',
+          phase: 'projects',
+          owner: null,
+          leaseExpiresAt: null,
+          startedAt: '2026-01-01 00:00:00',
+          existingProjects: null,
+        },
+        lastError: 'transient project failure',
+      });
+
+      const migrated = await reconcilePlatformZeroTrust(platformBindings(), env.db, {
+        healthAccessMode: 'public-path-override',
+      });
+      expect(migrated).toMatchObject({
+        status: 'ready',
+        healthAccessMode: 'public-path-override',
+        healthApplication: null,
+      });
+      const [wildcard] = [...cloudflare.applications.values()];
+      expect(wildcard.destinations).toEqual(
+        expect.arrayContaining([
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ]),
+      );
     });
 
     it('preserves an operator-owned external Bypass health app without deleting it during migration', async () => {

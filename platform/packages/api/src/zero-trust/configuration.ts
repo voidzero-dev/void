@@ -30,6 +30,8 @@ export type ZeroTrustOperation = Readonly<{
   leaseExpiresAt: string | null;
   startedAt: string;
   existingProjects: 'protected' | 'public' | null;
+  /** Requested health access mode committed to configuration only after read-back verification. */
+  targetHealthAccessMode?: PlatformAccessHealthMode;
   /** Installer-verified domain addition, retained across bounded reconciliation runs. */
   applicationTarget?: PlatformApplication;
 }>;
@@ -227,6 +229,15 @@ function parseOperation(value: unknown): ZeroTrustOperation | null {
   if (input.applicationTarget !== undefined && kind !== 'reconcile') {
     throw new ZeroTrustConfigurationError('Zero Trust application target is inconsistent');
   }
+  if (
+    input.targetHealthAccessMode !== undefined &&
+    input.targetHealthAccessMode !== 'public-path-override'
+  ) {
+    throw new ZeroTrustConfigurationError('Zero Trust target health access mode is invalid');
+  }
+  if (input.targetHealthAccessMode !== undefined && kind === 'disable') {
+    throw new ZeroTrustConfigurationError('Zero Trust target health access mode is inconsistent');
+  }
   return {
     kind,
     phase,
@@ -236,6 +247,9 @@ function parseOperation(value: unknown): ZeroTrustOperation | null {
       input.leaseExpiresAt === null ? null : timestamp(input.leaseExpiresAt, 'operation lease'),
     startedAt: timestamp(input.startedAt, 'operation start timestamp'),
     existingProjects: input.existingProjects,
+    ...(input.targetHealthAccessMode === 'public-path-override'
+      ? { targetHealthAccessMode: 'public-path-override' as const }
+      : {}),
     ...(input.applicationTarget === undefined
       ? {}
       : { applicationTarget: parseZeroTrustApplicationTarget(input.applicationTarget) }),
