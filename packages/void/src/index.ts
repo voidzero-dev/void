@@ -12,6 +12,7 @@ import {
   resolveAssetRoutingPolicy,
 } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
+import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { mergeRoutingRules } from './cli/headers.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
@@ -88,6 +89,7 @@ import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
+import { resolveBrowserRemoteMode, shouldUseRemoteBrowser } from './shared/browser-remote.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
@@ -1129,6 +1131,38 @@ export function voidPlugin(options?: {
     assetWorkerBypass: true,
   });
 
+  const authoredBrowserConfig = (() => {
+    const fromTyped = (config.cloudflare as { browser?: unknown } | undefined)?.browser;
+    if (typeof fromTyped === 'object' && fromTyped !== null) {
+      return fromTyped as { binding?: unknown; remote?: unknown };
+    }
+    if (cloudflareConfigPath) {
+      try {
+        const fromWrangler = (
+          readGeneratedWranglerConfigFile(cloudflareConfigPath) as { browser?: unknown }
+        ).browser;
+        if (typeof fromWrangler === 'object' && fromWrangler !== null) {
+          return fromWrangler as { binding?: unknown; remote?: unknown };
+        }
+      } catch {
+        // Ignore malformed configs here; the Cloudflare plugin validates them.
+      }
+    }
+    return undefined;
+  })();
+  const authoredBrowserRemote =
+    typeof authoredBrowserConfig?.remote === 'boolean' ? authoredBrowserConfig.remote : undefined;
+  const hasAnyBrowserBinding =
+    bindings.needsBrowser || typeof authoredBrowserConfig?.binding === 'string';
+  const devBrowserRemoteMode = resolveBrowserRemoteMode(
+    config.browser?.remote,
+    authoredBrowserRemote,
+  );
+  const enableVoidDevBrowserProxy =
+    !directCloudflareDestination &&
+    hasAnyBrowserBinding &&
+    shouldUseRemoteBrowser(devBrowserRemoteMode, 'dev');
+
   return [
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
@@ -1168,6 +1202,11 @@ export function voidPlugin(options?: {
       persistState: { path: localD1.persistRoot },
       auxiliaryWorkers: options?.auxiliaryWorkers,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
+      browserRemote: {
+        browserRemote: config.browser?.remote,
+        directCloudflareDestination,
+        enableVoidDevBrowserProxy,
+      },
       config: mergeBindings,
       finalizeAssets(clientDir, environment) {
         // Vite can create a separate plugin instance for each environment. Use

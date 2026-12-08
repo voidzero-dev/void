@@ -441,7 +441,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
    - **Verified:** Confirmed (`packages/void/src/prerender.ts:170-188,371-399,430-438`). Even though Browser Run runs on the Node host via `BrowserRunShim`, `createCloudflarePrerenderRunner()` injects `__VOID_TOKEN` (including the full platform login token from `getToken(root)` on standalone linked builds) and `__VOID_ACCESS_CREDENTIALS` into the app Worker's Miniflare `bindings`, where user code can read them via `cloudflare:workers` `env`. Moreover, when `.void/project.json` retains a prior Void `projectId`, direct Cloudflare deploys (`options.cloudflareBrowser`) still fall through to `readProjectIdField(root)` → `getToken(root)` → `ensurePlatformProxyAccess()`, leaking Void credentials or failing when the Void connection is absent.
    - **Fix:** Never read Void credentials when targeting Cloudflare (`options.cloudflareBrowser` or saved `platform === 'cloudflare'` without explicit `options.voidToken`), and omit `__VOID_TOKEN`/`__VOID_PROJECT_ID`/`__VOID_PROXY_URL`/`__VOID_ACCESS_CREDENTIALS` from app Worker bindings unless `remoteMode` (or remote D1/KV/R2/AI) requires them.
 
-5. [ ] **Cross-binding side effect in `vp dev`: `browser.remote: "always"` injects `__VOID_TOKEN`/`__VOID_PROJECT_ID`, silently hijacking `void/ai`**
+5. [x] **Cross-binding side effect in `vp dev`: `browser.remote: "always"` injects `__VOID_TOKEN`/`__VOID_PROJECT_ID`, silently hijacking `void/ai`**
    - **Refs:** `REVIEW-ASTRA-1 #7`, `REVIEW-NEON-1 #1`
    - **Verified:** Confirmed (`packages/void/src/plugin-worker-bindings.ts:556-573`, `packages/void/src/runtime/ai/index.ts:320-325`). Violates Invariant #4: `runtime/ai/index.ts`'s `resolveBackend()` picks the Void HTTP proxy (Priority 2) whenever `__VOID_TOKEN` and `__VOID_PROJECT_ID` are set, ahead of a direct `AI` binding (Priority 3).
    - **Fix:** Use browser-dedicated dev vars (e.g. `__VOID_BROWSER_TOKEN`, `__VOID_BROWSER_PROJECT_ID`, `__VOID_BROWSER_PROXY_URL`, added to `INTERNAL_ENV_KEYS`) or gate AI Priority 2 on a dedicated AI-proxy marker.
@@ -505,12 +505,12 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
 
 ### Medium — Configuration, Lifecycle, Caching & Shim Completeness
 
-17. [ ] **`vp preview` ignores `browser.remote` (`plugin-cloudflare.ts` returns early when `environment.isPreview`)**
+17. [x] **`vp preview` ignores `browser.remote` (`plugin-cloudflare.ts` returns early when `environment.isPreview`)**
     - **Refs:** `REVIEW-ASTRA-1 #7`, `REVIEW-FABLE-1 #15`
     - **Verified:** Confirmed (`packages/void/src/plugin-cloudflare.ts:79-81`, `packages/void/src/plugin-cloudflare-preview.ts:32-66`, `docs/reference/config.md:144-149`). Live fallback renders in `vp preview` always run local Chromium regardless of `browser.remote: "always"` / `"build"`, contradicting the config matrix in §2 and `docs/reference/config.md`.
     - **Fix:** Either wire `browser.remote` into `withLocalPreviewBindings` for live preview fallback renders, or update the spec/docs matrix to clarify that `vp preview` serves remote-built prerendered artifacts while live fallback routes use local Chromium.
 
-18. [ ] **`browser.remote: "always"` in managed `vp dev` only routes `void/image`, not direct `env.BROWSER.quickAction()` calls**
+18. [x] **`browser.remote: "always"` in managed `vp dev` only routes `void/image`, not direct `env.BROWSER.quickAction()` calls**
     - **Refs:** `REVIEW-ASTRA-1 #7`, `REVIEW-FABLE-1 #15`, `REVIEW-NEON-1 #10`
     - **Verified:** Confirmed (`packages/void/src/plugin-worker-bindings.ts:553-573`, `packages/void/src/runtime/image/generate/browser-run/index.ts:14-45`, `docs/reference/config.md:133`). On Void platform projects in `vp dev`, only `void/image`'s `browserRunRenderer` checks `__VOID_BROWSER_REMOTE === '1'`; direct `env.BROWSER.quickAction()` calls stay on local Miniflare Chromium.
     - **Fix:** Either proxy `env.BROWSER` via a dev shim on Void platform projects or document the `void/image`-only limitation accurately in `docs/reference/config.md`.
@@ -525,7 +525,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/prerender.ts:619-631`, `packages/void/src/prerender-render.ts:201-255`). `renderPrerenderPaths()` hardcodes concurrency `4` and accepts no `concurrency` or `throttle` option, so static pages using Browser Run do not start at concurrency `12` in remote mode and do not exit extra worker loops on `429` per §4.5/§4.7.
     - **Fix:** Pass `concurrency: runner.routeConcurrency` (bounded by collision checks) and `throttle: runner.throttle` to `renderPrerenderPaths()`.
 
-21. [ ] **Legacy `cloudflare.browser.remote: true` is not overridden by `browser.remote` / `VOID_BROWSER_REMOTE` in `vp dev` on non-Cloudflare destinations**
+21. [x] **Legacy `cloudflare.browser.remote: true` is not overridden by `browser.remote` / `VOID_BROWSER_REMOTE` in `vp dev` on non-Cloudflare destinations**
     - **Refs:** `REVIEW-NEON-1 #6`
     - **Verified:** Confirmed (`packages/void/src/plugin-worker-bindings.ts:283-293`). The `else if (!useRemoteBrowserInDev && resolvedBrowserRemote === true)` branch setting `remote: false` is nested inside `&& directCloudflareDestination`, leaving `remote: true` active on unsaved or Void-linked projects even when `browser.remote: "never"` or `VOID_BROWSER_REMOTE=never` is set.
     - **Fix:** Clear `remote: false` whenever `!useRemoteBrowserInDev && resolvedBrowserRemote === true` regardless of destination, gating only `remote: true` on `directCloudflareDestination`.

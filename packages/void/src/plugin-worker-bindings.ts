@@ -280,12 +280,8 @@ export function mergeWorkerBindings(
       binding: browserBindingName,
       ...(useRemoteBrowserInDev && directCloudflareDestination && { remote: true }),
     };
-  } else if (
-    browserBindingName !== undefined &&
-    viteCommand === 'serve' &&
-    directCloudflareDestination
-  ) {
-    if (useRemoteBrowserInDev && resolvedBrowserRemote !== true) {
+  } else if (browserBindingName !== undefined && viteCommand === 'serve') {
+    if (useRemoteBrowserInDev && directCloudflareDestination && resolvedBrowserRemote !== true) {
       result.browser = { ...(resolvedBrowser as Record<string, unknown>), remote: true };
     } else if (!useRemoteBrowserInDev && resolvedBrowserRemote === true) {
       result.browser = { ...(resolvedBrowser as Record<string, unknown>), remote: false };
@@ -543,28 +539,6 @@ export function mergeWorkerBindings(
       vars.__VOID_TOKEN = credentials.token;
       vars.__VOID_PROJECT_ID = credentials.projectId;
       vars.__VOID_PROXY_URL = credentials.proxyUrl;
-      if (credentials.accessCredentials) {
-        vars.__VOID_ACCESS_CREDENTIALS = credentials.accessCredentials;
-      }
-      result.vars = vars;
-    }
-  }
-
-  // Browser Run — in local dev with `browser.remote: "always"` on a Void platform
-  // project, inject Void credentials so `void/image` calls the platform proxy's
-  // `/browser/quick-action` endpoint instead of local Chromium.
-  if (
-    useRemoteBrowserInDev &&
-    !directCloudflareDestination &&
-    (bindings.needsBrowser || browserBindingName !== undefined)
-  ) {
-    const credentials = readVoidDevCredentials(root);
-    if (credentials.status === 'ok') {
-      const vars = (result.vars as Record<string, string>) ?? {};
-      vars.__VOID_TOKEN = credentials.token;
-      vars.__VOID_PROJECT_ID = credentials.projectId;
-      vars.__VOID_PROXY_URL = credentials.proxyUrl;
-      vars.__VOID_BROWSER_REMOTE = '1';
       if (credentials.accessCredentials) {
         vars.__VOID_ACCESS_CREDENTIALS = credentials.accessCredentials;
       }

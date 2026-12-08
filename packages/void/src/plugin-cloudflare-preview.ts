@@ -3,6 +3,8 @@ import { getRootConfigPath, getWorkerConfigPath } from '@cloudflare/build-output
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
 import { dirname, join } from 'pathslash';
 import type { Plugin } from 'vite';
+import { applyPreviewBrowserRemoteConfig } from './plugin-browser-proxy.ts';
+import type { CloudflareBrowserRemoteOptions } from './plugin-browser-proxy.ts';
 import { addLocalQueueProducers } from './plugin-cloudflare-config.ts';
 import type { LocalQueueProducers } from './plugin-cloudflare-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
@@ -13,6 +15,7 @@ export function withLocalPreviewBindings(
   plugins: Array<Plugin>,
   root: string,
   localQueueProducers?: LocalQueueProducers,
+  browserRemote?: CloudflareBrowserRemoteOptions,
 ): Array<Plugin> {
   let directory: string | undefined;
   const cleanup = () => {
@@ -45,7 +48,7 @@ export function withLocalPreviewBindings(
       const worker = JSON.parse(readFileSync(path, 'utf8')) as Pick<
         CloudflareConfig['worker'],
         'env'
-      >;
+      > & { compatibilityDate?: string };
       worker.env ??= {};
       const inlineBindingTypes = new Set<unknown>(['text', 'json', 'secret']);
       for (const name of Object.keys(loadLocalEnv(root))) {
@@ -55,6 +58,7 @@ export function withLocalPreviewBindings(
         }
       }
       addLocalQueueProducers(worker, localQueueProducers);
+      applyPreviewBrowserRemoteConfig(directory, root, worker, browserRemote);
       writeFileAtomic(path, JSON.stringify(worker));
       // The upstream preview resolves declared secrets from this env directory.
       // A private artifact copy isolates local-only declarations from deployment

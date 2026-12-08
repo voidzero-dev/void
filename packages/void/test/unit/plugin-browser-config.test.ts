@@ -106,4 +106,34 @@ describe('mergeBindings inferred Browser Run binding', () => {
     );
     expect(result).not.toHaveProperty('browser');
   });
+
+  it('overrides legacy cloudflare.browser.remote: true on non-Cloudflare destinations when browser.remote is never or build', async () => {
+    const neverResult = await resolveCloudflareConfig(
+      imageProject({ browser: { remote: 'never' } }),
+      { browser: { binding: 'BROWSER', remote: true } },
+      SERVE,
+    );
+    expect(neverResult.browser).toEqual({ binding: 'BROWSER', remote: false });
+
+    const buildResult = await resolveCloudflareConfig(
+      imageProject({ browser: { remote: 'build' } }),
+      { browser: { binding: 'BROWSER', remote: true } },
+      SERVE,
+    );
+    expect(buildResult.browser).toEqual({ binding: 'BROWSER', remote: false });
+  });
+
+  it('does not inject __VOID_TOKEN or __VOID_PROJECT_ID into app worker vars for browser.remote: "always"', async () => {
+    const result = await resolveCloudflareConfig(
+      imageProject({ browser: { remote: 'always' } }),
+      { browser: { binding: 'BROWSER' } },
+      SERVE,
+    );
+    const vars = (result.vars as Record<string, string> | undefined) ?? {};
+    expect(vars).not.toHaveProperty('__VOID_TOKEN');
+    expect(vars).not.toHaveProperty('__VOID_PROJECT_ID');
+    expect(vars).not.toHaveProperty('__VOID_PROXY_URL');
+    expect(vars).not.toHaveProperty('__VOID_ACCESS_CREDENTIALS');
+    expect(vars).not.toHaveProperty('__VOID_BROWSER_REMOTE');
+  });
 });

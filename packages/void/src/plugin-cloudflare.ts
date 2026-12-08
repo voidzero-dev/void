@@ -12,6 +12,17 @@ import type { BuildEnvironment, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { voidWarn } from './log.ts';
 import {
+  VOID_BROWSER_PROXY_VIRTUAL_ID,
+  VOID_BROWSER_PROXY_WORKER_NAME,
+  applyDevVoidBrowserProxy,
+  buildVoidBrowserProxyVars,
+  createVoidBrowserProxyVirtualPlugin,
+} from './plugin-browser-proxy.ts';
+import type {
+  CloudflareBrowserRemoteOptions,
+  VoidDevBrowserCredentials,
+} from './plugin-browser-proxy.ts';
+import {
   addLocalQueueProducers,
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
@@ -26,6 +37,7 @@ import type {
 import { withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import { DEFAULT_WORKER_COMPAT_DATE } from './shared/browser-compat.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
@@ -62,6 +74,7 @@ export function cloudflare(options: {
   persistState?: PluginConfig['persistState'];
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
+  browserRemote?: CloudflareBrowserRemoteOptions;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
 }): Array<Plugin> {
   const root = process.cwd();
@@ -70,12 +83,14 @@ export function cloudflare(options: {
   let pluginNative: ReturnType<typeof toNativeCloudflareConfig>;
   let localQueueBindings: Array<string> | undefined;
   let localQueueWarnings: Array<string> | undefined;
+  let devBrowserProxyCreds: VoidDevBrowserCredentials | undefined;
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
-    config(_userConfig, environment) {
+    config(userConfig, environment) {
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
+      devBrowserProxyCreds = undefined;
       if (environment.isPreview) {
         return;
       }
@@ -117,6 +132,14 @@ export function cloudflare(options: {
           options.localQueueProducers,
           (message) => (localQueueWarnings ??= []).push(message),
         );
+        if (options.browserRemote?.enableVoidDevBrowserProxy) {
+          const projectRoot = userConfig.root ? resolve(userConfig.root) : root;
+          devBrowserProxyCreds = applyDevVoidBrowserProxy(
+            pluginNative.worker,
+            projectRoot,
+            options.browserRemote.readVoidCredentials,
+          );
+        }
       }
     },
     configureServer() {
@@ -282,7 +305,31 @@ export function cloudflare(options: {
       },
     },
   };
+  const auxiliaryWorkers: Array<AuxiliaryWorkerConfig> | undefined = options.browserRemote
+    ?.enableVoidDevBrowserProxy
+    ? [
+        ...(options.auxiliaryWorkers ?? []),
+        {
+          devOnly: true,
+          config(_config, { entryWorkerConfig }) {
+            return {
+              name: VOID_BROWSER_PROXY_WORKER_NAME,
+              main: VOID_BROWSER_PROXY_VIRTUAL_ID,
+              compatibility_date:
+                entryWorkerConfig.compatibility_date ?? DEFAULT_WORKER_COMPAT_DATE,
+              ...(devBrowserProxyCreds
+                ? { vars: buildVoidBrowserProxyVars(devBrowserProxyCreds) }
+                : {}),
+            };
+          },
+        },
+      ]
+    : options.auxiliaryWorkers;
+
   return skipOnVitestServer([
+    ...(options.browserRemote?.enableVoidDevBrowserProxy
+      ? [createVoidBrowserProxyVirtualPlugin()]
+      : []),
     bridge,
     directories,
     ...withLocalPreviewBindings(
@@ -290,11 +337,7 @@ export function cloudflare(options: {
         inspectorPort: options.inspectorPort,
         persistState: options.persistState,
         viteEnvironment: options.viteEnvironment,
-        auxiliaryWorkers: nativeAuxiliaryWorkers(
-          options.auxiliaryWorkers,
-          root,
-          () => localQueueBindings,
-        ),
+        auxiliaryWorkers: nativeAuxiliaryWorkers(auxiliaryWorkers, root, () => localQueueBindings),
         types: { generate: false },
         config() {
           // Replace the complete parsed configuration, including account settings
@@ -304,6 +347,7 @@ export function cloudflare(options: {
       }),
       root,
       options.localQueueProducers,
+      options.browserRemote,
     ),
     output,
   ]);
