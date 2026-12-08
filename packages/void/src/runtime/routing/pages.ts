@@ -412,13 +412,16 @@ export function createSsrFallback(options: {
       : markStaticAsset(c, await cachePolicy(c.req.raw, c.env as RuntimeEnvironment, response));
   };
   return async (c) => {
+    const path = c.req.path;
+    if (isInternalAssetPath(path) || isInternalAssetPath(new URL(c.req.url).pathname)) {
+      return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
+    }
     if (options.nodeTarget && options.fallbackRules) {
       const fallback = await options.routing.applyFallback(c, options.fallbackRules);
       if (fallback) {
         return fallback;
       }
     }
-    const path = c.req.path;
     const destination = c.req.header('sec-fetch-dest');
     if (
       path === '/api' ||

@@ -9,6 +9,7 @@ import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
+import { isInternalAssetPath } from './runtime/routing/internal-path.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 export const CF_ONLY_IMPORTS: Array<string> = [
@@ -34,9 +35,29 @@ type NodeTarget = 'node' | 'bun' | 'deno';
 function honoMiddleware(
   getApp: () => Promise<{ fetch: (req: Request) => Promise<Response> } | null>,
   isViteFile?: (request: Request) => Promise<boolean>,
+  options?: { blockInternalAssets?: boolean },
 ) {
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
+      if (options?.blockInternalAssets && req.url) {
+        const rawPath = req.url.split(/[?#]/, 1)[0];
+        let resolvedPath = rawPath;
+        try {
+          resolvedPath = new URL(
+            rawPath.startsWith('/') ? `http://localhost${rawPath}` : rawPath,
+            'http://localhost',
+          ).pathname;
+        } catch {
+          // Keep rawPath on malformed URLs.
+        }
+        if (isInternalAssetPath(rawPath) || isInternalAssetPath(resolvedPath)) {
+          res.statusCode = 404;
+          res.setHeader('content-type', 'text/plain; charset=utf-8');
+          res.end('Not Found');
+          return;
+        }
+      }
+
       // Let Vite handle its own internal requests (HMR, modules, etc.)
       if (
         !req.url ||
@@ -313,16 +334,20 @@ export function nodeTargetPlugin(
       let appPromise: Promise<{ fetch: (req: Request) => Promise<Response> } | null> | null = null;
 
       server.middlewares.use(
-        honoMiddleware(() => {
-          if (!appPromise) {
-            const entryUrl = pathToFileURL(entryPath).href;
-            appPromise = import(/* @vite-ignore */ entryUrl).then(
-              (m: { default: { fetch: (req: Request) => Promise<Response> } }) => m.default,
-              () => null,
-            );
-          }
-          return appPromise;
-        }),
+        honoMiddleware(
+          () => {
+            if (!appPromise) {
+              const entryUrl = pathToFileURL(entryPath).href;
+              appPromise = import(/* @vite-ignore */ entryUrl).then(
+                (m: { default: { fetch: (req: Request) => Promise<Response> } }) => m.default,
+                () => null,
+              );
+            }
+            return appPromise;
+          },
+          undefined,
+          { blockInternalAssets: true },
+        ),
       );
     },
   };

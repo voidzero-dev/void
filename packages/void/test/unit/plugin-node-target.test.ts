@@ -107,6 +107,35 @@ describe('nodeTargetPlugin request bridge', () => {
     expect(response.status).toBe(200);
     expect(response.headers.getSetCookie()).toEqual(['session=abc; Path=/', 'csrf=xyz; Path=/']);
   });
+
+  it('blocks /__void/* internal asset requests in preview instead of falling through to static files', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-node-target-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
+    writeFileSync(
+      join(root, 'dist', 'ssr', 'app.js'),
+      `export default { fetch: async () => new Response('Not Found', { status: 404 }) };\n`,
+    );
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+
+    let middleware: Middleware | undefined;
+    const server = {
+      middlewares: { use: (fn: Middleware) => (middleware = fn) },
+    } as unknown as PreviewServer;
+    await getHookHandler(servePlugin().configurePreviewServer).call({} as never, server);
+
+    for (const path of [
+      '/__void/prerendered.json',
+      '/__void/prerendered/abc123',
+      '/%5F%5Fvoid/prerendered.json',
+      '//__void/prerendered.json',
+      '/%2f__void/prerendered.json',
+      '/a/../__void/prerendered.json',
+    ]) {
+      const response = await requestThrough(middleware!, path);
+      expect(response.status).toBe(404);
+    }
+  });
 });
 
 describe('nodeTargetPlugin build', () => {

@@ -60,6 +60,9 @@ describe('createStaticEdgeHandler', () => {
       '/__void/prerendered/a',
       '/%5F%5Fvoid/prerendered.json',
       '/__void%2Fprerendered.json',
+      '//__void/prerendered.json',
+      '/%2f__void/prerendered.json',
+      '///__void/prerendered/a',
     ]) {
       const response = await handler.fetch(new Request(`https://example.com${path}`), {
         ASSETS: binding,

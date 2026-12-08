@@ -31,7 +31,11 @@ import type { RouteDefinition } from '../../src/router/parse-filename.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 import { defineHandler, defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
-import { createAssetNotFound, createPagesFallback } from '../../src/runtime/routing/pages.ts';
+import {
+  createAssetNotFound,
+  createPagesFallback,
+  createSsrFallback,
+} from '../../src/runtime/routing/pages.ts';
 import {
   PRERENDER_ERROR_HEADER,
   canonicalizePrerenderPathname,
@@ -367,7 +371,7 @@ describe('createPrerenderedHttpRouteHandler', () => {
     expect(leafCalls).toHaveBeenCalledTimes(1);
   });
 
-  it('blocks external requests to /__void/* internal assets across asset fallback, pages fallback, and asset not-found', async () => {
+  it('blocks external requests to /__void/* internal assets across asset fallback, pages fallback, custom SSR fallback, and asset not-found', async () => {
     const assetsFetch = vi.fn(async () => new Response('secret-manifest-or-body'));
     const env: RuntimeEnvironment = { ASSETS: { fetch: assetsFetch } };
     const blockedPaths = [
@@ -376,6 +380,9 @@ describe('createPrerenderedHttpRouteHandler', () => {
       '/%5F%5Fvoid/prerendered.json',
       '/__void%2Fprerendered.json',
       '/foo/../__void/prerendered.json',
+      '//__void/prerendered.json',
+      '/%2f__void/prerendered.json',
+      '///__void/prerendered/abc123',
     ];
 
     const assetFallback = createAssetFallback({ serveSpaFallback: true });
@@ -402,6 +409,24 @@ describe('createPrerenderedHttpRouteHandler', () => {
       const res = await pagesApp.fetch(new Request(`https://example.com${path}`), env);
       expect(res.status).toBe(404);
     }
+
+    const ssrRender = vi.fn(async () => new Response('<html>ssr</html>'));
+    const ssrApp = new Hono<{ Bindings: RuntimeEnvironment }>();
+    ssrApp.notFound(
+      createSsrFallback({
+        routing: createRoutingRuntime(ssrApp as unknown as Hono),
+        load: async () => ({ render: ssrRender }),
+        assets: async () => ({ head: '', body: '', css: '', preloads: '' }),
+      }),
+    );
+    for (const path of blockedPaths) {
+      const res = await ssrApp.fetch(
+        new Request(`https://example.com${path}`, { headers: { 'sec-fetch-dest': 'image' } }),
+        env,
+      );
+      expect(res.status).toBe(404);
+    }
+    expect(ssrRender).not.toHaveBeenCalled();
 
     const assetNotFoundApp = new Hono<{ Bindings: RuntimeEnvironment }>();
     assetNotFoundApp.notFound(

@@ -27,6 +27,22 @@ export type StaticEdgeConfig = Readonly<{
   fallbackRules?: ReadonlyArray<RedirectRule>;
 }>;
 
+function isVoidInternalPrefix(pathname: string): boolean {
+  const normalized = pathname.replaceAll(/\/{2,}/g, '/');
+  return normalized === '/__void' || normalized.startsWith('/__void/');
+}
+
+function isInternalAssetPath(pathname: string): boolean {
+  if (isVoidInternalPrefix(pathname)) {
+    return true;
+  }
+  try {
+    return isVoidInternalPrefix(decodeURIComponent(pathname));
+  } catch {
+    return false;
+  }
+}
+
 export type StaticEdgeHandler = Readonly<{
   fetch(request: Request, env: StaticEdgeEnv): Promise<Response>;
 }>;
@@ -53,18 +69,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           { headers: { 'cache-control': 'no-store' } },
         );
       }
-      if (
-        originalUrl.pathname === '/__void' ||
-        originalUrl.pathname.startsWith('/__void/') ||
-        (() => {
-          try {
-            const decoded = decodeURIComponent(originalUrl.pathname);
-            return decoded === '/__void' || decoded.startsWith('/__void/');
-          } catch {
-            return false;
-          }
-        })()
-      ) {
+      if (isInternalAssetPath(originalUrl.pathname)) {
         return new Response('Not Found', { status: 404 });
       }
       if (config.alwaysUseHttps) {
