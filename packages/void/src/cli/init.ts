@@ -780,13 +780,15 @@ function hasAncestorPnpmMarkers(start: string): boolean {
 }
 
 /**
- * Whether `void` resolves from `start`, through an ancestor `node_modules`
- * (hoisted workspace installs) or an installed Yarn PnP runtime.
+ * Whether the package `name` resolves from `start`, through an ancestor
+ * `node_modules` (hoisted workspace installs) or an installed Yarn PnP runtime.
+ * `specifier` is what the PnP runtime resolves, for a package without a main
+ * entry that both module systems can load.
  */
-export function isVoidResolvableFrom(start: string): boolean {
+function isPackageResolvableFrom(start: string, name: string, specifier = name): boolean {
   let dir = start;
   while (true) {
-    if (existsSync(join(dir, 'node_modules', 'void', 'package.json'))) {
+    if (existsSync(join(dir, 'node_modules', name, 'package.json'))) {
       return true;
     }
     const parent = dirname(dir);
@@ -801,8 +803,8 @@ export function isVoidResolvableFrom(start: string): boolean {
   const installed = findInstalledYarnPnpRuntime(start);
   if (installed !== undefined) {
     const probeArgs = installed.pnpCjs
-      ? ['-e', "require.resolve('void')"]
-      : ['--input-type=module', '-e', "import.meta.resolve('void')"];
+      ? ['-e', `require.resolve('${specifier}')`]
+      : ['--input-type=module', '-e', `import.meta.resolve('${specifier}')`];
     const probe = spawnSync(process.execPath, probeArgs, {
       cwd: start,
       stdio: 'ignore',
@@ -811,6 +813,10 @@ export function isVoidResolvableFrom(start: string): boolean {
     return !probe.error && probe.status === 0;
   }
   return false;
+}
+
+export function isVoidResolvableFrom(start: string): boolean {
+  return isPackageResolvableFrom(start, 'void');
 }
 
 /** Workspace membership, even when the member manages its own install. */
@@ -2538,18 +2544,19 @@ function findInstalledPackageVersion(start: string, name: string): string | unde
 }
 
 /**
- * Whether the adapter that init adds runs on this project's Astro. The
- * installed Astro decides. Without one, the declared range must start inside
- * the adapter's range, so that every version it can install is supported.
+ * Whether this project's release of `name` is inside `range`, which the
+ * adapter that init adds declares for that peer. The installed release
+ * decides. Without one, the declared range must start inside `range`, so that
+ * every release it can install is supported.
  */
-function checkAstroAdapterSupport(root: string) {
-  const installed = findInstalledPackageVersion(root, 'astro');
-  const declared = resolveScaffoldDependencySpec(root, 'astro', '');
+function checkAdapterPeer(root: string, name: string, range: string) {
+  const installed = findInstalledPackageVersion(root, name);
+  const declared = resolveScaffoldDependencySpec(root, name, '');
   const lowest = installed ?? /^[~^]?(\d+\.\d+\.\d+)$/.exec(declared)?.[1];
   const version = lowest === undefined ? null : parseVersion(lowest);
   let supported = false;
   try {
-    supported = version !== null && satisfiesRange(version, ASTRO_CLOUDFLARE_ADAPTER.astroRange);
+    supported = version !== null && satisfiesRange(version, range);
   } catch {
     // A range in a form that init cannot read does not confirm support.
   }
@@ -2561,7 +2568,7 @@ function checkAstroAdapterSupport(root: string) {
  * Astro config, and the adapter's packages. An app with `voidPlugin()` but no
  * Cloudflare adapter fails on every request, so init edits the config in full
  * or prints the manual step, and adds the packages only next to a config that
- * uses them. Returns whether a dependency was added.
+ * uses them. Returns whether the app needs an install.
  */
 function setupExistingAstroProject(root: string, report: InitReport): boolean {
   const adapter = ASTRO_CLOUDFLARE_ADAPTER;
@@ -2572,18 +2579,28 @@ function setupExistingAstroProject(root: string, report: InitReport): boolean {
     ensureExistingProjectPackage(root, report, { plainViteSetup: false });
 
   if (!adapterDeclared) {
-    const { supported, installed } = checkAstroAdapterSupport(root);
-    if (!supported) {
-      const needs = `\`${adapter.name}\` ${adapter.version} needs Astro ${adapter.astroRange}`;
-      note(
-        installed === undefined
-          ? `${needs}, and Void found no installed Astro to check.\n\n` +
-              `Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`
-          : `${needs}, and this project uses Astro ${installed}.\n\n` +
-              `Update Astro and run \`void init\` again to set up the Cloudflare adapter.`,
-        MANUAL_ASTRO_STEP,
-      );
-      return addVoidOnly();
+    // The adapter runs on the app's Astro and loads the app's Wrangler. An app
+    // that declares no Wrangler gets the release that the adapter asks for.
+    const peers = [
+      { name: 'astro', label: 'Astro', range: adapter.astroRange },
+      ...(hasPackageDependency(pkg, 'wrangler', DEPENDENCY_FIELDS)
+        ? [{ name: 'wrangler', label: '`wrangler`', range: adapter.wranglerRange }]
+        : []),
+    ];
+    for (const peer of peers) {
+      const { supported, installed } = checkAdapterPeer(root, peer.name, peer.range);
+      if (!supported) {
+        const needs = `\`${adapter.name}\` ${adapter.version} needs ${peer.label} ${peer.range}`;
+        note(
+          installed === undefined
+            ? `${needs}, and Void found no installed ${peer.label} to check.\n\n` +
+                `Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`
+            : `${needs}, and this project uses ${peer.label} ${installed}.\n\n` +
+                `Update ${peer.label} and run \`void init\` again to set up the Cloudflare adapter.`,
+          MANUAL_ASTRO_STEP,
+        );
+        return addVoidOnly();
+      }
     }
   }
 
@@ -2611,10 +2628,14 @@ function setupExistingAstroProject(root: string, report: InitReport): boolean {
     writeFileSync(fullPath, patch.code);
     report.updated(configPath, `added ${new Intl.ListFormat('en').format(patch.added)}`);
   }
-  return dependencyAdded;
+  // The config loads the adapter. An install that failed earlier leaves it
+  // declared but missing, and Astro cannot start without it.
+  return (
+    dependencyAdded || !isPackageResolvableFrom(root, adapter.name, `${adapter.name}/package.json`)
+  );
 }
 
-/** Returns whether a dependency was added. */
+/** Returns whether the project needs an install. */
 function setupExistingProject(
   root: string,
   report: InitReport,
@@ -2968,9 +2989,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   const pagesFramework = scaffoldedPagesFramework ?? detectPagesFramework(root);
 
   if (!targeted && !didScaffoldStarter) {
-    const dependencyAdded = setupExistingProject(root, report, framework);
+    const installNeeded = setupExistingProject(root, report, framework);
     const voidResolvable = isVoidResolvableFrom(root);
-    if (dependencyAdded || !voidResolvable) {
+    if (installNeeded || !voidResolvable) {
       const deferral = resolveWorkspaceDeferral(root, readPackageJson(root));
       if (deferral) {
         workspaceSubpackageSkip = true;

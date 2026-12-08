@@ -240,19 +240,19 @@ export default defineConfig({ site: note });
     ],
     [
       `import cloudflare from '@astrojs/cloudflare';\nconst shared = {};\nexport default { adapter: cloudflare({ ...shared }) };`,
-      "The Cloudflare adapter's options use a spread or computed key, so `configPath` may already be set.",
+      "A spread or computed key may already set the Cloudflare adapter's `configPath`.",
     ],
     [
       `import { voidPlugin } from 'void';\nconst shared = {};\nexport default { ...shared, vite: { plugins: [voidPlugin()] } };`,
-      'The config uses a spread or computed key, so `adapter` may already be set.',
+      'A spread or computed key may already set `adapter`.',
     ],
     [
-      `import cloudflare from '@astrojs/cloudflare';\nconst key = 'vite';\nexport default { adapter: cloudflare(), [key]: {} };`,
-      'The config uses a spread or computed key, so `vite` may already be set.',
+      `import cloudflare from '@astrojs/cloudflare';\nconst key = 'vite';\nexport default { [key]: {}, adapter: cloudflare() };`,
+      'A spread or computed key may already set `vite`.',
     ],
     [
       `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare(), adapter: cloudflare() };`,
-      '`adapter` is set more than once.',
+      'The config sets `adapter` more than once.',
     ],
     [
       `import cloudflare from '@astrojs/cloudflare';\nconst vite = {};\nexport default { adapter: cloudflare(), vite };`,
@@ -264,11 +264,27 @@ export default defineConfig({ site: note });
     ],
     [
       `import cloudflare from '@astrojs/cloudflare';\nconst shared = {};\nexport default { adapter: cloudflare(), vite: { ...shared } };`,
-      '`vite` uses a spread or computed key, so `plugins` may already be set.',
+      'A spread or computed key may already set `vite.plugins`.',
     ],
     [
       `import cloudflare from '@astrojs/cloudflare';\nexport default { adapter: cloudflare(), vite: { plugins: getPlugins() } };`,
       '`vite.plugins` is not an array literal.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nimport { overrides } from './overrides.js';\nexport default { adapter: cloudflare(), ...overrides, vite: { plugins: [] } };`,
+      'A spread or computed key after `adapter` may replace it.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nconst key = 'adapter';\nexport default { adapter: cloudflare(), [key]: undefined, vite: { plugins: [] } };`,
+      'A spread or computed key after `adapter` may replace it.',
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nimport { options } from './options.js';\nexport default { adapter: cloudflare({ configPath: './.void-wrangler.jsonc', ...options }), vite: { plugins: [] } };`,
+      "A spread or computed key after the Cloudflare adapter's `configPath` may replace it.",
+    ],
+    [
+      `import cloudflare from '@astrojs/cloudflare';\nimport { voidPlugin } from 'void';\nimport { shared } from './vite.shared.js';\nexport default { adapter: cloudflare(), vite: { plugins: [voidPlugin()], ...shared } };`,
+      'A spread or computed key after `vite.plugins` may replace it.',
     ],
     [
       `import { cloudflare } from '@cloudflare/vite-plugin';\nexport default { vite: { plugins: [cloudflare()] } };`,
@@ -287,6 +303,53 @@ export default defineConfig({ site: note });
     [`export default {`, 'The file has a syntax error.'],
   ])('reports a config that it cannot edit safely: %s', (source, reason) => {
     expect(patchAstroConfig('astro.config.mjs', source)).toEqual({ conflicts: [reason] });
+  });
+
+  it('edits keys that follow a spread, which cannot replace them', () => {
+    const source = `import cloudflare from '@astrojs/cloudflare';
+import { base, viteBase } from './base.js';
+
+export default {
+  ...base,
+  adapter: cloudflare({ ...base.adapter, imageService: 'compile' }),
+  vite: { ...viteBase, plugins: [] },
+};
+`;
+    // The options spread comes before any `configPath`, so it may set one already.
+    expect(conflicts(source)).toEqual([
+      "A spread or computed key may already set the Cloudflare adapter's `configPath`.",
+    ]);
+    expect(patched(source.replace('...base.adapter, ', '')))
+      .toBe(`import cloudflare from '@astrojs/cloudflare';
+import { base, viteBase } from './base.js';
+import { voidPlugin } from 'void';
+
+export default {
+  ...base,
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc', imageService: 'compile' }),
+  vite: { ...viteBase, plugins: [voidPlugin()] },
+};
+`);
+  });
+
+  it('adds nothing to keys that a later spread may replace', () => {
+    const source = `import cloudflare from '@astrojs/cloudflare';
+import { voidPlugin } from 'void';
+import { overrides } from './overrides.js';
+
+export default {
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [voidPlugin()] },
+  ...overrides,
+};
+`;
+    // The config needs no edit, so it may work as it is.
+    expect(patchAstroConfig('astro.config.mjs', source)).toEqual({ code: source, added: [] });
+    // With the adapter replaced, a new voidPlugin() would fail every request.
+    expect(conflicts(source.replace('[voidPlugin()]', '[]'))).toEqual([
+      'A spread or computed key after `adapter` may replace it.',
+      'A spread or computed key after `vite` may replace it.',
+    ]);
   });
 
   it('reports every conflict of a config', () => {
