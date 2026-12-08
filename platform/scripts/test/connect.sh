@@ -44,19 +44,19 @@ EOF
 done
 
 echo "==> Selecting platform: ${INSTALL}"
-void-local platform use "$INSTALL"
+void-branch platform use "$INSTALL"
 
 echo "==> Checking platform status: ${INSTALL}"
-void-local platform status "$INSTALL"
+void-branch platform status "$INSTALL"
 
 if [[ "$SKIP_LOGIN" -eq 0 ]]; then
   echo "==> Logging into platform operator session"
-  void-local platform auth login
+  void_branch_operator auth login
 fi
 
 if [[ "$SKIP_HEALTH" -eq 0 ]]; then
   echo "==> Checking platform system health"
-  void-local platform system health
+  void_branch_operator system health
 fi
 
 API_URL="$(resolve_install_api_url || true)"
@@ -67,7 +67,7 @@ fi
 
 echo "==> Connecting CLI to ${API_URL}"
 if [[ "${#CONNECT_ARGS[@]}" -gt 0 ]]; then
-  void-local connect "$API_URL" "${CONNECT_ARGS[@]}"
+  void-branch connect "$API_URL" "${CONNECT_ARGS[@]}"
 else
-  void-local connect "$API_URL"
+  void-branch connect "$API_URL"
 fi

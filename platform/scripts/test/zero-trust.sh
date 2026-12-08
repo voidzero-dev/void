@@ -17,8 +17,8 @@ if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'EOF'
 Usage: platform/scripts/test/zero-trust.sh <subcommand> [options...]
 
-Selects $INSTALL via `void-local platform use "$INSTALL"` and runs
-`void-local platform zero-trust <subcommand> ...`.
+Selects $INSTALL via `void-branch platform use "$INSTALL"` and runs
+`void-branch platform zero-trust <subcommand> ...` pinned to $INSTALL.
 
 Examples:
   platform/scripts/test/zero-trust.sh status --check
@@ -28,5 +28,5 @@ EOF
   exit 0
 fi
 
-void-local platform use "$INSTALL" >/dev/null
-void-local platform zero-trust "$@"
+void-branch platform use "$INSTALL" >/dev/null
+void_branch_operator zero-trust "$@"

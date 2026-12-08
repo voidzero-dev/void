@@ -15,6 +15,7 @@ require_void_test_env
 NO_BUILD=0
 HAS_DOMAIN=0
 HAS_WORKERS_DEV=0
+HAS_RESUME=0
 ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -23,7 +24,17 @@ while [[ $# -gt 0 ]]; do
       NO_BUILD=1
       shift
       ;;
-    --domain)
+    --application-domain|--zone|--domain)
+      HAS_DOMAIN=1
+      ARGS+=("$1")
+      if [[ $# -ge 2 ]]; then
+        ARGS+=("$2")
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --application-domain=*|--zone=*|--domain=*|--dedicated-zone)
       HAS_DOMAIN=1
       ARGS+=("$1")
       shift
@@ -33,18 +44,25 @@ while [[ $# -gt 0 ]]; do
       ARGS+=("$1")
       shift
       ;;
+    --resume)
+      HAS_RESUME=1
+      ARGS+=("$1")
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: platform/scripts/test/install.sh [--no-build] [void platform install options...]
 
 Installs the $INSTALL platform using $RUNTIME.
-Defaults to --workers-dev unless --domain is passed.
+Defaults to --workers-dev for fresh installs unless --application-domain,
+--zone, --dedicated-zone, or --resume is passed.
 Builds core packages automatically if $RUNTIME or the CLI dist is missing.
 
 Examples:
   platform/scripts/test/install.sh --plan
   platform/scripts/test/install.sh
   platform/scripts/test/install.sh --resume
+  platform/scripts/test/install.sh --application-domain apps.example.com
   platform/scripts/test/install.sh --protected-projects-only
 EOF
       exit 0
@@ -63,11 +81,11 @@ fi
 require_built_void
 
 CMD=(platform install --name "$INSTALL" --runtime "$RUNTIME")
-if [[ "$HAS_DOMAIN" -eq 0 && "$HAS_WORKERS_DEV" -eq 0 ]]; then
+if [[ "$HAS_DOMAIN" -eq 0 && "$HAS_WORKERS_DEV" -eq 0 && "$HAS_RESUME" -eq 0 ]]; then
   CMD+=(--workers-dev)
 fi
 if [[ "${#ARGS[@]}" -gt 0 ]]; then
   CMD+=("${ARGS[@]}")
 fi
 
-void-local "${CMD[@]}"
+void-branch "${CMD[@]}"

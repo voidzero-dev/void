@@ -26,7 +26,7 @@ while [[ $# -gt 0 ]]; do
 Usage: platform/scripts/test/repair.sh [--no-build] [void platform repair options...]
 
 Rebuilds core packages (unless --no-build is passed) and runs
-`void-local platform repair "$INSTALL" --runtime "$RUNTIME"`.
+`void-branch platform repair "$INSTALL" --runtime "$RUNTIME"`.
 EOF
       exit 0
       ;;
@@ -45,7 +45,7 @@ require_built_void
 
 echo "==> Repairing platform: ${INSTALL}"
 if [[ "${#ARGS[@]}" -gt 0 ]]; then
-  void-local platform repair "$INSTALL" --runtime "$RUNTIME" "${ARGS[@]}"
+  void-branch platform repair "$INSTALL" --runtime "$RUNTIME" "${ARGS[@]}"
 else
-  void-local platform repair "$INSTALL" --runtime "$RUNTIME"
+  void-branch platform repair "$INSTALL" --runtime "$RUNTIME"
 fi

@@ -31,8 +31,8 @@ while [[ $# -gt 0 ]]; do
 Usage: platform/scripts/test/status.sh [--zero-trust] [--no-health]
 
 Checks installation status and platform system health for $INSTALL.
-  --zero-trust, --zt  Also run `void-local platform zero-trust status --check`
-  --no-health         Skip `void-local platform system health`
+  --zero-trust, --zt  Also run `void-branch platform zero-trust status --check`
+  --no-health         Skip `void-branch platform system health`
 EOF
       exit 0
       ;;
@@ -44,19 +44,19 @@ EOF
 done
 
 echo "==> Selecting platform: ${INSTALL}"
-void-local platform use "$INSTALL"
+void-branch platform use "$INSTALL"
 
 echo "==> Platform status: ${INSTALL}"
-void-local platform status "$INSTALL"
+void-branch platform status "$INSTALL"
 
 if [[ "$SKIP_HEALTH" -eq 0 ]]; then
   echo ""
   echo "==> System health"
-  void-local platform system health
+  void_branch_operator system health
 fi
 
 if [[ "$CHECK_ZERO_TRUST" -eq 1 ]]; then
   echo ""
   echo "==> Zero Trust status (--check)"
-  void-local platform zero-trust status --check
+  void_branch_operator zero-trust status --check
 fi

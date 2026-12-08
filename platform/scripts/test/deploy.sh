@@ -55,10 +55,10 @@ fi
 echo "==> Deploying ${APP_DIR} to project ${PROJECT} (platform: ${INSTALL})"
 cd "$APP_DIR"
 if [[ $# -gt 0 ]]; then
-  void-local deploy --platform void --project "$PROJECT" "$@"
+  void-branch deploy --platform void --project "$PROJECT" "$@"
 else
-  void-local deploy --platform void --project "$PROJECT"
+  void-branch deploy --platform void --project "$PROJECT"
 fi
 
 echo "==> Checking project status: ${PROJECT}"
-void-local project status
+void-branch project status --project "$PROJECT"

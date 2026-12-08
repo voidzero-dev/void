@@ -50,7 +50,7 @@ require_built_void
 
 echo "==> Upgrading platform: ${INSTALL}"
 if [[ "${#ARGS[@]}" -gt 0 ]]; then
-  void-local platform upgrade "$INSTALL" --runtime "$RUNTIME" "${ARGS[@]}"
+  void-branch platform upgrade "$INSTALL" --runtime "$RUNTIME" "${ARGS[@]}"
 else
-  void-local platform upgrade "$INSTALL" --runtime "$RUNTIME"
+  void-branch platform upgrade "$INSTALL" --runtime "$RUNTIME"
 fi
