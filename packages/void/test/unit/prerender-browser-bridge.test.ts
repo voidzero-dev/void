@@ -292,6 +292,64 @@ describe('createPrerenderBrowserHostHandler', () => {
     expect(sleeps.length).toBeGreaterThanOrEqual(11);
   });
 
+  it('learns full start-to-start spacing under realistic render latency without starving 25+ renders', async () => {
+    let clockMs = 1_700_000_000_000;
+    let lastAcceptedAt = -Infinity;
+    const renderLatencyMs = 1500;
+    const throttle = createPrerenderThrottleController();
+
+    const fetchImpl = vi.fn(async () => {
+      if (clockMs - lastAcceptedAt < 10_000) {
+        const remainingSec = Math.max(1, Math.ceil((10_000 - (clockMs - lastAcceptedAt)) / 1000));
+        return Response.json(
+          { success: false, errors: [{ code: 10_000, message: 'Rate limit exceeded' }] },
+          { status: 429, headers: { 'retry-after': String(remainingSec) } },
+        );
+      }
+      lastAcceptedAt = clockMs;
+      clockMs += renderLatencyMs;
+      return new Response(PNG, { status: 200, headers: { 'content-type': 'image/png' } });
+    });
+
+    const bridge = createPrerenderBrowserHostHandler({
+      backend: {
+        kind: 'cloudflare',
+        accountId: 'acc_free',
+        apiToken: 'tok_free',
+      },
+      throttle,
+      fetchImpl,
+      now: () => clockMs,
+      sleep: async (ms) => {
+        clockMs += ms;
+      },
+    });
+
+    // Simulate 12 initial concurrent workers followed by 18 queued renders (30 total).
+    let next = 0;
+    const total = 30;
+    const results: Array<Response> = [];
+    await Promise.all(
+      Array.from({ length: 12 }, async (_unused, workerIndex) => {
+        while (next < total) {
+          if (workerIndex > 0 && throttle.throttled) {
+            return;
+          }
+          const idx = next++;
+          results.push(
+            await bridge.handle(quickActionReq('screenshot', { html: `<p>slow-${idx}</p>` })),
+          );
+        }
+      }),
+    );
+
+    expect(results).toHaveLength(total);
+    expect(results.every((res) => res.status === 200)).toBe(true);
+    // 11 initial burst 429s + 1 probe 429 to learn the full start-to-start interval;
+    // zero steady-state 429s across all remaining renders.
+    expect(bridge.stats.rateLimitRetries).toBeLessThanOrEqual(13);
+  });
+
   it('fails immediately without retrying on Workers Free daily quota exhaustion', async () => {
     const sleeps: Array<number> = [];
     const throttle = createPrerenderThrottleController();

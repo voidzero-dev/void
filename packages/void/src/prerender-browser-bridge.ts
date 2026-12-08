@@ -364,10 +364,10 @@ export function createPrerenderBrowserHostHandler(
   let rateLimited = false;
   let nextAllowedAt = 0;
   let learnedSpacingMs = 0;
-  let hadSerializedSuccess = false;
+  let lastSerializedSuccessStartedAt: number | null = null;
   // Once a 429 triggers throttling, serialize remote calls (including their
-  // backoff sleep and 429 inspection) so queued workers never wake up together
-  // and burst into another 429.
+  // backoff sleep and retries) so queued workers never wake up together,
+  // burst into another 429, or starve behind newer requests.
   let serialChain: Promise<void> = Promise.resolve();
 
   async function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -464,78 +464,100 @@ export function createPrerenderBrowserHostHandler(
     actionOptions: Record<string, unknown>,
   ): Promise<Response> {
     let attempt = 0;
-    while (true) {
-      const serialized = rateLimited || Boolean(throttle?.throttled);
 
-      const runAttempt = async (): Promise<
-        { kind: 'done'; response: Response } | { kind: 'retry' }
-      > => {
+    const runAttempt = async (
+      serialized: boolean,
+    ): Promise<{ kind: 'done'; response: Response } | { kind: 'retry' }> => {
+      if (serialized) {
+        while (nextAllowedAt > 0) {
+          const target = nextAllowedAt;
+          const waitForSlot = target - now();
+          if (waitForSlot > 0) {
+            await sleep(waitForSlot);
+          }
+          if (nextAllowedAt <= target) {
+            nextAllowedAt = 0;
+            break;
+          }
+        }
+      }
+
+      const requestStartedAt = now();
+      const response = await invokeRemoteOnce(backend, action, actionOptions);
+      if (response.status !== 429) {
         if (serialized) {
-          while (nextAllowedAt > 0) {
-            const target = nextAllowedAt;
-            const waitForSlot = target - now();
-            if (waitForSlot > 0) {
-              await sleep(waitForSlot);
-            }
-            if (nextAllowedAt <= target) {
-              nextAllowedAt = 0;
-              break;
-            }
+          if (response.ok) {
+            lastSerializedSuccessStartedAt = requestStartedAt;
+          }
+          if (learnedSpacingMs > 0) {
+            nextAllowedAt = Math.max(nextAllowedAt, requestStartedAt + learnedSpacingMs);
           }
         }
+        return { kind: 'done', response };
+      }
 
-        const requestStartedAt = now();
-        const response = await invokeRemoteOnce(backend, action, actionOptions);
-        if (response.status !== 429) {
-          if (serialized) {
-            hadSerializedSuccess = true;
-            if (learnedSpacingMs > 0) {
-              nextAllowedAt = Math.max(nextAllowedAt, requestStartedAt + learnedSpacingMs);
+      const text = await response.text().catch(() => '');
+      const parsedBody = parseJsonBody(text);
+      const headers = decodedResponseHeaders(response.headers);
+
+      // Monthly/daily quota exhaustion will not clear on a short retry — fail immediately.
+      if (isQuotaExhaustionError(parsedBody)) {
+        return {
+          kind: 'done',
+          response: new Response(text, { status: 429, headers }),
+        };
+      }
+
+      rateLimited = true;
+      throttle?.throttleToSerial();
+      if (!warnedRateLimit) {
+        warnedRateLimit = true;
+        onWarning?.(
+          'prerender: Remote Browser Run rate limit reached (HTTP 429) — lowering concurrency to 1 and waiting to retry. Tip: set VOID_BROWSER_REMOTE=never (or browser.remote: "never") to render locally with Chromium.',
+        );
+      }
+
+      const waitMs = computeRateLimitWaitMs(response, parsedBody, now());
+      const currentTime = now();
+      nextAllowedAt = Math.max(nextAllowedAt, currentTime + waitMs);
+      if (serialized && lastSerializedSuccessStartedAt !== null) {
+        // Retry-After reports only the remaining cooldown after the prior render
+        // finished, so add the elapsed time since that render started to learn
+        // the full start-to-start spacing and converge upward on early wakeups.
+        const elapsedSinceLastSuccess = Math.max(0, currentTime - lastSerializedSuccessStartedAt);
+        const observedSpacing =
+          elapsedSinceLastSuccess < MAX_RATE_LIMIT_WAIT_MS
+            ? Math.min(MAX_RATE_LIMIT_WAIT_MS, elapsedSinceLastSuccess + waitMs)
+            : waitMs;
+        learnedSpacingMs = Math.max(learnedSpacingMs, observedSpacing);
+      }
+
+      if (attempt >= maxRetries) {
+        return {
+          kind: 'done',
+          response: new Response(text, { status: 429, headers }),
+        };
+      }
+
+      attempt++;
+      stats.rateLimitRetries++;
+      return { kind: 'retry' };
+    };
+
+    while (true) {
+      if (rateLimited || Boolean(throttle?.throttled)) {
+        // Keep retries in-place within the current serialized turn so a retrying
+        // request cannot starve behind newer work at the tail of serialChain.
+        return await runSerialized(async () => {
+          while (true) {
+            const outcome = await runAttempt(true);
+            if (outcome.kind === 'done') {
+              return outcome.response;
             }
           }
-          return { kind: 'done', response };
-        }
-
-        const text = await response.text().catch(() => '');
-        const parsedBody = parseJsonBody(text);
-        const headers = decodedResponseHeaders(response.headers);
-
-        // Monthly/daily quota exhaustion will not clear on a short retry — fail immediately.
-        if (isQuotaExhaustionError(parsedBody)) {
-          return {
-            kind: 'done',
-            response: new Response(text, { status: 429, headers }),
-          };
-        }
-
-        rateLimited = true;
-        throttle?.throttleToSerial();
-        if (!warnedRateLimit) {
-          warnedRateLimit = true;
-          onWarning?.(
-            'prerender: Remote Browser Run rate limit reached (HTTP 429) — lowering concurrency to 1 and waiting to retry. Tip: set VOID_BROWSER_REMOTE=never (or browser.remote: "never") to render locally with Chromium.',
-          );
-        }
-
-        const waitMs = computeRateLimitWaitMs(response, parsedBody, now());
-        nextAllowedAt = Math.max(nextAllowedAt, now() + waitMs);
-        if (serialized && hadSerializedSuccess) {
-          learnedSpacingMs = Math.max(learnedSpacingMs, waitMs);
-        }
-
-        if (attempt >= maxRetries) {
-          return {
-            kind: 'done',
-            response: new Response(text, { status: 429, headers }),
-          };
-        }
-
-        attempt++;
-        stats.rateLimitRetries++;
-        return { kind: 'retry' };
-      };
-
-      const outcome = serialized ? await runSerialized(runAttempt) : await runAttempt();
+        });
+      }
+      const outcome = await runAttempt(false);
       if (outcome.kind === 'done') {
         return outcome.response;
       }
