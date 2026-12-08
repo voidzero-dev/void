@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -54,6 +54,40 @@ describe('extractRemoteAssetUrls', () => {
       'https://cdn.example/logo.png?v=1&size=lg',
       'https://cdn.example/style.css',
       'https://fonts.example/inter.woff2',
+    ]);
+  });
+
+  it('extracts srcset candidates, unquoted attributes, CSS @import, and addStyleTag[].content URLs', () => {
+    const urls = extractRemoteAssetUrls({
+      html: `
+        <style>
+          @import "https://fonts.example/base.css";
+          @import 'https://fonts.example/theme.css';
+        </style>
+        <img
+          srcset="https://cdn.example/cdn-cgi/image/w=400,f=auto/hero.png 400w, https://cdn.example/hero-2x.png 2x"
+          src=https://cdn.example/unquoted.png
+        />
+        <video poster=https://cdn.example/poster.jpg></video>
+      `,
+      addStyleTag: [
+        {
+          content: `
+            @import "https://fonts.example/injected.css";
+            .card { background-image: url('https://cdn.example/injected-bg.png'); }
+          `,
+        },
+      ],
+    });
+    expect(urls).toEqual([
+      'https://cdn.example/cdn-cgi/image/w=400,f=auto/hero.png',
+      'https://cdn.example/hero-2x.png',
+      'https://cdn.example/injected-bg.png',
+      'https://cdn.example/poster.jpg',
+      'https://cdn.example/unquoted.png',
+      'https://fonts.example/base.css',
+      'https://fonts.example/injected.css',
+      'https://fonts.example/theme.css',
     ]);
   });
 });
@@ -182,5 +216,64 @@ describe('PrerenderBrowserCache', () => {
     clock += 3 * 60 * 60 * 1000;
     const build3 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
     expect(await build3.get('remote-cloudflare', 'screenshot', opts)).toBeNull();
+  });
+
+  it('writes entries atomically and prunes expired, orphan, and oldest entries past caps', async () => {
+    const cacheDir = join(TMP, 'prune-cap');
+    const nowMs = Date.now();
+    const cache = new PrerenderBrowserCache({
+      cacheDir,
+      now: () => nowMs,
+      maxEntries: 2,
+      maxBytes: 1024 * 1024,
+      maxAgeMs: 24 * 60 * 60 * 1000,
+    });
+
+    const opts1 = { html: '<p>one</p>' };
+    const opts2 = { html: '<p>two</p>' };
+    const opts3 = { html: '<p>three</p>' };
+    await cache.set('remote-cloudflare', 'screenshot', opts1, {
+      bytes: PNG,
+      contentType: 'image/png',
+    });
+    await cache.set('remote-cloudflare', 'screenshot', opts2, {
+      bytes: PNG,
+      contentType: 'image/png',
+    });
+    await cache.set('remote-cloudflare', 'screenshot', opts3, {
+      bytes: PNG,
+      contentType: 'image/png',
+    });
+
+    // Ensure no leftover .tmp files from atomic writes.
+    expect(readdirSync(cacheDir).some((name) => name.endsWith('.tmp'))).toBe(false);
+
+    // Backdate entry 1 (oldest, beyond maxAgeMs) and entry 2 (older than entry 3), plus create an orphan .bin.
+    const k1 = browserRunCacheKey('remote-cloudflare', 'screenshot', opts1);
+    const k2 = browserRunCacheKey('remote-cloudflare', 'screenshot', opts2);
+    const k3 = browserRunCacheKey('remote-cloudflare', 'screenshot', opts3);
+    const expiredSec = Math.floor((nowMs - 48 * 60 * 60 * 1000) / 1000);
+    const olderSec = Math.floor((nowMs - 60 * 1000) / 1000);
+    utimesSync(join(cacheDir, `${k1}.bin`), expiredSec, expiredSec);
+    utimesSync(join(cacheDir, `${k1}.json`), expiredSec, expiredSec);
+    utimesSync(join(cacheDir, `${k2}.bin`), olderSec, olderSec);
+    utimesSync(join(cacheDir, `${k2}.json`), olderSec, olderSec);
+    writeFileSync(join(cacheDir, 'orphan.bin'), PNG);
+
+    cache.prune();
+    expect(existsSync(join(cacheDir, 'orphan.bin'))).toBe(false);
+    expect(existsSync(join(cacheDir, `${k1}.bin`))).toBe(false);
+    expect(existsSync(join(cacheDir, `${k2}.bin`))).toBe(true);
+    expect(existsSync(join(cacheDir, `${k3}.bin`))).toBe(true);
+
+    // Tightening maxEntries to 1 evicts the older entry (k2) while keeping k3.
+    const tightCache = new PrerenderBrowserCache({
+      cacheDir,
+      now: () => nowMs,
+      maxEntries: 1,
+    });
+    tightCache.prune();
+    expect(existsSync(join(cacheDir, `${k2}.bin`))).toBe(false);
+    expect(existsSync(join(cacheDir, `${k3}.bin`))).toBe(true);
   });
 });

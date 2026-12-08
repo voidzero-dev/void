@@ -439,6 +439,7 @@ export async function renderPrerenderRoutes(
   } | null> = routes.map(() => null);
   const outputDir = join(clientDir, PRERENDERED_ROUTES_DIR);
   mkdirSync(outputDir, { recursive: true });
+  const writtenDigests = new Set<string>();
 
   let next = 0;
   await Promise.all(
@@ -494,7 +495,10 @@ export async function renderPrerenderRoutes(
 
           const digest = createHash('sha256').update(bytes).digest('hex');
           const file = `${PRERENDERED_ROUTES_DIR}/${digest}`;
-          writeFileSync(join(clientDir, file), bytes);
+          if (!writtenDigests.has(digest)) {
+            writtenDigests.add(digest);
+            writeFileSync(join(clientDir, file), bytes);
+          }
           manifestEntries[index] = { path: canonicalPath, file, headers };
           result.rendered.push(path);
           onResult?.(path);

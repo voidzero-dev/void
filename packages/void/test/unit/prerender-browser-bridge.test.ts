@@ -367,6 +367,27 @@ describe('createPrerenderBrowserHostHandler', () => {
     expect(res.headers.get('content-length')).toBeNull();
     expect(res.headers.get('transfer-encoding')).toBeNull();
   });
+
+  it('fails immediately without retrying when Void platform proxy returns HTTP 408 request body timeout', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ error: 'request body timeout' }, { status: 408 }),
+    );
+    const bridge = createPrerenderBrowserHostHandler({
+      backend: {
+        kind: 'void-proxy',
+        proxyUrl: 'https://proxy.void.test',
+        projectId: 'proj_123',
+        token: 'jwt_123',
+      },
+      fetchImpl,
+    });
+
+    const res = await bridge.handle(quickActionReq('screenshot', { html: '<p>huge</p>' }));
+    expect(res.status).toBe(408);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const body = await res.json<{ errors: Array<{ message: string }> }>();
+    expect(body.errors[0].message).toContain('timed out before finishing upload');
+  });
 });
 
 describe('BrowserRunShim WorkerEntrypoint', () => {

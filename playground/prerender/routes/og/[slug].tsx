@@ -21,9 +21,7 @@ export const GET = defineHandler((c) => {
     <Card>
       <div style={{ fontSize: 28, color: '#38bdf8' }}>{post.category}</div>
       <div style={{ fontSize: 64, fontWeight: 700, lineHeight: 1.15 }}>{post.title}</div>
-      <div style={{ fontSize: 28, color: '#cbd5e1' }}>
-        {post.author} · {renderedAt}
-      </div>
+      <div style={{ fontSize: 28, color: '#cbd5e1' }}>{post.author}</div>
     </Card>,
     {
       headers: {

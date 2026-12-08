@@ -241,6 +241,17 @@ app.post('/*', async (context, next) => {
     }
     context.set('projectId', projectId);
   } else {
+    // Deployed Workers reach Browser Run through the BrowserRun RPC service
+    // binding; HTTP /browser/* is reserved for Bearer JWTs (prerender / remote dev).
+    if (path === '/browser' || path.startsWith('/browser/')) {
+      return context.json(
+        {
+          error: 'forbidden',
+          message: 'Use the Browser Run binding directly from deployed Workers.',
+        },
+        403,
+      );
+    }
     // Service binding path (production) — verify the project token
     const projectId = asString(body.projectId);
     const aiToken = asString(body.aiToken);

@@ -445,6 +445,13 @@ export function createPrerenderBrowserHostHandler(
             `HTTP ${response.status}). Upgrade your Void platform installation, or set VOID_BROWSER_REMOTE=never to prerender with local Chromium.`,
         );
       }
+      if (response.status === 408) {
+        await response.body?.cancel().catch(() => {});
+        return browserJsonError(
+          408,
+          'The remote Browser Run request body timed out before finishing upload (HTTP 408). Reduce inline payload size, or set VOID_BROWSER_REMOTE=never to render locally with Chromium.',
+        );
+      }
       return response;
     }
 

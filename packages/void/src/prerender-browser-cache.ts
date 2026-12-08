@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'pathslash';
+import { writeFileAtomic } from './shared/atomic-write.ts';
 import {
   DEFAULT_IMAGE_CACHE_TTL,
   DEFAULT_MINIMUM_REMOTE_CACHE_TTL,
@@ -43,10 +44,24 @@ export type PrerenderBrowserCacheOptions = {
   ttlSettings?: ImageCacheTtlSettings;
   now?: () => number;
   headFetch?: (url: string) => Promise<Response>;
+  /** Maximum cached entries to keep during best-effort pruning. Defaults to 200. */
+  maxEntries?: number;
+  /** Maximum total bytes to keep during best-effort pruning. Defaults to 100 MiB. */
+  maxBytes?: number;
+  /** Maximum entry age in ms before best-effort pruning evicts it. Defaults to 30 days. */
+  maxAgeMs?: number;
 };
 
-const EXTERNAL_HTML_URL_RE =
-  /(?:\b(?:src|href)\s*=\s*(?:"(https?:\/\/[^"\s<>]+)"|'(https?:\/\/[^'\s<>]+)')|url\(\s*(?:"(https?:\/\/[^"\s)]+)"|'(https?:\/\/[^'\s)]+)'|(https?:\/\/[^"'\s)]+))\s*\))/gi;
+const DEFAULT_MAX_CACHE_ENTRIES = 200;
+const DEFAULT_MAX_CACHE_BYTES = 100 * 1024 * 1024;
+const DEFAULT_MAX_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const STALE_TMP_AGE_MS = 60 * 60 * 1000;
+
+const EXTERNAL_ATTR_URL_RE =
+  /\b(?:src|href|poster)\s*=\s*(?:"(https?:\/\/[^"\s<>]+)"|'(https?:\/\/[^'\s<>]+)'|(https?:\/\/[^\s"'<>`]+))/gi;
+const EXTERNAL_SRCSET_RE = /\bsrcset\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+const EXTERNAL_CSS_URL_RE =
+  /(?:url\(\s*(?:"(https?:\/\/[^"\s)]+)"|'(https?:\/\/[^'\s)]+)'|(https?:\/\/[^"'\s)]+))\s*\)|@import\s+(?:"(https?:\/\/[^"\s;)]+)"|'(https?:\/\/[^'\s;)]+)'))/gi;
 
 type CanonicalJsonValue =
   | string
@@ -116,26 +131,45 @@ export function extractRemoteAssetUrls(options: unknown): Array<string> {
     }
   };
 
+  const scanCss = (css: string) => {
+    EXTERNAL_CSS_URL_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = EXTERNAL_CSS_URL_RE.exec(css)) !== null) {
+      addUrl(match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]);
+    }
+  };
+
   if (typeof record.url === 'string') {
     addUrl(record.url);
   }
   if (typeof record.html === 'string') {
-    EXTERNAL_HTML_URL_RE.lastIndex = 0;
+    EXTERNAL_ATTR_URL_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = EXTERNAL_HTML_URL_RE.exec(record.html)) !== null) {
-      addUrl(match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]);
+    while ((match = EXTERNAL_ATTR_URL_RE.exec(record.html)) !== null) {
+      addUrl(match[1] ?? match[2] ?? match[3]);
     }
+    EXTERNAL_SRCSET_RE.lastIndex = 0;
+    while ((match = EXTERNAL_SRCSET_RE.exec(record.html)) !== null) {
+      const srcset = match[1] ?? match[2] ?? '';
+      for (const candidate of srcset.split(/(?:,\s+|\s*,\s*(?=https?:\/\/))/i)) {
+        const token = candidate.trim().split(/\s+/)[0]?.replace(/,+$/, '');
+        addUrl(token);
+      }
+    }
+    scanCss(record.html);
   }
   for (const field of ['addStyleTag', 'addScriptTag']) {
     const list = record[field];
     if (Array.isArray(list)) {
       for (const item of list) {
-        if (
-          typeof item === 'object' &&
-          item !== null &&
-          typeof (item as { url?: unknown }).url === 'string'
-        ) {
-          addUrl((item as { url: string }).url);
+        if (typeof item === 'object' && item !== null) {
+          const entry = item as { url?: unknown; content?: unknown };
+          if (typeof entry.url === 'string') {
+            addUrl(entry.url);
+          }
+          if (field === 'addStyleTag' && typeof entry.content === 'string') {
+            scanCss(entry.content);
+          }
         }
       }
     }
@@ -169,6 +203,10 @@ export class PrerenderBrowserCache {
   private readonly ttlSettings: ImageCacheTtlSettings;
   private readonly now: () => number;
   private readonly headFetch: (url: string) => Promise<Response>;
+  private readonly maxEntries: number;
+  private readonly maxBytes: number;
+  private readonly maxAgeMs: number;
+  private prunedOnce = false;
   /** Deduplicated per-build `HEAD` requests so 100 cards sharing 1 logo send 1 `HEAD`. */
   private readonly headCache = new Map<string, Promise<HeadProbeResult>>();
 
@@ -180,6 +218,9 @@ export class PrerenderBrowserCache {
       minimumRemoteCacheTtl: DEFAULT_MINIMUM_REMOTE_CACHE_TTL,
     };
     this.now = options.now ?? (() => Date.now());
+    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+    this.maxBytes = options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES;
+    this.maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_CACHE_AGE_MS;
     this.headFetch =
       options.headFetch ??
       ((url) =>
@@ -310,7 +351,7 @@ export class PrerenderBrowserCache {
 
     if (metaUpdated) {
       try {
-        writeFileSync(metaPath, JSON.stringify(meta));
+        writeFileAtomic(metaPath, JSON.stringify(meta));
       } catch {
         // Best-effort metadata refresh.
       }
@@ -358,7 +399,111 @@ export class PrerenderBrowserCache {
     };
 
     mkdirSync(this.cacheDir, { recursive: true });
-    writeFileSync(binPath, result.bytes);
-    writeFileSync(metaPath, JSON.stringify(meta));
+    // Write binary payload atomically before metadata so concurrent readers
+    // never observe a metadata file pointing at a missing or truncated .bin.
+    writeFileAtomic(binPath, result.bytes);
+    writeFileAtomic(metaPath, JSON.stringify(meta));
+    if (!this.prunedOnce) {
+      this.prunedOnce = true;
+      this.prune(key);
+    }
+  }
+
+  /**
+   * Best-effort eviction of expired, orphaned, or oldest cache entries beyond
+   * `maxAgeMs`, `maxEntries`, and `maxBytes`. Never throws on filesystem errors.
+   */
+  prune(protectedKey?: string): void {
+    try {
+      if (!existsSync(this.cacheDir)) {
+        return;
+      }
+      const nowMs = this.now();
+      const files = readdirSync(this.cacheDir);
+      const bins = new Map<string, { path: string; size: number; mtimeMs: number }>();
+      const metas = new Map<string, { path: string; size: number; mtimeMs: number }>();
+
+      for (const name of files) {
+        const fullPath = join(this.cacheDir, name);
+        let stat;
+        try {
+          stat = statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile()) {
+          continue;
+        }
+        if (name.endsWith('.tmp')) {
+          if (nowMs - stat.mtimeMs > STALE_TMP_AGE_MS) {
+            rmSync(fullPath, { force: true });
+          }
+          continue;
+        }
+        if (name.endsWith('.bin')) {
+          bins.set(name.slice(0, -4), { path: fullPath, size: stat.size, mtimeMs: stat.mtimeMs });
+        } else if (name.endsWith('.json')) {
+          metas.set(name.slice(0, -5), { path: fullPath, size: stat.size, mtimeMs: stat.mtimeMs });
+        }
+      }
+
+      // Remove orphan .bin or .json files missing their partner.
+      for (const [key, bin] of bins) {
+        if (!metas.has(key) && key !== protectedKey) {
+          rmSync(bin.path, { force: true });
+        }
+      }
+      for (const [key, meta] of metas) {
+        if (!bins.has(key) && key !== protectedKey) {
+          rmSync(meta.path, { force: true });
+        }
+      }
+
+      const entries: Array<{
+        key: string;
+        binPath: string;
+        metaPath: string;
+        bytes: number;
+        mtimeMs: number;
+      }> = [];
+      for (const [key, bin] of bins) {
+        const meta = metas.get(key);
+        if (!meta) {
+          continue;
+        }
+        const mtimeMs = Math.max(bin.mtimeMs, meta.mtimeMs);
+        if (key !== protectedKey && this.maxAgeMs >= 0 && nowMs - mtimeMs > this.maxAgeMs) {
+          rmSync(bin.path, { force: true });
+          rmSync(meta.path, { force: true });
+          continue;
+        }
+        entries.push({
+          key,
+          binPath: bin.path,
+          metaPath: meta.path,
+          bytes: bin.size + meta.size,
+          mtimeMs,
+        });
+      }
+
+      entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      let totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+      let remainingCount = entries.length;
+
+      for (const entry of entries) {
+        if (remainingCount <= this.maxEntries && totalBytes <= this.maxBytes) {
+          break;
+        }
+        if (entry.key === protectedKey) {
+          continue;
+        }
+        rmSync(entry.binPath, { force: true });
+        rmSync(entry.metaPath, { force: true });
+        remainingCount--;
+        totalBytes -= entry.bytes;
+      }
+    } catch {
+      // Cache pruning is strictly best-effort and must never break a build.
+    }
   }
 }

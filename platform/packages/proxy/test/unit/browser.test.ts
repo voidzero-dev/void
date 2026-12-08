@@ -457,4 +457,32 @@ describe('POST /browser/quick-action HTTP endpoint', () => {
     expect(wrongProject.status).toBe(403);
     expect(quickAction).not.toHaveBeenCalled();
   });
+
+  it('rejects service-binding aiToken calls on HTTP /browser/quick-action', async () => {
+    const { env, quickAction } = createEnv();
+    const proxyEnv = {
+      ...env,
+      JWT_SECRET,
+      API: { fetch: vi.fn(async () => Response.json({ active: true })) },
+    };
+
+    const res = await worker.fetch(
+      new Request('http://proxy/browser/quick-action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectId: PROJECT_ID,
+          aiToken: 'tenant-token',
+          action: 'screenshot',
+          options: { html: '<p>og</p>' },
+        }),
+      }),
+      proxyEnv,
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      error: 'forbidden',
+    });
+    expect(quickAction).not.toHaveBeenCalled();
+  });
 });

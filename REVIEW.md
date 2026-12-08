@@ -540,12 +540,12 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/plugin-prerender.ts:37-41`, `packages/void/src/plugin-node-target.ts:218-244`). API-only Node builds only emit `dist/ssr` and never clear `dist/client/`; when the last route removes `prerender = true`, `prerenderPlugin` returns early without calling `cleanPrerenderedRoutesOutput(clientDir)`.
     - **Fix:** Call `cleanPrerenderedRoutesOutput(join(resolveDistDir(root), 'client'))` when `prerenderPlugin` sees `!hasRoutes` (cheap filesystem cleanup, no runner boot).
 
-24. [ ] **Remote asset URL extraction for the disk cache misses `srcset`, `addStyleTag[].content`, CSS `@import`, and unquoted HTML attributes**
+24. [x] **Remote asset URL extraction for the disk cache misses `srcset`, `addStyleTag[].content`, CSS `@import`, and unquoted HTML attributes**
     - **Refs:** `REVIEW-ASTRA-1 #10`, `REVIEW-FABLE-1 #12`
     - **Verified:** Confirmed (`packages/void/src/prerender-browser-cache.ts:48-49,98-144`). Renders referencing external assets via `srcset`, inline `addStyleTag[].content` (`url(...)`/`@import`), `@import "https://..."`, or unquoted `src=https://...` record `remoteAssets: []` and are cached indefinitely without revalidation.
     - **Fix:** Extract `http(s)://` URLs from `srcset` attributes, unquoted `src`/`href` attributes, CSS `@import`, and `addStyleTag[].content`.
 
-25. [ ] **Concurrent / non-atomic writes to shared content-addressed route files and Browser Run disk cache**
+25. [x] **Concurrent / non-atomic writes to shared content-addressed route files and Browser Run disk cache**
     - **Refs:** `REVIEW-FABLE-1 #12`, `REVIEW-NEON-1 #8`
     - **Verified:** Confirmed (`packages/void/src/prerender-render.ts:421`, `packages/void/src/prerender-browser-cache.ts:313,361-362`). Concurrent workers emitting identical SHA-256 route bytes race on `writeFileSync(join(clientDir, file), bytes)`, and `PrerenderBrowserCache` writes `.bin`/`.json` non-atomically without temp+rename (even though `shared/atomic-write.ts` already exists).
     - **Fix:** Deduplicate digest writes in `renderPrerenderRoutes()` and use `writeFileAtomic` (`binPath` before `metaPath`) in `PrerenderBrowserCache`.
@@ -557,7 +557,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
 
 ### Low — Cache Hygiene, Runtime Polish, Proxy, Diagnostics, Docs & Tests
 
-27. [ ] **Browser Run disk cache is never pruned, and `playground/prerender`'s OG card embeds `new Date().toISOString()` so it never cache-hits**
+27. [x] **Browser Run disk cache is never pruned, and `playground/prerender`'s OG card embeds `new Date().toISOString()` so it never cache-hits**
     - **Refs:** `REVIEW-FABLE-1 #12`
     - **Verified:** Confirmed (`packages/void/src/prerender-browser-cache.ts`, `playground/prerender/routes/og/[slug].tsx:19-26`). Embedding `renderedAt` in the playground OG card HTML changes the cache key on every build, causing 0% cache hits and unbounded growth of `.void/cache/browser-run/`.
     - **Fix:** Keep the timestamp in the `X-Rendered-At` response header rather than inside the rendered card HTML (or make it deterministic per post), and consider simple LRU/age-based pruning for `.void/cache/browser-run/`.
@@ -572,7 +572,7 @@ Cross-checked all findings from `REVIEW-ASTRA-1`, `REVIEW-FABLE-1`, and `REVIEW-
     - **Verified:** Confirmed (`packages/void/src/runtime/routing/prerender-route.ts:52-79`, `packages/void/src/prerender-render.ts:449`). Every flagged-route request re-fetches `/_void/prerendered.json` if it is missing (`404`), and `JSON.stringify(sortedManifest, null, 2)` adds indentation overhead for large manifests.
     - **Fix:** Emit compact JSON (`JSON.stringify(sortedManifest)`), and optionally cache a verified `404` as an empty manifest (while still never caching rejected/transient/in-flight errors per Invariant #5).
 
-30. [ ] **Platform proxy `/browser/quick-action` 5s body deadline (unretried `408`) and broad tenant proxy-token reachability**
+30. [x] **Platform proxy `/browser/quick-action` 5s body deadline (unretried `408`) and broad tenant proxy-token reachability**
     - **Refs:** `REVIEW-FABLE-1 #17`
     - **Verified:** Confirmed (`platform/packages/proxy/src/request-body.ts:4,26`, `platform/packages/proxy/src/index.ts:243-261,322`, `platform/packages/proxy/src/browser.ts:191`). `REQUEST_BODY_DEADLINE_MS` is 5s for up to 8 MiB JSON payloads and `prerender-browser-bridge.ts` does not retry `408`; additionally, any deployed tenant holding `__VOID_PROXY` + `aiToken` can call `/browser/quick-action` (it is authenticated to `projectId`, rate-limited, and metered, but lacks a `proxyCapabilityEnabled` gate unlike `/ai/*` and `/email/*` — confirm this is intended).
 
