@@ -1,10 +1,12 @@
 import {
   PLATFORM_APPLICATION_KEY,
+  platformHealthPublicDestination,
   readPlatformApplication,
   platformHealthHostname,
 } from '@void/platform';
-import type { PlatformApplication } from '@void/platform';
-import type { Db } from '../db.ts';
+import type { PlatformAccessHealthMode, PlatformApplication } from '@void/platform';
+import { sql } from 'drizzle-orm';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { armFastMaintenance } from '../fast-maintenance.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
@@ -15,7 +17,12 @@ import {
   PLATFORM_APPLICATION_SETTING,
   resolveZeroTrustApplicationEnvironment,
 } from './application.ts';
-import { ZeroTrustCloudflareClient, publicAppManagementDestination } from './cloudflare.ts';
+import {
+  ZeroTrustCloudflareClient,
+  protectedWildcardApplication,
+  publicAppManagementApplication,
+  publicAppManagementDestination,
+} from './cloudflare.ts';
 import {
   ZERO_TRUST_CREDENTIAL_ID,
   parseZeroTrustApplicationTarget,
@@ -23,6 +30,7 @@ import {
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
   writeZeroTrustConfiguration,
+  zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustConfigureInput } from './configuration.ts';
@@ -36,7 +44,108 @@ import {
   runConfigureOperation,
   runDisableOperation,
 } from './operation.ts';
-import { applicationName, installationId } from './state.ts';
+import { applicationName, clientForConfiguration, installationId } from './state.ts';
+
+/**
+ * Prepare Access health reachability for a pending first custom domain without
+ * publishing `PLATFORM_APPLICATION_KEY`, so the installer can probe
+ * `https://void-platform-health.<domain>/health` before activation.
+ */
+export async function preparePlatformDomainHealth(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  value: PlatformApplication,
+): Promise<{ prepared: true }> {
+  const target = parseZeroTrustApplicationTarget(value);
+  return db.transaction(async (tx) => {
+    await lockZeroTrustConfiguration(tx, 'exclusive');
+    const current = await readZeroTrustConfigurationStrict(tx);
+    if (!current?.enabled || !current.wildcardApplication) {
+      throw new ZeroTrustUnavailableError(
+        'Project Zero Trust is not enabled to prepare domain health access.',
+      );
+    }
+    if (current.operation) {
+      throw new ZeroTrustUnavailableError(
+        'Finish the saved Zero Trust operation before preparing this domain.',
+      );
+    }
+    const currentEnv = await resolveZeroTrustApplicationEnvironment(env, tx, current);
+    applicationTargetEnvironment(currentEnv, target);
+    const client = await clientForConfiguration(currentEnv, current);
+    const newHealthHostname = platformHealthHostname(target);
+    if (!newHealthHostname) {
+      throw new ZeroTrustUnavailableError('Application domain target has no health hostname.');
+    }
+    if (current.healthAccessMode === 'public-path-override') {
+      const currentHealthHostname = zeroTrustHealthHostname(
+        readPlatformApplication(currentEnv),
+        currentEnv.DISPATCH_WORKER_NAME,
+      );
+      if (current.publicAccess) {
+        const guardDestination = current.publicAccessGuardDestination;
+        if (!guardDestination) {
+          throw new ZeroTrustUnavailableError('Public app management destination is missing.');
+        }
+        const destinations = [
+          ...(currentHealthHostname
+            ? [platformHealthPublicDestination(currentHealthHostname)]
+            : []),
+          platformHealthPublicDestination(newHealthHostname),
+        ];
+        await client.ensureApplication(
+          {
+            name: current.wildcardApplicationName,
+            destinations,
+            policies: publicAppManagementApplication(
+              current.wildcardApplicationName,
+              guardDestination,
+              newHealthHostname,
+            ).policies,
+          },
+          { id: current.wildcardApplication.id, name: current.wildcardApplicationName },
+        );
+      } else {
+        assertWildcardExcludesControlPlane(currentEnv, zeroTrustWildcardDestinations(target));
+        await client.ensureApplication(
+          {
+            ...protectedWildcardApplication({
+              name: current.wildcardApplicationName,
+              wildcardDestinations: zeroTrustWildcardDestinations(target),
+              allowedIdentityProviderIds: current.identityProviderIds,
+              policyIds: current.policyIds,
+              healthOverrideHostname: newHealthHostname,
+            }),
+            destinations: [
+              ...zeroTrustWildcardDestinations(target),
+              ...(currentHealthHostname && currentHealthHostname !== newHealthHostname
+                ? [platformHealthPublicDestination(currentHealthHostname)]
+                : []),
+              platformHealthPublicDestination(newHealthHostname),
+            ],
+          },
+          { id: current.wildcardApplication.id, name: current.wildcardApplicationName },
+        );
+      }
+      return { prepared: true as const };
+    }
+    const healthName =
+      current.healthApplicationName ?? (await applicationName(env, 'platform-health'));
+    const health = await client.ensureHealthApplication(
+      healthName,
+      newHealthHostname,
+      current.healthApplication,
+    );
+    await writeZeroTrustConfiguration(tx, {
+      ...current,
+      revision: current.revision + 1,
+      healthApplicationName: healthName,
+      healthApplication: health,
+      updatedAt: new Date().toISOString(),
+    });
+    return { prepared: true as const };
+  });
+}
 
 /** The installer calls this only after DNS, token permissions and HTTPS are verified. */
 export async function activatePlatformApplication(
@@ -159,6 +268,14 @@ export function assertExistingProjectsChoice(
   input: ZeroTrustConfigureInput,
 ): void {
   if (
+    (input.protectedProjectsOnly ?? current?.protectedProjectsOnly) &&
+    (!input.protectNewProjects || input.publicAccess || input.existingProjects === 'public')
+  ) {
+    throw new ZeroTrustUnavailableError(
+      'Protected-projects-only requires protected new and existing projects.',
+    );
+  }
+  if (
     input.publicAccess &&
     (input.existingProjects === 'protected' ||
       input.protectNewProjects ||
@@ -203,6 +320,34 @@ export function assertExistingProjectsChoice(
 const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && left.every((id) => right.includes(id));
 
+export async function checkProtectedProjectsOnly(
+  db: DbOrTx,
+  current: ZeroTrustConfiguration | null,
+  input: ZeroTrustConfigureInput,
+) {
+  assertExistingProjectsChoice(current, input);
+  if (!input.protectedProjectsOnly || current?.protectedProjectsOnly) {
+    return;
+  }
+  if (current?.operation) {
+    throw new ZeroTrustUnavailableError(
+      'Finish the current Zero Trust operation before requiring protected projects.',
+    );
+  }
+  const { rows } = await db.execute(sql`
+    SELECT p.slug FROM projects p LEFT JOIN project_zero_trust z ON z.project_id = p.id
+    WHERE p.status <> 'deleting' AND (
+      ${!!current?.enabled} = false OR z.desired_protected IS NOT TRUE OR z.effective_protected IS NOT TRUE
+      OR z.bypass_application_id IS NOT NULL
+    ) ORDER BY p.slug LIMIT 25
+  `);
+  if (rows.length) {
+    throw new ZeroTrustUnavailableError(
+      `Protect these projects before enabling protected-projects-only: ${rows.map((row) => row.slug).join(', ')}.`,
+    );
+  }
+}
+
 export async function configurePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -224,7 +369,7 @@ export async function configurePlatformZeroTrust(
   if (input.publicAccess) {
     await assertPublicGateOff(db, env);
   }
-  assertExistingProjectsChoice(previous, input);
+  await checkProtectedProjectsOnly(db, previous, input);
   const replacingDisableCredential = previous?.operation?.kind === 'disable';
   // A disable removes the wildcard, so a replacement credential for it must
   // not be blocked by hostnames that moved under the wildcard afterwards.
@@ -260,7 +405,7 @@ export async function configurePlatformZeroTrust(
   );
   const configuration = await claimConfiguration(
     db,
-    async (current, owner, startedAt) => {
+    async (current, owner, startedAt, tx) => {
       if (
         replacingDisableCredential &&
         (current?.revision !== previous.revision || current.operation?.kind !== 'disable')
@@ -269,11 +414,14 @@ export async function configurePlatformZeroTrust(
           'The saved Zero Trust operation changed. Retry configuration.',
         );
       }
-      assertExistingProjectsChoice(current, input);
+      await checkProtectedProjectsOnly(tx, current, input);
+      const nextHealthAccessMode = input.healthAccessMode ?? current?.healthAccessMode;
       if (current?.operation) {
         if (
           current.accountId !== accountId ||
           !!current.publicAccess !== !!input.publicAccess ||
+          (input.protectedProjectsOnly !== undefined &&
+            !!current.protectedProjectsOnly !== input.protectedProjectsOnly) ||
           current.protectNewProjects !== input.protectNewProjects ||
           !sameIds(current.identityProviderIds, input.identityProviderIds) ||
           !sameIds(current.policyIds, input.policyIds)
@@ -284,6 +432,7 @@ export async function configurePlatformZeroTrust(
         }
         return {
           ...current,
+          ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
           revision: current.revision + 1,
           credential,
           teamDomain: selection.teamDomain,
@@ -293,8 +442,12 @@ export async function configurePlatformZeroTrust(
         };
       }
       const now = new Date().toISOString();
+      const nextProtectedProjectsOnly =
+        input.protectedProjectsOnly ?? current?.protectedProjectsOnly;
       return {
         version: 1,
+        ...(nextProtectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
+        ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
         ...(input.publicAccess
           ? { publicAccess: true as const, publicAccessGuardDestination }
           : {}),
@@ -315,7 +468,9 @@ export async function configurePlatformZeroTrust(
           current?.wildcardApplicationName ?? (await applicationName(env, 'project-zero-trust')),
         wildcardApplication: current?.wildcardApplication ?? null,
         healthApplicationName:
-          current?.healthApplicationName ?? (await applicationName(env, 'platform-health')),
+          nextHealthAccessMode === 'public-path-override'
+            ? (current?.healthApplicationName ?? null)
+            : (current?.healthApplicationName ?? (await applicationName(env, 'platform-health'))),
         healthApplication: current?.healthApplication ?? null,
         operation: {
           id: crypto.randomUUID(),
@@ -342,15 +497,20 @@ export async function configurePlatformZeroTrust(
   );
 }
 
-async function claimReconcileOperation(db: Db): Promise<ZeroTrustConfiguration> {
+async function claimReconcileOperation(
+  db: Db,
+  options?: Readonly<{ healthAccessMode?: PlatformAccessHealthMode }>,
+): Promise<ZeroTrustConfiguration> {
   return claimConfiguration(db, (current, owner, startedAt) => {
     if (!current) {
       throw new ZeroTrustUnavailableError('Project Zero Trust is not configured.');
     }
     const now = new Date().toISOString();
+    const nextHealthAccessMode = options?.healthAccessMode ?? current.healthAccessMode;
     if (current.operation) {
       return {
         ...current,
+        ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
         revision: current.revision + 1,
         operation: {
           ...current.operation,
@@ -366,6 +526,7 @@ async function claimReconcileOperation(db: Db): Promise<ZeroTrustConfiguration> 
     }
     return {
       ...current,
+      ...(nextHealthAccessMode ? { healthAccessMode: nextHealthAccessMode } : {}),
       revision: current.revision + 1,
       operation: {
         id: crypto.randomUUID(),
@@ -395,8 +556,9 @@ async function runClaimedOperation(
 export async function reconcilePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
+  options?: Readonly<{ healthAccessMode?: PlatformAccessHealthMode }>,
 ): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
-  const configuration = await claimReconcileOperation(db);
+  const configuration = await claimReconcileOperation(db, options);
   // A cancelled request never reaches the after-request hook, so arm the two-minute
   // cron here; it resumes the operation once the lease frees.
   await armFastMaintenance(env);
@@ -406,6 +568,7 @@ export async function reconcilePlatformZeroTrust(
 export async function disablePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
+  options?: Readonly<{ uninstallBeforeFirstLogin?: true }>,
 ): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
   const saved = await readZeroTrustConfigurationStrict(db);
   if (!saved) {
@@ -419,6 +582,11 @@ export async function disablePlatformZeroTrust(
     (current, owner, startedAt) => {
       if (!current) {
         throw new ZeroTrustUnavailableError('Project Zero Trust is not configured.');
+      }
+      if (current.protectedProjectsOnly && !options?.uninstallBeforeFirstLogin) {
+        throw new ZeroTrustUnavailableError(
+          'Turn off protected-projects-only before disabling project protection.',
+        );
       }
       const now = new Date().toISOString();
       return {

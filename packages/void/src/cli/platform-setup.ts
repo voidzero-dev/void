@@ -322,6 +322,7 @@ export type PlatformInstallCommandOptions = {
   authConfig?: string;
   authentication?: PlatformDeploymentManifest['authentication'];
   appAccess?: PlatformDeploymentManifest['appAccess'];
+  protectedProjectsOnly?: boolean;
   hyperdrive?: string;
   runtime: string;
   runtimeLogs?: 'full' | 'minimal';
@@ -369,6 +370,9 @@ export function platformInstallCommandArguments(
   flag('--auth-config', options.authConfig ?? '');
   if (!options.resumeId && options.appAccess) {
     flag('--app-access', options.appAccess);
+  }
+  if (!options.resumeId && options.protectedProjectsOnly) {
+    parts.push('--protected-projects-only');
   }
   if (!options.authConfig && !options.resumeId && options.authentication) {
     flag('--login-methods', options.authentication.providers.join(','));

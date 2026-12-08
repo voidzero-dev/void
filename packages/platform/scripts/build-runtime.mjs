@@ -165,6 +165,8 @@ try {
     authenticationProtocolVersion: 1,
     deploymentExecution: 1,
     appAccessSetup: 1,
+    accessPublicPathOverrides: 1,
+    protectedProjectsOnly: 1,
     runtimeLogs: 1,
     securityAudits: 1,
     storageLocationHint: 1,

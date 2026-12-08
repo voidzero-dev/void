@@ -10,6 +10,10 @@ import {
   publicRequestView,
 } from '../security/public-gate.ts';
 import {
+  ZeroTrustCloudflareError,
+  ZeroTrustPublicPathOverrideUnsupportedError,
+} from '../zero-trust/cloudflare.ts';
+import {
   ZeroTrustConfigurationError,
   ZeroTrustSavedConfigurationError,
   normalizeZeroTrustConfigureInput,
@@ -18,7 +22,7 @@ import {
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import {
-  assertExistingProjectsChoice,
+  checkProtectedProjectsOnly,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
@@ -53,8 +57,18 @@ export function zeroTrustOperatorError(error: unknown, failure: string): Operato
   if (error instanceof ZeroTrustConfigurationError) {
     return new OperatorError(400, error.message, 'invalid_zero_trust_configuration');
   }
+  if (error instanceof ZeroTrustPublicPathOverrideUnsupportedError) {
+    return new OperatorError(409, error.message, 'public_path_override_unsupported');
+  }
   if (error instanceof ZeroTrustUnavailableError) {
     return new OperatorError(error.status, error.message, 'zero_trust_unavailable');
+  }
+  if (error instanceof ZeroTrustCloudflareError && [401, 403].includes(error.status)) {
+    return new OperatorError(
+      502,
+      'Cloudflare rejected the Zero Trust API token.',
+      'zero_trust_reconciliation_failed',
+    );
   }
   console.error(`[zero-trust] ${failure}`, error);
   return new OperatorError(
@@ -91,7 +105,8 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
       if (input.publicAccess) {
         await assertPublicGateOff(context.get('db'), context.env);
       }
-      assertExistingProjectsChoice(
+      await checkProtectedProjectsOnly(
+        context.get('db'),
         await readZeroTrustConfigurationStrict(context.get('db')),
         input,
       );
@@ -105,6 +120,10 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
         identityProviderIds: input.identityProviderIds,
         policyIds: input.policyIds,
         protectNewProjects: input.protectNewProjects,
+        ...(input.protectedProjectsOnly !== undefined
+          ? { protectedProjectsOnly: input.protectedProjectsOnly }
+          : {}),
+        ...(input.healthAccessMode ? { healthAccessMode: input.healthAccessMode } : {}),
         existingProjects: input.existingProjects ?? null,
         credential: 'replace-encrypted',
       }),
@@ -124,19 +143,35 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
 
 zeroTrustOperatorRoutes.post('/zero-trust/reconcile', async (context) => {
   const body = await readBody(context);
+  if (body.healthAccessMode !== undefined && body.healthAccessMode !== 'public-path-override') {
+    throw new OperatorError(
+      400,
+      'healthAccessMode must be public-path-override.',
+      'invalid_argument',
+    );
+  }
+  const healthAccessMode =
+    body.healthAccessMode === 'public-path-override'
+      ? ('public-path-override' as const)
+      : undefined;
   if (dryRun(body)) {
     return context.json(
       preview('zero-trust.reconcile', 'platform', {
         configuration: redactedZeroTrustConfiguration(
           await readZeroTrustConfigurationStrict(context.get('db')),
         ),
+        ...(healthAccessMode ? { healthAccessMode } : {}),
       }),
     );
   }
   try {
     return context.json({
       ok: true,
-      configuration: await reconcilePlatformZeroTrust(context.env, context.get('db')),
+      configuration: await reconcilePlatformZeroTrust(
+        context.env,
+        context.get('db'),
+        healthAccessMode ? { healthAccessMode } : undefined,
+      ),
     });
   } catch (error) {
     operationError(error);
@@ -148,6 +183,11 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   if (dryRun(body)) {
     try {
       await assertPublicGateOff(context.get('db'), context.env);
+      if ((await readZeroTrustConfigurationStrict(context.get('db')))?.protectedProjectsOnly) {
+        throw new ZeroTrustUnavailableError(
+          'Turn off protected-projects-only before disabling project protection.',
+        );
+      }
     } catch (error) {
       operationError(error);
     }
@@ -193,6 +233,14 @@ zeroTrustOperatorRoutes.post('/zero-trust/projects/:id', async (context) => {
     let gateOn = false;
     try {
       gateOn = await publicGateIsOn(context.get('db'), context.env);
+      if (
+        !body.protected &&
+        (await readZeroTrustConfigurationStrict(context.get('db')))?.protectedProjectsOnly
+      ) {
+        throw new ZeroTrustUnavailableError(
+          'This installation requires all projects to stay protected.',
+        );
+      }
     } catch (error) {
       operationError(error);
     }

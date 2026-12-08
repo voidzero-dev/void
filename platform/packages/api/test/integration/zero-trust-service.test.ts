@@ -23,6 +23,7 @@ import type { ZeroTrustConfigureInput } from '../../src/zero-trust/configuration
 import {
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
+  preparePlatformDomainHealth,
   reconcilePlatformZeroTrust,
 } from '../../src/zero-trust/installation.ts';
 import {
@@ -769,6 +770,319 @@ describe('project Zero Trust reconciliation', () => {
     ).rejects.toThrow('managed Access applications cannot be safely deleted');
     expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
       bypass_application_id: 'app-cleanup',
+    });
+  });
+
+  describe('public path overrides and migration', () => {
+    it('configures exact-host /health public path override on wildcard app with zero Bypass apps', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+
+      const result = await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        healthAccessMode: 'public-path-override',
+      });
+      expect(result).toMatchObject({
+        enabled: true,
+        status: 'ready',
+        healthAccessMode: 'public-path-override',
+        healthApplication: null,
+        healthApplicationName: null,
+      });
+      expect(cloudflare.applications.size).toBe(1);
+      const [wildcard] = [...cloudflare.applications.values()];
+      expect(wildcard.destinations).toEqual([
+        { type: 'public', uri: '*.apps.example.com' },
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ]);
+      expect(await zeroTrustStatus(platformBindings(), env.db, { check: true })).toMatchObject({
+        enabled: true,
+        live: { present: true, drifted: false, defaultDeny: false },
+      });
+
+      // Subsequent reconcile without passing healthAccessMode preserves override mode and creates no Bypass app.
+      await reconcilePlatformZeroTrust(platformBindings(), env.db);
+      expect(cloudflare.applications.size).toBe(1);
+    });
+
+    it('attaches exact /health public path override to publicAppManagementApplication in publicAccess mode', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+
+      const result = await configurePlatformZeroTrust(platformBindings(), env.db, {
+        apiToken: 'access-management-token',
+        publicAccess: true,
+        managePublicCustomDomains: true,
+        identityProviderIds: [],
+        policyIds: [],
+        protectNewProjects: false,
+        existingProjects: 'public',
+        healthAccessMode: 'public-path-override',
+      });
+      expect(result).toMatchObject({
+        enabled: true,
+        publicAccess: true,
+        healthAccessMode: 'public-path-override',
+        healthApplication: null,
+      });
+      expect(cloudflare.applications.size).toBe(1);
+      const [app] = [...cloudflare.applications.values()];
+      expect(app.destinations).toEqual([
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ]);
+      expect(app.policies).toEqual([
+        expect.objectContaining({ decision: 'deny', include: [{ everyone: {} }] }),
+      ]);
+    });
+
+    it('attaches exact dispatch workers.dev /health override on workers.dev-only installations', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      const workersDevEnv = {
+        ...platformBindings(),
+        DISPATCH_WORKER_NAME: 'void-test-dispatch',
+        PLATFORM_APPLICATION: JSON.stringify({
+          baseDomain: 'team.workers.dev',
+          zoneName: '',
+          dedicatedZone: false,
+          workersDev: { subdomain: 'team', installationId: 'inst1234567890' },
+        }),
+      } as unknown as ApiEnv['Bindings'];
+
+      await configurePlatformZeroTrust(workersDevEnv, env.db, {
+        ...PROTECTED_CONFIGURATION,
+        healthAccessMode: 'public-path-override',
+      });
+      expect(cloudflare.applications.size).toBe(1);
+      const [wildcard] = [...cloudflare.applications.values()];
+      expect(wildcard.destinations).toEqual([
+        { type: 'public', uri: 'void-st1234567890-*.team.workers.dev' },
+        {
+          type: 'public',
+          uri: 'void-test-dispatch.team.workers.dev',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ]);
+    });
+
+    it('migrates from legacy Void-owned Bypass health app, retires it, and re-probes after deletion', async () => {
+      const cloudflare = accessApi();
+      const probeCalls: Array<string> = [];
+      let allowProbe = true;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(input.toString());
+          if (url.hostname === 'void-platform-health.apps.example.com') {
+            probeCalls.push(
+              `${url.pathname}:${(init?.headers as Record<string, string>)?.['X-Void-Platform-Probe']}`,
+            );
+            if (!allowProbe) {
+              return new Response('Access blocked', { status: 403 });
+            }
+            return Response.json({ ok: true, installationId: 'installation-test' });
+          }
+          return cloudflare.fetcher(input, init);
+        }),
+      );
+      const bindings = {
+        ...platformBindings(),
+        PLATFORM_HEALTH_PROBE_TOKEN: 'probe-secret-1',
+      } as unknown as ApiEnv['Bindings'];
+
+      // 1. Legacy configure creates wildcard + Void-owned Bypass health app.
+      const legacy = await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+      expect(cloudflare.applications.size).toBe(2);
+      const legacyHealthId = legacy.configured ? legacy.healthApplication?.id : undefined;
+      expect(legacyHealthId).toBeTruthy();
+
+      // 2. Simulate transient post-retirement probe failure: legacy app is deleted, but healthApplication
+      //    stays recorded until retry verifies the live probe.
+      allowProbe = false;
+      await expect(
+        reconcilePlatformZeroTrust(bindings, env.db, { healthAccessMode: 'public-path-override' }),
+      ).rejects.toThrow('Dispatch health probe');
+      expect(cloudflare.applications.has(legacyHealthId ?? '')).toBe(false);
+      expect(probeCalls).toEqual(['/health:probe-secret-1']);
+      const interrupted = await readZeroTrustConfigurationStrict(env.db);
+      expect(interrupted?.healthApplication?.id).toBe(legacyHealthId);
+
+      // 3. Retry succeeds once probe answers 200 and clears legacy handles.
+      allowProbe = true;
+      const migrated = await reconcilePlatformZeroTrust(bindings, env.db);
+      expect(migrated).toMatchObject({
+        status: 'ready',
+        healthAccessMode: 'public-path-override',
+        healthApplication: null,
+        healthApplicationName: null,
+      });
+      expect(probeCalls).toEqual(['/health:probe-secret-1', '/health:probe-secret-1']);
+      expect(cloudflare.applications.size).toBe(1);
+    });
+
+    it('keeps legacy Void-owned Bypass app intact when account strips overrides during migration', async () => {
+      const cloudflare = accessApi();
+      let stripOverrides = false;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const response = await cloudflare.fetcher(input, init);
+          if (
+            stripOverrides &&
+            !init?.method &&
+            /\/apps\/app-\d+$/.test(new URL(String(input)).pathname)
+          ) {
+            const payload = await response.json<{
+              success: boolean;
+              result: Record<string, unknown>;
+            }>();
+            if (Array.isArray(payload.result.destinations)) {
+              payload.result.destinations = payload.result.destinations.map(
+                (entry: Record<string, unknown>) => ({ type: entry.type, uri: entry.uri }),
+              );
+            }
+            return Response.json(payload);
+          }
+          return response;
+        }),
+      );
+      const legacy = await configurePlatformZeroTrust(
+        platformBindings(),
+        env.db,
+        PROTECTED_CONFIGURATION,
+      );
+      expect(cloudflare.applications.size).toBe(2);
+
+      stripOverrides = true;
+      await expect(
+        reconcilePlatformZeroTrust(platformBindings(), env.db, {
+          healthAccessMode: 'public-path-override',
+        }),
+      ).rejects.toThrow('did not retain the public path override');
+      // Legacy Bypass app MUST still exist.
+      const legacyId = legacy.configured ? legacy.healthApplication?.id : undefined;
+      expect(cloudflare.applications.has(legacyId ?? '')).toBe(true);
+    });
+
+    it('preserves an operator-owned external Bypass health app without deleting it during migration', async () => {
+      const cloudflare = accessApi();
+      cloudflare.applications.set('external-health', {
+        id: 'external-health',
+        name: 'Operator health bypass',
+        aud: 'aud-external-health',
+        type: 'self_hosted',
+        domain: 'void-platform-health.apps.example.com/health',
+        destinations: [{ type: 'public', uri: 'void-platform-health.apps.example.com/health' }],
+        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      });
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+
+      const legacy = await configurePlatformZeroTrust(
+        platformBindings(),
+        env.db,
+        PROTECTED_CONFIGURATION,
+      );
+      expect(legacy.configured ? legacy.healthApplication?.id : undefined).toBe('external-health');
+
+      const migrated = await reconcilePlatformZeroTrust(platformBindings(), env.db, {
+        healthAccessMode: 'public-path-override',
+      });
+      expect(migrated).toMatchObject({ status: 'ready' });
+      expect(cloudflare.applications.has('external-health')).toBe(true);
+    });
+
+    it('prepares first-domain health override before publishing PLATFORM_APPLICATION_KEY', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      const workersDevEnv = {
+        ...platformBindings(),
+        DISPATCH_WORKER_NAME: 'void-test-dispatch',
+        PLATFORM_APPLICATION: JSON.stringify({
+          baseDomain: 'team.workers.dev',
+          zoneName: '',
+          dedicatedZone: false,
+          workersDev: { subdomain: 'team', installationId: 'installation-test' },
+        }),
+      } as unknown as ApiEnv['Bindings'];
+
+      await configurePlatformZeroTrust(workersDevEnv, env.db, {
+        ...PROTECTED_CONFIGURATION,
+        healthAccessMode: 'public-path-override',
+      });
+      const prepared = await preparePlatformDomainHealth(workersDevEnv, env.db, {
+        baseDomain: 'apps.example.com',
+        zoneName: 'example.com',
+        zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        dedicatedZone: false,
+        workersDev: { subdomain: 'team', installationId: 'installation-test' },
+      });
+      expect(prepared).toEqual({ prepared: true });
+      expect(await env.ROUTING.get('__void/platform/application/v1')).toBeNull();
+      const [wildcard] = [...cloudflare.applications.values()];
+      expect(wildcard.destinations).toEqual(
+        expect.arrayContaining([
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ]),
+      );
+    });
+  });
+
+  describe('protectedProjectsOnly', () => {
+    it('forbids public projects, blocks disabling until turned off, and allows pre-login uninstall', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      const owner = await createTestUser(env.db, 'protected-only-owner');
+      const project = await createTestProject(env.db, owner.id, 'protected-only-app');
+
+      // Enabling with existing public project fails before creating Access apps.
+      await expect(
+        configurePlatformZeroTrust(platformBindings(), env.db, {
+          ...PROTECTED_CONFIGURATION,
+          protectedProjectsOnly: true,
+        }),
+      ).rejects.toThrow(
+        'Protect these projects before enabling protected-projects-only: protected-only-app',
+      );
+
+      // Protect all projects first, then enable protectedProjectsOnly.
+      await configurePlatformZeroTrust(platformBindings(), env.db, PROTECTED_CONFIGURATION);
+      const enabled = await configurePlatformZeroTrust(platformBindings(), env.db, {
+        apiToken: 'access-management-token',
+        identityProviderIds: ['idp-1'],
+        policyIds: ['policy-1'],
+        protectNewProjects: true,
+        protectedProjectsOnly: true,
+      });
+      expect(enabled).toMatchObject({ enabled: true, protectedProjectsOnly: true });
+
+      // Cannot make a project public.
+      await expect(
+        setProjectZeroTrustProtection(platformBindings(), env.db, project.id, false),
+      ).rejects.toThrow('This installation requires all projects to stay protected.');
+
+      // Cannot disable Zero Trust directly while protectedProjectsOnly is active.
+      await expect(disablePlatformZeroTrust(platformBindings(), env.db)).rejects.toThrow(
+        'Turn off protected-projects-only before disabling project protection.',
+      );
+
+      // Pre-first-login uninstall handoff can still turn it off cleanly.
+      const disabled = await disablePlatformZeroTrust(platformBindings(), env.db, {
+        uninstallBeforeFirstLogin: true,
+      });
+      expect(disabled.enabled).toBe(false);
     });
   });
 });

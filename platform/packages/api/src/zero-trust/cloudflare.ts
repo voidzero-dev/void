@@ -1,4 +1,10 @@
-import { isPlatformAccessIdentityRule } from '@void/platform';
+import {
+  formatManualPublicPathOverrideInstructions,
+  isPlatformAccessIdentityRule,
+  platformHealthPublicDestination,
+  sameAccessPublicDestinations,
+} from '@void/platform';
+import type { AccessPublicDestination } from '@void/platform';
 import type { ManagedAccessApplication } from './configuration.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -21,6 +27,13 @@ export class ZeroTrustCloudflareError extends Error {
   ) {
     super(message);
     this.name = 'ZeroTrustCloudflareError';
+  }
+}
+
+export class ZeroTrustPublicPathOverrideUnsupportedError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ZeroTrustPublicPathOverrideUnsupportedError';
   }
 }
 
@@ -58,23 +71,57 @@ function destinationList(application: ObjectValue): ReadonlyArray<string> {
   ].filter((value, index, all) => all.indexOf(value) === index);
 }
 
-type AccessApplicationSpec = Readonly<{
+export type AccessApplicationDestinationInput = string | AccessPublicDestination;
+
+export type AccessApplicationSpec = Readonly<{
   name: string;
-  destinations: ReadonlyArray<string>;
+  destinations: ReadonlyArray<AccessApplicationDestinationInput>;
   allowedIdentityProviderIds?: ReadonlyArray<string>;
   policies: ReadonlyArray<ObjectValue>;
 }>;
 
-function sameDestinations(
+function normalizeSpecDestinations(
+  destinations: ReadonlyArray<AccessApplicationDestinationInput>,
+): ReadonlyArray<AccessPublicDestination> {
+  const byUri = new Map<string, AccessPublicDestination>();
+  for (const entry of destinations) {
+    const normalized: AccessPublicDestination =
+      typeof entry === 'string'
+        ? { type: 'public', uri: entry }
+        : {
+            type: 'public',
+            uri: entry.uri,
+            ...(entry.overrides?.length ? { overrides: [...entry.overrides] } : {}),
+          };
+    const existing = byUri.get(normalized.uri);
+    if (!existing) {
+      byUri.set(normalized.uri, normalized);
+    } else if (
+      JSON.stringify(existing.overrides ?? []) !== JSON.stringify(normalized.overrides ?? [])
+    ) {
+      throw new Error(`Conflicting Access destination definitions for ${normalized.uri}.`);
+    }
+  }
+  return [...byUri.values()];
+}
+
+function sameDestinationUrisOnly(
   application: ObjectValue,
-  expectedDestinations: ReadonlyArray<string>,
+  expectedDestinations: ReadonlyArray<AccessPublicDestination>,
 ): boolean {
   const actual = [...destinationList(application)].sort();
-  const expected = [...new Set(expectedDestinations)].sort();
+  const expected = [...new Set(expectedDestinations.map((entry) => entry.uri))].sort();
   return (
     actual.length === expected.length &&
     expected.every((destination, index) => destination === actual[index])
   );
+}
+
+function sameDestinations(
+  application: ObjectValue,
+  expectedDestinations: ReadonlyArray<AccessApplicationDestinationInput>,
+): boolean {
+  return sameAccessPublicDestinations(application, normalizeSpecDestinations(expectedDestinations));
 }
 
 function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>): boolean {
@@ -171,7 +218,7 @@ export class ZeroTrustCloudflareClient {
     return body.result;
   }
 
-  async getOrganization(): Promise<{ teamDomain: string }> {
+  async getOrganization(): Promise<{ teamDomain: string; defaultDeny: boolean }> {
     const organization = object(await this.request('organizations'), 'Access organization');
     const authDomain = text(organization.auth_domain, 'Access team domain');
     const teamDomain = (
@@ -185,14 +232,14 @@ export class ZeroTrustCloudflareClient {
     ) {
       throw new Error('Cloudflare returned an invalid Access team domain.');
     }
-    return { teamDomain };
+    return { teamDomain, defaultDeny: organization.deny_unmatched_requests === true };
   }
 
   async validateSelection(input: {
     identityProviderIds: ReadonlyArray<string>;
     policyIds: ReadonlyArray<string>;
-  }): Promise<{ teamDomain: string }> {
-    const [{ teamDomain }, ...providers] = await Promise.all([
+  }): Promise<{ teamDomain: string; defaultDeny: boolean }> {
+    const [{ teamDomain, defaultDeny }, ...providers] = await Promise.all([
       this.getOrganization(),
       ...input.identityProviderIds.map((id) =>
         this.request(`identity_providers/${encodeURIComponent(id)}`),
@@ -216,7 +263,7 @@ export class ZeroTrustCloudflareClient {
       ),
     );
     await this.verifyCompanyPolicies(policies);
-    return { teamDomain };
+    return { teamDomain, defaultDeny };
   }
 
   private async verifyCompanyPolicies(policies: ReadonlyArray<ObjectValue>): Promise<void> {
@@ -307,15 +354,26 @@ export class ZeroTrustCloudflareClient {
   }
 
   private applicationBody(spec: AccessApplicationSpec) {
-    const destinations = [...new Set(spec.destinations)];
+    const destinations = normalizeSpecDestinations(spec.destinations);
     if (destinations.length < 1 || destinations.length > 100) {
       throw new Error('An Access application needs between 1 and 100 destinations.');
     }
     return {
       name: spec.name,
       type: 'self_hosted',
-      domain: destinations[0],
-      destinations: destinations.map((uri) => ({ type: 'public', uri })),
+      domain: destinations[0].uri,
+      destinations: destinations.map((entry) =>
+        entry.overrides?.length
+          ? {
+              type: 'public',
+              uri: entry.uri,
+              overrides: entry.overrides.map((override) => ({
+                behavior: override.behavior,
+                path_pattern: override.path_pattern,
+              })),
+            }
+          : { type: 'public', uri: entry.uri },
+      ),
       session_duration: '12h',
       ...(spec.allowedIdentityProviderIds
         ? {
@@ -374,7 +432,8 @@ export class ZeroTrustCloudflareClient {
     spec: AccessApplicationSpec,
   ): ManagedAccessApplication {
     const id = text(application.id, 'application id');
-    const expectedDestinations = [...new Set(spec.destinations)].sort();
+    const normalized = normalizeSpecDestinations(spec.destinations);
+    const expectedDestinations = [...new Set(normalized.map((entry) => entry.uri))].sort();
     if (applicationConfigurationDrift(application, spec)) {
       throw new Error('Cloudflare Access did not retain the requested application configuration.');
     }
@@ -435,30 +494,106 @@ export class ZeroTrustCloudflareClient {
         );
       }
     }
+    const normalizedDestinations = normalizeSpecDestinations(spec.destinations);
+    const overrideDestination = normalizedDestinations.find((entry) => entry.overrides?.length);
     const body = this.applicationBody(spec);
-    if (application) {
-      const id = text(application.id, 'application id');
-      application = object(
-        await this.request(`apps/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          body: JSON.stringify(body),
-        }),
-        'updated Access application',
-      );
-      if (text(application.id, 'application id') !== id) {
-        throw new Error('Cloudflare returned a different Access application id.');
+    try {
+      if (application) {
+        const id = text(application.id, 'application id');
+        application = object(
+          await this.request(`apps/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(body),
+          }),
+          'updated Access application',
+        );
+        if (text(application.id, 'application id') !== id) {
+          throw new Error('Cloudflare returned a different Access application id.');
+        }
+      } else {
+        application = object(
+          await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
+          'created Access application',
+        );
+        const id = text(application.id, 'application id');
+        if (inventory?.has(id)) {
+          throw new Error('Cloudflare reused an existing Access application id.');
+        }
       }
-    } else {
-      application = object(
-        await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
-        'created Access application',
-      );
-      const id = text(application.id, 'application id');
-      if (inventory?.has(id)) {
-        throw new Error('Cloudflare reused an existing Access application id.');
+    } catch (error) {
+      if (
+        overrideDestination &&
+        error instanceof ZeroTrustCloudflareError &&
+        (error.status === 400 || error.status === 422) &&
+        /override|path_pattern|public\s*path|not\s+supported|not\s+enabled|unknown\s+field/i.test(
+          error.message,
+        )
+      ) {
+        throw new ZeroTrustPublicPathOverrideUnsupportedError(
+          `Cloudflare Access rejected the public path override for ${overrideDestination.uri}/health (${error.message}). Existing Access protection was left unchanged.\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
+          { cause: error },
+        );
       }
+      throw error;
+    }
+    if (overrideDestination) {
+      const id = text(application.id, 'application id');
+      const verified = await this.application(id);
+      if (!verified) {
+        throw new Error('Cloudflare Access did not retain the updated application.');
+      }
+      if (
+        !sameAccessPublicDestinations(verified, normalizedDestinations) &&
+        sameDestinationUrisOnly(verified, normalizedDestinations)
+      ) {
+        throw new ZeroTrustPublicPathOverrideUnsupportedError(
+          `Cloudflare Access did not retain the public path override for ${overrideDestination.uri}/health on read-back. Public path overrides may not be enabled via API on this account.\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
+        );
+      }
+      application = verified;
     }
     return this.verifyApplication(application, spec);
+  }
+
+  /** Verify the dispatch `/health` endpoint directly after retiring a legacy Bypass app. */
+  async probeDispatchHealth(
+    hostname: string,
+    probeToken: string,
+    expectedInstallationId?: string,
+  ): Promise<void> {
+    const url = `https://${hostname}/health`;
+    const response = await this.fetcher(url, {
+      headers: { 'X-Void-Platform-Probe': probeToken },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `Dispatch health probe at ${url} failed after retiring the legacy Bypass application (HTTP ${response.status}). Verify the public path override in Cloudflare Access.`,
+      );
+    }
+    let body: { ok?: unknown; installationId?: unknown } | null;
+    try {
+      body = await response.json<{ ok?: unknown; installationId?: unknown }>();
+    } catch {
+      throw new Error(
+        `Dispatch health probe at ${url} did not return a valid health response after retiring the legacy Bypass application.`,
+      );
+    }
+    if (
+      body?.ok !== true ||
+      (expectedInstallationId &&
+        body.installationId !== undefined &&
+        body.installationId !== expectedInstallationId)
+    ) {
+      throw new Error(
+        `Dispatch health probe at ${url} did not match this installation after retiring the legacy Bypass application.`,
+      );
+    }
+  }
+
+  async applicationExists(id: string): Promise<boolean> {
+    return (await this.application(id)) !== null;
   }
 
   async inspectApplication(
@@ -662,10 +797,13 @@ export function publicAppManagementDestination(apiUrl: string): string {
 export function publicAppManagementApplication(
   name: string,
   destination: string,
+  healthOverrideHostname?: string | null,
 ): AccessApplicationSpec {
   return {
     name,
-    destinations: [destination],
+    destinations: healthOverrideHostname
+      ? [platformHealthPublicDestination(healthOverrideHostname)]
+      : [destination],
     policies: [
       {
         name: 'App access management check',
@@ -674,5 +812,30 @@ export function publicAppManagementApplication(
         include: [{ everyone: {} }],
       },
     ],
+  };
+}
+
+/**
+ * Isolated parent-application spec builder shared by reconcile and drift checks.
+ * Keeps wildcard destinations override-free and attaches the exact `/health`
+ * override only to the reserved dispatch health hostname when enabled.
+ */
+export function protectedWildcardApplication(input: {
+  name: string;
+  wildcardDestinations: ReadonlyArray<string>;
+  allowedIdentityProviderIds: ReadonlyArray<string>;
+  policyIds: ReadonlyArray<string>;
+  healthOverrideHostname?: string | null;
+}): AccessApplicationSpec {
+  return {
+    name: input.name,
+    destinations: [
+      ...input.wildcardDestinations,
+      ...(input.healthOverrideHostname
+        ? [platformHealthPublicDestination(input.healthOverrideHostname)]
+        : []),
+    ],
+    allowedIdentityProviderIds: input.allowedIdentityProviderIds,
+    policies: reusablePolicyReferences(input.policyIds),
   };
 }

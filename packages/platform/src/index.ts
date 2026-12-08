@@ -4,6 +4,22 @@ export {
   isPlatformAccessIdentityRule,
 } from './access-policy.ts';
 export {
+  PLATFORM_HEALTH_PATH,
+  extractAccessPublicDestinations,
+  formatManualPublicPathOverrideInstructions,
+  isAccessPublicPathOverridesPreviewEnabled,
+  parseAccessDestinationOverrides,
+  platformHealthPublicDestination,
+  platformHealthPublicPathOverride,
+  sameAccessPublicDestinations,
+  verifyExternalHealthPublicPathOverride,
+  type AccessPublicDestination,
+  type AccessPublicPathOverride,
+  type ParsedAccessDestinationOverride,
+  type ParsedAccessPublicDestination,
+  type PlatformAccessHealthMode,
+} from './access-public-path-override.ts';
+export {
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,
   PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX,
   parsePlatformAppAccessSetup,

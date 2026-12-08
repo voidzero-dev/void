@@ -41,6 +41,10 @@ export type PlatformRuntimeDatabaseManifest = Readonly<{
 
 export type PlatformRuntimeManifest = Readonly<{
   appAccessSetup?: 1;
+  /** The runtime supports Cloudflare Access destination public path overrides for dispatch `/health`. */
+  accessPublicPathOverrides?: 1;
+  /** The runtime supports `protectedProjectsOnly` in Zero Trust and installer app access handoff. */
+  protectedProjectsOnly?: 1;
   managedWorkflows?: 1;
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
@@ -115,6 +119,12 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (root.appAccessSetup !== undefined && root.appAccessSetup !== 1) {
     throw new Error('Unsupported app access setup protocol.');
+  }
+  if (root.accessPublicPathOverrides !== undefined && root.accessPublicPathOverrides !== 1) {
+    throw new Error('Unsupported Access public path overrides protocol.');
+  }
+  if (root.protectedProjectsOnly !== undefined && root.protectedProjectsOnly !== 1) {
+    throw new Error('Unsupported protected-projects-only protocol.');
   }
   if (root.storageLocationHint !== undefined && root.storageLocationHint !== 1) {
     throw new Error('Unsupported storage location hint protocol.');
@@ -244,6 +254,8 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     artifacts,
     ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
+    ...(root.accessPublicPathOverrides === 1 ? { accessPublicPathOverrides: 1 as const } : {}),
+    ...(root.protectedProjectsOnly === 1 ? { protectedProjectsOnly: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
     ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),

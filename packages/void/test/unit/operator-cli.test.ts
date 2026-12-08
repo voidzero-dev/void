@@ -2218,3 +2218,108 @@ describe('platform security commands', () => {
     );
   });
 });
+
+describe('zero-trust protected-projects-only and public path overrides preview CLI', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('parses --protected-projects-only, --allow-public-projects, and preview healthAccessMode', () => {
+    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+    const configure = parseOperatorArgs([
+      'zero-trust',
+      'configure',
+      '--token-stdin',
+      '--identity-providers',
+      'idp-1',
+      '--policies',
+      'pol-1',
+      '--protected-projects-only',
+    ]);
+    expect(configure.body).toMatchObject({
+      protectNewProjects: true,
+      protectedProjectsOnly: true,
+      healthAccessMode: 'public-path-override',
+    });
+
+    const allowPublic = parseOperatorArgs([
+      'zero-trust',
+      'configure',
+      '--token-stdin',
+      '--identity-providers',
+      'idp-1',
+      '--policies',
+      'pol-1',
+      '--allow-public-projects',
+    ]);
+    expect(allowPublic.body).toMatchObject({
+      protectNewProjects: false,
+      protectedProjectsOnly: false,
+      healthAccessMode: 'public-path-override',
+    });
+
+    const reconcile = parseOperatorArgs(['zero-trust', 'reconcile']);
+    expect(reconcile.body).toMatchObject({ healthAccessMode: 'public-path-override' });
+
+    expect(() =>
+      parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        '--token-stdin',
+        '--identity-providers',
+        'idp-1',
+        '--policies',
+        'pol-1',
+        '--protected-projects-only',
+        '--allow-public-projects',
+      ]),
+    ).toThrow('Choose either --protected-projects-only or --allow-public-projects');
+  });
+
+  it('fails closed before mutating when an older platform omits protectedProjectsOnly or healthAccessMode from preview', async () => {
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator-token');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {
+      yield 'access-token-1\n';
+      return undefined;
+    });
+    const protectedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ dryRun: true, action: 'zero-trust.configure', target: 'installation' }),
+      );
+    vi.stubGlobal('fetch', protectedFetch);
+    await expect(
+      runOperatorCommand(
+        parseOperatorArgs([
+          'zero-trust',
+          'configure',
+          '--token-stdin',
+          '--identity-providers',
+          'idp-1',
+          '--policies',
+          'pol-1',
+          '--protected-projects-only',
+          '--yes',
+        ]),
+      ),
+    ).rejects.toThrow('This platform does not support requiring all projects to stay protected.');
+    expect(protectedFetch).toHaveBeenCalledTimes(1);
+
+    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+    const overrideFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ dryRun: true, action: 'zero-trust.reconcile', target: 'installation' }),
+      );
+    vi.stubGlobal('fetch', overrideFetch);
+    await expect(
+      runOperatorCommand(parseOperatorArgs(['zero-trust', 'reconcile', '--yes'])),
+    ).rejects.toThrow('This platform does not support Cloudflare Access public path overrides.');
+    expect(overrideFetch).toHaveBeenCalledTimes(1);
+  });
+});

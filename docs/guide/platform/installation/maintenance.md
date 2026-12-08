@@ -29,12 +29,15 @@ existing gate, verify that its service policy admits the installation token and
 that the application covers the printed API and proxy origins. A Cloudflare
 management API token does not authenticate an Access-protected HTTP request.
 
-For automatic setup, resuming also creates or verifies an Access exception
-limited to `/health` and the paths under it on the reserved dispatch health
-hostname. Void still requires its private probe token on that endpoint; requests
-without it cannot reach an application. This lets installation check routing while employee protection and
-account-wide Default-Deny remain enabled. It does not bypass Access for an entire
-Worker or for deployed apps.
+For automatic setup, resuming creates or verifies an Access exception on the reserved dispatch health hostname (`void-platform-health.<your domain>` or `<dispatch-worker>.<subdomain>.workers.dev`). Void still requires its private probe token on `/health`; requests without it cannot reach an application. This lets installation check routing while employee protection and account-wide Default-Deny remain enabled. It does not bypass Access for an entire Worker or for deployed apps.
+
+#### Dispatch health public path override (preview)
+
+Set `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` to use a Cloudflare Access public path override on the exact `/health` path instead of a separate `Bypass → Everyone` application for the dispatch health check. This requires Cloudflare Access public path overrides to be available on the account and requires a covering Access application (such as Project Zero Trust).
+
+- **Managed Project Zero Trust:** Void writes the exact `/health` public path override on the installation's shared Zero Trust application and verifies it before retiring any Void-owned legacy Bypass health application.
+- **External Access or unsupported accounts:** Configure the override manually in Cloudflare Zero Trust (**Access controls → Applications → Edit → Destinations → Public path overrides → Manage public paths**): choose the exact dispatch health hostname, add `/health`, select **Apply**, and **Save** the application. Then resume with `void platform install --resume --name <id>`. To restore Access protection for `/health`, remove `/health` from **Manage public paths** and save the application.
+- **No Project Zero Trust parent:** If `--access-protection` is enabled without Project Zero Trust or an existing covering application, Void stops with instructions and leaves existing Access protection unchanged. Do not turn off account-wide Default-Deny.
 
 For externally supplied credentials, set `VOID_ACCESS_CREDENTIALS` from your
 secret manager to an object keyed by each exact API/proxy origin, with

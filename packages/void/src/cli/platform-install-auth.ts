@@ -29,6 +29,7 @@ import { platformPromptAnswer } from './platform-setup.ts';
 
 type AppAccessFile = {
   mode: PlatformAppAccess;
+  protectedProjectsOnly?: boolean;
   tokenEnv?: string;
   identityProviderIds?: Array<string>;
   policyIds?: Array<string>;

@@ -22,6 +22,7 @@ type ProjectZeroTrust = Readonly<{
   status: string | null;
   operation: string | null;
   available: boolean;
+  protectedProjectsOnly: boolean;
   state: Readonly<{
     desired_protected: boolean;
     effective_protected: boolean;
@@ -123,6 +124,8 @@ export function ProjectZeroTrustSection({
               <input type="hidden" name="protected" value="true" />
               <Button type="submit" label="Cancel request" variant="secondary" />
             </form>
+          ) : zeroTrust.protectedProjectsOnly && state?.desired_protected ? (
+            <p>This installation requires all projects to stay protected.</p>
           ) : (
             <form
               method="post"

@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
-import { PLATFORM_HEALTH_HOSTNAME_LABEL, parsePlatformAppAccessSetup } from '@void/platform';
+import {
+  extractAccessPublicDestinations,
+  formatManualPublicPathOverrideInstructions,
+  isAccessPublicPathOverridesPreviewEnabled,
+  PLATFORM_HEALTH_HOSTNAME_LABEL,
+  parsePlatformAppAccessSetup,
+  verifyExternalHealthPublicPathOverride,
+} from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import {
   PlatformAccessClient,
@@ -8,7 +15,7 @@ import {
 } from './platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
 import { parsePlatformAccessSetupSpec } from './platform-access-setup.ts';
-import { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { PlatformCloudflareApiError, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 
 /** These reserved endpoints require Void's probe token and cannot serve application traffic. */
@@ -73,6 +80,8 @@ type AccessHealthInput = {
   manifest: PlatformInstallationManifest;
   client: Partial<Pick<PlatformCloudflareClient, 'request' | 'apiBaseUrl'>>;
   checkpoint: Readonly<Record<string, string>>;
+  previewPublicPathOverrides?: boolean;
+  probeHealth?: (hostname: string) => Promise<void>;
 };
 
 export function verifyPlatformAccessHealthChecks(input: AccessHealthInput): Promise<void> {
@@ -147,6 +156,110 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
+  const previewPublicPathOverrides =
+    input.previewPublicPathOverrides ??
+    (isAccessPublicPathOverridesPreviewEnabled(process.env) ||
+      appAccess?.healthAccessMode === 'public-path-override');
+  if (previewPublicPathOverrides) {
+    for (const { destination } of platformAccessHealthTargets(input.plan)) {
+      const healthHostname = destination.endsWith('/health')
+        ? destination.slice(0, -'/health'.length)
+        : destination;
+      const candidates = inventory.filter((app) =>
+        extractAccessPublicDestinations(app).some((entry) => entry.uri === healthHostname),
+      );
+      let verifiedOverrideApp: Record<string, unknown> | null = null;
+      let firstDefect: string | null = null;
+      for (const candidate of candidates) {
+        if (typeof candidate.id !== 'string' || !candidate.id) {
+          continue;
+        }
+        const full = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as Record<
+          string,
+          unknown
+        >;
+        const defect = verifyExternalHealthPublicPathOverride(full, healthHostname);
+        if (defect === null) {
+          verifiedOverrideApp = full;
+          break;
+        }
+        firstDefect ??= defect;
+      }
+      if (verifiedOverrideApp) {
+        if (writeCheckpoint) {
+          let retiredAnyLiveLegacy = false;
+          for (const [resourceKey, recorded] of Object.entries(state.resources)) {
+            if (!resourceKey.startsWith('health-dispatch-') || recorded.adopted || !recorded.id) {
+              continue;
+            }
+            let live: Record<string, unknown> | null;
+            try {
+              live = (await access.get(`apps/${encodeURIComponent(recorded.id)}`)) as Record<
+                string,
+                unknown
+              >;
+            } catch (error) {
+              if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+                live = null;
+              } else {
+                throw error;
+              }
+            }
+            if (live && live.name !== recorded.name) {
+              throw new Error(
+                'platform: The recorded legacy Access health application changed ownership identity.',
+              );
+            }
+            if (live) {
+              await access.delete(`apps/${encodeURIComponent(recorded.id)}`);
+              retiredAnyLiveLegacy = true;
+            }
+            delete state.resources[resourceKey];
+            save();
+          }
+          if (retiredAnyLiveLegacy && input.probeHealth) {
+            await input.probeHealth(healthHostname);
+          }
+        }
+        continue;
+      }
+      if (appAccess?.managed) {
+        // Project Zero Trust (`initializeInstalledAppAccess`) runs before `verifyPlatformHealth`
+        // on fresh installs and writes + read-back verifies the `/health` public path override.
+        // During upgrades of legacy installations before Zero Trust reconcile migrates the server-owned
+        // Bypass health app, allow that single valid legacy health exception to remain until reconcile.
+        const covering = inventory.filter(
+          (app) =>
+            platformAccessPublicDestinations(app).includes(destination) &&
+            !Object.values(state.resources).some((entry) => entry.id && entry.id === app.id),
+        );
+        if (covering.length > 1) {
+          throw new Error(
+            `platform: Multiple Access applications cover ${destination}. Reconcile them before resuming.`,
+          );
+        }
+        if (covering.length === 1) {
+          await verifyHealthException(access, covering[0], destination);
+        }
+        continue;
+      }
+      const instructions = formatManualPublicPathOverrideInstructions(healthHostname, {
+        accountName: input.plan.account.name,
+      });
+      if (firstDefect) {
+        throw new Error(`platform: ${firstDefect}\n${instructions}`);
+      }
+      if (spec.mode === 'existing') {
+        throw new Error(
+          `platform: Configure an exact /health public path override for ${healthHostname}, then resume.\n${instructions}`,
+        );
+      }
+      throw new Error(
+        `platform: Cloudflare Access public path overrides require a Project Zero Trust parent application or an existing covering Access application. Enable Project Zero Trust (\`void platform zero-trust configure\`) or add the exact /health override to a covering application, then resume. Existing Access protection was left unchanged.\n${instructions}`,
+      );
+    }
+    return;
+  }
   for (const { key, destination } of platformAccessHealthTargets(input.plan)) {
     const expected = {
       type: 'self_hosted',

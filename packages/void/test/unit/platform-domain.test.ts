@@ -13,6 +13,7 @@ import {
   applyPlatformDomain,
   platformDomainTarget,
 } from '../../src/cli/platform-domain.ts';
+import { PlatformAccessBlockedError } from '../../src/cli/platform-installer-health.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 
 function fixture() {
@@ -262,5 +263,38 @@ describe('platform domain activation handoff', () => {
     await expect(activatePlatformDomain(f.target, f.manifest)).rejects.toThrow(
       `void platform upgrade ${f.manifest.id}`,
     );
+  });
+
+  it('prepares domain health access and re-probes when Cloudflare Access Default-Deny blocks the initial probe', async () => {
+    const f = fixture();
+    f.zone.status = 'active';
+    let probes = 0;
+    const prepared: Array<string> = [];
+    const result = await applyPlatformDomain(
+      f.client as unknown as PlatformCloudflareClient,
+      f.manifest,
+      f.target,
+      { ...f.plan, zone: f.zone },
+      {
+        ...f.dependencies,
+        probe: async (hostname) => {
+          probes += 1;
+          if (probes === 1) {
+            throw new PlatformAccessBlockedError(`https://${hostname}/health`, {
+              accountName: f.manifest.account.name,
+              accessProtected: true,
+              publicPathOverrides: true,
+              workers: [f.manifest.deployment.resources.dispatchWorker],
+            });
+          }
+        },
+        prepareHealth: async (application) => {
+          prepared.push(application.baseDomain);
+        },
+      },
+    );
+    expect(probes).toBe(2);
+    expect(prepared).toEqual([f.target.baseDomain]);
+    expect(result.waitingForProtection).toBe(false);
   });
 });

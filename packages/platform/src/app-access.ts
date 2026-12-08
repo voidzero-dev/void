@@ -1,3 +1,4 @@
+import type { PlatformAccessHealthMode } from './access-public-path-override.ts';
 import { isRecord } from './validate.ts';
 
 export const PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX = 'void-platform-app-access-v1';
@@ -13,6 +14,8 @@ export type PlatformAppAccessSetup = Readonly<{
   apiToken?: string;
   identityProviderIds: ReadonlyArray<string>;
   policyIds: ReadonlyArray<string>;
+  protectedProjectsOnly?: true;
+  healthAccessMode?: PlatformAccessHealthMode;
 }>;
 
 export function parsePlatformAppAccessSetup(input: unknown): PlatformAppAccessSetup {
@@ -67,6 +70,15 @@ export function parsePlatformAppAccessSetup(input: unknown): PlatformAppAccessSe
       'Managed app access requires a token; unmanaged public access must not retain one.',
     );
   }
+  if (
+    input.protectedProjectsOnly !== undefined &&
+    (input.protectedProjectsOnly !== true || input.mode !== 'protected')
+  ) {
+    throw new Error('Protected-projects-only requires protected app access.');
+  }
+  if (input.healthAccessMode !== undefined && input.healthAccessMode !== 'public-path-override') {
+    throw new Error('Unsupported app access health mode.');
+  }
   return {
     version: 1,
     accountId: input.accountId,
@@ -75,5 +87,7 @@ export function parsePlatformAppAccessSetup(input: unknown): PlatformAppAccessSe
     ...(typeof input.apiToken === 'string' ? { apiToken: input.apiToken } : {}),
     identityProviderIds,
     policyIds,
+    ...(input.protectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
+    ...(input.healthAccessMode ? { healthAccessMode: input.healthAccessMode } : {}),
   };
 }

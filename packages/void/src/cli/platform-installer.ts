@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   createPlatformInstallationManifest,
   createPlatformWorkerConfigs,
+  isAccessPublicPathOverridesPreviewEnabled,
+  parsePlatformAppAccessSetup,
   PLATFORM_DISABLED_KEY,
   PLATFORM_DISABLED_VALUE,
   recordInstallationStep,
@@ -1060,9 +1062,24 @@ export async function installPlatform(
       ensurePlatformAccessToken(state.plan.apiUrl, false, true);
       ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
     }
+    const appAccessPreview = (() => {
+      if (isAccessPublicPathOverridesPreviewEnabled(process.env)) {
+        return true;
+      }
+      try {
+        return (
+          !!state.secrets.appAccessSetupJson &&
+          parsePlatformAppAccessSetup(JSON.parse(state.secrets.appAccessSetupJson))
+            .healthAccessMode === 'public-path-override'
+        );
+      } catch {
+        return false;
+      }
+    })();
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
+      ...(appAccessPreview ? { publicPathOverrides: true } : {}),
       workers: [
         state.plan.deployment.resources.apiWorker,
         state.plan.deployment.resources.proxyWorker,

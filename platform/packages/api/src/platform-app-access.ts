@@ -12,7 +12,10 @@ import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
 import { users } from './schema.ts';
-import { ZeroTrustCloudflareError } from './zero-trust/cloudflare.ts';
+import {
+  ZeroTrustCloudflareError,
+  ZeroTrustPublicPathOverrideUnsupportedError,
+} from './zero-trust/cloudflare.ts';
 import { readZeroTrustConfigurationStrict } from './zero-trust/configuration.ts';
 import type { ZeroTrustConfiguration } from './zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from './zero-trust/errors.ts';
@@ -27,6 +30,8 @@ function sameSelection(current: ZeroTrustConfiguration, setup: PlatformAppAccess
   return (
     current.accountId === setup.accountId &&
     !!current.publicAccess === (setup.mode === 'public') &&
+    !!current.protectedProjectsOnly === !!setup.protectedProjectsOnly &&
+    (setup.healthAccessMode === undefined || current.healthAccessMode === setup.healthAccessMode) &&
     current.protectNewProjects === (setup.mode === 'protected') &&
     JSON.stringify(current.identityProviderIds) === JSON.stringify(setup.identityProviderIds) &&
     JSON.stringify(current.policyIds) === JSON.stringify(setup.policyIds)
@@ -95,6 +100,11 @@ async function initializePlatformAppAccess(
       );
     }
     const current = await readZeroTrustConfigurationStrict(tx);
+    if (current && setup.protectedProjectsOnly && !current.protectedProjectsOnly) {
+      throw new ZeroTrustUnavailableError(
+        'Enable protected-projects-only on the existing Zero Trust configuration before resuming installation.',
+      );
+    }
     if (!receipt && current) {
       if (current.operation || current.lastError) {
         throw new Error('Reconcile the existing app access settings before resuming installation.');
@@ -142,6 +152,8 @@ async function initializePlatformAppAccess(
     identityProviderIds: setup.identityProviderIds,
     policyIds: setup.policyIds,
     protectNewProjects: setup.mode === 'protected',
+    ...(setup.protectedProjectsOnly ? { protectedProjectsOnly: true } : {}),
+    ...(setup.healthAccessMode ? { healthAccessMode: setup.healthAccessMode } : {}),
     ...(existingProjects ? { existingProjects } : {}),
     ...(setup.mode === 'public' ? { publicAccess: true as const } : {}),
     managePublicCustomDomains: true,
@@ -251,6 +263,9 @@ export async function platformAppAccess(context: Context<ApiEnv>): Promise<Respo
         403,
       );
     }
+    if (error instanceof ZeroTrustPublicPathOverrideUnsupportedError) {
+      return context.json({ error: error.message, code: 'public_path_override_unsupported' }, 409);
+    }
     if (error instanceof ZeroTrustUnavailableError) {
       return context.json({ error: error.message }, 409);
     }
@@ -298,7 +313,9 @@ export async function platformAppAccessTurnOff(context: Context<ApiEnv>): Promis
         409,
       );
     }
-    const configuration = await disablePlatformZeroTrust(context.env, db);
+    const configuration = await disablePlatformZeroTrust(context.env, db, {
+      uninstallBeforeFirstLogin: true,
+    });
     // First administrator setup does not wait for this route. Report a user
     // who signed in meanwhile, so the uninstall stops instead of continuing.
     const [signedIn] = await db.select({ id: users.id }).from(users).limit(1);

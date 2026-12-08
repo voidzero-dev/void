@@ -326,6 +326,12 @@ function auditTarget(
         identityProviderIds: boundedList(body.identityProviderIds, 16, 128),
         policyIds: boundedList(body.policyIds, 16, 128),
         protectNewProjects: body.protectNewProjects === true,
+        ...(typeof body.protectedProjectsOnly === 'boolean'
+          ? { protectedProjectsOnly: body.protectedProjectsOnly }
+          : {}),
+        ...(body.healthAccessMode === 'public-path-override'
+          ? { healthAccessMode: 'public-path-override' }
+          : {}),
         existingProjects: boundedString(body.existingProjects, 16),
       });
     }

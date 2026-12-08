@@ -1,6 +1,7 @@
 import {
   createApplicationRoutes,
   createPlatformDeploymentManifest,
+  isAccessPublicPathOverridesPreviewEnabled,
   normalizeApplicationDomain,
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -16,6 +17,7 @@ import {
   resolvePlatformCloudflareCredential,
 } from './platform-auth.ts';
 import { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { PlatformAccessBlockedError } from './platform-installer-health.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   createPlatformHealthProbeToken,
@@ -102,6 +104,10 @@ export async function applyPlatformDomain(
     verifyOwnership: (manifest: PlatformInstallationManifest) => Promise<void>;
     verifyRuntimeToken: (zoneId: string) => Promise<void>;
     probe?: (hostname: string, manifest: PlatformInstallationManifest) => Promise<void>;
+    prepareHealth?: (
+      application: PlatformApplication,
+      manifest: PlatformInstallationManifest,
+    ) => Promise<void>;
     activate?: (
       application: PlatformApplication,
       manifest: PlatformInstallationManifest,
@@ -192,10 +198,23 @@ export async function applyPlatformDomain(
   await save({ ...manifest, resources: observed.resources, updatedAt: now() });
   // The dispatcher health endpoint works while traffic is disabled and before the domain is canonical.
   // Project Zero Trust leaves only this hostname of the domain outside Access.
-  await (dependencies.probe ?? probePlatformDomain)(
-    `${PLATFORM_HEALTH_HOSTNAME_LABEL}.${target.baseDomain}`,
-    manifest,
-  );
+  const healthHostname = `${PLATFORM_HEALTH_HOSTNAME_LABEL}.${target.baseDomain}`;
+  const runProbe = dependencies.probe ?? probePlatformDomain;
+  try {
+    await runProbe(healthHostname, manifest);
+  } catch (error) {
+    if (!(error instanceof PlatformAccessBlockedError)) {
+      throw error;
+    }
+    // Cloudflare Access Default-Deny answered 403 (TLS and DNS are live). Ask the
+    // running platform to add the new domain's health destination/override to
+    // Project Zero Trust without publishing PLATFORM_APPLICATION_KEY yet, then re-probe.
+    await (dependencies.prepareHealth ?? preparePlatformDomainHealthAccess)(
+      deployment.application,
+      manifest,
+    );
+    await runProbe(healthHostname, manifest);
+  }
   await dependencies.verifyOwnership(manifest);
   // The API publishes the application to routing storage during activation.
   // Stop with a repair hint before that call if the installation record says
@@ -216,6 +235,40 @@ export async function applyPlatformDomain(
   const { pendingDomain: _pending, ...ready } = manifest;
   await save({ ...ready, deployment, updatedAt: now() });
   return { manifest, waitingForDns: false, waitingForProtection: false, nameServers: [] };
+}
+
+export async function preparePlatformDomainHealthAccess(
+  application: PlatformApplication,
+  manifest: PlatformInstallationManifest,
+): Promise<void> {
+  const url = `${manifest.endpoints.apiUrl}/internal/platform/domain-activate`;
+  const response = await fetch(url, {
+    method: 'POST',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(120_000),
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Void-Platform-Probe': createPlatformHealthProbeToken(manifest.ownershipNonce),
+      ...cfAccessHeaders(process.env, url),
+    },
+    body: JSON.stringify({ application, prepareHealth: true }),
+  });
+  const body = (await response.json().catch(() => null)) as {
+    ok?: boolean;
+    installationId?: string;
+    prepared?: boolean;
+    error?: string;
+  } | null;
+  if (!body || typeof body !== 'object' || response.status === 404) {
+    throw new Error(
+      `platform: The running platform cannot prepare domain health access (HTTP ${response.status}). Update the platform runtime with \`void platform upgrade ${manifest.id}\` (or repair it with \`void platform repair ${manifest.id}\`), then rerun this command.`,
+    );
+  }
+  if (!response.ok || body.ok !== true || body.installationId !== manifest.id || !body.prepared) {
+    throw new Error(
+      `platform: ${body.error ?? 'Cloudflare Access blocked the new domain health probe and the running platform could not prepare health access.'}`,
+    );
+  }
 }
 
 export async function activatePlatformDomain(
@@ -270,8 +323,9 @@ async function probePlatformDomain(
     throw new Error('platform: No pending application domain to probe.');
   }
   const url = `https://${hostname}/health`;
+  let response: Response;
   try {
-    const response = await fetch(url, {
+    response = await fetch(url, {
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
       headers: {
@@ -279,6 +333,29 @@ async function probePlatformDomain(
         ...cfAccessHeaders(process.env, url),
       },
     });
+  } catch {
+    throw new Error(
+      `platform: HTTPS is not ready for *.${pendingDomain.baseDomain}. Existing URLs remain active. Wait for DNS/certificate activation and rerun the same domain set command.`,
+    );
+  }
+  if (
+    response.status === 403 &&
+    response.headers.get('server')?.toLowerCase() === 'cloudflare' &&
+    response.headers.get('content-type')?.toLowerCase().includes('text/html')
+  ) {
+    const html = await response.text().catch(() => '');
+    if (html.includes('Default-Deny') && /errorCode:\s*1050\b/.test(html)) {
+      throw new PlatformAccessBlockedError(url, {
+        accountName: manifest.account.name,
+        accessProtected: true,
+        ...(isAccessPublicPathOverridesPreviewEnabled(process.env)
+          ? { publicPathOverrides: true }
+          : {}),
+        workers: [manifest.deployment.resources.dispatchWorker],
+      });
+    }
+  }
+  try {
     const body = await response.json<{ ok?: boolean; installationId?: string }>();
     if (!response.ok || body.ok !== true || body.installationId !== manifest.id) {
       throw new Error('Identity or health did not match.');

@@ -7,9 +7,11 @@ import {
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
+  detectAccountDefaultDeny,
   initializeInstalledAppAccess,
   prepareInstallationAppAccess,
   selectInstallationAppAccess,
+  selectInstallationProtectedProjectsOnly,
   PlatformAppAccessCredentialError,
   turnOffInstalledProjectZeroTrust,
 } from '../../src/cli/platform-app-access.ts';
@@ -406,5 +408,98 @@ describe('guided installation app access', () => {
     expect(() => parsePlatformAppAccessSetup({ ...value, identityProviderIds: ['idp'] })).toThrow(
       'cannot include',
     );
+  });
+
+  it('detects account Default-Deny and suggests disallowing public projects', async () => {
+    tty(true);
+    const { input } = fixture('platform', true);
+    expect(
+      await detectAccountDefaultDeny({
+        accountId: 'account',
+        authentication: protectedAuthentication,
+        client: input.client,
+      }),
+    ).toBe(true);
+
+    prompts.select.mockResolvedValueOnce(false);
+    const selected = await selectInstallationProtectedProjectsOnly({
+      appAccess: 'platform',
+      authentication: protectedAuthentication,
+      defaultDeny: true,
+    });
+    expect(selected).toEqual({ value: true, decided: true });
+    expect(prompts.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'Can individual projects be made public later?',
+        initialValue: false,
+        options: expect.arrayContaining([
+          expect.objectContaining({
+            value: false,
+            hint: 'recommended — account Default-Deny is enabled',
+          }),
+        ]),
+      }),
+    );
+
+    // Also prompts when VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1 even if Default-Deny is unknown.
+    prompts.select.mockResolvedValueOnce(true);
+    const previewChoice = await selectInstallationProtectedProjectsOnly({
+      appAccess: 'custom',
+      authentication: protectedAuthentication,
+      previewPublicPathOverrides: true,
+    });
+    expect(previewChoice).toEqual({ value: false, decided: true });
+  });
+
+  it('round-trips --protected-projects-only and rejects combining it with public apps', () => {
+    expect(
+      parsePlatformArgs(['install', '--app-access', 'custom', '--protected-projects-only']),
+    ).toMatchObject({ appAccess: 'custom', protectedProjectsOnly: true });
+    expect(() =>
+      parsePlatformArgs(['install', '--app-access', 'public', '--protected-projects-only']),
+    ).toThrow('--protected-projects-only cannot be combined with --app-access public');
+
+    const args = platformInstallCommandArguments({
+      commandName: 'void',
+      accountId: 'account',
+      installationSlug: 'team',
+      displayName: 'Team',
+      applicationDomain: 'apps.example.test',
+      zoneName: 'example.test',
+      controlPlaneDomain: 'platform.example.test',
+      dedicatedZone: false,
+      workersDev: false,
+      authentication: protectedAuthentication.authentication,
+      appAccess: 'platform',
+      protectedProjectsOnly: true,
+      runtime: '',
+      yes: false,
+    });
+    expect(args).toContain('--protected-projects-only');
+    expect(parsePlatformArgs(args.slice(2))).toMatchObject({ protectedProjectsOnly: true });
+  });
+
+  it('prompts during prepareInstallationAppAccess when OAuth delayed Default-Deny detection and persists preview override mode', async () => {
+    tty(true);
+    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+    const { input, checkpoint } = fixture('platform', true);
+    checkpoint.accessSetupSpecJson = JSON.stringify({
+      mode: 'create',
+      identityProviderIds: ['company-idp'],
+      policyIds: ['employees'],
+    });
+    prompts.select.mockResolvedValueOnce(false);
+    const setup = JSON.parse(
+      await prepareInstallationAppAccess({
+        ...input,
+        protectedProjectsOnlyDecided: false,
+      }),
+    );
+    expect(setup).toMatchObject({
+      mode: 'protected',
+      managed: true,
+      protectedProjectsOnly: true,
+      healthAccessMode: 'public-path-override',
+    });
   });
 });

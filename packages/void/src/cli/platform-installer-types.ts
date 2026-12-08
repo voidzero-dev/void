@@ -467,6 +467,7 @@ export type InterruptedWorkerCutover = Readonly<{
 export type PlatformHealthCheckContext = Readonly<{
   accountName: string;
   accessProtected?: boolean;
+  publicPathOverrides?: boolean;
   workers: ReadonlyArray<string>;
   resumeCommand?: string;
   emailGatewayUrl?: string;

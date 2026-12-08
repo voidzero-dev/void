@@ -1,19 +1,46 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { normalizeApplicationDomain, PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
+import {
+  formatManualPublicPathOverrideInstructions,
+  normalizeApplicationDomain,
+  PLATFORM_HEALTH_HOSTNAME_LABEL,
+} from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import type { PlatformHealthCheckContext } from './platform-installer-types.ts';
 
+function blockedHealthHostname(url: string): string | null {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
 export class PlatformAccessBlockedError extends Error {
   constructor(url: string, context?: PlatformHealthCheckContext) {
+    const hostname = blockedHealthHostname(url);
     super(
       context?.accessProtected
         ? [
             'platform: Cloudflare Access blocked a protected platform health check (Default-Deny, error 1050).',
             `Blocked URL: ${url}`,
             'Keep employee Access protection and account-wide Default-Deny enabled.',
-            'The reserved dispatch /health endpoint uses a path-only Access exception and still requires Void’s private probe token.',
-            'Resume to verify the health exceptions and saved installer credentials.',
-            ...(context.resumeCommand ? [`Resume: ${context.resumeCommand}`] : []),
+            ...(context.publicPathOverrides
+              ? [
+                  'The reserved dispatch /health endpoint uses a Cloudflare Access public path override and still requires Void’s private probe token.',
+                  ...(hostname
+                    ? [
+                        formatManualPublicPathOverrideInstructions(hostname, {
+                          accountName: context.accountName,
+                          resumeCommand: context.resumeCommand,
+                        }),
+                      ]
+                    : []),
+                ]
+              : [
+                  'The reserved dispatch /health endpoint uses a path-only Access exception and still requires Void’s private probe token.',
+                  'Resume to verify the health exceptions and saved installer credentials.',
+                  ...(context.resumeCommand ? [`Resume: ${context.resumeCommand}`] : []),
+                ]),
             'https://void.cloud/guide/platform/installation/maintenance#cloudflare-access',
           ].join('\n')
         : [

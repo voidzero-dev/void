@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   bypassPolicy,
+  protectedWildcardApplication,
   reusablePolicyReferences,
   ZeroTrustCloudflareClient,
+  ZeroTrustPublicPathOverrideUnsupportedError,
 } from '../../src/zero-trust/cloudflare.ts';
 
 function envelope(result: unknown, status = 200): Response {
@@ -192,6 +194,7 @@ describe('ZeroTrustCloudflareClient', () => {
 
     await expect(client.getOrganization()).resolves.toEqual({
       teamDomain: 'https://company.cloudflareaccess.com',
+      defaultDeny: false,
     });
     expect(requests).toEqual([
       'https://api.cloudflare.com/client/v4/accounts/account-1/access/organizations',
@@ -202,7 +205,10 @@ describe('ZeroTrustCloudflareClient', () => {
     const fetcher = vi.fn(async (input: string | URL | Request) => {
       const path = new URL(input.toString()).pathname;
       if (path.endsWith('/organizations')) {
-        return envelope({ auth_domain: 'company.cloudflareaccess.com' });
+        return envelope({
+          auth_domain: 'company.cloudflareaccess.com',
+          deny_unmatched_requests: true,
+        });
       }
       if (path.endsWith('/identity_providers/idp-1')) {
         return envelope({ id: 'idp-1' });
@@ -220,7 +226,7 @@ describe('ZeroTrustCloudflareClient', () => {
 
     await expect(
       client.validateSelection({ identityProviderIds: ['idp-1'], policyIds: ['policy-1'] }),
-    ).resolves.toEqual({ teamDomain: 'https://company.cloudflareaccess.com' });
+    ).resolves.toEqual({ teamDomain: 'https://company.cloudflareaccess.com', defaultDeny: true });
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
@@ -754,5 +760,154 @@ describe('ZeroTrustCloudflareClient', () => {
     ).rejects.toThrow('cannot read a complete inventory');
     expect(fetcher).toHaveBeenCalledTimes(21);
     expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+  });
+
+  describe('public path overrides', () => {
+    const overrideSpec = protectedWildcardApplication({
+      name: 'void-inst-project-zero-trust',
+      wildcardDestinations: ['*.apps.example.com'],
+      allowedIdentityProviderIds: ['idp-1'],
+      policyIds: ['policy-1'],
+      healthOverrideHostname: 'void-platform-health.apps.example.com',
+    });
+
+    it('writes destinations[].overrides and verifies persistence via fresh GET read-back', async () => {
+      const { applications, client, fetcher } = applicationFixture();
+      const managed = await client.ensureApplication(overrideSpec);
+      expect(managed.destinations).toEqual([
+        '*.apps.example.com',
+        'void-platform-health.apps.example.com',
+      ]);
+      const calls = fetcher.mock.calls.map(([input, init]) => [
+        init?.method ?? 'GET',
+        new URL(String(input)).pathname.split('/access/')[1],
+      ]);
+      // Must perform a fresh GET after POST to verify Cloudflare did not strip overrides.
+      expect(calls).toEqual([
+        ['GET', 'apps'],
+        ['POST', 'apps'],
+        ['GET', `apps/${managed.id}`],
+      ]);
+      const saved = applications.get(managed.id);
+      expect(saved?.destinations).toEqual([
+        { type: 'public', uri: '*.apps.example.com' },
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ]);
+      await expect(client.inspectApplication(managed, overrideSpec)).resolves.toEqual({
+        present: true,
+        drifted: false,
+      });
+
+      // Stripping or widening the override on Cloudflare must report drift.
+      applications.set(managed.id, {
+        ...saved,
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health*' }],
+          },
+        ],
+      });
+      await expect(client.inspectApplication(managed, overrideSpec)).resolves.toEqual({
+        present: true,
+        drifted: true,
+      });
+    });
+
+    it('fails closed with manual instructions when Cloudflare silently strips overrides on read-back', async () => {
+      const stored = new Map<string, Record<string, unknown>>();
+      const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/apps') && !init?.method) {
+          return envelope([...stored.values()]);
+        }
+        if (url.pathname.endsWith('/apps') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          const created = { ...body, id: 'app-stripped', aud: 'aud-1' };
+          // Simulate an account that echoes POST or omits overrides on GET read-back.
+          stored.set('app-stripped', {
+            ...created,
+            destinations: (body.destinations as Array<Record<string, unknown>>).map(({ uri }) => ({
+              type: 'public',
+              uri,
+            })),
+          });
+          return envelope(created);
+        }
+        if (url.pathname.endsWith('/apps/app-stripped') && !init?.method) {
+          return envelope(stored.get('app-stripped'));
+        }
+        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
+      });
+      const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+      const error = await client.ensureApplication(overrideSpec).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
+      expect(String(error)).toContain('did not retain the public path override');
+      expect(String(error)).toContain('Manage public paths');
+    });
+
+    it('fails closed with manual instructions when Cloudflare rejects overrides with HTTP 400', async () => {
+      const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/apps') && !init?.method) {
+          return envelope([]);
+        }
+        if (url.pathname.endsWith('/apps') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              errors: [
+                {
+                  code: 12_130,
+                  message: 'access.api.error.invalid_request: overrides not enabled',
+                },
+              ],
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
+      });
+      const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+
+      const error = await client.ensureApplication(overrideSpec).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
+      expect(String(error)).toContain('rejected the public path override');
+      expect(String(error)).toContain('Manage public paths');
+    });
+
+    it('probes dispatch /health with X-Void-Platform-Probe and redirect: manual', async () => {
+      const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        expect(String(input)).toBe('https://void-platform-health.apps.example.com/health');
+        expect(init?.redirect).toBe('manual');
+        expect(new Headers(init?.headers).get('X-Void-Platform-Probe')).toBe('probe-secret');
+        return Response.json({ ok: true, installationId: 'inst-1' });
+      });
+      const client = new ZeroTrustCloudflareClient('account-1', 'secret', fetcher);
+      await expect(
+        client.probeDispatchHealth(
+          'void-platform-health.apps.example.com',
+          'probe-secret',
+          'inst-1',
+        ),
+      ).resolves.toBeUndefined();
+
+      const blocked = vi.fn(async () => new Response(null, { status: 302 }));
+      const blockedClient = new ZeroTrustCloudflareClient('account-1', 'secret', blocked);
+      await expect(
+        blockedClient.probeDispatchHealth(
+          'void-platform-health.apps.example.com',
+          'probe-secret',
+          'inst-1',
+        ),
+      ).rejects.toThrow('HTTP 302');
+    });
   });
 });

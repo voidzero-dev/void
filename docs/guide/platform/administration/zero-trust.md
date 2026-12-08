@@ -40,7 +40,16 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
 
 - `--existing-projects protected|public` decides what happens to the projects that already exist. It is required when you enable Zero Trust.
 - `--protect-new-projects` protects projects created from now on. Omit it to make new projects public.
+- `--protected-projects-only` requires every project on the installation to stay protected and prevents making individual projects public. Use `--allow-public-projects` on a later `configure` run to allow public projects again.
 - Use `--plan` instead of `--yes` to check the change without applying it.
+
+Set `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` when running `configure` or `reconcile` to use a Cloudflare Access public path override on `/health` instead of a separate `Bypass → Everyone` health-check application. Once enabled, the installation retains override mode across subsequent reconciliations and domain updates. To migrate an existing installation from a Void-owned legacy Bypass health application, upgrade the runtime first and run:
+
+```sh
+VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1 void platform zero-trust reconcile --yes
+```
+
+Void writes and verifies the exact `/health` override on the shared application before retiring a Void-owned legacy Bypass application. Externally owned Bypass applications are left untouched for you to remove after confirming health checks pass. If the account does not support public path overrides, Void stops without removing existing protection and prints the manual Cloudflare dashboard steps (**Access controls → Applications → Edit → Destinations → Public path overrides → Manage public paths**).
 
 To change the identity providers, policies, token, or new-project default later, run the same command without `--existing-projects`. Existing projects keep their protection; use the project overrides below to change one project.
 
@@ -131,29 +140,33 @@ If a project must accept such requests:
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                             |
-| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                              |
-| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode           |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                        |
-| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                   |
-| Health check exception      | `void-platform-health.<your domain>/health`                               | A Bypass policy for Everyone, named `Void platform health check`         | Once, while Zero Trust is enabled on an installation with a domain |
+| Application                 | Covers                                                                                                                                                                  | Policy                                                                   | Exists                                                             |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Shared project application  | `*.<your domain>`, this installation's `workers.dev` testing URLs, and (with public path overrides enabled) an exact `/health` override on the dispatch health hostname | Your selected policies and identity providers                            | Once for protected-app configurations                              |
+| Public app management check | A reserved dispatch check destination (with an exact `/health` override when public path overrides are enabled)                                                         | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode           |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL                                                                                               | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                        |
+| Custom domain application   | All managed custom domains of one project                                                                                                                               | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                   |
+| Health check exception      | `void-platform-health.<your domain>/health`                                                                                                                             | A Bypass policy for Everyone, named `Void platform health check`         | Once on legacy installations without public path overrides enabled |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
 between public and protected access.
 
-If the installer already configured the same health-check exception, Zero Trust
-reuses it. Disabling project Zero Trust leaves that existing exception in place
-so platform health checks continue to work.
+When public path overrides are enabled (`VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1`),
+Void does not create a separate health-check application: the exact `/health`
+override lives on the shared project application (or the public app management
+check in public-only mode). On legacy installations that still use a separate
+health-check exception, Zero Trust reuses an installer-created exception and
+disabling project Zero Trust leaves that existing exception in place so platform
+health checks continue to work.
 
 The number of applications Void needs is:
 
 ```text
-1 + health-check applications + public projects + projects with managed custom domains
+1 + legacy health-check applications (0 with public path overrides) + public projects + projects with managed custom domains
 ```
 
-The first application is the shared company policy or the public-app management check. Count a health exception once, including when it is shared with the installer. For example, 40 projects with one health exception, 10 public projects, and 5 projects with managed custom domains need 1 + 1 + 10 + 5 = 17 applications. Void stops with an error when the account has more than 500 Access applications.
+The first application is the shared company policy or the public-app management check. With public path overrides enabled, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 0 + 10 + 5 = 16 applications (or 17 with a legacy health-check exception). Void stops with an error when the account has more than 500 Access applications.
 
 #### Recognizing Void's Applications
 

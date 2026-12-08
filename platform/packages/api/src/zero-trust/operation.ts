@@ -27,13 +27,14 @@ import {
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import {
   ZeroTrustCloudflareError,
-  reusablePolicyReferences,
+  protectedWildcardApplication,
   publicAppManagementApplication,
 } from './cloudflare.ts';
 import {
   readZeroTrustConfigurationStrict,
   replaceZeroTrustConfiguration,
   writeZeroTrustConfiguration,
+  zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustOperation } from './configuration.ts';
@@ -122,6 +123,7 @@ export async function claimConfiguration(
     current: ZeroTrustConfiguration | null,
     owner: string,
     startedAt: string,
+    tx: DbOrTx,
   ) => ZeroTrustConfiguration | Promise<ZeroTrustConfiguration>,
   options?: Readonly<{
     /**
@@ -141,7 +143,12 @@ export async function claimConfiguration(
     if (options?.refuseWhileGateOn && current?.operation?.kind !== 'disable') {
       await assertPublicGateOff(tx, options.refuseWhileGateOn);
     }
-    const configuration = await claim(current, crypto.randomUUID(), await operationStartedAt(tx));
+    const configuration = await claim(
+      current,
+      crypto.randomUUID(),
+      await operationStartedAt(tx),
+      tx,
+    );
     await writeZeroTrustConfiguration(tx, configuration);
     return configuration;
   });
@@ -506,8 +513,12 @@ export async function runConfigureOperation(
       }
 
       if (operation.phase === 'wildcard') {
-        const healthHostname = platformHealthHostname(readPlatformApplication(env));
-        if (healthHostname && !configuration.healthApplicationName) {
+        const application = readPlatformApplication(env);
+        const overrideMode = configuration.healthAccessMode === 'public-path-override';
+        const healthHostname = overrideMode
+          ? zeroTrustHealthHostname(application, env.DISPATCH_WORKER_NAME)
+          : platformHealthHostname(application);
+        if (!overrideMode && healthHostname && !configuration.healthApplicationName) {
           // Configurations saved before the health exception existed lack its
           // name. Commit it before any create so a lost response is recoverable.
           configuration = await patchConfiguration(db, configuration, {
@@ -517,6 +528,64 @@ export async function runConfigureOperation(
         }
         const name = configuration.wildcardApplicationName;
         configuration = await withZeroTrustOperationLock(db, configuration, async (lockedDb) => {
+          const guardDestination = configuration.publicAccessGuardDestination;
+          if (configuration.publicAccess && !guardDestination) {
+            throw new ZeroTrustUnavailableError('Public app management destination is missing.');
+          }
+          if (overrideMode) {
+            // Write and read-back verify the `/health` public path override on the parent
+            // application BEFORE retiring any Void-owned legacy Bypass health application.
+            const wildcard = await client.ensureApplication(
+              configuration.publicAccess && guardDestination
+                ? publicAppManagementApplication(name, guardDestination, healthHostname)
+                : protectedWildcardApplication({
+                    name,
+                    wildcardDestinations: zeroTrustWildcardDestinations(application),
+                    allowedIdentityProviderIds: configuration.identityProviderIds,
+                    policyIds: configuration.policyIds,
+                    healthOverrideHostname: healthHostname,
+                  }),
+              { id: configuration.wildcardApplication?.id, name },
+            );
+            let nextHealthApplication = configuration.healthApplication;
+            let nextHealthApplicationName = configuration.healthApplicationName;
+            const existingHealthApplication = configuration.healthApplication;
+            if (
+              existingHealthApplication &&
+              existingHealthApplication.name !== configuration.healthApplicationName
+            ) {
+              // Never modify or delete an operator-owned legacy Bypass application.
+              const stillPresent = await client.applicationExists(existingHealthApplication.id);
+              if (!stillPresent) {
+                nextHealthApplication = null;
+                nextHealthApplicationName = null;
+              }
+            } else if (existingHealthApplication || configuration.healthApplicationName) {
+              const retiringLiveLegacy = existingHealthApplication !== null;
+              await client.deleteApplication(
+                existingHealthApplication?.id,
+                configuration.healthApplicationName,
+              );
+              nextHealthApplication = null;
+              nextHealthApplicationName = null;
+              // While the legacy Bypass app existed it could win Access precedence.
+              // Re-probe after retiring it to prove the override works on its own.
+              if (retiringLiveLegacy && healthHostname && env.PLATFORM_HEALTH_PROBE_TOKEN) {
+                await client.probeDispatchHealth(
+                  healthHostname,
+                  env.PLATFORM_HEALTH_PROBE_TOKEN,
+                  env.PLATFORM_INSTALLATION_ID,
+                );
+              }
+            }
+            return advanceOperation(lockedDb, configuration, 'projects', {
+              enabled: true,
+              wildcardApplication: wildcard,
+              healthApplication: nextHealthApplication,
+              healthApplicationName: nextHealthApplicationName,
+              lastError: null,
+            });
+          }
           // Health probes reach dispatch through this bypass of `/health` on
           // the health hostname. It exists before the wildcard covers that
           // hostname, and dispatch never routes that path to a project.
@@ -528,19 +597,15 @@ export async function runConfigureOperation(
                   configuration.healthApplication,
                 )
               : configuration.healthApplication;
-          const guardDestination = configuration.publicAccessGuardDestination;
-          if (configuration.publicAccess && !guardDestination) {
-            throw new ZeroTrustUnavailableError('Public app management destination is missing.');
-          }
           const wildcard = await client.ensureApplication(
             configuration.publicAccess && guardDestination
               ? publicAppManagementApplication(name, guardDestination)
-              : {
+              : protectedWildcardApplication({
                   name,
-                  destinations: zeroTrustWildcardDestinations(readPlatformApplication(env)),
+                  wildcardDestinations: zeroTrustWildcardDestinations(application),
                   allowedIdentityProviderIds: configuration.identityProviderIds,
-                  policies: reusablePolicyReferences(configuration.policyIds),
-                },
+                  policyIds: configuration.policyIds,
+                }),
             { id: configuration.wildcardApplication?.id, name },
           );
           return advanceOperation(lockedDb, configuration, 'projects', {

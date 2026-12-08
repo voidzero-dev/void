@@ -19,6 +19,7 @@ void platform install [options] [--yes]
 | `--access-protection`                     | Protect the platform UI and APIs with Cloudflare Access                                 |
 | `--no-access-protection`                  | Skip Cloudflare Access protection                                                       |
 | `--app-access <public\|platform\|custom>` | Public apps, the platform's Access policy, or separately selected app policies          |
+| `--protected-projects-only`               | Require Cloudflare Access protection for every project and forbid public apps           |
 | `--hyperdrive <create\|id>`               | Create Hyperdrive or use the specified existing configuration                           |
 | `--application-domain <domain>`           | Base domain for deployed apps                                                           |
 | `--workers-dev`                           | Explicit testing mode; add an application domain later                                  |

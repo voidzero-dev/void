@@ -1,5 +1,9 @@
-import type { PlatformApplication } from '@void/platform';
-import { platformProjectIngressPrefix, readPlatformApplication } from '@void/platform';
+import type { PlatformAccessHealthMode, PlatformApplication } from '@void/platform';
+import {
+  platformHealthHostname,
+  platformProjectIngressPrefix,
+  readPlatformApplication,
+} from '@void/platform';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
@@ -31,6 +35,9 @@ export type ZeroTrustOperation = Readonly<{
 }>;
 
 export type ZeroTrustConfiguration = Readonly<{
+  protectedProjectsOnly?: true;
+  /** When set, dispatch `/health` uses an exact-host public path override on the parent app instead of a Bypass app. */
+  healthAccessMode?: PlatformAccessHealthMode;
   publicAccess?: true;
   /** Public-only setups reserve a dispatch check path; the shared application never bypasses a wildcard. */
   publicAccessGuardDestination?: string;
@@ -76,6 +83,8 @@ export function zeroTrustConfigurationStatus(
 }
 
 export type ZeroTrustConfigureInput = Readonly<{
+  protectedProjectsOnly?: boolean;
+  healthAccessMode?: PlatformAccessHealthMode;
   /** Installer-only public rules for accounts with Default-Deny. */
   publicAccess?: true;
   managePublicCustomDomains?: true;
@@ -283,6 +292,11 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
   }
   if (
     (input.publicAccess !== undefined && input.publicAccess !== true) ||
+    (input.protectedProjectsOnly !== undefined &&
+      (input.protectedProjectsOnly !== true ||
+        !input.protectNewProjects ||
+        !!input.publicAccess)) ||
+    (input.healthAccessMode !== undefined && input.healthAccessMode !== 'public-path-override') ||
     (input.managePublicCustomDomains !== undefined && input.managePublicCustomDomains !== true) ||
     (input.publicAccess && input.protectNewProjects)
   ) {
@@ -350,6 +364,10 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
     version: 1,
     revision,
     enabled: input.enabled,
+    ...(input.protectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
+    ...(input.healthAccessMode === 'public-path-override'
+      ? { healthAccessMode: 'public-path-override' as const }
+      : {}),
     protectNewProjects: input.protectNewProjects,
     accountId: requiredText(input.accountId, 'Cloudflare account id', 128),
     teamDomain,
@@ -388,6 +406,15 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
   if (typeof value.protectNewProjects !== 'boolean') {
     throw new ZeroTrustConfigurationError('protectNewProjects must be a boolean');
   }
+  if (
+    value.protectedProjectsOnly !== undefined &&
+    typeof value.protectedProjectsOnly !== 'boolean'
+  ) {
+    throw new ZeroTrustConfigurationError('protectedProjectsOnly must be a boolean');
+  }
+  if (value.healthAccessMode !== undefined && value.healthAccessMode !== 'public-path-override') {
+    throw new ZeroTrustConfigurationError('healthAccessMode must be public-path-override');
+  }
   const existingProjects = value.existingProjects ?? undefined;
   if (
     existingProjects !== undefined &&
@@ -409,6 +436,12 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
     ),
     policyIds: ids(value.policyIds, 'policies', value.publicAccess === true ? 0 : 1),
     protectNewProjects: value.protectNewProjects,
+    ...(typeof value.protectedProjectsOnly === 'boolean'
+      ? { protectedProjectsOnly: value.protectedProjectsOnly }
+      : {}),
+    ...(value.healthAccessMode === 'public-path-override'
+      ? { healthAccessMode: 'public-path-override' as const }
+      : {}),
     ...(existingProjects ? { existingProjects } : {}),
   };
 }
@@ -465,6 +498,19 @@ export function zeroTrustWildcardDestinations(
         : []),
     ]),
   ];
+}
+
+/** Exact dispatch health hostname for either custom-domain or workers.dev-only installations. */
+export function zeroTrustHealthHostname(
+  application: PlatformApplication,
+  dispatchWorkerName?: string | null,
+): string | null {
+  return (
+    platformHealthHostname(application) ??
+    (application.workersDev && dispatchWorkerName
+      ? `${dispatchWorkerName}.${application.workersDev.subdomain}.workers.dev`
+      : null)
+  );
 }
 
 export function redactedZeroTrustConfiguration(configuration: ZeroTrustConfiguration | null) {

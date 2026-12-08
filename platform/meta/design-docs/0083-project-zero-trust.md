@@ -28,18 +28,35 @@ a pre-existing application). When a recorded ID is gone, the single application
 holding its name is Void's own replacement and is adopted:
 
 - one wildcard application for the project domain and workers.dev project
-  origins (limited to the installation's ingress prefix);
-- one exact-host bypass per public project;
+  origins (limited to the installation's ingress prefix); when
+  `healthAccessMode: 'public-path-override'` is enabled
+  (`VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1`), this application (or the
+  `publicAccess` Deny → Everyone management application) also carries an exact
+  `destinations[].overrides` entry (`{ behavior: 'public', path_pattern: '/health' }`)
+  on the reserved dispatch health hostname (`void-platform-health.<domain>` or
+  `<dispatch-worker>.<subdomain>.workers.dev`);
+- one exact-host bypass per public project (zero when `protectedProjectsOnly` is
+  enabled);
 - one exact application per protected project with custom domains (at most
   100 domains);
-- with a zone, one host-and-path bypass for the health probe path
+- in legacy mode (`healthAccessMode !== 'public-path-override'`), with a zone,
+  one host-and-path bypass for the health probe path
   `void-platform-health.<domain>/health` (`healthApplicationName`,
   `healthApplication`).
 
-Footprint: 1 + (1 with a zone) + public projects + protected projects with
-custom domains, against the account's Access application limit (500 by
-default; Cloudflare can raise it). Void reads up to 20,000 applications in
-pages of 1000. If the inventory is larger, reconciliation stops before making changes.
+Footprint: 1 + (0 with public path overrides, or 1 with a zone in legacy mode) +
+public projects + protected projects with custom domains, against the account's
+Access application limit (500 by default; Cloudflare can raise it). Void reads
+up to 20,000 applications in pages of 1000. If the inventory is larger,
+reconciliation stops before making changes.
+
+When `healthAccessMode` is `'public-path-override'`, Void verifies override
+persistence with a fresh `GET /access/apps/<id>` read-back after every create or
+update, fails closed with manual dashboard instructions if the account rejects
+or silently strips overrides, and retires a proven Void-owned legacy Bypass
+health application only after the override is verified, followed by a live
+dispatch `/health` probe with `X-Void-Platform-Probe` before clearing the legacy
+record. Externally owned legacy Bypass applications are never edited or deleted.
 
 Health probes (admin system health, installer verification, domain
 activation) send the probe token to `/health` on the health hostname. Access

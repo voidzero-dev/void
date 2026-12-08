@@ -78,6 +78,7 @@ export type PlatformArgs =
       loginMethods?: Array<PlatformLoginKind>;
       accessProtection?: boolean;
       appAccess?: PlatformAppAccess;
+      protectedProjectsOnly?: true;
       hyperdrive?: string;
       noControlPlaneDomain?: true;
       dedicatedZoneSpecified?: true;
@@ -430,6 +431,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     let workersDev = false;
     let customDomains = false;
     let securityAudits = false;
+    let protectedProjectsOnly = false;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
       if (valueFlags.has(arg)) {
@@ -460,6 +462,8 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
         customDomains = true;
       } else if (arg === '--security-audits') {
         securityAudits = true;
+      } else if (arg === '--protected-projects-only') {
+        protectedProjectsOnly = true;
       } else {
         throw new Error(`platform: Unexpected argument '${arg}'.`);
       }
@@ -483,6 +487,11 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     const appAccess = values.get('--app-access');
     if (appAccess !== undefined && !['public', 'platform', 'custom'].includes(appAccess)) {
       throw new Error('platform: --app-access accepts public, platform, or custom.');
+    }
+    if (protectedProjectsOnly && appAccess === 'public') {
+      throw new Error(
+        'platform: --protected-projects-only cannot be combined with --app-access public.',
+      );
     }
     const runtimeLogsInput = values.get('--runtime-logs');
     const runtimeLogs =
@@ -529,6 +538,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
         : {}),
       ...(accessProtection !== undefined ? { accessProtection } : {}),
       ...(appAccess !== undefined ? { appAccess: appAccess as PlatformAppAccess } : {}),
+      ...(protectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
       ...(workersDev ? { workersDev: true } : {}),
       ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
       ...(storageLocation !== undefined ? { storageLocation } : {}),

@@ -120,6 +120,10 @@ export class PlatformAccessClient {
   create(suffix: string, body: ObjectValue): Promise<unknown> {
     return this.client.request(this.path(suffix), { method: 'POST', body: JSON.stringify(body) });
   }
+  // oxlint-disable-next-line quality/no-unknown-returns -- Deletion responses vary across endpoints.
+  delete(suffix: string): Promise<unknown> {
+    return this.client.request(this.path(suffix), { method: 'DELETE' });
+  }
   async list(suffix: string): Promise<Array<ObjectValue>> {
     const result: Array<ObjectValue> = [];
     for (let page = 1; page <= 100; page++) {

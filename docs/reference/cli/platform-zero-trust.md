@@ -16,6 +16,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <id[,id...]> \
   [--existing-projects <protected|public>] \
   [--protect-new-projects] \
+  [--protected-projects-only | --allow-public-projects] \
   --token-stdin \
   --yes
 void platform zero-trust reconcile
@@ -47,7 +48,12 @@ Mutations support `--plan`, `--yes`, and `--timeout`; use `--plan` instead of
 `--yes` to inspect this change without applying it. The Access management token
 is accepted only on standard input. Zero Trust uses the Cloudflare account that
 hosts the platform. Omit `--protect-new-projects` to make new projects public
-by default. `--existing-projects` is required when you enable Zero Trust and
+by default. Pass `--protected-projects-only` to require every project to stay
+protected and forbid making individual projects public (or `--allow-public-projects`
+on a later `configure` run to re-enable public projects). Set
+`VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` on `configure` or `reconcile` to
+use a Cloudflare Access public path override on `/health` instead of a separate
+Bypass health-check application. `--existing-projects` is required when you enable Zero Trust and
 rejected once it is enabled; later configuration changes keep each project's
 protection. `status` reports saved state; `--check` also compares it with
 Cloudflare Access. Large changes run in steps: `configure`, `reconcile`, and

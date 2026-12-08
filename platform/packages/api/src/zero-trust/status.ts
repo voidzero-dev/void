@@ -4,11 +4,12 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectZeroTrust } from '../schema.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
-import { publicAppManagementApplication, reusablePolicyReferences } from './cloudflare.ts';
+import { protectedWildcardApplication, publicAppManagementApplication } from './cloudflare.ts';
 import {
   ZeroTrustConfigurationError,
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
+  zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration } from './configuration.ts';
@@ -63,7 +64,7 @@ export async function zeroTrustStatus(
   }
   const checked =
     !!options.check && !!configuration?.enabled && !!configuration.wildcardApplication;
-  let live: { present: boolean; drifted: boolean } | null = null;
+  let live: { present: boolean; drifted: boolean; defaultDeny?: boolean } | null = null;
   if (checked && configuration?.wildcardApplication) {
     try {
       env = await resolveZeroTrustApplicationEnvironment(env, db, configuration);
@@ -78,19 +79,37 @@ export async function zeroTrustStatus(
       if (configuration.publicAccess && !guardDestination) {
         throw new ZeroTrustConfigurationError('Public app management destination is missing.');
       }
-      live = await client.inspectApplication(
+      const application = readPlatformApplication(env);
+      const overrideMode = configuration.healthAccessMode === 'public-path-override';
+      const healthHostname = overrideMode
+        ? zeroTrustHealthHostname(application, env.DISPATCH_WORKER_NAME)
+        : platformHealthHostname(application);
+      const inspected = await client.inspectApplication(
         configuration.wildcardApplication,
         configuration.publicAccess && guardDestination
-          ? publicAppManagementApplication(configuration.wildcardApplicationName, guardDestination)
-          : {
+          ? publicAppManagementApplication(
+              configuration.wildcardApplicationName,
+              guardDestination,
+              overrideMode ? healthHostname : null,
+            )
+          : protectedWildcardApplication({
               name: configuration.wildcardApplicationName,
-              destinations: zeroTrustWildcardDestinations(readPlatformApplication(env)),
+              wildcardDestinations: zeroTrustWildcardDestinations(application),
               allowedIdentityProviderIds: configuration.identityProviderIds,
-              policies: reusablePolicyReferences(configuration.policyIds),
-            },
+              policyIds: configuration.policyIds,
+              healthOverrideHostname: overrideMode ? healthHostname : null,
+            }),
       );
-      const healthHostname = platformHealthHostname(readPlatformApplication(env));
-      if (healthHostname) {
+      live = { ...inspected, defaultDeny: selection.defaultDeny };
+      if (overrideMode) {
+        // A Void-owned legacy Bypass app still lingering after switching to public path overrides is drift.
+        if (
+          configuration.healthApplication &&
+          configuration.healthApplication.name === configuration.healthApplicationName
+        ) {
+          live = { ...live, drifted: true };
+        }
+      } else if (healthHostname) {
         // A missing health exception sends platform health probes to Access;
         // one that covers more than `/health` leaves project paths outside it.
         const health = configuration.healthApplication
@@ -101,6 +120,7 @@ export async function zeroTrustStatus(
             )
           : { present: false, drifted: true };
         live = {
+          ...live,
           present: live.present && health.present,
           drifted: live.drifted || health.drifted,
         };

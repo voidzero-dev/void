@@ -331,4 +331,121 @@ describe('protected platform health checks', () => {
     });
     expect(env.calls).toEqual([]);
   });
+
+  describe('public path overrides preview', () => {
+    it('defers health override creation to Project Zero Trust when managed appAccess is active', async () => {
+      vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+      const { env, input } = fixture();
+      const accessToken = 'managed-app-access-token';
+      input.checkpoint.appAccessSetupJson = JSON.stringify({
+        version: 1,
+        accountId: 'account',
+        mode: 'protected',
+        managed: true,
+        apiToken: accessToken,
+        identityProviderIds: ['company-idp'],
+        policyIds: ['employees'],
+        healthAccessMode: 'public-path-override',
+      });
+      const requests: Array<string> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+          requests.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
+          return Response.json({ success: true, result: [] });
+        }),
+      );
+
+      await ensurePlatformAccessHealthChecks(input);
+      expect(requests).toEqual(['GET /client/v4/accounts/account/access/apps']);
+      expect(env.apps.size).toBe(0);
+      expect(input.checkpoint.accessHealthProvisioningJson).toBeUndefined();
+    });
+
+    it('verifies an external covering app override, retires CLI-owned legacy Bypass apps (including workers.dev), and re-probes', async () => {
+      // 1. Seed legacy CLI-owned Bypass apps for both workers.dev and custom domain.
+      const legacyWorkersDev = fixture(true);
+      await ensurePlatformAccessHealthChecks(legacyWorkersDev.input);
+      const { env, input } = fixture(false);
+      // Carry forward the workers.dev legacy Bypass app under a distinct ID so fixture(false)'s ID counter does not collide.
+      const workersDevState = JSON.parse(
+        legacyWorkersDev.input.checkpoint.accessHealthProvisioningJson,
+      ) as {
+        version: number;
+        resources: Record<string, { id?: string; name: string }>;
+      };
+      for (const entry of Object.values(workersDevState.resources)) {
+        const original = legacyWorkersDev.env.apps.get(entry.id!);
+        entry.id = 'legacy-workers-dev-app';
+        env.apps.set('legacy-workers-dev-app', { ...original, id: 'legacy-workers-dev-app' });
+      }
+      input.checkpoint.accessHealthProvisioningJson = JSON.stringify(workersDevState);
+      await ensurePlatformAccessHealthChecks(input);
+      expect(env.apps.size).toBe(2);
+
+      // 2. Add a covering app with exact /health public path override and enable preview mode.
+      vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+      env.apps.set('zt-parent', {
+        id: 'zt-parent',
+        name: 'void-team-project-zero-trust',
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ],
+        policies: [{ id: 'employees', precedence: 1 }],
+      });
+      const probed: Array<string> = [];
+      await ensurePlatformAccessHealthChecks({
+        ...input,
+        probeHealth: async (hostname) => {
+          probed.push(hostname);
+        },
+      });
+      expect(env.apps.size).toBe(1);
+      expect(env.apps.has('zt-parent')).toBe(true);
+      expect(probed).toEqual(['void-platform-health.apps.example.com']);
+      expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).toEqual({});
+    });
+
+    it('rejects a widened override on a covering app with manual Manage public paths instructions', async () => {
+      vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+      const { env, input } = fixture();
+      input.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'existing' });
+      env.apps.set('operator-app', {
+        id: 'operator-app',
+        name: 'Company Apps',
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health*' }],
+          },
+        ],
+        policies: [{ id: 'employees', precedence: 1 }],
+      });
+      await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
+        /only exact \/health[\s\S]*Manage public paths/,
+      );
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    });
+
+    it('stops with guidance and creates no Bypass app when no Project Zero Trust parent exists', async () => {
+      vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+      const { env, input } = fixture();
+      await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
+        /require a Project Zero Trust parent application[\s\S]*Existing Access protection was left unchanged/,
+      );
+      expect(env.apps.size).toBe(0);
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    });
+  });
 });

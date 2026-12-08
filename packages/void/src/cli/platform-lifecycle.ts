@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   createPlatformResourceNames,
+  isAccessPublicPathOverridesPreviewEnabled,
   normalizeApplicationDomain,
   normalizeInstallationSlug,
 } from '@void/platform';
@@ -10,7 +11,9 @@ import { confirm, isCancel, log, outro, password, select, text } from './interac
 import { Buffer } from './node-buffer.ts';
 import { printSuccess, cliCommandName, formatUrl, note, pc } from './output.ts';
 import {
+  detectAccountDefaultDeny,
   selectInstallationAppAccess,
+  selectInstallationProtectedProjectsOnly,
   prepareInstallationAppAccess,
 } from './platform-app-access.ts';
 import type { PlatformArgs } from './platform-args.ts';
@@ -767,11 +770,31 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       existing?.deployment.authentication,
       args,
     );
+    const previewPublicPathOverrides = isAccessPublicPathOverridesPreviewEnabled(process.env);
+    const detectedDefaultDeny =
+      !args.plan && !existing && process.stdin.isTTY
+        ? await detectAccountDefaultDeny({
+            accountId,
+            authentication: authenticationSelection,
+            client,
+            checkpoint,
+          })
+        : undefined;
     const appAccess = await selectInstallationAppAccess(
       authenticationSelection,
       existing?.deployment,
       args.appAccess,
     );
+    const protectedProjectsOnlySelection = await selectInstallationProtectedProjectsOnly({
+      appAccess,
+      authentication: authenticationSelection,
+      flag: args.protectedProjectsOnly,
+      defaultDeny: detectedDefaultDeny,
+      previewPublicPathOverrides,
+      recorded: !!existing,
+      checkpoint,
+    });
+    const protectedProjectsOnly = protectedProjectsOnlySelection.value;
     while (
       !existing &&
       process.stdin.isTTY &&
@@ -795,6 +818,16 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     if (appAccess && runtime.manifest.appAccessSetup !== 1) {
       throw new Error(
         'platform: This runtime does not support guided app access. Use the current packaged runtime.',
+      );
+    }
+    if (protectedProjectsOnly && runtime.manifest.protectedProjectsOnly !== 1) {
+      throw new Error(
+        'platform: This runtime does not support --protected-projects-only. Use the current packaged runtime.',
+      );
+    }
+    if (previewPublicPathOverrides && runtime.manifest.accessPublicPathOverrides !== 1) {
+      throw new Error(
+        'platform: This runtime does not support Cloudflare Access public path overrides. Use the current packaged runtime.',
       );
     }
     const planInput = {
@@ -849,6 +882,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       workersDev,
       authConfig: args.authConfig,
       appAccess,
+      ...(protectedProjectsOnly ? { protectedProjectsOnly: true } : {}),
       authentication: authenticationSelection.authentication,
       hyperdrive:
         !existing || isPlatformSetupDraft(existing) || (externalHyperdrive && !recordedHyperdrive)
@@ -1437,6 +1471,10 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
                 managementToken:
                   values.managementApiToken ||
                   (operatorCredential.source !== 'oauth' ? operatorCredential.token : undefined),
+                protectedProjectsOnly,
+                protectedProjectsOnlyDecided: protectedProjectsOnlySelection.decided,
+                supportsProtectedProjectsOnly: runtime.manifest.protectedProjectsOnly === 1,
+                previewPublicPathOverrides,
                 checkpoint: values,
                 save: saveAuthenticationValues,
               });

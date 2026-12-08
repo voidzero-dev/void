@@ -75,6 +75,10 @@ export function platformAccessFixture(): {
         result = (app.policies as Array<RecordValue>).map((entry, index) =>
           entry.id === 'employees' ? policy : { id: `inline-${index}`, ...entry },
         );
+      } else if (target.startsWith('apps/') && method === 'DELETE') {
+        const id = target.slice(5);
+        apps.delete(id);
+        result = { id };
       } else if (target.startsWith('apps/')) {
         const app = structuredClone(apps.get(target.slice(5)));
         if (!app) {

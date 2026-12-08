@@ -397,4 +397,38 @@ describe('Zero Trust domain activation', () => {
     expect(published).toMatchObject({ workerName: 'user-surface-domain', projectId: project.id });
     expect(published.zeroTrust).toBeUndefined();
   });
+
+  it('echoes protectedProjectsOnly and healthAccessMode on dry-run configure/reconcile previews', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const configurePreview = await operator('/zero-trust/configure', {
+      method: 'POST',
+      body: JSON.stringify({
+        dryRun: true,
+        ...input,
+        existingProjects: 'protected',
+        protectedProjectsOnly: true,
+        healthAccessMode: 'public-path-override',
+      }),
+    });
+    expect(configurePreview.status).toBe(200);
+    expect(await configurePreview.json()).toMatchObject({
+      dryRun: true,
+      protectedProjectsOnly: true,
+      healthAccessMode: 'public-path-override',
+    });
+
+    const reconcilePreview = await operator('/zero-trust/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({
+        dryRun: true,
+        healthAccessMode: 'public-path-override',
+      }),
+    });
+    expect(reconcilePreview.status).toBe(200);
+    expect(await reconcilePreview.json()).toMatchObject({
+      dryRun: true,
+      healthAccessMode: 'public-path-override',
+    });
+  });
 });

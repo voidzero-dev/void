@@ -552,6 +552,11 @@ const HELP_TREE = {
               'Choose public apps, reuse platform Access, or select separate app policies',
           },
           {
+            command: '--protected-projects-only',
+            description:
+              'Require Cloudflare Access protection for every project and forbid public apps',
+          },
+          {
             command: '--hyperdrive <create|id>',
             description: 'Create Hyperdrive or use the specified existing configuration',
           },

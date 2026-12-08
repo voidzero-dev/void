@@ -56,6 +56,8 @@ The installer asks **Who should be able to access deployed apps?**
 
 New projects inherit the access policy you select.
 
+When Cloudflare Access Default-Deny is enabled on the account (or when `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1` is set), the installer also asks whether individual projects may be made public later. Choose **No — require every project to stay protected** (or pass `--protected-projects-only`) to forbid making any project public on the installation.
+
 App protection uses the account hosting your platform. If platform login or
 protection uses another account, select equivalent identity providers and policies
 in the hosting account when prompted. Use the app domain’s apex or a workers.dev
@@ -69,7 +71,7 @@ apps and domain changes. The installer asks before retaining a setup-only token 
 that purpose, or guides you to create a dedicated token. Public apps without
 Default-Deny need no ongoing Access-management credential.
 
-For scripts, use `--app-access public|platform|custom`. Supply
+For scripts, use `--app-access public|platform|custom`, optionally with `--protected-projects-only` (for `platform` or `custom`). Supply
 `VOID_PLATFORM_APP_ACCESS_TOKEN` when app rules are needed, or add an `appAccess`
 section to your `--auth-config` file:
 
@@ -77,6 +79,7 @@ section to your `--auth-config` file:
 {
   "appAccess": {
     "mode": "custom",
+    "protectedProjectsOnly": true,
     "identityProviderIds": ["hosting-account-identity-provider-id"],
     "policyIds": ["hosting-account-company-policy-id"],
     "tokenEnv": "APP_ACCESS_API_TOKEN"

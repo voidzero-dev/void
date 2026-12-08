@@ -198,6 +198,7 @@ async function loadProjectZeroTrust(db: Db, projectId: string) {
     status: saved ? zeroTrustConfigurationStatus(saved) : null,
     operation: saved?.operation?.kind ?? null,
     available: projectZeroTrustAvailable(saved),
+    protectedProjectsOnly: !!saved?.protectedProjectsOnly,
     state: publicProjectZeroTrustState(row),
   };
 }
@@ -483,6 +484,7 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     identityProviderIds: [...(saved?.identityProviderIds ?? [])],
     policyIds: [...(saved?.policyIds ?? [])],
     protectNewProjects: saved?.protectNewProjects ?? null,
+    protectedProjectsOnly: saved?.protectedProjectsOnly === true,
     operation: saved?.operation
       ? {
           kind: saved.operation.kind,
@@ -492,7 +494,15 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
       : null,
     lastError: 'lastError' in status ? status.lastError : null,
     checked: 'checked' in status ? status.checked : false,
-    live: status.live ? { present: status.live.present, drifted: status.live.drifted } : null,
+    live: status.live
+      ? {
+          present: status.live.present,
+          drifted: status.live.drifted,
+          ...(typeof status.live.defaultDeny === 'boolean'
+            ? { defaultDeny: status.live.defaultDeny }
+            : {}),
+        }
+      : null,
     projects: status.projects.map((entry) => ({
       desiredProtected: entry.desiredProtected,
       effectiveProtected: entry.effectiveProtected,

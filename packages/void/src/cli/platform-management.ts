@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  isAccessPublicPathOverridesPreviewEnabled,
   parsePlatformInstallationManifest,
   PLATFORM_DISABLED_KEY,
   PLATFORM_DISABLED_VALUE,
@@ -516,6 +517,14 @@ export async function runInstalledPlatformCommand(
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
     assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
     assertPlatformStorageSupported(plan.deployment, runtime.manifest);
+    if (
+      isAccessPublicPathOverridesPreviewEnabled(process.env) &&
+      runtime.manifest.accessPublicPathOverrides !== 1
+    ) {
+      throw new Error(
+        'platform: This runtime does not support Cloudflare Access public path overrides. Use the current packaged runtime.',
+      );
+    }
     markPhase('plan');
     note(
       formatPlatformInstallPlan(plan, manifest.deployment),

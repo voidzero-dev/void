@@ -84,6 +84,7 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
     identityProviderIds,
     policyIds,
     protectNewProjects,
+    protectedProjectsOnly,
     operation,
     lastError,
     checked,
@@ -248,6 +249,21 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                 submitValue="yes"
                 initialValue={protectNewProjects ?? true}
               />
+              <FormCheckbox
+                label="Require all projects to stay protected"
+                name="protectedProjectsOnly"
+                submitValue="yes"
+                initialValue={protectedProjectsOnly}
+              />
+              {live?.defaultDeny && !protectedProjectsOnly && (
+                <p>
+                  Cloudflare Access Default-Deny is enabled on this account. Requiring all projects
+                  to stay protected avoids creating per-project public Bypass rules.
+                </p>
+              )}
+              {protectedProjectsOnly && (
+                <input type="hidden" name="previouslyProtectedProjectsOnly" value="yes" />
+              )}
               {choosesExistingProjects && (
                 <RadioList
                   label="Existing projects"
@@ -285,7 +301,7 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                       type="submit"
                       label={enabled ? 'Disable Zero Trust' : 'Cancel setup and clean up'}
                       variant="destructive"
-                      isDisabled={publicGate}
+                      isDisabled={publicGate || protectedProjectsOnly}
                     />
                   </form>
                 )}

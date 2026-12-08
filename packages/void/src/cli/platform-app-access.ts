@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  isAccessPublicPathOverridesPreviewEnabled,
   parsePlatformAppAccessSetup,
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,
   PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX,
@@ -37,6 +38,8 @@ export async function selectInstallationAppAccess(
     (typeof config !== 'object' ||
       Array.isArray(config) ||
       'apiToken' in config ||
+      (config.protectedProjectsOnly !== undefined &&
+        typeof config.protectedProjectsOnly !== 'boolean') ||
       (config.tokenEnv !== undefined &&
         (typeof config.tokenEnv !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(config.tokenEnv))))
   ) {
@@ -105,12 +108,128 @@ export async function selectInstallationAppAccess(
   return selected;
 }
 
+/**
+ * Best-effort check for Cloudflare Access account-wide Default-Deny before
+ * prompting for app access choices. Returns `undefined` when the current
+ * credential lacks Access Organizations Read scope (for example browser OAuth).
+ */
+export async function detectAccountDefaultDeny(input: {
+  accountId: string;
+  authentication: PlatformAuthSelection;
+  client: Pick<PlatformCloudflareClient, 'request' | 'apiBaseUrl'>;
+  checkpoint?: Readonly<Record<string, string>> | null;
+}): Promise<boolean | undefined> {
+  const explicitToken =
+    (input.authentication.file?.appAccess?.tokenEnv
+      ? process.env[input.authentication.file.appAccess.tokenEnv]
+      : undefined) ||
+    process.env.VOID_PLATFORM_APP_ACCESS_TOKEN ||
+    process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN ||
+    input.checkpoint?.appAccessToken ||
+    input.checkpoint?.accessManagementToken;
+  const transport = explicitToken
+    ? new PlatformCloudflareClient(explicitToken, { apiBase: input.client.apiBaseUrl })
+    : input.client;
+  const access = new PlatformAccessClient(transport, input.accountId);
+  try {
+    const organization = (await access.get('organizations')) as Record<string, unknown> | null;
+    return organization?.deny_unmatched_requests === true;
+  } catch (error) {
+    if (
+      error instanceof PlatformCloudflareApiError &&
+      (error.status === 404 ||
+        (error.status === 403 &&
+          error.message.startsWith('Cloudflare API error: access.api.error.not_enabled:')))
+    ) {
+      return false;
+    }
+    return undefined;
+  }
+}
+
+async function promptProtectedProjectsOnly(defaultDeny: boolean): Promise<boolean> {
+  if (defaultDeny) {
+    log.info('Cloudflare Access Default-Deny is enabled on this account.');
+  }
+  const allowPublic = platformPromptAnswer(
+    await select({
+      message: 'Can individual projects be made public later?',
+      initialValue: defaultDeny ? false : true,
+      options: [
+        {
+          value: false,
+          label: 'No — require every project to stay protected',
+          ...(defaultDeny ? { hint: 'recommended — account Default-Deny is enabled' } : {}),
+        },
+        { value: true, label: 'Yes — allow public projects' },
+      ],
+    }),
+  );
+  return allowPublic === false;
+}
+
+/**
+ * Decide whether all projects on this installation must remain Access-protected.
+ * Prompts interactively when account Default-Deny is detected or when the
+ * public path overrides preview is enabled.
+ */
+export async function selectInstallationProtectedProjectsOnly(input: {
+  appAccess?: PlatformAppAccess;
+  authentication: PlatformAuthSelection;
+  flag?: boolean;
+  defaultDeny?: boolean;
+  previewPublicPathOverrides?: boolean;
+  recorded?: boolean;
+  checkpoint?: Readonly<Record<string, string>> | null;
+}): Promise<{ value: boolean; decided: boolean }> {
+  const fromFile = input.authentication.file?.appAccess?.protectedProjectsOnly;
+  if (fromFile !== undefined && typeof fromFile !== 'boolean') {
+    throw new Error('platform: appAccess.protectedProjectsOnly must be a boolean.');
+  }
+  if (input.flag && fromFile === false) {
+    throw new Error(
+      'platform: --protected-projects-only conflicts with the authentication file’s app access choice.',
+    );
+  }
+  const supplied = input.flag ? true : fromFile;
+  if (supplied === true && input.appAccess === 'public') {
+    throw new Error(
+      'platform: --protected-projects-only cannot be combined with --app-access public.',
+    );
+  }
+  if (input.recorded) {
+    return {
+      value: supplied ?? input.checkpoint?.appAccessProtectedProjectsOnly === 'true',
+      decided: true,
+    };
+  }
+  if (supplied !== undefined) {
+    return { value: supplied, decided: true };
+  }
+  if (input.appAccess === 'public' || !input.appAccess || !process.stdin.isTTY) {
+    return { value: false, decided: true };
+  }
+  const preview =
+    input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
+  if (input.defaultDeny === true || preview) {
+    return {
+      value: await promptProtectedProjectsOnly(input.defaultDeny === true),
+      decided: true,
+    };
+  }
+  return { value: false, decided: input.defaultDeny === false };
+}
+
 /** Collect the hosting-account policy once, with explicit consent for a durable management token. */
 export async function prepareInstallationAppAccess(input: {
   plan: PlatformInstallPlan;
   authentication: PlatformAuthSelection;
   client: PlatformCloudflareClient;
   managementToken?: string;
+  protectedProjectsOnly?: boolean;
+  protectedProjectsOnlyDecided?: boolean;
+  supportsProtectedProjectsOnly?: boolean;
+  previewPublicPathOverrides?: boolean;
   checkpoint: Record<string, string>;
   save: (values: Record<string, string>) => void;
 }): Promise<string> {
@@ -335,6 +454,25 @@ export async function prepareInstallationAppAccess(input: {
       'This account requires Access. Void will create public rules scoped to app hostnames.',
     );
   }
+  const previewPublicPathOverrides =
+    input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
+  const healthAccessMode = previewPublicPathOverrides
+    ? ('public-path-override' as const)
+    : undefined;
+  let protectedProjectsOnly =
+    input.protectedProjectsOnly ?? input.checkpoint.appAccessProtectedProjectsOnly === 'true';
+  if (
+    choice !== 'public' &&
+    !protectedProjectsOnly &&
+    defaultDeny &&
+    input.protectedProjectsOnlyDecided === false &&
+    input.checkpoint.appAccessProtectedProjectsOnly === undefined &&
+    process.stdin.isTTY &&
+    input.supportsProtectedProjectsOnly !== false
+  ) {
+    protectedProjectsOnly = await promptProtectedProjectsOnly(true);
+    input.save({ appAccessProtectedProjectsOnly: protectedProjectsOnly ? 'true' : 'false' });
+  }
   const setup = parsePlatformAppAccessSetup({
     version: 1,
     accountId: input.plan.account.id,
@@ -343,6 +481,8 @@ export async function prepareInstallationAppAccess(input: {
     apiToken: token,
     identityProviderIds,
     policyIds,
+    ...(protectedProjectsOnly ? { protectedProjectsOnly: true as const } : {}),
+    ...(healthAccessMode ? { healthAccessMode } : {}),
   });
   if (setup.mode === 'protected') {
     try {
