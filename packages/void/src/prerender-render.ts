@@ -1,8 +1,32 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extractPageDataFromHtml } from '@void/isr/core';
+import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
 
 const PAGE_DATA_SCRIPT_ID = '__VOID_PAGE_DATA__';
+
+export const prerenderRateLimitPlugin = 'void-prerender-rate-limit';
+const moduleName = `cloudflare-internal:${prerenderRateLimitPlugin}`;
+const bindingModule = {
+  name: moduleName,
+  esModule: 'export default () => ({ async limit() { return { success: true }; } });',
+  internal: true,
+};
+
+type PrerenderPlugins = { [prerenderRateLimitPlugin]: Plugin };
+
+// Miniflare loads this export for the build-time Worker.
+export const plugins: PrerenderPlugins = {
+  [prerenderRateLimitPlugin]: {
+    getBindings: ({ config }) =>
+      Object.entries(config.env ?? {})
+        .filter(([, binding]) => binding.type === `unsafe:${prerenderRateLimitPlugin}`)
+        .map(([name]) => ({ name, wrapped: { moduleName, innerBindings: [] } })),
+    getNodeBindings: () => ({}),
+    getServices: () => [],
+    getExtensions: () => [{ modules: [bindingModule] }],
+  },
+};
 
 export type PrerenderResult = {
   rendered: Array<string>;
