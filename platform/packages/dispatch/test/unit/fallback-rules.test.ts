@@ -67,7 +67,7 @@ function createStaticEnv(opts: {
     if (body === undefined) {
       continue;
     }
-    const buf = new TextEncoder().encode(body).buffer as ArrayBuffer;
+    const buf = new TextEncoder().encode(body).buffer;
     assetStore.set(`assets/${routing.projectId}/${hash}`, buf);
   }
 

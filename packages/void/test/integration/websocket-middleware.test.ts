@@ -3,9 +3,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import spawn from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import {
+  createIsolatedPlayground,
+  killChild,
+  spawnFixtureServer,
+  startServer,
+} from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { scanPages } from '../../src/pages/scan.ts';
 import { resolveProjectPaths } from '../../src/project-paths.ts';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
@@ -33,6 +41,7 @@ async function rejectedUpgrade(
 ): Promise<{ status: number | undefined; body: string }> {
   const upgrade = request(url, {
     agent: false,
+    signal: AbortSignal.timeout(10_000),
     headers: {
       Connection: 'Upgrade',
       Upgrade: 'websocket',
@@ -496,5 +505,48 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
     expect(wsHead.status).toBe(200);
     expect(wsHead.headers.get('x-ws-on-request')).toBe('socket');
     expect(await wsHead.text()).toBe('');
+  });
+});
+
+describe('rejected WebSocket upgrades in Vite', () => {
+  let fixture: IsolatedPlayground;
+
+  beforeAll(() => {
+    fixture = createIsolatedPlayground(root, 'playground/websockets');
+    writeFileSync(
+      join(fixture.root, 'routes', 'rejected.ws.ts'),
+      `import * as v from 'valibot';
+import { defineWebSocket } from 'void/ws';
+
+export default defineWebSocket({
+  messages: { client: v.string(), server: v.string() },
+  onBeforeConnect() {
+    return new Response('Sign in first', { status: 401 });
+  },
+});`,
+    );
+    const result = spawn.sync('vp', ['run', 'build'], {
+      cwd: fixture.root,
+      encoding: 'utf8',
+      env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+    });
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+  });
+
+  afterAll(() => fixture?.cleanup());
+
+  it.each(['dev', 'preview'])('forwards the rejection status and body in %s', async (command) => {
+    const server = await startServer(
+      (port) => spawnFixtureServer(fixture.root, command, port),
+      20_000,
+    );
+    try {
+      expect(await rejectedUpgrade(new URL('/rejected', server.base))).toEqual({
+        status: 401,
+        body: 'Sign in first',
+      });
+    } finally {
+      await killChild(server.child);
+    }
   });
 });

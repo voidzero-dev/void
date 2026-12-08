@@ -199,7 +199,7 @@ it('replaces ISR storage responses admitted before Access assertions bypassed ca
   isrEntries.set(key, {
     value: packIsrValue(
       { 'content-type': 'text/html' },
-      new TextEncoder().encode('profile: alice').buffer as ArrayBuffer,
+      new TextEncoder().encode('profile: alice').buffer,
     ),
     metadata: { s: 200, c: Date.now(), t: 60, p: 1 },
   });
