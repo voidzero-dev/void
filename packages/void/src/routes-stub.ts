@@ -157,3 +157,5 @@ type PageActionUrl<K extends string, P> = P extends { body: unknown }
 export type ActionUrl = {
   [K in keyof PageActionMap]: PageActionUrl<K & string, PageActionMap[K]>;
 }[keyof PageActionMap];
+
+export type MiddlewareMatcher = string | ReadonlyArray<string>;

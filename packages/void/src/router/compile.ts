@@ -366,7 +366,14 @@ export function compileRouteTable(
   }
 
   for (let i = 0; i < scan.middleware.length; i++) {
-    lines.push(`app.use(middleware${i});`);
+    const mw = scan.middleware[i];
+    if (mw.matcher && mw.matcher.length > 0) {
+      lines.push(
+        `app.use(__routingRuntime.middlewareMatcher(middleware${i}, ${JSON.stringify(mw.matcher)}));`,
+      );
+    } else {
+      lines.push(`app.use(middleware${i});`);
+    }
   }
   if (scan.middleware.length > 0) {
     lines.push('');

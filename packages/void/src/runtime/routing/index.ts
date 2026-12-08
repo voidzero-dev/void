@@ -22,6 +22,7 @@ import {
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
+import { canonicalMiddlewarePathname, matchesMiddlewareMatcher } from '../../router/matcher.ts';
 import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
@@ -63,6 +64,10 @@ export type RoutingRuntime = {
   trackNotFound: (handler?: NotFoundHandler) => NotFoundHandler;
   preserveNotFound: (response: Response) => Response;
   requestMiddleware: MiddlewareHandler;
+  middlewareMatcher: (
+    handler: MiddlewareHandler,
+    patterns: ReadonlyArray<string>,
+  ) => MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
@@ -581,6 +586,14 @@ export function createRoutingRuntime(
           : { request: c.req.raw, executionCtx: c.executionCtx },
         next,
       );
+    },
+    middlewareMatcher: (handler, patterns) => {
+      return (c, next) => {
+        if (!matchesMiddlewareMatcher(patterns, canonicalMiddlewarePathname(c.req.path))) {
+          return next();
+        }
+        return handler(c, next);
+      };
     },
     routingMiddleware: (rules) => async (c, next) => {
       if (originalUrls.has(c.req.raw)) {
