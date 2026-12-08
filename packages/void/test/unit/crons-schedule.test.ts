@@ -48,6 +48,18 @@ describe('schedule()', () => {
     ).toEqual(['0 9 * * *', '30 18 * * *', '*/10 * * * *']);
   });
 
+  it.each([
+    ['minute', 59, '*/59 * * * *'],
+    ['hour', 23, '* */23 * * *'],
+    ['dayOfMonth', 30, '* * */30 * *'],
+    ['month', 11, '* * * */11 *'],
+  ] as const)('enforces the Cloudflare step limit for %s', (field, maxStep, expression) => {
+    expect(schedule({ [field]: { every: maxStep } })).toBe(expression);
+    expect(() => schedule({ [field]: { every: maxStep + 1 } })).toThrow(
+      `Invalid '${field}.every' value ${maxStep + 1}; expected integer between 1 and ${maxStep}.`,
+    );
+  });
+
   it('rejects out-of-range, empty, or ambiguous fields', () => {
     expect(() => schedule({})).toThrow('Schedule object must specify at least one field');
     expect(() => schedule({ minute: 60 })).toThrow("Invalid 'minute' value 60");

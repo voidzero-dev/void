@@ -179,12 +179,8 @@ function formatIntField(
     if (keys.length !== 1 || keys[0] !== 'every') {
       throw new Error(`cron: Invalid '${fieldName}' step object; expected { every: number }.`);
     }
-    const step = raw.every;
-    if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || step > max) {
-      throw new Error(
-        `cron: Invalid '${fieldName}.every' value ${JSON.stringify(step)}; expected integer between 1 and ${max}.`,
-      );
-    }
+    // Cloudflare caps a step at the distance between the field's first and last values.
+    const step = parseIntFieldValue(raw.every, `${fieldName}.every`, 1, max - min);
     return step === 1 ? '*' : `*/${step}`;
   }
   const value: StaticFieldValue | CronMonth | undefined = transform ? transform(raw) : raw;

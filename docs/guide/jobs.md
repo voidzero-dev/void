@@ -44,6 +44,8 @@ export const cron = schedule({
 });
 ```
 
+Use `{ every: n }` for a step within a field. For example, `minute: { every: 15 }` matches minutes 0, 15, 30, and 45. The step must be a positive integer up to 59 for `minute`, 23 for `hour`, 30 for `dayOfMonth`, or 11 for `month`.
+
 ### Multiple schedules
 
 A single job file can export an array of cron expressions:
