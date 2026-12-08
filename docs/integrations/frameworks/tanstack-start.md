@@ -13,10 +13,19 @@ Void supports TanStack Start for React (`@tanstack/react-start`) and for Solid (
 
 ### 1. Create a new project
 
-```bash
-npm create @tanstack/start@latest my-app
+::: code-group
+
+```bash [React]
+npx @tanstack/cli@latest create my-app --framework react --build-tool vite
 cd my-app
 ```
+
+```bash [Solid]
+npx @tanstack/cli@latest create my-app --framework solid --build-tool vite
+cd my-app
+```
+
+:::
 
 ### 2. Install dependencies
 
