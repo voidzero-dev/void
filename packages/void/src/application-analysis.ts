@@ -1,5 +1,5 @@
 import { join } from 'pathslash';
-import { needsApplicationDatabase } from './application-features.ts';
+import { isImageOptimizerEnabled, needsApplicationDatabase } from './application-features.ts';
 import { findVoidAuthConfig } from './auth/config.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
 import { getDatabaseDialect, resolveBindingNames } from './config.ts';
@@ -116,6 +116,7 @@ export function analyzeApplicationBindings(
       filterPages: !framework,
       bindings: config.inference?.bindings,
       hasWorkflows: options.hasWorkflows,
+      imageOptimizer: isImageOptimizerEnabled(config, framework),
     },
     scanDirs,
   );

@@ -90,6 +90,8 @@ describe('inferProjectBindings', () => {
       needsEmail: false,
       needsLive: false,
       needsBrowser: false,
+      needsImages: false,
+      usesImageOptimizer: false,
     });
   });
 
@@ -561,6 +563,419 @@ const row = await Astro.locals.runtime.env.DB.prepare("SELECT 1").first();
     const result = inferProjectBindings(root);
     expect(result.needsD1).toBe(false);
     expect(result.needsKV).toBe(false);
+  });
+});
+
+describe('inferProjectBindings image usage', () => {
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function writePage(root: string, file: string, code: string): void {
+    mkdirSync(join(root, 'pages'), { recursive: true });
+    writeFileSync(join(root, 'pages', file), code);
+  }
+
+  it('requires the Images binding for Image usage while the optimizer is enabled', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'index.tsx',
+      `
+      import { Image } from "@void/react";
+      export default () => <Image src="/hero.png" alt="" width={64} height={64} />;
+      `,
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+    expect(inferProjectBindings(root, { imageOptimizer: false })).toMatchObject({
+      needsImages: false,
+      usesImageOptimizer: true,
+    });
+    expect(inferProjectBindings(root).needsImages).toBe(false);
+  });
+
+  it('requires the Images binding for a route that only calls getImageUrl', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'routes', 'og'), { recursive: true });
+    writeFileSync(
+      join(root, 'routes', 'og', '[slug].ts'),
+      `import { html } from 'void/html';
+import { getImageUrl, OgImageResponse } from 'void/image';
+export const GET = (c) => {
+  const cover = getImageUrl({ src: '/cover.jpg', width: 1200, base: c.req.url });
+  return new OgImageResponse(html\`<img src="\${cover}" />\`);
+};
+`,
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      needsBrowser: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it('requires the Images binding for an env.IMAGES read without the optimizer', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'routes', 'api'), { recursive: true });
+    writeFileSync(
+      join(root, 'routes', 'api', 'thumb.ts'),
+      'export const GET = defineHandler((c) => c.env.IMAGES.info(c.req.raw.body));',
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: false })).toMatchObject({
+      needsImages: true,
+      usesImageOptimizer: false,
+    });
+  });
+
+  it('applies inference.bindings.images over the optimizer requirement', () => {
+    const root = createTempRoot();
+    writePage(root, 'index.tsx', 'import { Image } from "@void/react";');
+
+    expect(
+      inferProjectBindings(root, { imageOptimizer: true, bindings: { images: false } }).needsImages,
+    ).toBe(false);
+    expect(
+      inferProjectBindings(root, { imageOptimizer: false, bindings: { images: 'PHOTOS' } })
+        .needsImages,
+    ).toBe(true);
+    expect(
+      inferProjectBindings(root, { imageOptimizer: true, bindings: { kv: true } }),
+    ).toMatchObject({ needsImages: true, needsKV: true });
+  });
+
+  it('reads Vue and Svelte script blocks for image usage', () => {
+    const vueRoot = createTempRoot();
+    writePage(
+      vueRoot,
+      'index.vue',
+      `<script setup lang="ts">
+import { Image } from '@void/vue';
+</script>
+
+<template>
+  <Image src="/hero.png" alt="" :width="64" :height="64" />
+</template>
+`,
+    );
+    const svelteRoot = createTempRoot();
+    writePage(
+      svelteRoot,
+      'index.svelte',
+      `<script module lang="ts">
+export const prerender = true;
+</script>
+
+<script lang="ts">
+  import { Image } from '@void/svelte';
+</script>
+
+<Image src="/hero.png" alt="" width={64} height={64} />
+`,
+    );
+
+    for (const root of [vueRoot, svelteRoot]) {
+      expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+        needsImages: true,
+        usesImageOptimizer: true,
+      });
+    }
+  });
+
+  it.each([
+    [
+      'a Vue component tag',
+      'index.vue',
+      `<script setup lang="ts">
+import * as UI from '@void/vue';
+</script>
+
+<template>
+  <UI.Image src="/hero.png" alt="" :width="64" :height="64" />
+</template>
+`,
+    ],
+    [
+      'a Svelte component tag',
+      'index.svelte',
+      `<script module lang="ts">
+  import * as UI from '@void/svelte';
+</script>
+
+<UI.Image src="/hero.png" alt="" width={64} height={64} />
+`,
+    ],
+    [
+      'a Vue template expression',
+      'index.vue',
+      `<script setup lang="ts">
+import * as UI from '@void/vue';
+</script>
+
+<template>
+  <img v-bind="UI.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 }).props" />
+</template>
+`,
+    ],
+    [
+      'a Svelte markup expression',
+      'index.svelte',
+      `<script lang="ts">
+  import * as UI from '@void/svelte';
+</script>
+
+<img {...UI.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 }).props} />
+`,
+    ],
+  ])('reads an image export of a namespace import used in %s', (_name, file, code) => {
+    const root = createTempRoot();
+    writePage(root, file, code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it.each([
+    [
+      'index.vue',
+      `<script setup lang="ts">
+import * as UI from '@void/vue';
+</script>
+
+<template>
+  <UI.Link href="/images">Images</UI.Link>
+</template>
+`,
+    ],
+    [
+      'index.svelte',
+      `<script lang="ts">
+  import * as UI from '@void/svelte';
+</script>
+
+<UI.Link href="/images">Images</UI.Link>
+`,
+    ],
+  ])('ignores a namespace import whose image exports %s does not use', (file, code) => {
+    const root = createTempRoot();
+    writePage(root, file, code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: false,
+      usesImageOptimizer: false,
+    });
+  });
+
+  it('infers no other bindings from Vue and Svelte files', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'index.vue',
+      `<script setup lang="ts">
+import { db } from 'void/db';
+import { Image } from '@void/vue';
+const data = await c.env.KV.get('k');
+</script>
+`,
+    );
+    writePage(
+      root,
+      'about.svelte',
+      `<script lang="ts">
+  import { ai } from 'void/ai';
+  const images = env.IMAGES;
+</script>
+`,
+    );
+
+    expect(inferProjectBindings(root)).toEqual({
+      needsD1: false,
+      needsKV: false,
+      needsR2: false,
+      needsAuth: false,
+      needsQueues: false,
+      needsAI: false,
+      needsSandbox: false,
+      needsEmail: false,
+      needsLive: false,
+      needsBrowser: false,
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it('ignores Vue and Svelte markup outside script blocks', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'index.vue',
+      `<template>
+  <p>import { Image } from '@void/vue'; env.IMAGES</p>
+</template>
+`,
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: false,
+      usesImageOptimizer: false,
+    });
+  });
+
+  it.each([
+    [
+      'imports getImageProps from void/image',
+      `<script>
+import { getImageProps } from 'void/image';
+const { props } = getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+</script>
+
+# Title
+`,
+    ],
+    [
+      'uses a namespace import of void/image',
+      `<script>
+import * as img from 'void/image';
+img.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+</script>
+
+# Title
+`,
+    ],
+    [
+      'imports getImageProps from an adapter',
+      `<script>
+import { getImageProps } from '@void/vue';
+getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+</script>
+`,
+    ],
+  ])('reads the leading script of a Markdown page that %s', (_name, code) => {
+    const root = createTempRoot();
+    writePage(root, 'index.md', code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: true,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it.each([
+    ['with only Markdown images', '# Title\n\n![Hero](/hero.png)\n'],
+    [
+      'whose script has only an island import',
+      `<script>
+import Gallery from './Gallery.island.tsx' with { island: 'load' };
+</script>
+
+<Gallery />
+
+The Image component and getImageProps are described below.
+`,
+    ],
+    [
+      'that shows an image import in a code sample',
+      `---
+title: Images
+---
+
+\`\`\`ts
+import { Image } from '@void/react';
+\`\`\`
+`,
+    ],
+    [
+      'whose namespace import is used only in the body',
+      `<script>
+import * as img from 'void/image';
+console.log(img);
+</script>
+
+Call \`img.getImageProps\` to build the attributes.
+`,
+    ],
+    [
+      'whose script does not open the file',
+      `# Title
+
+<script>
+import { getImageProps } from 'void/image';
+</script>
+`,
+    ],
+  ])('ignores a Markdown page %s', (_name, code) => {
+    const root = createTempRoot();
+    writePage(root, 'index.md', code);
+
+    expect(inferProjectBindings(root, { imageOptimizer: true })).toMatchObject({
+      needsImages: false,
+      usesImageOptimizer: false,
+    });
+  });
+
+  it('ignores Markdown files outside the pages directory', () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(
+      join(root, 'src', 'README.md'),
+      "<script>\nimport { getImageProps } from 'void/image';\n</script>\n",
+    );
+
+    expect(inferProjectBindings(root, { imageOptimizer: true }).usesImageOptimizer).toBe(false);
+  });
+
+  it('infers no other bindings from a Markdown page script', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'index.md',
+      `<script>
+import { db } from 'void/db';
+import * as img from 'void/image';
+img.getImageProps({ src: '/hero.png', alt: '', width: 64, height: 64 });
+const images = env.IMAGES;
+</script>
+`,
+    );
+
+    expect(inferProjectBindings(root)).toEqual({
+      needsD1: false,
+      needsKV: false,
+      needsR2: false,
+      needsAuth: false,
+      needsQueues: false,
+      needsAI: false,
+      needsSandbox: false,
+      needsEmail: false,
+      needsLive: false,
+      needsBrowser: false,
+      needsImages: false,
+      usesImageOptimizer: true,
+    });
+  });
+
+  it('reads a .dev Markdown page only for the dev server', () => {
+    const root = createTempRoot();
+    writePage(
+      root,
+      'debug.dev.md',
+      "<script>\nimport { getImageProps } from 'void/image';\n</script>\n",
+    );
+    const uses = (environment: 'dev' | 'prod'): boolean | undefined =>
+      inferProjectBindings(root, { environment, filterPages: true }).usesImageOptimizer;
+
+    expect(uses('dev')).toBe(true);
+    expect(uses('prod')).toBe(false);
   });
 });
 

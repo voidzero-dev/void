@@ -148,6 +148,10 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               <TableCell>{formatLimit(limits.browserRuntimeSecondsPerMonth)}</TableCell>
             </TableRow>
             <TableRow>
+              <TableCell>Image transformations / calendar month</TableCell>
+              <TableCell>{formatLimit(limits.imageTransformationsPerMonth)}</TableCell>
+            </TableRow>
+            <TableRow>
               <TableCell>Retained deployments</TableCell>
               <TableCell>{formatLimit(limits.retainedDeployments)}</TableCell>
             </TableRow>
@@ -177,6 +181,14 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
           Browser Run: {formatNumber(usage.totalBrowserRuntimeSeconds)} s /{' '}
           {formatLimit(limits.browserRuntimeSecondsPerMonth)}
         </p>
+        <p>
+          Image transformations
+          {usage.imageTransformationsMonth ? ` (${usage.imageTransformationsMonth} UTC)` : ''}:{' '}
+          {usage.totalImageTransformations === null
+            ? 'unavailable'
+            : formatNumber(usage.totalImageTransformations)}{' '}
+          / {formatLimit(limits.imageTransformationsPerMonth)}
+        </p>
         {usage.projects.length > 1 && (
           <SectionStack>
             <h3>Per Project</h3>
@@ -187,6 +199,7 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
                   <TableHeaderCell>Requests</TableHeaderCell>
                   <TableHeaderCell>Bandwidth</TableHeaderCell>
                   <TableHeaderCell>Browser Run</TableHeaderCell>
+                  <TableHeaderCell>Image transformations</TableHeaderCell>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -203,6 +216,11 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
                     <TableCell>{formatNumber(p.requests)}</TableCell>
                     <TableCell>{formatBytes(p.bandwidthBytes)}</TableCell>
                     <TableCell>{formatNumber(p.browserRuntimeSeconds)} s</TableCell>
+                    <TableCell>
+                      {p.imageTransformations === null
+                        ? 'unavailable'
+                        : formatNumber(p.imageTransformations)}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

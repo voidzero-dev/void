@@ -12,6 +12,7 @@ export {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
@@ -296,8 +297,10 @@ export type DeployManifest = {
     hyperdrive?: Array<string>;
     /** Browser Run binding name. Requires manifest version 6 or later. */
     browser?: string;
-    /** Provisions the FLAGS binding on a manifest v8 Worker. */
+    /** Provisions the FLAGS binding on a manifest v8 or later Worker. */
     flagship?: true;
+    /** Cloudflare Images binding name. Requires manifest version 9 or later. */
+    images?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

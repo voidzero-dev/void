@@ -6,7 +6,8 @@ export const FLAGS_BINDING = 'FLAGS';
 export function isWorkerManifestWithFlags(manifest: unknown): boolean {
   return (
     isRecord(manifest) &&
-    manifest.version === FLAGS_MANIFEST_VERSION &&
+    typeof manifest.version === 'number' &&
+    manifest.version >= FLAGS_MANIFEST_VERSION &&
     manifest.type !== 'static' &&
     manifest.type !== 'spa' &&
     manifest.static === undefined &&

@@ -605,6 +605,31 @@ describe('provisionBindings', () => {
     expect(bindings.some((binding) => binding.name === '__VOID_BROWSER_BINDING')).toBe(false);
   });
 
+  it.each([
+    ['IMAGES', false],
+    ['PHOTOS', true],
+  ])('binds Images as %s to the metered proxy entrypoint', async (name, hinted) => {
+    const bindings = await provisionBindings(
+      mockDb,
+      ACCOUNT_ID,
+      API_TOKEN,
+      PROJECT_ID,
+      { version: 8, bindings: { images: name } },
+      'void-proxy',
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+    );
+
+    expect(bindings).toContainEqual({
+      type: 'service',
+      name,
+      service: 'void-proxy',
+      entrypoint: 'Images',
+      props: { projectId: PROJECT_ID },
+    });
+    expect(bindings.some((binding) => (binding.type as string) === 'images')).toBe(false);
+    expect(bindings.some((binding) => binding.name === '__VOID_IMAGES_BINDING')).toBe(hinted);
+  });
+
   it('provisions only missing resources when some already exist', async () => {
     const existingResources: Array<Resource> = [
       {

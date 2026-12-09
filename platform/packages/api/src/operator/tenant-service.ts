@@ -47,6 +47,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
+import { fetchImageUsage } from '../image-usage.ts';
 import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
 import { teardownProject } from '../provisioning/cleanup.ts';
 import {
@@ -222,6 +223,7 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
     since,
     new Date(),
   );
+  const imageUsagePromise = fetchImageUsage(context.env.USAGE_COUNTER, id);
   // One unit per Analytics Engine page. Like an Analytics Engine error, a busy
   // platform shows zero usage, so the user page (suspend, plan changes) still opens.
   let usageMap: Awaited<ReturnType<typeof queryBatchProjectUsageWindows>>;
@@ -240,10 +242,12 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
     }
     usageMap = new Map();
   }
+  const imageUsage = await imageUsagePromise;
   const projectUsages = usageWindows.map(({ project }) => ({
     projectId: project.id,
     slug: project.slug,
     ...(usageMap.get(project.id) ?? ZERO_USAGE),
+    imageTransformations: imageUsage ? (imageUsage.projects[project.id] ?? 0) : null,
   }));
   return {
     user,
@@ -257,6 +261,8 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
         (sum, p) => sum + p.browserRuntimeSeconds,
         0,
       ),
+      totalImageTransformations: imageUsage?.total ?? null,
+      imageTransformationsMonth: imageUsage?.month ?? null,
       projects: projectUsages,
     },
   };

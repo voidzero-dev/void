@@ -9,6 +9,10 @@
   // entrypoint, which meters Quick Actions through USAGE_QUEUE and reports
   // them to the requests dataset through ANALYTICS.
   "browser": { "binding": "BROWSER" },
+  // Account-level Images binding. Tenant Workers never receive it: their Images
+  // binding is a service binding to this Worker's Images entrypoint, which counts
+  // unique transformations through the API's UsageCounter.
+  "images": { "binding": "IMAGES" },
   // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
   // second on Workers Paid, 1 every 10 seconds on Workers Free (Free-plan projects).
   "ratelimits": [
@@ -69,6 +73,7 @@
       "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "ai": { "binding": "AI" },
       "browser": { "binding": "BROWSER" },
+      "images": { "binding": "IMAGES" },
       // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
       // second on Workers Paid, 1 every 10 seconds on Workers Free (Free-plan projects).
       "ratelimits": [
@@ -112,6 +117,7 @@
       "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "ai": { "binding": "AI" },
       "browser": { "binding": "BROWSER" },
+      "images": { "binding": "IMAGES" },
       // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
       // second on Workers Paid, 1 every 10 seconds on Workers Free (Free-plan projects).
       "ratelimits": [

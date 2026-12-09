@@ -806,3 +806,4 @@ export {
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';
+export { createImageEndpoint } from './image.ts';

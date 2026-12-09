@@ -60,6 +60,58 @@ function injectWorkersTypesReferencePlugin() {
   };
 }
 
+const STATIC_IMAGE_TYPES_FILE = 'runtime/image/optimize/static-import.d.ts';
+
+/**
+ * Ship the script-style `declare module '*?image'` declaration and reference
+ * it from the `void/env` types (in every app's `compilerOptions.types`) and
+ * the `void/image` types (loaded with any adapter's `Image`), so
+ * `import hero from './hero.png?image'` typechecks without extra setup.
+ */
+function staticImageImportTypesPlugin() {
+  const referencingFiles = {
+    'runtime/env/public.d.mts': '../image/optimize/static-import.d.ts',
+    'runtime/image/index.d.mts': './optimize/static-import.d.ts',
+    'runtime/image/optimize/index.d.mts': './static-import.d.ts',
+  };
+  return {
+    name: 'void:static-image-import-types',
+    generateBundle(
+      this: { emitFile(file: { type: 'asset'; fileName: string; source: string }): string },
+      _options: unknown,
+      bundle: Record<string, BundleOutput>,
+    ) {
+      let referenced = false;
+      for (const [fileName, path] of Object.entries(referencingFiles)) {
+        const output = bundle[fileName];
+        if (!output) {
+          continue;
+        }
+        const reference = `/// <reference path="${path}" />\n`;
+        if (output.type === 'asset') {
+          output.source = reference + String(output.source ?? '');
+        } else {
+          output.code = reference + String(output.code ?? '');
+        }
+        referenced = true;
+      }
+      if (!referenced) {
+        return;
+      }
+      const source = readFileSync(
+        new URL('./src/runtime/image/optimize/static-import.d.ts', import.meta.url),
+        'utf8',
+      );
+      this.emitFile({
+        type: 'asset',
+        fileName: STATIC_IMAGE_TYPES_FILE,
+        // `types.ts` is bundled into the `void/image` declaration entry.
+        source: source.replace("import('./types.ts')", "import('./index.mjs')"),
+      });
+    },
+  };
+}
+
 export default defineConfig({
   pack: {
     entry: [
@@ -130,6 +182,7 @@ export default defineConfig({
       'src/runtime/jsx/jsx-dev-runtime.ts',
       'src/runtime/image/index.ts',
       'src/runtime/flags/index.ts',
+      'src/runtime/image/optimize/index.ts',
       'src/runtime/email/testing.ts',
       'src/runtime/sandbox/index.ts',
       'src/runtime/sandbox/container.ts',
@@ -174,6 +227,7 @@ export default defineConfig({
         },
       },
       injectWorkersTypesReferencePlugin(),
+      staticImageImportTypesPlugin(),
     ],
     deps: {
       resolveDepSubpath: true,

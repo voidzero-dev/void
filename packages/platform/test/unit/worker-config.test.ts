@@ -203,6 +203,15 @@ describe('platform usage queue bindings', () => {
     }
   });
 
+  it('keeps the account Images binding on the proxy only', () => {
+    const configs = workerConfigs();
+
+    expect(configs.proxy.images).toEqual({ binding: 'IMAGES' });
+    for (const worker of ['api', 'dispatch', 'tail', 'emailGateway'] as const) {
+      expect(configs[worker].images).toBeUndefined();
+    }
+  });
+
   it('rate limits Browser Run Quick Actions per project in the proxy', () => {
     const configs = workerConfigs();
 

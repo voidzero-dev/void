@@ -4,7 +4,11 @@ import pc from 'picocolors';
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
-import { applyBindingOverrides } from './application-features.ts';
+import {
+  applyBindingOverrides,
+  applyImageOptimizerRequirement,
+  isImageOptimizerEnabled,
+} from './application-features.ts';
 import {
   edgeRulesNeedWorker,
   hasApiRoutes as routeScanHasApiRoutes,
@@ -30,8 +34,8 @@ import {
 } from './cloudflare-config.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
+import { LEGACY_CONFIG_FILE, TYPED_CONFIG_FILE } from './config-loader.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
-import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
@@ -65,10 +69,12 @@ import {
 } from './plugin-framework-entry.ts';
 import { frameworkTriggersPlugin } from './plugin-framework-triggers.ts';
 import { createFrameworkPlugins } from './plugin-framework.ts';
+import { imagePlugin } from './plugin-image.ts';
 import {
   DEFAULT_SCAN_DIRS,
   FRAMEWORK_SCAN_DIRS,
   detectFrameworkPackage,
+  inferBindingsFromFile,
 } from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
@@ -172,6 +178,9 @@ export function voidPlugin(options?: {
   // because prerendering runs the SSR bundle in Miniflare, which cannot
   // resolve template-literal dynamic imports produced by the minifier)
   const minifyWorkers = !isNodeTarget(config.target) && config.output !== 'static';
+  const configFile = existsSync(join(root, TYPED_CONFIG_FILE))
+    ? TYPED_CONFIG_FILE
+    : LEGACY_CONFIG_FILE;
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
     : undefined;
@@ -431,6 +440,16 @@ export function voidPlugin(options?: {
   // envPlugin.config so mergeBindings can gate credential injection on 'serve'.
   let viteCommand: 'serve' | 'build' = 'build';
   let versionMetadataBinding: string | undefined;
+  // Registered for Void apps (Cloudflare and Node targets) only. `image` is
+  // resolved per command in its config hook; Node targets resolve it with
+  // `noOptimizer` (unless a custom loader is set) and mount nothing.
+  const images = imagePlugin(root, {
+    image: config.image,
+    target: config.target,
+    output: config.output,
+    inferenceBinding: config.inference?.bindings?.images,
+    configFile,
+  });
 
   // Merge curated wrangler fields from void.config.ts
   const wranglerCompat = isNodeTarget(config.target) ? undefined : readWranglerCompat(root, config);
@@ -575,6 +594,10 @@ export function voidPlugin(options?: {
         } catch {
           // A local binding can still serve reads when the managed proxy is unavailable.
         }
+      }
+      if (!framework) {
+        // The asset routing policy below depends on whether the image optimizer is mounted.
+        images.api.resolve({ command, isPreview });
       }
       // Re-resolve for the real environment. Framework and node-target branches return before
       // `ssrEntry` is declared (TDZ) and must leave `workerConfig.assets` unset.
@@ -779,7 +802,10 @@ export function voidPlugin(options?: {
         try {
           const code = readFileSync(path, 'utf8');
           const fileBindings = applyBindingOverrides(
-            inferBindingsFromSource(code, path.slice(path.lastIndexOf('/') + 1)),
+            applyImageOptimizerRequirement(
+              inferBindingsFromFile(path, code),
+              isImageOptimizerEnabled(config, detected),
+            ),
             config.inference?.bindings,
           );
           const newBindings: Array<string> = [];
@@ -794,6 +820,9 @@ export function voidPlugin(options?: {
           }
           if (fileBindings.needsAI && !bindings.needsAI) {
             newBindings.push('AI (void/ai)');
+          }
+          if (fileBindings.needsImages && !bindings.needsImages) {
+            newBindings.push('Images (Image)');
           }
           if (fileBindings.needsSandbox && !bindings.needsSandbox) {
             newBindings.push('Sandbox (void/sandbox)');
@@ -1114,6 +1143,7 @@ export function voidPlugin(options?: {
       envSchemaPlugin(root),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
       pagesClientInput,
+      images,
       routingPlugin(root, {
         getApplicationAnalysis,
         isAuthEnabled: () => false,
@@ -1124,6 +1154,7 @@ export function voidPlugin(options?: {
         precompress: precompressesAssets(config),
         routing: config.routing,
         hasSandbox: false,
+        images: images.api,
       }),
       prerenderPlugin(root, config),
       ...nodeTargetPlugin(config.target as 'node' | 'bun' | 'deno', {
@@ -1169,6 +1200,7 @@ export function voidPlugin(options?: {
       authEnabled,
       liveEnabled: shouldEmitLive() && liveConfig !== undefined,
       notFound: config.routing?.notFound,
+      imagePath: images.api.getMountedConfig(application.bindings.usesImageOptimizer)?.path,
     });
     const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
     const nativeOwnsEdgeRouting =
@@ -1254,6 +1286,7 @@ export function voidPlugin(options?: {
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
     // Native builds of eligible apps let Cloudflare serve hashed build files directly.
     assetWorkerBypass: true,
+    images: images.api,
   });
 
   return [
@@ -1276,6 +1309,7 @@ export function voidPlugin(options?: {
     ...(bindings.needsSandbox ? [createSandboxSdkResolvePlugin()] : []),
     ...pagesDevCssAssetsPlugin(root, devTriggerToken),
     pagesClientInput,
+    images,
     routes,
     drizzlePlugin(root, true, dialect, {
       d1BindingName: bindingNames?.d1,

@@ -839,6 +839,38 @@ describe('typed Worker fetch execution', () => {
     expect(env.__VOID_ISR_DEPLOYMENT_ID).toBe('existing');
     expect(handle).toHaveBeenCalledTimes(1);
   });
+  it('answers the image path before ISR and loads sources through the app, then the assets', async () => {
+    const isr = vi.fn(async () => new Response('cache'));
+    const sources: Array<{ status: number; fromAssets: boolean; body: string }> = [];
+    type Endpoint = NonNullable<Parameters<typeof createWorkerFetch>[0]['image']>;
+    const image: Endpoint = {
+      path: '/_void/image',
+      handle: vi.fn<Endpoint['handle']>(async (_request, _env, _ctx, loadLocal) => {
+        for (const path of ['/app', '/logo.png', '/missing.png']) {
+          const { response, fromAssets } = await loadLocal(new Request(`https://app.test${path}`));
+          sources.push({ status: response.status, fromAssets, body: await response.text() });
+        }
+        return new Response('image');
+      }),
+    };
+    const fetch = worker({ image, isr: { deploymentId: 'd', handle: isr } });
+    const ASSETS = {
+      fetch: async (request: Request) =>
+        new URL(request.url).pathname === '/logo.png'
+          ? new Response('png', { headers: { 'Cache-Control': 'public, max-age=0' } })
+          : new Response(null, { status: 404 }),
+    };
+    const env = { ISR_CACHE: {}, ASSETS, PUBLIC: 'yes' };
+    const response = await fetch(new Request('https://app.test/_void/image?w=64'), env, context);
+
+    expect(await response.text()).toBe('image');
+    expect(isr).not.toHaveBeenCalled();
+    expect(sources).toEqual([
+      { status: 200, fromAssets: false, body: expect.stringContaining('"public":"yes"') },
+      { status: 200, fromAssets: true, body: 'png' },
+      { status: 404, fromAssets: false, body: '404 Not Found' },
+    ]);
+  });
   it('hides capabilities through property lookup, membership, enumeration and descriptors only when selected', () => {
     const env = { __VOID_TOKEN: 'private', VOID_NORMAL: 'public', ISR_CACHE: 'user-cache' };
     const publicEnv = filterInternalBindings(env, ['__VOID_']);

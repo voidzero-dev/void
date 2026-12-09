@@ -197,7 +197,7 @@ app.post('/preview-deployment-requests', async (context) => {
   ) {
     throw new OAuthError(
       'invalid_request',
-      'Private previews support HTTP apps with isolated D1, KV, R2, AI, Browser Run and Durable Objects. Publish to enable authentication, containers, email, schedules, queues, Workflows or external databases.',
+      'Private previews support HTTP apps with isolated D1, KV, R2, AI, Browser Run, Images and Durable Objects. Publish to enable authentication, containers, email, schedules, queues, Workflows or external databases.',
     );
   }
   const id = crypto.randomUUID();

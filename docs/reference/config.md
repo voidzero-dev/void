@@ -216,6 +216,41 @@ Site-wide HTML `<head>` defaults for pages mode. Sets a title template, default 
 
 See [Head Management](../guide/pages-routing/head) for the full merge behavior, `HeadDescriptor` shape, and per-page usage.
 
+### `image`
+
+Configuration for [`Image`, `getImageProps()`, `getImageUrl()`, and the `/_void/image` endpoint](../guide/image-optimization.md). Every key is optional.
+
+| Key                       | Type                                    | Default                                         | Description                                                                                                                                   |
+| ------------------------- | --------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deviceSizes`             | `Array<number>`                         | `[640, 750, 828, 1080, 1200, 1920, 2048, 3840]` | Widths offered to images with `sizes` or `fill`. Up to 25 integers from 1 to 10000.                                                           |
+| `imageSizes`              | `Array<number>`                         | `[32, 48, 64, 96, 128, 256, 384]`               | Additional widths for fixed-size images and `sizes` narrower than the viewport. Up to 25 integers from 1 to 10000.                            |
+| `qualities`               | `Array<number>`                         | `[75]`                                          | Allowed qualities. `quality` uses the closest value. 1 to 20 integers from 1 to 100.                                                          |
+| `formats`                 | `Array<'image/avif' \| 'image/webp'>`   | `['image/webp']`                                | Output formats, in order of preference, negotiated from the `Accept` header.                                                                  |
+| `defaultCacheTtl`         | `number`                                | `14400`                                         | Default `max-age` in seconds when a local source sends no `Cache-Control`, or when a remote source sends no usable `Cache-Control`.           |
+| `minimumRemoteCacheTtl`   | `number`                                | `14400`                                         | Minimum `max-age` in seconds for remote sources, including when the upstream sends a shorter `max-age`, `no-store`, `no-cache`, or `private`. |
+| `remotePatterns`          | `Array<URL \| RemotePattern>`           | `[]`                                            | Remote sources, including redirect targets, the endpoint may fetch. Up to 50.                                                                 |
+| `localPatterns`           | `Array<LocalPattern>`                   | Any path without a query string                 | Local sources the endpoint may load. Up to 25. Static `?image` imports are always allowed.                                                    |
+| `dangerouslyAllowSvg`     | `boolean`                               | `false`                                         | Serve SVG sources, unchanged, through the endpoint.                                                                                           |
+| `dangerouslyAllowLocalIp` | `boolean`                               | `false`                                         | Allow remote URLs whose host is `localhost` or a private or loopback IP address. Hostnames aren't resolved.                                   |
+| `loader`                  | `'default' \| 'custom' \| 'cloudflare'` | `'default'`                                     | How image URLs are built. See [Loaders](../guide/image-optimization.md#loaders).                                                              |
+| `loaderFile`              | `string`                                | —                                               | Module whose default export is the loader for every image, relative to the project root.                                                      |
+| `path`                    | `string`                                | `'/_void/image'`                                | Endpoint path for the default loader, or URL prefix for other loaders. `'/cdn-cgi/image'` with the `cloudflare` loader.                       |
+| `unoptimized`             | `boolean`                               | `false`                                         | Serve every image's `src` as is, without a `srcset`.                                                                                          |
+
+A `RemotePattern` is `{ protocol?: 'http' | 'https', hostname: string, port?: string, pathname?: string, search?: string }`. A `LocalPattern` is `{ pathname?: string, search?: string }`. In `pathname`, `*` matches one segment and `**` matches any number. In `hostname`, `*.example.com` and `**.example.com` match any subdomain of `example.com`. See [Allowed sources](../guide/image-optimization.md#allowed-sources).
+
+```json
+{
+  "image": {
+    "formats": ["image/avif", "image/webp"],
+    "qualities": [50, 75, 90],
+    "remotePatterns": [{ "protocol": "https", "hostname": "images.example.com" }]
+  }
+}
+```
+
+Void rejects unknown keys and out-of-range values when it reads the config. With a `node`, `bun`, or `deno` [`target`](#target) or `output: "static"`, `Image` serves original files unless a custom loader or the `cloudflare` loader is set.
+
 ### `output`
 
 Output mode. Controls the default rendering strategy for pages.
@@ -232,6 +267,8 @@ When omitted or set to `"server"`, pages are server-rendered on request. Individ
 ```json
 { "output": "static" }
 ```
+
+Static output has no `/_void/image` endpoint, so `Image` serves original files unless you set a [custom loader](../guide/image-optimization.md#loaders).
 
 ### `precompress`
 
@@ -302,7 +339,7 @@ Deploy target runtime. Defaults to `"cloudflare"`.
 | `"bun"`        | Bun, using `Bun.serve()`                                  |
 | `"deno"`       | Deno, using `Deno.serve()`                                |
 
-Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
+Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally. `Image` from the Pages adapters serves original files on these targets unless you set a [custom loader](../guide/image-optimization.md#loaders).
 
 WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target.
 
@@ -597,21 +634,32 @@ Explicitly control inferred Cloudflare bindings. If omitted, bindings are [autom
 Each binding accepts `true` (use default name), `false` (disable), or a string (custom binding name):
 
 ```json
-{ "inference": { "bindings": { "db": true, "kv": false, "storage": "MY_BUCKET", "ai": "MY_AI" } } }
+{
+  "inference": {
+    "bindings": {
+      "db": true,
+      "kv": false,
+      "storage": "MY_BUCKET",
+      "ai": "MY_AI",
+      "images": "MY_IMAGES"
+    }
+  }
+}
 ```
 
-| Key       | Default Binding | Type          | Custom Name              |
-| --------- | --------------- | ------------- | ------------------------ |
-| `db`      | `DB`            | `D1Database`  | `"db": "MY_DB"`          |
-| `kv`      | `KV`            | `KVNamespace` | `"kv": "MY_KV"`          |
-| `storage` | `STORAGE`       | `R2Bucket`    | `"storage": "MY_BUCKET"` |
-| `ai`      | `AI`            | `Ai`          | `"ai": "MY_AI"`          |
-| `browser` | `BROWSER`       | `BrowserRun`  | `"browser": "RENDERER"`  |
-| `email`   | —               | —             | Boolean only             |
+| Key       | Default Binding | Type            | Custom Name              |
+| --------- | --------------- | --------------- | ------------------------ |
+| `db`      | `DB`            | `D1Database`    | `"db": "MY_DB"`          |
+| `kv`      | `KV`            | `KVNamespace`   | `"kv": "MY_KV"`          |
+| `storage` | `STORAGE`       | `R2Bucket`      | `"storage": "MY_BUCKET"` |
+| `ai`      | `AI`            | `Ai`            | `"ai": "MY_AI"`          |
+| `images`  | `IMAGES`        | `ImagesBinding` | `"images": "MY_IMAGES"`  |
+| `browser` | `BROWSER`       | `BrowserRun`    | `"browser": "RENDERER"`  |
+| `email`   | —               | —               | Boolean only             |
 
-Custom binding names work with `void/db`, `void/kv`, and `void/storage` during development and deployment. Custom AI names also work with `void/ai` on direct Cloudflare deploys; managed Workers AI uses the platform's proxy.
+Custom binding names work with `void/db`, `void/kv`, and `void/storage` during development and deployment. Custom AI names also work with `void/ai` on direct Cloudflare deploys; managed Workers AI uses the platform's proxy. A custom Images name also works with `Image` and `/_void/image`, and an `images` binding you declare under [`cloudflare`](#cloudflare) keeps its name. Set `images` to `true` or a name to add the binding and serve `/_void/image` even when Void doesn't detect `Image` usage, for example when only a shared package imports `Image`. Set `images` to `false` to deploy without the binding; `/_void/image` then serves original files. See [Image Optimization](../guide/image-optimization.md#deployment).
 
-`browser` controls the Browser Run binding that [`void/image`](../guide/image-generation.md) renders with. Importing `void/image` enables it. Set it to `false` if your app renders images only with a [third-party renderer](../guide/image-generation.md#third-party-renderer). A `cloudflare.browser` binding takes precedence.
+`browser` controls the Browser Run binding used for [image generation](../guide/image-generation.md). Importing a generation API such as `ImageResponse` from `void/image` enables it. Set it to `false` if your app renders images only with a [third-party renderer](../guide/image-generation.md#third-party-renderer). A `cloudflare.browser` binding takes precedence.
 
 `email` is a boolean feature switch. Set it to `true` to enable [email](../guide/email.md) and the local email inbox without an import from `void/email`, or `false` to disable them. On a Void platform, sending uses the platform proxy. Direct Cloudflare setup records a `SEND_EMAIL` binding in `void.lock.json`; see [`email.from`](#email).
 
