@@ -21,7 +21,9 @@ export default defineConfig({
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `persistTo`        | `string`                  | Directory path for persisting local dev state (D1, KV, R2). Defaults to `.void/` in the project root.                                                                                                                                       |
 | `auxiliaryWorkers` | `AuxiliaryWorkerConfig[]` | Additional Workers to run alongside your app, such as a separate API Worker and dashboard that share bindings. Each entry accepts `configPath` (JSON, JSONC, or TOML), `config` (settings or a callback), `viteEnvironment`, and `devOnly`. |
-| `remoteBindings`   | `boolean`                 | Connect to deployed bindings. Builds, including the preview a prerender starts, default to `false` and use local bindings. A binding's `remote: true` applies to `vp dev` and a standalone `vp preview`.                                    |
+| `remoteBindings`   | `boolean`                 | Connect to deployed bindings. Builds and in-process prerender previews default to `false` and use local bindings. A binding's `remote: true` applies to `vp dev` and a standalone `vp preview`.                                             |
+
+If your build script starts a separate `vite preview` process for prerendering, set `remoteBindings: false` in that process to use local data.
 
 Frameworks that run their own Cloudflare adapter configure remote bindings through that adapter.
 
