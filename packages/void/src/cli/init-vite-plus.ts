@@ -2,8 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { parseDocument } from 'yaml';
 import { getPackageDependencies, readPackageJson } from '../shared/package-json.ts';
-import { PACKAGE_MANAGERS } from '../shared/package-managers.ts';
-import type { PackageManager } from '../shared/package-managers.ts';
+import { PACKAGE_MANAGERS, VITE_PLUS_CORE } from '../shared/package-managers.ts';
+import type { ConfigEdit, PackageManager } from '../shared/package-managers.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from './template.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -70,24 +70,56 @@ export function configureVitePlusScaffold(
   packageManager: PackageManager,
   pkg: JsonObject,
 ): void {
-  PACKAGE_MANAGERS[packageManager].overrideVite({
-    pkg,
-    core: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
-    editYaml: (name, edit) => editYaml(root, name, edit),
-  });
+  const core = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite;
+  const edits = PACKAGE_MANAGERS[packageManager].viteOverride.map((edit) => ({
+    ...edit,
+    value: edit.value === VITE_PLUS_CORE ? core : edit.value,
+  }));
+  for (const file of new Set(edits.map((edit) => edit.file))) {
+    const fileEdits = edits.filter((edit) => edit.file === file);
+    if (file === 'package.json') {
+      // The caller writes package.json.
+      for (const { path, value } of fileEdits) {
+        editJson(pkg, path, value);
+      }
+    } else {
+      editYaml(root, file, fileEdits);
+    }
+  }
 }
 
-function editYaml(
-  root: string,
-  name: string,
-  edit: (document: ReturnType<typeof parseDocument>) => void,
+type ResolvedEdit = Omit<ConfigEdit, 'value'> & { value: string | null };
+
+function editJson(
+  json: JsonObject,
+  [key, ...rest]: ReadonlyArray<string>,
+  value: string | null,
 ): void {
+  if (rest.length > 0) {
+    const child = json[key];
+    const next = child && typeof child === 'object' && !Array.isArray(child) ? child : {};
+    json[key] = next;
+    editJson(next as JsonObject, rest, value);
+  } else if (value === null) {
+    delete json[key];
+  } else {
+    json[key] = value;
+  }
+}
+
+function editYaml(root: string, name: string, edits: ReadonlyArray<ResolvedEdit>): void {
   const path = join(root, name);
   const before = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const document = parseDocument(before);
   if (document.errors.length) {
     throw new Error(`Could not parse ${name}: ${document.errors[0].message}`);
   }
-  edit(document);
+  for (const edit of edits) {
+    if (edit.value !== null) {
+      document.setIn(edit.path, edit.value);
+    } else if (document.hasIn(edit.path)) {
+      document.deleteIn(edit.path);
+    }
+  }
   writeFileSync(path, document.toString());
 }

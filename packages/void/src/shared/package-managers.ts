@@ -9,17 +9,18 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
-import type { Document } from 'yaml';
 
-type JsonObject = Record<string, unknown>;
+/** Stands for the Vite+ core spec in a `ConfigEdit`; `void init` knows the version. */
+export const VITE_PLUS_CORE: unique symbol = Symbol('vite-plus-core');
 
-type ViteOverrideContext = {
-  /** The project's package.json, written by the caller afterwards. */
-  pkg: JsonObject;
-  /** The Vite core spec every Vite consumer must resolve to. */
-  core: string;
-  /** Edit a YAML file in the manager's config root, creating it when missing. */
-  editYaml: (name: string, edit: (document: Document) => void) => void;
+/** One setting to write while configuring a project. */
+export type ConfigEdit = {
+  /** `package.json`, or a YAML file beside it. */
+  file: string;
+  /** The keys that lead to the setting. */
+  path: ReadonlyArray<string>;
+  /** The value to write, or `null` to remove the setting. */
+  value: string | typeof VITE_PLUS_CORE | null;
 };
 
 export type PackageManagerDefinition = {
@@ -39,8 +40,8 @@ export type PackageManagerDefinition = {
   setupAction?: string;
   /** The `cache` input of `actions/setup-node`. Absent when that action cannot cache its store. */
   setupNodeCache?: string;
-  /** Pin every Vite consumer in the project to the Vite+ core. */
-  overrideVite: (context: ViteOverrideContext) => void;
+  /** The settings that pin every Vite consumer in the project to the Vite+ core, in order. */
+  viteOverride: ReadonlyArray<ConfigEdit>;
 };
 
 /**
@@ -62,15 +63,16 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     ciInstall: 'pnpm install --frozen-lockfile',
     setupAction: 'pnpm/action-setup@v6',
     setupNodeCache: 'pnpm',
-    overrideVite: ({ core, editYaml }) => {
-      editYaml('pnpm-workspace.yaml', (document) => {
-        if (document.hasIn(['overrides', 'vite'])) {
-          document.deleteIn(['overrides', 'vite']);
-        }
-        document.setIn(['overrides', 'vite@*'], core);
-        document.setIn(['peerDependencyRules', 'allowedVersions', 'vite'], '*');
-      });
-    },
+    viteOverride: [
+      // `vite@*` also reaches the Vite a dependency asks for; it replaces a plain `vite` entry.
+      { file: 'pnpm-workspace.yaml', path: ['overrides', 'vite'], value: null },
+      { file: 'pnpm-workspace.yaml', path: ['overrides', 'vite@*'], value: VITE_PLUS_CORE },
+      {
+        file: 'pnpm-workspace.yaml',
+        path: ['peerDependencyRules', 'allowedVersions', 'vite'],
+        value: '*',
+      },
+    ],
   },
   yarn: {
     lockfiles: ['yarn.lock'],
@@ -79,12 +81,10 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     initInstallArgs: ['install'],
     ciInstall: 'yarn install --immutable',
     setupNodeCache: 'yarn',
-    overrideVite: ({ pkg, core, editYaml }) => {
-      pkg.resolutions = { ...(pkg.resolutions as JsonObject | undefined), vite: core };
-      editYaml('.yarnrc.yml', (document) => {
-        document.set('nodeLinker', 'node-modules');
-      });
-    },
+    viteOverride: [
+      { file: 'package.json', path: ['resolutions', 'vite'], value: VITE_PLUS_CORE },
+      { file: '.yarnrc.yml', path: ['nodeLinker'], value: 'node-modules' },
+    ],
   },
   bun: {
     lockfiles: ['bun.lock', 'bun.lockb'],
@@ -93,9 +93,7 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     initInstallArgs: ['install'],
     ciInstall: 'bun install --frozen-lockfile',
     setupAction: 'oven-sh/setup-bun@v2',
-    overrideVite: ({ pkg, core }) => {
-      pkg.overrides = { ...(pkg.overrides as JsonObject | undefined), vite: core };
-    },
+    viteOverride: [{ file: 'package.json', path: ['overrides', 'vite'], value: VITE_PLUS_CORE }],
   },
   npm: {
     lockfiles: ['package-lock.json', 'npm-shrinkwrap.json'],
@@ -104,10 +102,8 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     initInstallArgs: ['install'],
     ciInstall: 'npm ci',
     setupNodeCache: 'npm',
-    overrideVite: ({ pkg }) => {
-      // `$vite` is npm's reference to the project's own `vite` dependency.
-      pkg.overrides = { ...(pkg.overrides as JsonObject | undefined), vite: '$vite' };
-    },
+    // `$vite` is npm's reference to the project's own `vite` dependency.
+    viteOverride: [{ file: 'package.json', path: ['overrides', 'vite'], value: '$vite' }],
   },
 };
 
