@@ -23,6 +23,7 @@ import { initialPlanDefaultFor } from '../plans.ts';
 import { projectUrl } from '../project-url.ts';
 import { initializeNewProjectUsagePolicy } from '../routing.ts';
 import { oauthRequests, previewTickets, projects, users } from '../schema.ts';
+import { readZeroTrustConfigurationStrict } from '../zero-trust/configuration.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { initializeNewProjectZeroTrust } from '../zero-trust/project.ts';
 
@@ -77,6 +78,17 @@ app.post('/previews', async (context) => {
   }
   const project = await context.get('db').transaction(async (tx) => {
     await lockZeroTrustConfiguration(tx, 'shared');
+    // Private previews rely on a per-preview Cloudflare Access Bypass app so OAuth
+    // clients can reach dispatch's grant gate. Block them under `protectedProjectsOnly`
+    // to preserve the strict zero-Bypass invariant (serialized under the shared ZT lock).
+    const zeroTrust = await readZeroTrustConfigurationStrict(tx);
+    if (zeroTrust?.protectedProjectsOnly) {
+      throw new OAuthError(
+        'access_denied',
+        'Private previews are unavailable while protected-projects-only is enabled on this installation.',
+        403,
+      );
+    }
     await lockNewProjectAiLoggingInputs(tx);
     await tx.select().from(users).where(eq(users.id, user.id)).for('update');
     const [existing] = await tx

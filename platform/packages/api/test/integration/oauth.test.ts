@@ -36,6 +36,7 @@ import {
   users,
   projects,
 } from '../../src/schema.ts';
+import { writeZeroTrustConfiguration } from '../../src/zero-trust/configuration.ts';
 import { failAiLoggingWrites } from './ai-logging-helpers.ts';
 import {
   setupEnv,
@@ -731,6 +732,47 @@ describe('registered OAuth applications', () => {
       expect(project.active_deployment_id).toBeNull();
     },
   );
+  it('blocks private previews while protected-projects-only is enabled', async () => {
+    await setOAuthPreviewPermission(env.db, registration.client.id, true);
+    const { token } = await connect({ scope: 'profile preview:deploy' });
+    await writeZeroTrustConfiguration(env.db, {
+      version: 2,
+      revision: 1,
+      enabled: true,
+      protectedProjectsOnly: true,
+      accountId: env.CF_ACCOUNT_ID,
+      teamDomain: 'https://company.cloudflareaccess.com',
+      identityProviderIds: ['idp-1'],
+      policyIds: ['policy-1'],
+      protectNewProjects: true,
+      credential: { keyVersion: 'v1', iv: 'unused', ciphertext: 'unused' },
+      wildcardApplicationName: 'void-test-wildcard',
+      wildcardApplication: {
+        id: 'app-wildcard',
+        name: 'void-test-wildcard',
+        audience: 'aud-wildcard',
+        destinations: ['*.apps.example.com'],
+      },
+      healthApplicationName: null,
+      healthApplication: null,
+      operation: null,
+      lastError: null,
+      updatedAt: new Date().toISOString(),
+    });
+    const blocked = await request('/oauth/previews', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + token.access_token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ workspace: 'blocked-preview' }),
+    });
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({
+      error: 'access_denied',
+      error_description: expect.stringContaining('protected-projects-only'),
+    });
+  });
   it('tells a publish request why its manifest was rejected', async () => {
     const { token } = await connect();
     const rejected = await request('/oauth/deployment-requests', {

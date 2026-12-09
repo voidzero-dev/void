@@ -13,6 +13,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { registerOAuthClient, setOAuthPreviewPermission } from '../../src/auth/oauth.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import { FAST_CRON, scheduled } from '../../src/index.ts';
@@ -1473,6 +1474,53 @@ describe('project Zero Trust reconciliation', () => {
         (await readZeroTrustConfigurationStrict(env.db))?.protectedProjectsOnly,
       ).toBeUndefined();
       expect(cloudflare.fetcher.mock.calls.length).toBe(callsBefore);
+    });
+
+    it('keeps pre-existing private preview projects protected under protectedProjectsOnly without creating Bypass apps', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      const owner = await createTestUser(env.db, 'preview-owner');
+      const registered = await registerOAuthClient(env.db, {
+        name: 'Preview Client',
+        operator: 'Test',
+        redirectUris: ['https://build.example.com/cb'],
+        scopes: ['profile'],
+      });
+      await setOAuthPreviewPermission(env.db, registered.client.id, true);
+      const preview = await createTestProject(env.db, owner.id, 'preview-0123456789abcdef0123');
+      await env.db
+        .update(projectTable)
+        .set({
+          preview_client_id: registered.client.id,
+          preview_workspace_id: 'ws-1',
+          preview_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        })
+        .where(eq(projectTable.id, preview.id));
+
+      // First-time enable with protectedProjectsOnly protects even pre-existing preview rows
+      // (no Bypass app created), and subsequent reconciles succeed cleanly without deadlocking.
+      const enabled = await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        existingProjects: 'protected',
+        protectedProjectsOnly: true,
+        healthAccessMode: 'public-path-override',
+      });
+      expect(enabled).toMatchObject({
+        enabled: true,
+        protectedProjectsOnly: true,
+        status: 'ready',
+      });
+      const state = await getProjectZeroTrustState(env.db, preview.id);
+      expect(state).toMatchObject({
+        desired_protected: true,
+        effective_protected: true,
+        bypass_application_id: null,
+        status: 'ready',
+      });
+      const reconciled = await reconcilePlatformZeroTrust(platformBindings(), env.db);
+      expect(reconciled).toMatchObject({ enabled: true, status: 'ready' });
+      // Only the single wildcard parent application exists on Cloudflare (zero Bypass apps).
+      expect(cloudflare.applications.size).toBe(1);
     });
   });
 });
