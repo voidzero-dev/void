@@ -55,7 +55,7 @@ For a script or coding agent, pass flags directly. Without a terminal, `void ini
 
 Use a terminal to add demo code through init. For a supported deployment target, see [GitHub Actions deployment](../../guide/deployment.md#github). To associate your app with a Void platform project, see [project linking](./project.md#void-project-link-name).
 
-Vite+ is the recommended toolchain. Vite+ starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config). Their `check`, `lint`, and `fmt` scripts run `vp check`, `vp lint`, and `vp fmt`: use `vp check` to format, lint, and typecheck your code.
+Vite+ is the recommended toolchain. Vite+ starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config). Their `check`, `lint`, and `format` scripts run `vp check`, `vp lint`, and `vp fmt`: use `vp check` to format, lint, and typecheck your code.
 
 Vite+ projects install dependencies through `vp install`; no global Vite+ installation is required. Void preserves existing package-manager versions and lockfiles. New Vite+ projects without a package-manager configuration use pnpm without pinning a version.
 

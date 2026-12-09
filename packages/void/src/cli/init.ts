@@ -282,7 +282,7 @@ const EMPTY_PROJECT_ALLOWED_SCRIPTS = {
   preview: new Set(['vite preview', 'vp preview']),
   check: new Set(['vp check']),
   lint: new Set(['vp lint']),
-  fmt: new Set(['vp fmt']),
+  format: new Set(['vp fmt']),
   postinstall: new Set(['void prepare']),
 } satisfies Record<string, Set<string> | undefined>;
 const EMPTY_PROJECT_STARTER_SCRIPT_COMMANDS = new Set(
@@ -2109,7 +2109,7 @@ export async function installProjectDependencies(
  * reported: `vp check` names the files and the fix.
  */
 function formatVitePlusStarter(root: string): void {
-  if (asRecord(readPackageJson(root)?.scripts)?.fmt !== SCAFFOLD_VITE_PLUS_SCRIPTS.fmt) {
+  if (asRecord(readPackageJson(root)?.scripts)?.format !== SCAFFOLD_VITE_PLUS_SCRIPTS.format) {
     return;
   }
   try {

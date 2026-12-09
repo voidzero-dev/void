@@ -2314,7 +2314,7 @@ describe('isScaffoldableEmptyProject', () => {
               preview: 'vp preview',
               check: 'vp check',
               lint: 'vp lint',
-              fmt: 'vp fmt',
+              format: 'vp fmt',
               postinstall: 'void prepare',
             },
             dependencies: {
@@ -2353,7 +2353,7 @@ describe('isScaffoldableEmptyProject', () => {
               preview: 'vp preview',
               check: 'vp check',
               lint: 'vp lint',
-              fmt: 'vp fmt',
+              format: 'vp fmt',
             },
           },
           null,
@@ -2376,7 +2376,7 @@ describe('isScaffoldableEmptyProject', () => {
       });
       expect(pkg.scripts.check).toBeUndefined();
       expect(pkg.scripts.lint).toBeUndefined();
-      expect(pkg.scripts.fmt).toBeUndefined();
+      expect(pkg.scripts.format).toBeUndefined();
       expect(pkg.devDependencies.vite).toBe('^8.0.10');
       expect(pkg.devDependencies['vite-plus']).toBeUndefined();
       expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBeUndefined();
@@ -2496,7 +2496,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(pkg.scripts.preview).toBe('vp preview');
       expect(pkg.scripts.check).toBe('vp check');
       expect(pkg.scripts.lint).toBe('vp lint');
-      expect(pkg.scripts.fmt).toBe('vp fmt');
+      expect(pkg.scripts.format).toBe('vp fmt');
       expect(pkg.scripts.postinstall).toBe('void prepare');
 
       const reactViteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');

@@ -47,12 +47,12 @@ export const SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES: Readonly<
   'vite-plus': vitePlus.version,
 };
 
-// `vp check` formats, lints, and typechecks; `lint` and `fmt` run one half and
+// `vp check` formats, lints, and typechecks; `lint` and `format` run one half and
 // accept their own flags, such as `--fix`.
 export const SCAFFOLD_VITE_PLUS_SCRIPTS = {
   check: 'vp check',
   lint: 'vp lint',
-  fmt: 'vp fmt',
+  format: 'vp fmt',
 } as const;
 
 export const SCAFFOLD_TOOLCHAIN_OPTIONS: ReadonlyArray<{

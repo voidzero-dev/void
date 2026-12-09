@@ -14,7 +14,7 @@ npm run dev
 
 The setup command asks which framework and starter to use. Choose React, Vue, Svelte, or Solid, then pick a database (D1, PostgreSQL, or MySQL) or Static Pages. It installs dependencies and configures TypeScript and coding agents for the new app.
 
-Vite+ is the recommended toolchain. Its starters include the Cloudflare Oxlint config and `check`, `lint`, and `fmt` scripts: run `vp check` to format, lint, and typecheck your code. Plain Vite is also available.
+Vite+ is the recommended toolchain. Its starters include the Cloudflare Oxlint config and `check`, `lint`, and `format` scripts: run `vp check` to format, lint, and typecheck your code. Plain Vite is also available.
 
 Choose Cloudflare during setup to deploy to your own account, or connect to your team’s Void platform. When you’re ready to publish, run:
 
