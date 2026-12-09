@@ -18,7 +18,7 @@
     "prepare": "vp config && vp run build:core",
     "test:full": "vp test run",
     "test:integration": "vp test run --project parallel-integration",
-    "test:metaframeworks": "vp test run --project parallel-integration analog.test.ts astro.test.ts nitro-worker.test.ts nuxt.test.ts react-router.test.ts sveltekit.test.ts tanstack-start.test.ts vinext-app.test.ts vinext-pages.test.ts",
+    "test:metaframeworks": "vp test run --project parallel-integration analog.test.ts astro.test.ts nitro-worker.test.ts nuxt.test.ts react-router.test.ts sveltekit.test.ts tanstack-solid-start.test.ts tanstack-start.test.ts vinext-app.test.ts vinext-pages.test.ts",
     "test:pages:react-vue": "vp test run --project parallel-integration packages/react packages/vue",
     "test:pages:svelte-solid": "vp test run --project parallel-integration packages/svelte packages/solid",
     "test:platform": "vp test run --project 'platform-*'",

@@ -13,6 +13,7 @@ const artifacts = {
     '.react-router/types/app/routes/+types/users.ts',
   ],
   sveltekit: ['.svelte-kit/cloudflare/_worker.js'],
+  'tanstack-solid-start': ['dist/server/index.js', 'dist/client'],
   'tanstack-start': ['dist/server/index.js', 'dist/client'],
   'vinext-app': ['dist/server/index.js', 'dist/client'],
   'vinext-pages': ['dist/ssr/index.js', 'dist/client'],
@@ -49,6 +50,7 @@ function checkBindings(playground, configPath, { cron } = {}) {
 }
 
 checkBindings('react-router', 'build/server/wrangler.json');
+checkBindings('tanstack-solid-start', 'dist/server/wrangler.json', { cron: '0 * * * *' });
 checkBindings('tanstack-start', 'dist/server/wrangler.json', { cron: '0 * * * *' });
 checkBindings('vinext-app', 'dist/server/wrangler.json');
 checkBindings('vinext-pages', 'dist/ssr/wrangler.json');
@@ -58,6 +60,7 @@ checkBindings('vinext-pages', 'dist/ssr/wrangler.json');
 const ENV_SCHEMA_MARKER = '48213';
 const envSchemaServerDirectories = {
   'react-router': 'build/server',
+  'tanstack-solid-start': 'dist/server',
   'tanstack-start': 'dist/server',
   'vinext-app': 'dist/server',
   'vinext-pages': 'dist/ssr',

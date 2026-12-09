@@ -7,14 +7,25 @@ outline: deep
 
 Add `voidPlugin()` alongside the [TanStack Start](https://tanstack.com/start/latest) Vite plugin to use Void's database, storage, and deployment features. Void includes the Cloudflare adapter.
 
+Void supports TanStack Start for React (`@tanstack/react-start`) and for Solid (`@tanstack/solid-start`).
+
 ## Setup
 
 ### 1. Create a new project
 
-```bash
-npm create @tanstack/start@latest my-app
+::: code-group
+
+```bash [React]
+npx @tanstack/cli@latest create my-app --framework react --build-tool vite
 cd my-app
 ```
+
+```bash [Solid]
+npx @tanstack/cli@latest create my-app --framework solid --build-tool vite
+cd my-app
+```
+
+:::
 
 ### 2. Install dependencies
 
@@ -24,19 +35,17 @@ npm install -D void
 
 ### 3. Configure `vite.config.ts`
 
-```ts
-import { tanstackStart } from '@tanstack/react-start/plugin';
-import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
-import { voidPlugin } from 'void';
+Add this import to the starter's `vite.config.ts`.
 
-export default defineConfig({
-  plugins: [
-    voidPlugin(), // must come before the framework plugin
-    tanstackStart(),
-    react(),
-  ],
-});
+```ts
+import { voidPlugin } from 'void';
+```
+
+For both React and Solid, insert `voidPlugin()` immediately before `tanstackStart()` in the existing `plugins` array.
+
+```diff
++    voidPlugin(),
+     tanstackStart(),
 ```
 
 ### 4. Deploy
@@ -58,7 +67,7 @@ To fetch your users from a TanStack Start component, define a server function th
 
 ```tsx
 import { users } from '@schema';
-import { createServerFn } from '@tanstack/react-start';
+import { createServerFn } from '@tanstack/react-start'; // or "@tanstack/solid-start"
 import { db } from 'void/db';
 
 const getUsers = createServerFn().handler(async () => {
@@ -91,7 +100,7 @@ export default defineConfig({
 The path is relative to your app root. Default-export the TanStack request handler and add your named exports in that module:
 
 ```ts
-import handler from '@tanstack/react-start/server-entry';
+import handler from '@tanstack/react-start/server-entry'; // or "@tanstack/solid-start/server-entry"
 
 export { Counter } from './counter';
 export default handler;

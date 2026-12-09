@@ -6,7 +6,11 @@ import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { readConfig } from '../../src/config.ts';
 import { voidPlugin } from '../../src/index.ts';
-import { inferProjectBindings, detectFramework } from '../../src/plugin-inference.ts';
+import {
+  inferProjectBindings,
+  detectFramework,
+  detectFrameworkPackage,
+} from '../../src/plugin-inference.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const tempDirs: Array<string> = [];
@@ -598,6 +602,19 @@ describe('detectFramework', () => {
     const result = detectFramework(root);
     expect(result).toEqual({ name: 'vinext-pages', class: 'a' });
   });
+
+  it.each(['@tanstack/react-start', '@tanstack/solid-start'])(
+    'detects tanstack-start from %s',
+    (dependency) => {
+      const root = createTempRoot();
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ dependencies: { [dependency]: '^1.0.0' } }),
+      );
+      expect(detectFramework(root)).toEqual({ name: 'tanstack-start', class: 'a' });
+      expect(detectFrameworkPackage(root)).toBe(dependency);
+    },
+  );
 
   it('lets framework-mode configResolved run without touching websocket TDZ state', () => {
     const root = createTempRoot();
