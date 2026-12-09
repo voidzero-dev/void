@@ -277,9 +277,9 @@ A token keeps its permissions when Workers Builds changes the permissions of new
 | PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit                                               |
 | `email/` handlers                   | Email Routing Rules Edit and Email Routing Account Rules Read |
 
-Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Before building, Void checks that the token can use the D1, Queues, Hyperdrive, Workers KV, and R2 resources your app needs, and names any missing permission.
+Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Before building, Void checks that the token can create or migrate the D1, Queues, Hyperdrive, Workers KV, and R2 resources the deploy changes, and names any missing permission.
 
-To deploy with another token, add a build secret named `CLOUDFLARE_API_TOKEN` under **Settings** > **Build** > **Build variables and secrets**. It replaces the build's token. A `CLOUDFLARE_ACCOUNT_ID` build variable replaces the build's account the same way.
+To deploy with another token, add a build secret named `CLOUDFLARE_API_TOKEN` under **Settings** > **Build** > **Build variables and secrets**. It replaces the build's token, and must have access to the account that owns the Worker.
 
 #### Variables and branches
 

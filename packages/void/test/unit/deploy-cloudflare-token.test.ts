@@ -192,6 +192,43 @@ describe('verifyCloudflareTokenPermissions', () => {
     expect(message).toContain('Add them to the token in My Profile > API Tokens');
   });
 
+  it('names the Hyperdrive permission when the API answers 401', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+        { status: 401 },
+      ),
+    );
+    const message = await verify(
+      [{ kind: 'hyperdrive', binding: 'HYPERDRIVE', operation: null }],
+      () => ok,
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    expect(message).toContain('• Hyperdrive: Edit (Hyperdrive, for HYPERDRIVE)');
+    expect(message).not.toContain('could not confirm');
+  });
+
+  it('shows a product error as Cloudflare reported it', async () => {
+    const message = await verify(
+      [
+        {
+          kind: 'r2',
+          binding: 'STORAGE',
+          operation: { type: 'r2.bucket.info', name: 'app-storage' },
+        },
+      ],
+      () => ({
+        status: 1,
+        stdout: '',
+        stderr: 'Please enable R2 through the Cloudflare Dashboard.',
+        errorCode: 10_042,
+      }),
+    );
+    expect(message).toContain('Please enable R2 through the Cloudflare Dashboard.');
+    expect(message).toContain('Fix any problem Cloudflare reported above');
+    expect(message).not.toContain('Workers R2 Storage: Edit');
+  });
+
   it('reads the deploy token from the environment only', () => {
     expect(readCloudflareEnvApiToken({})).toBeUndefined();
     expect(readCloudflareEnvApiToken({ CF_API_TOKEN: ' token ' })).toBe('token');

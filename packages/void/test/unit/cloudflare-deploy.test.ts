@@ -427,6 +427,20 @@ describe('Cloudflare activation diagnostics', () => {
     ).toBe(diagnostic);
   });
 
+  it('reports a Workers Builds placeholder replaced by another build as unchanged', () => {
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'deployment-changed',
+      beforeActivation: true,
+      previousVersionId: 'placeholder-version',
+      activeVersionId: 'other-build-version',
+      rollback: 'not-needed',
+    });
+    expect(message).toContain('Worker version other-build-version now serves traffic.');
+    expect(message).toContain('Inspect `void project status` before retrying.');
+    expect(message).not.toContain('immediately');
+  });
+
   it.each(['worker', 'static'] as const)(
     'flushes the %s upload diagnostic before exiting',
     async (kind) => {

@@ -1313,6 +1313,8 @@ async function activateCloudflareVersionWithSecretsFile(
     return {
       ok: false,
       reason: 'deployment-changed',
+      beforeActivation: true,
+      previousVersionId: options.adoptPlaceholderVersionId,
       activeVersionId: previousVersionId,
       rollback: 'not-needed',
     };

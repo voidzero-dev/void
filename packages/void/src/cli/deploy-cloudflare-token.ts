@@ -100,7 +100,7 @@ function isPermissionDenied(result: CloudflareCommandResult): boolean {
   if (result.errorCode !== undefined && PERMISSION_ERROR_CODES.has(result.errorCode)) {
     return true;
   }
-  return /\b(?:HTTP )?403\b|forbidden|authentication error|not authorized|unauthorized/i.test(
+  return /\b(?:HTTP )?40[13]\b|forbidden|authentication error|not authorized|unauthorized/i.test(
     `${result.stderr}\n${result.stdout}`,
   );
 }
@@ -130,9 +130,21 @@ async function readHyperdrive(options: {
         signal: AbortSignal.timeout(30_000),
       },
     );
-    return response.ok
-      ? { status: 0, stdout: '', stderr: '' }
-      : { status: 1, stdout: '', stderr: `Cloudflare API returned HTTP ${response.status}.` };
+    if (response.ok) {
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    const body = await response
+      .json<{ errors?: Array<{ code?: unknown; message?: unknown }> }>()
+      .catch(() => null);
+    const error = body?.errors?.[0];
+    const code = typeof error?.code === 'number' ? error.code : undefined;
+    const detail = typeof error?.message === 'string' ? ` ${error.message}` : '';
+    return {
+      status: 1,
+      stdout: '',
+      stderr: `Cloudflare API returned HTTP ${response.status}.${detail}`,
+      ...(code === undefined ? {} : { errorCode: code }),
+    };
   } catch (error) {
     return { status: 1, stdout: '', stderr: '', error: String(error) };
   }
@@ -186,7 +198,7 @@ export async function verifyCloudflareTokenPermissions(input: {
     return [
       'deploy: could not confirm that the Cloudflare API token can use the products this app needs:',
       ...failed,
-      'Retry the deploy. Nothing was built or deployed.',
+      'Fix any problem Cloudflare reported above, or retry the deploy if it was temporary. Nothing was built or deployed.',
     ].join('\n');
   }
   return null;

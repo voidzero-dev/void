@@ -6911,6 +6911,8 @@ describe('Workers Builds placeholder adoption', () => {
     ).resolves.toMatchObject({
       ok: false,
       reason: 'deployment-changed',
+      beforeActivation: true,
+      previousVersionId: CONCURRENT,
       activeVersionId: CURRENT,
       rollback: 'not-needed',
     });
