@@ -277,35 +277,42 @@ export async function prepareInstallationAppAccess(input: {
   if (explicitToken && /\s/.test(explicitToken)) {
     throw new Error('platform: App access tokens must not contain whitespace.');
   }
-  if (input.checkpoint.appAccessSetupJson && !input.checkpoint.appAccessTokenRejected) {
-    const saved = parsePlatformAppAccessSetup(JSON.parse(input.checkpoint.appAccessSetupJson));
+  const previewPublicPathOverrides =
+    input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
+  // Parse any saved setup before branching on `appAccessTokenRejected` so token-replacement
+  // resumes preserve the committed `healthAccessMode` and `protectedProjectsOnly` hashed into
+  // the server's `SetupReceipt`, even when the preview env var is not re-set in the new shell.
+  const savedSetup = input.checkpoint.appAccessSetupJson
+    ? parsePlatformAppAccessSetup(JSON.parse(input.checkpoint.appAccessSetupJson))
+    : null;
+  if (savedSetup) {
     if (
-      saved.accountId !== input.plan.account.id ||
-      saved.mode !== (choice === 'public' ? 'public' : 'protected')
+      savedSetup.accountId !== input.plan.account.id ||
+      savedSetup.mode !== (choice === 'public' ? 'public' : 'protected')
     ) {
       throw new Error('platform: Saved app access belongs to another account or choice.');
     }
-    if (saved.managed) {
-      const previewPublicPathOverrides =
-        input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
+    if (savedSetup.managed) {
       if (
         input.protectedProjectsOnly !== undefined &&
-        input.protectedProjectsOnly !== !!saved.protectedProjectsOnly
+        input.protectedProjectsOnly !== !!savedSetup.protectedProjectsOnly
       ) {
         throw new Error(
           'platform: Saved app access setup has a different protected-projects-only setting. Resume with the original choice, or manage it in Admin → Zero Trust after installation.',
         );
       }
-      if (previewPublicPathOverrides && saved.healthAccessMode !== 'public-path-override') {
+      if (previewPublicPathOverrides && savedSetup.healthAccessMode !== 'public-path-override') {
         throw new Error(
           'platform: Saved app access setup was prepared without public path overrides. Finish the pending installation first, then migrate with `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1 void platform zero-trust reconcile`.',
         );
       }
-      const refreshed = explicitToken
-        ? JSON.stringify({ ...saved, apiToken: explicitToken })
-        : input.checkpoint.appAccessSetupJson;
-      input.save({ appAccessSetupJson: refreshed });
-      return refreshed;
+      if (!input.checkpoint.appAccessTokenRejected) {
+        const refreshed = explicitToken
+          ? JSON.stringify({ ...savedSetup, apiToken: explicitToken })
+          : (input.checkpoint.appAccessSetupJson ?? JSON.stringify(savedSetup));
+        input.save({ appAccessSetupJson: refreshed });
+        return refreshed;
+      }
     }
     // Recheck an unmanaged public choice on resume: account-wide policy may have changed.
   }
@@ -502,13 +509,16 @@ export async function prepareInstallationAppAccess(input: {
       'This account requires Access. Void will create public rules scoped to app hostnames.',
     );
   }
-  const previewPublicPathOverrides =
-    input.previewPublicPathOverrides ?? isAccessPublicPathOverridesPreviewEnabled(process.env);
-  const healthAccessMode = previewPublicPathOverrides
-    ? ('public-path-override' as const)
-    : undefined;
+  const healthAccessMode = savedSetup?.managed
+    ? savedSetup.healthAccessMode
+    : previewPublicPathOverrides
+      ? ('public-path-override' as const)
+      : undefined;
   let protectedProjectsOnly =
-    input.protectedProjectsOnly ?? input.checkpoint.appAccessProtectedProjectsOnly === 'true';
+    input.protectedProjectsOnly ??
+    (savedSetup?.managed
+      ? !!savedSetup.protectedProjectsOnly
+      : input.checkpoint.appAccessProtectedProjectsOnly === 'true');
   if (
     choice !== 'public' &&
     !protectedProjectsOnly &&

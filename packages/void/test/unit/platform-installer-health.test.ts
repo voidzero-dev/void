@@ -125,6 +125,23 @@ it('scopes public path override instructions to dispatch /health and verifies di
   ).catch((e: unknown) => e);
   expect(String(dispatchError)).toContain('Manage public paths');
 
+  // Blocked dispatch /health without --access-protection still shows public path override guidance
+  // (never Bypass → Everyone) when publicPathOverrides is enabled.
+  const unprotectedDispatchError = await verifyPlatformHealth(
+    api,
+    'installation',
+    proxy,
+    'apps.example.com',
+    '1.2.1',
+    2,
+    'private-probe',
+    dispatchBlocked,
+    undefined,
+    { ...context, accessProtected: false },
+  ).catch((e: unknown) => e);
+  expect(String(unprotectedDispatchError)).toContain('Manage public paths');
+  expect(String(unprotectedDispatchError)).not.toContain('Bypass');
+
   // Missing installationId on dispatch /health fails when requireDispatchInstallationId is true.
   await expect(
     verifyPlatformHealth(

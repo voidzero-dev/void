@@ -588,6 +588,50 @@ describe('guided installation app access', () => {
       }),
     ).rejects.toThrow('prepared without public path overrides');
 
+    // Token-replacement resume (`appAccessTokenRejected`) preserves saved `healthAccessMode`
+    // and `protectedProjectsOnly` even when the preview env var is not re-set in the new shell.
+    const rejectedFixture = fixture('platform', true);
+    rejectedFixture.checkpoint.appAccessSetupJson = JSON.stringify({
+      version: 1,
+      accountId: 'account',
+      mode: 'protected',
+      managed: true,
+      apiToken: 'bad-token',
+      identityProviderIds: ['company-idp'],
+      policyIds: ['employees'],
+      protectedProjectsOnly: true,
+      healthAccessMode: 'public-path-override',
+    });
+    rejectedFixture.checkpoint.appAccessTokenRejected = 'true';
+    rejectedFixture.checkpoint.appAccessIdentityProviderIds = JSON.stringify(['company-idp']);
+    rejectedFixture.checkpoint.appAccessPolicyIds = JSON.stringify(['employees']);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'replacement-token');
+    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '');
+    const rebuilt = JSON.parse(await prepareInstallationAppAccess(rejectedFixture.input));
+    expect(rebuilt).toMatchObject({
+      apiToken: 'replacement-token',
+      protectedProjectsOnly: true,
+      healthAccessMode: 'public-path-override',
+    });
+
+    // Token-replacement resume still rejects switching a non-override saved setup into override mode.
+    rejectedFixture.checkpoint.appAccessSetupJson = JSON.stringify({
+      version: 1,
+      accountId: 'account',
+      mode: 'protected',
+      managed: true,
+      apiToken: 'bad-token',
+      identityProviderIds: ['company-idp'],
+      policyIds: ['employees'],
+    });
+    rejectedFixture.checkpoint.appAccessTokenRejected = 'true';
+    await expect(
+      prepareInstallationAppAccess({
+        ...rejectedFixture.input,
+        previewPublicPathOverrides: true,
+      }),
+    ).rejects.toThrow('prepared without public path overrides');
+
     // Runtime compatibility helper fails closed on older runtimes lacking capabilities.
     expect(() =>
       assertPlatformZeroTrustRuntimeSupported(

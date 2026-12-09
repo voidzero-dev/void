@@ -18,12 +18,20 @@ function blockedHealthHostname(url: string): string | null {
 export class PlatformAccessBlockedError extends Error {
   constructor(url: string, context?: PlatformHealthCheckContext) {
     const hostname = blockedHealthHostname(url);
+    // Installations using public path overrides (including `--app-access custom|public`
+    // without `--access-protection`) must receive public path override guidance rather
+    // than instructions to create a `Bypass → Everyone` application. Control-plane
+    // probes pass `publicPathOverrides: false`, so they keep the standard guidance.
     super(
-      context?.accessProtected
+      context?.accessProtected || context?.publicPathOverrides
         ? [
-            'platform: Cloudflare Access blocked a protected platform health check (Default-Deny, error 1050).',
+            context.accessProtected
+              ? 'platform: Cloudflare Access blocked a protected platform health check (Default-Deny, error 1050).'
+              : 'platform: Cloudflare Access blocked a platform health check (Default-Deny, error 1050).',
             `Blocked URL: ${url}`,
-            'Keep employee Access protection and account-wide Default-Deny enabled.',
+            ...(context.accessProtected
+              ? ['Keep employee Access protection and account-wide Default-Deny enabled.']
+              : ['Keep account-wide Default-Deny enabled.']),
             ...(context.publicPathOverrides
               ? [
                   'The reserved dispatch /health endpoint uses a Cloudflare Access public path override and still requires Void’s private probe token.',
