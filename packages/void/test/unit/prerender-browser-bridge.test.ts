@@ -415,38 +415,46 @@ describe('createPrerenderBrowserHostHandler', () => {
     expect(res.headers.get('transfer-encoding')).toBeNull();
   });
 
-  it('strips stale content-encoding, content-length, and transfer-encoding headers after decoding cached bodies', async () => {
-    const htmlBody = '<html><body>Hello decoded world</body></html>';
-    const fetchImpl = vi.fn(
-      async () =>
-        new Response(htmlBody, {
-          status: 200,
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-encoding': 'gzip',
-            'content-length': '10',
-            'transfer-encoding': 'chunked',
-            'x-custom': 'preserved',
-          },
-        }),
-    );
+  it.each([
+    { status: 200, statusText: 'OK', withCache: true },
+    { status: 200, statusText: 'OK', withCache: false },
+    { status: 422, statusText: 'Invalid screenshot', withCache: true },
+  ])(
+    'strips stale transport headers from a decoded HTTP $status response (cache: $withCache)',
+    async ({ status, statusText, withCache }) => {
+      const body = status === 422 ? '{"error":"Invalid screenshot"}' : '<p>Hello decoded world</p>';
+      const contentType = status === 422 ? 'application/json' : 'text/html; charset=utf-8';
+      const upstream = new Response(body, {
+        status,
+        statusText,
+        headers: {
+          'content-type': contentType,
+          'content-encoding': 'gzip',
+          'content-length': '10',
+          'transfer-encoding': 'chunked',
+          'x-custom': 'preserved',
+        },
+      });
+      const bridge = createPrerenderBrowserHostHandler({
+        backend: { kind: 'cloudflare', accountId: 'acc_1', apiToken: 'tok' },
+        cache: withCache
+          ? new PrerenderBrowserCache({ cacheDir: join(TMP, 'cache-headers') })
+          : undefined,
+        fetchImpl: async () => upstream,
+      });
 
-    const cache = new PrerenderBrowserCache({ cacheDir: join(TMP, 'cache-headers') });
-    const bridge = createPrerenderBrowserHostHandler({
-      backend: { kind: 'cloudflare', accountId: 'acc_1', apiToken: 'tok' },
-      cache,
-      fetchImpl,
-    });
-
-    const res = await bridge.handle(quickActionReq('content', { url: 'https://example.com' }));
-    expect(res.status).toBe(200);
-    expect(await res.text()).toBe(htmlBody);
-    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
-    expect(res.headers.get('x-custom')).toBe('preserved');
-    expect(res.headers.get('content-encoding')).toBeNull();
-    expect(res.headers.get('content-length')).toBeNull();
-    expect(res.headers.get('transfer-encoding')).toBeNull();
-  });
+      const res = await bridge.handle(quickActionReq('content', { html: '<p>test</p>' }));
+      expect(upstream.bodyUsed).toBe(upstream.ok && withCache);
+      expect(res.status).toBe(status);
+      expect(res.statusText).toBe(statusText);
+      expect(await res.text()).toBe(body);
+      expect(res.headers.get('content-type')).toBe(contentType);
+      expect(res.headers.get('x-custom')).toBe('preserved');
+      expect(res.headers.get('content-encoding')).toBeNull();
+      expect(res.headers.get('content-length')).toBeNull();
+      expect(res.headers.get('transfer-encoding')).toBeNull();
+    },
+  );
 
   it('fails immediately without retrying when Void platform proxy returns HTTP 408 request body timeout', async () => {
     const fetchImpl = vi.fn(async () =>

@@ -687,19 +687,21 @@ export function createPrerenderBrowserHostHandler(
       }
 
       const response = await invokeRemoteWithRetry(backend, payload.action, payload.options);
-      if (response.ok && cache) {
+      let body: BodyInit | null = response.body;
+      if (response.ok && cache && response.body !== null) {
         const bytes = new Uint8Array(await response.arrayBuffer());
         const contentType = response.headers.get('content-type');
         await cache.set(backendKey, payload.action, payload.options, {
           bytes,
           contentType,
         });
-        return new Response(new Uint8Array(bytes), {
-          status: response.status,
-          headers: decodedResponseHeaders(response.headers),
-        });
+        body = bytes;
       }
-      return response;
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: decodedResponseHeaders(response.headers),
+      });
     }
 
     return new Response('Not Found', { status: 404 });
