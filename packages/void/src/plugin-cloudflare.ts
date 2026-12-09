@@ -65,6 +65,7 @@ export function cloudflare(options: {
   inspectorPort?: PluginConfig['inspectorPort'];
   d1BindingName?: string;
   persistState?: PluginConfig['persistState'];
+  remoteBindings?: boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
@@ -78,6 +79,28 @@ export function cloudflare(options: {
   let localQueueWarnings: Array<string> | undefined;
   const previewIdsByWorker = new Map<string, D1PreviewIds>();
   let serving = false;
+  let remoteBindings: boolean | undefined;
+  // A build preview turns remote bindings off by default; name the bindings set to `remote: true`.
+  async function warnLocalRemoteBindings(directory: string) {
+    if (options.remoteBindings !== undefined || remoteBindings !== false) {
+      return;
+    }
+    const { workers } = await readBuildOutput(directory);
+    const names = new Set(
+      Object.values(workers)
+        .flatMap(({ config }) => Object.entries(config.env ?? {}))
+        .filter(
+          ([, binding]) =>
+            'dev' in binding && binding.dev && 'remote' in binding.dev && binding.dev.remote,
+        )
+        .map(([name]) => name),
+    );
+    if (names.size) {
+      voidWarn(
+        `Prerendering uses local data for bindings with \`remote: true\`: ${[...names].join(', ')}. Builds don't connect to deployed resources.`,
+      );
+    }
+  }
   function configureD1(worker: typeof native.worker, settings: WorkerConfig) {
     const ids: D1PreviewIds = [];
     for (const { binding, preview_database_id } of configuredD1Databases(settings, root, {
@@ -103,6 +126,11 @@ export function cloudflare(options: {
     name: 'void:cloudflare-config',
     config(_userConfig, environment) {
       serving = environment.command === 'serve';
+      // The Cloudflare plugin sets this flag in a build and uses it to select the prerender Worker in preview.
+      const building =
+        environment.command === 'build' ||
+        (environment.isPreview && process.env.CLOUDFLARE_VITE_BUILD === 'true');
+      remoteBindings = options.remoteBindings ?? (building ? false : undefined);
       previewIdsByWorker.clear();
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
@@ -328,6 +356,9 @@ export function cloudflare(options: {
       cloudflareV2({
         inspectorPort: options.inspectorPort,
         persistState: options.persistState,
+        get remoteBindings() {
+          return remoteBindings;
+        },
         viteEnvironment: options.viteEnvironment,
         auxiliaryWorkers: nativeAuxiliaryWorkers(
           options.auxiliaryWorkers,
@@ -359,6 +390,7 @@ export function cloudflare(options: {
       root,
       d1BindingName,
       options.localQueueProducers,
+      warnLocalRemoteBindings,
     ),
     output,
   ]);
