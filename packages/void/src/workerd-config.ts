@@ -66,12 +66,20 @@ const ASSET_KEYS = [
 ];
 
 /**
- * The keys workerd reads in `triggers`, `queues` and `workflows`, by the path of the record that
- * has them. A record in a list has the path of the list. workerd does not start with another
- * key, nor with the `script_name` and the `schedules` of a Workflow, which it reads only to
- * refuse them.
+ * The keys workerd reads in `durable_objects`, `migrations`, `triggers`, `queues` and
+ * `workflows`, by the path of the record that has them. A record in a list has the path of the
+ * list. workerd does not start with another key, such as the `script_name` of a Durable Object
+ * binding to a class of another Worker. Nor does it start with the `script_name` and the
+ * `schedules` of a Workflow, which it reads only to refuse them.
  */
 const NESTED_KEYS: ReadonlyArray<readonly [path: string, keys: ReadonlyArray<string>]> = [
+  ['durable_objects', ['bindings']],
+  ['durable_objects.bindings', ['name', 'class_name']],
+  [
+    'migrations',
+    ['tag', 'new_classes', 'new_sqlite_classes', 'renamed_classes', 'deleted_classes'],
+  ],
+  ['migrations.renamed_classes', ['from', 'to']],
   ['triggers', ['crons']],
   ['queues', ['producers', 'consumers']],
   ['queues.producers', ['binding', 'queue', 'remote']],

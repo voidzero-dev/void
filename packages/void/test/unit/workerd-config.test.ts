@@ -101,7 +101,11 @@ describe('deriveWorkerdConfig', () => {
       no_bundle: true,
       vars: { GREETING: 'hello', NESTED: { a: [1, 2] } },
       durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room' }] },
-      migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
+      // With every key of a migration that workerd reads.
+      migrations: [
+        { tag: 'v1', new_classes: ['Lobby'], new_sqlite_classes: ['Chat'] },
+        { tag: 'v2', renamed_classes: [{ from: 'Chat', to: 'Room' }], deleted_classes: ['Lobby'] },
+      ],
     };
     const derived = deriveWorkerdConfig({ ...fields, name: 'app', main: 'index.js' });
     expect(derived).toEqual({ ...fields, name: 'app', main: 'worker/index.js' });
@@ -275,6 +279,42 @@ describe('deriveWorkerdConfig', () => {
   });
 
   it.each<[string, Record<string, unknown>, Array<string>]>([
+    [
+      'Durable Objects',
+      { durable_objects: { bindings: [], namespaces: [] } },
+      ['durable_objects.namespaces'],
+    ],
+    [
+      // Such a binding is to a class of another Worker.
+      'a Durable Object binding',
+      {
+        durable_objects: {
+          bindings: [
+            { name: 'ROOM', class_name: 'Room', script_name: 'chat', environment: 'production' },
+          ],
+        },
+      },
+      ['durable_objects.bindings.script_name', 'durable_objects.bindings.environment'],
+    ],
+    [
+      // A class that moves here from another Worker.
+      'a migration',
+      {
+        migrations: [
+          { tag: 'v1', transferred_classes: [{ from: 'Room', from_script: 'chat', to: 'Room' }] },
+        ],
+      },
+      ['migrations.transferred_classes'],
+    ],
+    [
+      'a renamed class of a migration',
+      {
+        migrations: [
+          { tag: 'v1', renamed_classes: [{ from: 'Chat', from_script: 'chat', to: 'Room' }] },
+        ],
+      },
+      ['migrations.renamed_classes.from_script'],
+    ],
     ['triggers', { triggers: { crons: [], timezone: 'UTC' } }, ['triggers.timezone']],
     ['queues', { queues: { producers: [], pull: [] } }, ['queues.pull']],
     [
