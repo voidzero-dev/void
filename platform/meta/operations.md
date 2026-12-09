@@ -50,7 +50,8 @@ When `platform/packages/security-scanner` changes, also before advancing `prod`:
 
 1. Run "Publish Security Scanner Images" with `gh workflow run platform-security-scanner-images.yml --ref main`.
 2. Commit the two digests from the run summary to `platform/packages/api/src/security/scanner-images.json`.
-3. After staging deploys that commit, run `gh workflow run platform-smoke-test.yml --ref main -f security_audits=true` and wait for it to pass. The job needs an installation admin login token in `VOID_TOKEN_STAGING`. To run locally, see the [security smoke test README](../scripts/security-smoke-test.md).
+
+The security audits smoke does not gate a release. `platform-smoke-test.yml` runs it on staging every day, after the scheduled kitchen-sink smoke. Look into a failed run, but a single `incomplete` scan can come from one unreadable model answer. To check a scanner change sooner, run `gh workflow run platform-smoke-test.yml --ref main -f security_audits=true` after staging deploys it. The job needs an installation admin login token in `VOID_TOKEN_STAGING`. To run locally, see the [security smoke test README](../scripts/security-smoke-test.md).
 
 Consult the workflow files for their current inputs. Store credentials in the
 selected GitHub environment and the deployment owner's secret manager. Keep
