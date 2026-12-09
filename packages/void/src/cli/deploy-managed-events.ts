@@ -273,11 +273,11 @@ async function uploadWorkerModules(
 /**
  * Direct-to-R2 deploy orchestration. Issues presigned PUT URLs for each
  * needed asset, uploads bytes directly to R2, then calls the manifest-only
- * deploy endpoint to finalize. When the platform supports it, Worker modules
- * go to R2 the same way, before the assets.
+ * deploy endpoint to finalize. Worker modules go to R2 the same way, before
+ * the assets.
  *
  * Key invariants:
- *   1. No needed assets → skip presign + R2 PUT phase entirely (saves a
+ *   1. No needed assets → skip asset presigns and PUTs (saves a
  *      round-trip when every asset was already present from a prior deploy).
  *   2. Asset and Worker bytes come exclusively from the in-memory
  *      `assetFiles` / `workerFiles` caches computed by `collectAndHashAssets`
@@ -334,7 +334,7 @@ export async function streamDirectR2Deploy({
       ? readSecurityPackageClaims(root, workerFiles)
       : null;
   const workerInput =
-    workerFiles && workerFiles.size > 0 && (await client.supportsDirectWorkerUpload())
+    workerFiles && workerFiles.size > 0
       ? await uploadWorkerModules(client, projectId, workerFiles, s, cliLog)
       : undefined;
 
@@ -437,22 +437,7 @@ export async function streamDirectR2Deploy({
     cliLog?.info('presign_skipped', { reason: 'no_needed_assets' });
   }
 
-  // Build the JSON-mode payload. Uploaded Worker modules are named by
-  // `workerInput`. Otherwise their bytes go in as base64: a temporary
-  // fallback for platforms without direct Worker uploads. Delete it when
-  // MIN_PLATFORM_VERSION reaches the release that ships them.
-  let encodedWorkerFiles: Record<string, string> | undefined;
-  if (!workerInput && workerFiles && workerFiles.size > 0) {
-    encodedWorkerFiles = {};
-    for (const [relPath, buf] of workerFiles) {
-      encodedWorkerFiles[relPath] = buf.toString('base64');
-    }
-  }
-  const artifact = createDeployArtifact({
-    manifest,
-    assetManifest,
-    workerFiles: encodedWorkerFiles,
-  });
+  const artifact = createDeployArtifact({ manifest, assetManifest });
   const payload: ManifestOnlyDeployPayload = createDeployUploadPayload(
     artifact,
     {
@@ -471,7 +456,7 @@ export async function streamDirectR2Deploy({
 
   s.message('Finalizing deploy...');
   cliLog?.info('finalize_start', {
-    workerFileCount: workerInput?.modules.length ?? workerFiles?.size ?? 0,
+    workerFileCount: workerInput?.modules.length ?? 0,
     ...(workerInput && { workerUploadId: workerInput.id }),
     assetCount: Object.keys(assetManifest).length,
   });

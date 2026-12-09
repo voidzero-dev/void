@@ -57,6 +57,7 @@ import {
   recheckPublicRequestBestEffort,
 } from '../security/public-gate-flow.ts';
 import { checkBypassable, parseBypassReason, publicRequestView } from '../security/public-gate.ts';
+import { readOperatorSecurityScan } from '../security/scan-detail.ts';
 import { previewSecurityBackfill, queueSecurityBackfill } from '../security/sweeps.ts';
 import { securityWebhookView, setSecurityWebhook } from '../security/webhook.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
@@ -275,6 +276,19 @@ securityOperatorRoutes.get('/security/scans', async (context) =>
     ),
   ),
 );
+
+/** One scan with its error class, coverage notes, runner sessions and input files. */
+securityOperatorRoutes.get('/security/scans/:sid', async (context) => {
+  const detail = await readOperatorSecurityScan(
+    context.env,
+    context.get('db'),
+    context.req.param('sid'),
+  );
+  if (!detail) {
+    throw new OperatorError(404, 'Scan not found.', 'not_found');
+  }
+  return context.json(detail);
+});
 
 securityOperatorRoutes.get('/security/public-requests', async (context) =>
   context.json(

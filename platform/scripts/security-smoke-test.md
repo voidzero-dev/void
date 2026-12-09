@@ -85,6 +85,38 @@ rate guard of 10 calls a minute per model, and a full first scan of the fixture 
 to 150 calls. In CI the job first waits for any running staging deploy, so the platform is not
 replaced during the scan.
 
+## When it fails
+
+Once the scan exists, any failure prints a `Diagnosis for scan <id>` block before cleanup
+deletes the project (and with it the scan's raw output):
+
+```
+Diagnosis for scan ss_…:
+  status, error class · engine, model, tier · files scanned and input files
+  model calls, tokens, cost · coverage notes
+  sessions: one line per runner session (phase, index, outcome, detail, turns, calls)
+  findings: every open finding, leads too (id, file:line, severity, verdict, state, title)
+  likely cause: plain-language lines from the signals above
+```
+
+The failure line repeats the first likely cause. The data comes from
+`GET /operator/v1/security/scans/:id`, which reads the row and the scan's `status.json` and
+`scope.json` in R2. An API without that route (an older Worker during a rollout), or a failed
+read of it, gives the operator list row only, and the block says the sessions are unknown and
+why. The findings are printed either way.
+
+| Likely cause                    | Signal                                                                                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| No Worker source maps           | coverage note `no-source-maps` (at least one module without a map), no `routes/api/users/search.ts` in a complete input list |
+| Reported under a bundled name   | a finding in a file like `_worker/assets/search-<hash>.js`                                                                   |
+| A session failed                | session outcome `bad_output`, `stopped`, `refused`, `infrastructure`…                                                        |
+| The hunt marked its run partial | `incomplete:run_incomplete` while every session sent a report                                                                |
+| A limit stopped the scan        | `turn_cap`, `call_cap`, `token_cap`, `spend_cap`, `wall_clock`, …                                                            |
+
+When the running scan's whole input is known and holds no `routes/api/users/search.ts`, the
+script cancels its scan at once and fails with the cause, instead of waiting for a scan that
+cannot report the planted bug.
+
 ## Manual cleanup
 
 If cleanup fails, the script exits with status 1 and prints `Manual cleanup needed`. Run only the steps it names, against the same platform:

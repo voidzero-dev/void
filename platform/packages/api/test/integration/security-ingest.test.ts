@@ -25,6 +25,7 @@ import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
 import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
 import { reapExpiredSecurityScans } from '../../src/security/queue.ts';
+import { readOperatorSecurityScan } from '../../src/security/scan-detail.ts';
 import { runSecurityScanQueue, securityScanQueueStore } from '../../src/security/scheduler.ts';
 import type { SchedulerStorage } from '../../src/security/scheduler.ts';
 import { memoryDurableStorage } from '../helpers/memory-storage.ts';
@@ -391,5 +392,54 @@ describe('scan result ingest', () => {
     ).toMatchObject({ ok: true, status: 'incomplete' });
     expect((await findingsOf(project.id)).map((row) => row.verdict)).toEqual(['confirmed']);
     expect(await scan('scan_inc')).toMatchObject({ status: 'incomplete', ledger_summary: null });
+  });
+
+  it('keeps the runner sessions for the scan detail; an older runner has no detail', async () => {
+    const project = await setup();
+    const deployment = await deploy(project.id);
+    await runningScan('scan_sessions', project.id, deployment.id);
+    const sessions = [
+      { phase: 'hunt', index: 0, outcome: 'submitted', detail: null, turns: 8, model_calls: 8 },
+      {
+        phase: 'verify',
+        index: 1,
+        outcome: 'bad_output',
+        detail: 'nothing_read',
+        turns: 1,
+        model_calls: 1,
+      },
+    ];
+    await ingest(
+      'scan_sessions',
+      scanResult('scan_sessions', [findingRecord()], {
+        status: 'incomplete',
+        reason: 'run_incomplete',
+        sessions,
+        model_calls: 9,
+      }),
+    );
+    const detail = await readOperatorSecurityScan(onEnv, env.db, 'scan_sessions');
+    expect(detail?.scan).toMatchObject({ status: 'incomplete', statusReason: 'run_incomplete' });
+    expect(detail?.runner).toMatchObject({ modelCalls: 9, engineVersion: 'runner/1 void-loop/1' });
+    expect(detail?.runner?.sessions.map((session) => [session.outcome, session.detail])).toEqual([
+      ['submitted', null],
+      ['bad_output', 'nothing_read'],
+    ]);
+
+    // A runner from before session details, and a status the controller set (no sessions).
+    await runningScan('scan_old', project.id, (await deploy(project.id)).id);
+    const old = sessions.map(({ detail: _detail, ...session }) => session);
+    await ingest('scan_old', scanResult('scan_old', [], { sessions: old }));
+    expect(
+      (await readOperatorSecurityScan(onEnv, env.db, 'scan_old'))?.runner?.sessions.map(
+        (session) => session.detail,
+      ),
+    ).toEqual([null, null]);
+    await runningScan('scan_ctl', project.id, (await deploy(project.id)).id);
+    await ingestSecurityScanResult(onEnv, env.db, 'scan_ctl', 1, {
+      status: { status: 'timed_out', reason: 'hard_cap' },
+      findings: null,
+    });
+    expect((await readOperatorSecurityScan(onEnv, env.db, 'scan_ctl'))?.runner).toBeNull();
   });
 });

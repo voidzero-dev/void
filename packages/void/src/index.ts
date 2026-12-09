@@ -169,6 +169,7 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
 export function voidPlugin(options?: {
   persistTo?: string;
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig>;
+  remoteBindings?: boolean;
 }): Array<Plugin> {
   // Resolve root relative to CWD — this runs at config time
   const root = process.cwd();
@@ -1110,6 +1111,7 @@ export function voidPlugin(options?: {
         persistState: { path: localD1.persistRoot },
         d1BindingName: localD1.bindingName,
         auxiliaryWorkers: options?.auxiliaryWorkers,
+        remoteBindings: options?.remoteBindings,
         viteEnvironment,
         config: mergeBindings,
         localQueueProducers: () => ({
@@ -1401,6 +1403,7 @@ export function voidPlugin(options?: {
       persistState: { path: localD1.persistRoot },
       d1BindingName: localD1.bindingName,
       auxiliaryWorkers: options?.auxiliaryWorkers,
+      remoteBindings: options?.remoteBindings,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
       finalizeAssets(clientDir, environment) {

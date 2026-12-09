@@ -181,6 +181,10 @@ INSERT INTO users VALUES ('${name}');`,
       .filter(([name, module]) => module.type === 'esm' && name !== manifest!.mainModule)
       .map(([name]) => name);
     expect(chunks.length).toBeGreaterThan(0);
+    // Each Worker module ships with its source map unless the app turns maps off.
+    for (const name of [manifest!.mainModule, ...chunks]) {
+      expect(manifest!.modules[`${name}.map`]).toEqual({ type: 'sourcemap' });
+    }
 
     const wranglerPackage = createRequire(
       new URL('../../../../platform/packages/dashboard/package.json', import.meta.url),
@@ -207,6 +211,197 @@ INSERT INTO users VALUES ('${name}');`,
     for (const chunk of chunks) {
       expect(uploaded).toContain(chunk);
     }
+  });
+
+  it.each<{
+    name: string;
+    app: InlineConfig;
+    worker: boolean | 'inline' | 'hidden';
+    observability?: boolean;
+  }>([
+    { name: 'by default', app: {}, worker: true },
+    { name: 'with Workers Observability on', app: {}, worker: true, observability: true },
+    {
+      name: 'off when the app turns maps off with Workers Observability on',
+      app: { build: { sourcemap: false } },
+      worker: false,
+      observability: true,
+    },
+    {
+      name: 'off when the app turns maps off',
+      app: { build: { sourcemap: false } },
+      worker: false,
+    },
+    {
+      name: 'as the Worker environment sets them',
+      app: {
+        build: { sourcemap: true },
+        environments: { ssr: { build: { sourcemap: 'hidden' } } },
+      },
+      worker: 'hidden',
+    },
+  ])('emits Worker source maps $name, never for the client', async (row) => {
+    const { app, worker, observability } = row;
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    writeFileSync(
+      join(root, 'auxiliary.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    const resolved = await resolveConfig(
+      {
+        ...app,
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: cloudflare({
+          config: () => ({
+            name: 'app',
+            main: './worker.js',
+            ...(observability ? { observability: { enabled: true } } : {}),
+          }),
+          viteEnvironment: { name: 'ssr', childEnvironments: ['child'] },
+          auxiliaryWorkers: [{ config: { name: 'auxiliary-worker', main: './auxiliary.js' } }],
+        }),
+      },
+      'build',
+    );
+    expect(resolved.environments.ssr?.build.sourcemap).toBe(worker);
+    expect(resolved.environments.child?.build.sourcemap).toBe(app.build?.sourcemap ?? true);
+    expect(resolved.environments.auxiliary_worker?.build.sourcemap).toBe(
+      app.build?.sourcemap ?? true,
+    );
+    expect(resolved.environments.client?.build.sourcemap).toBe(app.build?.sourcemap ?? false);
+  });
+
+  it.each<{ name: string; enforce?: 'post'; off: InlineConfig }>([
+    {
+      name: 'a post plugin',
+      enforce: 'post',
+      off: { environments: { ssr: { build: { sourcemap: false } } } },
+    },
+    {
+      name: 'a plugin listed after Void',
+      off: { environments: { ssr: { build: { sourcemap: false } } } },
+    },
+    {
+      name: 'a post plugin, at the top level,',
+      enforce: 'post',
+      off: { build: { sourcemap: false } },
+    },
+    { name: 'a plugin listed after Void, at the top level,', off: { build: { sourcemap: false } } },
+  ])('lets $name turn Worker source maps off', async ({ enforce, off }) => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    writeFileSync(
+      join(root, 'auxiliary.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    const resolved = await resolveConfig(
+      {
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [
+          cloudflare({
+            config: () => ({ name: 'app', main: './worker.js' }),
+            viteEnvironment: { name: 'ssr', childEnvironments: ['child'] },
+            auxiliaryWorkers: [{ config: { name: 'auxiliary-worker', main: './auxiliary.js' } }],
+          }),
+          {
+            name: 'test:no-worker-sourcemaps',
+            enforce,
+            config: () => off,
+          },
+        ],
+      },
+      'build',
+    );
+    expect(resolved.environments.ssr?.build.sourcemap).toBe(false);
+    // A top-level value reaches every Worker; an `ssr` value only that one.
+    expect(resolved.environments.child?.build.sourcemap).toBe(off.build?.sourcemap ?? true);
+    expect(resolved.environments.auxiliary_worker?.build.sourcemap).toBe(
+      off.build?.sourcemap ?? true,
+    );
+    expect(resolved.environments.client?.build.sourcemap).toBe(false);
+  });
+
+  it.each<{ first: boolean; later: boolean }>([
+    { first: true, later: false },
+    { first: false, later: true },
+  ])(
+    'lets a later top-level build.sourcemap $later replace the app value $first',
+    async ({ first, later }) => {
+      const root = project();
+      writeFileSync(
+        join(root, 'worker.js'),
+        'export default { fetch() { return new Response(); } };',
+      );
+      const resolved = await resolveConfig(
+        {
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          build: { sourcemap: first },
+          plugins: [
+            cloudflare({
+              config: () => ({ name: 'app', main: './worker.js' }),
+              viteEnvironment: { name: 'ssr' },
+            }),
+            {
+              name: 'test:later-sourcemap',
+              enforce: 'post',
+              config: () => ({ build: { sourcemap: later } }),
+            },
+          ],
+        },
+        'build',
+      );
+      expect(resolved.build.sourcemap).toBe(later);
+      expect(resolved.environments.ssr?.build.sourcemap).toBe(later);
+    },
+  );
+
+  it('emits no client source maps when the client resolves the workerd condition', async () => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    writeFileSync(join(root, 'client.js'), "document.body.append('client');");
+    const app = (): InlineConfig => ({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      environments: {
+        client: {
+          resolve: { conditions: ['workerd', 'browser'] },
+          build: { rolldownOptions: { input: join(root, 'client.js') } },
+        },
+      },
+      plugins: cloudflare({
+        config: () => ({ name: 'app', main: './worker.js' }),
+        viteEnvironment: { name: 'ssr' },
+      }),
+    });
+    const resolved = await resolveConfig(app(), 'build');
+    expect(resolved.environments.client?.build.sourcemap).toBe(false);
+    expect(resolved.environments.ssr?.build.sourcemap).toBe(true);
+
+    await (await createBuilder(app())).buildApp();
+    const files = (directory: string) =>
+      readdirSync(directory, { recursive: true }).map((file) => normalizePath(String(file)));
+    const assets = files(getWorkerAssetsDir(root));
+    expect(assets.some((file) => file.endsWith('.js'))).toBe(true);
+    expect(assets.filter((file) => file.endsWith('.map'))).toEqual([]);
+    expect(files(join(root, 'dist/client')).filter((file) => file.endsWith('.map'))).toEqual([]);
+    expect(files(join(root, 'dist/ssr')).some((file) => file.endsWith('.map'))).toBe(true);
   });
 
   it.each(['CACHE', 'TOKEN'])('rejects a Worker var that would replace the %s binding', (name) => {
@@ -656,6 +851,59 @@ export default {
     expect(await pluginNames({ mode: 'test', plugins: plugins() })).toContain(
       'vite-plugin-cloudflare',
     );
+  });
+
+  it('uses local bindings in a prerender and restores remote bindings for a subsequent preview', async () => {
+    const root = project();
+    vi.stubEnv('CLOUDFLARE_API_BASE_URL', 'http://127.0.0.1:1');
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'test-token');
+    vi.stubEnv('CLOUDFLARE_VITE_BUILD', undefined);
+    writeFileSync(join(root, 'index.html'), '<p>asset</p>');
+    writeFileSync(
+      join(root, 'worker.js'),
+      `export default {
+      async fetch(request, env) { return new Response(await env.CONTENT.get('message') ?? 'local KV'); }
+    };`,
+    );
+    const config = () =>
+      ({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: cloudflare({
+          config: () => ({
+            name: 'app',
+            main: './worker.js',
+            account_id: 'a'.repeat(32),
+            compatibility_date: '2026-02-24',
+            kv_namespaces: [{ binding: 'CONTENT', id: 'b'.repeat(32), remote: true }],
+          }),
+          inspectorPort: false,
+          viteEnvironment: { name: 'ssr' },
+        }),
+      }) satisfies InlineConfig;
+    async function readPreview() {
+      const server = await preview({ ...config(), preview: { port: 0 } });
+      try {
+        return await (await fetch(new URL('/message', server.resolvedUrls!.local[0]))).text();
+      } finally {
+        await server.close();
+      }
+    }
+    const build = config();
+    build.plugins.push({
+      name: 'test:prerender',
+      enforce: 'post',
+      buildApp: {
+        order: 'post',
+        async handler() {
+          expect(await readPreview()).toBe('local KV');
+        },
+      },
+    });
+    const builder = await createBuilder(build);
+    await builder.buildApp();
+    await expect(readPreview()).rejects.toThrow(/remote/i);
   });
 
   it('builds native output and the existing dist layout, then previews the native artifact', async () => {

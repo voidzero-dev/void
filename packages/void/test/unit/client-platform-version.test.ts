@@ -4,7 +4,6 @@ import {
   isPlatformDiscoveryRequest,
   platformDiscoveryResponse,
 } from '../helpers/platform-discovery.ts';
-import type { PlatformDiscoveryFeatures } from '../helpers/platform-discovery.ts';
 
 // Never read the keychain or run cloudflared. Without Access credentials, an
 // Access challenge fails the way it does for a CLI that has none.
@@ -126,7 +125,7 @@ describe('minimum platform version', () => {
     );
   });
 
-  it.each(['1.13.0', '1.13.1', '1.14.0', '2.0.0', 'hosted'])(
+  it.each(['1.14.0', '1.14.1', '2.0.0', 'hosted'])(
     'accepts a platform reporting %s',
     async (version) => {
       serve(version);
@@ -136,7 +135,7 @@ describe('minimum platform version', () => {
   );
 
   it('sends discovery without the account token', async () => {
-    serve('1.13.0');
+    serve('1.14.0');
     await client().listProjectChoices();
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(init.headers).not.toHaveProperty('Authorization');
@@ -182,16 +181,19 @@ describe('minimum platform version', () => {
     '1.12.1',
     '1.12.2',
     '1.13.0-1',
+    '1.13.0',
+    '1.13.1',
+    '1.14.0-1',
   ])('refuses a platform reporting %s', async (version) => {
     serve(version);
     await expect(client().listProjectChoices()).rejects.toThrow(
-      `The Void platform at ${origin} runs version ${version}, but this CLI requires 1.13.0 or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
+      `The Void platform at ${origin} runs version ${version}, but this CLI requires 1.14.0 or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
     );
     expect(requestedPaths()).toEqual(['/.well-known/void-platform']);
   });
 
   it('checks once per process and base URL, sharing a concurrent first check', async () => {
-    serve('1.13.0');
+    serve('1.14.0');
     await Promise.all([client().listProjectChoices(), client().listProjects()]);
     await client().listProjectChoices();
     expect(requestedPaths().filter((path) => path === '/.well-known/void-platform')).toHaveLength(
@@ -222,7 +224,7 @@ describe('minimum platform version', () => {
     ['a JSON 404', () => Response.json({ error: 'not found' }, { status: 404 })],
   ])('refuses a platform that answers discovery with %s', async (_label, answer) => {
     serve(answer);
-    const message = `The Void platform at ${origin} does not report its version, but this CLI requires 1.13.0 or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
+    const message = `The Void platform at ${origin} does not report its version, but this CLI requires 1.14.0 or later. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
     await expect(client().listProjectChoices()).rejects.toThrow(message);
     await expect(client().listProjects()).rejects.toThrow(message);
     expect(requestedPaths()).toEqual(['/.well-known/void-platform']);
@@ -271,79 +273,5 @@ describe('minimum platform version', () => {
   it('accepts a version it cannot order', async () => {
     serve('development');
     await expect(client().listProjectChoices()).resolves.toEqual([]);
-  });
-});
-
-describe('direct Worker upload discovery', () => {
-  function serveFeatures(features: PlatformDiscoveryFeatures): void {
-    serve(() => platformDiscoveryResponse(origin, undefined, features));
-  }
-
-  it.each([
-    ['true', { directWorkerUpload: true }, true],
-    ['false', { directWorkerUpload: false }, false],
-    ['absent, as on an older platform', {}, false],
-  ])('reports support only when discovery says so (%s)', async (_label, features, expected) => {
-    serveFeatures(features);
-    await expect(client().supportsDirectWorkerUpload()).resolves.toBe(expected);
-  });
-
-  it('reuses the version check probe', async () => {
-    serveFeatures({ directWorkerUpload: true });
-    await client().listProjectChoices();
-    await expect(client().supportsDirectWorkerUpload()).resolves.toBe(true);
-    expect(requestedPaths()).toEqual(['/.well-known/void-platform', '/projects/choices']);
-  });
-
-  it.each([
-    ['a disabled platform (503)', () => Response.json({ error: 'disabled' }, { status: 503 })],
-    [
-      'an invalid field',
-      () => platformDiscoveryResponse(origin, undefined, { directWorkerUpload: 'yes' }),
-    ],
-  ])(
-    'reports no support when discovery gives %s, and lets requests run',
-    async (_label, answer) => {
-      serve(answer);
-      await expect(client().supportsDirectWorkerUpload()).resolves.toBe(false);
-      await expect(client().listProjectChoices()).resolves.toEqual([]);
-    },
-  );
-
-  it('asks discovery again when the cached answer was inconclusive', async () => {
-    let probes = 0;
-    serve(() =>
-      ++probes === 1
-        ? Response.json({ error: 'unavailable' }, { status: 503 })
-        : platformDiscoveryResponse(origin, undefined, { directWorkerUpload: true }),
-    );
-    await client().listProjectChoices();
-    await expect(client().supportsDirectWorkerUpload()).resolves.toBe(true);
-    // The version check keeps its first outcome.
-    await client().listProjects();
-    expect(requestedPaths()).toEqual([
-      '/.well-known/void-platform',
-      '/projects/choices',
-      '/.well-known/void-platform',
-      '/projects',
-    ]);
-  });
-
-  it('reports no support when discovery stays inconclusive', async () => {
-    serve(() => Response.json({ error: 'unavailable' }, { status: 503 }));
-    await client().listProjectChoices();
-    await expect(client().supportsDirectWorkerUpload()).resolves.toBe(false);
-    expect(requestedPaths()).toEqual([
-      '/.well-known/void-platform',
-      '/projects/choices',
-      '/.well-known/void-platform',
-    ]);
-  });
-
-  it('does not ask again when discovery omits the field', async () => {
-    serveFeatures({});
-    await client().listProjectChoices();
-    await expect(client().supportsDirectWorkerUpload()).resolves.toBe(false);
-    expect(requestedPaths()).toEqual(['/.well-known/void-platform', '/projects/choices']);
   });
 });

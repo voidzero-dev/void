@@ -13,7 +13,7 @@ import { REPORT_LIMITS, SEVERITIES } from './report.ts';
 import type { FindingRecord, ScanReport } from './report.ts';
 import { withoutRuntimeFields, withVerdictSource } from './runtime/copy.ts';
 import type { CopyClient } from './runtime/copy.ts';
-import { outcomeStatus } from './status.ts';
+import { outcomeDetail, outcomeStatus } from './status.ts';
 import type { StatusFields, StatusFile } from './status.ts';
 import { TASK_LIMITS } from './task.ts';
 import type { ScanTask } from './task.ts';
@@ -270,6 +270,7 @@ function record(
     phase: spec.phase,
     index: spec.index,
     outcome: outcome.kind,
+    detail: outcomeDetail(outcome),
     turns: outcome.stats.turns,
     model_calls: outcome.stats.modelCalls,
   });

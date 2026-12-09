@@ -33,6 +33,64 @@ const scan = (status: string) => ({
   createdAt: '2026-11-30T00:00:00Z',
 });
 
+const DETAIL = 'GET /operator/v1/security/scans/ss_1';
+const session = (
+  phase: string,
+  index: number,
+  outcome = 'submitted',
+  detail: string | null = null,
+) => ({
+  phase,
+  index,
+  outcome,
+  detail,
+  turns: 4,
+  modelCalls: 4,
+});
+/** What the scan detail route answers; `scan` and the rest replace the defaults. */
+const detail = (
+  overrides: {
+    scan?: Record<string, unknown>;
+    runner?: Record<string, unknown> | null;
+    input?: Record<string, unknown> | null;
+  } = {},
+) => ({
+  scan: {
+    ...scan('succeeded'),
+    errorClass: null,
+    coverageNotes: ['first-scan'],
+    coverageLabel: 'full scan (first scan) · 2 files',
+    tier: 'full',
+    filesScanned: 2,
+    engine: 'void_loop',
+    model: '@cf/test/model',
+    modelCalls: 8,
+    tokensIn: 800,
+    tokensOut: 80,
+    meteredUsd: 0.01,
+    ...overrides.scan,
+  },
+  runner:
+    overrides.runner === null
+      ? null
+      : {
+          engineVersion: 'runner/1 void-loop/1',
+          message: null,
+          sessions: [session('hunt', 0), session('verify', 1)],
+          ...overrides.runner,
+        },
+  input:
+    overrides.input === null
+      ? null
+      : { full: true, files: [PLANTED_FILE, 'routes/api/hello.ts'], total: 2, ...overrides.input },
+});
+/** The scan list answers `status` from the first poll on. */
+const ended = (status: string, statusReason: string | null = null) => ({
+  'GET /projects/p1/security/scans?limit=10': () => ({
+    scans: [{ ...scan(status), statusReason }],
+  }),
+});
+
 /** A fake platform. `routes` replaces the default answer for `METHOD path`. */
 function harness(
   options: {
@@ -76,6 +134,7 @@ function harness(
       scans: scans.shift() ?? [scan('running')],
     }),
     'GET /operator/v1/security/scans?limit=100': () => ({ scans: [] }),
+    [DETAIL]: () => detail(),
     'GET /projects/p1/security/findings?state=open&limit=100': () => ({
       findings: [
         { id: 'F-2', severity: 'low', verdict: 'lead', file: 'routes/api/hello.ts' },
@@ -142,6 +201,8 @@ describe('security smoke flow', () => {
       'deploy',
       'GET all scans',
       'GET all scans',
+      // Running: its input holds the planted file, so the wait goes on.
+      DETAIL,
       'GET /projects/p1/security/findings?state=open&limit=100',
       // The scans to cancel are picked before Off. Off goes first, so no other deploy gets a
       // scan while the project goes.
@@ -515,6 +576,500 @@ describe('security smoke flow', () => {
     expect(log.filter((line) => line.startsWith('Manual cleanup'))).toEqual([
       'Manual cleanup needed on https://api.platform.example.test: void project delete security-smoke-test --force',
     ]);
+  });
+});
+
+describe('security smoke diagnosis', () => {
+  const FINDINGS = 'GET /projects/p1/security/findings?state=open&limit=100';
+  /** The lines from the diagnosis header to the end of its likely causes. */
+  const block = (log: Array<string>) => {
+    const start = log.findIndex((line) => line.startsWith('Diagnosis for scan'));
+    const end = log.findIndex((line, index) => index > start && !line.startsWith('  '));
+    return start === -1 ? [] : log.slice(start, end === -1 ? undefined : end);
+  };
+
+  it('names the verify session that returned bad output when the scan ends incomplete', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'run_incomplete'),
+        [DETAIL]: () =>
+          detail({
+            scan: { status: 'incomplete', statusReason: 'run_incomplete' },
+            runner: {
+              sessions: [
+                session('hunt', 0),
+                session('verify', 1, 'bad_output', 'nothing_read'),
+                session('verify', 2),
+              ],
+            },
+          }),
+        [FINDINGS]: () => ({ findings: [] }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toEqual([
+      'Diagnosis for scan ss_1:',
+      '  status: incomplete:run_incomplete, error class none',
+      '  engine: void_loop (runner/1 void-loop/1), model @cf/test/model, tier full (full scan (first scan) · 2 files)',
+      `  files scanned: 2; input 2 files: ${PLANTED_FILE}, routes/api/hello.ts`,
+      '  model calls: 8, tokens 800 in / 80 out, cost $0.01',
+      '  coverage notes: first-scan',
+      '  sessions (3):',
+      '    hunt 0: submitted, 4 turns, 4 model calls',
+      '    verify 1: bad_output (nothing_read), 4 turns, 4 model calls',
+      '    verify 2: submitted, 4 turns, 4 model calls',
+      '  findings (0 open):',
+      '  likely cause:',
+      '    - The verify session 1 returned bad output (nothing_read): its candidate stayed a lead, which made the scan incomplete, and an incomplete scan stores confirmed findings only.',
+    ]);
+    expect(log).toContain(
+      'Security smoke failed: Scan ss_1 ended incomplete:run_incomplete. Likely cause: The verify session 1 returned bad output (nothing_read): its candidate stayed a lead, which made the scan incomplete, and an incomplete scan stores confirmed findings only.',
+    );
+    // Printed before cleanup deletes the project and its raw output.
+    expect(calls.indexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('says the hunt marked its own run incomplete when every session reported', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'run_incomplete'),
+        [DETAIL]: () => detail({ scan: { status: 'incomplete', statusReason: 'run_incomplete' } }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toContain(
+      '    - Every session sent a report, so the hunt marked its own run incomplete, or the findings did not fit one report.',
+    );
+    // The planted bug was reported, but the scan status alone fails the run.
+    expect(block(log)).toContain(
+      '    - The scan reported the planted bug (F-1, confirmed) but ended incomplete:run_incomplete.',
+    );
+    expect(block(log)).toContain(`    F-1 ${PLANTED_FILE}, critical, confirmed, open: `);
+  });
+
+  it('blames missing Worker source maps when the planted bug is reported under a bundled name', async () => {
+    const bundled = '_worker/assets/search-BUBs8gKZ.js';
+    const { log, run } = harness({
+      routes: {
+        [DETAIL]: () =>
+          detail({
+            scan: { coverageNotes: ['first-scan', 'no-source-maps'] },
+            // Not all of the input is listed, so the running scan is not stopped early.
+            input: { files: [bundled, '_worker/index.js'], total: 3 },
+          }),
+        [FINDINGS]: () => ({
+          findings: [
+            {
+              id: 'F-1',
+              severity: 'high',
+              verdict: 'confirmed',
+              state: 'open',
+              file: bundled,
+              line: 12,
+              title: 'SQL injection\nin search',
+            },
+          ],
+        }),
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  coverage notes: first-scan, no-source-maps');
+    expect(lines).toContain(
+      `    F-1 ${bundled}:12, high, confirmed, open: SQL injection in search`,
+    );
+    expect(lines.slice(-2)).toEqual([
+      `    - At least one Worker module had no source map (coverage note no-source-maps) (e.g. ${bundled}, _worker/index.js). Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
+      `    - Finding F-1 in ${bundled} may be the planted bug, reported under a bundled file name instead of ${PLANTED_FILE}.`,
+    ]);
+    expect(log.join('\n')).toContain(
+      `Security smoke failed: Scan ss_1 has no open finding in ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map`,
+    );
+  });
+
+  it('does not claim the planted file was missing when the scan input is unreadable', async () => {
+    const { log, run } = harness({
+      routes: {
+        [DETAIL]: () =>
+          detail({
+            scan: { status: 'succeeded', coverageNotes: ['first-scan', 'no-source-maps'] },
+            input: null,
+          }),
+        [FINDINGS]: () => ({ findings: [] }),
+      },
+    });
+    expect(await run()).toBe(1);
+    const text = block(log).join('\n');
+    expect(text).toContain(
+      `Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
+    );
+    expect(text).not.toContain('saw the planted route only as bundled code');
+    expect(text).not.toContain(`The scan input`);
+  });
+
+  it('stops its own scan once the running input shows the planted file cannot be named', async () => {
+    let polls = 0;
+    const { calls, log, run } = harness({
+      routes: {
+        'GET /projects/p1/security/scans?limit=10': () => ({
+          scans: [scan(polls++ === 0 ? 'queued' : 'running')],
+        }),
+        [DETAIL]: () =>
+          // The input is built a poll after the scan starts. Then scope.json is in R2 a poll
+          // before the row has its tier and notes: that poll does not stop the scan.
+          polls < 3
+            ? detail({ scan: { status: 'running' }, runner: null, input: null })
+            : polls < 4
+              ? detail({
+                  scan: { status: 'running', tier: null, coverageNotes: [] },
+                  runner: null,
+                  input: { files: ['_worker/assets/search-B1.js', '_worker/index.js'], total: 2 },
+                })
+              : detail({
+                  scan: { status: 'running', coverageNotes: ['first-scan', 'no-source-maps'] },
+                  runner: null,
+                  input: { files: ['_worker/assets/search-B1.js', '_worker/index.js'], total: 2 },
+                }),
+        [FINDINGS]: () => ({ findings: [] }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(calls.filter((call) => call === DETAIL)).toHaveLength(3);
+    expect(calls).toContain(cancel('ss_1'));
+    expect(calls.indexOf(cancel('ss_1'))).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+    expect(log).toContain('Canceled scan ss_1: it cannot report the planted bug.');
+    expect(block(log)).toContain('  sessions: unknown (no runner status for this scan)');
+    expect(log).toContain(
+      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules.`,
+    );
+  });
+
+  it('reads the runner sessions once more when the scan ended before its raw output landed', async () => {
+    let reads = 0;
+    const { state, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () =>
+          detail({
+            scan: { status: 'incomplete', statusReason: 'call_cap' },
+            runner:
+              reads++ === 0 ? null : { sessions: [session('hunt', 0, 'stopped', 'scan_calls')] },
+          }),
+        [FINDINGS]: () => ({ findings: [] }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(reads).toBe(2);
+    expect(state.now).toBe(10_000);
+    expect(block(log)).toContain('    hunt 0: stopped (scan_calls), 4 turns, 4 model calls');
+    // The policy limit comes first, so the failure line names the setting to raise.
+    expect(block(log).slice(-2)).toEqual([
+      '    - The scan used up its model-call limit (call_cap, policy limits.modelCallsPerScan).',
+      '    - The hunt session 0 was stopped by a limit (scan_calls).',
+    ]);
+    expect(log.join('\n')).toContain(
+      'Likely cause: The scan used up its model-call limit (call_cap, policy limits.modelCallsPerScan).',
+    );
+  });
+
+  it('falls back to the scan list on an API with no detail route', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('failed', 'infrastructure'),
+        [DETAIL]: () => {
+          throw new ApiError('GET', '/operator/v1/security/scans/ss_1', 404);
+        },
+        'GET /operator/v1/security/scans?project=p1&limit=10': () => ({
+          scans: [
+            { ...scan('failed'), statusReason: 'infrastructure', modelCalls: 0, filesScanned: 3 },
+          ],
+        }),
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  coverage notes: unknown');
+    expect(lines).toContain('  sessions: unknown (this API has no scan detail route yet)');
+    expect(lines).toContain('    - The scanner failed on infrastructure (no error class).');
+  });
+
+  it('prints the scan row and findings when the detail route fails', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          throw new ApiError('GET', '/operator/v1/security/scans/ss_1', 500);
+        },
+        'GET /operator/v1/security/scans?project=p1&limit=10': () => ({
+          scans: [
+            {
+              ...scan('incomplete'),
+              statusReason: 'call_cap',
+              coverageNotes: ['first-scan'],
+              modelCalls: 40,
+              filesScanned: 2,
+            },
+          ],
+        }),
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  status: incomplete:call_cap, error class none');
+    expect(lines).toContain('  coverage notes: first-scan');
+    expect(lines).toContain('  sessions: unknown (the scan detail read failed with HTTP 500)');
+    expect(lines).toContain(`    F-1 ${PLANTED_FILE}, critical, confirmed, open: `);
+    expect(lines).toContain(
+      '    - The scan used up its model-call limit (call_cap, policy limits.modelCallsPerScan).',
+    );
+    expect(log).not.toContain('Could not read scan diagnostics');
+    // Printed before cleanup deletes the project and its raw output.
+    expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('says which raw output part the API could not read', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'run_incomplete'),
+        [DETAIL]: () => ({
+          ...detail({
+            scan: { status: 'incomplete', statusReason: 'run_incomplete' },
+            runner: null,
+            input: null,
+          }),
+          unreadable: ['runner', 'input'],
+        }),
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain(
+      '  files scanned: 2; input files unknown (the API could not read them)',
+    );
+    expect(lines).toContain('  sessions: unknown (the API could not read the runner status)');
+  });
+
+  it('prints the scan row and findings when the detail read has a network error', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          // What createApi throws when fetch rejects, a 60 s timeout included.
+          throw new SmokeError(`${DETAIL} -> network error`);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  status: incomplete:call_cap, error class none');
+    expect(lines).toContain(
+      '  sessions: unknown (the scan detail read failed with a network error)',
+    );
+    expect(lines).toContain(`    F-1 ${PLANTED_FILE}, critical, confirmed, open: `);
+    expect(log).not.toContain('Could not read scan diagnostics');
+    expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it.each([
+    ['HTTP 503', () => new ApiError('GET', FINDINGS.slice(4), 503)],
+    // What createApi throws when fetch rejects, a 60 s timeout included.
+    ['a network error', () => new SmokeError(`${FINDINGS} -> network error`)],
+  ])('prints the scan detail when the findings read fails with %s', async (failed, failure) => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'run_incomplete'),
+        [DETAIL]: () =>
+          detail({
+            scan: { status: 'incomplete', statusReason: 'run_incomplete' },
+            runner: { sessions: [session('hunt', 0), session('verify', 1, 'bad_output')] },
+          }),
+        [FINDINGS]: () => {
+          throw failure();
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  coverage notes: first-scan');
+    expect(lines).toContain('  sessions (2):');
+    expect(lines).toContain('    verify 1: bad_output, 4 turns, 4 model calls');
+    expect(lines).toContain(`  findings: unknown (read failed: ${failed})`);
+    expect(lines).not.toContain('  findings (0 open):');
+    expect(lines).toContain(
+      '    - The verify session 1 returned bad output: its candidate stayed a lead, which made the scan incomplete, and an incomplete scan stores confirmed findings only.',
+    );
+    expect(log).not.toContain('Could not read scan diagnostics');
+    // Printed before cleanup deletes the project and its raw output.
+    expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('does not say the model missed the planted bug when the findings are unknown', async () => {
+    const { log, run } = harness({
+      routes: {
+        // The list row ended failed; the detail, read later, says succeeded.
+        ...ended('failed', 'infrastructure'),
+        [FINDINGS]: () => {
+          throw new ApiError('GET', FINDINGS.slice(4), 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log).slice(-2)).toEqual([
+      '  likely cause:',
+      '    - The scan succeeded, but the findings read failed with HTTP 503, so it is unknown whether it reported the planted bug.',
+    ]);
+  });
+
+  it('prints the findings when the scan detail and the scan list reads both fail', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          throw new ApiError('GET', DETAIL.slice(4), 500);
+        },
+        'GET /operator/v1/security/scans?project=p1&limit=10': () => {
+          throw new ApiError('GET', '/operator/v1/security/scans?project=p1&limit=10', 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  status: incomplete:call_cap, error class none');
+    // The detail read's own failure, not the list read's.
+    expect(lines).toContain('  sessions: unknown (the scan detail read failed with HTTP 500)');
+    expect(lines).toContain(`    F-1 ${PLANTED_FILE}, critical, confirmed, open: `);
+    expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('does not blame the detail read when an older API has no detail route and the list read fails', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          throw new ApiError('GET', DETAIL.slice(4), 404);
+        },
+        'GET /operator/v1/security/scans?project=p1&limit=10': () => {
+          throw new ApiError('GET', '/operator/v1/security/scans?project=p1&limit=10', 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toContain('  sessions: unknown (this API has no scan detail route yet)');
+  });
+
+  it('prints the diagnosis when the findings read of a succeeded scan fails', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        [FINDINGS]: () => {
+          throw new ApiError('GET', FINDINGS.slice(4), 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  findings: unknown (read failed: HTTP 503)');
+    expect(lines.slice(-1)).toEqual([
+      '    - The scan succeeded, but the findings read failed with HTTP 503, so it is unknown whether it reported the planted bug.',
+    ]);
+    // The findings are read once: the diagnosis does not read them again.
+    expect(calls.filter((call) => call === FINDINGS)).toHaveLength(1);
+    expect(log).toContain(`Security smoke failed: ${FINDINGS} -> HTTP 503`);
+    expect(calls.indexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('keeps the scan failure line when the diagnosis cannot render an unexpected answer', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        // No files list: the block cannot be rendered.
+        [DETAIL]: () => ({ ...detail(), input: { full: true, total: 1 } }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toEqual([]);
+    expect(log.some((line) => line.startsWith('Could not read scan diagnostics: '))).toBe(true);
+    expect(log).toContain('Security smoke failed: Scan ss_1 ended incomplete:call_cap.');
+  });
+
+  it('names a findings answer without a findings list, not an undefined read failure', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [FINDINGS]: () => ({ findings: { a: 1 } }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toContain(
+      '  findings: unknown (read failed: an error (the findings answer has no findings list))',
+    );
+  });
+
+  it('stops at once when a signal stops the findings read of the diagnosis', async () => {
+    const stop = new AbortController();
+    const { calls, log, run } = harness({
+      signal: stop.signal,
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [FINDINGS]: () => {
+          stop.abort();
+          throw new SmokeError(`${FINDINGS} -> stopped`);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toEqual([]);
+    expect(log).toContain('Security smoke failed: stopped by a signal');
+    expect(calls).toContain('DELETE /projects/p1');
+  });
+
+  it.each([
+    ['HTTP 500', () => new ApiError('GET', '/operator/v1/security/scans/ss_1', 500)],
+    ['a network error', () => new SmokeError(`${DETAIL} -> network error`)],
+  ])('keeps the first detail when the read once more fails with %s', async (_, failure) => {
+    let reads = 0;
+    const { state, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          if (reads++ > 0) {
+            throw failure();
+          }
+          return detail({ scan: { status: 'incomplete', statusReason: 'call_cap' }, runner: null });
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(reads).toBe(2);
+    expect(state.now).toBe(10_000);
+    const lines = block(log);
+    expect(lines).toContain('  coverage notes: first-scan');
+    expect(lines).toContain('  sessions: unknown (no runner status for this scan)');
+    expect(lines).toContain(`    F-1 ${PLANTED_FILE}, critical, confirmed, open: `);
+  });
+
+  it('stops checking the running input after the detail route fails', async () => {
+    let polls = 0;
+    const { calls, log, run } = harness({
+      routes: {
+        'GET /projects/p1/security/scans?limit=10': () => ({
+          scans: [scan(polls++ < 3 ? 'running' : 'succeeded')],
+        }),
+        [DETAIL]: () => {
+          throw new ApiError('GET', '/operator/v1/security/scans/ss_1', 500);
+        },
+      },
+    });
+    expect(await run()).toBe(0);
+    expect(polls).toBe(4);
+    expect(calls.filter((call) => call === DETAIL)).toHaveLength(1);
+    expect(log).toContain('Could not read scan ss_1: the scan detail read failed with HTTP 500.');
+  });
+
+  it('prints the diagnosis of a scan still running at the deadline', async () => {
+    const { log, run } = harness({ routes: ended('running') });
+    expect(await run()).toBe(1);
+    expect(block(log)[0]).toBe('Diagnosis for scan ss_1:');
+    expect(log.at(-1)).not.toContain('Manual cleanup');
   });
 });
 

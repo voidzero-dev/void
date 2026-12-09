@@ -351,6 +351,12 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - After commit: promote the scan's backlog (only on `succeeded`), store raw output, forget
   the call ledger, queue notifications, re-check the public request, queue a fallback, send
   the GitHub check, poke.
+- `GET /operator/v1/security/scans/:id` (`scan-detail.ts`) reads that raw output back for
+  an admin: the runner's per-session outcomes from `status.json` (phase, index, outcome,
+  detail, turns, calls) and the input files from `scope.json`, next to the row's error class
+  and coverage notes. It needs no column; the release smoke prints it when it fails. Each
+  file is read on its own: a failed read leaves that part `null` and names it in
+  `unreadable`, and the row and the other part are still returned.
 
 ### Notifications
 
@@ -508,7 +514,7 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 | BYOK (M33)                                                | Not run live; needs a real provider key. The first live probe with a saved key is the check                                                                                                                             |
 | Engine A / C images                                       | Published 2026-11-30 from main `556e0dd47` (workflow run 46373075151); both digests pinned in `scanner-images.json`. The first probe copies them into the operator registry; a full-size copy is still unmeasured (S1b) |
 | Hosted (Void Cloud)                                       | Capability on, with the AI binding in every API environment; Scan defaults to Off until an admin sets it on the Security page                                                                                           |
-| Release smoke (`platform/scripts/security-smoke-test.ts`) | Offline-tested; the first live run on staging is a release step (`platform/meta/operations.md`)                                                                                                                         |
+| Release smoke (`platform/scripts/security-smoke-test.ts`) | Offline-tested; runs daily on staging from `platform-smoke-test.yml` and does not gate releases (`platform/meta/operations.md`)                                                                                         |
 
 ## Phase 0 spike conclusions
 

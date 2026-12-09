@@ -90,6 +90,20 @@ describe('runPhases', () => {
     expect(result).toMatchObject({ status: 'incomplete', reason: 'run_incomplete' });
     expect(result.findings.map((f) => f.fingerprint)).toEqual(['a', 'c']);
     expect(engine.specs).toHaveLength(4);
+    // status.json names the session that failed and why, for the API and the smoke.
+    expect(result.sessions).toEqual([
+      { phase: 'hunt', index: 0, outcome: 'submitted', detail: null, turns: 2, model_calls: 2 },
+      { phase: 'verify', index: 1, outcome: 'submitted', detail: null, turns: 2, model_calls: 2 },
+      {
+        phase: 'verify',
+        index: 2,
+        outcome: 'bad_output',
+        detail: 'shape',
+        turns: 2,
+        model_calls: 2,
+      },
+      { phase: 'verify', index: 3, outcome: 'submitted', detail: null, turns: 2, model_calls: 2 },
+    ]);
   });
 
   test('incomplete keeps verified confirmed findings only; a refusal keeps none', async () => {
@@ -106,6 +120,7 @@ describe('runPhases', () => {
     });
     expect(capped).toMatchObject({ status: 'incomplete', reason: 'budget' });
     expect(capped.findings.map((f) => f.fingerprint)).toEqual(['a']);
+    expect(capped.sessions.at(-1)).toMatchObject({ outcome: 'stopped', detail: 'budget' });
     const refused = await runPhases({
       engine: scriptedEngine([
         hunt(),
@@ -116,6 +131,7 @@ describe('runPhases', () => {
       hasMemory: false,
     });
     expect(refused).toMatchObject({ status: 'refused', refusalCategory: 'cyber', findings: [] });
+    expect(refused.sessions.at(-1)).toMatchObject({ outcome: 'refused', detail: 'cyber' });
   });
 });
 

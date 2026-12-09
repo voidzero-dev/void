@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import {
   getRootConfigPath,
@@ -33,6 +34,8 @@ import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
+
+const buildRoot = new AsyncLocalStorage<string>();
 
 function isInside(directory: string, path: string): boolean {
   const child = relative(directory, path);
@@ -70,6 +73,58 @@ function skipOnPreview(plugins: Array<Plugin>): Array<Plugin> {
   return applyOnlyWhere(plugins, (_config, environment) => environment.isPreview !== true);
 }
 
+/**
+ * Cloudflare's plugin 2.0 emits Worker source maps only when Workers Observability is on. Void
+ * needs them for readable stack traces and for platform security scans, which review the original
+ * files. Turn them on for each Worker environment the plugin configures, unless the config gives
+ * that environment a build.sourcemap value.
+ *
+ * The plugin copies the app's top-level value, or its observability default, into each Worker
+ * environment, where it would outrank a later top-level build.sourcemap. So drop that copy unless
+ * the app set a value for that environment, and fill in `true` from configEnvironment instead.
+ * Vite runs that hook after every config hook and after merging top-level build options into each
+ * environment, so any config hook's value, top-level or per environment, still wins. The client is
+ * not a Worker environment, so public assets get no maps.
+ */
+function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
+  const plugin = plugins.find((candidate) => candidate.name === 'vite-plugin-cloudflare:config');
+  const config = plugin?.config;
+  if (!plugin || !config) {
+    throw new Error('The Cloudflare plugin no longer exposes its environment configuration hook.');
+  }
+  let workerEnvironments = new Set<string>();
+  const hook = typeof config === 'function' ? config : config.handler;
+  const handler: typeof hook = async function (userConfig, environment) {
+    const result = await hook.call(this, userConfig, environment);
+    workerEnvironments = new Set();
+    for (const [name, options] of Object.entries(result?.environments ?? {})) {
+      const build = options?.build;
+      if (build && 'sourcemap' in build) {
+        workerEnvironments.add(name);
+        // Keep only a value the app set for this environment. Vite merges the final top-level
+        // build.sourcemap into each environment, so a copy of an early top-level value would
+        // outrank a later hook's change.
+        if (userConfig.environments?.[name]?.build?.sourcemap === undefined) {
+          delete build.sourcemap;
+        }
+      }
+    }
+    return result;
+  };
+  plugin.config = typeof config === 'function' ? handler : { ...config, handler };
+  return [
+    ...plugins,
+    {
+      name: 'void:worker-sourcemaps',
+      configEnvironment(name, options) {
+        if (workerEnvironments.has(name) && options.build?.sourcemap === undefined) {
+          return { build: { sourcemap: true } };
+        }
+      },
+    },
+  ];
+}
+
 /** Keep Void's public configuration and artifact layout while running the v2 plugin. */
 export function cloudflare(options: {
   configPath?: string;
@@ -78,6 +133,7 @@ export function cloudflare(options: {
   inspectorPort?: PluginConfig['inspectorPort'];
   d1BindingName?: string;
   persistState?: PluginConfig['persistState'];
+  remoteBindings?: boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
@@ -105,6 +161,28 @@ export function cloudflare(options: {
   let localQueueWarnings: Array<string> | undefined;
   const previewIdsByWorker = new Map<string, D1PreviewIds>();
   let serving = false;
+  let remoteBindings: boolean | undefined;
+  // A build preview turns remote bindings off by default; name the bindings set to `remote: true`.
+  async function warnLocalRemoteBindings(directory: string) {
+    if (options.remoteBindings !== undefined || remoteBindings !== false) {
+      return;
+    }
+    const { workers } = await readBuildOutput(directory);
+    const names = new Set(
+      Object.values(workers)
+        .flatMap(({ config }) => Object.entries(config.env ?? {}))
+        .filter(
+          ([, binding]) =>
+            'dev' in binding && binding.dev && 'remote' in binding.dev && binding.dev.remote,
+        )
+        .map(([name]) => name),
+    );
+    if (names.size) {
+      voidWarn(
+        `Prerendering uses local data for bindings with \`remote: true\`: ${[...names].join(', ')}. Builds don't connect to deployed resources.`,
+      );
+    }
+  }
   function configureD1(worker: typeof native.worker, settings: WorkerConfig) {
     const ids: D1PreviewIds = [];
     for (const { binding, preview_database_id } of configuredD1Databases(settings, root, {
@@ -128,8 +206,16 @@ export function cloudflare(options: {
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
+    async buildApp() {
+      // Vite awaits Cloudflare's pre-build hook first. Entering its build continuation here
+      // keeps prerender previews scoped to this build, even if a later plugin throws.
+      buildRoot.enterWith(root);
+    },
     config(_userConfig, environment) {
       serving = environment.command === 'serve';
+      const building =
+        environment.command === 'build' || (environment.isPreview && buildRoot.getStore() === root);
+      remoteBindings = options.remoteBindings ?? (building ? false : undefined);
       previewIdsByWorker.clear();
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
@@ -360,40 +446,46 @@ export function cloudflare(options: {
     bridge,
     directories,
     ...withLocalPreviewBindings(
-      cloudflareV2({
-        inspectorPort: options.inspectorPort,
-        persistState: options.persistState,
-        viteEnvironment: options.viteEnvironment,
-        auxiliaryWorkers: nativeAuxiliaryWorkers(
-          options.auxiliaryWorkers,
-          root,
-          () => localQueueBindings,
-          {
-            configure: configureD1,
-            restoreEntryPreviewIds(entryConfig) {
-              // Auxiliary callbacks may forward the entry's D1 declaration. Keep
-              // both IDs without replacing unrelated bindings' local defaults.
-              for (const [name, id] of previewIdsByWorker.get(native.worker.name) ?? []) {
-                const entry = entryConfig.d1_databases?.find((db) => db.binding === name);
-                const deployed = native.worker.env?.[name];
-                if (entry && deployed?.type === 'd1') {
-                  entry.database_id = deployed.id;
-                  entry.preview_database_id = id;
-                }
-              }
-            },
+      withWorkerSourcemaps(
+        cloudflareV2({
+          inspectorPort: options.inspectorPort,
+          persistState: options.persistState,
+          get remoteBindings() {
+            return remoteBindings;
           },
-        ),
-        types: { generate: false },
-        config() {
-          // Replace the complete parsed configuration, including account settings
-          // and Containers, without creating a provider-specific config file.
-          return pluginNative;
-        },
-      }),
+          viteEnvironment: options.viteEnvironment,
+          auxiliaryWorkers: nativeAuxiliaryWorkers(
+            options.auxiliaryWorkers,
+            root,
+            () => localQueueBindings,
+            {
+              configure: configureD1,
+              restoreEntryPreviewIds(entryConfig) {
+                // Auxiliary callbacks may forward the entry's D1 declaration. Keep
+                // both IDs without replacing unrelated bindings' local defaults.
+                for (const [name, id] of previewIdsByWorker.get(native.worker.name) ?? []) {
+                  const entry = entryConfig.d1_databases?.find((db) => db.binding === name);
+                  const deployed = native.worker.env?.[name];
+                  if (entry && deployed?.type === 'd1') {
+                    entry.database_id = deployed.id;
+                    entry.preview_database_id = id;
+                  }
+                }
+              },
+            },
+          ),
+          types: { generate: false },
+          config() {
+            // Replace the complete parsed configuration, including account settings
+            // and Containers, without creating a provider-specific config file.
+            return pluginNative;
+          },
+        }),
+      ),
       root,
       d1BindingName,
       options.localQueueProducers,
+      warnLocalRemoteBindings,
     ),
     output,
   ]);
