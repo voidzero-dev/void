@@ -1,7 +1,11 @@
 import React from 'react';
 import type { ComponentType } from 'react';
 import { renderToReadableStream } from 'react-dom/server';
-import { createSsrRouter, idleNavigationState } from 'void/pages-client';
+import {
+  createSsrRouter,
+  createStaticNavigationStore,
+  idleNavigationState,
+} from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
 import { serializePageData } from 'void/pages-server';
@@ -79,7 +83,7 @@ export async function renderReactPage({
     },
     React.createElement(
       NavigationContext.Provider,
-      { value: idleNavigationState() },
+      { value: createStaticNavigationStore(idleNavigationState()) },
       React.createElement(
         React.Suspense,
         { fallback: null },

@@ -5,7 +5,7 @@ export { useParams } from './use-params.ts';
 export { usePageQuery } from './use-page-query.ts';
 export { useShared } from './use-shared.ts';
 export { useForm } from './use-form.ts';
-export { useNavigation } from './use-navigation.ts';
+export { NavigationProvider, useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.ts';
 export { action, setActionRouter } from './action.ts';
 export {
@@ -22,7 +22,6 @@ export {
   ErrorsContext,
   ParamsContext,
   RouterContext,
-  NavigationContext,
   FrontmatterContext,
 } from './context.ts';
 export type { InferProps } from 'void';

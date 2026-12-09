@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vite-plus/test';
 import { createSsrRouter } from 'void/pages-client';
 import type { NavigationMethod, NavigationState } from 'void/pages-client';
-import { NavigationContext, RouterContext } from '../../src/runtime/context.ts';
+import { RouterContext } from '../../src/runtime/context.ts';
 import { Link, useLinkStatus } from '../../src/runtime/link.tsx';
 import type { LinkProps } from '../../src/runtime/link.tsx';
+import { NavigationProvider } from '../../src/runtime/use-navigation.ts';
 
 function renderAt(url: string | null, props: LinkProps): string {
   return renderToStaticMarkup(
@@ -32,11 +33,7 @@ function renderVisiting(
     createElement(
       RouterContext.Provider,
       { value: createSsrRouter('/') },
-      createElement(
-        NavigationContext.Provider,
-        { value: navigation },
-        createElement(Link, props, 'Users'),
-      ),
+      createElement(NavigationProvider, { value: navigation }, createElement(Link, props, 'Users')),
     ),
   );
 }
@@ -62,7 +59,7 @@ describe('Link', () => {
         RouterContext.Provider,
         { value: router },
         createElement(
-          NavigationContext.Provider,
+          NavigationProvider,
           {
             value: {
               state: 'loading',
