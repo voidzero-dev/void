@@ -859,7 +859,7 @@ describe('ZeroTrustCloudflareClient', () => {
       expect(stored.size).toBe(0);
     });
 
-    it('restores the previous Access app when Cloudflare silently strips overrides on PUT', async () => {
+    it('restores the previous Access app with normalized PUT policies when Cloudflare silently strips overrides on PUT', async () => {
       const previous = {
         id: 'app-existing',
         aud: 'aud-existing',
@@ -870,7 +870,33 @@ describe('ZeroTrustCloudflareClient', () => {
         session_duration: '12h',
         allowed_idps: ['idp-1'],
         auto_redirect_to_identity: true,
-        policies: [{ id: 'policy-1', precedence: 1 }],
+        // Realistic GET /access/apps/:id policy shapes including read-only fields.
+        policies: [
+          {
+            id: 'policy-1',
+            uid: 'uid-policy-1',
+            name: 'Employees',
+            decision: 'allow',
+            precedence: 1,
+            reusable: true,
+            include: [{ email_domain: { domain: 'example.com' } }],
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'inline-1',
+            uid: 'uid-inline-1',
+            name: 'Inline Allow',
+            decision: 'allow',
+            precedence: 2,
+            reusable: false,
+            include: [{ email: { email: 'admin@example.com' } }],
+            require: [],
+            exclude: [],
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+          },
+        ],
       };
       let live: Record<string, unknown> = { ...previous };
       const putBodies: Array<Record<string, unknown>> = [];
@@ -901,9 +927,137 @@ describe('ZeroTrustCloudflareClient', () => {
         .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
       expect(String(error)).toContain('Existing Access protection was restored');
-      // First PUT attempted the override; second PUT restored the previous app destinations.
+      // First PUT attempted the override; second PUT restored the previous app with clean PUT policies.
       expect(putBodies).toHaveLength(2);
+      expect(putBodies[1]?.policies).toEqual([
+        { id: 'policy-1', precedence: 1 },
+        {
+          name: 'Inline Allow',
+          decision: 'allow',
+          precedence: 2,
+          include: [{ email: { email: 'admin@example.com' } }],
+          require: [],
+          exclude: [],
+        },
+      ]);
       expect(live.destinations).toEqual([{ type: 'public', uri: '*.apps.example.com' }]);
+    });
+
+    it('detects unexpected overrides added to Void-managed apps that should have zero overrides', async () => {
+      const { applications, client } = applicationFixture();
+      const plainSpec = protectedWildcardApplication({
+        name: 'void-inst-plain-wildcard',
+        wildcardDestinations: ['*.apps.example.com'],
+        allowedIdentityProviderIds: ['idp-1'],
+        policyIds: ['policy-1'],
+      });
+      const managed = await client.ensureApplication(plainSpec);
+      await expect(client.inspectApplication(managed, plainSpec)).resolves.toEqual({
+        present: true,
+        drifted: false,
+      });
+
+      applications.set(managed.id, {
+        ...applications.get(managed.id),
+        destinations: [
+          {
+            type: 'public',
+            uri: '*.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/admin' }],
+          },
+        ],
+      });
+      await expect(client.inspectApplication(managed, plainSpec)).resolves.toEqual({
+        present: true,
+        drifted: true,
+      });
+    });
+
+    it('names every affected override hostname on multi-override rejection and read-back strip', async () => {
+      const multiOverrideSpec = {
+        name: 'void-inst-domain-prepare',
+        destinations: [
+          { type: 'public' as const, uri: 'void-llation-test-*.team.workers.dev' },
+          {
+            type: 'public' as const,
+            uri: 'void-test-dispatch.team.workers.dev',
+            overrides: [{ behavior: 'public' as const, path_pattern: '/health' }],
+          },
+          {
+            type: 'public' as const,
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public' as const, path_pattern: '/health' }],
+          },
+        ],
+        allowedIdentityProviderIds: ['idp-1'],
+        policies: reusablePolicyReferences(['policy-1']),
+      };
+
+      // HTTP 400 rejection lists both override hostnames.
+      const rejectFetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/apps') && !init?.method) {
+          return envelope([]);
+        }
+        return new Response(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 12_130, message: 'invalid overrides' }],
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      });
+      const rejectClient = new ZeroTrustCloudflareClient('account-1', 'secret', rejectFetcher);
+      const rejectError = await rejectClient
+        .ensureApplication(multiOverrideSpec)
+        .catch((e: unknown) => e);
+      expect(rejectError).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
+      expect(String(rejectError)).toContain('void-test-dispatch.team.workers.dev/health');
+      expect(String(rejectError)).toContain('void-platform-health.apps.example.com/health');
+
+      // Read-back strip of only the new custom-domain override pinpoints that new hostname.
+      const partialStripFetcher = vi.fn(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith('/apps') && !init?.method) {
+            return envelope([]);
+          }
+          if (url.pathname.endsWith('/apps') && init?.method === 'POST') {
+            return envelope({ ...JSON.parse(String(init.body)), id: 'app-multi', aud: 'aud-1' });
+          }
+          if (url.pathname.endsWith('/apps/app-multi') && !init?.method) {
+            return envelope({
+              id: 'app-multi',
+              aud: 'aud-1',
+              name: multiOverrideSpec.name,
+              destinations: [
+                { type: 'public', uri: 'void-llation-test-*.team.workers.dev' },
+                {
+                  type: 'public',
+                  uri: 'void-test-dispatch.team.workers.dev',
+                  overrides: [{ behavior: 'public', path_pattern: '/health' }],
+                },
+                { type: 'public', uri: 'void-platform-health.apps.example.com' },
+              ],
+            });
+          }
+          if (url.pathname.endsWith('/apps/app-multi') && init?.method === 'DELETE') {
+            return envelope({ id: 'app-multi' });
+          }
+          throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`);
+        },
+      );
+      const partialClient = new ZeroTrustCloudflareClient(
+        'account-1',
+        'secret',
+        partialStripFetcher,
+      );
+      const stripError = await partialClient
+        .ensureApplication(multiOverrideSpec)
+        .catch((e: unknown) => e);
+      expect(stripError).toBeInstanceOf(ZeroTrustPublicPathOverrideUnsupportedError);
+      expect(String(stripError)).toContain('void-platform-health.apps.example.com/health');
+      expect(String(stripError)).not.toContain('void-test-dispatch.team.workers.dev/health');
     });
 
     it('skips PUT when an existing override application already matches spec (manual dashboard recovery)', async () => {

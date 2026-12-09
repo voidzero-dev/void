@@ -1,4 +1,5 @@
 import {
+  extractAccessPublicDestinations,
   formatManualPublicPathOverrideInstructions,
   isPlatformAccessIdentityRule,
   platformHealthPublicDestination,
@@ -121,11 +122,10 @@ function sameDestinations(
   application: ObjectValue,
   expectedDestinations: ReadonlyArray<AccessApplicationDestinationInput>,
 ): boolean {
-  const normalized = normalizeSpecDestinations(expectedDestinations);
-  if (normalized.some((entry) => entry.overrides?.length)) {
-    return sameAccessPublicDestinations(application, normalized);
-  }
-  return sameDestinationUrisOnly(application, normalized);
+  // Always compare overrides strictly so unexpected/widened `overrides[]` added to
+  // Void-managed wildcard or custom-domain apps are caught as drift even when zero
+  // overrides are expected.
+  return sameAccessPublicDestinations(application, normalizeSpecDestinations(expectedDestinations));
 }
 
 function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>): boolean {
@@ -147,7 +147,53 @@ function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>
   });
 }
 
+/**
+ * Normalizes expanded policy objects from `GET /access/apps/:id` into valid
+ * `PUT /access/apps/:id` payloads so rollback updates are not rejected by
+ * read-only GET metadata (`created_at`, `updated_at`, `reusable`, `uid`, etc.).
+ */
+function normalizeRestorationPolicies(value: unknown): ReadonlyArray<ObjectValue> | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  return value.map((entry, index) => {
+    const policy = object(entry, 'Access application policy');
+    const precedence = typeof policy.precedence === 'number' ? policy.precedence : index + 1;
+    // Reusable policies returned by GET carry `reusable: true` alongside expanded
+    // fields; PUT expects only the `{ id, precedence }` reference.
+    if (
+      typeof policy.id === 'string' &&
+      policy.id &&
+      (policy.reusable === true || (policy.decision === undefined && policy.include === undefined))
+    ) {
+      return { id: policy.id, precedence };
+    }
+    return {
+      ...(policy.name !== undefined ? { name: policy.name } : {}),
+      ...(policy.decision !== undefined ? { decision: policy.decision } : {}),
+      precedence,
+      ...(policy.include !== undefined ? { include: policy.include } : {}),
+      ...(policy.require !== undefined ? { require: policy.require } : {}),
+      ...(policy.exclude !== undefined ? { exclude: policy.exclude } : {}),
+      ...(policy.session_duration !== undefined
+        ? { session_duration: policy.session_duration }
+        : {}),
+      ...(policy.purpose_justification_required !== undefined
+        ? { purpose_justification_required: policy.purpose_justification_required }
+        : {}),
+      ...(policy.purpose_justification_prompt !== undefined
+        ? { purpose_justification_prompt: policy.purpose_justification_prompt }
+        : {}),
+      ...(policy.approval_required !== undefined
+        ? { approval_required: policy.approval_required }
+        : {}),
+      ...(policy.approval_groups !== undefined ? { approval_groups: policy.approval_groups } : {}),
+    };
+  });
+}
+
 function restorationBody(previous: ObjectValue) {
+  const policies = normalizeRestorationPolicies(previous.policies);
   return {
     name: previous.name,
     type: previous.type ?? 'self_hosted',
@@ -160,7 +206,16 @@ function restorationBody(previous: ObjectValue) {
     ...(previous.auto_redirect_to_identity !== undefined
       ? { auto_redirect_to_identity: previous.auto_redirect_to_identity }
       : {}),
-    ...(previous.policies !== undefined ? { policies: previous.policies } : {}),
+    ...(policies !== undefined ? { policies } : {}),
+  };
+}
+
+function formatOverrideFailureDetails(destinations: ReadonlyArray<AccessPublicDestination>) {
+  return {
+    targets: destinations.map((entry) => `${entry.uri}/health`).join(', '),
+    instructions: destinations
+      .map((entry) => formatManualPublicPathOverrideInstructions(entry.uri))
+      .join('\n\n'),
   };
 }
 
@@ -516,8 +571,13 @@ export class ZeroTrustCloudflareClient {
       }
     }
     const normalizedDestinations = normalizeSpecDestinations(spec.destinations);
-    const overrideDestination = normalizedDestinations.find((entry) => entry.overrides?.length);
-    if (overrideDestination && application && !applicationConfigurationDrift(application, spec)) {
+    const overrideDestinations = normalizedDestinations.filter((entry) => entry.overrides?.length);
+    const hasOverrideDestinations = overrideDestinations.length > 0;
+    if (
+      hasOverrideDestinations &&
+      application &&
+      !applicationConfigurationDrift(application, spec)
+    ) {
       return this.verifyApplication(application, spec);
     }
     const previousApplication = application;
@@ -548,19 +608,20 @@ export class ZeroTrustCloudflareClient {
       }
     } catch (error) {
       if (
-        overrideDestination &&
+        hasOverrideDestinations &&
         error instanceof ZeroTrustCloudflareError &&
         (error.status === 400 || error.status === 422) &&
         /\b(?:overrides?|path_pattern)\b|public[\s_-]+path/i.test(error.message)
       ) {
+        const { targets, instructions } = formatOverrideFailureDetails(overrideDestinations);
         throw new ZeroTrustPublicPathOverrideUnsupportedError(
-          `Cloudflare Access rejected the public path override for ${overrideDestination.uri}/health (${error.message}). Existing Access protection was left unchanged.\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
+          `Cloudflare Access rejected the public path override for ${targets} (${error.message}). Existing Access protection was left unchanged.\n${instructions}`,
           { cause: error },
         );
       }
       throw error;
     }
-    if (overrideDestination) {
+    if (hasOverrideDestinations) {
       const id = text(application.id, 'application id');
       const verified = await this.application(id);
       if (!verified) {
@@ -586,8 +647,33 @@ export class ZeroTrustCloudflareClient {
             ? `Failed to automatically remove the newly created Access application (${id}); review it in Cloudflare Access.`
             : `Failed to automatically restore the previous Access application (${id}); review it in Cloudflare Access.`;
         }
+        // Pinpoint whichever expected override destination(s) Cloudflare stripped on
+        // read-back (e.g. only the new custom domain during `domain set`), falling
+        // back to all expected override destinations when none can be isolated.
+        const actualDestinations = extractAccessPublicDestinations(verified);
+        const missingOverrideDestinations = overrideDestinations.filter((expected) => {
+          const matching = actualDestinations.find(
+            (actual) => actual.uri.toLowerCase() === expected.uri.toLowerCase(),
+          );
+          return (
+            !matching ||
+            !sameAccessPublicDestinations(
+              {
+                destinations: [
+                  { type: 'public', uri: matching.uri, overrides: matching.overrides },
+                ],
+              },
+              [expected],
+            )
+          );
+        });
+        const { targets, instructions } = formatOverrideFailureDetails(
+          missingOverrideDestinations.length > 0
+            ? missingOverrideDestinations
+            : overrideDestinations,
+        );
         throw new ZeroTrustPublicPathOverrideUnsupportedError(
-          `Cloudflare Access did not retain the public path override for ${overrideDestination.uri}/health on read-back. Public path overrides may not be enabled via API on this account. ${cleanupNote}\n${formatManualPublicPathOverrideInstructions(overrideDestination.uri)}`,
+          `Cloudflare Access did not retain the public path override for ${targets} on read-back. Public path overrides may not be enabled via API on this account. ${cleanupNote}\n${instructions}`,
         );
       }
       application = verified;
