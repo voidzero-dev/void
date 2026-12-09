@@ -46,21 +46,15 @@ export function stampClientAssetCachePolicy(
         continue;
       }
       const item = bundle[file];
-      // `immutable` is unset before Rolldown 1.4 (Vite 8.4.2); stamp hash-substituted chunks there, as before.
-      const hashSubstituted =
-        item.type === 'chunk' &&
-        typeof item.preliminaryFileName === 'string' &&
-        item.preliminaryFileName !== item.fileName;
       const fingerprinted =
-        (item.immutable ?? hashSubstituted) === true &&
-        !(item.type === 'asset' && /\.html?$/i.test(file));
+        item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
       if (
         !fingerprinted ||
         authoredCachePatterns.some((pattern) => matchPattern(pattern, '/' + file))
       ) {
         continue;
       }
-      files.set(file, { file, chunk: hashSubstituted && manifestFiles.has(file) });
+      files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });
       immutableFiles.push(file);
     }
     if (immutableFiles.length > 0) {

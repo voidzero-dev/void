@@ -5,8 +5,8 @@ import type { ClientManifest } from '../../src/shared/client-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
 
-function chunk(fileName: string, preliminaryFileName: string): Rolldown.OutputChunk {
-  return { type: 'chunk', fileName, preliminaryFileName } as Rolldown.OutputChunk;
+function chunk(fileName: string, immutable: boolean): Rolldown.OutputChunk {
+  return { type: 'chunk', fileName, immutable } as Rolldown.OutputChunk;
 }
 
 function asset(fileName: string, immutable: boolean, source = ''): Rolldown.OutputAsset {
@@ -28,13 +28,10 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
     'local.woff2': { file: 'assets/local-12345678.woff2' },
   };
   return {
-    'assets/main-abcdefgh.js': chunk('assets/main-abcdefgh.js', 'assets/main-!~{001}~.js'),
-    'assets/shared-12345678.js': {
-      ...chunk('assets/shared-12345678.js', 'assets/shared-!~{002}~.js'),
-      immutable: false,
-    },
-    'assets/stable.js': chunk('assets/stable.js', 'assets/stable.js'),
-    'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', 'assets/covered-!~{003}~.js'),
+    'assets/main-abcdefgh.js': chunk('assets/main-abcdefgh.js', true),
+    'assets/shared-12345678.js': chunk('assets/shared-12345678.js', false),
+    'assets/stable.js': chunk('assets/stable.js', false),
+    'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', true),
     'assets/main-12345678.css': asset('assets/main-12345678.css', true, 'body{}'),
     'assets/local-12345678.woff2': asset('assets/local-12345678.woff2', true),
     [MANIFEST]: asset(MANIFEST, false, manifestSource ?? JSON.stringify(manifest)),

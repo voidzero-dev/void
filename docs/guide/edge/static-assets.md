@@ -32,7 +32,7 @@ Supported meta-frameworks use their own asset directories automatically.
 
 ### Native Cloudflare deployments
 
-For apps that use Void routing, `void deploy --platform cloudflare` gives fingerprinted JavaScript, CSS, fonts, and other emitted assets in `build.assetsDir` immutable caching (CSS, fonts, and other emitted assets require Vite+ 1.10+ or Vite 8.4.2+ for immutable caching). In static Pages builds, assets served directly beyond Cloudflare's 100-rule `_headers` limit keep normal revalidation. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
+For apps that use Void routing, `void deploy --platform cloudflare` gives fingerprinted JavaScript, CSS, fonts, and other emitted assets in `build.assetsDir` immutable caching. In static Pages builds, assets served directly beyond Cloudflare's 100-rule `_headers` limit keep normal revalidation. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
 
 Use [Custom Headers](./headers) to choose a cache policy for other files. Apply immutable caching only to URLs that change whenever their content changes.
 
