@@ -37,13 +37,12 @@ import {
 import type { PackageDependencyField } from '../shared/package-json.ts';
 import {
   DEFAULT_PACKAGE_MANAGER,
-  getPnpmFallback,
   hasLocalLockfile,
   isPackageManager,
-  lockfileNames,
+  LOCKFILE_NAMES,
   lockfilePackageManager,
-  packageManagerNames,
-  packageManagers,
+  PACKAGE_MANAGER_NAMES,
+  PACKAGE_MANAGERS,
   parsePackageManagerField,
   workspaceFilePackageManager,
 } from '../shared/package-managers.ts';
@@ -123,7 +122,9 @@ function readDelegatedPackageManager(): PackageManager | undefined {
     return undefined;
   }
   if (!isPackageManager(packageManager)) {
-    throw new Error(`init: VOID_PACKAGE_MANAGER must be one of ${packageManagerNames.join(', ')}.`);
+    throw new Error(
+      `init: VOID_PACKAGE_MANAGER must be one of ${PACKAGE_MANAGER_NAMES.join(', ')}.`,
+    );
   }
   return packageManager;
 }
@@ -189,7 +190,7 @@ const EMPTY_PROJECT_ALLOWED_ENTRIES = new Set([
   '.cloudflare',
   'node_modules',
   'package.json',
-  ...lockfileNames,
+  ...LOCKFILE_NAMES,
   'tsconfig.json',
   '.agents',
   '.claude',
@@ -1464,25 +1465,81 @@ function getDevCommand(root: string, framework?: DetectedFramework): string {
   }
 }
 
-// Lines for a setup-node `with:` block, indented to match the templates below.
+// The setup-node step, with the `cache` input when the manager has one.
 // Without check-latest, setup-node reuses any cached release that matches a
 // partial version (`lts/*`, or `24` in .node-version), which can be older than
 // the CLI's minimum and then fails its runtime check. An exact pin is unaffected.
-function getNodeVersionLine(root: string): string {
+function getSetupNodeStep(root: string, cache: string | undefined): string {
   const version = existsSync(join(root, '.node-version'))
     ? 'node-version-file: .node-version'
     : 'node-version: lts/*';
-  return `${version}\n          check-latest: true`;
+  const step = `- uses: actions/setup-node@v6
+  with:
+    ${version}
+    check-latest: true`;
+  return cache ? `${step}\n    cache: ${cache}` : step;
+}
+
+/** Use the major that wrote the lockfile when the checked-out project has no pnpm pin. */
+function getPnpmFallback(root: string): string {
+  try {
+    const modules = readFileSync(join(root, 'node_modules', '.modules.yaml'), 'utf8');
+    const major = /^[ \t]*"?packageManager"?:[ \t]*"?pnpm@(\d+)\./m.exec(modules)?.[1];
+    if (major) {
+      return major;
+    }
+  } catch {
+    // pnpm has not installed this project.
+  }
+  return 'latest';
+}
+
+/** `pnpm/action-setup` needs a version when the project pins none, so a step picks one first. */
+function getPnpmSetupSteps(root: string, action: string): Array<string> {
+  return [
+    `- name: Select pnpm version
+  id: pnpm
+  shell: node {0}
+  env:
+    PNPM_FALLBACK: '${getPnpmFallback(root)}'
+  run: |
+    const { readFileSync, appendFileSync } = require('node:fs');
+    const { packageManager, devEngines } = JSON.parse(readFileSync('package.json', 'utf8'));
+    const manager = devEngines?.packageManager;
+    const pinned = typeof packageManager === 'string' && packageManager.startsWith('pnpm@');
+    if (!pinned && !(manager?.name === 'pnpm' && manager.version)) {
+      appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + process.env.PNPM_FALLBACK + '\\n');
+    }`,
+    `- uses: ${action}
+  with:
+    version: \${{ steps.pnpm.outputs.version }}`,
+  ];
+}
+
+/** Indent steps written from column 0 to sit under the job's `steps:`. */
+function indentWorkflowSteps(steps: Array<string>): string {
+  return steps
+    .join('\n')
+    .split('\n')
+    .map((line) => `      ${line}`)
+    .join('\n');
 }
 
 // Per-package-manager install + setup steps. `void deploy` always runs through
 // the package-manager-appropriate runner in the deploy step below.
 function getWorkflowSetupSteps(root: string, pm: PackageManager) {
-  const definition = packageManagers[pm];
+  const { setupAction, setupNodeCache, ciInstall, voidRunner } = PACKAGE_MANAGERS[pm];
+  const managerSteps =
+    setupAction === undefined
+      ? []
+      : pm === 'pnpm'
+        ? getPnpmSetupSteps(root, setupAction)
+        : [`- uses: ${setupAction}`];
   return {
-    setup: definition.workflowSetup({ root, nodeVersion: getNodeVersionLine(root) }),
-    install: `      - run: ${definition.ciInstall}`,
-    runner: definition.voidRunner,
+    // Bun's runner starts the CLI with the `node` on PATH, so every workflow sets up Node.
+    setup: indentWorkflowSteps([...managerSteps, getSetupNodeStep(root, setupNodeCache)]),
+    install: indentWorkflowSteps([`- run: ${ciInstall}`]),
+    runner: voidRunner,
   };
 }
 
@@ -1862,7 +1919,7 @@ export function resolveProjectInstall(
   const args =
     installer === 'vp'
       ? ['install', '--no-frozen-lockfile']
-      : [...packageManagers[packageManager].initInstallArgs];
+      : [...PACKAGE_MANAGERS[packageManager].initInstallArgs];
   const manualArgs = args.join(' ');
   const install: ProjectInstall = {
     installer,
@@ -2958,7 +3015,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       ? process.platform === 'win32'
         ? String.raw`.\node_modules\.bin\void.cmd`
         : './node_modules/.bin/void'
-      : packageManagers[state.packageManager].voidRunner;
+      : PACKAGE_MANAGERS[state.packageManager].voidRunner;
   const manualMigration = `${voidRunner} db generate`;
   if (scaffoldAddedDependencies && initArgs?.install === false) {
     const install = resolveProjectInstall(root, state.packageManager);

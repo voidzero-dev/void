@@ -7,8 +7,8 @@ import {
   isPackageManager,
   lockfilePackageManager,
   markerPackageManager,
-  packageManagerNames,
-  packageManagers,
+  PACKAGE_MANAGER_NAMES,
+  PACKAGE_MANAGERS,
   parsePackageManagerField,
   workspaceFilePackageManager,
 } from '../../src/shared/package-managers.ts';
@@ -24,14 +24,14 @@ afterEach(() => {
 });
 
 test('every supported manager has a definition', () => {
-  expect(Object.keys(packageManagers).sort()).toEqual([...packageManagerNames].sort());
+  expect(Object.keys(PACKAGE_MANAGERS).sort()).toEqual([...PACKAGE_MANAGER_NAMES].sort());
   expect(isPackageManager('pnpm')).toBe(true);
   expect(isPackageManager('deno')).toBe(false);
   expect(isPackageManager('toString')).toBe(false);
 });
 
-test.each(packageManagerNames)('detects %s from each of its lockfiles', (name) => {
-  for (const lockfile of packageManagers[name].lockfiles) {
+test.each(PACKAGE_MANAGER_NAMES)('detects %s from each of its lockfiles', (name) => {
+  for (const lockfile of PACKAGE_MANAGERS[name].lockfiles) {
     const dir = mkdtempSync(join(root, 'project-'));
     expect(hasLocalLockfile(dir)).toBe(false);
     writeFileSync(join(dir, lockfile), '');

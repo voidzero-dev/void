@@ -11,7 +11,7 @@ import {
 import { isAbsolute, join, normalize, relative } from 'pathslash';
 import { searchForWorkspaceRoot } from 'vite';
 import { findInstalledPackage } from '../installed-packages.ts';
-import { lockfileNames, workspaceFileNames } from '../shared/package-managers.ts';
+import { LOCKFILE_NAMES, WORKSPACE_FILE_NAMES } from '../shared/package-managers.ts';
 
 /** Directories never part of the app source, whatever their position. */
 const alwaysSkipped = new Set(['node_modules']);
@@ -20,7 +20,7 @@ const alwaysSkipped = new Set(['node_modules']);
 const CACHE_FILE = '.void/pages-build-id.json';
 
 /** Workspace files that pin what the installed packages contain. */
-const WORKSPACE_FILES = ['package.json', ...workspaceFileNames, ...lockfileNames];
+const WORKSPACE_FILES = ['package.json', ...WORKSPACE_FILE_NAMES, ...LOCKFILE_NAMES];
 
 const DEPENDENCY_FIELDS = [
   'dependencies',

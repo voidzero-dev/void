@@ -10,7 +10,7 @@ import {
 import {
   DEFAULT_PACKAGE_MANAGER,
   markerPackageManager,
-  packageManagers,
+  PACKAGE_MANAGERS,
   parsePackageManagerField,
 } from '../shared/package-managers.ts';
 import type { PackageManager } from '../shared/package-managers.ts';
@@ -414,7 +414,7 @@ function resolveProjectScriptCommand(root: string, scriptName: string): string |
     return null;
   }
 
-  return packageManagers[detectPackageManager(root)].runScript(scriptName);
+  return PACKAGE_MANAGERS[detectPackageManager(root)].runScript(scriptName);
 }
 
 /**

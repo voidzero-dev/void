@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { parseDocument } from 'yaml';
 import { getPackageDependencies, readPackageJson } from '../shared/package-json.ts';
-import { packageManagers } from '../shared/package-managers.ts';
+import { PACKAGE_MANAGERS } from '../shared/package-managers.ts';
 import type { PackageManager } from '../shared/package-managers.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from './template.ts';
 
@@ -70,7 +70,7 @@ export function configureVitePlusScaffold(
   packageManager: PackageManager,
   pkg: JsonObject,
 ): void {
-  packageManagers[packageManager].overrideVite({
+  PACKAGE_MANAGERS[packageManager].overrideVite({
     pkg,
     core: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
     editYaml: (name, edit) => editYaml(root, name, edit),
