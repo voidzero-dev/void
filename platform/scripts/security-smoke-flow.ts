@@ -214,6 +214,8 @@ type Finding = {
   title?: string;
 };
 type PlatformScan = Scan & { projectId: string; project: string; model: string | null };
+/** The open findings, or how reading them failed (`HTTP 503`, `a network error`). */
+type Findings = Array<Finding> | { failed: string };
 
 /**
  * The scans this run turned on: any scan that was not waiting or running before the run
@@ -354,7 +356,14 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
       const causes = await diagnose(d, projectId, scan);
       throw new SmokeError(withCause(`Scan ${scan.id} ended ${statusText(scan)}.`, causes));
     }
-    const findings = await openFindings(d, projectId);
+    let findings: Array<Finding>;
+    try {
+      findings = await openFindings(d, projectId);
+    } catch (error) {
+      // The block still prints, with the findings unknown, before cleanup deletes the project.
+      await diagnose(d, projectId, scan, { findings: { failed: readFailure(d, error) } });
+      throw error;
+    }
     const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
     if (!hit) {
       const causes = await diagnose(d, projectId, scan, { findings });
@@ -554,7 +563,13 @@ function openFindings(d: SmokeDeps, projectId: string) {
       `/projects/${encodeURIComponent(projectId)}/security/findings?state=open&limit=100`,
       { signal: d.signal },
     )
-    .then((result) => result.findings ?? []);
+    .then((result) => {
+      const findings = result.findings ?? [];
+      if (!Array.isArray(findings)) {
+        throw new Error('the findings answer has no findings list');
+      }
+      return findings;
+    });
 }
 
 /**
@@ -595,12 +610,21 @@ async function readScanDetail(
       failed = `HTTP ${error.status}`;
     }
   }
-  const { scans } = await d.api.call<{ scans: Array<ScanDetail['scan']> }>(
-    'GET',
-    `/operator/v1/security/scans?project=${encodeURIComponent(projectId)}&limit=10`,
-    op,
-  );
-  const row = scans?.find((entry) => entry.id === scan.id) ?? scan;
+  let row: ScanDetail['scan'] = scan;
+  try {
+    const { scans } = await d.api.call<{ scans: Array<ScanDetail['scan']> }>(
+      'GET',
+      `/operator/v1/security/scans?project=${encodeURIComponent(projectId)}&limit=10`,
+      op,
+    );
+    row = scans?.find((entry) => entry.id === scan.id) ?? scan;
+  } catch (error) {
+    // The list read failed too: the row the wait saw last, and the detail read's own failure.
+    d.signal?.throwIfAborted();
+    if (!(error instanceof ApiError || error instanceof SmokeError)) {
+      throw error;
+    }
+  }
   return failed === undefined
     ? { scan: row, runner: null, input: null, older: true }
     : { scan: row, runner: null, input: null, failed };
@@ -682,10 +706,11 @@ function bundledPlanted(file: string | null | undefined): boolean {
 }
 
 /** Plain-language causes, the most specific first. A small fixed mapping of known signals. */
-function likelyCauses(detail: ScanDetail, findings: ReadonlyArray<Finding>): Array<string> {
+function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
   const { scan, runner, input } = detail;
   const notes = scan.coverageNotes ?? [];
   const causes: Array<string> = [];
+  const findings = Array.isArray(read) ? read : [];
   const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
   const plantedInInput = input?.files.some((file) => file.endsWith(PLANTED_FILE)) ?? null;
 
@@ -762,9 +787,11 @@ function likelyCauses(detail: ScanDetail, findings: ReadonlyArray<Finding>): Arr
 
   if (causes.length === 0 && scan.status === 'succeeded' && !hit) {
     causes.push(
-      plantedInInput
-        ? `${PLANTED_FILE} was in the input and the scan succeeded, so the model missed the planted bug.`
-        : `The scan succeeded without a finding in ${PLANTED_FILE}.`,
+      !Array.isArray(read)
+        ? `The scan succeeded, but the findings read failed with ${read.failed}, so it is unknown whether it reported the planted bug.`
+        : plantedInInput
+          ? `${PLANTED_FILE} was in the input and the scan succeeded, so the model missed the planted bug.`
+          : `The scan succeeded without a finding in ${PLANTED_FILE}.`,
     );
   }
   return causes;
@@ -773,7 +800,7 @@ function likelyCauses(detail: ScanDetail, findings: ReadonlyArray<Finding>): Arr
 /** Diagnosis lines for one scan. */
 function diagnosisLines(
   detail: ScanDetail,
-  findings: ReadonlyArray<Finding>,
+  findings: Findings,
   causes: ReadonlyArray<string>,
 ): Array<string> {
   const { scan, runner, input } = detail;
@@ -819,14 +846,18 @@ function diagnosisLines(
       );
     }
   }
-  lines.push(`  findings (${findings.length} open):`);
-  for (const finding of findings) {
-    const at = finding.file
-      ? `${clean(finding.file)}${finding.line ? `:${finding.line}` : ''}`
-      : 'no file';
-    lines.push(
-      `    ${clean(finding.id, 20)} ${at}, ${finding.severity ?? 'no severity'}, ${finding.verdict}, ${finding.state ?? 'open'}: ${clean(finding.title ?? '')}`,
-    );
+  if (Array.isArray(findings)) {
+    lines.push(`  findings (${findings.length} open):`);
+    for (const finding of findings) {
+      const at = finding.file
+        ? `${clean(finding.file)}${finding.line ? `:${finding.line}` : ''}`
+        : 'no file';
+      lines.push(
+        `    ${clean(finding.id, 20)} ${at}, ${finding.severity ?? 'no severity'}, ${finding.verdict}, ${finding.state ?? 'open'}: ${clean(finding.title ?? '')}`,
+      );
+    }
+  } else {
+    lines.push(`  findings: unknown (read failed: ${findings.failed})`);
   }
   lines.push('  likely cause:');
   for (const cause of causes.length > 0 ? causes : ['none of the known signals matched']) {
@@ -835,25 +866,54 @@ function diagnosisLines(
   return lines;
 }
 
+/** How a diagnosis read failed: `HTTP 503` or `a network error`. A stopped run stops here. */
+function readFailure(d: SmokeDeps, error: unknown): string {
+  d.signal?.throwIfAborted();
+  if (error instanceof ApiError) {
+    return `HTTP ${error.status}`;
+  }
+  // createApi throws a SmokeError only when fetch rejects, a timeout included.
+  return error instanceof SmokeError
+    ? 'a network error'
+    : `an error (${clean(describe(error), 80)})`;
+}
+
 /**
  * Prints the diagnosis block of the run's scan before cleanup deletes the project, and
- * with it the evidence. Resolves to the likely causes; a read that fails is printed.
+ * with it the evidence. The scan detail and the findings are read apart, so either one
+ * still prints when the other read fails. Resolves to the likely causes.
  */
 async function diagnose(
   d: SmokeDeps,
   projectId: string,
   scan: Scan,
-  known: { detail?: ScanDetail; findings?: Array<Finding> } = {},
+  known: { detail?: ScanDetail; findings?: Findings } = {},
 ): Promise<Array<string>> {
+  let detail = known.detail;
+  if (!detail) {
+    try {
+      detail = await readScanDetail(d, projectId, scan, true);
+    } catch (error) {
+      // An unexpected answer shape: the row the wait saw last.
+      detail = { scan, runner: null, input: null, failed: readFailure(d, error) };
+    }
+  }
+  let findings: Findings | undefined = known.findings;
+  if (!findings) {
+    try {
+      findings = await openFindings(d, projectId);
+    } catch (error) {
+      findings = { failed: readFailure(d, error) };
+    }
+  }
   try {
-    const detail = known.detail ?? (await readScanDetail(d, projectId, scan, true));
-    const findings = known.findings ?? (await openFindings(d, projectId));
     const causes = likelyCauses(detail, findings);
     for (const line of diagnosisLines(detail, findings, causes)) {
       d.log(line);
     }
     return causes;
   } catch (error) {
+    // An answer of an unexpected shape: the caller's own failure line still prints.
     d.log(`Could not read scan diagnostics: ${describe(error)}`);
     return [];
   }

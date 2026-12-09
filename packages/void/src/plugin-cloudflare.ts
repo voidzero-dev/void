@@ -60,10 +60,15 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
 /**
  * Cloudflare's plugin 2.0 emits Worker source maps only when Workers Observability is on. Void
  * needs them for readable stack traces and for platform security scans, which review the original
- * files. Change the plugin's own default for each Worker environment it configures, when the app
- * set no build.sourcemap for it, as the plugin read it. This stays the plugin's config result, so
- * a later config hook can still override it. The client gets no default, so public assets get no
- * maps.
+ * files. Turn them on for each Worker environment the plugin configures, unless the config gives
+ * that environment a build.sourcemap value.
+ *
+ * The plugin writes its observability default to the environment, where it would outrank a later
+ * top-level build.sourcemap. So drop that default when the app had set no value as the plugin read
+ * it, and fill in `true` from configEnvironment instead. Vite runs that hook after every config
+ * hook and after merging top-level build options into each environment, so any config hook's
+ * value, top-level or per environment, still wins. The client is not a Worker environment, so
+ * public assets get no maps.
  */
 function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
   const plugin = plugins.find((candidate) => candidate.name === 'vite-plugin-cloudflare:config');
@@ -71,24 +76,37 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
   if (!plugin || !config) {
     throw new Error('The Cloudflare plugin no longer exposes its environment configuration hook.');
   }
+  let workerEnvironments = new Set<string>();
   const hook = typeof config === 'function' ? config : config.handler;
   const handler: typeof hook = async function (userConfig, environment) {
     const result = await hook.call(this, userConfig, environment);
+    workerEnvironments = new Set();
     for (const [name, options] of Object.entries(result?.environments ?? {})) {
       const build = options?.build;
-      if (
-        build &&
-        'sourcemap' in build &&
-        (userConfig.environments?.[name]?.build?.sourcemap ?? userConfig.build?.sourcemap) ===
+      if (build && 'sourcemap' in build) {
+        workerEnvironments.add(name);
+        if (
+          (userConfig.environments?.[name]?.build?.sourcemap ?? userConfig.build?.sourcemap) ===
           undefined
-      ) {
-        build.sourcemap = true;
+        ) {
+          delete build.sourcemap;
+        }
       }
     }
     return result;
   };
   plugin.config = typeof config === 'function' ? handler : { ...config, handler };
-  return plugins;
+  return [
+    ...plugins,
+    {
+      name: 'void:worker-sourcemaps',
+      configEnvironment(name, options) {
+        if (workerEnvironments.has(name) && options.build?.sourcemap === undefined) {
+          return { build: { sourcemap: true } };
+        }
+      },
+    },
+  ];
 }
 
 /** Keep Void's public configuration and artifact layout while running the v2 plugin. */

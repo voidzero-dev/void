@@ -217,8 +217,16 @@ INSERT INTO users VALUES ('${name}');`,
     name: string;
     app: InlineConfig;
     worker: boolean | 'inline' | 'hidden';
+    observability?: boolean;
   }>([
     { name: 'by default', app: {}, worker: true },
+    { name: 'with Workers Observability on', app: {}, worker: true, observability: true },
+    {
+      name: 'off when the app turns maps off with Workers Observability on',
+      app: { build: { sourcemap: false } },
+      worker: false,
+      observability: true,
+    },
     {
       name: 'off when the app turns maps off',
       app: { build: { sourcemap: false } },
@@ -232,7 +240,8 @@ INSERT INTO users VALUES ('${name}');`,
       },
       worker: 'hidden',
     },
-  ])('emits Worker source maps $name, never for the client', async ({ app, worker }) => {
+  ])('emits Worker source maps $name, never for the client', async (row) => {
+    const { app, worker, observability } = row;
     const root = project();
     writeFileSync(
       join(root, 'worker.js'),
@@ -249,7 +258,11 @@ INSERT INTO users VALUES ('${name}');`,
         configFile: false,
         logLevel: 'silent',
         plugins: cloudflare({
-          config: () => ({ name: 'app', main: './worker.js' }),
+          config: () => ({
+            name: 'app',
+            main: './worker.js',
+            ...(observability ? { observability: { enabled: true } } : {}),
+          }),
           viteEnvironment: { name: 'ssr', childEnvironments: ['child'] },
           auxiliaryWorkers: [{ config: { name: 'auxiliary-worker', main: './auxiliary.js' } }],
         }),
@@ -264,13 +277,30 @@ INSERT INTO users VALUES ('${name}');`,
     expect(resolved.environments.client?.build.sourcemap).toBe(app.build?.sourcemap ?? false);
   });
 
-  it.each<{ name: string; enforce?: 'post' }>([
-    { name: 'a post plugin', enforce: 'post' },
-    { name: 'a plugin listed after Void' },
-  ])('lets $name turn Worker source maps off', async ({ enforce }) => {
+  it.each<{ name: string; enforce?: 'post'; off: InlineConfig }>([
+    {
+      name: 'a post plugin',
+      enforce: 'post',
+      off: { environments: { ssr: { build: { sourcemap: false } } } },
+    },
+    {
+      name: 'a plugin listed after Void',
+      off: { environments: { ssr: { build: { sourcemap: false } } } },
+    },
+    {
+      name: 'a post plugin, at the top level,',
+      enforce: 'post',
+      off: { build: { sourcemap: false } },
+    },
+    { name: 'a plugin listed after Void, at the top level,', off: { build: { sourcemap: false } } },
+  ])('lets $name turn Worker source maps off', async ({ enforce, off }) => {
     const root = project();
     writeFileSync(
       join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    writeFileSync(
+      join(root, 'auxiliary.js'),
       'export default { fetch() { return new Response(); } };',
     );
     const resolved = await resolveConfig(
@@ -281,18 +311,25 @@ INSERT INTO users VALUES ('${name}');`,
         plugins: [
           cloudflare({
             config: () => ({ name: 'app', main: './worker.js' }),
-            viteEnvironment: { name: 'ssr' },
+            viteEnvironment: { name: 'ssr', childEnvironments: ['child'] },
+            auxiliaryWorkers: [{ config: { name: 'auxiliary-worker', main: './auxiliary.js' } }],
           }),
           {
             name: 'test:no-worker-sourcemaps',
             enforce,
-            config: () => ({ environments: { ssr: { build: { sourcemap: false } } } }),
+            config: () => off,
           },
         ],
       },
       'build',
     );
     expect(resolved.environments.ssr?.build.sourcemap).toBe(false);
+    // A top-level value reaches every Worker; an `ssr` value only that one.
+    expect(resolved.environments.child?.build.sourcemap).toBe(off.build?.sourcemap ?? true);
+    expect(resolved.environments.auxiliary_worker?.build.sourcemap).toBe(
+      off.build?.sourcemap ?? true,
+    );
+    expect(resolved.environments.client?.build.sourcemap).toBe(false);
   });
 
   it('emits no client source maps when the client resolves the workerd condition', async () => {

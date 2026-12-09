@@ -851,6 +851,158 @@ describe('security smoke diagnosis', () => {
   });
 
   it.each([
+    ['HTTP 503', () => new ApiError('GET', FINDINGS.slice(4), 503)],
+    // What createApi throws when fetch rejects, a 60 s timeout included.
+    ['a network error', () => new SmokeError(`${FINDINGS} -> network error`)],
+  ])('prints the scan detail when the findings read fails with %s', async (failed, failure) => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'run_incomplete'),
+        [DETAIL]: () =>
+          detail({
+            scan: { status: 'incomplete', statusReason: 'run_incomplete' },
+            runner: { sessions: [session('hunt', 0), session('verify', 1, 'bad_output')] },
+          }),
+        [FINDINGS]: () => {
+          throw failure();
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  coverage notes: first-scan');
+    expect(lines).toContain('  sessions (2):');
+    expect(lines).toContain('    verify 1: bad_output, 4 turns, 4 model calls');
+    expect(lines).toContain(`  findings: unknown (read failed: ${failed})`);
+    expect(lines).not.toContain('  findings (0 open):');
+    expect(lines).toContain(
+      '    - The verify session 1 returned bad output: its candidate stayed a lead, which made the scan incomplete, and an incomplete scan stores confirmed findings only.',
+    );
+    expect(log).not.toContain('Could not read scan diagnostics');
+    // Printed before cleanup deletes the project and its raw output.
+    expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('does not say the model missed the planted bug when the findings are unknown', async () => {
+    const { log, run } = harness({
+      routes: {
+        // The list row ended failed; the detail, read later, says succeeded.
+        ...ended('failed', 'infrastructure'),
+        [FINDINGS]: () => {
+          throw new ApiError('GET', FINDINGS.slice(4), 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log).slice(-2)).toEqual([
+      '  likely cause:',
+      '    - The scan succeeded, but the findings read failed with HTTP 503, so it is unknown whether it reported the planted bug.',
+    ]);
+  });
+
+  it('prints the findings when the scan detail and the scan list reads both fail', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          throw new ApiError('GET', DETAIL.slice(4), 500);
+        },
+        'GET /operator/v1/security/scans?project=p1&limit=10': () => {
+          throw new ApiError('GET', '/operator/v1/security/scans?project=p1&limit=10', 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  status: incomplete:call_cap, error class none');
+    // The detail read's own failure, not the list read's.
+    expect(lines).toContain('  sessions: unknown (the scan detail read failed with HTTP 500)');
+    expect(lines).toContain(`    F-1 ${PLANTED_FILE}, critical, confirmed, open: `);
+    expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('does not blame the detail read when an older API has no detail route and the list read fails', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [DETAIL]: () => {
+          throw new ApiError('GET', DETAIL.slice(4), 404);
+        },
+        'GET /operator/v1/security/scans?project=p1&limit=10': () => {
+          throw new ApiError('GET', '/operator/v1/security/scans?project=p1&limit=10', 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toContain('  sessions: unknown (this API has no scan detail route yet)');
+  });
+
+  it('prints the diagnosis when the findings read of a succeeded scan fails', async () => {
+    const { calls, log, run } = harness({
+      routes: {
+        [FINDINGS]: () => {
+          throw new ApiError('GET', FINDINGS.slice(4), 503);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    const lines = block(log);
+    expect(lines).toContain('  findings: unknown (read failed: HTTP 503)');
+    expect(lines.slice(-1)).toEqual([
+      '    - The scan succeeded, but the findings read failed with HTTP 503, so it is unknown whether it reported the planted bug.',
+    ]);
+    // The findings are read once: the diagnosis does not read them again.
+    expect(calls.filter((call) => call === FINDINGS)).toHaveLength(1);
+    expect(log).toContain(`Security smoke failed: ${FINDINGS} -> HTTP 503`);
+    expect(calls.indexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
+  });
+
+  it('keeps the scan failure line when the diagnosis cannot render an unexpected answer', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        // No files list: the block cannot be rendered.
+        [DETAIL]: () => ({ ...detail(), input: { full: true, total: 1 } }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toEqual([]);
+    expect(log.some((line) => line.startsWith('Could not read scan diagnostics: '))).toBe(true);
+    expect(log).toContain('Security smoke failed: Scan ss_1 ended incomplete:call_cap.');
+  });
+
+  it('names a findings answer without a findings list, not an undefined read failure', async () => {
+    const { log, run } = harness({
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [FINDINGS]: () => ({ findings: { a: 1 } }),
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toContain(
+      '  findings: unknown (read failed: an error (the findings answer has no findings list))',
+    );
+  });
+
+  it('stops at once when a signal stops the findings read of the diagnosis', async () => {
+    const stop = new AbortController();
+    const { calls, log, run } = harness({
+      signal: stop.signal,
+      routes: {
+        ...ended('incomplete', 'call_cap'),
+        [FINDINGS]: () => {
+          stop.abort();
+          throw new SmokeError(`${FINDINGS} -> stopped`);
+        },
+      },
+    });
+    expect(await run()).toBe(1);
+    expect(block(log)).toEqual([]);
+    expect(log).toContain('Security smoke failed: stopped by a signal');
+    expect(calls).toContain('DELETE /projects/p1');
+  });
+
+  it.each([
     ['HTTP 500', () => new ApiError('GET', '/operator/v1/security/scans/ss_1', 500)],
     ['a network error', () => new SmokeError(`${DETAIL} -> network error`)],
   ])('keeps the first detail when the read once more fails with %s', async (_, failure) => {
