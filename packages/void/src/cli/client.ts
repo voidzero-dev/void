@@ -62,7 +62,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.13.0';
+export const MIN_PLATFORM_VERSION = '1.14.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -82,7 +82,7 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string; directWorkerUpload: boolean }
+  | { kind: 'version'; version: string }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -856,20 +856,6 @@ export class PlatformClient {
     return probe;
   }
 
-  /**
-   * Whether discovery says the platform accepts Worker modules uploaded to R2.
-   * False when discovery omits the field or gave no usable answer.
-   */
-  async supportsDirectWorkerUpload(): Promise<boolean> {
-    let probe = await this.platformProbe();
-    if (probe.kind === 'unknown') {
-      // One failed probe must not send a large Worker inline. Ask again,
-      // without replacing the outcome the version check keeps.
-      probe = await this.probePlatformVersion();
-    }
-    return probe.kind === 'version' && probe.directWorkerUpload;
-  }
-
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
     const response = await this.request(`${this.baseUrl}/capabilities`, {
@@ -958,11 +944,7 @@ export class PlatformClient {
     }
     try {
       const discovery = await readPlatformDiscoveryResponse(this.baseUrl, response);
-      return {
-        kind: 'version',
-        version: discovery.platformVersion,
-        directWorkerUpload: discovery.directWorkerUpload === true,
-      };
+      return { kind: 'version', version: discovery.platformVersion };
     } catch {
       return { kind: 'unknown' };
     }

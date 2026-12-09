@@ -126,7 +126,7 @@ it.each([200, 403, 502])(
     destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
     const fetch = vi.fn(async (url: string) => {
       if (isPlatformDiscoveryRequest(url)) {
-        return platformDiscoveryResponse(url, '1.13.0');
+        return platformDiscoveryResponse(url);
       }
       return Response.json(
         status === 200
@@ -198,7 +198,7 @@ it('confirms a JSON default returned by the managed platform independent of obje
   destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
   const fetch = vi.fn(async (url: string) =>
     isPlatformDiscoveryRequest(url)
-      ? platformDiscoveryResponse(url, '1.13.0')
+      ? platformDiscoveryResponse(url)
       : Response.json({ ok: true, key: 'layout', value: { b: 2, a: 1 } }),
   );
   vi.stubGlobal('fetch', fetch);
