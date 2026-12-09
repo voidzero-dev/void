@@ -679,12 +679,32 @@ describe('security smoke diagnosis', () => {
       `    F-1 ${bundled}:12, high, confirmed, open: SQL injection in search`,
     );
     expect(lines.slice(-2)).toEqual([
-      `    - The deploy had no Worker source maps (coverage note no-source-maps), so the scan saw only bundled files (e.g. ${bundled}, _worker/index.js) and cannot name ${PLANTED_FILE}. Check that the Worker build emits .map modules.`,
+      `    - At least one Worker module had no source map (coverage note no-source-maps) (e.g. ${bundled}, _worker/index.js). Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
       `    - Finding F-1 in ${bundled} may be the planted bug, reported under a bundled file name instead of ${PLANTED_FILE}.`,
     ]);
     expect(log.join('\n')).toContain(
-      `Security smoke failed: Scan ss_1 has no open finding in ${PLANTED_FILE}. Likely cause: The deploy had no Worker source maps`,
+      `Security smoke failed: Scan ss_1 has no open finding in ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map`,
     );
+  });
+
+  it('does not claim the planted file was missing when the scan input is unreadable', async () => {
+    const { log, run } = harness({
+      routes: {
+        [DETAIL]: () =>
+          detail({
+            scan: { status: 'succeeded', coverageNotes: ['first-scan', 'no-source-maps'] },
+            input: null,
+          }),
+        [FINDINGS]: () => ({ findings: [] }),
+      },
+    });
+    expect(await run()).toBe(1);
+    const text = block(log).join('\n');
+    expect(text).toContain(
+      `Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
+    );
+    expect(text).not.toContain('saw the planted route only as bundled code');
+    expect(text).not.toContain(`The scan input`);
   });
 
   it('stops its own scan once the running input shows the planted file cannot be named', async () => {
@@ -720,7 +740,7 @@ describe('security smoke diagnosis', () => {
     expect(log).toContain('Canceled scan ss_1: it cannot report the planted bug.');
     expect(block(log)).toContain('  sessions: unknown (no runner status for this scan)');
     expect(log).toContain(
-      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: The deploy had no Worker source maps (coverage note no-source-maps), so the scan saw only bundled files (e.g. _worker/assets/search-B1.js, _worker/index.js) and cannot name ${PLANTED_FILE}. Check that the Worker build emits .map modules.`,
+      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules.`,
     );
   });
 

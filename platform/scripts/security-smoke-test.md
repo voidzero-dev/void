@@ -105,13 +105,13 @@ The failure line repeats the first likely cause. The data comes from
 read of it, gives the operator list row only, and the block says the sessions are unknown and
 why. The findings are printed either way.
 
-| Likely cause                    | Signal                                                                |
-| ------------------------------- | --------------------------------------------------------------------- |
-| No Worker source maps           | coverage note `no-source-maps`, no `routes/api/users/search.ts` input |
-| Reported under a bundled name   | a finding in a file like `_worker/assets/search-<hash>.js`            |
-| A session failed                | session outcome `bad_output`, `stopped`, `refused`, `infrastructure`… |
-| The hunt marked its run partial | `incomplete:run_incomplete` while every session sent a report         |
-| A limit stopped the scan        | `turn_cap`, `call_cap`, `token_cap`, `spend_cap`, `wall_clock`, …     |
+| Likely cause                    | Signal                                                                                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| No Worker source maps           | coverage note `no-source-maps` (at least one module without a map), no `routes/api/users/search.ts` in a complete input list |
+| Reported under a bundled name   | a finding in a file like `_worker/assets/search-<hash>.js`                                                                   |
+| A session failed                | session outcome `bad_output`, `stopped`, `refused`, `infrastructure`…                                                        |
+| The hunt marked its run partial | `incomplete:run_incomplete` while every session sent a report                                                                |
+| A limit stopped the scan        | `turn_cap`, `call_cap`, `token_cap`, `spend_cap`, `wall_clock`, …                                                            |
 
 When the running scan's whole input is known and holds no `routes/api/users/search.ts`, the
 script cancels its scan at once and fails with the cause, instead of waiting for a scan that

@@ -63,12 +63,12 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
  * files. Turn them on for each Worker environment the plugin configures, unless the config gives
  * that environment a build.sourcemap value.
  *
- * The plugin writes its observability default to the environment, where it would outrank a later
- * top-level build.sourcemap. So drop that default when the app had set no value as the plugin read
- * it, and fill in `true` from configEnvironment instead. Vite runs that hook after every config
- * hook and after merging top-level build options into each environment, so any config hook's
- * value, top-level or per environment, still wins. The client is not a Worker environment, so
- * public assets get no maps.
+ * The plugin copies the app's top-level value, or its observability default, into each Worker
+ * environment, where it would outrank a later top-level build.sourcemap. So drop that copy unless
+ * the app set a value for that environment, and fill in `true` from configEnvironment instead.
+ * Vite runs that hook after every config hook and after merging top-level build options into each
+ * environment, so any config hook's value, top-level or per environment, still wins. The client is
+ * not a Worker environment, so public assets get no maps.
  */
 function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
   const plugin = plugins.find((candidate) => candidate.name === 'vite-plugin-cloudflare:config');
@@ -85,10 +85,10 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
       const build = options?.build;
       if (build && 'sourcemap' in build) {
         workerEnvironments.add(name);
-        if (
-          (userConfig.environments?.[name]?.build?.sourcemap ?? userConfig.build?.sourcemap) ===
-          undefined
-        ) {
+        // Keep only a value the app set for this environment. Vite merges the final top-level
+        // build.sourcemap into each environment, so a copy of an early top-level value would
+        // outrank a later hook's change.
+        if (userConfig.environments?.[name]?.build?.sourcemap === undefined) {
           delete build.sourcemap;
         }
       }

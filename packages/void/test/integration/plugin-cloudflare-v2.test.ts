@@ -332,6 +332,42 @@ INSERT INTO users VALUES ('${name}');`,
     expect(resolved.environments.client?.build.sourcemap).toBe(false);
   });
 
+  it.each<{ first: boolean; later: boolean }>([
+    { first: true, later: false },
+    { first: false, later: true },
+  ])(
+    'lets a later top-level build.sourcemap $later replace the app value $first',
+    async ({ first, later }) => {
+      const root = project();
+      writeFileSync(
+        join(root, 'worker.js'),
+        'export default { fetch() { return new Response(); } };',
+      );
+      const resolved = await resolveConfig(
+        {
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          build: { sourcemap: first },
+          plugins: [
+            cloudflare({
+              config: () => ({ name: 'app', main: './worker.js' }),
+              viteEnvironment: { name: 'ssr' },
+            }),
+            {
+              name: 'test:later-sourcemap',
+              enforce: 'post',
+              config: () => ({ build: { sourcemap: later } }),
+            },
+          ],
+        },
+        'build',
+      );
+      expect(resolved.build.sourcemap).toBe(later);
+      expect(resolved.environments.ssr?.build.sourcemap).toBe(later);
+    },
+  );
+
   it('emits no client source maps when the client resolves the workerd condition', async () => {
     const root = project();
     writeFileSync(

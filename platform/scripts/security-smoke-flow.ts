@@ -712,9 +712,16 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
   const causes: Array<string> = [];
   const findings = Array.isArray(read) ? read : [];
   const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
-  const plantedInInput = input?.files.some((file) => file.endsWith(PLANTED_FILE)) ?? null;
+  // A listed file proves presence; only a complete, readable list proves absence.
+  const planted: 'present' | 'absent' | 'unknown' = input?.files.some((file) =>
+    file.endsWith(PLANTED_FILE),
+  )
+    ? 'present'
+    : input !== null && input.files.length === input.total
+      ? 'absent'
+      : 'unknown';
 
-  if (notes.includes(NO_SOURCE_MAPS) && plantedInInput !== true && !hit) {
+  if (notes.includes(NO_SOURCE_MAPS) && planted !== 'present' && !hit) {
     const bundled = [
       ...(input?.files ?? []),
       ...findings.flatMap((finding) => (finding.file ? [finding.file] : [])),
@@ -722,10 +729,14 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
     const examples = [...new Set(bundled)].sort((a, b) =>
       bundledPlanted(a) === bundledPlanted(b) ? 0 : bundledPlanted(a) ? -1 : 1,
     );
+    const seen = examples.length > 0 ? ` (e.g. ${examples.slice(0, 3).join(', ')})` : '';
+    // The scanner adds the note when at least one module has no usable map.
     causes.push(
-      `The deploy had no Worker source maps (coverage note ${NO_SOURCE_MAPS}), so the scan saw only bundled files${examples.length > 0 ? ` (e.g. ${examples.slice(0, 3).join(', ')})` : ''} and cannot name ${PLANTED_FILE}. Check that the Worker build emits .map modules.`,
+      planted === 'absent'
+        ? `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS}) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code${seen}. Check that the Worker build emits .map modules.`
+        : `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS})${seen}. Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
     );
-  } else if (plantedInInput === false && input !== null && input.files.length === input.total) {
+  } else if (planted === 'absent' && input !== null) {
     causes.push(`The scan input (${input.total} files) had no ${PLANTED_FILE}.`);
   }
   for (const finding of findings) {
@@ -789,7 +800,7 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
     causes.push(
       !Array.isArray(read)
         ? `The scan succeeded, but the findings read failed with ${read.failed}, so it is unknown whether it reported the planted bug.`
-        : plantedInInput
+        : planted === 'present'
           ? `${PLANTED_FILE} was in the input and the scan succeeded, so the model missed the planted bug.`
           : `The scan succeeded without a finding in ${PLANTED_FILE}.`,
     );
