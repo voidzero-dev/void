@@ -297,6 +297,25 @@ describe('managed feature flag deployments', () => {
   });
 });
 
+it('a v9 deployment binds feature flags beside Images', async () => {
+  const test = await fixture();
+  const provider = mockFlagship(async (_url, init) =>
+    (init?.method ?? 'GET') === 'GET'
+      ? Response.json({ success: true, result: [], result_info: { cursor: null } })
+      : cfSuccess({ id: APP_ID, ...JSON.parse(String(init?.body)) }),
+  );
+  const res = await deploy(test, { version: 9, bindings: { flagship: true, images: 'IMAGES' } });
+  expect(await res.text()).toContain('"event":"done"');
+  const uploads = await uploadedBindings(provider);
+  expect(uploads).not.toHaveLength(0);
+  for (const bindings of uploads) {
+    expect(bindings).toContainEqual({ type: 'flagship', name: 'FLAGS', app_id: APP_ID });
+    expect(bindings).toContainEqual(
+      expect.objectContaining({ name: 'IMAGES', entrypoint: 'Images' }),
+    );
+  }
+});
+
 it('rejects duplicate Flagship app names across pages', async () => {
   const test = await fixture();
   const name = test.project.id.replaceAll('_', '-') + '-flags';

@@ -34,6 +34,7 @@ import {
   buildFrameworkManifest,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
 } from './package.ts';
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
@@ -126,6 +127,7 @@ export async function runFrameworkDeploy(
   }
 
   const browserBinding = resolveBrowserBinding(voidConfig, bindings);
+  const imagesBinding = resolveImagesBinding(voidConfig, bindings);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -226,6 +228,7 @@ export async function runFrameworkDeploy(
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
     browser: browserBinding,
+    images: imagesBinding,
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,

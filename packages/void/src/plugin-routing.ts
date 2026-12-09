@@ -26,7 +26,7 @@ import {
 } from './auth/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
-import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
+import { hasHashedAssetFileNames, stampClientAssetCachePolicy } from './client-asset-manifest.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
 import { syncAuthTypesInProjectTsconfig } from './codegen/project-tsconfig.ts';
@@ -38,6 +38,8 @@ import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { collectPublicImageDigests } from './plugin-image.ts';
+import type { ImagePluginApi } from './plugin-image.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
 import {
@@ -57,6 +59,7 @@ import type {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import type { ResolvedImageConfig } from './runtime/image/optimize/config.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
@@ -121,6 +124,8 @@ type RoutingPluginOptions = {
    * app build sets this.
    */
   assetWorkerBypass?: boolean;
+  /** Image optimizer mounting and the `?image` sources stamped into the client manifest. */
+  images?: Pick<ImagePluginApi, 'getMountedConfig' | 'imageSources'>;
 };
 
 function resolveAuthClientFramework(config: import('vite').ResolvedConfig) {
@@ -182,7 +187,10 @@ export function routingPlugin(
 
   // Inputs to the last successful route table and generated entries, including
   // authored auth settings that can change without changing the source scan.
-  const routeInputsKey = () => JSON.stringify([scan, authConfigPath, ssr, compileOptions.auth]);
+  // The image endpoint config, when the Worker serves it (`shouldMountImageOptimizer`).
+  let imageEndpoint: ResolvedImageConfig | undefined;
+  const routeInputsKey = () =>
+    JSON.stringify([scan, authConfigPath, ssr, compileOptions.auth, imageEndpoint]);
   let generatedRouteInputs: string | undefined;
   // Size and mtime of the generated files that checkpoint wrote.
   let generatedFiles: string | undefined;
@@ -264,6 +272,7 @@ export function routingPlugin(
     const analysis = options.getApplicationAnalysis(routeEnvironment, refresh);
     directoryMiddleware = analysis.directoryMiddleware;
     const nextScan = (await completeApplicationAnalysis(analysis)).scan;
+    imageEndpoint = options.images?.getMountedConfig(analysis.bindings.usesImageOptimizer);
     const entries = validateSsrEntries(root, paths);
     scan = nextScan;
     authConfigPath = analysis.authConfigPath;
@@ -544,6 +553,7 @@ export function routingPlugin(
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       notFound: options.routing?.notFound,
+      imagePath: imageEndpoint?.path,
     });
   }
 
@@ -718,6 +728,14 @@ export function routingPlugin(
         dev: compileOptions.dev,
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
+        image: imageEndpoint && {
+          config: imageEndpoint,
+          // Builds key the cache of a `public/` image by its content, never by deployment.
+          ...(!compileOptions.dev &&
+            publicDir && { digests: collectPublicImageDigests(publicDir) }),
+          // Workers for Platforms disables `caches.default` for tenant Workers.
+          ...(compileOptions.managedDispatch && { cacheName: 'void:image' }),
+        },
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
@@ -878,6 +896,14 @@ export function routingPlugin(
                 bundle,
                 typeof manifest === 'string' ? manifest : '.vite/manifest.json',
                 compileOptions.headerRules,
+                options.images?.imageSources.size
+                  ? {
+                      imageSources: options.images.imageSources,
+                      hashedAssetFileNames: hasHashedAssetFileNames(
+                        this.environment.config.build.rolldownOptions.output,
+                      ),
+                    }
+                  : undefined,
               )
             : [];
         }

@@ -26,7 +26,13 @@ import {
   VALID_REDIRECT_STATUSES,
   countSplats,
 } from '../../src/config.ts';
+import { IMAGE_CONFIG_LIMITS } from '../../src/image-config.ts';
 import { voidWarn } from '../../src/log.ts';
+import {
+  IMAGE_CONFIG_KEYS,
+  VALID_IMAGE_FORMATS,
+  VALID_IMAGE_LOADERS,
+} from '../../src/runtime/image/optimize/config.ts';
 import { resolveSandboxConfig } from '../../src/sandbox/config.ts';
 
 const warnMock = vi.mocked(voidWarn);
@@ -443,6 +449,30 @@ describe('readConfig', () => {
   it('throws on invalid ai binding value', () => {
     setup(JSON.stringify({ inference: { bindings: { ai: 42 } } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a boolean or a string');
+    cleanup();
+  });
+
+  it('accepts boolean and string inference.bindings.images', () => {
+    for (const images of [true, false, 'PHOTOS']) {
+      setup(JSON.stringify({ inference: { bindings: { images } } }));
+      expect(readConfig(tmpDir).inference?.bindings?.images).toBe(images);
+      cleanup();
+    }
+  });
+
+  it('throws on invalid images binding value', () => {
+    setup(JSON.stringify({ inference: { bindings: { images: ['IMAGES'] } } }));
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"inference.bindings.images" in void.json must be a boolean or a string custom binding name.',
+    );
+    cleanup();
+  });
+
+  it('lists browser and images among the valid inference bindings', () => {
+    setup(JSON.stringify({ inference: { bindings: { image: true } } }));
+    expect(() => readConfig(tmpDir)).toThrow(
+      "Unknown binding 'image' in void.json. Valid: db, kv, storage, ai, email, browser, images.",
+    );
     cleanup();
   });
 
@@ -1764,12 +1794,19 @@ describe('resolveBindingNames', () => {
   });
 
   it('returns all custom names', () => {
-    expect(resolveBindingNames({ db: 'D', kv: 'K', storage: 'S', ai: 'A' })).toEqual({
+    expect(resolveBindingNames({ db: 'D', kv: 'K', storage: 'S', ai: 'A', images: 'I' })).toEqual({
       d1: 'D',
       kv: 'K',
       r2: 'S',
       ai: 'A',
+      images: 'I',
     });
+  });
+
+  it('returns a custom Images binding name alone', () => {
+    expect(resolveBindingNames({ images: 'PHOTOS' })).toEqual({ images: 'PHOTOS' });
+    expect(resolveBindingNames({ images: true })).toBeUndefined();
+    expect(resolveBindingNames({ images: false })).toBeUndefined();
   });
 });
 
@@ -1855,5 +1892,91 @@ describe('top-level email config validation', () => {
     expect(config.email?.from).toBe('noreply@mail.acme.com');
     expect(config.inference?.bindings?.email).toBe(true);
     cleanup();
+  });
+});
+
+describe('top-level image config validation', () => {
+  it('accepts an image object and returns it unchanged', () => {
+    const image = {
+      deviceSizes: [640, 1080],
+      qualities: [50, 75],
+      formats: ['image/avif', 'image/webp'],
+      remotePatterns: [{ protocol: 'https', hostname: '**.example.com', pathname: '/img/**' }],
+      localPatterns: [{ pathname: '/photos/**', search: '' }],
+      loader: 'default',
+      unoptimized: false,
+    };
+    setup(JSON.stringify({ image }));
+    expect(readConfig(tmpDir).image).toEqual(image);
+    cleanup();
+  });
+
+  it('accepts URL remote patterns in void.config.ts', () => {
+    setup();
+    writeFileSync(
+      join(tmpDir, 'void.config.ts'),
+      `export default { image: { remotePatterns: [new URL('https://example.com/account/**')] } };\n`,
+    );
+    const pattern = readConfig(tmpDir).image?.remotePatterns?.[0];
+    expect(pattern).toBeInstanceOf(URL);
+    cleanup();
+  });
+
+  it('validates image and names the config file', () => {
+    setup(JSON.stringify({ image: 'unoptimized' }));
+    expect(() => readConfig(tmpDir)).toThrow('"image" in void.json must be an object');
+    setup(JSON.stringify({ image: { sizes: [100] } }));
+    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'image.sizes' in void.json");
+    setup();
+    writeFileSync(join(tmpDir, 'void.config.ts'), `export default { image: { quality: 80 } };\n`);
+    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'image.quality' in void.config.ts");
+    cleanup();
+  });
+
+  it('schema.json image keys, enums and bounds match runtime validation', () => {
+    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
+    const image = schema.properties.image;
+    expect(image.type).toBe('object');
+    expect(image.additionalProperties).toBe(false);
+    expect(Object.keys(image.properties)).toEqual([...IMAGE_CONFIG_KEYS]);
+    const props = image.properties;
+    expect(props.loader.enum).toEqual([...VALID_IMAGE_LOADERS]);
+    expect(props.formats.items.enum).toEqual([...VALID_IMAGE_FORMATS]);
+    expect(props.formats.maxItems).toBe(IMAGE_CONFIG_LIMITS.formatsMaxItems);
+    for (const key of ['deviceSizes', 'imageSizes'] as const) {
+      expect(props[key].items).toEqual({
+        type: 'integer',
+        minimum: IMAGE_CONFIG_LIMITS.sizeMin,
+        maximum: IMAGE_CONFIG_LIMITS.sizeMax,
+      });
+    }
+    expect(props.deviceSizes.maxItems).toBe(IMAGE_CONFIG_LIMITS.deviceSizesMaxItems);
+    expect(props.imageSizes.maxItems).toBe(IMAGE_CONFIG_LIMITS.imageSizesMaxItems);
+    expect(props.qualities.items).toEqual({
+      type: 'integer',
+      minimum: IMAGE_CONFIG_LIMITS.qualityMin,
+      maximum: IMAGE_CONFIG_LIMITS.qualityMax,
+    });
+    expect(props.qualities.minItems).toBe(IMAGE_CONFIG_LIMITS.qualitiesMinItems);
+    expect(props.qualities.maxItems).toBe(IMAGE_CONFIG_LIMITS.qualitiesMaxItems);
+
+    const remote = props.remotePatterns;
+    expect(remote.maxItems).toBe(IMAGE_CONFIG_LIMITS.remotePatternsMaxItems);
+    expect(remote.items.additionalProperties).toBe(false);
+    expect(remote.items.required).toEqual(['hostname']);
+    expect(Object.keys(remote.items.properties)).toEqual([
+      'protocol',
+      'hostname',
+      'port',
+      'pathname',
+      'search',
+    ]);
+    expect(remote.items.properties.protocol.enum).toEqual(['http', 'https']);
+    expect(remote.items.properties.port.maxLength).toBe(IMAGE_CONFIG_LIMITS.portMaxLength);
+
+    const local = props.localPatterns;
+    expect(local.maxItems).toBe(IMAGE_CONFIG_LIMITS.localPatternsMaxItems);
+    expect(local.items.additionalProperties).toBe(false);
+    expect(Object.keys(local.items.properties)).toEqual(['pathname', 'search']);
   });
 });

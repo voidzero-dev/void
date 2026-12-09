@@ -10,6 +10,11 @@ import {
 } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import {
+  checkImageTransformation,
+  commitImageTransformation,
+  readImageUsage,
+} from './image-usage.ts';
 import { resolvePlanLimits } from './plans.ts';
 import { queryProjectAiUsage } from './routes/usage.ts';
 import {
@@ -327,6 +332,25 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     if (request.method === 'GET' && path === '/state') {
       return this.handleGetState();
+    }
+    if (request.method === 'GET' && path === '/images/usage') {
+      return Response.json(await readImageUsage(this.ctx.storage));
+    }
+    // Image usage is stored apart from `state`; the internal image-usage route validates requests.
+    if (request.method === 'POST' && path === '/images/check') {
+      const { fingerprint, limit } = await request.json<{ fingerprint: string; limit: number }>();
+      return Response.json(
+        await checkImageTransformation(this.ctx.storage, { fingerprint, limit }),
+      );
+    }
+    if (request.method === 'POST' && path === '/images/commit') {
+      const { fingerprint, projectId } = await request.json<{
+        fingerprint: string;
+        projectId: string;
+      }>();
+      return Response.json(
+        await commitImageTransformation(this.ctx.storage, { fingerprint, projectId }),
+      );
     }
 
     return new Response('not found', { status: 404 });
@@ -929,7 +953,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
 
   private async handleGetState(): Promise<Response> {
     const state = await this.getState();
-    return Response.json(state);
+    return Response.json({ ...state, imageUsage: await readImageUsage(this.ctx.storage) });
   }
 
   // --- AI alarm handler ---

@@ -12,6 +12,7 @@ import { uploadPool } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { emptyImageUsage, fetchImageUsage } from '../image-usage.ts';
 import { deriveAiUsageTag } from '../proxy-token.ts';
 import { parseRetryAfter } from '../retry-after.ts';
 import { projectOwnershipPeriods, projects as projectsTable } from '../schema.ts';
@@ -38,6 +39,8 @@ const projectUsage = new Hono<ApiEnv>()
         bandwidthBytes: 0,
         aiNeurons: 0,
         browserRuntimeSeconds: 0,
+        imageTransformations: 0,
+        imageTransformationsMonth: emptyImageUsage().month,
       });
     }
 
@@ -45,6 +48,7 @@ const projectUsage = new Hono<ApiEnv>()
     const requestsDataset = getRequestsDataset(context.env);
     // One Analytics Engine call and one GraphQL call, both from the shared budget.
     const budget = readBudgetFor(context);
+    const imageUsagePromise = fetchImageUsage(context.env.USAGE_COUNTER, access.owner.id);
     let usage: UsageEntry;
     let aiUsage: { neurons: number };
     try {
@@ -75,12 +79,16 @@ const projectUsage = new Hono<ApiEnv>()
       }
       return context.json({ error: 'usage unavailable' }, 503);
     }
+    const imageUsage = await imageUsagePromise;
 
     return context.json({
       projectId,
       billingPeriodStart: since.toISOString(),
       ...usage,
       aiNeurons: aiUsage.neurons,
+      // Unique transformations count per UTC calendar month, like Cloudflare Images.
+      imageTransformations: imageUsage ? (imageUsage.projects[projectId] ?? 0) : null,
+      imageTransformationsMonth: imageUsage?.month ?? null,
     });
   });
 
@@ -102,6 +110,8 @@ const accountUsage = new Hono<ApiEnv>()
         bandwidthBytes: 0,
         aiNeurons: 0,
         browserRuntimeSeconds: 0,
+        imageTransformations: 0,
+        imageTransformationsMonth: emptyImageUsage().month,
         projects: [],
       });
     }
@@ -114,6 +124,8 @@ const accountUsage = new Hono<ApiEnv>()
         bandwidthBytes: 0,
         aiNeurons: 0,
         browserRuntimeSeconds: 0,
+        imageTransformations: 0,
+        imageTransformationsMonth: emptyImageUsage().month,
         projects: projectWindows.map(({ project }) => ({
           projectId: project.id,
           slug: project.slug,
@@ -121,6 +133,7 @@ const accountUsage = new Hono<ApiEnv>()
           bandwidthBytes: 0,
           aiNeurons: 0,
           browserRuntimeSeconds: 0,
+          imageTransformations: 0,
         })),
       });
     }
@@ -128,6 +141,7 @@ const accountUsage = new Hono<ApiEnv>()
     const requestsDataset = getRequestsDataset(context.env);
     // Each Analytics Engine page and each batched GraphQL request takes one budget unit.
     const budget = readBudgetFor(context);
+    const imageUsagePromise = fetchImageUsage(context.env.USAGE_COUNTER, context.get('user').id);
 
     let usageMap: Map<string, UsageEntry>;
     let aiUsages: Array<number>;
@@ -156,11 +170,13 @@ const accountUsage = new Hono<ApiEnv>()
       }
       return context.json({ error: 'usage unavailable' }, 503);
     }
+    const imageUsage = await imageUsagePromise;
     const projectUsages = projectWindows.map(({ project }, i) => ({
       projectId: project.id,
       slug: project.slug,
       ...(usageMap.get(project.id) ?? ZERO_USAGE),
       aiNeurons: aiUsages[i],
+      imageTransformations: imageUsage ? (imageUsage.projects[project.id] ?? 0) : null,
     }));
 
     const totals = projectUsages.reduce(
@@ -176,6 +192,9 @@ const accountUsage = new Hono<ApiEnv>()
     return context.json({
       billingPeriodStart: since.toISOString(),
       ...totals,
+      // Includes units of projects transferred away this month, which the account paid for.
+      imageTransformations: imageUsage?.total ?? null,
+      imageTransformationsMonth: imageUsage?.month ?? null,
       projects: projectUsages,
     });
   });

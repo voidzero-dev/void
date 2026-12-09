@@ -16,6 +16,7 @@ function internallyAuthenticated(method: string, path: string): boolean {
       (/^\/internal\/(?:resolve-resource|resolve-worker|verify-owner|verify-prerender-build)\/[^/]+$/.test(
         path,
       ) ||
+        /^\/internal\/image-usage\/[^/]+\/(?:check|commit)$/.test(path) ||
         path === '/internal/revalidate' ||
         path === '/internal/email/domain-credential' ||
         path === '/internal/email/probe-ingress' ||

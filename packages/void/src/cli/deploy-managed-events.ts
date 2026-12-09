@@ -319,7 +319,7 @@ export async function streamDirectR2Deploy({
   if (manifest.version === FLAGS_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
     const invalid = validateManifestShape(manifest);
     if (invalid || !isWorkerManifestWithFlags(manifest)) {
-      throw new Error(invalid ?? 'Feature flags require a version 8 Worker manifest.');
+      throw new Error(invalid ?? 'Feature flags require a version 8 or later Worker manifest.');
     }
     await client.requireFlagsSupport();
   }

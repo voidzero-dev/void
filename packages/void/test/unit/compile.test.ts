@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { serveStatic } from 'hono/serve-static';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
+import { resolveImageConfig } from '../../src/image-config.ts';
 import {
   compileRouteTable,
   compileWorkerEntry,
@@ -1580,5 +1581,20 @@ describe('compileRouteTable — prerender path collector', () => {
       'paths.push(__buildPrerenderPath("/blog/:slug", paramSets[index], "pages/blog/[slug].server.ts", index));',
     );
     expect(code).not.toContain('__voidBuildPrerenderPath');
+  });
+});
+
+describe('compileWorkerEntry — image endpoint', () => {
+  it('serves the endpoint only when given its options', () => {
+    const image = {
+      config: resolveImageConfig(undefined, { root: '/project', dev: false }),
+      digests: { '/logo.png': 'abc' },
+      cacheName: 'void:image',
+    };
+    const code = compileWorkerEntry({ image });
+
+    expect(code).toContain('createImageEndpoint as __createImageEndpoint } from');
+    expect(code).toContain(`, image: __createImageEndpoint(${JSON.stringify(image)})`);
+    expect(compileWorkerEntry()).not.toContain('Image');
   });
 });

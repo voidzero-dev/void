@@ -4,6 +4,7 @@ import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
+import type { ImageEndpoint } from './image.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
@@ -203,6 +204,8 @@ export type WorkerFetchOptions = {
     env: RuntimeEnvironment,
     ctx: ExecutionContext,
   ) => Promise<Response>;
+  /** The image optimizer endpoint, when the app uses it. */
+  image?: ImageEndpoint;
   isr?: {
     deploymentId: string;
     handle: (
@@ -297,6 +300,14 @@ export function createWorkerFetch(
         const userEnv = options.filterBindings(env);
         const render = async (req: Request): Promise<Response> =>
           options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
+        if (options.image && url.pathname === options.image.path) {
+          // A source is static exactly when the asset fallback replaced the app's answer.
+          return options.image.handle(request, env, ctx, async (source) => {
+            const answer = await options.app.fetch(source, userEnv, ctx);
+            const response = await options.assets(source, env, answer);
+            return { response, fromAssets: response !== answer };
+          });
+        }
         if (
           options.isr &&
           env.ISR_CACHE &&

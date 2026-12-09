@@ -294,8 +294,11 @@ describe('project token generations', () => {
   });
 });
 
+/** Image usage has its own action paths; `internal-image-usage.test.ts` covers it. */
+type MetadataRoute = Exclude<ProxyInternalRoute, 'image-usage'>;
+
 describe('proxy credential on the metadata routes', () => {
-  const routes: ReadonlyArray<ProxyInternalRoute> = [
+  const routes: ReadonlyArray<MetadataRoute> = [
     'resolve-worker',
     'resolve-resource',
     'verify-prerender-build',
@@ -307,13 +310,13 @@ describe('proxy credential on the metadata routes', () => {
     const project = await createTestProject(env.db, user.id);
     const deployment = await createTestDeployment(env.db, project.id, 'live');
     await createResource(env.db, project.id, 'kv', 'cf-kv-id', 'CACHE');
-    const bodies: Record<ProxyInternalRoute, unknown> = {
+    const bodies: Record<MetadataRoute, unknown> = {
       'resolve-worker': {},
       'resolve-resource': { type: 'kv', binding: 'CACHE' },
       'verify-prerender-build': { userId: user.id },
       'ai-logging': {},
     };
-    const expected: Record<ProxyInternalRoute, unknown> = {
+    const expected: Record<MetadataRoute, unknown> = {
       'resolve-worker': {
         workerName: `user-${project.slug}-${deployment.id}`,
         deploymentId: deployment.id,

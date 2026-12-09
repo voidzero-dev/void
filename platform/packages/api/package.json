@@ -12,7 +12,8 @@
     "./routing-records": "./src/routing-records.ts",
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
-    "./proxy-token": "./src/proxy-token.ts"
+    "./proxy-token": "./src/proxy-token.ts",
+    "./image-usage": "./src/image-usage.ts"
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",

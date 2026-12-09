@@ -1,5 +1,7 @@
-import type { InferenceConfig } from './config.ts';
+import type { InferenceConfig, VoidConfig } from './config.ts';
+import { imageOptimizerConfigured } from './image-config.ts';
 import type { InferredBindings } from './inference/walk.ts';
+import type { DetectedFramework } from './plugin-inference.ts';
 
 /** Apply explicitly named overrides while preserving unrelated source features. */
 export function applyBindingOverrides(
@@ -15,6 +17,7 @@ export function applyBindingOverrides(
       ai: 'needsAI',
       email: 'needsEmail',
       browser: 'needsBrowser',
+      images: 'needsImages',
     } as const;
     for (const [key, inferredKey] of Object.entries(keys)) {
       const value = overrides[key as keyof typeof keys];
@@ -24,6 +27,34 @@ export function applyBindingOverrides(
     }
   }
   return bindings;
+}
+
+/**
+ * Whether the default `/_void/image` optimizer serves this app: a Void app
+ * (frameworks own their routes) on Cloudflare with server output and the
+ * default loader.
+ */
+export function isImageOptimizerEnabled(
+  config: Pick<VoidConfig, 'image' | 'target' | 'output'>,
+  framework: DetectedFramework | undefined,
+): boolean {
+  return (
+    framework === undefined &&
+    imageOptimizerConfigured(config.image, { target: config.target, output: config.output })
+  );
+}
+
+/**
+ * `Image` and `getImageProps` need the Images binding only while the default
+ * `/_void/image` optimizer serves the app. An `env.IMAGES` read always does.
+ */
+export function applyImageOptimizerRequirement(
+  inferred: InferredBindings,
+  imageOptimizer: boolean,
+): InferredBindings {
+  return imageOptimizer && inferred.usesImageOptimizer && !inferred.needsImages
+    ? { ...inferred, needsImages: true }
+    : inferred;
 }
 
 /** Shared database requirement for development and both deployment targets. */

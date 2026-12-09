@@ -98,6 +98,7 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
+  imageTransformationsPerMonth: 'Unique image transformations per calendar month (UTC)',
   concurrentBuilds: 'Concurrent builds',
   buildTimeoutMinutes: 'Build timeout (minutes)',
 };

@@ -258,6 +258,39 @@ describe('Browser Run binding', () => {
   });
 });
 
+// A platform without the Images entrypoint rejects v9 instead of deploying
+// without the binding.
+describe('Images binding', () => {
+  it.each([3, 6, 8])('requires manifest v9 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { images: 'IMAGES' } })).toContain(
+      'bindings.images requires manifest version 9',
+    );
+  });
+  it.each([
+    ['Browser Run', { browser: 'BROWSER' }],
+    ['feature flags', { flagship: true }],
+  ])('accepts a binding name beside %s', (_name, bindings) => {
+    expect(
+      validateManifestShape({ version: 9, bindings: { ...bindings, images: 'PHOTOS' } }),
+    ).toBeNull();
+  });
+  it.each([42, '', ['IMAGES'], '__VOID_IMAGES_BINDING', 'ASSETS'])(
+    'rejects the binding name %j',
+    (images) => {
+      expect(validateManifestShape({ version: 9, bindings: { images } })).toContain(
+        'bindings.images',
+      );
+    },
+  );
+  it.each([
+    ['a var', { bindings: { images: 'IMAGES' }, vars: { IMAGES: 'x' } }],
+    ['the Browser Run binding', { bindings: { browser: 'MEDIA', images: 'MEDIA' } }],
+    ['an R2 binding', { bindings: { r2: ['IMAGES'], images: 'IMAGES' } }],
+  ])('rejects a binding name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 9, ...fields })).toContain('unique');
+  });
+});
+
 function manifestWithMigration(migration: unknown): DeployManifest {
   return {
     version: 3,

@@ -60,6 +60,7 @@ import {
   collectAndHashAssets,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
   detectNonSpaFallbackWarning,
 } from './package.ts';
 import { formatProjectCommand } from './preset.ts';
@@ -207,8 +208,8 @@ export async function runFullDeploy(
     log.error('deploy: void/live is currently supported in Void apps only.');
     process.exit(1);
   }
-
   const browserBinding = resolveBrowserBinding(voidConfig, bindings);
+  const imagesBinding = resolveImagesBinding(voidConfig, bindings);
 
   const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
   if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
@@ -445,6 +446,7 @@ export async function runFullDeploy(
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
       browser: browserBinding,
+      images: imagesBinding,
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),
