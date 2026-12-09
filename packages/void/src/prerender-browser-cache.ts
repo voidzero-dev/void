@@ -182,9 +182,6 @@ function isAssetFreshByHeader(asset: RemoteAssetCacheMeta, nowMs: number): boole
   if (parsed.noStore || parsed.noCache || parsed.isPrivate) {
     return false;
   }
-  if (parsed.immutable) {
-    return true;
-  }
   const maxAge = parsed.sMaxAge ?? parsed.maxAge;
   if (maxAge === null || maxAge <= 0) {
     return false;
@@ -279,7 +276,7 @@ export class PrerenderBrowserCache {
   /**
    * Look up a cached Browser Run result, validating any external remote assets
    * using the 3-step algorithm:
-   *   1. Fresh by `max-age`, `s-maxage`, or `immutable` (unless `no-store`/`no-cache`/`private`) → hit.
+   *   1. Fresh by `s-maxage` or `max-age` (unless `no-store`/`no-cache`/`private`) → hit.
    *   2. Has `ETag` or `Last-Modified` → one deduplicated `HEAD`; same value → hit, different → miss.
    *   3. No validator or `HEAD` failed → reuse while younger than `remoteCacheTtl(...)`, else miss.
    */
@@ -311,7 +308,7 @@ export class PrerenderBrowserCache {
     let metaUpdated = false;
 
     for (const asset of meta.remoteAssets) {
-      // Step 1: Freshness by own Cache-Control (`max-age` / `s-maxage` / `immutable`).
+      // Step 1: `immutable` doesn't extend the asset's freshness lifetime.
       if (isAssetFreshByHeader(asset, nowMs)) {
         continue;
       }

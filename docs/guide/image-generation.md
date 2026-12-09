@@ -122,6 +122,8 @@ export const GET = defineHandler(async (c) => {
 
 Every slug returned by `getPrerenderPaths()` is built as a static asset, while unlisted slugs still render on demand. See [Prerendering routes](./edge/prerendering.md#prerendering-routes) for full rules.
 
+If a card uses a remote logo or font, builds use the asset’s `s-maxage` (or `max-age` if absent) to decide when to check for changes. An `ETag` or `Last-Modified` lets a later build reuse the image after expiry if the asset is unchanged. `immutable` does not extend that lifetime.
+
 ## Await rendering
 
 Use `renderImage()` when you need the PNG bytes, for example to save the badge to storage or return a fallback if rendering fails:

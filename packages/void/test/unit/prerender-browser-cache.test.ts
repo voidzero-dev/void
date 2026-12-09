@@ -117,31 +117,46 @@ describe('PrerenderBrowserCache', () => {
     expect(isPrerenderCacheDisabled({})).toBe(false);
   });
 
-  it('step 1: reuses immutable and fresh max-age remote assets with zero HEAD requests on rebuild', async () => {
-    let clock = 1_000_000;
-    const headFetch = vi.fn(
-      async () =>
-        new Response(null, {
-          status: 200,
-          headers: { 'cache-control': 'public, max-age=3600, immutable' },
-        }),
-    );
-    const cacheDir = join(TMP, 'c2');
-    const opts = { html: '<img src="https://cdn.example/font.woff2" />' };
+  it.each([
+    { cacheControl: 'public, max-age=3600, immutable', lifetime: 3600 },
+    { cacheControl: 'max-age=3600, s-maxage=60, immutable', lifetime: 60 },
+    { cacheControl: 'max-age=0, immutable', lifetime: 0 },
+    { cacheControl: 'immutable', lifetime: 0 },
+  ])(
+    'revalidates the ETag after $lifetime seconds for "$cacheControl"',
+    async ({ cacheControl, lifetime }) => {
+      let clock = 1_000_000;
+      let etag = '"v1"';
+      const headFetch = vi.fn(
+        async () =>
+          new Response(null, {
+            headers: { 'cache-control': cacheControl, etag },
+          }),
+      );
+      const cacheDir = join(TMP, 'c2');
+      const opts = { html: '<img src="https://cdn.example/font.woff2" />' };
+      const newBuild = () => new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
+      await newBuild().set('remote-cloudflare', 'screenshot', opts, {
+        bytes: PNG,
+        contentType: 'image/png',
+      });
+      expect(headFetch).toHaveBeenCalledTimes(1);
 
-    const build1 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
-    await build1.set('remote-cloudflare', 'screenshot', opts, {
-      bytes: PNG,
-      contentType: 'image/png',
-    });
-    expect(headFetch).toHaveBeenCalledTimes(1);
+      if (lifetime > 0) {
+        clock += lifetime * 1000 - 1;
+        expect((await newBuild().get('remote-cloudflare', 'screenshot', opts))?.bytes).toEqual(PNG);
+        expect(headFetch).toHaveBeenCalledTimes(1);
+        clock++;
+      }
+      expect((await newBuild().get('remote-cloudflare', 'screenshot', opts))?.bytes).toEqual(PNG);
+      expect(headFetch).toHaveBeenCalledTimes(2);
 
-    clock += 10 * 24 * 60 * 60 * 1000; // 10 days later — still immutable
-    const build2 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
-    const hit = await build2.get('remote-cloudflare', 'screenshot', opts);
-    expect(hit?.bytes).toEqual(PNG);
-    expect(headFetch).toHaveBeenCalledTimes(1);
-  });
+      etag = '"v2"';
+      clock += lifetime * 1000;
+      expect(await newBuild().get('remote-cloudflare', 'screenshot', opts)).toBeNull();
+      expect(headFetch).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('step 2: deduplicates HEAD revalidation across cards sharing a URL and invalidates when ETag changes', async () => {
     let clock = 1_000_000;
@@ -195,28 +210,33 @@ describe('PrerenderBrowserCache', () => {
     expect(headFetch).toHaveBeenCalledTimes(3);
   });
 
-  it('step 3: falls back to remoteCacheTtl floor (14_400s) when asset has no validator or HEAD fails', async () => {
-    let clock = 1_000_000;
-    const headFetch = vi.fn(async () => new Response(null, { status: 405 }));
-    const cacheDir = join(TMP, 'c4');
-    const opts = { html: '<img src="https://no-head.example/pic.png" />' };
+  it.each([200, 405])(
+    'uses the bounded fallback when an immutable asset has no validator (HEAD %i)',
+    async (status) => {
+      let clock = 1_000_000;
+      const headFetch = vi.fn(
+        async () => new Response(null, { status, headers: { 'cache-control': 'immutable' } }),
+      );
+      const cacheDir = join(TMP, 'c4');
+      const opts = { html: '<img src="https://no-head.example/pic.png" />' };
 
-    const build1 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
-    await build1.set('remote-cloudflare', 'screenshot', opts, {
-      bytes: PNG,
-      contentType: 'image/png',
-    });
+      const build1 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
+      await build1.set('remote-cloudflare', 'screenshot', opts, {
+        bytes: PNG,
+        contentType: 'image/png',
+      });
 
-    // 2 hours later (< 4h floor): still reused
-    clock += 2 * 60 * 60 * 1000;
-    const build2 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
-    expect((await build2.get('remote-cloudflare', 'screenshot', opts))?.bytes).toEqual(PNG);
+      // 2 hours later (< 4h floor): still reused
+      clock += 2 * 60 * 60 * 1000;
+      const build2 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
+      expect((await build2.get('remote-cloudflare', 'screenshot', opts))?.bytes).toEqual(PNG);
 
-    // 5 hours later (> 4h floor): expired, misses cache
-    clock += 3 * 60 * 60 * 1000;
-    const build3 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
-    expect(await build3.get('remote-cloudflare', 'screenshot', opts)).toBeNull();
-  });
+      // 5 hours later (> 4h floor): expired, misses cache
+      clock += 3 * 60 * 60 * 1000;
+      const build3 = new PrerenderBrowserCache({ cacheDir, headFetch, now: () => clock });
+      expect(await build3.get('remote-cloudflare', 'screenshot', opts)).toBeNull();
+    },
+  );
 
   it('writes entries atomically and prunes expired, orphan, and oldest entries past caps', async () => {
     const cacheDir = join(TMP, 'prune-cap');
