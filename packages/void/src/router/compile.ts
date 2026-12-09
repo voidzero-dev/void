@@ -194,6 +194,7 @@ export function compileRouteTable(
   const lines: Array<string> = [];
   const auth = options.auth;
   const webSockets = scan.websockets ?? [];
+  const prerenderRoutes = options.dev ? [] : scan.routes.filter((route) => route.prerender);
   const directoryDiagnostic = scan.directoryMiddleware?.diagnostic;
   if (directoryDiagnostic && !options.dev) {
     throw new Error(directoryDiagnostic);
@@ -287,6 +288,13 @@ export function compileRouteTable(
   }
 
   lines.push(`const app = new Hono();`);
+  if (prerenderRoutes.length > 0) {
+    lines.push(
+      `import { collectPrerenderRoutePaths as __collectRoutes, createPrerenderedRouteHandlers as __prerenderedHandlers, withPrerenderRouteCapture as __capturePrerender } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      'const __prerenderedGet = __prerenderedHandlers();',
+      'app.fetch = __capturePrerender(app.fetch, (env) => __getRawEnv()?.__VOID_PRERENDER === "1" || env?.__VOID_PRERENDER === "1");',
+    );
+  }
   // Route files may use dotted names (`feed.xml.ts`), so `c.rewrite()` must still reach them.
   const routePatterns: Array<string> = [];
   for (const r of scan.routes) {
@@ -424,7 +432,10 @@ export function compileRouteTable(
     }
 
     const handler = (method: string) => {
-      const unguarded = `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
+      const unguarded =
+        !options.dev && route.prerender && method === 'GET'
+          ? `__prerenderedGet(${loaderName}, ${JSON.stringify(encodeURIComponent(route.filePath))})`
+          : `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
       const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
       return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
     };
@@ -559,7 +570,21 @@ export function compileRouteTable(
     );
   }
 
-  compilePrerenderCollector(lines, scan, ssr, options, pageNames, pages?.pagesDirRelative);
+  const routeSources = prerenderRoutes.map((route) => {
+    const source = `${JSON.stringify(route.pattern)}, ${JSON.stringify(encodeURIComponent(route.filePath))}`;
+    return route.params.length > 0 || route.catchAll
+      ? `[${source}, _load_${routeNames(route.filePath)}]`
+      : `[${source}]`;
+  });
+  compilePrerenderCollector(
+    lines,
+    scan,
+    ssr,
+    options,
+    pageNames,
+    pages?.pagesDirRelative,
+    routeSources,
+  );
 
   if (ssr) {
     lines.push(
@@ -973,6 +998,7 @@ function compilePrerenderCollector(
   options: CompileOptions,
   pageNames: (componentId: string) => string,
   pagesDirRelative: string | undefined,
+  routeSources: Array<string>,
 ): void {
   const staticPaths = scan.pages.pages
     .filter((page) => page.shouldPrerender && page.params.length === 0 && !page.catchAll)
@@ -993,6 +1019,13 @@ function compilePrerenderCollector(
     lines.push(`    return requestContext.run({ request }, async () => {`);
   } else {
     lines.push(`    return requestContext.run({ request, executionCtx: ctx }, async () => {`);
+  }
+  if (routeSources.length > 0) {
+    lines.push(
+      `      const scope = new URL(request.url).searchParams.get("scope");`,
+      `      const routes = scope === "routes" || scope === "all" ? await __collectRoutes([${routeSources.join(', ')}]) : [];`,
+      `      if (scope === "routes") return { paths: [], routes };`,
+    );
   }
   lines.push(`      const paths = [];`);
 
@@ -1043,10 +1076,11 @@ function compilePrerenderCollector(
     lines.push(`      paths.push(${JSON.stringify(path)});`);
   }
 
+  const uniquePaths = options.trailingSlash
+    ? '[...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))]'
+    : '[...new Set(paths)]';
   lines.push(
-    options.trailingSlash
-      ? `      return [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))];`
-      : `      return [...new Set(paths)];`,
+    `      return ${routeSources.length > 0 ? `{ paths: ${uniquePaths}, routes }` : uniquePaths};`,
     `    });`,
     `  });`,
     `}`,
@@ -1674,7 +1708,7 @@ import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('
 ${precompressedImport}import { fileURLToPath } from "node:url";
 import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes";
 export { __voidIsDirectoryDenial } from "virtual:void-routes";
-import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+import { Hono, isPrerenderAssetPath, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
 // dist/client, created on first use so a server that supplies its own ASSETS
 // (a single executable, for one) never looks for a directory it doesn't have.
@@ -1698,6 +1732,7 @@ ${precompressedMiddleware}    assetApp.get("*", serveStatic(options));
 };
 const assetsFor = (c) => (typeof c.env?.ASSETS?.fetch === "function" ? c.env.ASSETS : clientAssets());
 const app = new Hono();
+app.use("*", (c, next) => isPrerenderAssetPath(new URL(c.req.url).pathname) ? c.text("Not Found", 404) : next());
 ${envMiddleware}app.post("/__void/prerender-paths", async (c) => {
   if (c.env?.__VOID_PRERENDER !== "1") return c.notFound();
   return __prerenderPathsResponse(() => __voidCollectPrerenderPaths(c.req.raw));

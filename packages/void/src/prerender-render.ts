@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { extractPageDataFromHtml } from '@void/isr/core';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { extractPageDataFromHtml, hasSharedCacheOptOut } from '@void/isr/core';
 import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
+import {
+  PRERENDER_ROUTE_HEADER,
+  PRERENDER_ROUTE_HEADERS,
+  PRERENDER_ROUTES_DIR,
+  PRERENDER_ROUTES_MANIFEST,
+} from './shared/prerender-routes.ts';
+import type { PrerenderRouteManifest, PrerenderRoutePath } from './shared/prerender-routes.ts';
 
 const PAGE_DATA_SCRIPT_ID = '__VOID_PAGE_DATA__';
 
@@ -54,12 +62,15 @@ export async function renderBoundary404(
   writeFileSync(file, await response.text());
 }
 
-export function assertNoPrerenderFailures(failed: PrerenderResult['failed']): void {
+export function assertNoPrerenderFailures(
+  failed: PrerenderResult['failed'],
+  kind: 'page' | 'path' = 'page',
+): void {
   if (failed.length === 0) {
     return;
   }
   const details = failed.map(({ path, error }) => `  ${path}: ${error}`).join('\n');
-  throw new Error(`${failed.length} page(s) failed to prerender:\n${details}`);
+  throw new Error(`${failed.length} ${kind}(s) failed to prerender:\n${details}`);
 }
 
 /**
@@ -98,7 +109,10 @@ export function outputFileForPath(path: string, host: PrerenderHost = 'cloudflar
   return path === '/' ? 'index.html' : `${filePathForPath(path, host).slice(1)}.html`;
 }
 
-export async function readPrerenderPathsResponse(response: Response): Promise<Array<string>> {
+export async function readPrerenderCollection(response: Response): Promise<{
+  paths: Array<string>;
+  routes: Array<PrerenderRoutePath>;
+}> {
   if (!response.ok) {
     // The app returns getPrerenderPaths() errors as { error }.
     const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
@@ -106,7 +120,7 @@ export async function readPrerenderPathsResponse(response: Response): Promise<Ar
     throw new Error(`prerender: Failed to collect prerender paths. ${detail}`);
   }
 
-  const payload = await response.json<{ paths?: unknown } | null>();
+  const payload = await response.json<{ paths?: unknown; routes?: unknown } | null>();
   if (
     !payload ||
     !Array.isArray(payload.paths) ||
@@ -115,7 +129,89 @@ export async function readPrerenderPathsResponse(response: Response): Promise<Ar
     throw new Error('prerender: Failed to collect prerender paths. Response payload is invalid.');
   }
 
-  return payload.paths;
+  const routes = payload.routes ?? [];
+  if (
+    !Array.isArray(routes) ||
+    !routes.every(
+      (entry: unknown): entry is PrerenderRoutePath =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        'path' in entry &&
+        typeof entry.path === 'string' &&
+        'route' in entry &&
+        typeof entry.route === 'string',
+    )
+  ) {
+    throw new Error('prerender: Failed to collect prerender routes. Response payload is invalid.');
+  }
+  return { paths: payload.paths, routes };
+}
+
+export async function readPrerenderPathsResponse(response: Response): Promise<Array<string>> {
+  return (await readPrerenderCollection(response)).paths;
+}
+
+export function cleanPrerenderedRoutes(clientDir: string): void {
+  rmSync(join(clientDir, PRERENDER_ROUTES_DIR), { recursive: true, force: true });
+}
+
+const transportHeaders = [
+  'connection',
+  'content-length',
+  'keep-alive',
+  'transfer-encoding',
+  'trailer',
+  'upgrade',
+];
+
+export async function renderPrerenderRoutes(
+  routes: Array<PrerenderRoutePath>,
+  clientDir: string,
+  fetchPath: (path: string, headers: Record<string, string>) => Promise<Response>,
+): Promise<PrerenderResult> {
+  cleanPrerenderedRoutes(clientDir);
+  const result: PrerenderResult = { rendered: [], failed: [] };
+  const manifest = Object.create(null) as PrerenderRouteManifest;
+  for (const { path, route } of routes) {
+    try {
+      const response = await fetchPath(path, { [PRERENDER_ROUTE_HEADER]: route });
+      if (response.status !== 200) {
+        const detail = response.status === 422 ? `: ${await response.text()}` : '';
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`Expected HTTP 200, got ${response.status}${detail}.`);
+      }
+      const snapshot = response.headers.get(PRERENDER_ROUTE_HEADERS);
+      if (response.headers.has('set-cookie') || !snapshot) {
+        await response.body?.cancel();
+        throw new Error('The GET response could not be captured without cookies.');
+      }
+      const headers = new Headers(
+        JSON.parse(decodeURIComponent(snapshot)) as Array<[string, string]>,
+      );
+      if (headers.has('vary') || hasSharedCacheOptOut(new Response(null, { headers }))) {
+        await response.body?.cancel();
+        throw new Error(
+          'The GET response must be public and cannot set cookies or vary by request header.',
+        );
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      for (const name of transportHeaders) {
+        headers.delete(name);
+      }
+      const dir = join(clientDir, PRERENDER_ROUTES_DIR);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${digest}.bin`), bytes);
+      manifest[path] = { route, digest, headers: [...headers] };
+      result.rendered.push(path);
+    } catch (error) {
+      result.failed.push({ path, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (result.rendered.length > 0 && result.failed.length === 0) {
+    writeFileSync(join(clientDir, PRERENDER_ROUTES_MANIFEST), JSON.stringify(manifest));
+  }
+  return result;
 }
 
 function pageDataFileForPath(path: string, host: PrerenderHost): string {

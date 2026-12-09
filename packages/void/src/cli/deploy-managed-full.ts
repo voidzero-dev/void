@@ -12,7 +12,7 @@ import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
-import { assertNoPrerenderFailures } from '../prerender-render.ts';
+import { assertNoPrerenderFailures, cleanPrerenderedRoutes } from '../prerender-render.ts';
 import {
   collectPrerenderPaths,
   collectPrerenderPathsNode,
@@ -160,37 +160,55 @@ export async function runFullDeploy(
 
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
+  const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
+  const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
+  const clientDir = join(distDir, 'client');
+  const hasPages = existsSync(paths.pagesDir);
+  const ssrEntry = isFrameworkMode ? null : validateSsrEntry(root, paths);
+  const renderPages = !isFrameworkMode && voidConfig.output === 'static';
+  const renderRoutes = !isFrameworkMode && routeScan.routes.some((route) => route.prerender);
+  const collectPages =
+    !isFrameworkMode &&
+    !renderPages &&
+    voidConfig.routing?.isr !== false &&
+    hasPrerenderSources({
+      hasPages,
+      hasSsrEntry: ssrEntry !== null,
+      explicitPrerenderPaths: voidConfig.routing?.prerender,
+    });
+  let discoveredPages: Array<string> | undefined;
 
-  // Managed static prerender is deliberately outside the Vite subprocess. The
+  // Managed prerender is deliberately outside the Vite subprocess. The
   // build runs arbitrary project plugins with every platform credential
   // scrubbed; only this trusted parent receives the proxy-only token and
   // injects it into the built worker's Miniflare bindings.
-  if (voidConfig.output === 'static' && !isFrameworkMode) {
+  if (!isFrameworkMode && !renderRoutes) {
+    cleanPrerenderedRoutes(clientDir);
+  }
+  if (renderPages || renderRoutes) {
+    const output = { clientDir, renderPages, renderRoutes, collectPages };
     const result = isNodeTarget(voidConfig.target)
       ? await prerenderPagesNode({
+          ...output,
           root,
           ssrDir: join(distDir, 'ssr'),
-          clientDir: join(distDir, 'client'),
         })
       : await prerenderPages({
+          ...output,
           root,
           workerDir: join(distDir, workerDirName),
-          clientDir: join(distDir, 'client'),
           persistDir: join(root, '.void'),
           remoteMode: resolveRemoteMode(voidConfig.remote),
           projectId: config.projectId,
           voidToken: await client.createPrerenderToken(config.projectId),
         });
 
-    if (result.paths.length === 0) {
+    assertNoPrerenderFailures(result.failed, renderRoutes ? 'path' : 'page');
+    discoveredPages = result.paths;
+    if (renderPages && result.paths.length === 0 && result.rendered.length === 0) {
       log.info('No pages to prerender');
-    } else {
-      assertNoPrerenderFailures(result.failed);
     }
   }
-
-  const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
-  const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
 
   if (isFrameworkMode && authEnabled) {
     log.error(
@@ -220,7 +238,6 @@ export async function runFullDeploy(
 
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
   // `void.config.ts` routing rules.
-  const clientDir = join(distDir, 'client');
   const { headerRules, redirectRules, fallbackRules } = mergeAndLintRoutingRules(
     clientDir,
     voidConfig.routing,
@@ -252,15 +269,12 @@ export async function runFullDeploy(
     sandboxClassName: sandboxConfig?.className,
     cliLog,
   });
-  const hasPages = existsSync(paths.pagesDir);
   const hasRoutes = routeScan.routes.length > 0;
   const hasApiRoutes =
     routeScanHasApiRoutes(routeScan.routes) || routeScanHasApiRoutes(webSockets) || authEnabled;
   const hasDocumentRoutes = routeScanHasDocumentRoutes(routeScan.routes);
   const hasMiddleware = routeScan.middleware.length > 0;
   const hasWebSockets = webSockets.length > 0;
-  // A Class-A framework app has no Void SSR entry to validate.
-  const ssrEntry = isFrameworkMode ? null : validateSsrEntry(root, paths);
   const isSsr = isFrameworkMode
     ? true
     : Boolean(ssrEntry) || (hasPages && voidConfig.output !== 'static');
@@ -329,18 +343,10 @@ export async function runFullDeploy(
   //     `routing.prerender`) — the collector provably returns `[]`, so booting
   //     the worker in Miniflare can only fail, never contribute. See
   //     `hasPrerenderSources` for why that failure mode matters.
-  const prerenderSourcesPresent = hasPrerenderSources({
-    hasPages,
-    hasSsrEntry: ssrEntry !== null,
-    explicitPrerenderPaths: voidConfig.routing?.prerender,
-  });
-  const uniquePrerenderPaths =
-    voidConfig.routing?.isr === false ||
-    voidConfig.output === 'static' ||
-    isFrameworkMode ||
-    !prerenderSourcesPresent
-      ? []
-      : isNodeTarget(voidConfig.target)
+  const uniquePrerenderPaths = !collectPages
+    ? []
+    : (discoveredPages ??
+      (isNodeTarget(voidConfig.target)
         ? await collectPrerenderPathsNode({
             root,
             ssrDir: join(distDir, 'ssr'),
@@ -358,7 +364,7 @@ export async function runFullDeploy(
             remoteMode: resolveRemoteMode(voidConfig.remote),
             projectId: config.projectId,
             voidToken: await client.createPrerenderToken(config.projectId),
-          });
+          })));
 
   const wranglerCompat = resolveDeployWranglerCompat(
     root,

@@ -458,7 +458,9 @@ export namespace defineHandler {
         if (validators.query && validation?.onQuery) {
           validation.onQuery(validators.query, (result.input as { query?: unknown }).query);
         }
-        return handler(c, result.input);
+        return validation?.respond
+          ? validation.respond(() => handler(c, result.input))
+          : handler(c, result.input);
       };
       return setHandlerComposition(
         async (c: CloudContext) => convertReturnValue(await leaf(c)),

@@ -169,7 +169,10 @@ export function routingPlugin(
   root: string,
   options: RoutingPluginOptions,
 ): Plugin & {
-  api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
+  api: {
+    finalizeCloudflareAssets(clientDir: string, assetsDir: string): void;
+    hasPrerenderedRoutes(): boolean;
+  };
 } {
   let scan: ScanResult | null = null;
   let directoryMiddleware: ScanResult['directoryMiddleware'];
@@ -754,7 +757,10 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { finalizeCloudflareAssets },
+    api: {
+      finalizeCloudflareAssets,
+      hasPrerenderedRoutes: () => scan?.routes.some((route) => route.prerender) ?? false,
+    },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

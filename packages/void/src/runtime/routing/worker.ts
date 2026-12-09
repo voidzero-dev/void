@@ -1,6 +1,8 @@
 import { redirectToHttps } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
+import { isPrerenderAssetPath } from '../../shared/prerender-routes.ts';
+import type { PrerenderRoutePath } from '../../shared/prerender-routes.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
@@ -173,6 +175,8 @@ export function filterInternalBindings<E extends Record<string, unknown>>(
   });
 }
 
+type PrerenderPaths = Array<string> | { paths: Array<string>; routes: Array<PrerenderRoutePath> };
+
 export type WorkerFetchOptions = {
   app: {
     fetch: (
@@ -196,7 +200,7 @@ export type WorkerFetchOptions = {
     request: Request,
     env: RuntimeEnvironment,
     ctx: ExecutionContext,
-  ) => Promise<Array<string>>;
+  ) => Promise<PrerenderPaths>;
   staticNotFound?: (request: Request, env: RuntimeEnvironment) => Promise<Response>;
   emailReceipt?: (
     request: Request,
@@ -218,10 +222,11 @@ export type WorkerFetchOptions = {
  * body so the build can show which page and entry to fix, not only HTTP 500.
  */
 export async function prerenderPathsResponse(
-  collect: () => Promise<Array<string>>,
+  collect: () => Promise<PrerenderPaths>,
 ): Promise<Response> {
   try {
-    return Response.json({ paths: await collect() });
+    const result = await collect();
+    return Response.json(Array.isArray(result) ? { paths: result } : result);
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : String(error) },
@@ -235,6 +240,9 @@ export function createWorkerFetch(
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
   return async (request, originalEnv, ctx) => {
     const url = new URL(request.url);
+    if (isPrerenderAssetPath(url.pathname)) {
+      return new Response('Not Found', { status: 404 });
+    }
     // Only the build-time prerender runner skips env validation for discovery.
     const discovery =
       request.method === 'POST' &&

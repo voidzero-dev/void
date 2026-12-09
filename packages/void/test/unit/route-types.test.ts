@@ -565,7 +565,7 @@ describe('generateRouteTypes', () => {
     expect(dts).toContain('typeof import("../routes/chat/[room].ws.ts")');
     expect(dts).toContain('client:');
     expect(dts).toContain('server:');
-    expect(dts).toContain('params: RouteParams<["room"]>');
+    expect(dts).toContain('params: WebSocketParams<["room"]>');
     expect(dts).toContain(
       'actions: NonNullable<(typeof import("../routes/chat/[room].ws.ts"))["default"]["actions"]>;',
     );
@@ -592,7 +592,7 @@ describe('generateRouteTypes', () => {
     const { dts } = generateRouteTypes(scan, '/project/routes', '/project/.void');
     const websocketMap = dts.split('  interface WebSocketRouteMap {')[1].split('\n  }\n}')[0];
 
-    expect(websocketMap).toContain('params: RouteParams<[]>');
+    expect(websocketMap).toContain('params: WebSocketParams<[]>');
     expect(websocketMap).not.toContain('actions:');
   });
 

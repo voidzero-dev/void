@@ -146,6 +146,7 @@ Import these types from `void/routes`:
 | --------------------- | ------------------------------------------------------------------------------------------------- |
 | `RoutePathMap`        | Generated map of page, HTTP, and WebSocket route patterns to their parameter names.               |
 | `RoutePath`           | Union of the known route patterns in `RoutePathMap`.                                              |
+| `RouteParams<P>`      | The named params for route `P`, such as `{ id: string }` for `/users/[id]`.                       |
 | `PagePathMap`         | Generated map of page patterns to their parameter names.                                          |
 | `PagePath`            | Union of the page patterns in `PagePathMap`; accepted by `useParams()`.                           |
 | `PageParams<P>`       | The params page `P` receives, such as `{ id: string }` for `/users/[id]`.                         |

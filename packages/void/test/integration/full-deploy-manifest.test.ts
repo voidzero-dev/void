@@ -97,9 +97,11 @@ let savedToken: string | undefined;
 let savedProject: string | undefined;
 
 type Captured = {
+  assetPaths?: Array<string>;
   finalizeBody: {
     manifest?: {
       pages?: unknown;
+      prerender?: Array<string>;
       alwaysUseHttps?: boolean;
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
@@ -139,7 +141,8 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
       const body = JSON.parse(reqInit.body as string) as {
         assetManifest?: Record<string, unknown>;
       };
-      const total = Object.keys(body.assetManifest ?? {}).length;
+      captured.assetPaths = Object.keys(body.assetManifest ?? {});
+      const total = captured.assetPaths.length;
       return json({ needed: [], total, skipped: total });
     }
 
@@ -332,6 +335,24 @@ describe('managed deployment manifests (built Worker)', () => {
     const docsRefEntry = pages!.find((p) => p.pattern === '/docs/ref');
     expect(docsEntry).not.toHaveProperty('revalidate');
     expect(docsRefEntry).not.toHaveProperty('revalidate');
+  });
+
+  it('uploads build-time GET responses separately from the Pages warm list', async () => {
+    const routes = join(fixture, 'routes');
+    mkdirSync(routes);
+    onTestFinished(() => rmSync(routes, { recursive: true, force: true }));
+    writeFileSync(
+      join(routes, 'feed.xml.ts'),
+      `export const prerender = true;
+       export const GET = () => new Response('<rss/>', {
+         headers: { 'content-type': 'application/xml' },
+       });`,
+    );
+    const captured = installPlatformMocks();
+    await runDeploy(fixture, { platform: 'void' });
+    expect(captured.assetPaths).toContain('/__void/prerendered/manifest.json');
+    expect(captured.assetPaths).not.toContain('/feed.xml');
+    expect(captured.finalizeBody?.manifest?.prerender ?? []).not.toContain('/feed.xml');
   });
 
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {
