@@ -351,6 +351,12 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - After commit: promote the scan's backlog (only on `succeeded`), store raw output, forget
   the call ledger, queue notifications, re-check the public request, queue a fallback, send
   the GitHub check, poke.
+- `GET /operator/v1/security/scans/:id` (`scan-detail.ts`) reads that raw output back for
+  an admin: the runner's per-session outcomes from `status.json` (phase, index, outcome,
+  detail, turns, calls) and the input files from `scope.json`, next to the row's error class
+  and coverage notes. It needs no column; the release smoke prints it when it fails. Each
+  file is read on its own: a failed read leaves that part `null` and names it in
+  `unreadable`, and the row and the other part are still returned.
 
 ### Notifications
 

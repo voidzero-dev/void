@@ -261,6 +261,25 @@ export function safeLabel(value: string): string {
   return out;
 }
 
+/**
+ * What a session's outcome adds to its kind in `status.json`: the `bad_output` error
+ * kind, the stop reason, the infrastructure error class or the refusal category.
+ */
+export function outcomeDetail(outcome: SessionOutcome): string | null {
+  switch (outcome.kind) {
+    case 'bad_output':
+      return safeLabel(outcome.errorKind);
+    case 'stopped':
+      return outcome.reason;
+    case 'infrastructure':
+      return safeLabel(outcome.errorClass);
+    case 'refused':
+      return outcome.category === null ? null : safeLabel(outcome.category);
+    default:
+      return null;
+  }
+}
+
 export type StatusFile = {
   schema_version: 1;
   // `null` only when task.json could not be read.
@@ -279,6 +298,8 @@ export type StatusFile = {
     phase: 'hunt' | 'verify';
     index: number;
     outcome: SessionOutcome['kind'];
+    /** Why it ended so (`outcomeDetail`); `null` for a report or none to give. */
+    detail: string | null;
     turns: number;
     model_calls: number;
   }>;

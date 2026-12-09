@@ -20,6 +20,7 @@ import {
   securityPublicRequests,
   securityScanBypasses,
 } from '../../src/schema.ts';
+import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
 import { securitySpendMonth } from '../../src/security/policy.ts';
 import { cancelSecurityScanRows } from '../../src/security/queue.ts';
 import { operatorFetch } from './ai-logging-helpers.ts';
@@ -215,6 +216,143 @@ describe('operator security routes', () => {
       scans: 0,
       meteredUsd: 0.29,
     });
+  });
+
+  it('shows one scan with its notes, runner sessions and input files', async () => {
+    const { project, deployment } = await liveProject(env);
+    const id = await insertSecurityScan(env, project.id, deployment.id, {
+      status: 'incomplete',
+      status_reason: 'run_incomplete',
+      tier: 'full',
+      coverage_notes: ['first-scan', 'no-source-maps'],
+      files_scanned: 2,
+      model_used: '@cf/test/model',
+      engine: 'void_loop',
+      model_calls: 9,
+    });
+    const prefix = securityRawOutputPrefix(project.id, id);
+    await onEnv.STATIC_ASSETS_R2.put(
+      `${prefix}status.json`,
+      JSON.stringify({
+        status: 'incomplete',
+        reason: 'run_incomplete',
+        engine_version: 'runner/1 void-loop/1',
+        message: null,
+        model_calls: 9,
+        tokens_in: 900,
+        tokens_out: 90,
+        findings: { confirmed: 0, needs_validation: 0, rejected: 0 },
+        sessions: [
+          { phase: 'hunt', index: 0, outcome: 'submitted', detail: null, turns: 6, model_calls: 6 },
+          // A label the runner never writes, and an entry that is not a session.
+          {
+            phase: 'verify',
+            index: 1,
+            outcome: 'bad_output',
+            detail: 'x\ny',
+            turns: 3,
+            model_calls: 3,
+          },
+          { phase: 'other', index: 2, outcome: 'submitted' },
+        ],
+      }),
+    );
+    await onEnv.STATIC_ASSETS_R2.put(
+      `${prefix}scope.json`,
+      JSON.stringify({
+        version: 1,
+        full: true,
+        paths: ['_worker/index.js', '_worker/assets/search-B1.js', '../x'],
+        hashes: {},
+      }),
+    );
+    const res = await call(`/security/scans/${id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.scan).toMatchObject({
+      id,
+      project: 'acme-web',
+      status: 'incomplete',
+      statusReason: 'run_incomplete',
+      errorClass: null,
+      coverageNotes: ['first-scan', 'no-source-maps'],
+      modelCalls: 9,
+    });
+    expect(res.body.runner).toMatchObject({ engineVersion: 'runner/1 void-loop/1', tokensIn: 900 });
+    expect(res.body.runner.sessions).toEqual([
+      { phase: 'hunt', index: 0, outcome: 'submitted', detail: null, turns: 6, modelCalls: 6 },
+      { phase: 'verify', index: 1, outcome: 'bad_output', detail: null, turns: 3, modelCalls: 3 },
+    ]);
+    expect(res.body.input).toEqual({
+      full: true,
+      files: ['_worker/assets/search-B1.js', '_worker/index.js'],
+      total: 2,
+    });
+
+    // A scan with no raw output (swept, or never ran): the row only.
+    const bare = await insertSecurityScan(env, project.id, deployment.id);
+    expect((await call(`/security/scans/${bare}`)).body).toMatchObject({
+      scan: { id: bare, coverageNotes: [] },
+      runner: null,
+      input: null,
+    });
+    expect((await call('/security/scans/ss_missing')).status).toBe(404);
+  });
+
+  it.each([
+    { failing: 'status.json', part: 'runner' },
+    { failing: 'scope.json', part: 'input' },
+  ])('still shows a scan when its $failing read fails', async ({ failing, part }) => {
+    const { project, deployment } = await liveProject(env);
+    const id = await insertSecurityScan(env, project.id, deployment.id, {
+      status: 'succeeded',
+      tier: 'full',
+      coverage_notes: ['no-source-maps'],
+      model_calls: 4,
+    });
+    const prefix = securityRawOutputPrefix(project.id, id);
+    const r2 = onEnv.STATIC_ASSETS_R2;
+    await r2.put(
+      `${prefix}status.json`,
+      JSON.stringify({
+        engine_version: 'runner/1',
+        sessions: [
+          { phase: 'hunt', index: 0, outcome: 'submitted', detail: null, turns: 2, model_calls: 2 },
+        ],
+      }),
+    );
+    await r2.put(
+      `${prefix}scope.json`,
+      JSON.stringify({ version: 1, full: true, paths: ['_worker/index.js'], hashes: {} }),
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const bindings = {
+      ...onEnv,
+      STATIC_ASSETS_R2: {
+        get: (key: string) =>
+          key === `${prefix}${failing}` ? Promise.reject(new Error('R2 unavailable')) : r2.get(key),
+      } as unknown as R2Bucket,
+    };
+    const res = await call(`/security/scans/${id}`, { bindings });
+    expect(res.status).toBe(200);
+    expect(res.body.scan).toMatchObject({
+      id,
+      status: 'succeeded',
+      coverageNotes: ['no-source-maps'],
+      modelCalls: 4,
+    });
+    expect(res.body.unreadable).toEqual([part]);
+    expect(res.body[part]).toBeNull();
+    if (part === 'runner') {
+      expect(res.body.input).toEqual({ full: true, files: ['_worker/index.js'], total: 1 });
+    } else {
+      expect(res.body.runner).toMatchObject({ engineVersion: 'runner/1' });
+    }
+    expect(warn).toHaveBeenCalledWith(
+      '[security-scan] raw output read failed',
+      expect.objectContaining({ scanId: id, part, error: 'R2 unavailable' }),
+    );
+    // Both read: nothing is unreadable.
+    expect((await call(`/security/scans/${id}`)).body.unreadable).toEqual([]);
   });
 
   it('names the Off mode in one sentence when it refuses a rescan', async () => {
