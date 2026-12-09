@@ -45,7 +45,7 @@ catalog:
   svelte2tsx: ^0.7.64
   vite: npm:@voidzero-dev/vite-plus-core@8.4.0
   vite-plus: 1.9.0
-  wrangler: ^4.172.0
+  wrangler: ^4.172.1
   cf: 1.0.0
   oauth4webapi: ^3.8.9
   '@astryxdesign/core': 0.7.20
@@ -56,14 +56,14 @@ catalog:
   '@cloudflare/autoconfig': ^0.18.0
   '@cloudflare/build-output-utils': 1.0.0
   '@cloudflare/config': 1.0.0
-  '@cloudflare/vite-plugin': 2.0.0
+  '@cloudflare/vite-plugin': 2.0.1
   '@cloudflare/workers-auth': ^0.19.5
   '@nkzw/fate': 2.3.2
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41
   astro: ^7.4.14
   magic-string: ^1.4.5
-  miniflare: 5.20261207.0
+  miniflare: 5.20261207.1
   nuxt: ^4.7.1
   playwright: ^1.65.2
   postal-mime: ^4.2.1
@@ -131,7 +131,7 @@ catalogs:
     typescript: 6.0.3
   platform:
     '@cloudflare/workers-types': ^5.20261207.1
-    wrangler: ^4.172.0
+    wrangler: ^4.172.1
   sveltekit:
     typescript: 6.0.3
 
