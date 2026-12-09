@@ -2,6 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { parseDocument } from 'yaml';
 import { getPackageDependencies, readPackageJson } from '../shared/package-json.ts';
+import { packageManagers } from '../shared/package-managers.ts';
+import type { PackageManager } from '../shared/package-managers.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from './template.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -65,29 +67,14 @@ function readYaml(path: string): JsonObject | null {
 /** Keep every Vite consumer on the core used by the selected Vite+ toolchain. */
 export function configureVitePlusScaffold(
   root: string,
-  packageManager: 'pnpm' | 'yarn' | 'bun' | 'npm',
+  packageManager: PackageManager,
   pkg: JsonObject,
 ): void {
-  const core = SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite;
-  if (packageManager === 'pnpm') {
-    editYaml(root, 'pnpm-workspace.yaml', (document) => {
-      if (document.hasIn(['overrides', 'vite'])) {
-        document.deleteIn(['overrides', 'vite']);
-      }
-      document.setIn(['overrides', 'vite@*'], core);
-      document.setIn(['peerDependencyRules', 'allowedVersions', 'vite'], '*');
-    });
-  } else if (packageManager === 'yarn') {
-    pkg.resolutions = { ...(pkg.resolutions as JsonObject | undefined), vite: core };
-    editYaml(root, '.yarnrc.yml', (document) => {
-      document.set('nodeLinker', 'node-modules');
-    });
-  } else {
-    pkg.overrides = {
-      ...(pkg.overrides as JsonObject | undefined),
-      vite: packageManager === 'npm' ? '$vite' : core,
-    };
-  }
+  packageManagers[packageManager].overrideVite({
+    pkg,
+    core: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
+    editYaml: (name, edit) => editYaml(root, name, edit),
+  });
 }
 
 function editYaml(
