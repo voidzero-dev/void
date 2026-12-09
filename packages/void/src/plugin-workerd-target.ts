@@ -4,11 +4,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'pathslash';
-import type { Plugin, ViteBuilder } from 'vite';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
+import type { Plugin, ResolvedConfig, ViteBuilder } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import type { WorkerConfigFields } from './plugin-cloudflare-config.ts';
@@ -54,8 +55,15 @@ export type WorkerdTargetFacts = {
   outputDirectories: ReadonlyArray<WorkerdOutputDirectory>;
 };
 
-/** A directory that a build empties, and then writes the output of a Vite environment to. */
-export type WorkerdOutputDirectory = { environment: string; directory: string };
+/**
+ * A directory that a build empties, and then writes the output of the Vite environment
+ * `environment` to. `setting` is the option below `build` in the Vite config that names it:
+ * `outDir`, unless it is given.
+ */
+export type WorkerdOutputDirectory = { environment: string; directory: string; setting?: string };
+
+/** What the target reads of the config that Vite resolved. */
+export type WorkerdResolvedViteConfig = Pick<ResolvedConfig, 'root' | 'environments'>;
 
 /** The directories of a finished Cloudflare build. `workerDir` holds its `wrangler.json`. */
 export type WorkerdBuildSource = { workerDir: string; clientDir: string };
@@ -67,32 +75,138 @@ function unavailable(subject: string, plural = false): string {
   return `${subject} ${plural ? 'require' : 'requires'} target: "cloudflare". ${plural ? 'They are' : 'It is'} not available with target: 'workerd'.`;
 }
 
-/** True when `path` is `directory`, or lies in it. Compares the names as they are written. */
+/**
+ * True when `path` is `directory`, or lies in it. Compares the names as they are written, without
+ * regard to the case of their letters. A volume can take names that differ only in case for one
+ * name, as the default volumes of macOS and Windows do, and no path tells whether its volume
+ * does. `realpath` spells a name as it is stored on macOS, and as it is written on Linux, where a
+ * directory of a macOS host that is mounted in a container is such a volume. A directory that
+ * does not exist yet has no stored name at all. So `.void/WORKERD` counts as `.void/workerd`
+ * everywhere, also on a volume where it is another directory.
+ */
 function holds(directory: string, path: string): boolean {
-  const child = relative(directory, path);
+  const child = relative(directory.toLowerCase(), path.toLowerCase());
   return child !== '..' && !child.startsWith('../') && !isAbsolute(child);
 }
 
 /**
- * Why a build cannot write `.void/workerd/` next to the output of the Vite environments, one
- * message each. The Cloudflare build empties the output directory of each environment, and this
- * target then replaces `worker/` and `assets/` in `.void/workerd/`. An output directory that
- * holds `.void/workerd/` or lies in it would lose the data that workerd keeps there, or the
- * Worker that was just built.
+ * Where `path` is in the file system: links on the way are followed. Only what exists has such a
+ * path, so the end of `path` that does not exist yet stays as it is written.
+ */
+function storedPath(path: string): string {
+  const missing: Array<string> = [];
+  let existing = resolve(path);
+  while (true) {
+    try {
+      // On macOS the system call also spells each name as the volume stores it, so a name in
+      // the other Unicode form (NFC or NFD), which is the same name there, compares equal.
+      // `realpathSync` itself keeps each name as it is given.
+      return join(realpathSync.native(existing), ...missing);
+    } catch {
+      const parent = dirname(existing);
+      if (parent === existing) {
+        return resolve(path);
+      }
+      missing.unshift(basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/**
+ * True when one of the two directories is the other, or lies in it. Each is compared as it is
+ * written and as the file system has it (`storedPath`): a path through a link to `.void` can
+ * name the directory that `.void/workerd` names. The written path counts too, since removing a
+ * directory removes a link in it, with the path that led through the link. A name in another
+ * case counts as the same name (`holds`).
+ */
+function overlap(first: string, second: string): boolean {
+  const [ones, others] = [first, second].map((path) => [
+    ...new Set([resolve(path), storedPath(path)]),
+  ]);
+  return ones.some((one) => others.some((other) => holds(one, other) || holds(other, one)));
+}
+
+/** The option of the Vite config that names an output directory, when `build.outDir` does not. */
+const ROLLDOWN_OUTPUT_DIRECTORY = 'rolldownOptions.output.dir';
+
+/** The build options of an environment by which Vite tells where it writes the build. */
+type ViteOutputOptions = Pick<ResolvedConfig['build'], 'outDir' | 'rolldownOptions'>;
+
+/**
+ * The directories that Vite itself writes the build of the environment `environment` to,
+ * relative to `root`: the `dir` of each output in `build.rolldownOptions`, and `build.outDir`
+ * for an output without one. Vite empties each of them before it writes. `build` are the
+ * options that Vite resolved for the environment, in a config with the root `viteRoot`.
+ */
+function environmentOutputDirectories(
+  root: string,
+  environment: string,
+  viteRoot: string,
+  build: ViteOutputOptions,
+): Array<WorkerdOutputDirectory> {
+  const fromRoot = (directory: string) => relative(root, resolve(viteRoot, directory));
+  // A build without output options has one output.
+  const outputs: ReadonlyArray<{ dir?: string }> = [build.rolldownOptions.output ?? {}].flat();
+  const named = new Set(outputs.flatMap(({ dir }) => (dir ? [dir] : [])));
+  return [
+    ...(outputs.some(({ dir }) => !dir)
+      ? [{ environment, directory: fromRoot(build.outDir) }]
+      : []),
+    ...Array.from(named, (directory) => ({
+      environment,
+      directory: fromRoot(directory),
+      setting: ROLLDOWN_OUTPUT_DIRECTORY,
+    })),
+  ];
+}
+
+/**
+ * The directories that Vite itself writes the builds of `environments` to
+ * (`environmentOutputDirectories`), read from the config that Vite resolved. There
+ * `build.rollupOptions` is the older name of `build.rolldownOptions`, and the config of an
+ * environment has the outputs of the top-level `build` too.
+ *
+ * For an environment of the Cloudflare build, `build.outDir` is a directory that the Cloudflare
+ * plugin sets (`.cloudflare/output/`), so only the `dir` of an output names another one. Void
+ * copies the output from there to the `outDir` of the app's Vite config, and reports those
+ * directories apart (`cloudflare({ onOutputDirectories })`).
+ */
+export function viteOutputDirectories(
+  root: string,
+  config: WorkerdResolvedViteConfig,
+  environments: Iterable<string>,
+): Array<WorkerdOutputDirectory> {
+  return [...new Set(environments)].flatMap((environment) => {
+    const options = config.environments[environment];
+    return options
+      ? environmentOutputDirectories(root, environment, config.root, options.build)
+      : [];
+  });
+}
+
+/**
+ * Why a build cannot write `.void/workerd/` in the app at `root` next to the output of the Vite
+ * environments, one message each. A build empties the output directory of each environment and
+ * fills it again: Vite does for the directories that it writes itself (`viteOutputDirectories`),
+ * and the Cloudflare build for those that it copies its environments to. This target then
+ * replaces `worker/` and `assets/` in `.void/workerd/`. An output directory that holds
+ * `.void/workerd/` or lies in it would lose the data that workerd keeps there, or the Worker
+ * that was just built. That is also so for one that reaches the directory through a link, or
+ * under a name in another case (`overlap`).
  */
 export function findWorkerdOutputDirectoryProblems(
   root: string,
   directories: ReadonlyArray<WorkerdOutputDirectory>,
 ): Array<string> {
   const output = join(root, WORKERD_OUTPUT_DIR);
-  return directories.flatMap(({ environment, directory }) => {
-    const path = resolve(root, directory);
-    return holds(output, path) || holds(path, output)
+  return directories.flatMap(({ environment, directory, setting = 'outDir' }) =>
+    overlap(output, resolve(root, directory))
       ? [
-          `output: target: 'workerd' keeps its build and the data of the app in ${WORKERD_OUTPUT_DIR}/. The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
+          `output: target: 'workerd' keeps its build and the data of the app in ${WORKERD_OUTPUT_DIR}/. The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         ]
-      : [];
-  });
+      : [],
+  );
 }
 
 /**
@@ -141,15 +255,35 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
 /**
  * Fails a build of an app that uses a feature `target: "workerd"` cannot run. A build that passes
  * can still fail later, on a Worker config field that `deriveWorkerdConfig` refuses.
+ *
+ * The facts name the output directories of the environments that the Cloudflare build builds.
+ * Vite builds another environment only when the app or one of its plugins does
+ * (`builder.buildApp`), which no config tells. So the guard also checks where Vite writes an
+ * environment when the build of that environment starts. `root` is the root of the app.
  */
-export function workerdTargetGuardPlugin(getFacts: () => WorkerdTargetFacts): Plugin {
+export function workerdTargetGuardPlugin(
+  root: string,
+  getFacts: (resolved: WorkerdResolvedViteConfig) => WorkerdTargetFacts,
+): Plugin {
   return {
     name: 'void:workerd-target-guard',
     apply: 'build',
-    // Every `config` hook has run by now, so the facts read from `env.ts` and the output
-    // directories are complete. Nothing is built or removed before this.
-    configResolved() {
-      const problems = findWorkerdUnsupportedFeatures(getFacts());
+    // Every `config` hook has run by now, so the facts read from `env.ts` are complete, and Vite
+    // has resolved where each environment is built. Nothing is built or removed before this.
+    configResolved(resolved) {
+      const problems = findWorkerdUnsupportedFeatures(getFacts(resolved));
+      if (problems.length > 0) {
+        throw new Error(problems.join('\n'));
+      }
+    },
+    // Vite empties the directories of an environment later, when it starts to write the build
+    // (`renderStart`), and reads these options of the environment for it.
+    buildStart() {
+      const { name, config } = this.environment;
+      const problems = findWorkerdOutputDirectoryProblems(
+        root,
+        environmentOutputDirectories(root, name, config.root, config.build),
+      );
       if (problems.length > 0) {
         throw new Error(problems.join('\n'));
       }
@@ -249,7 +383,9 @@ export function findWorkerdBuildProblems(
  * Warns in `vp dev` when a build for `target: "workerd"` will fail. The dev server keeps running
  * on Miniflare as for a Cloudflare app. Vitest's server gets no warning.
  */
-export function workerdDevWarningPlugin(getProblems: () => Array<string>): Plugin {
+export function workerdDevWarningPlugin(
+  getProblems: (resolved: WorkerdResolvedViteConfig) => Array<string>,
+): Plugin {
   return {
     name: 'void:workerd-target-dev-warning',
     apply: 'serve',
@@ -259,7 +395,7 @@ export function workerdDevWarningPlugin(getProblems: () => Array<string>): Plugi
         return;
       }
       afterServerReady(server, () => {
-        const problems = getProblems();
+        const problems = getProblems(server.config);
         if (problems.length > 0) {
           voidWarn(
             [

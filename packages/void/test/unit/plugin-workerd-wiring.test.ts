@@ -86,12 +86,55 @@ function cloudflareOptions(plugins: Array<Plugin>): CloudflareOptions {
   return plugin.api.pluginConfig;
 }
 
+/**
+ * What the plugins read of the config that Vite resolved for an app at `root`: `outputs` are the
+ * output options of the build of each environment (`build.rolldownOptions.output`).
+ */
+function resolvedConfig(root: string, outputs: Record<string, unknown> = {}) {
+  return {
+    root,
+    plugins: [],
+    environments: Object.fromEntries(
+      ['client', 'void_worker', 'ssr'].map((name) => [
+        name,
+        { build: { outDir: `dist/${name}`, rolldownOptions: { output: outputs[name] } } },
+      ]),
+    ),
+  };
+}
+
 /** Runs the guard of a build as Vite does once it resolved the config. */
-function runGuard(plugins: Array<Plugin>): void {
+function runGuard(
+  plugins: Array<Plugin>,
+  resolved: ReturnType<typeof resolvedConfig> = resolvedConfig(process.cwd()),
+): void {
   const plugin = plugins.find(({ name }) => name === 'void:workerd-target-guard');
   getHookHandler<(config: unknown) => void>(
     plugin?.configResolved as ((config: unknown) => void) | undefined,
-  )({});
+  )(resolved);
+}
+
+/**
+ * Starts the build of the environment `name` as Vite does: the guard reads the root of the Vite
+ * config and the build options of the environment, where `output` is
+ * `build.rolldownOptions.output`.
+ */
+function startBuild(
+  plugins: Array<Plugin>,
+  name: string,
+  root: string,
+  build: { outDir: string; output?: unknown },
+): void {
+  const plugin = plugins.find((candidate) => candidate.name === 'void:workerd-target-guard');
+  const buildStart = getHookHandler(plugin?.buildStart);
+  const config = {
+    root,
+    build: { outDir: build.outDir, rolldownOptions: { output: build.output } },
+  };
+  void buildStart.call(
+    { environment: { name, config } } as unknown as ThisParameterType<typeof buildStart>,
+    {} as Parameters<typeof buildStart>[0],
+  );
 }
 
 /**
@@ -117,8 +160,11 @@ function runConfigHook(plugins: Array<Plugin>, name: string, environment: Config
   config({}, environment);
 }
 
-/** What the dev warning prints once a stand-in dev server listens. */
-function devWarnings(plugins: Array<Plugin>): Array<string> {
+/** What the dev warning prints once a stand-in dev server with the config `resolved` listens. */
+function devWarnings(
+  plugins: Array<Plugin>,
+  resolved: ReturnType<typeof resolvedConfig> = resolvedConfig(process.cwd()),
+): Array<string> {
   const plugin = plugins.find((candidate) => candidate.name === 'void:workerd-target-dev-warning');
   vi.useFakeTimers();
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -126,7 +172,7 @@ function devWarnings(plugins: Array<Plugin>): Array<string> {
   const configureServer = getHookHandler(plugin?.configureServer);
   void configureServer.call(
     {} as ThisParameterType<typeof configureServer>,
-    { config: { plugins: [] }, httpServer } as unknown as ViteDevServer,
+    { config: resolved, httpServer } as unknown as ViteDevServer,
   );
   httpServer.emit('listening');
   vi.runAllTimers();
@@ -282,7 +328,10 @@ describe('voidPlugin() with target "workerd"', () => {
       return plugins;
     }
 
-    const message = `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "void_worker" environment (".void/workerd/worker") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.void_worker.build.outDir in the Vite config.`;
+    /** The error for the directory that the option `setting` below `build` names. */
+    const refusal = (environment: string, directory: string, setting = 'outDir') =>
+      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`;
+    const message = refusal('void_worker', '.void/workerd/worker');
 
     it('fails a build before anything is written', async () => {
       const root = createApp('workerd');
@@ -291,7 +340,7 @@ describe('voidPlugin() with target "workerd"', () => {
         client: 'dist/client',
       });
       // The guard runs when the config is resolved: no environment has been built by then.
-      expect(() => runGuard(plugins)).toThrow(new Error(message));
+      expect(() => runGuard(plugins, resolvedConfig(root))).toThrow(new Error(message));
     });
 
     it('builds an app whose output directories are apart from .void/workerd/', async () => {
@@ -300,7 +349,12 @@ describe('voidPlugin() with target "workerd"', () => {
         void_worker: 'dist/ssr',
         client: 'build/client',
       });
-      expect(() => runGuard(plugins)).not.toThrow();
+      expect(() =>
+        runGuard(
+          plugins,
+          resolvedConfig(root, { client: { dir: 'build/assets' }, void_worker: [{ dir: 'out' }] }),
+        ),
+      ).not.toThrow();
     });
 
     it('warns in dev that the build will fail', async () => {
@@ -310,9 +364,100 @@ describe('voidPlugin() with target "workerd"', () => {
         client: 'dist/client',
       });
       reportDevConfig(plugins);
-      const printed = devWarnings(plugins);
+      const printed = devWarnings(plugins, resolvedConfig(root));
       expect(printed).toHaveLength(1);
       expect(printed[0]).toContain(`• ${message}`);
+    });
+
+    // Vite writes the build of an environment to the `dir` of its output options in place of
+    // `build.outDir`, and empties that directory first.
+    describe('named by build.rolldownOptions.output.dir', () => {
+      const directories = { void_worker: 'dist/ssr', client: 'dist/client' };
+      const rolldownMessage = (environment: string, directory: string) =>
+        refusal(environment, directory, 'rolldownOptions.output.dir');
+
+      it('fails a build before anything is written', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, BUILD, directories);
+        expect(() =>
+          runGuard(plugins, resolvedConfig(root, { client: { dir: '.void/workerd' } })),
+        ).toThrow(new Error(rolldownMessage('client', '.void/workerd')));
+        expect(() =>
+          runGuard(
+            plugins,
+            resolvedConfig(root, {
+              void_worker: [{ dir: 'out' }, { dir: join(root, '.void/workerd/worker') }],
+            }),
+          ),
+        ).toThrow(new Error(rolldownMessage('void_worker', '.void/workerd/worker')));
+      });
+
+      it('leaves an environment that the Cloudflare build does not build until its build starts', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, BUILD, directories);
+        // No build of a Void app builds `ssr`, unless the app does.
+        expect(() =>
+          runGuard(plugins, resolvedConfig(root, { ssr: { dir: '.void/workerd' } })),
+        ).not.toThrow();
+        expect(() =>
+          startBuild(plugins, 'ssr', root, { outDir: 'dist', output: { dir: '.void/workerd' } }),
+        ).toThrow(new Error(rolldownMessage('ssr', '.void/workerd')));
+      });
+
+      it('warns in dev that the build will fail', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, SERVE, directories);
+        reportDevConfig(plugins);
+        const printed = devWarnings(
+          plugins,
+          resolvedConfig(root, { client: { dir: '.void/workerd' } }),
+        );
+        expect(printed).toHaveLength(1);
+        expect(printed[0]).toContain(`• ${rolldownMessage('client', '.void/workerd')}`);
+      });
+    });
+
+    // Vite builds an environment that the Cloudflare build does not know only when the app or
+    // one of its plugins does (`builder.buildApp`), and writes it to its own `build.outDir`. No
+    // config tells whether that happens, so the guard checks when the build of it starts.
+    describe('of an environment that the app builds itself', () => {
+      const directories = { void_worker: 'dist/ssr', client: 'dist/client' };
+
+      it('fails the build of the environment when it starts, before Vite empties anything', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, BUILD, directories);
+        // The config that Vite resolved names the directory, and the guard lets it pass.
+        expect(() => runGuard(plugins, resolvedConfig(root))).not.toThrow();
+        expect(() =>
+          startBuild(plugins, 'extra', root, { outDir: '.void/workerd/.wrangler' }),
+        ).toThrow(new Error(refusal('extra', '.void/workerd/.wrangler')));
+        expect(() =>
+          startBuild(plugins, 'extra', root, {
+            outDir: 'dist/extra',
+            output: [{ format: 'es' }, { dir: join(root, '.void/workerd/worker') }],
+          }),
+        ).toThrow(
+          new Error(refusal('extra', '.void/workerd/worker', 'rolldownOptions.output.dir')),
+        );
+        // A directory that holds the output: Vite would empty all of it.
+        expect(() => startBuild(plugins, 'extra', root, { outDir: '.void' })).toThrow(
+          new Error(refusal('extra', '.void')),
+        );
+      });
+
+      it('starts the build of an environment that Vite writes elsewhere', async () => {
+        const root = createApp('workerd');
+        const plugins = await withOutputDirectories(root, BUILD, directories);
+        for (const [name, build] of [
+          ['extra', { outDir: 'dist/extra' }],
+          ['extra', { outDir: '.void/workerd', output: { dir: 'dist/extra' } }],
+          // Where the Cloudflare plugin has Vite write the environments that it builds.
+          ['client', { outDir: '.cloudflare/output/v1/workers/default/assets' }],
+          ['void_worker', { outDir: '.cloudflare/output/v1/workers/default/bundle' }],
+        ] as const) {
+          expect(() => startBuild(plugins, name, root, build), JSON.stringify(build)).not.toThrow();
+        }
+      });
     });
   });
 

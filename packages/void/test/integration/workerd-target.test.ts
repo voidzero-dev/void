@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -519,23 +519,86 @@ describe('target workerd with a feature it does not support', () => {
 });
 
 describe('target workerd with an output directory that its build would overwrite', () => {
-  it.each([
+  type Overwrite = {
+    /** Options of the Vite config that name the output directory. */
+    settings: string;
+    environment: string;
+    directory: string;
+    /** The option below `build` that names the directory: `outDir`, unless it is given. */
+    setting?: string;
+    /** Changes the app before the build, which already has the data of an earlier run. */
+    prepare?: (root: string) => void;
+  };
+
+  it.each<[string, Overwrite]>([
     // The Cloudflare build empties this directory: the data of the app would be gone.
     [
       'the output of the target itself',
-      "environments: { void_worker: { build: { outDir: '.void/workerd' } } },",
-      'void_worker',
-      '.void/workerd',
+      {
+        settings: "environments: { void_worker: { build: { outDir: '.void/workerd' } } },",
+        environment: 'void_worker',
+        directory: '.void/workerd',
+      },
     ],
     [
       'a directory of the client build below build.outDir',
-      "build: { outDir: '.void/workerd' },",
-      'client',
-      '.void/workerd/client',
+      {
+        settings: "build: { outDir: '.void/workerd' },",
+        environment: 'client',
+        directory: '.void/workerd/client',
+      },
+    ],
+    // The data of the app, under a name that does not look like it. Creating a symbolic link
+    // needs a privilege on Windows.
+    ...(process.platform === 'win32'
+      ? []
+      : [
+          [
+            'the data of the app, which a link leads to',
+            {
+              settings: "environments: { client: { build: { outDir: 'alias/.wrangler' } } },",
+              environment: 'client',
+              directory: 'alias/.wrangler',
+              prepare: (root: string) =>
+                symlinkSync(join(root, '.void/workerd'), join(root, 'alias')),
+            },
+          ] satisfies [string, Overwrite],
+        ]),
+    // On many volumes a name in another case names the same directory.
+    [
+      'the data of the app, under a name in another case',
+      {
+        settings: "environments: { client: { build: { outDir: '.void/WORKERD/.wrangler' } } },",
+        environment: 'client',
+        directory: '.void/WORKERD/.wrangler',
+      },
+    ],
+    // Vite itself empties a directory that this option names, in place of `build.outDir`.
+    [
+      'the data of the app, named by build.rolldownOptions.output.dir',
+      {
+        settings:
+          "environments: { client: { build: { rolldownOptions: { output: { dir: '.void/workerd/.wrangler' } } } } },",
+        environment: 'client',
+        directory: '.void/workerd/.wrangler',
+        setting: 'rolldownOptions.output.dir',
+      },
+    ],
+    // Vite writes an environment that the app builds itself to its own `build.outDir`, and
+    // empties that directory first. The app builds it ahead of the Cloudflare build.
+    [
+      'the data of the app, named for an environment that the app builds itself',
+      {
+        settings:
+          "environments: { extra: { build: { outDir: '.void/workerd/.wrangler', rolldownOptions: { input: 'extra.js' } } } },\n  builder: { buildApp: async (builder) => { await builder.build(builder.environments.extra); } },",
+        environment: 'extra',
+        directory: '.void/workerd/.wrangler',
+        prepare: (root: string) => write(root, 'extra.js', 'export const extra = 1;\n'),
+      },
     ],
   ])(
     'fails the build before it writes anything, for %s',
-    (_title, settings, environment, directory) => {
+    (_title, { settings, environment, directory, setting = 'outDir', prepare }) => {
       const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
         // What workerd keeps of an app that ran before, and the build that it ran.
@@ -543,6 +606,7 @@ describe('target workerd with an output directory that its build would overwrite
         const worker = '.void/workerd/worker/index.js';
         write(playground.root, state, 'kept');
         write(playground.root, worker, 'kept');
+        prepare?.(playground.root);
         write(
           playground.root,
           'vite.config.ts',
@@ -552,11 +616,12 @@ describe('target workerd with an output directory that its build would overwrite
         const built = build(playground.root);
         expect(built.status, built.output).not.toBe(0);
         expect(built.output).toContain(
-          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.${environment}.build.outDir in the Vite config.`,
+          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         );
         expect(readFileSync(join(playground.root, state), 'utf8')).toBe('kept');
         expect(readFileSync(join(playground.root, worker), 'utf8')).toBe('kept');
-        // No environment was built: the build stops while Vite resolves its config.
+        // Nothing was built: the build stops while Vite resolves its config, or when the build
+        // of an environment that the app builds itself starts.
         expect(existsSync(join(playground.root, 'dist'))).toBe(false);
       } finally {
         playground.cleanup();

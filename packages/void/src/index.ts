@@ -96,6 +96,7 @@ import {
 import { workerdPreviewPlugin } from './plugin-workerd-preview.ts';
 import {
   findWorkerdBuildProblems,
+  viteOutputDirectories,
   workerdDevWarningPlugin,
   workerdInferredFields,
   workerdOutputPlugin,
@@ -105,6 +106,7 @@ import type {
   WorkerdBuildSource,
   WorkerdDevWorkerConfig,
   WorkerdOutputDirectory,
+  WorkerdResolvedViteConfig,
   WorkerdTargetFacts,
 } from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
@@ -324,8 +326,10 @@ export function voidPlugin(options?: {
   // fails for its framework first.
   const workerdTarget = (sources?: {
     readServerEnvKeys?: () => ReadonlyArray<string>;
-    /** Where a build writes each Vite environment. */
-    readOutputDirectories?: () => ReadonlyArray<WorkerdOutputDirectory>;
+    /** Where a build writes each Vite environment, for the config that Vite resolved. */
+    readOutputDirectories?: (
+      resolved: WorkerdResolvedViteConfig,
+    ) => ReadonlyArray<WorkerdOutputDirectory>;
     /** The Worker config of the dev server, for an app whose build has the bindings `built`. */
     readDevWorkerConfig?: (
       built: ApplicationAnalysis['bindings'],
@@ -337,6 +341,7 @@ export function voidPlugin(options?: {
     // `used` are the features of the files that a build reads. A build is the running command
     // of the guard, so the features of that command are the ones it checks.
     const getFacts = (
+      resolved: WorkerdResolvedViteConfig,
       used: Pick<ApplicationAnalysis, 'bindings' | 'authEnabled'> = { bindings, authEnabled },
     ): WorkerdTargetFacts => ({
       root,
@@ -349,11 +354,11 @@ export function voidPlugin(options?: {
       usesEmail: used.bindings.needsEmail === true,
       hasInboundEmail,
       serverEnvKeys: sources?.readServerEnvKeys?.() ?? [],
-      outputDirectories: sources?.readOutputDirectories?.() ?? [],
+      outputDirectories: sources?.readOutputDirectories?.(resolved) ?? [],
     });
     return [
-      workerdTargetGuardPlugin(() => getFacts()),
-      workerdDevWarningPlugin(() => {
+      workerdTargetGuardPlugin(root, (resolved) => getFacts(resolved)),
+      workerdDevWarningPlugin((resolved) => {
         // The dev server reads the routes and pages of its own environment (`.dev.ts`), and a
         // build those of production (`.prod.ts`). The warning gives the reasons of a build, so
         // it reads the files of one.
@@ -363,7 +368,7 @@ export function voidPlugin(options?: {
           hasWorkflows: application.workflows.length > 0,
         });
         return findWorkerdBuildProblems(
-          getFacts(built),
+          getFacts(resolved, built),
           sources?.readDevWorkerConfig?.(built.bindings),
         );
       }),
@@ -1441,8 +1446,17 @@ export function voidPlugin(options?: {
       ? [
           ...workerdTarget({
             readServerEnvKeys: readWorkerdServerEnvKeys,
-            // Where the Cloudflare build copies the output of each environment that it builds.
-            readOutputDirectories: () => workerdOutputDirectories,
+            // Where the Cloudflare build copies the output of each environment that it builds,
+            // and where Vite itself writes the build of such an environment. The guard checks
+            // an environment that the app builds itself when that build starts.
+            readOutputDirectories: (resolved) => [
+              ...workerdOutputDirectories,
+              ...viteOutputDirectories(
+                root,
+                resolved,
+                workerdOutputDirectories.map(({ environment }) => environment),
+              ),
+            ],
             // What Void adds to the Worker config for the files of a build, which are not
             // always those that the dev server reads.
             readDevWorkerConfig: (built) =>

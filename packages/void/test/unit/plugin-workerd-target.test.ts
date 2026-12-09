@@ -20,6 +20,7 @@ import {
   findWorkerdOutputDirectoryProblems,
   findWorkerdUnsupportedDevFields,
   findWorkerdUnsupportedFeatures,
+  viteOutputDirectories,
   workerdDevWarningPlugin,
   workerdInferredFields,
   workerdServerEnvHint,
@@ -183,6 +184,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     // Next to the build of the target, not in it.
     '.void/ssr',
     '.void/workerd-build',
+    '.VOID/ssr',
     '../outside/dist',
   ])('accepts the output directory %j', (path) => {
     expect(findWorkerdOutputDirectoryProblems(APP, directory(path))).toEqual([]);
@@ -200,6 +202,9 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     ['.void/workerd/.wrangler', '.void/workerd/.wrangler/state'],
     ['a directory of its own in .void/workerd', '.void/workerd/dist/ssr'],
     ['a path that is not normalized', 'dist/../.void/workerd/worker/'],
+    // No path tells whether its volume takes names that differ only in case for one name.
+    ['.void/workerd under a name in another case', '.void/WORKERD'],
+    ['a directory below such a name', '.VOID/Workerd/.wrangler'],
   ])('refuses %s as an output directory', (_title, path) => {
     const problems = findWorkerdOutputDirectoryProblems(APP, directory(path));
     expect(problems).toHaveLength(1);
@@ -216,6 +221,195 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       ]),
     ).toEqual([
       `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd/client") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
+    ]);
+  });
+
+  it('names the setting of a directory that build.outDir does not name', () => {
+    expect(
+      findWorkerdOutputDirectoryProblems(APP, [
+        {
+          environment: 'client',
+          directory: '.void/workerd',
+          setting: 'rolldownOptions.output.dir',
+        },
+      ]),
+    ).toEqual([
+      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd") must neither hold that directory nor lie in it. Set another directory as build.rolldownOptions.output.dir or environments.client.build.rolldownOptions.output.dir in the Vite config.`,
+    ]);
+  });
+
+  // A path can name the directory of the output without looking like it. The directories are
+  // then compared as the file system has them, which only a real one can tell.
+  describe('in a file system', () => {
+    const roots: Array<string> = [];
+    afterEach(() =>
+      roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })),
+    );
+
+    /** An app root, with the data of an app that ran before unless `ran` is false. */
+    function createApp(ran = true): string {
+      const root = mkdtempSync(join(tmpdir(), 'void-workerd-directories-'));
+      roots.push(root);
+      mkdirSync(join(root, ran ? '.void/workerd/.wrangler/state' : '.void'), { recursive: true });
+      mkdirSync(join(root, 'dist'));
+      return root;
+    }
+
+    const refused = (path: string): Array<unknown> => [
+      expect.stringContaining(
+        `The output directory of the "void_worker" environment (${JSON.stringify(path)}) must neither hold that directory nor lie in it.`,
+      ),
+    ];
+
+    it('accepts the usual directories of an app, also below a root that is itself a link', () => {
+      // The temporary directory of macOS is a link (/var to /private/var).
+      const root = createApp();
+      for (const path of ['dist/ssr', 'dist/client', '.void/ssr', 'missing/deeper/dist']) {
+        expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual([]);
+      }
+    });
+
+    // Creating a symbolic link needs a privilege on Windows.
+    describe.skipIf(process.platform === 'win32')('with links', () => {
+      it('refuses a directory that a link leads into the output', () => {
+        const root = createApp();
+        symlinkSync(join(root, '.void'), join(root, 'state'));
+        symlinkSync(join(root, '.void/workerd'), join(root, 'served'));
+        symlinkSync(join(root, '.void/workerd/.wrangler'), join(root, 'data'));
+        for (const path of [
+          'state/workerd',
+          'state/workerd/worker',
+          'served',
+          'served/assets',
+          // The data of the app, which a build would empty.
+          'served/.wrangler',
+          'data',
+        ]) {
+          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
+            refused(path),
+          );
+        }
+        // A link to another directory of the app leads nowhere near the output.
+        symlinkSync(join(root, 'dist'), join(root, 'out'));
+        expect(findWorkerdOutputDirectoryProblems(root, directory('out/ssr'))).toEqual([]);
+        expect(findWorkerdOutputDirectoryProblems(root, directory('state/ssr'))).toEqual([]);
+      });
+
+      it('refuses such a directory before the first build, when only .void/ exists', () => {
+        const root = createApp(false);
+        symlinkSync(join(root, '.void'), join(root, 'state'));
+        expect(findWorkerdOutputDirectoryProblems(root, directory('state/workerd'))).toEqual(
+          refused('state/workerd'),
+        );
+      });
+
+      it('refuses the directory that the output is a link to, and one that holds the link', () => {
+        const root = createApp(false);
+        mkdirSync(join(root, 'volume/app/.wrangler'), { recursive: true });
+        symlinkSync(join(root, 'volume/app'), join(root, '.void/workerd'));
+        for (const path of ['volume/app', 'volume/app/worker', 'volume', '.void']) {
+          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
+            refused(path),
+          );
+        }
+        expect(findWorkerdOutputDirectoryProblems(root, directory('volume/other'))).toEqual([]);
+      });
+    });
+
+    // The default volumes of macOS and Windows take names that differ in case for one name, and
+    // so does a directory of a macOS host that is mounted in a Linux container. No path tells,
+    // so such a name counts as the name of the output on every volume, also where it is another
+    // directory.
+    it.each([
+      ['an app that ran before', true],
+      ['an app before its first build', false],
+    ])('refuses the output under a name in another case, for %s', (_title, ran) => {
+      const root = createApp(ran);
+      for (const path of [
+        '.void/WORKERD',
+        '.VOID/workerd/worker',
+        '.Void/Workerd/Assets/x',
+        // The data of the app, which a build would empty where the volume ignores case.
+        '.void/WORKERD/.wrangler',
+      ]) {
+        expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
+          refused(path),
+        );
+      }
+      expect(findWorkerdOutputDirectoryProblems(root, directory('.VOID/ssr'))).toEqual([]);
+    });
+  });
+});
+
+describe('viteOutputDirectories', () => {
+  /**
+   * Vite's resolved config of an app at `root`, with the output options of each environment. The
+   * `build.outDir` of an environment is the directory that the Cloudflare plugin sets.
+   */
+  function resolved(outputs: Record<string, unknown>, root = APP) {
+    return {
+      root,
+      environments: Object.fromEntries(
+        Object.entries(outputs).map(([name, output]) => [
+          name,
+          { build: { outDir: `.cloudflare/output/${name}`, rolldownOptions: { output } } },
+        ]),
+      ),
+    } as unknown as Parameters<typeof viteOutputDirectories>[1];
+  }
+
+  it('names build.outDir for an environment whose outputs name no directory', () => {
+    const config = resolved({
+      client: undefined,
+      void_worker: { entryFileNames: '[name].js' },
+      ssr: [{ format: 'es' }, { format: 'cjs' }],
+    });
+    expect(viteOutputDirectories(APP, config, ['client', 'void_worker', 'ssr'])).toEqual([
+      { environment: 'client', directory: '.cloudflare/output/client' },
+      { environment: 'void_worker', directory: '.cloudflare/output/void_worker' },
+      { environment: 'ssr', directory: '.cloudflare/output/ssr' },
+    ]);
+  });
+
+  it('names the dir of each output of an environment, relative to the app root', () => {
+    const config = resolved({
+      client: { dir: '.void/workerd' },
+      void_worker: [
+        { dir: 'out/a' },
+        { format: 'cjs' },
+        { dir: `${APP}/out/b/` },
+        { dir: 'out/a' },
+        { dir: '../outside' },
+      ],
+    });
+    expect(viteOutputDirectories(APP, config, ['void_worker', 'client'])).toEqual([
+      // Vite writes the output without a `dir` to `build.outDir`.
+      { environment: 'void_worker', directory: '.cloudflare/output/void_worker' },
+      { environment: 'void_worker', directory: 'out/a', setting: 'rolldownOptions.output.dir' },
+      { environment: 'void_worker', directory: 'out/b', setting: 'rolldownOptions.output.dir' },
+      {
+        environment: 'void_worker',
+        directory: '../outside',
+        setting: 'rolldownOptions.output.dir',
+      },
+      // Every output of `client` has a `dir`, so nothing is written to its `build.outDir`.
+      { environment: 'client', directory: '.void/workerd', setting: 'rolldownOptions.output.dir' },
+    ]);
+  });
+
+  it('reads only the environments that are asked for, each once', () => {
+    const config = resolved({ client: { dir: 'out/client' }, ssr: { dir: '.void/workerd' } });
+    // The Cloudflare build of a Void app does not build the `ssr` environment.
+    expect(viteOutputDirectories(APP, config, ['client', 'client', 'missing'])).toEqual([
+      { environment: 'client', directory: 'out/client', setting: 'rolldownOptions.output.dir' },
+    ]);
+  });
+
+  it('resolves a directory from the root of the Vite config, as Vite does', () => {
+    const config = resolved({ client: [{ dir: '../.void/workerd' }, {}] }, `${APP}/web`);
+    expect(viteOutputDirectories(APP, config, ['client'])).toEqual([
+      { environment: 'client', directory: 'web/.cloudflare/output/client' },
+      { environment: 'client', directory: '.void/workerd', setting: 'rolldownOptions.output.dir' },
     ]);
   });
 });
