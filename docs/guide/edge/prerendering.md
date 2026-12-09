@@ -1,5 +1,5 @@
 ---
-description: 'Prerender pages at deploy time so the first visitor receives cached HTML.'
+description: 'Prerender pages at deploy time and save GET route responses at build time.'
 outline: deep
 ---
 
@@ -71,3 +71,38 @@ If the cached page expires before your next deploy, the next request waits for a
 - Only paths with a positive revalidate TTL are prerendered (TTL `0` is skipped).
 - Prerender failures never block the deploy. A page that fails, or takes longer than 30 seconds, is skipped with a warning and renders on its first request.
 - A deploy can prerender up to 1,000 pages with a positive revalidate TTL. A deploy with more fails before it starts; set `export const prerender = false` on some pages to render them on request.
+
+## Build-time GET responses
+
+Export `prerender = true` from a server route to save its `GET` response during the build. Use this for responses that can stay the same until the next build, such as sitemaps, feeds, or generated images. This works independently of `routing.isr` and `output: "static"`.
+
+```ts
+// routes/feed.xml.ts
+export const prerender = true;
+
+export function GET() {
+  return new Response('<rss version="2.0"><channel><title>Example</title></channel></rss>', {
+    headers: { 'Content-Type': 'application/rss+xml' },
+  });
+}
+```
+
+For a route with named params, also export `getPrerenderPaths()`:
+
+```ts
+// routes/downloads/[name].ts
+import { defineHandler } from 'void';
+import type { RouteParams } from 'void/routes';
+
+export const prerender = true;
+
+export function getPrerenderPaths(): RouteParams<'/downloads/[name]'>[] {
+  return [{ name: 'welcome' }];
+}
+
+export const GET = defineHandler((c) => c.text(`Download: ${c.req.param('name')}`));
+```
+
+`GET` and `HEAD` requests to a saved pathname use the build-time response, regardless of query string. Middleware and input validation still run on each request. Paths you don't list and other HTTP methods run live.
+
+The build fails if it cannot render a complete `200` response, or if the response sets cookies, varies by request header, or opts out of shared caching. Only prerender responses that are safe to reuse across requests.
