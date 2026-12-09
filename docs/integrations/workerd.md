@@ -101,6 +101,8 @@ The error names the feature. For Workers AI, Browser Run, and Sandboxes, it name
 
 The build also fails when `void.config.ts` has a setting that the target does not support yet, such as `worker.limits`, the `schedules` of a Workflow, or a binding in [`cloudflare`](../reference/config.md#cloudflare) of a kind that this page does not list, such as a service binding. The error names the field.
 
+workerd does not evaluate [feature flags](../guide/flags.md). Your app builds, and `void/flags` returns the fallback that `defineFlags` declares for every flag, as in [local development](../guide/flags.md#try-it-locally).
+
 ### No `void deploy`
 
 `void deploy` stops with an error for this target. Build the app and run `.void/workerd/` with workerd yourself.
