@@ -298,6 +298,63 @@ describe('operator security routes', () => {
     expect((await call('/security/scans/ss_missing')).status).toBe(404);
   });
 
+  it.each([
+    { failing: 'status.json', part: 'runner' },
+    { failing: 'scope.json', part: 'input' },
+  ])('still shows a scan when its $failing read fails', async ({ failing, part }) => {
+    const { project, deployment } = await liveProject(env);
+    const id = await insertSecurityScan(env, project.id, deployment.id, {
+      status: 'succeeded',
+      tier: 'full',
+      coverage_notes: ['no-source-maps'],
+      model_calls: 4,
+    });
+    const prefix = securityRawOutputPrefix(project.id, id);
+    const r2 = onEnv.STATIC_ASSETS_R2;
+    await r2.put(
+      `${prefix}status.json`,
+      JSON.stringify({
+        engine_version: 'runner/1',
+        sessions: [
+          { phase: 'hunt', index: 0, outcome: 'submitted', detail: null, turns: 2, model_calls: 2 },
+        ],
+      }),
+    );
+    await r2.put(
+      `${prefix}scope.json`,
+      JSON.stringify({ version: 1, full: true, paths: ['_worker/index.js'], hashes: {} }),
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const bindings = {
+      ...onEnv,
+      STATIC_ASSETS_R2: {
+        get: (key: string) =>
+          key === `${prefix}${failing}` ? Promise.reject(new Error('R2 unavailable')) : r2.get(key),
+      } as unknown as R2Bucket,
+    };
+    const res = await call(`/security/scans/${id}`, { bindings });
+    expect(res.status).toBe(200);
+    expect(res.body.scan).toMatchObject({
+      id,
+      status: 'succeeded',
+      coverageNotes: ['no-source-maps'],
+      modelCalls: 4,
+    });
+    expect(res.body.unreadable).toEqual([part]);
+    expect(res.body[part]).toBeNull();
+    if (part === 'runner') {
+      expect(res.body.input).toEqual({ full: true, files: ['_worker/index.js'], total: 1 });
+    } else {
+      expect(res.body.runner).toMatchObject({ engineVersion: 'runner/1' });
+    }
+    expect(warn).toHaveBeenCalledWith(
+      '[security-scan] raw output read failed',
+      expect.objectContaining({ scanId: id, part, error: 'R2 unavailable' }),
+    );
+    // Both read: nothing is unreadable.
+    expect((await call(`/security/scans/${id}`)).body.unreadable).toEqual([]);
+  });
+
   it('names the Off mode in one sentence when it refuses a rescan', async () => {
     await saveSecurityPolicy(env, { mode: 'disabled' });
     const { project } = await liveProject(env);

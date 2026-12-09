@@ -264,6 +264,73 @@ INSERT INTO users VALUES ('${name}');`,
     expect(resolved.environments.client?.build.sourcemap).toBe(app.build?.sourcemap ?? false);
   });
 
+  it.each<{ name: string; enforce?: 'post' }>([
+    { name: 'a post plugin', enforce: 'post' },
+    { name: 'a plugin listed after Void' },
+  ])('lets $name turn Worker source maps off', async ({ enforce }) => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    const resolved = await resolveConfig(
+      {
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [
+          cloudflare({
+            config: () => ({ name: 'app', main: './worker.js' }),
+            viteEnvironment: { name: 'ssr' },
+          }),
+          {
+            name: 'test:no-worker-sourcemaps',
+            enforce,
+            config: () => ({ environments: { ssr: { build: { sourcemap: false } } } }),
+          },
+        ],
+      },
+      'build',
+    );
+    expect(resolved.environments.ssr?.build.sourcemap).toBe(false);
+  });
+
+  it('emits no client source maps when the client resolves the workerd condition', async () => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    writeFileSync(join(root, 'client.js'), "document.body.append('client');");
+    const app = (): InlineConfig => ({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      environments: {
+        client: {
+          resolve: { conditions: ['workerd', 'browser'] },
+          build: { rolldownOptions: { input: join(root, 'client.js') } },
+        },
+      },
+      plugins: cloudflare({
+        config: () => ({ name: 'app', main: './worker.js' }),
+        viteEnvironment: { name: 'ssr' },
+      }),
+    });
+    const resolved = await resolveConfig(app(), 'build');
+    expect(resolved.environments.client?.build.sourcemap).toBe(false);
+    expect(resolved.environments.ssr?.build.sourcemap).toBe(true);
+
+    await (await createBuilder(app())).buildApp();
+    const files = (directory: string) =>
+      readdirSync(directory, { recursive: true }).map((file) => normalizePath(String(file)));
+    const assets = files(getWorkerAssetsDir(root));
+    expect(assets.some((file) => file.endsWith('.js'))).toBe(true);
+    expect(assets.filter((file) => file.endsWith('.map'))).toEqual([]);
+    expect(files(join(root, 'dist/client')).filter((file) => file.endsWith('.map'))).toEqual([]);
+    expect(files(join(root, 'dist/ssr')).some((file) => file.endsWith('.map'))).toBe(true);
+  });
+
   it.each(['CACHE', 'TOKEN'])('rejects a Worker var that would replace the %s binding', (name) => {
     const root = project();
     expect(() =>

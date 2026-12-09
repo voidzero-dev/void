@@ -101,8 +101,9 @@ Diagnosis for scan ss_…:
 
 The failure line repeats the first likely cause. The data comes from
 `GET /operator/v1/security/scans/:id`, which reads the row and the scan's `status.json` and
-`scope.json` in R2. An API without that route (an older Worker during a rollout) gives the
-operator list row only, and the block says the sessions are unknown.
+`scope.json` in R2. An API without that route (an older Worker during a rollout), or a failed
+read of it, gives the operator list row only, and the block says the sessions are unknown and
+why. The findings are printed either way.
 
 | Likely cause                    | Signal                                                                |
 | ------------------------------- | --------------------------------------------------------------------- |

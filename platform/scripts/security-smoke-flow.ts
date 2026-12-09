@@ -488,8 +488,12 @@ type ScanDetail = {
     }>;
   } | null;
   input: { full: boolean; files: Array<string>; total: number } | null;
+  /** Raw output parts the API could not read from R2: `null` above, but maybe stored. */
+  unreadable?: Array<'runner' | 'input'>;
   /** The API has no detail route yet (an older Worker during a rollout). */
   older?: true;
+  /** How the detail read failed (`HTTP 500`, `a network error`): the operator list row only. */
+  failed?: string;
 };
 
 /** `input`: whether the running scan's input files were checked for the planted file. */
@@ -554,7 +558,8 @@ function openFindings(d: SmokeDeps, projectId: string) {
 }
 
 /**
- * The scan detail. An older API has no detail route: then the operator list row only.
+ * The scan detail. An older API has no detail route, and the route can fail: then the operator
+ * list row only, so the diagnosis still prints the row and the findings.
  * `runnerWait`: the scan has ended, so its runner sessions are read once more if not there yet.
  */
 async function readScanDetail(
@@ -565,16 +570,29 @@ async function readScanDetail(
 ): Promise<ScanDetail> {
   const op = { operator: true, signal: d.signal };
   const path = `/operator/v1/security/scans/${encodeURIComponent(scan.id)}`;
+  let first: ScanDetail | undefined;
+  let failed: string | undefined;
   try {
-    const detail = await d.api.call<ScanDetail>('GET', path, op);
-    if (!runnerWait || detail.runner !== null || !RUNNER_ENDED.has(detail.scan.status)) {
-      return detail;
+    first = await d.api.call<ScanDetail>('GET', path, op);
+    if (!runnerWait || first.runner !== null || !RUNNER_ENDED.has(first.scan.status)) {
+      return first;
     }
     await d.sleep(RAW_OUTPUT_WAIT_MS);
     return await d.api.call<ScanDetail>('GET', path, op);
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== 404) {
+    // A stopped run stops here. A failed or timed-out read still gives the row and findings.
+    d.signal?.throwIfAborted();
+    if (!(error instanceof ApiError || error instanceof SmokeError)) {
       throw error;
+    }
+    if (first) {
+      // The read once more failed: the first answer is still the best known.
+      return first;
+    }
+    if (error instanceof SmokeError) {
+      failed = 'a network error';
+    } else if (error.status !== 404) {
+      failed = `HTTP ${error.status}`;
     }
   }
   const { scans } = await d.api.call<{ scans: Array<ScanDetail['scan']> }>(
@@ -583,7 +601,9 @@ async function readScanDetail(
     op,
   );
   const row = scans?.find((entry) => entry.id === scan.id) ?? scan;
-  return { scan: row, runner: null, input: null, older: true };
+  return failed === undefined
+    ? { scan: row, runner: null, input: null, older: true }
+    : { scan: row, runner: null, input: null, failed };
 }
 
 /** `true`: the whole input is known and holds no planted file. */
@@ -611,7 +631,10 @@ async function checkInput(
   }
   try {
     const detail = await readScanDetail(d, projectId, scan, false);
-    if (detail.older) {
+    if (detail.failed !== undefined) {
+      d.log(`Could not read scan ${scan.id}: the scan detail read failed with ${detail.failed}.`);
+      watch.input = 'checked';
+    } else if (detail.older) {
       watch.input = 'checked';
     } else if (detail.input !== null && (detail.scan.tier ?? null) !== null) {
       // scope.json lands in R2 before the row gets its tier and coverage notes, so the
@@ -755,6 +778,7 @@ function diagnosisLines(
 ): Array<string> {
   const { scan, runner, input } = detail;
   const notes = scan.coverageNotes;
+  const unreadable = detail.unreadable ?? [];
   const lines = [
     `Diagnosis for scan ${scan.id}:`,
     `  status: ${statusText(scan)}, error class ${scan.errorClass ?? 'none'}`,
@@ -765,7 +789,9 @@ function diagnosisLines(
             .slice(0, 10)
             .map((file) => clean(file))
             .join(', ')}${input.total > 10 ? ', ...' : ''}`
-        : ''
+        : unreadable.includes('input')
+          ? '; input files unknown (the API could not read them)'
+          : ''
     }`,
     `  model calls: ${scan.modelCalls ?? 'unknown'}, tokens ${scan.tokensIn ?? '?'} in / ${scan.tokensOut ?? '?'} out, cost $${scan.meteredUsd ?? 'unknown'}`,
     `  coverage notes: ${notes === undefined ? 'unknown' : notes.length > 0 ? notes.map((note) => clean(note)).join(', ') : 'none'}`,
@@ -775,7 +801,15 @@ function diagnosisLines(
   }
   if (runner === null) {
     lines.push(
-      `  sessions: unknown (${detail.older ? 'this API has no scan detail route yet' : 'no runner status for this scan'})`,
+      `  sessions: unknown (${
+        detail.failed !== undefined
+          ? `the scan detail read failed with ${detail.failed}`
+          : detail.older
+            ? 'this API has no scan detail route yet'
+            : unreadable.includes('runner')
+              ? 'the API could not read the runner status'
+              : 'no runner status for this scan'
+      })`,
     );
   } else {
     lines.push(`  sessions (${runner.sessions.length}):`);

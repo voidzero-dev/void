@@ -8,12 +8,15 @@
  *
  * The raw output needs no column: ingest already keeps it until the project goes or the
  * 30-day raw sweep (`runner`/`input` are then `null`). Both files come from the scan
- * container or its input, so only known values and plain labels are passed on.
+ * container or its input, so only known values and plain labels are passed on. Each file is
+ * read on its own: when one read fails, its part is `null` and named in `unreadable`, and
+ * the row and the other part are still returned.
  */
 import { eq } from 'drizzle-orm';
 import { relativePathProblem } from '../../../security-scanner/src/runner/validate-findings.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { errorMessage } from '../zero-trust/errors.ts';
 import { parseVersionOne, securityLabel as label } from './ingest.ts';
 import { securityRawOutputPrefix } from './maintenance.ts';
 import { operatorScanItem, operatorScanRows } from './operator.ts';
@@ -160,6 +163,9 @@ async function readText(r2: R2Bucket, key: string): Promise<string | null> {
   return object ? object.text() : null;
 }
 
+/** A raw output part of the detail that could not be read from R2. */
+export type SecurityScanDetailPart = 'runner' | 'input';
+
 /** `null` when no scan has that id. */
 export async function readOperatorSecurityScan(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
@@ -172,17 +178,32 @@ export async function readOperatorSecurityScan(
   }
   const prefix = securityRawOutputPrefix(row.projectId, row.id);
   const r2 = env.STATIC_ASSETS_R2;
-  const [status, scope] = await Promise.all([
+  const [status, scope] = await Promise.allSettled([
     readText(r2, `${prefix}status.json`),
     readText(r2, `${prefix}scope.json`),
   ]);
+  const unreadable: Array<SecurityScanDetailPart> = [];
+  const text = (part: SecurityScanDetailPart, read: PromiseSettledResult<string | null>) => {
+    if (read.status === 'fulfilled') {
+      return read.value;
+    }
+    unreadable.push(part);
+    console.warn('[security-scan] raw output read failed', {
+      scanId: row.id,
+      part,
+      error: errorMessage(read.reason),
+    });
+    return null;
+  };
   return {
     scan: {
       ...operatorScanItem(row),
       errorClass: row.errorClass,
       coverageNotes: [...row.coverageNotes],
     },
-    runner: parseRunnerView(status),
-    input: parseInputView(scope),
+    runner: parseRunnerView(text('runner', status)),
+    input: parseInputView(text('input', scope)),
+    /** Parts whose read failed: `null` above, but not known to be absent. */
+    unreadable,
   };
 }
