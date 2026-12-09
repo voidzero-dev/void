@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -57,5 +58,68 @@ describe('playground/tanstack-start dev', () => {
     const html = await response.text();
     expect(html).toContain('Alice');
     expect(html).toContain('ok');
+  });
+});
+
+describe('playground/tanstack-start dev', () => {
+  let fixture: IsolatedPlayground;
+  let child: ChildProcess;
+
+  beforeAll(async () => {
+    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    writeFileSync(
+      join(fixture.root, 'src/routes/api/email.ts'),
+      `import { createFileRoute } from '@tanstack/react-router';
+import { sendEmail } from 'void/email';
+
+export const Route = createFileRoute('/api/email')({
+  server: {
+    handlers: {
+      POST: async () => Response.json(await sendEmail({
+        from: 'sender@example.com',
+        to: 'recipient@example.com',
+        subject: 'TanStack Start dev inbox',
+        text: 'Hello from a TanStack Start server route.',
+      })),
+    },
+  },
+});
+`,
+    );
+    // Another process can answer on the port before this server starts,
+    // so only this app's page counts as ready.
+    const server = await startServer(
+      (port) => {
+        child = spawnFixtureServer(fixture.root, 'dev', port);
+        return child;
+      },
+      20_000,
+      { expectBody: 'TanStack Start + Void' },
+    );
+    DEV_BASE = server.base;
+  });
+
+  afterAll(async () => {
+    if (child) {
+      await killChild(child);
+    }
+    fixture?.cleanup();
+  });
+
+  it('captures email from a server route with the default dev config', async () => {
+    const response = await fetch(`${DEV_BASE}/api/email`, { method: 'POST' });
+    const body = await response.text();
+    expect(response.status, body).toBe(200);
+    expect(JSON.parse(body), body).toMatchObject({
+      ok: true,
+      ids: [{ recipient: 'recipient@example.com', messageId: expect.stringMatching(/^dev_/) }],
+    });
+
+    const token = readFileSync(join(fixture.root, '.void', 'dev-trigger-token'), 'utf8').trim();
+    const inbox = await fetch(`${DEV_BASE}/__void/inbox`, {
+      headers: { 'x-void-dev-trigger': token },
+    });
+    expect(inbox.status).toBe(200);
+    expect(await inbox.text()).toContain('TanStack Start dev inbox');
   });
 });
