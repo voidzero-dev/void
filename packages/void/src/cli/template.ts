@@ -309,7 +309,6 @@ import { defineConfig } from "vite-plus";`
   const lint =
     toolchain === 'vite-plus'
       ? `  lint: {
-    // Without these, \`vp check\` and \`vp lint\` skip type errors.
     options: { typeAware: true, typeCheck: true },
     extends: [cloudflare],
     env: cloudflare.env,
