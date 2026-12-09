@@ -1,5 +1,5 @@
-import { isFlagshipFlagKey, isFlagshipValue } from '@void/deploy-core';
-import type { FlagshipValue } from '@void/deploy-core';
+import { isFlagKey, isFlagValue } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 import type { SubcommandDef } from './subcommand-prompt.ts';
 
 export const flagSubcommands: Array<SubcommandDef> = [
@@ -17,7 +17,7 @@ export const flagSubcommands: Array<SubcommandDef> = [
   },
 ];
 
-export type FlagArgs = { key: string; value: FlagshipValue; replaceDefinition?: boolean };
+export type FlagArgs = { key: string; value: FlagValue; replaceDefinition?: boolean };
 
 export function splitFlagPromptArgs(input: string): Array<string> {
   const match = /^(\S+)\s+(\S.*)$/s.exec(input.trimStart());
@@ -27,7 +27,7 @@ export function splitFlagPromptArgs(input: string): Array<string> {
 export function parseFlagArgs(args: Array<string>): FlagArgs {
   const [action, key, input] = args;
   const replaceDefinition = args.length === 4 && args[3] === '--replace-definition';
-  if (action !== 'set' || (args.length !== 3 && !replaceDefinition) || !isFlagshipFlagKey(key)) {
+  if (action !== 'set' || (args.length !== 3 && !replaceDefinition) || !isFlagKey(key)) {
     throw new Error(
       'flags: Use `void flags set <key> <value> [--replace-definition]` with a flag key of 1–64 letters, digits, underscores or hyphens.',
     );
@@ -41,7 +41,7 @@ export function parseFlagArgs(args: Array<string>): FlagArgs {
     }
     value = input;
   }
-  if (!isFlagshipValue(value)) {
+  if (!isFlagValue(value)) {
     throw new Error('flags: Expected a boolean, string, finite number, JSON object, or array.');
   }
   return { key, value, ...(replaceDefinition && { replaceDefinition }) };

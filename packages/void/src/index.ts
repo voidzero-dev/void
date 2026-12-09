@@ -200,10 +200,10 @@ export function voidPlugin(options?: {
     enforce: 'pre',
     config(_config, environment) {
       previewing = environment.isPreview === true;
-      if (hasFlagshipSource) {
+      if (hasFlagsSource) {
         const mode = environment.command === 'serve' && !previewing ? 'dev' : 'prod';
         const { workflows, bindings } = getApplicationAnalysis(mode);
-        syncBindingTypes(root, config, workflows, bindings.needsFlagship);
+        syncBindingTypes(root, config, workflows, bindings.needsFlags);
         syncTypeInProjectTsconfig(root, 'bindings.d.ts');
       }
       if (previewing) {
@@ -230,8 +230,8 @@ export function voidPlugin(options?: {
     },
   };
   let application = analyzeApplicationSync(root, { config });
-  const hasFlagshipSource = application.bindings.needsFlagship;
-  syncBindingTypes(root, config, application.workflows, hasFlagshipSource);
+  const hasFlagsSource = application.bindings.needsFlags;
+  syncBindingTypes(root, config, application.workflows, hasFlagsSource);
   const { paths, dialect, bindingNames, authConfigPath } = application;
   const analyses = new Map<RouteEnvironment, ApplicationAnalysis>();
   const getApplicationAnalysis = (environment: RouteEnvironment, refresh = false) => {
@@ -565,7 +565,7 @@ export function voidPlugin(options?: {
         !detected &&
         routeEnvironment === 'dev' &&
         remoteMode &&
-        bindings.needsFlagship &&
+        bindings.needsFlags &&
         !directCloudflareDestination &&
         deploymentPlatform !== 'none'
       ) {
@@ -681,7 +681,7 @@ export function voidPlugin(options?: {
     },
     configEnvironment(name) {
       if (name === DEFAULT_WORKER_ENVIRONMENT_NAME && flagsCredentials?.status === 'ok') {
-        return { define: { 'globalThis.__VOID_FLAGSHIP_PROXY__': 'true' } };
+        return { define: { 'globalThis.__VOID_FLAGS_PROXY__': 'true' } };
       }
     },
     configureServer(server) {
@@ -803,7 +803,7 @@ export function voidPlugin(options?: {
           if (fileBindings.needsBrowser && !bindings.needsBrowser) {
             newBindings.push('Browser Run (void/image)');
           }
-          if (fileBindings.needsFlagship && !bindings.needsFlagship) {
+          if (fileBindings.needsFlags && !bindings.needsFlags) {
             newBindings.push('Feature flags (void/flags)');
           }
           if (autoDetectAuth && fileBindings.needsAuth) {

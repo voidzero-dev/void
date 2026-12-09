@@ -67,8 +67,8 @@ export async function runFrameworkDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
-  if (preBuildBindings.needsFlagship) {
-    await client.requireFlagshipSupport();
+  if (preBuildBindings.needsFlags) {
+    await client.requireFlagsSupport();
   }
 
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);

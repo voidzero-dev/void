@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vite-plus/test';
-import { setFlagshipBoolean, setFlagshipValue } from '../../src/flagship.ts';
+import { setFlagBoolean, setFlagValue } from '../../src/flags.ts';
 
 const flag = {
   key: 'probe',
@@ -14,13 +14,13 @@ function providerError(status: number) {
 
 it('Flagship skips the write when the default already matches', async () => {
   const request = vi.fn().mockResolvedValue(flag);
-  await setFlagshipBoolean(request, 'probe', false);
+  await setFlagBoolean(request, 'probe', false);
   expect(request.mock.calls).toEqual([['/flags/probe']]);
 });
 
 it('Flagship creates a missing Boolean flag with the requested default', async () => {
   const request = vi.fn().mockRejectedValueOnce(providerError(404)).mockResolvedValueOnce(flag);
-  await setFlagshipBoolean(request, 'probe', false);
+  await setFlagBoolean(request, 'probe', false);
   expect(request.mock.calls).toEqual([
     ['/flags/probe'],
     ['/flags', { method: 'POST', body: expect.any(String) }],
@@ -41,7 +41,7 @@ it('Flagship rereads after a concurrent create and updates only the default vari
     .mockRejectedValueOnce(providerError(409))
     .mockResolvedValueOnce(flag)
     .mockResolvedValueOnce({ ...flag, default_variation: 'canary' });
-  await setFlagshipBoolean(request, 'probe', true);
+  await setFlagBoolean(request, 'probe', true);
   expect(request.mock.calls).toEqual([
     ['/flags/probe'],
     ['/flags', { method: 'POST', body: expect.any(String) }],
@@ -60,7 +60,7 @@ it.each([
   'Flagship rejects an incompatible definition before any write: %s',
   async (definition, error) => {
     const request = vi.fn().mockResolvedValue(definition);
-    await expect(setFlagshipBoolean(request, 'probe', true)).rejects.toThrow(error);
+    await expect(setFlagBoolean(request, 'probe', true)).rejects.toThrow(error);
     expect(request).toHaveBeenCalledOnce();
   },
 );
@@ -71,14 +71,14 @@ it('Flagship fails from the update response even when a reread would return the 
     .mockResolvedValueOnce(flag)
     .mockResolvedValueOnce(flag)
     .mockResolvedValue({ ...flag, default_variation: 'canary' });
-  await expect(setFlagshipBoolean(request, 'probe', true)).rejects.toThrow('different default');
+  await expect(setFlagBoolean(request, 'probe', true)).rejects.toThrow('different default');
   expect(request).toHaveBeenCalledTimes(2);
 });
 
 it('Flagship preserves provider denial before attempting a create', async () => {
   const denied = providerError(403);
   const request = vi.fn().mockRejectedValue(denied);
-  await expect(setFlagshipBoolean(request, 'probe', false)).rejects.toBe(denied);
+  await expect(setFlagBoolean(request, 'probe', false)).rejects.toBe(denied);
   expect(request).toHaveBeenCalledOnce();
 });
 
@@ -95,7 +95,7 @@ it('requires explicit replacement before adding a variation to an existing flag'
   };
   const value = { color: 'green', sizes: [1, 2] };
   const read = vi.fn().mockResolvedValue(original);
-  await expect(setFlagshipValue(read, 'probe', value)).rejects.toThrow('--replace-definition');
+  await expect(setFlagValue(read, 'probe', value)).rejects.toThrow('--replace-definition');
   expect(read.mock.calls).toEqual([['/flags/probe']]);
   const request = vi
     .fn()
@@ -105,7 +105,7 @@ it('requires explicit replacement before adding a variation to an existing flag'
       default_variation: 'v2',
       variations: { ...original.variations, v2: value },
     });
-  await setFlagshipValue(request, 'probe', value, { replaceDefinition: true });
+  await setFlagValue(request, 'probe', value, { replaceDefinition: true });
   const [, init] = request.mock.calls[1];
   expect(init.method).toBe('PUT');
   const { type: _type, ...fields } = original;
@@ -127,7 +127,7 @@ it('switches to an existing JSON variation using only a default patch', async ()
     .fn()
     .mockResolvedValueOnce(flag)
     .mockResolvedValueOnce({ ...flag, default_variation: 'treatment' });
-  await setFlagshipValue(request, 'probe', { a: 1, b: 2 });
+  await setFlagValue(request, 'probe', { a: 1, b: 2 });
   expect(request.mock.calls[1][1]).toEqual({
     method: 'PATCH',
     body: JSON.stringify({ default_variation: 'treatment' }),
@@ -141,7 +141,7 @@ it.each([
 ] as const)('creates a %s flag', async (type, value) => {
   const flag = { key: 'probe', type, default_variation: 'v1', variations: { v1: value } };
   const request = vi.fn().mockRejectedValueOnce(providerError(404)).mockResolvedValueOnce(flag);
-  await setFlagshipValue(request, 'probe', value);
+  await setFlagValue(request, 'probe', value);
   expect(JSON.parse(String(request.mock.calls[1][1].body))).toEqual({
     key: 'probe',
     enabled: true,

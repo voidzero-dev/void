@@ -26,7 +26,7 @@ describe('playground/analog dev', () => {
   beforeAll(async () => {
     fixture = createIsolatedPlayground(ROOT, 'playground/analog');
     writeFileSync(
-      join(fixture.root, 'src/server/routes/api/flagship.ts'),
+      join(fixture.root, 'src/server/routes/api/flags.ts'),
       "import { defineFlags } from 'void/flags';\n" +
         "import { defineEventHandler } from 'h3';\n" +
         'const flags = defineFlags({ checkout: true });\n' +
@@ -97,7 +97,7 @@ describe('playground/analog dev', () => {
   });
 
   it('reads the declared Boolean fallback in Analog dev', async () => {
-    const response = await fetch(DEV_BASE + '/api/flagship');
+    const response = await fetch(DEV_BASE + '/api/flags');
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ value: true });
   });

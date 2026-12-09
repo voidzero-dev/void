@@ -51,7 +51,7 @@ In the checkout loader, pass the same shopper ID when you read the layout. TypeS
 const { columns, showImages } = await flags.getValue('layout', { targetingKey: shopper.id });
 ```
 
-If a shopper sees an unexpected layout, call `flags.getDetails('layout', { targetingKey: shopper.id })`. It returns the value and any variant, reason, metadata, or error details Flagship supplies. A missing flag or a mismatched value type uses the fallback.
+If a shopper sees an unexpected layout, call `flags.getDetails('layout', { targetingKey: shopper.id })`. It returns the value and any available variant, reason, metadata, or error details. A missing flag or a mismatched value type uses the fallback.
 
 Flags also accept strings, finite numbers, booleans, and arrays. For an object flag, use the same shape in every variation.
 
@@ -85,13 +85,7 @@ void flags set layout '{"columns":3,"showImages":false}'
 
 Plain text such as `dark` sets a string. For text that looks like a JSON value, include the double quotes, as in `void flags set release-label '"42"'`.
 
-For an existing flag, `void flags set` selects a variation that already contains the requested value. To add a value, create the variation in the Flagship dashboard or pass `--replace-definition`.
-
-```sh
-void flags set theme midnight --replace-definition
-```
-
-When it adds a variation, this option replaces the full flag definition. An edit made in the dashboard or by another deploy job at the same time can be lost.
+When the value already exists, Void selects that variation. Adding a new value to an existing flag requires a full update in Flagship. Avoid editing the same flag in the dashboard or another deploy job while adding a variation.
 
 ## Try it locally
 

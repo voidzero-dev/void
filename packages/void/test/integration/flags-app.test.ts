@@ -15,7 +15,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setFlagshipValue } from '@void/deploy-cloudflare/flagship';
+import { setFlagValue } from '@void/deploy-cloudflare/flags';
 import type { FlagInput } from 'miniflare';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { expect, it, onTestFinished } from 'vite-plus/test';
@@ -39,7 +39,7 @@ function app(remote: boolean, devOnly = false): string {
     mkdirSync(join(root, directory));
   }
   symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  writeFileSync(join(root, 'package.json'), '{"type":"module","name":"flagship-fixture"}');
+  writeFileSync(join(root, 'package.json'), '{"type":"module","name":"flags-fixture"}');
   writeFileSync(
     join(root, 'vite.config.mjs'),
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
@@ -219,7 +219,7 @@ it('evaluates seeded typed flags and targeting details through a real Flagship b
     });
   }
   // Exercise the same read/replace provider contract used by both CLI destinations.
-  await setFlagshipValue(
+  await setFlagValue(
     async (path, init) => {
       expect(path).toBe('/flags/policy');
       if (!init) {

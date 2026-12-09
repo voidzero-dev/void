@@ -32,7 +32,7 @@ const imageRoute =
   'import { OgImageResponse } from "void/image";\nexport const GET = () => new OgImageResponse("");';
 const buildMarker = `node -e "require('node:fs').writeFileSync('built', '')"`;
 const requireBrowserRunSupport = vi.fn(async () => {});
-const requireFlagshipSupport = vi.fn(async () => {});
+const requireFlagsSupport = vi.fn(async () => {});
 const createPrerenderToken = vi.fn(async () => {
   throw new Error('Prerender started before the platform capability check');
 });
@@ -42,7 +42,7 @@ const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
 const client = {
   preflight,
   requireBrowserRunSupport,
-  requireFlagshipSupport,
+  requireFlagsSupport,
   createPrerenderToken,
   getResources,
   provisionDatabase,
@@ -58,7 +58,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'void-managed-browser-'));
   upload.mockClear();
   requireBrowserRunSupport.mockReset();
-  requireFlagshipSupport.mockReset();
+  requireFlagsSupport.mockReset();
   createPrerenderToken.mockClear();
   getResources.mockClear();
   provisionDatabase.mockClear();
@@ -115,7 +115,7 @@ async function deployedManifest(
 
 describe.each([
   { capability: 'Browser Run', importPath: 'void/image', check: requireBrowserRunSupport },
-  { capability: 'Flagship', importPath: 'void/flags', check: requireFlagshipSupport },
+  { capability: 'Flagship', importPath: 'void/flags', check: requireFlagsSupport },
 ])('$capability readiness in native managed deployments', ({ importPath, check }) => {
   const worker = {
     'routes/index.ts': `import '${importPath}'; export const GET = () => new Response('ok');`,
@@ -166,10 +166,10 @@ describe.each([
 });
 
 it.each([false, true])(
-  'checks Flagship before packaging a managed framework Worker (skipBuild: %s)',
+  'checks feature flag support before packaging a managed framework Worker (skipBuild: %s)',
   async (skipBuild) => {
     const unavailable = new Error('Feature flags are unavailable');
-    requireFlagshipSupport.mockRejectedValueOnce(unavailable);
+    requireFlagsSupport.mockRejectedValueOnce(unavailable);
     await expect(
       deployedManifest(
         'framework',
@@ -178,7 +178,7 @@ it.each([false, true])(
         skipBuild,
       ),
     ).rejects.toBe(unavailable);
-    expect(requireFlagshipSupport).toHaveBeenCalledOnce();
+    expect(requireFlagsSupport).toHaveBeenCalledOnce();
     expect(existsSync(join(root, 'built'))).toBe(false);
     expect(getResources).not.toHaveBeenCalled();
     expect(preflight).not.toHaveBeenCalled();

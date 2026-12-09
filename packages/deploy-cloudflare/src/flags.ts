@@ -1,5 +1,5 @@
-import { canonicalJson, isFlagshipFlagKey, isFlagshipValue, isRecord } from '@void/deploy-core';
-import type { FlagshipValue } from '@void/deploy-core';
+import { canonicalJson, isFlagKey, isFlagValue, isRecord } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 
 type FlagDefinition = Readonly<{
   key: string;
@@ -14,7 +14,7 @@ type FlagDefinition = Readonly<{
 
 type FlagRequest = (path: string, init?: RequestInit) => Promise<FlagDefinition>;
 
-export class FlagshipVariationRequiredError extends Error {
+export class FlagVariationRequiredError extends Error {
   constructor(key: string) {
     super(
       `Flag "${key}" has no variation with this value. Add it in Flagship or pass --replace-definition to update the full flag. A replacement can overwrite concurrent edits.`,
@@ -22,7 +22,7 @@ export class FlagshipVariationRequiredError extends Error {
   }
 }
 
-function currentDefault(flag: FlagDefinition, key: string, type: string): FlagshipValue {
+function currentDefault(flag: FlagDefinition, key: string, type: string): FlagValue {
   if (
     flag?.key === key &&
     flag.type === type &&
@@ -30,20 +30,20 @@ function currentDefault(flag: FlagDefinition, key: string, type: string): Flagsh
     Object.hasOwn(flag.variations, flag.default_variation)
   ) {
     const value = flag.variations[flag.default_variation];
-    if (isFlagshipValue(value) && (typeof value === 'object' ? 'json' : typeof value) === type) {
+    if (isFlagValue(value) && (typeof value === 'object' ? 'json' : typeof value) === type) {
       return value;
     }
   }
   throw new Error(`Flag "${key}" must have a ${type} default variation.`);
 }
 
-export async function setFlagshipValue(
+export async function setFlagValue(
   request: FlagRequest,
   key: string,
-  value: FlagshipValue,
+  value: FlagValue,
   options: { replaceDefinition?: boolean } = {},
 ): Promise<void> {
-  if (!isFlagshipFlagKey(key) || !isFlagshipValue(value)) {
+  if (!isFlagKey(key) || !isFlagValue(value)) {
     throw new Error('Invalid flag key or value.');
   }
   const type = typeof value === 'object' ? 'json' : typeof value;
@@ -88,7 +88,7 @@ export async function setFlagshipValue(
     update = { method: 'PATCH', body: JSON.stringify({ default_variation: name }) };
   } else {
     if (options.replaceDefinition !== true) {
-      throw new FlagshipVariationRequiredError(key);
+      throw new FlagVariationRequiredError(key);
     }
     if (typeof flag.enabled !== 'boolean' || !Array.isArray(flag.rules)) {
       throw new Error(`Cannot add a variation without the full definition of flag "${key}".`);
@@ -117,8 +117,5 @@ export async function setFlagshipValue(
   }
 }
 
-export const setFlagshipBoolean: (
-  request: FlagRequest,
-  key: string,
-  value: boolean,
-) => Promise<void> = setFlagshipValue;
+export const setFlagBoolean: (request: FlagRequest, key: string, value: boolean) => Promise<void> =
+  setFlagValue;

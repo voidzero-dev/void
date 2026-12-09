@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   createDeployArtifact,
   createDeployUploadPayload,
-  FLAGSHIP_MANIFEST_VERSION,
-  isFlagshipWorkerManifest,
+  FLAGS_MANIFEST_VERSION,
+  isWorkerManifestWithFlags,
   validateManifestShape,
 } from '@void/deploy-core';
 import { getContentType } from '@void/edge';
@@ -316,12 +316,12 @@ export async function streamDirectR2Deploy({
   spinner: SpinnerResult;
   cliLog?: CliLogger;
 }): Promise<StreamDeployResult> {
-  if (manifest.version === FLAGSHIP_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
+  if (manifest.version === FLAGS_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
     const invalid = validateManifestShape(manifest);
-    if (invalid || !isFlagshipWorkerManifest(manifest)) {
+    if (invalid || !isWorkerManifestWithFlags(manifest)) {
       throw new Error(invalid ?? 'Feature flags require a version 8 Worker manifest.');
     }
-    await client.requireFlagshipSupport();
+    await client.requireFlagsSupport();
   }
   // Check before any upload: an older platform would accept the manifest and
   // leave replication on.

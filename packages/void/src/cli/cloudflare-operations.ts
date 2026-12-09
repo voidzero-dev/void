@@ -15,8 +15,8 @@ import {
   resolveD1MigrateTarget,
 } from '@void/deploy-cloudflare';
 import type { CloudflareVersionMetadata } from '@void/deploy-cloudflare';
-import type { FlagshipValue } from '@void/deploy-core';
-import { FLAGSHIP_BINDING } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
+import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { createCloudflareProcessRunner } from './cloudflare-process.ts';
@@ -141,7 +141,7 @@ export function requireFlagshipAppId(config: Record<string, unknown> | undefined
   const id = readProvisionedBindingEntry(
     config ?? {},
     'flagship',
-    FLAGSHIP_BINDING,
+    FLAGS_BINDING,
     'void.config.ts',
   )?.app_id;
   if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) {
@@ -156,7 +156,7 @@ export async function setCloudflareFlag(
   context: CloudflareOperationContext,
   appId: string,
   key: string,
-  value: FlagshipValue,
+  value: FlagValue,
   replaceDefinition?: boolean,
 ): Promise<void> {
   await run(context, {

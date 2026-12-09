@@ -13,7 +13,7 @@ import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
 } from '@void/deploy-cloudflare';
-import { setFlagshipValue } from '@void/deploy-cloudflare/flagship';
+import { setFlagValue } from '@void/deploy-cloudflare/flags';
 import { parse } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
 import { workflowSettingsFit } from '../workflows/limits.ts';
@@ -870,7 +870,7 @@ async function flagshipOperation(
   }
 
   const headers = { ...(await apiHeaders()), 'Content-Type': 'application/json' };
-  await setFlagshipValue(
+  await setFlagValue(
     async (path, init) => {
       const response = await fetch(`${apiBaseUrl()}${app}${path}`, {
         ...init,
@@ -887,7 +887,7 @@ async function flagshipOperation(
       if (body.success !== true) {
         throw new Error('Cloudflare did not confirm the flag update.');
       }
-      return object(body.result) as Awaited<ReturnType<Parameters<typeof setFlagshipValue>[0]>>;
+      return object(body.result) as Awaited<ReturnType<Parameters<typeof setFlagValue>[0]>>;
     },
     request.key,
     request.value,

@@ -1,4 +1,4 @@
-import { FLAGSHIP_BINDING, isFlagshipWorkerManifest } from './flagship.ts';
+import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import type { DeployManifest, QueueMeta } from './index.ts';
 
 export type DeployResource =
@@ -7,7 +7,7 @@ export type DeployResource =
   | { type: 'r2'; bindingName: string }
   | { type: 'queue'; bindingName: string; resourceName: string; consumer: QueueMeta }
   | { type: 'hyperdrive'; bindingName: string }
-  | { type: 'flagship'; bindingName: typeof FLAGSHIP_BINDING };
+  | { type: 'flagship'; bindingName: typeof FLAGS_BINDING };
 
 export type DeployResourcePlan = {
   resources: Array<DeployResource>;
@@ -56,8 +56,8 @@ export function createDeployResourcePlan(manifest: DeployManifest): DeployResour
     resources.push({ type: 'hyperdrive', bindingName });
   }
 
-  if (isFlagshipWorkerManifest(manifest)) {
-    resources.push({ type: 'flagship', bindingName: FLAGSHIP_BINDING });
+  if (isWorkerManifestWithFlags(manifest)) {
+    resources.push({ type: 'flagship', bindingName: FLAGS_BINDING });
   }
 
   return {

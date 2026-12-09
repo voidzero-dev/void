@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import {
-  assertFlagshipRollbackSafe,
+  assertFlagsRollbackSafe,
   assertWorkflowRollbackSafe,
   claimPlatformDatabase,
 } from '../../src/cli/platform-installer-database.ts';
@@ -174,14 +174,14 @@ it('turns a dropped lifecycle lock connection into a clear failure instead of a 
   expect(releases).toEqual([reset]);
 }, 30_000);
 
-it('allows Flagship downgrades once the last app and pending cleanup job are gone', async () => {
+it('allows downgrades without feature flag support once the last app and pending cleanup job are gone', async () => {
   await database.exec(`
     CREATE TABLE resources (type text);
     CREATE TABLE project_cleanup_jobs (kind text, payload jsonb);
     INSERT INTO resources VALUES ('kv'), ('flagship');
     INSERT INTO project_cleanup_jobs VALUES ('cf-resource', '{"type":"flagship"}');
   `);
-  const check = () => assertFlagshipRollbackSafe({ query: (text) => database.query(text) });
+  const check = () => assertFlagsRollbackSafe({ query: (text) => database.query(text) });
   await expect(check()).rejects.toThrow('feature flag resources');
   await database.exec("DELETE FROM resources WHERE type='flagship'");
   await expect(check()).rejects.toThrow('feature flag resources');

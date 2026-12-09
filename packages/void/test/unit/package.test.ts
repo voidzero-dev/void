@@ -41,8 +41,8 @@ afterEach(() => {
 });
 
 describe('worker packaging', () => {
-  it('packages inferred Flagship in both Worker manifests', () => {
-    const bindings = makeBindings({ needsFlagship: true });
+  it('packages inferred feature flags in both Worker manifests', () => {
+    const bindings = makeBindings({ needsFlags: true });
     for (const manifest of [
       buildVoidManifest({ bindings }),
       buildFrameworkManifest({ frameworkName: 'astro', workerMain: 'index.mjs', bindings }),

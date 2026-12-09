@@ -21,7 +21,7 @@ export type PlatformCapabilities = Readonly<{
    * missing means `false`. `true` requires deployment schema version 7.
    */
   securityAudits: boolean;
-  /** Missing means off. Enabling Flagship requires deployment schema version 8. */
+  /** Missing means off. Enabling feature flags requires deployment schema version 8. */
   flagship?: boolean;
 }>;
 
@@ -88,7 +88,7 @@ export type PlatformDeploymentManifest = Readonly<{
   runtimeLogs?: PlatformRuntimeLogs;
   /** Requires schema version 6 so older CLIs cannot silently drop this setting. */
   storageLocationHint?: R2LocationHint;
-  /** Enabling security audits requires version 7 or later. Flagship requires version 8. */
+  /** Enabling security audits requires version 7 or later. Feature flags require version 8. */
   schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 }>;
 

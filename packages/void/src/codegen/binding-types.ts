@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { FLAGSHIP_BINDING } from '@void/deploy-core';
+import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
 import type { WorkflowModule } from '../workflows/scan.ts';
@@ -56,7 +56,7 @@ const managedBindings = new Set(['DB', 'KV', 'STORAGE', 'AI', 'SANDBOX', 'ASSETS
 export function generateBindingTypes(
   config: VoidConfig,
   workflows: ReadonlyArray<WorkflowModule> = [],
-  needsFlagship = false,
+  needsFlags = false,
 ): string | null {
   if (config.target && config.target !== 'cloudflare') {
     return null;
@@ -87,8 +87,8 @@ export function generateBindingTypes(
       : '';
     bindings.set(bindingName, directive + field);
   }
-  if (needsFlagship && !bindings.has(FLAGSHIP_BINDING)) {
-    bindings.set(FLAGSHIP_BINDING, '    "FLAGS"?: Flagship;');
+  if (needsFlags && !bindings.has(FLAGS_BINDING)) {
+    bindings.set(FLAGS_BINDING, '    "FLAGS"?: Flagship;');
   }
   if (bindings.size === 0) {
     return null;
@@ -112,10 +112,10 @@ export function syncBindingTypes(
   root: string,
   config: VoidConfig,
   workflows: ReadonlyArray<WorkflowModule> = [],
-  needsFlagship = false,
+  needsFlags = false,
 ): void {
   const path = join(root, '.void', 'bindings.d.ts');
-  const dts = generateBindingTypes(config, workflows, needsFlagship);
+  const dts = generateBindingTypes(config, workflows, needsFlags);
   if (dts) {
     writeFileIfChanged(path, dts);
   } else {

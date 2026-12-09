@@ -253,7 +253,7 @@ export async function preflightCloudflareWorker(input: {
   } = source;
 
   let rootConfig = parseRootWranglerConfig(configPath);
-  const flagshipAppId = source.analysis.bindings.needsFlagship
+  const flagshipAppId = source.analysis.bindings.needsFlags
     ? requireFlagshipAppId(voidConfig.cloudflare)
     : undefined;
   if (flagshipAppId && requireFlagshipAppId(rootConfig) !== flagshipAppId) {

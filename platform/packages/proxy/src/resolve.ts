@@ -1,5 +1,5 @@
 import { isRecord } from '@void/deploy-core';
-import type { FLAGSHIP_BINDING } from '@void/deploy-core';
+import type { FLAGS_BINDING } from '@void/deploy-core';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '@voidcloud/api/proxy-token';
 import { hmacSign } from './hmac.ts';
 
@@ -29,7 +29,7 @@ export function resolveResource(
   jwtSecret: string,
   projectId: string,
   type: 'flagship',
-  bindingName: typeof FLAGSHIP_BINDING,
+  bindingName: typeof FLAGS_BINDING,
 ): Promise<string | null>;
 export async function resolveResource(
   api: Fetcher,

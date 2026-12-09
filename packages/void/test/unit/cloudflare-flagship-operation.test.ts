@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
-import type { FlagshipValue } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 import { expect, it } from 'vite-plus/test';
 import {
   listen,
@@ -48,7 +48,7 @@ async function apiFixture(replies: Array<Reply>) {
   return {
     requests,
     inspect: () => runOperation(directory, { type: 'flagship.app.get', appId }, tokenEnv(api)),
-    set: (value: FlagshipValue = true, replaceDefinition?: boolean) =>
+    set: (value: FlagValue = true, replaceDefinition?: boolean) =>
       runOperation(
         directory,
         { type: 'flagship.flag.set', appId, key: 'checkout', value, replaceDefinition },

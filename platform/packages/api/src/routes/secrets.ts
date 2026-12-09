@@ -1,9 +1,9 @@
-import { FlagshipVariationRequiredError, setFlagshipValue } from '@void/deploy-cloudflare/flagship';
+import { FlagVariationRequiredError, setFlagValue } from '@void/deploy-cloudflare/flags';
 import {
-  FLAGSHIP_BINDING,
-  isFlagshipFlagKey,
-  isFlagshipValue,
-  isFlagshipWorkerManifest,
+  FLAGS_BINDING,
+  isFlagKey,
+  isFlagValue,
+  isWorkerManifestWithFlags,
   isRecord,
 } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
@@ -118,9 +118,9 @@ const app = new Hono<ApiEnv>()
     const encrypted = await encryptProjectSecret(context.env, projectId, secretName, body.value);
     const value = body.value;
     return withProjectConfiguration(context, 'secret', async (db, project) => {
-      if (secretName === FLAGSHIP_BINDING && project.active_deployment_id) {
+      if (secretName === FLAGS_BINDING && project.active_deployment_id) {
         const active = await getDeployment(db, project.active_deployment_id);
-        if (active?.manifest && isFlagshipWorkerManifest(JSON.parse(active.manifest))) {
+        if (active?.manifest && isWorkerManifestWithFlags(JSON.parse(active.manifest))) {
           return context.json({ error: 'The active Worker uses FLAGS for feature flags.' }, 400);
         }
       }
@@ -162,7 +162,7 @@ const app = new Hono<ApiEnv>()
   .put('/:id/flags/:key', capabilityMiddleware('flagship'), async (context) => {
     const key = context.req.param('key');
     const body: unknown = await context.req.json().catch(() => null);
-    if (!isFlagshipFlagKey(key) || !isRecord(body) || !isFlagshipValue(body.value)) {
+    if (!isFlagKey(key) || !isRecord(body) || !isFlagValue(body.value)) {
       return context.json({ error: 'A valid flag key and flag value are required.' }, 400);
     }
     const { value, replaceDefinition } = body;
@@ -170,7 +170,7 @@ const app = new Hono<ApiEnv>()
       return context.json({ error: 'replaceDefinition must be a boolean.' }, 400);
     }
     return withProjectConfiguration(context, 'flag', async (db, project) => {
-      const resource = await getResourceByBinding(db, project.id, 'flagship', FLAGSHIP_BINDING);
+      const resource = await getResourceByBinding(db, project.id, 'flagship', FLAGS_BINDING);
       if (!resource) {
         return context.json(
           { error: 'Deploy a Worker that imports void/flags before setting a flag.' },
@@ -179,7 +179,7 @@ const app = new Hono<ApiEnv>()
       }
       const base = flagshipAppUrl(context.env.CF_ACCOUNT_ID, resource.cf_id);
       try {
-        await setFlagshipValue(
+        await setFlagValue(
           (path, init) => cfFetch(base + path, context.env.CF_API_TOKEN, init),
           key,
           value,
@@ -188,7 +188,7 @@ const app = new Hono<ApiEnv>()
       } catch (error) {
         return context.json(
           { error: error instanceof Error ? error.message : 'Flag update failed' },
-          error instanceof FlagshipVariationRequiredError ? 409 : 502,
+          error instanceof FlagVariationRequiredError ? 409 : 502,
         );
       }
       return context.json({ ok: true, key, value });

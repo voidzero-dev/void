@@ -1,5 +1,5 @@
-import { FLAGSHIP_BINDING, isFlagshipFlagKey, isFlagshipValue, isRecord } from '@void/deploy-core';
-import type { FlagshipValue } from '@void/deploy-core';
+import { FLAGS_BINDING, isFlagKey, isFlagValue, isRecord } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 import { cfAccessHeaders } from '../../shared/cf-access.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 
@@ -19,7 +19,7 @@ type Widen<T> = T extends boolean
           : T;
 
 // Named interfaces do not have an index signature. Check each declared field for JSON compatibility.
-type JsonDeclaration<T> = T extends FlagshipValue | null
+type JsonDeclaration<T> = T extends FlagValue | null
   ? T
   : T extends (...args: Array<never>) => unknown
     ? never
@@ -43,7 +43,7 @@ type Reader<T, BooleanKeys = BooleanKey<T>> = {
 };
 type BooleanReader<Key extends string> = Reader<Record<Key, boolean>, Key>;
 
-function unavailable(flagKey: string, value: FlagshipValue) {
+function unavailable(flagKey: string, value: FlagValue) {
   if (!globals[WARNING]) {
     globals[WARNING] = true;
     console.warn('[void/flags] FLAGS binding is unavailable. Using declared fallbacks.');
@@ -51,20 +51,20 @@ function unavailable(flagKey: string, value: FlagshipValue) {
   return { flagKey, value, reason: 'ERROR', errorCode: 'PROVIDER_NOT_READY' };
 }
 
-function matches(value: unknown, fallback: FlagshipValue): value is FlagshipValue {
+function matches(value: unknown, fallback: FlagValue): value is FlagValue {
   return (
     typeof value === typeof fallback &&
     Array.isArray(value) === Array.isArray(fallback) &&
-    isFlagshipValue(value)
+    isFlagValue(value)
   );
 }
 
-type Evaluation = FlagDetails<FlagshipValue>;
+type Evaluation = FlagDetails<FlagValue>;
 type Method = `get${'Boolean' | 'Number' | 'String' | 'Object'}${'Details' | 'Value'}`;
 type NativeBinding = Partial<
   Record<
     Method,
-    (key: string, fallback: FlagshipValue, context?: FlagshipEvaluationContext) => Promise<unknown>
+    (key: string, fallback: FlagValue, context?: FlagshipEvaluationContext) => Promise<unknown>
   >
 >;
 
@@ -82,7 +82,7 @@ function isFlagMetadata(
 function readDetails(
   flagKey: string,
   result: Record<string, unknown>,
-  fallback: FlagshipValue,
+  fallback: FlagValue,
 ): Evaluation {
   const { variant, reason, errorCode, errorMessage, metadata } = result;
   const info = {
@@ -115,7 +115,7 @@ function readDetails(
 async function evaluateNative(
   binding: NativeBinding,
   flagKey: string,
-  fallback: FlagshipValue,
+  fallback: FlagValue,
   context: FlagshipEvaluationContext | undefined,
   details: boolean,
 ): Promise<Evaluation> {
@@ -157,7 +157,7 @@ async function evaluateNative(
 
 async function evaluate(
   flagKey: string,
-  fallback: FlagshipValue,
+  fallback: FlagValue,
   context: FlagshipEvaluationContext | undefined,
   details: boolean,
 ): Promise<Evaluation> {
@@ -167,7 +167,7 @@ async function evaluate(
     reason: 'ERROR',
     errorCode,
   });
-  if (context !== undefined && !(isFlagshipValue(context) && isRecord(context))) {
+  if (context !== undefined && !(isFlagValue(context) && isRecord(context))) {
     return failure('INVALID_CONTEXT');
   }
   let env: ReturnType<typeof getRawRuntimeEnv>;
@@ -176,13 +176,13 @@ async function evaluate(
   } catch {
     return unavailable(flagKey, fallback);
   }
-  const binding = env[FLAGSHIP_BINDING] as NativeBinding | null | undefined;
+  const binding = env[FLAGS_BINDING] as NativeBinding | null | undefined;
   if (binding !== null && binding !== undefined) {
     return evaluateNative(binding, flagKey, fallback, context, details);
   }
   const { __VOID_TOKEN: token, __VOID_PROJECT_ID: projectId, __VOID_PROXY_URL: url } = env;
   if (
-    !(globalThis as { __VOID_FLAGSHIP_PROXY__?: true }).__VOID_FLAGSHIP_PROXY__ ||
+    !(globalThis as { __VOID_FLAGS_PROXY__?: true }).__VOID_FLAGS_PROXY__ ||
     typeof token !== 'string' ||
     typeof projectId !== 'string' ||
     typeof url !== 'string'
@@ -254,9 +254,9 @@ export function defineFlags<Defaults extends Record<string, unknown>>(
   defaults: Defaults & { [K in keyof Defaults]: Exclude<JsonDeclaration<Defaults[K]>, null> },
 ): Reader<NamedDefaults<Defaults>>;
 export function defineFlags(defaults: Record<string, unknown>) {
-  const values = new Map<string, FlagshipValue>();
+  const values = new Map<string, FlagValue>();
   for (const [key, value] of Object.entries(defaults)) {
-    if (!isFlagshipFlagKey(key) || !isFlagshipValue(value)) {
+    if (!isFlagKey(key) || !isFlagValue(value)) {
       throw new TypeError(
         'Flag declarations require a valid flag key and a boolean, string, finite number, JSON object, or array.',
       );

@@ -46,7 +46,7 @@ import {
   saveInstalledPlatformConnection,
 } from './platform-installer-resources.ts';
 import {
-  assertPlatformFlagshipSupported,
+  assertPlatformFlagsSupported,
   verifyRuntimeArtifacts,
 } from './platform-installer-runtime.ts';
 import {
@@ -248,7 +248,7 @@ export async function installPlatform(
     throw new Error('platform: This runtime does not support the installation’s app access setup.');
   }
   assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
-  assertPlatformFlagshipSupported(plan.deployment, runtime);
+  assertPlatformFlagsSupported(plan.deployment, runtime);
   assertPlatformSecurityAuditsSupported(plan.deployment, runtime);
   assertPlatformStorageSupported(plan.deployment, runtime);
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
@@ -430,7 +430,7 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<
       PlatformDatabaseLifecycleLock,
-      'assertWorkflowRollbackSafe' | 'assertFlagshipRollbackSafe'
+      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe'
     >,
   ) => {
     if (
@@ -438,10 +438,10 @@ export async function installPlatform(
       (state.manifest.flagship === 1 ||
         dependencies.databaseRollbackSource?.manifest.flagship === 1)
     ) {
-      if (!lock.assertFlagshipRollbackSafe) {
+      if (!lock.assertFlagsRollbackSafe) {
         throw new Error('platform: Cannot check feature flag resources in the platform database.');
       }
-      await lock.assertFlagshipRollbackSafe();
+      await lock.assertFlagsRollbackSafe();
     }
     if (
       runtime.managedWorkflows !== 1 &&

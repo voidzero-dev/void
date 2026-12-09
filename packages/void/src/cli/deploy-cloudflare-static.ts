@@ -405,7 +405,7 @@ export async function runCloudflareStaticDeploy(
   const flagshipAppId =
     (options.reuseExistingWorker || initialCloudflareLink) &&
     voidConfig.cloudflare?.flagship &&
-    analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings.needsFlagship
+    analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings.needsFlags
       ? requireFlagshipAppId(voidConfig.cloudflare)
       : undefined;
   const existingWorker = await prepareExistingCloudflareDeployWithAuth(

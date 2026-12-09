@@ -1226,7 +1226,7 @@ describe('Cloudflare activation diagnostics', () => {
 describe('direct Flagship preflight', () => {
   const binding = { binding: 'FLAGS', app_id: 'checkout-app', remote: true };
 
-  function flagshipProject(cloudflare: Record<string, unknown>): string {
+  function flagsProject(cloudflare: Record<string, unknown>): string {
     return makeProject({
       'package.json': '{"name":"flagship-site","dependencies":{"void":"*"}}',
       'void.config.ts':
@@ -1244,7 +1244,7 @@ describe('direct Flagship preflight', () => {
     { flagship: [binding, binding] },
     { flagship: [binding], services: [{ binding: 'FLAGS', service: 'another-worker' }] },
   ])('rejects absent or conflicting pins before account operations %j', async (config) => {
-    const root = flagshipProject(config);
+    const root = flagsProject(config);
     const { deps, trace } = harness();
     await expect(runCloudflareDeploy(root, {}, silentCliLog, deps)).rejects.toThrow(
       /Flagship|FLAGS/,
@@ -1255,7 +1255,7 @@ describe('direct Flagship preflight', () => {
   it.each(['checkout-app', 'different-app', undefined])(
     'verifies the app before writes or build (reply %s)',
     async (appId) => {
-      const root = flagshipProject({ flagship: [binding] });
+      const root = flagsProject({ flagship: [binding] });
       const { deps, trace } = harness();
       const defaultRunner = deps.runWrangler!;
       deps.runWrangler = (operation, options) => {

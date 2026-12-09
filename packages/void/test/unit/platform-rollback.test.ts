@@ -78,7 +78,7 @@ function installed(source: PlatformRuntime) {
 }
 
 describe('platform post-success rollback', () => {
-  it('rejects a runtime without Flagship when the installation advertises it', () => {
+  it('rejects a runtime without feature flag support when the installation advertises it', () => {
     const target = runtime({
       digest: 'a'.repeat(64),
       migrations: [firstMigration],

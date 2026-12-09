@@ -45,7 +45,7 @@ import {
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
-import { assertPlatformFlagshipSupported } from './platform-installer-runtime.ts';
+import { assertPlatformFlagsSupported } from './platform-installer-runtime.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   claimPlatformDatabase,
@@ -833,7 +833,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       createPlatformInstallPlan(client, planInput, existing, planOptions),
     );
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
-    assertPlatformFlagshipSupported(plan.deployment, runtime.manifest);
+    assertPlatformFlagsSupported(plan.deployment, runtime.manifest);
     assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
     assertPlatformStorageSupported(plan.deployment, runtime.manifest);
     const commandOptions = {

@@ -1,12 +1,12 @@
 import { isRecord } from './is-record.ts';
-import { FLAGSHIP_MANIFEST_VERSION } from './manifest-version.ts';
+import { FLAGS_MANIFEST_VERSION } from './manifest-version.ts';
 
-export const FLAGSHIP_BINDING = 'FLAGS';
+export const FLAGS_BINDING = 'FLAGS';
 
-export function isFlagshipWorkerManifest(manifest: unknown): boolean {
+export function isWorkerManifestWithFlags(manifest: unknown): boolean {
   return (
     isRecord(manifest) &&
-    manifest.version === FLAGSHIP_MANIFEST_VERSION &&
+    manifest.version === FLAGS_MANIFEST_VERSION &&
     manifest.type !== 'static' &&
     manifest.type !== 'spa' &&
     manifest.static === undefined &&
@@ -15,19 +15,19 @@ export function isFlagshipWorkerManifest(manifest: unknown): boolean {
   );
 }
 
-export function isFlagshipFlagKey(key: unknown): key is string {
+export function isFlagKey(key: unknown): key is string {
   return typeof key === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(key);
 }
 
-type FlagshipJson = FlagshipValue | null;
-export type FlagshipValue =
+type FlagJson = FlagValue | null;
+export type FlagValue =
   | boolean
   | string
   | number
-  | ReadonlyArray<FlagshipJson>
-  | { readonly [key: string]: FlagshipJson };
+  | ReadonlyArray<FlagJson>
+  | { readonly [key: string]: FlagJson };
 
-function isJsonValue(value: unknown, ancestors: Set<object>): boolean {
+function isPlainJsonValue(value: unknown, ancestors: Set<object>): value is FlagJson {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return true;
   }
@@ -42,6 +42,7 @@ function isJsonValue(value: unknown, ancestors: Set<object>): boolean {
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) {
     return false;
   }
+  // Inspect descriptors so validation doesn't invoke getters or custom toJSON methods.
   const fields = Object.getOwnPropertyDescriptors(value);
   if (typeof fields.toJSON?.value === 'function' || fields.toJSON?.get) {
     return false;
@@ -52,15 +53,15 @@ function isJsonValue(value: unknown, ancestors: Set<object>): boolean {
   }
   ancestors.add(value);
   const valid = entries.every(
-    ([, field]) => 'value' in field && isJsonValue(field.value, ancestors),
+    ([, field]) => 'value' in field && isPlainJsonValue(field.value, ancestors),
   );
   ancestors.delete(value);
   return valid;
 }
 
-export function isFlagshipValue(value: unknown): value is FlagshipValue {
+export function isFlagValue(value: unknown): value is FlagValue {
   try {
-    return value !== null && isJsonValue(value, new Set());
+    return value !== null && isPlainJsonValue(value, new Set());
   } catch {
     return false;
   }

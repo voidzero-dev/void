@@ -80,7 +80,7 @@ export default defineMiddleware(async (c, next) => {
   expect(existsSync(join(root, '.void/v3/ratelimit'))).toBe(false);
 });
 
-it('deploys prerendered flag fallbacks as a static site when Flagship is available', async () => {
+it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {
   const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);
   removeWranglerConfig(root);
@@ -111,7 +111,7 @@ export const loader = defineHandler(async () => ({
 }));
 `,
   );
-  const requireFlagshipSupport = vi.fn(async () => {});
+  const requireFlagsSupport = vi.fn(async () => {});
   const finalizeDeploy = vi.fn(async function* (
     _projectId: string,
     payload: ManifestOnlyDeployPayload,
@@ -132,14 +132,14 @@ export const loader = defineHandler(async () => ({
       needed: [],
       skipped: Object.keys(assets).length,
     }),
-    requireFlagshipSupport,
+    requireFlagsSupport,
     finalizeDeploy,
     getProjectSecurity: async () => null,
   } as unknown as PlatformClient;
 
   await runFullDeploy(root, { projectId: 'proj_static', slug: 'static' }, client, readConfig(root));
 
-  expect(requireFlagshipSupport).toHaveBeenCalledOnce();
+  expect(requireFlagsSupport).toHaveBeenCalledOnce();
   expect(finalizeDeploy).toHaveBeenCalledOnce();
   const [, payload] = finalizeDeploy.mock.calls[0];
   expect(payload.manifest).toMatchObject({ version: 3, type: 'static' });

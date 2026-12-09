@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
   BROWSER_MANIFEST_VERSION,
-  FLAGSHIP_MANIFEST_VERSION,
+  FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
@@ -410,9 +410,9 @@ function applyResourceBindings(
   if (bindings.needsAI) {
     manifest.bindings.ai = true;
   }
-  if (bindings.needsFlagship) {
+  if (bindings.needsFlags) {
     manifest.bindings.flagship = true;
-    requireManifestVersion(manifest, FLAGSHIP_MANIFEST_VERSION);
+    requireManifestVersion(manifest, FLAGS_MANIFEST_VERSION);
   }
 }
 

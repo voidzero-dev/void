@@ -1,4 +1,4 @@
-import type { FlagshipValue, R2LocationHint } from '@void/deploy-core';
+import type { FlagValue, R2LocationHint } from '@void/deploy-core';
 
 /** Typed provider operations shared by app deployment and platform installation. */
 type ConfigTarget = { configPath?: string };
@@ -23,7 +23,7 @@ export type CloudflareOperation =
       type: 'flagship.flag.set';
       appId: string;
       key: string;
-      value: FlagshipValue;
+      value: FlagValue;
       replaceDefinition?: boolean;
     } & ConfigTarget)
   | ({

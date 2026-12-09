@@ -100,7 +100,7 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   const bindingTypes = generateBindingTypes(
     config,
     analysis.workflows,
-    analysis.bindings.needsFlagship,
+    analysis.bindings.needsFlags,
   );
   if (bindingTypes) {
     writeGeneratedFile(outDir, 'bindings.d.ts', bindingTypes, written);

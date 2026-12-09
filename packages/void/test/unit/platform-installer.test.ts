@@ -6305,7 +6305,7 @@ describe('platform installer', () => {
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
-  it('checks retained Flagship state before a custom runtime removes support with Flagship off', async () => {
+  it('checks retained flag resources before removing runtime support with feature flags disabled', async () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
     const guard = vi.fn().mockRejectedValue(new Error('existing Flagship app'));
@@ -6313,7 +6313,7 @@ describe('platform installer', () => {
     await expect(
       installPlatform(upgradedPlan, secrets, upgraded.manifest, {
         acquireDatabaseLifecycleLock: async () =>
-          Object.assign(async () => {}, { assertFlagshipRollbackSafe: guard }),
+          Object.assign(async () => {}, { assertFlagsRollbackSafe: guard }),
         claimDatabase,
         client: upgradeClient,
         deployWorker,

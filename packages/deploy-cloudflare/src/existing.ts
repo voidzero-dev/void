@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { FLAGSHIP_BINDING, isRecord } from '@void/deploy-core';
+import { FLAGS_BINDING, isRecord } from '@void/deploy-core';
 import { parseRootWranglerConfig } from './config.ts';
 import { isCleanCommandExit, isWorkerNotFound } from './execute.ts';
 import type { CloudflareCommandRunner } from './execute.ts';
@@ -505,7 +505,7 @@ export function assertExistingCloudflareConfig(
   flagshipAppId?: string,
 ): void {
   if (flagshipAppId !== undefined) {
-    const matches = existing.bindings.filter((binding) => binding.name === FLAGSHIP_BINDING);
+    const matches = existing.bindings.filter((binding) => binding.name === FLAGS_BINDING);
     if (
       matches.length !== 1 ||
       matches[0].type !== 'flagship' ||
@@ -658,9 +658,7 @@ export function assertExistingCloudflareConfig(
       continue;
     }
     const mapping =
-      flagshipAppId !== undefined &&
-      binding.type === 'flagship' &&
-      binding.name === FLAGSHIP_BINDING
+      flagshipAppId !== undefined && binding.type === 'flagship' && binding.name === FLAGS_BINDING
         ? (['flagship', 'app_id', 'app_id'] as const)
         : supported[String(binding.type)];
     if (!mapping) {

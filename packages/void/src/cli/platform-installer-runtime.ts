@@ -16,7 +16,7 @@ export function loadPlatformRuntime(customRuntimeDirectory: string): PlatformRun
   return runtime;
 }
 
-export function assertPlatformFlagshipSupported(
+export function assertPlatformFlagsSupported(
   deployment: PlatformDeploymentManifest,
   runtime: PlatformRuntimeManifest,
 ): void {

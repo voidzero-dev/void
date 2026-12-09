@@ -39,7 +39,7 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
-const FLAGSHIP = { version: 8, bindings: { flagship: true } };
+const FLAGS_MANIFEST = { version: 8, bindings: { flagship: true } };
 const APP_ID = '12345678-1234-4123-8123-123456789abc';
 const BASE_CAPABILITIES = {
   ai: true,
@@ -52,7 +52,7 @@ const BASE_CAPABILITIES = {
   sandbox: true,
 };
 let env: TestEnv;
-const withFlagship = () => ({
+const withFlagsEnabled = () => ({
   ...env,
   PLATFORM_CAPABILITIES: JSON.stringify({ ...BASE_CAPABILITIES, flagship: true }),
 });
@@ -112,7 +112,7 @@ function deploy(
               ),
             },
     },
-    options.enabled === false ? env : withFlagship(),
+    options.enabled === false ? env : withFlagsEnabled(),
   );
 }
 
@@ -142,32 +142,32 @@ async function uploadedBindings(provider: ReturnType<typeof mockCfApi>) {
   return uploads;
 }
 
-describe('Flagship managed deploys', () => {
-  it('Flagship v8 advertises explicit readiness and rejects unset readiness, missing modules and reserved names', async () => {
+describe('managed feature flag deployments', () => {
+  it('manifest v8 advertises explicit readiness and rejects unset readiness, missing modules and reserved names', async () => {
     const test = await fixture();
     const provider = mockCfApi();
     const caps = await request('/capabilities', test.jwt, 'GET');
     expect(await caps.json()).toMatchObject({ flagship: false });
-    const on = await request('/capabilities', test.jwt, 'GET', undefined, withFlagship());
+    const on = await request('/capabilities', test.jwt, 'GET', undefined, withFlagsEnabled());
     expect(await on.json()).toMatchObject({ flagship: true });
     const oldCapabilities = await request('/capabilities', test.jwt, 'GET', undefined, {
       ...env,
       PLATFORM_CAPABILITIES: JSON.stringify(BASE_CAPABILITIES),
     });
     expect(await oldCapabilities.json()).toMatchObject({ flagship: false });
-    const off = await deploy(test, FLAGSHIP, { enabled: false });
+    const off = await deploy(test, FLAGS_MANIFEST, { enabled: false });
     expect(off.status).toBe(501);
     expect(await off.json()).toMatchObject({
       capability: 'flagship',
       message: 'This Void platform does not enable feature flags.',
     });
     const invalid = [
-      { manifest: FLAGSHIP, worker: '', message: /Worker/ },
-      { manifest: { ...FLAGSHIP, type: 'spa' }, message: /Worker/ },
-      { manifest: { ...FLAGSHIP, static: 'ssg' }, message: /Worker/ },
+      { manifest: FLAGS_MANIFEST, worker: '', message: /Worker/ },
+      { manifest: { ...FLAGS_MANIFEST, type: 'spa' }, message: /Worker/ },
+      { manifest: { ...FLAGS_MANIFEST, static: 'ssg' }, message: /Worker/ },
       {
         manifest: {
-          ...FLAGSHIP,
+          ...FLAGS_MANIFEST,
           durableObjects: {
             bindings: [{ bindingName: 'FLAGS', className: 'App', storage: 'sqlite' }],
           },
@@ -175,15 +175,18 @@ describe('Flagship managed deploys', () => {
         message: /FLAGS/,
       },
       {
-        manifest: { ...FLAGSHIP, websocket: { routes: [], classes: ['FLAGS'] } },
+        manifest: { ...FLAGS_MANIFEST, websocket: { routes: [], classes: ['FLAGS'] } },
         message: /FLAGS/,
       },
       {
-        manifest: { ...FLAGSHIP, bindings: { flagship: { app_id: APP_ID } } },
+        manifest: { ...FLAGS_MANIFEST, bindings: { flagship: { app_id: APP_ID } } },
         message: /flagship/,
       },
-      { manifest: { ...FLAGSHIP, bindings: { flagship: false } }, message: /flagship/ },
-      { manifest: { ...FLAGSHIP, bindings: { flagship: true, kv: ['FLAGS'] } }, message: /FLAGS/ },
+      { manifest: { ...FLAGS_MANIFEST, bindings: { flagship: false } }, message: /flagship/ },
+      {
+        manifest: { ...FLAGS_MANIFEST, bindings: { flagship: true, kv: ['FLAGS'] } },
+        message: /FLAGS/,
+      },
     ];
     for (const { manifest, worker, message } of invalid) {
       const response = await deploy(test, manifest, { worker });
@@ -194,7 +197,7 @@ describe('Flagship managed deploys', () => {
   });
 
   it.each([3, 4, 5, 6, 7])(
-    'Flagship legacy v%i deploy ignores the extra field and keeps bindings',
+    'a v%i deployment ignores the extra field and keeps bindings',
     async (version) => {
       const test = await fixture();
       const provider = mockCfApi();
@@ -231,17 +234,17 @@ describe('Flagship managed deploys', () => {
     },
   );
 
-  it('Flagship v8 rejects a stored FLAGS secret before provisioning', async () => {
+  it('manifest v8 rejects a stored FLAGS secret before provisioning', async () => {
     const test = await fixture();
     await createTestProjectSecret(env.db, env, test.project.id, 'FLAGS', 'stored');
     const provider = mockCfApi();
-    const res = await deploy(test, FLAGSHIP);
+    const res = await deploy(test, FLAGS_MANIFEST);
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('project secrets use binding names: FLAGS');
     expect(provider).not.toHaveBeenCalled();
   });
 
-  it('Flagship v8 adopts an app after an ambiguous create and saves the ID before upload', async () => {
+  it('a deployment adopts a Flagship app after an ambiguous create and saves the ID before upload', async () => {
     const test = await fixture();
     let created: { id: string; name: string } | undefined;
     const provider = mockFlagship(
@@ -270,11 +273,11 @@ describe('Flagship managed deploys', () => {
         },
       },
     );
-    const first = await deploy(test, FLAGSHIP);
+    const first = await deploy(test, FLAGS_MANIFEST);
     expect(await first.text()).toContain('lost create response');
     expect(await getProjectResources(env.db, test.project.id)).toEqual([]);
     for (const n of [1, 2]) {
-      const next = await deploy(test, FLAGSHIP, {
+      const next = await deploy(test, FLAGS_MANIFEST, {
         worker: `export default { fetch() { return new Response("${n}"); } }`,
       });
       expect(await next.text()).toContain('"event":"done"');
@@ -294,7 +297,7 @@ describe('Flagship managed deploys', () => {
   });
 });
 
-it('Flagship stops on duplicate exact app names across pages', async () => {
+it('rejects duplicate Flagship app names across pages', async () => {
   const test = await fixture();
   const name = test.project.id.replaceAll('_', '-') + '-flags';
   const provider = mockFlagship((url) =>
@@ -306,7 +309,7 @@ it('Flagship stops on duplicate exact app names across pages', async () => {
           result_info: { cursor: 'next' },
         }),
   );
-  const response = await deploy(test, FLAGSHIP);
+  const response = await deploy(test, FLAGS_MANIFEST);
   expect(await response.text()).toContain('Multiple Flagship apps');
   expect(await getProjectResources(env.db, test.project.id)).toEqual([]);
   expect(
@@ -393,7 +396,7 @@ it.each([false, true])(
   },
 );
 
-it('Flagship resolver alone distinguishes no app from unknown or unauthorized bindings', async () => {
+it('the flag resource resolver distinguishes no app from unknown or unauthorized bindings', async () => {
   const { project } = await fixture();
   const { project: other } = await fixture();
   const auth = await deriveProxyInternalAuth(env.JWT_SECRET, 'resolve-resource', project.id);
@@ -418,8 +421,8 @@ it('Flagship resolver alone distinguishes no app from unknown or unauthorized bi
   expect(await result.json()).toEqual({ cf_id: APP_ID });
 });
 
-describe('Flagship name and write authorization', () => {
-  it('refuses to update a provisioned flag when Flagship is disabled', async () => {
+describe('flag names and write authorization', () => {
+  it('refuses to update a provisioned flag when feature flags are disabled', async () => {
     const { project, jwt } = await fixture();
     await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
     const provider = mockCfApi();
@@ -432,11 +435,11 @@ describe('Flagship name and write authorization', () => {
   });
 
   it.each([false, true])(
-    'Flagship active deployment blocks FLAGS secret before storage and provider, provider refusal %s',
+    'a deployment using flags reserves the FLAGS secret before contacting the provider, provider refusal %s',
     async (refuses) => {
       const test = await fixture();
       const active = await createTestDeployment(env.db, test.project.id, 'live');
-      await updateDeploymentManifest(env.db, active.id, JSON.stringify(FLAGSHIP), null, null);
+      await updateDeploymentManifest(env.db, active.id, JSON.stringify(FLAGS_MANIFEST), null, null);
       const provider = mockCfApi({
         setWorkerSecret: () => (refuses ? cfError('binding exists', 400) : cfSuccess({})),
       });
@@ -459,20 +462,20 @@ describe('Flagship name and write authorization', () => {
     },
   );
 
-  it('Flagship set with configure access returns a missing-app response before provider work', async () => {
+  it('setting a flag with configure access reports a missing app before contacting the provider', async () => {
     const test = await fixture();
     const provider = mockCfApi();
     const path = `/projects/${test.project.id}/flags/probe`;
     const outsider = await createTestUser(env.db);
-    const denied = await request(path, outsider.jwt, 'PUT', { value: true }, withFlagship());
+    const denied = await request(path, outsider.jwt, 'PUT', { value: true }, withFlagsEnabled());
     expect(denied.status).toBe(403);
-    const missing = await request(path, test.jwt, 'PUT', { value: true }, withFlagship());
+    const missing = await request(path, test.jwt, 'PUT', { value: true }, withFlagsEnabled());
     expect(missing.status).toBe(404);
     expect(await missing.text()).toContain('Deploy a Worker that imports void/flags');
     expect(provider).not.toHaveBeenCalled();
   });
 
-  it('Flagship set writes only the stored project app after the deployment fence clears', async () => {
+  it('setting a flag updates only the stored project app after the deployment fence clears', async () => {
     const { project, jwt } = await fixture();
     await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
     const pending = await createTestDeployment(env.db, project.id, 'pending');
@@ -487,20 +490,20 @@ describe('Flagship name and write authorization', () => {
       return cfSuccess({ ...body, type: 'boolean' });
     });
 
-    const blocked = await request(path, jwt, 'PUT', { value: true }, withFlagship());
+    const blocked = await request(path, jwt, 'PUT', { value: true }, withFlagsEnabled());
     expect(blocked.status).toBe(409);
     expect(await blocked.json()).toMatchObject({ deployment: pending.id });
     expect(provider).not.toHaveBeenCalled();
 
     await updateDeploymentStatus(env.db, pending.id, 'failed');
-    expect((await request(path, jwt, 'PUT', { value: null }, withFlagship())).status).toBe(400);
+    expect((await request(path, jwt, 'PUT', { value: null }, withFlagsEnabled())).status).toBe(400);
     expect(provider).not.toHaveBeenCalled();
     const success = await request(
       path,
       jwt,
       'PUT',
       { value: true, appId: 'ignored-app' },
-      withFlagship(),
+      withFlagsEnabled(),
     );
     expect(success.status).toBe(200);
     expect(await success.json()).toEqual({ ok: true, key: 'probe', value: true });
@@ -531,7 +534,7 @@ describe('Flagship name and write authorization', () => {
       jwt,
       'PUT',
       { value },
-      withFlagship(),
+      withFlagsEnabled(),
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, key: 'layout', value });
@@ -559,7 +562,8 @@ describe('Flagship name and write authorization', () => {
       expect(body).toMatchObject({ enabled: false, variations: { light: 'light', v1: 'dark' } });
       return cfSuccess({ ...body, type: 'string' });
     });
-    const set = (body: Record<string, unknown>) => request(path, jwt, 'PUT', body, withFlagship());
+    const set = (body: Record<string, unknown>) =>
+      request(path, jwt, 'PUT', body, withFlagsEnabled());
     expect((await set({ value: 'dark', replaceDefinition: 'false' })).status).toBe(400);
     expect(provider).not.toHaveBeenCalled();
     const conflict = await set({ value: 'dark' });
@@ -570,7 +574,7 @@ describe('Flagship name and write authorization', () => {
     expect(provider).toHaveBeenCalledTimes(3);
   });
 
-  it('Flagship writes an existing flag with its targeting rules and metadata intact', async () => {
+  it('updating an existing flag preserves its targeting rules and metadata', async () => {
     const { project, jwt } = await fixture();
     await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
     const definition = {
@@ -602,7 +606,7 @@ describe('Flagship name and write authorization', () => {
       jwt,
       'PUT',
       { value: true },
-      withFlagship(),
+      withFlagsEnabled(),
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, key: 'probe', value: true });

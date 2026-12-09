@@ -30,7 +30,7 @@ describe(
       async () => {
         fixture = createIsolatedPlayground(ROOT, 'playground/nuxt');
         writeFileSync(
-          join(fixture.root, 'server/api/flagship.get.ts'),
+          join(fixture.root, 'server/api/flags.get.ts'),
           "import { defineFlags } from 'void/flags';\n" +
             'const flags = defineFlags({ checkout: false });\n' +
             "export default defineEventHandler(async () => ({ value: await flags.getBoolean('checkout') }));\n",
@@ -97,7 +97,7 @@ describe(
     });
 
     it('reads the declared Boolean fallback in Nuxt dev', async () => {
-      const response = await fetch(DEV_BASE + '/api/flagship');
+      const response = await fetch(DEV_BASE + '/api/flags');
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ value: false });
     });

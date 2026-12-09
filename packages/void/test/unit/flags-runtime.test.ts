@@ -43,7 +43,7 @@ describe('defineFlags', () => {
   it('uses native evaluation before the opted-in proxy', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    vi.stubGlobal('__VOID_FLAGSHIP_PROXY__', true);
+    vi.stubGlobal('__VOID_FLAGS_PROXY__', true);
     const getBooleanValue = vi.fn(async () => true);
     const flags = defineFlags({ checkout: false });
     const shared = { n: 1, nil: null };
@@ -92,7 +92,7 @@ describe('defineFlags', () => {
     const toJSON = vi.fn();
     const get = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    vi.stubGlobal('__VOID_FLAGSHIP_PROXY__', true);
+    vi.stubGlobal('__VOID_FLAGS_PROXY__', true);
     const flags = defineFlags({ checkout: true });
     const cycle: { next?: object } = {};
     cycle.next = cycle;
@@ -127,7 +127,7 @@ describe('native dev proxy evaluation', () => {
   const context = { id: 'test', device: { tags: [null, 'desktop'] } };
   const read = () => envContext.run(proxyEnv, () => flags.getBoolean('checkout', context));
 
-  beforeEach(() => vi.stubGlobal('__VOID_FLAGSHIP_PROXY__', true));
+  beforeEach(() => vi.stubGlobal('__VOID_FLAGS_PROXY__', true));
 
   it.each([false, null])('handles proxy value %s', async (value) => {
     const fetch = vi.fn(async () => Response.json({ value }));
@@ -155,7 +155,7 @@ describe('native dev proxy evaluation', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('falls back when the platform has Flagship disabled', async () => {
+  it('falls back when the platform has feature flags disabled', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -245,7 +245,7 @@ it('isolates mutable fallbacks across requests and reports missing bindings', as
 });
 
 it('preserves remote evaluation reasons, errors and type mismatches', async () => {
-  vi.stubGlobal('__VOID_FLAGSHIP_PROXY__', true);
+  vi.stubGlobal('__VOID_FLAGS_PROXY__', true);
   const flags = defineFlags({ mode: 'fallback', count: 5 });
   const fetch = vi
     .fn()

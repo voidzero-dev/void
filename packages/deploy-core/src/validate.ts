@@ -1,9 +1,9 @@
-import { FLAGSHIP_BINDING, isFlagshipWorkerManifest } from './flagship.ts';
+import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
-  FLAGSHIP_MANIFEST_VERSION,
+  FLAGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isSupportedManifestVersion,
@@ -709,11 +709,11 @@ export function validateManifestShape(manifest: unknown): string | null {
       classes.add(binding.className);
     }
   }
-  if (version === FLAGSHIP_MANIFEST_VERSION && bindings.flagship !== undefined) {
+  if (version === FLAGS_MANIFEST_VERSION && bindings.flagship !== undefined) {
     if (bindings.flagship !== true) {
       return 'invalid manifest shape: bindings.flagship must be true';
     }
-    if (!isFlagshipWorkerManifest(manifest)) {
+    if (!isWorkerManifestWithFlags(manifest)) {
       return 'invalid manifest shape: feature flags require a Worker deployment';
     }
     const names = otherBindingNames(manifest, bindings);
@@ -737,8 +737,8 @@ export function validateManifestShape(manifest: unknown): string | null {
         }
       }
     }
-    if (names.has(FLAGSHIP_BINDING)) {
-      return `invalid manifest shape: ${FLAGSHIP_BINDING} is reserved for feature flags`;
+    if (names.has(FLAGS_BINDING)) {
+      return `invalid manifest shape: ${FLAGS_BINDING} is reserved for feature flags`;
     }
   }
   return null;

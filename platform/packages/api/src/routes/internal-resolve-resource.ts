@@ -1,4 +1,4 @@
-import { FLAGSHIP_BINDING } from '@void/deploy-core';
+import { FLAGS_BINDING } from '@void/deploy-core';
 import { Hono } from 'hono';
 import { getResourceByBinding } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -31,7 +31,7 @@ app.post('/:projectId', async (context) => {
     return context.json({ error: 'type and binding required' }, 400);
   }
 
-  if (type === 'flagship' && binding !== FLAGSHIP_BINDING) {
+  if (type === 'flagship' && binding !== FLAGS_BINDING) {
     return context.json({ error: 'Feature flags require the FLAGS binding' }, 400);
   }
   const resource = await getResourceByBinding(context.get('db'), projectId, type, binding);

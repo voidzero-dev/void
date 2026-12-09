@@ -55,9 +55,9 @@ describe.each([2, 3])('SvelteKit %i compatibility', (major) => {
       }
     }
     rmSync(join(pg, 'wrangler.jsonc'), { force: true });
-    mkdirSync(join(pg, 'src/routes/flagship'));
+    mkdirSync(join(pg, 'src/routes/flags'));
     writeFileSync(
-      join(pg, 'src/routes/flagship/+server.ts'),
+      join(pg, 'src/routes/flags/+server.ts'),
       "import { defineFlags } from 'void/flags';\n" +
         'const flags = defineFlags({ checkout: false });\n' +
         "export const GET = async () => Response.json(await flags.getBoolean('checkout'));\n",
@@ -140,7 +140,7 @@ export function checkSchema() {
   });
 
   it('reads the declared Boolean fallback in Kit dev', async () => {
-    const response = await fetch(DEV_BASE + '/flagship');
+    const response = await fetch(DEV_BASE + '/flags');
     expect(response.status).toBe(200);
     expect(await response.json()).toBe(false);
   });

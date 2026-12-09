@@ -76,7 +76,7 @@ describe('playground/astro dev', () => {
   beforeAll(async () => {
     playground = createIsolatedPlayground(ROOT, PLAYGROUND);
     writeFileSync(
-      join(playground.root, 'src/pages/flagship.astro'),
+      join(playground.root, 'src/pages/flags.astro'),
       [
         '---',
         "import { defineFlags } from 'void/flags';",
@@ -118,7 +118,7 @@ describe('playground/astro dev', () => {
   });
 
   it('renders the declared Boolean fallback in Astro dev', async () => {
-    const response = await fetch(DEV_BASE + '/flagship');
+    const response = await fetch(DEV_BASE + '/flags');
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('checkout=false');
   });

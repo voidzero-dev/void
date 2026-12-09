@@ -1,9 +1,9 @@
 import {
-  FLAGSHIP_BINDING,
+  FLAGS_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
   isSandboxRegistryImage,
-  isFlagshipWorkerManifest,
+  isWorkerManifestWithFlags,
 } from '@void/deploy-core';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -656,8 +656,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
   }
   const hasWorkerFiles = workerFiles.length > 0;
-  const flagship = isFlagshipWorkerManifest(incomingManifest);
-  if (flagship) {
+  const usesFlags = isWorkerManifestWithFlags(incomingManifest);
+  if (usesFlags) {
     if (!hasWorkerFiles) {
       return context.json(
         { event: 'error', message: 'Feature flags require a Worker deployment.' },
@@ -773,7 +773,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       }
     | { receipt: string }
     | { canceling: string }
-    | { flagshipSecret: string }
+    | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
     | { cpuLimit: Readonly<{ requested: number; maximum: number }> };
   // Set only inside the admission transaction; read only after it commits.
@@ -793,11 +793,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
       }
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
-      if (flagship) {
+      if (usesFlags) {
         const secrets = await listProjectSecretNames(tx, projectId);
-        const collision = secrets.find(({ name }) => name === FLAGSHIP_BINDING);
+        const collision = secrets.find(({ name }) => name === FLAGS_BINDING);
         if (collision) {
-          return { flagshipSecret: collision.name } as const;
+          return { conflictingFlagSecret: collision.name } as const;
         }
       }
       const requestedCpuMs = incomingManifest.limits?.cpuMs;
@@ -1202,11 +1202,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   if (stagedInput && !workerInput && !('deployment' in precheckResult)) {
     await paginatedR2Delete(context.env.STATIC_ASSETS_R2, stagedInput.prefix).catch(() => {});
   }
-  if ('flagshipSecret' in precheckResult) {
+  if ('conflictingFlagSecret' in precheckResult) {
     return context.json(
       {
         event: 'error',
-        message: `project secrets use binding names: ${precheckResult.flagshipSecret}. Remove or rename these project secrets, then deploy again.`,
+        message: `project secrets use binding names: ${precheckResult.conflictingFlagSecret}. Remove or rename these project secrets, then deploy again.`,
       },
       400,
     );

@@ -99,8 +99,8 @@ export async function runFullDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
-  if (preBuildBindings.needsFlagship) {
-    await client.requireFlagshipSupport();
+  if (preBuildBindings.needsFlags) {
+    await client.requireFlagsSupport();
   }
 
   // Build in a child process to avoid Vite API side effects on bundle output.

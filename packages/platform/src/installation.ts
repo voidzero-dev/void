@@ -169,7 +169,7 @@ export type PlatformInstallationManifest = Readonly<{
   deployment: PlatformDeploymentManifest;
   /** Last durable deployment execution protocol activated by the installer. */
   deploymentExecution?: 1;
-  /** Flagship support in the last activated runtime, independent of operator readiness. */
+  /** Feature flag support in the last activated runtime, independent of operator readiness. */
   flagship?: 1;
   /** Workflow support in the last activated runtime. Unrecorded on earlier installations. */
   managedWorkflows?: 0 | 1;

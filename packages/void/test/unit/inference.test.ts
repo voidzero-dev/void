@@ -34,8 +34,8 @@ describe('inferBindingsFromSource', () => {
     'export { defineFlags } from "void/flags";',
     'await import("void/flags");',
     'const flags = require("void/flags");',
-  ])('infers Flagship from a runtime import: %s', (source) => {
-    expect(inferBindingsFromSource(source, 'flags.ts').needsFlagship).toBe(true);
+  ])('infers feature flags from a runtime import: %s', (source) => {
+    expect(inferBindingsFromSource(source, 'flags.ts').needsFlags).toBe(true);
   });
 
   it.each([
@@ -43,8 +43,8 @@ describe('inferBindingsFromSource', () => {
     'import type * as flags from "void/flags";',
     'const diagnostic = "void/flags requires Flagship";',
     'env.FLAGS.getBooleanValue("checkout", false);',
-  ])('ignores non-runtime Flagship references: %s', (source) => {
-    expect(inferBindingsFromSource(source, 'flags.ts').needsFlagship).toBeFalsy();
+  ])('ignores non-runtime references to void/flags: %s', (source) => {
+    expect(inferBindingsFromSource(source, 'flags.ts').needsFlags).toBeFalsy();
   });
 
   it.each([

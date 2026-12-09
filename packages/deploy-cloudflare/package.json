@@ -21,9 +21,9 @@
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
     },
-    "./flagship": {
-      "types": "./dist/flagship.d.mts",
-      "import": "./dist/flagship.mjs"
+    "./flags": {
+      "types": "./dist/flags.d.mts",
+      "import": "./dist/flags.mjs"
     }
   },
   "publishConfig": {

@@ -1,4 +1,4 @@
-import { FLAGSHIP_BINDING, isFlagshipFlagKey, isFlagshipValue, isRecord } from '@void/deploy-core';
+import { FLAGS_BINDING, isFlagKey, isFlagValue, isRecord } from '@void/deploy-core';
 import { Hono } from 'hono';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { resolveResource } from './resolve.ts';
@@ -15,7 +15,7 @@ flags.post('/evaluate', async (context) => {
     return context.json({ error: 'platform capability unavailable', capability: 'flagship' }, 501);
   }
   const { flagKey, context: attributes, details } = context.get('body');
-  if (!isFlagshipFlagKey(flagKey)) {
+  if (!isFlagKey(flagKey)) {
     return context.json({ error: 'A valid flag key is required.' }, 400);
   }
   const fallback = (errorCode: string, errorMessage?: string) =>
@@ -34,7 +34,7 @@ flags.post('/evaluate', async (context) => {
       env.JWT_SECRET,
       context.get('projectId'),
       'flagship',
-      FLAGSHIP_BINDING,
+      FLAGS_BINDING,
     );
     if (appId === null) {
       return fallback('FLAG_NOT_FOUND');
@@ -68,7 +68,7 @@ flags.post('/evaluate', async (context) => {
         typeof result.reason === 'string' &&
         Object.hasOwn(result, 'value')
       ) {
-        if (details === true && isFlagshipValue(result.value)) {
+        if (details === true && isFlagValue(result.value)) {
           return context.json({
             flagKey,
             value: result.value,

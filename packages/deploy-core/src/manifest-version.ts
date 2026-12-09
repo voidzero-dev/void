@@ -22,7 +22,7 @@ export const BROWSER_MANIFEST_VERSION = 6;
 export const WORKFLOWS_MANIFEST_VERSION = 7;
 
 /** The first version that provisions a Flagship binding. */
-export const FLAGSHIP_MANIFEST_VERSION = 8;
+export const FLAGS_MANIFEST_VERSION = 8;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);

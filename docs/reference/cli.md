@@ -55,7 +55,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void secret put <name=value>`                             | Set a production secret                                                       |
 | `void secret list`                                         | List production secrets                                                       |
 | `void secret sync <file>`                                  | Bulk upload secrets from dotenv file                                          |
-| `void flags set <key> <value> [--replace-definition]`      | Create a feature flag or change its live default                              |
+| `void flags set <key> <value>`                             | Create a feature flag or change its live default                              |
 | `void env check [--remote]`                                | Validate env.ts schema                                                        |
 | `void env types`                                           | Regenerate .void/env.d.ts from env.ts                                         |
 | `void auth login`                                          | Authenticate with the project’s saved destination, or choose one              |
@@ -86,7 +86,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void init`                                                | Set up a new or existing project, including coding agents                     |
 | `void migrate`                                             | Update project configuration                                                  |
 
-For `void flags set`, use a key with 1–64 letters, digits, underscores, or hyphens. Pass a string or JSON value. Run the command in the project directory to update its saved deployment destination. For an existing flag, `--replace-definition` allows adding a variation by replacing the full flag and can overwrite concurrent edits. [Feature flags](../guide/flags.md#roll-out-the-checkout)
+For `void flags set`, use a key with 1–64 letters, digits, underscores, or hyphens. Pass a string or JSON value. Run the command in the project directory to update its saved deployment destination. [Feature flags](../guide/flags.md#roll-out-the-checkout)
 
 For platform administration, see [plans and account limits](../guide/platform/administration/plans.md), [users and projects](./cli/platform-users.md), and [AI logging](./cli/platform-users.md#ai-gateway-logging).
 

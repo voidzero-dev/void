@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { canonicalJson, isFlagshipValue } from '@void/deploy-core';
-import type { FlagshipValue } from '@void/deploy-core';
+import { canonicalJson, isFlagValue } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -924,7 +924,7 @@ export class PlatformClient {
     }
   }
 
-  async requireFlagshipSupport(): Promise<void> {
+  async requireFlagsSupport(): Promise<void> {
     const response = await this.request(`${this.baseUrl}/capabilities`, {
       signal: AbortSignal.timeout(15_000),
     });
@@ -2052,7 +2052,7 @@ export class PlatformClient {
   async setFlag(
     projectId: string,
     key: string,
-    value: FlagshipValue,
+    value: FlagValue,
     replaceDefinition?: boolean,
   ): Promise<void> {
     const result = await this.json<{ ok?: boolean; key?: string; value?: unknown }>(
@@ -2063,7 +2063,7 @@ export class PlatformClient {
     if (
       result?.ok !== true ||
       result.key !== key ||
-      !isFlagshipValue(result.value) ||
+      !isFlagValue(result.value) ||
       canonicalJson(result.value) !== canonicalJson(value)
     ) {
       throw new Error('flags: The platform did not confirm the flag update.');
