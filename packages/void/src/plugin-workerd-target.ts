@@ -18,6 +18,7 @@ import { writeFileAtomic } from './shared/atomic-write.ts';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
+  findWorkerdServerEnvCompatibilityProblems,
   findWorkerdServerEnvKeyProblems,
   findWorkerdSharedDataProblems,
   unsupportedWorkerdFieldsMessage,
@@ -361,7 +362,8 @@ export function findWorkerdUnsupportedDevFields(dev: WorkerdDevWorkerConfig): Ar
 
 /**
  * The reasons a build for `target: "workerd"` will fail, in the sentences of the build's errors.
- * Pass the dev server's Worker config to include the fields that the build would refuse, and the
+ * Pass the dev server's Worker config to include the fields that the build would refuse, the
+ * compatibility settings with which the app could not read its server env values, and the
  * bindings that share data. `facts` and `dev.inferred` describe the files of a build.
  */
 export function findWorkerdBuildProblems(
@@ -374,7 +376,11 @@ export function findWorkerdBuildProblems(
     problems.push(unsupportedWorkerdFieldsMessage(fields));
   }
   if (dev) {
-    problems.push(...findWorkerdSharedDataProblems(builtWorkerConfig(dev)));
+    const built = builtWorkerConfig(dev);
+    problems.push(
+      ...findWorkerdServerEnvCompatibilityProblems(built, facts.serverEnvKeys),
+      ...findWorkerdSharedDataProblems(built),
+    );
   }
   return problems;
 }

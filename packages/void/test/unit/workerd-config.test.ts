@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
+  findWorkerdServerEnvCompatibilityProblems,
   findWorkerdServerEnvKeyProblems,
   findWorkerdSharedDataProblems,
   unsupportedWorkerdFieldsMessage,
@@ -568,6 +569,17 @@ describe('deriveWorkerdConfig', () => {
       ).toThrow(new Error(problems.join('\n')));
     });
 
+    it('fails on compatibility settings with which the app could not read a value', () => {
+      const old = { ...minimal, compatibility_date: '2024-04-02' };
+      const problems = findWorkerdServerEnvCompatibilityProblems(old, ['API_TOKEN']);
+      expect(problems).toHaveLength(1);
+      // For a secret that the config requires, and for a server key of env.ts.
+      expect(() => deriveWorkerdConfig({ ...old, secrets: { required: ['API_TOKEN'] } })).toThrow(
+        new Error(problems.join('\n')),
+      );
+      expect(() => deriveWorkerdConfig(old, ['LOG_LEVEL'])).toThrow(new Error(problems.join('\n')));
+    });
+
     it.each([
       ['a list', ['API_TOKEN'], 'secrets'],
       ['required names that are not text', { required: ['API_TOKEN', 1] }, 'secrets'],
@@ -686,6 +698,77 @@ describe('findWorkerdServerEnvKeyProblems', () => {
         `env: target: 'workerd' cannot tell the server values Other, OTHER apart. workerd reads each of them from the environment variable WORKERD_SECRET_OTHER.`,
       ],
     );
+  });
+});
+
+describe('findWorkerdServerEnvCompatibilityProblems', () => {
+  const keys = ['API_TOKEN', 'LOG_LEVEL'];
+  const find = (date: string, flags: Array<string>, values = keys) =>
+    findWorkerdServerEnvCompatibilityProblems(
+      { compatibility_date: date, compatibility_flags: flags },
+      values,
+    );
+
+  it.each<[string, Array<string>]>([
+    ['2024-04-03', []],
+    ['2026-03-24', ['nodejs_als']],
+    // A flag turns a setting on for an earlier date.
+    ['2024-04-02', ['nodejs_als', 'rpc']],
+    ['2024-03-26', ['rpc']],
+    ['2024-03-25', ['rpc', 'fetcher_no_get_put_delete']],
+  ])(
+    'finds nothing with the date %s and the flags %j, with which workerd passes a value',
+    (date, flags) => {
+      expect(find(date, flags)).toEqual([]);
+    },
+  );
+
+  it('names a flag that turns off what the Worker reads a value with', () => {
+    expect(find('2026-03-24', ['nodejs_als', 'no_rpc'])).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility flag "no_rpc". The Worker reads them from workerd with the RPC method get(), and the flag turns RPC off. Remove the flag from the compatibility flags in void.config.ts.`,
+    ]);
+    expect(find('2026-03-24', ['fetcher_has_get_put_delete'])).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility flag "fetcher_has_get_put_delete". The Worker reads them from workerd with the RPC method get(), and the flag puts a helper for HTTP requests in its place. Remove the flag from the compatibility flags in void.config.ts.`,
+    ]);
+  });
+
+  it('names a date before the Worker can read a value, with the flags that the date lacks', () => {
+    expect(find('2024-04-02', ['nodejs_als'])).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility date 2024-04-02. The Worker reads them from workerd with the RPC method get(), which needs a compatibility date of 2024-04-03 or later, or the compatibility flag "rpc". Set worker.compatibility_date in void.config.ts to 2024-04-03 or later.`,
+    ]);
+    // With RPC, a binding still has the older get() of its own.
+    expect(find('2024-03-25', ['rpc'])).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility date 2024-03-25. The Worker reads them from workerd with the RPC method get(), which needs a compatibility date of 2024-03-26 or later, or the compatibility flag "fetcher_no_get_put_delete". Set worker.compatibility_date in void.config.ts to 2024-03-26 or later.`,
+    ]);
+    expect(find('2024-03-25', [])).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility date 2024-03-25. The Worker reads them from workerd with the RPC method get(), which needs a compatibility date of 2024-04-03 or later, or the compatibility flags "rpc" and "fetcher_no_get_put_delete". Set worker.compatibility_date in void.config.ts to 2024-04-03 or later.`,
+    ]);
+  });
+
+  it('names every problem: each flag, then the date', () => {
+    const problems = find('2024-03-25', ['fetcher_has_get_put_delete', 'no_rpc']);
+    expect(problems.map((problem) => problem.slice(0, problem.indexOf('.')))).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility flag "no_rpc"`,
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility flag "fetcher_has_get_put_delete"`,
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility date 2024-03-25`,
+    ]);
+  });
+
+  it('finds nothing for an app without server env values, which has no binding to read', () => {
+    expect(find('2024-03-25', ['fetcher_has_get_put_delete', 'no_rpc'], [])).toEqual([]);
+  });
+
+  it('leaves a config to workerd that workerd does not start with', () => {
+    // Without a date, and with a flag and the flag that takes it back.
+    expect(findWorkerdServerEnvCompatibilityProblems({}, keys)).toEqual([]);
+    expect(
+      find('2024-03-25', [
+        'rpc',
+        'no_rpc',
+        'fetcher_no_get_put_delete',
+        'fetcher_has_get_put_delete',
+      ]),
+    ).toEqual([]);
   });
 });
 

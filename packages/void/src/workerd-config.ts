@@ -364,6 +364,74 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
 }
 
 /**
+ * The compatibility settings of workerd that must be on for the Worker to read a server env
+ * value, the one with the later date first. The Worker reads a value with the `get()` of its
+ * binding, an RPC method (`createServerEnvLoader`). A setting is on from the date `since`. The
+ * flag `on` turns it on for an earlier date, and the flag `off` turns it off for any date, with
+ * the effect `effect`.
+ */
+const SERVER_ENV_COMPATIBILITY = [
+  // RPC. Without it a binding has no `get()`: the Worker takes the binding for a value and leaves
+  // it in `env`, and the app reads it in place of the value, as the text `[object Object]`
+  // through a `string()` of `env.ts`, without an error.
+  { since: '2024-04-03', on: 'rpc', off: 'no_rpc', effect: 'turns RPC off' },
+  // No `get()` of the binding's own. Before this date a binding has one, a helper for HTTP
+  // requests, in place of the RPC method. It throws without a URL, so the Worker answers every
+  // request with 500.
+  {
+    since: '2024-03-26',
+    on: 'fetcher_no_get_put_delete',
+    off: 'fetcher_has_get_put_delete',
+    effect: 'puts a helper for HTTP requests in its place',
+  },
+] as const;
+
+/**
+ * Why the app could not read the server env values `keys` with the compatibility settings of
+ * `config`, one message each: for a flag that turns a setting of `SERVER_ENV_COMPATIBILITY`
+ * off, and for a date before such a setting is on. The second names every flag that the date
+ * lacks.
+ *
+ * A config without a date, or with a flag and the flag that takes it back, is left to workerd,
+ * which does not start with it. `vp dev` passes the values themselves, so it runs with the
+ * older `get()` and warns with these messages. Without RPC it does not start, because the
+ * Cloudflare plugin runs the modules of the Worker through RPC.
+ */
+export function findWorkerdServerEnvCompatibilityProblems(
+  config: Readonly<WorkerConfigFields>,
+  keys: ReadonlyArray<string>,
+): Array<string> {
+  if (keys.length === 0) {
+    return [];
+  }
+  const date = config.compatibility_date;
+  const flags = isStringArray(config.compatibility_flags) ? config.compatibility_flags : [];
+  const cannot = `env: target: 'workerd' cannot pass server values to the app with the compatibility`;
+  const reads = 'The Worker reads them from workerd with the RPC method get()';
+  // With the flag `on`, a setting is on whatever the date.
+  const open = SERVER_ENV_COMPATIBILITY.filter(({ on }) => !flags.includes(on));
+  const problems = open.flatMap(({ off, effect }) =>
+    flags.includes(off)
+      ? [
+          `${cannot} flag "${off}". ${reads}, and the flag ${effect}. Remove the flag from the compatibility flags in void.config.ts.`,
+        ]
+      : [],
+  );
+  if (typeof date === 'string') {
+    const late = open.filter(({ since }) => date < since);
+    if (late.length > 0) {
+      // From the later date, every setting is on.
+      const { since } = late[0];
+      const missing = list.format(late.map(({ on }) => `"${on}"`));
+      problems.push(
+        `${cannot} date ${date}. ${reads}, which needs a compatibility date of ${since} or later, or the compatibility ${late.length > 1 ? 'flags' : 'flag'} ${missing}. Set worker.compatibility_date in void.config.ts to ${since} or later.`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
  * Derive the config that standalone workerd reads from the `wrangler.json` a Cloudflare build
  * writes. The result belongs next to a `worker/` directory with the Worker modules and an
  * `assets/` directory with the static assets.
@@ -376,7 +444,8 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
  * KV namespace in which the Worker keeps them (`withPageCache`).
  *
  * Throws when the config has a field that would be lost: the error names every such field.
- * Throws too when workerd could not read a server env value, or when bindings share data.
+ * Throws too when workerd could not read a server env value, when the app could not read one
+ * with the compatibility settings of the config, or when bindings share data.
  */
 export function deriveWorkerdConfig(
   config: Readonly<WorkerConfigFields>,
@@ -406,6 +475,7 @@ export function deriveWorkerdConfig(
   const keys = workerdServerEnvKeys(config, serverEnvKeys).map(({ key }) => key);
   const problems = [
     ...findWorkerdServerEnvKeyProblems(keys),
+    ...findWorkerdServerEnvCompatibilityProblems(config, keys),
     ...findWorkerdSharedDataProblems(config),
   ];
   if (problems.length > 0) {

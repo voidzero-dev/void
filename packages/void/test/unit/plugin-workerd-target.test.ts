@@ -687,6 +687,23 @@ describe('findWorkerdBuildProblems', () => {
     ]);
   });
 
+  it('names compatibility settings with which the app could not read its server env values', () => {
+    // The dev server runs with them, since it passes the values themselves.
+    const helpers = dev({
+      ...devConfig,
+      compatibility_flags: ['nodejs_als', 'fetcher_has_get_put_delete'],
+    });
+    const problems = findWorkerdBuildProblems(
+      { ...supported, serverEnvKeys: ['API_TOKEN'] },
+      helpers,
+    );
+    expect(problems.map((problem) => problem.slice(0, problem.indexOf('.')))).toEqual([
+      `env: target: 'workerd' cannot pass server values to the app with the compatibility flag "fetcher_has_get_put_delete"`,
+    ]);
+    // An app without server env values has no binding to read.
+    expect(findWorkerdBuildProblems(supported, helpers)).toEqual([]);
+  });
+
   it('names the features alone without a Worker config', () => {
     expect(findWorkerdBuildProblems({ ...supported, framework: 'tanstack-start' })).toEqual(
       findWorkerdUnsupportedFeatures({ ...supported, framework: 'tanstack-start' }),
