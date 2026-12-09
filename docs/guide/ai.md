@@ -17,7 +17,9 @@ npm run dev
 ```
 
 When the app imports `void/ai`, Void enables a remote Workers AI binding during
-development and preview. Requests use your Cloudflare account and its allowance;
+development and preview.
+The binding isn't available during a build, including prerendering, so call `ai` at request time.
+Requests use your Cloudflare account and its allowance;
 Workers AI has no local simulator. Development and preview use the same
 Cloudflare login as `void connect`; sign in with `void cloudflare login`. A
 `CLOUDFLARE_API_TOKEN` takes precedence; use one in an automated environment.

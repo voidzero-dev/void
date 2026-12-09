@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import {
   getRootConfigPath,
@@ -33,6 +34,8 @@ import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
+
+const buildRoot = new AsyncLocalStorage<string>();
 
 function isInside(directory: string, path: string): boolean {
   const child = relative(directory, path);
@@ -117,6 +120,7 @@ export function cloudflare(options: {
   inspectorPort?: PluginConfig['inspectorPort'];
   d1BindingName?: string;
   persistState?: PluginConfig['persistState'];
+  remoteBindings?: boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   finalizeAssets?: (clientDir: string, environment: BuildEnvironment | undefined) => void;
@@ -130,6 +134,28 @@ export function cloudflare(options: {
   let localQueueWarnings: Array<string> | undefined;
   const previewIdsByWorker = new Map<string, D1PreviewIds>();
   let serving = false;
+  let remoteBindings: boolean | undefined;
+  // A build preview turns remote bindings off by default; name the bindings set to `remote: true`.
+  async function warnLocalRemoteBindings(directory: string) {
+    if (options.remoteBindings !== undefined || remoteBindings !== false) {
+      return;
+    }
+    const { workers } = await readBuildOutput(directory);
+    const names = new Set(
+      Object.values(workers)
+        .flatMap(({ config }) => Object.entries(config.env ?? {}))
+        .filter(
+          ([, binding]) =>
+            'dev' in binding && binding.dev && 'remote' in binding.dev && binding.dev.remote,
+        )
+        .map(([name]) => name),
+    );
+    if (names.size) {
+      voidWarn(
+        `Prerendering uses local data for bindings with \`remote: true\`: ${[...names].join(', ')}. Builds don't connect to deployed resources.`,
+      );
+    }
+  }
   function configureD1(worker: typeof native.worker, settings: WorkerConfig) {
     const ids: D1PreviewIds = [];
     for (const { binding, preview_database_id } of configuredD1Databases(settings, root, {
@@ -153,8 +179,16 @@ export function cloudflare(options: {
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
+    async buildApp() {
+      // Vite awaits Cloudflare's pre-build hook first. Entering its build continuation here
+      // keeps prerender previews scoped to this build, even if a later plugin throws.
+      buildRoot.enterWith(root);
+    },
     config(_userConfig, environment) {
       serving = environment.command === 'serve';
+      const building =
+        environment.command === 'build' || (environment.isPreview && buildRoot.getStore() === root);
+      remoteBindings = options.remoteBindings ?? (building ? false : undefined);
       previewIdsByWorker.clear();
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
@@ -381,6 +415,9 @@ export function cloudflare(options: {
         cloudflareV2({
           inspectorPort: options.inspectorPort,
           persistState: options.persistState,
+          get remoteBindings() {
+            return remoteBindings;
+          },
           viteEnvironment: options.viteEnvironment,
           auxiliaryWorkers: nativeAuxiliaryWorkers(
             options.auxiliaryWorkers,
@@ -413,6 +450,7 @@ export function cloudflare(options: {
       root,
       d1BindingName,
       options.localQueueProducers,
+      warnLocalRemoteBindings,
     ),
     output,
   ]);
