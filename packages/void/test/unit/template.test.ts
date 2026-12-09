@@ -18,12 +18,17 @@ describe.each(['react', 'vue', 'svelte', 'solid'] as const)('%s starter toolchai
     if (toolchain === 'vite-plus') {
       expect(template.devDependencies['@cloudflare/oxlint-config']).toBe('^0.2.0');
       expect(config).toContain('from "@cloudflare/oxlint-config/vite-plus"');
+      expect(template.scripts).toMatchObject({ check: 'vp check', lint: 'vp lint', fmt: 'vp fmt' });
+      expect(config).toContain('options: { typeAware: true, typeCheck: true }');
       expect(config).toContain('extends: [cloudflare]');
       expect(config).toContain('env: cloudflare.env');
       expect(config).toContain('...cloudflare.ignorePatterns');
       expect(config).toContain('"**/.void/**"');
     } else {
       expect(template.devDependencies['@cloudflare/oxlint-config']).toBeUndefined();
+      expect(template.scripts).not.toHaveProperty('check');
+      expect(template.scripts).not.toHaveProperty('lint');
+      expect(template.scripts).not.toHaveProperty('fmt');
       expect(config).not.toContain('lint:');
       expect(config).not.toContain('@cloudflare/oxlint-config');
     }

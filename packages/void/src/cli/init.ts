@@ -64,6 +64,7 @@ import {
   SCAFFOLD_GITIGNORE_LINES,
   SCAFFOLD_SVELTE_CONFIG,
   SCAFFOLD_TOOLCHAIN_OPTIONS,
+  SCAFFOLD_VITE_PLUS_SCRIPTS,
 } from './template.ts';
 import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from './template.ts';
 import { patchViteConfigWithVoidPlugin } from './vite-config-patch.ts';
@@ -279,6 +280,9 @@ const EMPTY_PROJECT_ALLOWED_SCRIPTS = {
   dev: new Set(['vite', 'vp dev']),
   build: new Set(['vite build', 'vp build']),
   preview: new Set(['vite preview', 'vp preview']),
+  check: new Set(['vp check']),
+  lint: new Set(['vp lint']),
+  fmt: new Set(['vp fmt']),
   postinstall: new Set(['void prepare']),
 } satisfies Record<string, Set<string> | undefined>;
 const EMPTY_PROJECT_STARTER_SCRIPT_COMMANDS = new Set(
@@ -2099,6 +2103,24 @@ export async function installProjectDependencies(
   return result.durationMs;
 }
 
+/**
+ * Format a new Vite+ starter so its `check` script passes before the first edit.
+ * Init's generators do not match the formatter's output. A failure is not
+ * reported: `vp check` names the files and the fix.
+ */
+function formatVitePlusStarter(root: string): void {
+  if (asRecord(readPackageJson(root)?.scripts)?.fmt !== SCAFFOLD_VITE_PLUS_SCRIPTS.fmt) {
+    return;
+  }
+  try {
+    const require = createRequire(join(root, 'package.json'));
+    const vp = join(dirname(require.resolve('vite-plus/package.json')), 'bin/vp');
+    spawnSync(process.execPath, [vp, 'fmt'], { cwd: root, stdio: 'ignore', timeout: 30_000 });
+  } catch {
+    // Vite+ is not installed.
+  }
+}
+
 /** Generate the first migration for the schema that a starter or the demo created. */
 export async function generateStarterMigration(
   root: string,
@@ -2179,6 +2201,12 @@ function scaffoldPagesApp(
     const existing = scripts[name];
     if (typeof existing !== 'string' || isStarterScriptCommand(existing)) {
       scripts[name] = command;
+    }
+  }
+  // A starter left from the other toolchain: plain Vite has no `vp` to run.
+  for (const [name, command] of Object.entries(SCAFFOLD_VITE_PLUS_SCRIPTS)) {
+    if (!(name in template.scripts) && scripts[name] === command) {
+      delete scripts[name];
     }
   }
 
@@ -3079,6 +3107,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     report.done('Generated the initial database migration');
   }
   report.unfinished = undefined;
+  // Last, so the formatter also covers the generated migration.
+  if (didScaffoldStarter && !workspaceSubpackageSkip && initArgs?.install !== false) {
+    formatVitePlusStarter(root);
+  }
 
   if (!targeted && deploymentPlatform === 'void') {
     const linked = await maybeSetupDeployProject(root);
