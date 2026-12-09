@@ -112,4 +112,51 @@ describe.skipIf(process.platform === 'win32')('platform/scripts/test/* smoke che
     expect(runInstall(['--zone', 'example.com'])).not.toContain('--workers-dev');
     expect(runInstall(['--dedicated-zone'])).not.toContain('--workers-dev');
   });
+
+  it('deploy.sh pins VOID_API_URL to $INSTALL instead of inheriting an unrelated shell VOID_API_URL', () => {
+    const sandbox = mkdtempSync(join(tmpdir(), 'void-scripts-deploy-'));
+    tempDirs.push(sandbox);
+    const sandboxScripts = join(sandbox, 'platform', 'scripts', 'test');
+    mkdirSync(sandboxScripts, { recursive: true });
+    cpSync(scriptsDir, sandboxScripts, { recursive: true });
+    mkdirSync(join(sandbox, 'playground', 'demo-app'), { recursive: true });
+    mkdirSync(join(sandbox, 'packages', 'void', 'dist', 'cli'), { recursive: true });
+    mkdirSync(join(sandbox, 'packages', 'platform', 'dist', 'runtime'), { recursive: true });
+    const logPath = join(sandbox, 'invocations.jsonl');
+    writeFileSync(
+      join(sandbox, 'packages', 'void', 'dist', 'cli', 'cli.mjs'),
+      `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv: process.argv.slice(2), apiUrl: process.env.VOID_API_URL ?? null }) + '\\n');\n`,
+    );
+
+    execFileSync('bash', [join(sandboxScripts, 'deploy.sh'), 'demo-app', 'demo-proj'], {
+      cwd: sandbox,
+      env: {
+        PATH: process.env.PATH,
+        HOME: sandbox,
+        VOID_TEST_ENV: '1',
+        ROOT: sandbox,
+        RUNTIME: join(sandbox, 'packages', 'platform', 'dist', 'runtime'),
+        INSTALL: 'target-install',
+        API: 'https://api-target.example.com',
+        VOID_API_URL: 'https://wrong-platform.example.com',
+        VOID_PLATFORM_REGISTRY_DIR: join(sandbox, 'empty-registry'),
+      },
+      stdio: 'pipe',
+    });
+
+    const invocations = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { argv: Array<string>; apiUrl: string | null });
+    expect(invocations).toEqual([
+      {
+        argv: ['deploy', '--platform', 'void', '--project', 'demo-proj'],
+        apiUrl: 'https://api-target.example.com',
+      },
+      {
+        argv: ['project', 'status', '--project', 'demo-proj'],
+        apiUrl: 'https://api-target.example.com',
+      },
+    ]);
+  });
 });

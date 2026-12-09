@@ -52,13 +52,21 @@ if [[ $# -ge 1 && "${1}" != -* ]]; then
   shift
 fi
 
-echo "==> Deploying ${APP_DIR} to project ${PROJECT} (platform: ${INSTALL})"
+API_URL="$(resolve_install_api_url || true)"
+if [[ -z "$API_URL" ]]; then
+  echo "error: Could not determine API URL for ${INSTALL}. Set API='https://...' or run platform/scripts/test/connect.sh first." >&2
+  exit 1
+fi
+
+echo "==> Deploying ${APP_DIR} to project ${PROJECT} (platform: ${INSTALL}, api: ${API_URL})"
 cd "$APP_DIR"
+# Pin VOID_API_URL to $INSTALL's resolved origin so an inherited VOID_API_URL,
+# another active connection, or a stale .void/project.json cannot redirect the deploy.
 if [[ $# -gt 0 ]]; then
-  void-branch deploy --platform void --project "$PROJECT" "$@"
+  VOID_API_URL="$API_URL" void-branch deploy --platform void --project "$PROJECT" "$@"
 else
-  void-branch deploy --platform void --project "$PROJECT"
+  VOID_API_URL="$API_URL" void-branch deploy --platform void --project "$PROJECT"
 fi
 
 echo "==> Checking project status: ${PROJECT}"
-void-branch project status --project "$PROJECT"
+VOID_API_URL="$API_URL" void-branch project status --project "$PROJECT"
