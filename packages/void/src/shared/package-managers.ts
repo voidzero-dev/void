@@ -1,7 +1,8 @@
 /**
  * Every package manager Void supports, and what Void needs to know about each.
- * To support another one, add an entry to `packageManagers`; detection, `void
- * init` and `void deploy` read this table instead of naming managers.
+ * To support another one, add its name to `packageManagerNames` and an entry to
+ * `packageManagers`; detection, `void init` and `void deploy` read this table
+ * instead of naming managers.
  *
  * Features that exist for one manager only (pnpm's `allowBuilds`, Yarn PnP)
  * live with the code that implements them.
@@ -27,7 +28,7 @@ type ViteOverrideContext = {
   editYaml: (name: string, edit: (document: Document) => void) => void;
 };
 
-type PackageManagerDefinition = {
+export type PackageManagerDefinition = {
   /** Lockfiles it writes. Any of them marks a directory as an install root. */
   lockfiles: ReadonlyArray<string>;
   /** A file that marks a workspace root as this manager's, before a lockfile exists. */
@@ -50,7 +51,11 @@ type PackageManagerDefinition = {
  * In detection order: when a directory has markers for several managers, the
  * first one listed here wins.
  */
-export const packageManagers = {
+export const packageManagerNames = ['pnpm', 'yarn', 'bun', 'npm'] as const;
+
+export type PackageManager = (typeof packageManagerNames)[number];
+
+export const packageManagers: Record<PackageManager, PackageManagerDefinition> = {
   pnpm: {
     lockfiles: ['pnpm-lock.yaml'],
     workspaceFile: 'pnpm-workspace.yaml',
@@ -136,11 +141,7 @@ export const packageManagers = {
       pkg.overrides = { ...(pkg.overrides as JsonObject | undefined), vite: '$vite' };
     },
   },
-} satisfies Record<string, PackageManagerDefinition>;
-
-export type PackageManager = keyof typeof packageManagers;
-
-export const packageManagerNames = Object.keys(packageManagers) as Array<PackageManager>;
+};
 
 /** The manager a project uses when nothing says otherwise. */
 export const DEFAULT_PACKAGE_MANAGER: PackageManager = 'npm';
