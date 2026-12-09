@@ -8,7 +8,7 @@ import type { VoidConfig } from './config.ts';
 import { voidLog, setShowTimestamp } from './log.ts';
 import { assertNoPrerenderFailures, cleanPrerenderedRoutes } from './prerender-render.ts';
 import { prerenderPages, prerenderPagesNode } from './prerender.ts';
-import { resolveRemoteMode } from './shared/env.ts';
+import { CLOUDFLARE_DEPLOY_BUILD_ENV, resolveRemoteMode } from './shared/env.ts';
 import { PRERENDER_ROUTES_DIR } from './shared/prerender-routes.ts';
 
 /**
@@ -69,6 +69,7 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
         remoteMode,
         renderPages,
         renderRoutes,
+        browserPhase: process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1' ? 'deploy' : 'build',
       });
     }
 

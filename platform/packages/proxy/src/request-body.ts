@@ -23,6 +23,7 @@ export function requestBodyMaxBytes(path: string): number {
     case '/ai/run':
     case '/ai/provider':
     case '/ai/toMarkdown':
+    case '/browser/quick-action':
     case '/kv/put':
     case '/r2/put':
     case '/r2/put-conditional':

@@ -481,6 +481,17 @@
       },
       "additionalProperties": false
     },
+    "browser": {
+      "type": "object",
+      "description": "Where Browser Run calls made while prerendering run.",
+      "properties": {
+        "remote": {
+          "enum": ["build", "deploy", "never"],
+          "description": "\"build\" (default) uses remote Browser Run for linked builds and deploys, \"deploy\" only for void deploy, and \"never\" always uses local Chromium."
+        }
+      },
+      "additionalProperties": false
+    },
     "email": {
       "type": "object",
       "description": "Email configuration for void/email.",

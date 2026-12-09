@@ -1532,6 +1532,69 @@ it('reaches the native Worker build for VitePress with a configured Void backend
 });
 
 it.each([
+  { image: true, remote: undefined },
+  { image: true, remote: 'never' },
+  { image: false, remote: undefined },
+])(
+  'gives the build a Browser Run bridge, not the Cloudflare token (%j)',
+  async ({ image, remote }) => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
+      'void.config.ts': `export default {
+        cloudflare: { name: 'site', account_id: 'personal' },
+        ${remote ? `browser: { remote: '${remote}' },` : ''}
+      };`,
+      'vite.config.ts': `import { voidPlugin } from 'void';
+        export default { plugins: [voidPlugin()] };`,
+      'routes/card.ts': image
+        ? `import { ImageResponse } from 'void/image';
+          export const prerender = true;
+          export const GET = () => new ImageResponse('<p>card</p>', { width: 10, height: 10 });`
+        : 'export const GET = () => "card";',
+    });
+    const runWrangler: DeployWranglerRun = operationFixture((args) => {
+      if (args[0] === 'whoami') {
+        return { ...cleanExit, stdout: '{"loggedIn":true,"accounts":[]}' };
+      }
+      if (args[0] === 'auth' && args[1] === 'token') {
+        return { ...cleanExit, stdout: JSON.stringify({ type: 'oauth', token: 'cf-secret' }) };
+      }
+      return cleanExit;
+    });
+    let bridge: string | undefined;
+    const runBuild = vi.fn(async (env: NodeJS.ProcessEnv) => {
+      bridge = env.VOID_CLOUDFLARE_BROWSER_BRIDGE;
+      expect(Object.values(env)).not.toContain('cf-secret');
+      // The bridge answers while the build runs.
+      if (bridge) {
+        const { apiBaseUrl } = JSON.parse(bridge) as { apiBaseUrl: string };
+        expect((await fetch(`${apiBaseUrl}/`, { method: 'POST' })).status).toBe(404);
+      }
+      throw new Error('Reached the Worker build');
+    });
+    const { deps } = harness({ runBuild, runWrangler });
+    const output = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(output).toHaveBeenCalledWith('deploy: build failed — Reached the Worker build');
+    } finally {
+      output.mockRestore();
+    }
+    if (image && !remote) {
+      expect(JSON.parse(bridge!)).toEqual({
+        apiBaseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+        accountId: 'personal',
+        token: expect.not.stringContaining('cf-secret'),
+      });
+    } else {
+      expect(bridge).toBeUndefined();
+    }
+  },
+);
+
+it.each([
   { appType: undefined, native: true },
   { appType: 'void', native: true },
   { appType: undefined, native: false },

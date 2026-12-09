@@ -7,7 +7,7 @@ import { dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
 import { getApiUrl, getProxyUrl, getToken } from './cli/auth.ts';
 import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
-import { readProjectIdField } from './cli/project.ts';
+import { readDeploymentPlatform, readProjectIdField } from './cli/project.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import { readConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
@@ -194,11 +194,14 @@ type PrerenderMiniflareOptions = Pick<
   compatibilityDate: string;
   compatibilityFlags: Array<string>;
   bindings: PrerenderBindings;
-  serviceBindings?: Record<string, (request: Request) => Response>;
+  serviceBindings?: Record<
+    string,
+    ((request: Request) => Response | Promise<Response>) | { name: string; entrypoint: string }
+  >;
   resourcePersistencePath?: string;
 };
 
-async function createCloudflarePrerenderRunner(options: {
+type PrerenderRunnerOptions = {
   root: string;
   workerDir: string;
   persistDir: string;
@@ -206,7 +209,11 @@ async function createCloudflarePrerenderRunner(options: {
   remoteMode?: boolean;
   projectId?: string;
   voidToken?: string;
-}) {
+  /** Renders images with remote Browser Run when the project's browser policy allows it. */
+  browserPhase?: 'build' | 'deploy';
+};
+
+async function createCloudflarePrerenderRunner(options: PrerenderRunnerOptions) {
   const { root, workerDir, persistDir, clientDir, remoteMode } = options;
 
   const wranglerPath = join(workerDir, 'wrangler.json');
@@ -215,6 +222,8 @@ async function createCloudflarePrerenderRunner(options: {
   }
   const wranglerConfig = JSON.parse(readFileSync(wranglerPath, 'utf8')) as {
     main?: string;
+    account_id?: string;
+    compliance_region?: string;
     vars?: Record<string, unknown>;
     assets?: { binding?: string };
     d1_databases?: Array<{ binding: string; database_id: string }>;
@@ -223,7 +232,8 @@ async function createCloudflarePrerenderRunner(options: {
     browser?: { binding?: string };
     ratelimits?: Array<{ name: string }>;
   };
-  const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
+  const voidConfig = readConfig(root);
+  const wranglerCompat = ensureWranglerCompat(root, voidConfig, workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
 
   // Resolve Void projectId via a three-level chain:
@@ -274,7 +284,11 @@ async function createCloudflarePrerenderRunner(options: {
       dispatchFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
       dispose(): Promise<void>;
     };
-    convertV4MiniflareOptions: (options: PrerenderMiniflareOptions) => Record<string, unknown>;
+    convertV4MiniflareOptions: (
+      options:
+        | PrerenderMiniflareOptions
+        | { workers: Array<object>; resourcePersistencePath?: string },
+    ) => Record<string, unknown>;
   };
 
   const mfOptions: PrerenderMiniflareOptions = {
@@ -335,10 +349,38 @@ async function createCloudflarePrerenderRunner(options: {
     mfOptions.unsafeBindings = rateLimits.map(({ name }) => ({ name, ...bindingOptions }));
   }
 
-  // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.
+  // Remote Browser Run matches production fonts and layout. Otherwise local
+  // Chromium, as in `vp dev` and `vp preview`.
   const browserBinding = wranglerConfig.browser?.binding;
+  const browserShim =
+    typeof browserBinding === 'string' && options.browserPhase
+      ? await (
+          await import('./prerender-browser.ts')
+        ).createBrowserRunShim({
+          root,
+          phase: options.browserPhase,
+          config: voidConfig,
+          platform: options.voidToken ? 'void' : readDeploymentPlatform(root),
+          accountId: wranglerConfig.account_id,
+          complianceRegion: wranglerConfig.compliance_region,
+          voidPlatform:
+            voidToken && voidProjectId && voidProxyUrl
+              ? { proxyUrl: voidProxyUrl, projectId: voidProjectId, token: voidToken }
+              : undefined,
+          modulesRoot: workerDir,
+          compatibilityDate: wranglerCompat.compatibilityDate,
+          cacheDir: join(persistDir, 'cache', 'browser-run'),
+        })
+      : undefined;
   if (typeof browserBinding === 'string') {
-    mfOptions.browserRendering = { binding: browserBinding };
+    if (browserShim) {
+      mfOptions.serviceBindings = {
+        ...mfOptions.serviceBindings,
+        [browserBinding]: browserShim.binding,
+      };
+    } else {
+      mfOptions.browserRendering = { binding: browserBinding };
+    }
   }
 
   // One persistence root for every local resource: miniflare 5 replaced the
@@ -354,7 +396,14 @@ async function createCloudflarePrerenderRunner(options: {
     mfOptions.resourcePersistencePath = join(persistDir, 'v3');
   }
 
-  const mf = new Miniflare(convertV4MiniflareOptions(mfOptions));
+  const { resourcePersistencePath, ...appWorker } = mfOptions;
+  const mf = new Miniflare(
+    convertV4MiniflareOptions(
+      browserShim
+        ? { workers: [appWorker, browserShim.worker], resourcePersistencePath }
+        : mfOptions,
+    ),
+  );
 
   return {
     discover(scope = ''): Promise<Response> {
@@ -384,15 +433,9 @@ async function createCloudflarePrerenderRunner(options: {
   };
 }
 
-export async function collectPrerenderPaths(options: {
-  root: string;
-  workerDir: string;
-  persistDir: string;
-  clientDir?: string;
-  remoteMode?: boolean;
-  projectId?: string;
-  voidToken?: string;
-}): Promise<Array<string>> {
+export async function collectPrerenderPaths(
+  options: Omit<PrerenderRunnerOptions, 'browserPhase'>,
+): Promise<Array<string>> {
   const runner = await createCloudflarePrerenderRunner(options);
   try {
     return await readPrerenderPathsResponse(await runner.discover());
@@ -416,15 +459,7 @@ function ensureStatic404(clientDir: string): void {
  * fetches each page, writing HTML responses to `clientDir`.
  */
 export async function prerenderPages(
-  options: PrerenderOutputOptions & {
-    root: string;
-    workerDir: string;
-    clientDir: string;
-    persistDir: string;
-    remoteMode?: boolean;
-    projectId?: string;
-    voidToken?: string;
-  },
+  options: PrerenderOutputOptions & PrerenderRunnerOptions & { clientDir: string },
 ): Promise<PrerenderRunResult> {
   const runner = await createCloudflarePrerenderRunner(options);
   try {

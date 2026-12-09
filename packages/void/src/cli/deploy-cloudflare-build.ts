@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, lstatSync } from 'node:fs';
 import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
 import {
@@ -12,6 +12,12 @@ import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import {
+  BROWSER_RUN_UNAVAILABLE,
+  CLOUDFLARE_BROWSER_BRIDGE_BUILD_ENV,
+  startCloudflareBrowserBridge,
+  remoteBrowserEnabled,
+} from '../prerender-browser.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
   CLOUDFLARE_QUEUE_NAMES_BUILD_ENV,
@@ -34,6 +40,7 @@ import {
   bindingIdentityKey,
   deployPointerPath,
 } from './deploy-binding-snapshot.ts';
+import { runWranglerAuthToken } from './deploy-cloudflare-auth.ts';
 import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
@@ -133,8 +140,36 @@ export async function buildCloudflareWorker(input: {
         voidConfig.inference?.build,
         frameworkPreset?.buildCommand,
       ).command;
-      execSync(command, { cwd: root, stdio: 'inherit', env });
+      // Asynchronous, so the Browser Run bridge can answer the build.
+      return new Promise<void>((resolve, reject) => {
+        const child = spawn(command, { cwd: root, stdio: 'inherit', env, shell: true });
+        child.once('error', reject);
+        child.once('exit', (status) =>
+          status === 0
+            ? resolve()
+            : reject(
+                Object.assign(new Error(`Command failed: ${command}`), { status: status ?? 1 }),
+              ),
+        );
+      });
     });
+  // Prerendering in the build renders images with remote Browser Run through a
+  // loopback bridge, so the Cloudflare token never enters the build.
+  deleteEnvVarCaseAware(buildChildEnv, CLOUDFLARE_BROWSER_BRIDGE_BUILD_ENV);
+  let browserBridge: Awaited<ReturnType<typeof startCloudflareBrowserBridge>> | undefined;
+  if (
+    !detectedFramework &&
+    (inferredBrowserBinding !== undefined || parseRootWranglerConfig(configPath).browser) &&
+    remoteBrowserEnabled(voidConfig.browser, 'deploy')
+  ) {
+    const token = await runWranglerAuthToken(runWrangler, configPath);
+    if (token) {
+      browserBridge = await startCloudflareBrowserBridge({ apiBaseUrl, accountId, token });
+      buildChildEnv[CLOUDFLARE_BROWSER_BRIDGE_BUILD_ENV] = browserBridge.env;
+    } else {
+      log.warn(BROWSER_RUN_UNAVAILABLE);
+    }
+  }
   // The build runs project code without credentials, but it can edit files, including the
   // pinned uploader. The uploader is re-checked after it and before every credentialed run.
   const nativeBuild = usesCf && frameworkPreset?.cloudflareArtifact !== 'worker-output';
@@ -152,10 +187,12 @@ export async function buildCloudflareWorker(input: {
       }
       await cleanBuildOutputDir(root);
     }
-    runBuild(buildChildEnv);
+    await runBuild(buildChildEnv);
   } catch (err) {
     log.error(`deploy: build failed — ${getErrorMessage(err)}`);
     return exit(getExitCode(err));
+  } finally {
+    await browserBridge?.close();
   }
   log.step('Preparing deployment...');
   // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro

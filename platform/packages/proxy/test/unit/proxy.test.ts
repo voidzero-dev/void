@@ -1,6 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import { signEmailReceipt } from '@void/platform/email-protocol';
 import { deriveAiUsageTag, deriveProxyToken } from '@voidcloud/api/proxy-token';
+import { USAGE_SIGNING_KEY_KV_KEY } from '@voidcloud/api/usage-auth';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import worker from '../../src/index.ts';
 import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
@@ -2918,6 +2919,66 @@ describe('proxy worker', () => {
       );
 
       expect(res.headers.get('access-control-allow-origin')).toBe('*');
+    });
+  });
+
+  describe('Browser Run prerendering', () => {
+    function browserEnv() {
+      const quickAction = vi.fn(
+        async () =>
+          new Response(new Uint8Array([137, 80, 78, 71]), {
+            headers: { 'content-type': 'image/png', 'x-browser-ms-used': '1200' },
+          }),
+      );
+      const send = vi.fn(async () => {});
+      const env = {
+        ...createEnv(undefined, { [USAGE_SIGNING_KEY_KV_KEY]: 'usage-key' }),
+        BROWSER: { quickAction },
+        USAGE_QUEUE: { send },
+      };
+      return { env, quickAction, send };
+    }
+
+    it('runs and meters a Quick Action for the prerender token project', async () => {
+      const { env, quickAction, send } = browserEnv();
+      const token = await signJwt(
+        { sub: 'user_1', login: 'testuser', aud: 'prerender', project: 'proj_000000000001' },
+        JWT_SECRET,
+      );
+      const pending: Array<Promise<unknown>> = [];
+      const ctx = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
+
+      const res = await worker.fetch(
+        post(
+          '/browser/quick-action',
+          { projectId: 'proj_000000000001', action: 'screenshot', options: { html: '<p>hi</p>' } },
+          { authorization: `Bearer ${token}` },
+        ),
+        env,
+        ctx as unknown as ExecutionContext,
+      );
+      await Promise.all(pending);
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/png');
+      expect(quickAction).toHaveBeenCalledWith('screenshot', { html: '<p>hi</p>' });
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+    it('refuses deployed Workers, which use the BrowserRun binding', async () => {
+      const { env, quickAction } = browserEnv();
+      const res = await worker.fetch(
+        post('/browser/quick-action', {
+          projectId: 'proj_000000000001',
+          aiToken: aiTokens['proj_000000000001'],
+          action: 'screenshot',
+          options: { html: '<p>hi</p>' },
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(403);
+      expect(quickAction).not.toHaveBeenCalled();
     });
   });
 });
