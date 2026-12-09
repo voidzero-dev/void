@@ -266,6 +266,27 @@ test('built CLI requires acknowledgement, exposes API validation, and honors rev
   expect(JSON.parse(revoked.stderr)).toMatchObject({ error: 'unauthorized', status: 401 });
 });
 
+test('built CLI previews, grants, and removes platform administrator access', async () => {
+  const user = await createTestUser(env.db, 'new-admin');
+  const preview = await run(['user', 'role', user.id, 'admin', '--plan', '--json']);
+  expect(preview.code, preview.stderr).toBe(0);
+  expect(JSON.parse(preview.stdout)).toMatchObject({
+    action: 'user.role',
+    dryRun: true,
+    previousRole: 'user',
+    role: 'admin',
+    target: { id: user.id },
+  });
+  expect(await getUser(env.db, user.id)).toMatchObject({ role: 'user' });
+
+  for (const role of ['admin', 'user']) {
+    const result = await run(['user', 'role', user.id, role, '--yes', '--json']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ action: 'user.role', role, changed: true });
+    expect(await getUser(env.db, user.id)).toMatchObject({ role });
+  }
+});
+
 test('built CLI manages plans and refreshes existing app limits against recorded usage', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'void-plan-cli-'));
   try {

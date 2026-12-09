@@ -9,6 +9,7 @@ import {
 } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import {
+  AdministratorLoginRequiredError,
   AuthenticationConfigurationError,
   lockAuthSettings,
   readAuthSettings,
@@ -59,17 +60,15 @@ export async function createHumanSession(
           eq(platformLoginIdentities.connection_id, connection.id),
         ),
       );
-    if (
-      !user ||
-      !identity ||
-      isAdminSuspended(user.suspended_reason) ||
-      (input.audience === 'admin' && user.role !== 'admin')
-    ) {
+    if (!user || !identity || isAdminSuspended(user.suspended_reason)) {
       throw new AuthenticationConfigurationError(
         'This identity cannot start a platform session.',
         'forbidden',
         403,
       );
+    }
+    if (input.audience === 'admin' && user.role !== 'admin') {
+      throw new AdministratorLoginRequiredError();
     }
     if (
       settings.protection &&
@@ -97,7 +96,13 @@ export async function createHumanSession(
       })
       .returning();
     const token = await signJwt(
-      { sub: user.id, login: user.login, aud: input.audience, sid: id },
+      {
+        sub: user.id,
+        login: user.login,
+        aud: input.audience,
+        sid: id,
+        adminSessionGeneration: user.admin_session_generation ?? undefined,
+      },
       signingSecret,
       { ttlSeconds: settings.session_seconds },
     );

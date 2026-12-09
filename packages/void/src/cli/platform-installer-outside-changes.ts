@@ -132,7 +132,7 @@ async function restoredPlatformWorkerVersions(
     !cutover ||
     workerCutoverRollsForward(installation.manifest, cutover.generation) ||
     (installation.manifest.deployment.authentication.configurable !== true &&
-      runtime.manifest.authenticationProtocolVersion === 1 &&
+      runtime.manifest.authenticationProtocolVersion !== undefined &&
       (await installation.readAuthenticationState?.())?.sessionsRequired === true)
   ) {
     return new Map();

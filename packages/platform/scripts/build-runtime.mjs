@@ -164,7 +164,7 @@ try {
     privatePreviews: 1,
     flagship: 1,
     managedWorkflows: 1,
-    authenticationProtocolVersion: 1,
+    authenticationProtocolVersion: 2,
     deploymentExecution: 1,
     appAccessSetup: 1,
     runtimeLogs: 1,

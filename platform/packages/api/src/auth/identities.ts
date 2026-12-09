@@ -14,6 +14,7 @@ import { getAllowlist, isSignupAllowed } from '../signup-allowlist.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import type { User } from '../types.ts';
 import {
+  AdministratorLoginRequiredError,
   AuthenticationConfigurationError,
   lockAuthSettings,
   loginIdentityIssuer,
@@ -68,7 +69,12 @@ export async function bindCompanyIdentity(
 export async function resolvePlatformLogin(
   db: Db,
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_INSTALLATION_ID' | 'ROUTING'>,
-  attempt: { connectionId: string; revision: number; generation: number },
+  attempt: {
+    connectionId: string;
+    revision: number;
+    generation: number;
+    audience: 'api' | 'admin';
+  },
   identity: PlatformOidcIdentity,
   companyIdentity?: CompanyIdentity,
 ): Promise<{ user: User; created: boolean }> {
@@ -122,6 +128,9 @@ export async function resolvePlatformLogin(
         ),
       );
     let user = existing?.user;
+    if (attempt.audience === 'admin' && user?.role !== 'admin') {
+      throw new AdministratorLoginRequiredError();
+    }
     let created = false;
     const primaryProvider =
       connection.kind === 'github' || connection.kind === 'google'

@@ -43,6 +43,7 @@ export const users = pgTable(
     email: text('email'),
     plan: text('plan').notNull().default('free').$type<PlanId>(),
     role: text('role').notNull().default('user').$type<'user' | 'admin'>(),
+    admin_session_generation: text('admin_session_generation'),
     billing_cycle_start: timestamp('billing_cycle_start', { mode: 'string' })
       .notNull()
       .defaultNow(),

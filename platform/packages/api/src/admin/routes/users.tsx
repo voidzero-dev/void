@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
+import { deleteCookie } from 'hono/cookie';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import {
   changeOperatorUserPlan,
+  changeOperatorUserRole,
   deleteOperatorUser,
   restoreOperatorUser,
   suspendOperatorUser,
@@ -16,6 +18,23 @@ app.onError(renderOperationError);
 app.get('/', (context) => renderFateListPage(context, 'users'));
 
 app.get('/:id', (context) => renderFateDetailPage(context, 'userDetail'));
+
+app.post('/:id/role', async (context) => {
+  const { role } = await context.req.parseBody();
+  const userId = context.req.param('id');
+  return executeAuditedMutation(
+    context,
+    operatorAuditIntent(`users/${userId}/role`, { role }),
+    async () => {
+      await changeOperatorUserRole(context, userId, role);
+      if (context.get('user').id === userId && role === 'user') {
+        deleteCookie(context, 'admin_token', { path: '/' });
+        return { response: context.redirect('/', 303), succeeded: true };
+      }
+      return { response: context.redirect(`/admin/users/${userId}`, 303), succeeded: true };
+    },
+  );
+});
 
 app.post('/:id/plan', async (context) => {
   const body = await context.req.parseBody();

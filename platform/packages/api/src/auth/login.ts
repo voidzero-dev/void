@@ -8,6 +8,7 @@ import { and, eq, gt } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { adminAccessRejected } from '../admin/middleware/request-rejection.ts';
 import { acceptsBrowserHtml, platformBrowserError, platformBrowserPage } from '../browser-page.ts';
 import { acceptInvitationByEmail, linkGitHubInstallationToUser, storeAuthCode } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -15,6 +16,7 @@ import type { ApiEnv } from '../env.ts';
 import { platformAuthAttempts, platformLoginTests } from '../schema.ts';
 import { stageBootstrapIdentity, verifyBootstrapCode } from './bootstrap.ts';
 import {
+  AdministratorLoginRequiredError,
   AuthenticationConfigurationError,
   lockAuthSettings,
   readAuthSettings,
@@ -92,6 +94,11 @@ function authenticationError(
     ...(attempt.purpose ? { purpose: attempt.purpose } : {}),
     ...(attempt.connectionId ? { connectionId: attempt.connectionId } : {}),
   });
+  if (error instanceof AdministratorLoginRequiredError && acceptsBrowserHtml(context)) {
+    context.header('Cache-Control', 'no-store');
+    context.header('Referrer-Policy', 'no-referrer');
+    return adminAccessRejected(context, 'required');
+  }
   if (error instanceof LoginFailure) {
     const hint = loginFailureHint(error.code);
     if (!acceptsBrowserHtml(context)) {
@@ -750,14 +757,19 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
           ),
       );
     }
+    const audience = attempt.purpose === 'admin' ? 'admin' : 'api';
     const { user } = await resolvePlatformLogin(
       db,
       context.env,
-      { connectionId: connection.id, revision: attempt.revision, generation: attempt.generation },
+      {
+        connectionId: connection.id,
+        revision: attempt.revision,
+        generation: attempt.generation,
+        audience,
+      },
       identity,
       currentCompany,
     );
-    const audience = attempt.purpose === 'admin' ? 'admin' : 'api';
     const { token, session } = await createHumanSession(db, context.env.JWT_SECRET, {
       userId: user.id,
       connectionId: connection.id,
