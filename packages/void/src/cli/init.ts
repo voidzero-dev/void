@@ -41,6 +41,7 @@ import {
   isPackageManager,
   LOCKFILE_NAMES,
   lockfilePackageManager,
+  lockfileSharingPin,
   PACKAGE_MANAGER_NAMES,
   PACKAGE_MANAGERS,
   parsePackageManagerField,
@@ -849,12 +850,14 @@ export function detectProjectState(
     // no package.json
   }
 
-  // A lockfile wins over a workspace file, which wins over a package.json pin.
+  // A lockfile wins over a workspace file, which wins over a package.json pin,
+  // except a pin for a manager that installs from other managers' lockfiles.
   // A fresh pnpm workspace has no lockfile yet; npm would reject its
   // `workspace:` specs. A marker for the default manager counts as no marker,
   // so the manager that started init decides.
   const packageManager =
     [
+      lockfileSharingPin(pkg),
       lockfilePackageManager(root),
       workspaceFilePackageManager(root),
       parsePackageManagerField(pkg),

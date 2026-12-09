@@ -6,6 +6,7 @@ import {
   hasLocalLockfile,
   isPackageManager,
   lockfilePackageManager,
+  lockfileSharingPin,
   markerPackageManager,
   PACKAGE_MANAGER_NAMES,
   PACKAGE_MANAGERS,
@@ -47,6 +48,13 @@ test('the first manager in detection order wins when lockfiles disagree', () => 
   expect(lockfilePackageManager(root)).toBe('yarn');
   writeFileSync(join(root, 'pnpm-lock.yaml'), '');
   expect(lockfilePackageManager(root)).toBe('pnpm');
+});
+
+test('only a manager that installs from other lockfiles keeps its pin over them', () => {
+  expect(lockfileSharingPin({ packageManager: 'aube@2.11.3' })).toBe('aube');
+  expect(lockfileSharingPin({ devEngines: { packageManager: { name: 'aube' } } })).toBe('aube');
+  expect(lockfileSharingPin({ packageManager: 'pnpm@10.0.0' })).toBeUndefined();
+  expect(lockfileSharingPin({})).toBeUndefined();
 });
 
 test('a workspace file is a marker but not a lockfile', () => {

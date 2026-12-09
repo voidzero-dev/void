@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 
-export type PM = 'npm' | 'pnpm' | 'yarn' | 'bun';
+export type PM = 'npm' | 'pnpm' | 'yarn' | 'bun' | 'aube';
 
 export function detectPM(): PM {
   const agent = process.env.npm_config_user_agent;
@@ -13,6 +13,9 @@ export function detectPM(): PM {
     }
     if (agent.startsWith('bun/')) {
       return 'bun';
+    }
+    if (agent.startsWith('aube/')) {
+      return 'aube';
     }
   }
   return 'npm';
@@ -41,6 +44,8 @@ export function pmDlx(pm: PM, version: string): ReadonlyArray<string> {
       return ['yarn', 'dlx', pkg];
     case 'bun':
       return ['bunx', pkg];
+    case 'aube':
+      return ['aube', 'dlx', pkg];
   }
 }
 

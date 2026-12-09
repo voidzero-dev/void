@@ -1138,6 +1138,19 @@ describe('GitHub Actions deployment workflows', () => {
     expect(yaml).not.toContain('VOID_TOKEN');
   });
 
+  it('installs aube with its action and deploys through aube exec', () => {
+    const yaml = getWorkflowYaml('/project', 'aube', null, 'cloudflare');
+    expect(yaml).toContain(
+      '      - uses: jdx/aube-action@v1\n' +
+        '      - uses: actions/setup-node@v6\n' +
+        '        with:\n' +
+        '          node-version: lts/*\n' +
+        '          check-latest: true\n' +
+        '      - run: aube ci\n',
+    );
+    expect(yaml).toContain('run: aube exec void deploy --platform cloudflare');
+  });
+
   it('sets up a supported Node before bunx runs the CLI in Bun workflows', () => {
     // bunx runs the CLI with the `node` on PATH, which is the runner's default Node.
     const yaml = getWorkflowYaml('/project', 'bun', null, 'cloudflare');
@@ -5549,6 +5562,27 @@ describe('detectProjectState', () => {
         ) + '\n',
       );
       expect(detectProjectState(root).packageManager).toBe('yarn');
+    });
+  });
+
+  it('detects aube from its own lockfile or workspace file', () => {
+    for (const marker of ['aube-lock.yaml', 'aube-workspace.yaml']) {
+      withTempDir((root) => {
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app' }) + '\n');
+        writeFileSync(join(root, marker), '');
+        expect(detectProjectState(root).packageManager).toBe('aube');
+      });
+    }
+  });
+
+  it("keeps an aube pin over another manager's lockfile, which aube installs from", () => {
+    withTempDir((root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', packageManager: 'aube@2.11.3' }) + '\n',
+      );
+      writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+      expect(detectProjectState(root).packageManager).toBe('aube');
     });
   });
 
