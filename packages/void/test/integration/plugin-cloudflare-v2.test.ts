@@ -181,6 +181,10 @@ INSERT INTO users VALUES ('${name}');`,
       .filter(([name, module]) => module.type === 'esm' && name !== manifest!.mainModule)
       .map(([name]) => name);
     expect(chunks.length).toBeGreaterThan(0);
+    // Each Worker module ships with its source map unless the app turns maps off.
+    for (const name of [manifest!.mainModule, ...chunks]) {
+      expect(manifest!.modules[`${name}.map`]).toEqual({ type: 'sourcemap' });
+    }
 
     const wranglerPackage = createRequire(
       new URL('../../../../platform/packages/dashboard/package.json', import.meta.url),
@@ -207,6 +211,57 @@ INSERT INTO users VALUES ('${name}');`,
     for (const chunk of chunks) {
       expect(uploaded).toContain(chunk);
     }
+  });
+
+  it.each<{
+    name: string;
+    app: InlineConfig;
+    worker: boolean | 'inline' | 'hidden';
+  }>([
+    { name: 'by default', app: {}, worker: true },
+    {
+      name: 'off when the app turns maps off',
+      app: { build: { sourcemap: false } },
+      worker: false,
+    },
+    {
+      name: 'as the Worker environment sets them',
+      app: {
+        build: { sourcemap: true },
+        environments: { ssr: { build: { sourcemap: 'hidden' } } },
+      },
+      worker: 'hidden',
+    },
+  ])('emits Worker source maps $name, never for the client', async ({ app, worker }) => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    writeFileSync(
+      join(root, 'auxiliary.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    const resolved = await resolveConfig(
+      {
+        ...app,
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: cloudflare({
+          config: () => ({ name: 'app', main: './worker.js' }),
+          viteEnvironment: { name: 'ssr', childEnvironments: ['child'] },
+          auxiliaryWorkers: [{ config: { name: 'auxiliary-worker', main: './auxiliary.js' } }],
+        }),
+      },
+      'build',
+    );
+    expect(resolved.environments.ssr?.build.sourcemap).toBe(worker);
+    expect(resolved.environments.child?.build.sourcemap).toBe(app.build?.sourcemap ?? true);
+    expect(resolved.environments.auxiliary_worker?.build.sourcemap).toBe(
+      app.build?.sourcemap ?? true,
+    );
+    expect(resolved.environments.client?.build.sourcemap).toBe(app.build?.sourcemap ?? false);
   });
 
   it.each(['CACHE', 'TOKEN'])('rejects a Worker var that would replace the %s binding', (name) => {

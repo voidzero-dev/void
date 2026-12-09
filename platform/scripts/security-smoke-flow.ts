@@ -204,7 +204,15 @@ type Scan = {
   trigger: string;
   createdAt: string;
 };
-type Finding = { id: string; severity: string | null; verdict: string; file?: string | null };
+type Finding = {
+  id: string;
+  severity: string | null;
+  verdict: string;
+  state?: string;
+  file?: string | null;
+  line?: number | null;
+  title?: string;
+};
 type PlatformScan = Scan & { projectId: string; project: string; model: string | null };
 
 /**
@@ -321,21 +329,38 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
       throw new SmokeError(`void deploy exited with code ${code}.`);
     }
     const waitMinutes = (before.limits?.timeoutMinutes ?? 60) * 2 + 15;
-    const scan = await waitForScan(d, projectId, d.now() + waitMinutes * 60_000, window);
-    if (scan.status !== 'succeeded') {
-      await logScanFailure(d, projectId, scan);
+    const watch: Watch = { input: 'unknown' };
+    let scan: Scan;
+    try {
+      scan = await waitForScan(d, projectId, d.now() + waitMinutes * 60_000, window, watch);
+    } catch (error) {
+      if (watch.scan && !d.signal?.aborted) {
+        await diagnose(d, projectId, watch.scan);
+      }
+      throw error;
+    }
+    if (watch.doomed) {
+      // Waiting longer only spends model calls: the scan cannot name the planted file.
+      await cancelOwnScan(d, scan);
+      const causes = await diagnose(d, projectId, scan, { detail: watch.doomed });
       throw new SmokeError(
-        `Scan ${scan.id} ended ${scan.status}${scan.statusReason ? `:${scan.statusReason}` : ''}.`,
+        withCause(
+          `Scan ${scan.id} cannot report the planted bug: its input has no ${PLANTED_FILE}.`,
+          causes,
+        ),
       );
     }
-    const { findings } = await d.api.call<{ findings: Array<Finding> }>(
-      'GET',
-      `/projects/${encodeURIComponent(projectId)}/security/findings?state=open&limit=100`,
-      user,
-    );
+    if (scan.status !== 'succeeded') {
+      const causes = await diagnose(d, projectId, scan);
+      throw new SmokeError(withCause(`Scan ${scan.id} ended ${statusText(scan)}.`, causes));
+    }
+    const findings = await openFindings(d, projectId);
     const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
     if (!hit) {
-      throw new SmokeError(`Scan ${scan.id} has no open finding in ${PLANTED_FILE}.`);
+      const causes = await diagnose(d, projectId, scan, { findings });
+      throw new SmokeError(
+        withCause(`Scan ${scan.id} has no open finding in ${PLANTED_FILE}.`, causes),
+      );
     }
     d.log(`Finding ${hit.id}: severity ${hit.severity ?? 'none'}, verdict ${hit.verdict}.`);
     ok = true;
@@ -432,38 +457,385 @@ async function cancelScans(
   return failed;
 }
 
-async function logScanFailure(d: SmokeDeps, projectId: string, scan: Scan) {
+// --- Diagnosis: what the log says when a scan fails or misses the planted bug ---
+
+/** `GET /operator/v1/security/scans/:id`: the row, its runner sessions and its input files. */
+type ScanDetail = {
+  scan: Scan & {
+    errorClass?: string | null;
+    refusalCategory?: string | null;
+    coverageNotes?: Array<string>;
+    coverageLabel?: string | null;
+    tier?: string | null;
+    filesScanned?: number;
+    model?: string | null;
+    engine?: string | null;
+    modelCalls?: number;
+    tokensIn?: number;
+    tokensOut?: number;
+    meteredUsd?: number | null;
+  };
+  runner: {
+    engineVersion: string | null;
+    message: string | null;
+    sessions: Array<{
+      phase: string;
+      index: number;
+      outcome: string;
+      detail: string | null;
+      turns: number;
+      modelCalls: number;
+    }>;
+  } | null;
+  input: { full: boolean; files: Array<string>; total: number } | null;
+  /** The API has no detail route yet (an older Worker during a rollout). */
+  older?: true;
+};
+
+/** `input`: whether the running scan's input files were checked for the planted file. */
+type Watch = { scan?: Scan; input: 'unknown' | 'checked'; doomed?: ScanDetail };
+
+/** Statuses the scan runner ends in; its `status.json` lands in R2 just after the row. */
+const RUNNER_ENDED = new Set(['succeeded', 'incomplete', 'failed', 'refused', 'timed_out']);
+const RAW_OUTPUT_WAIT_MS = 10_000;
+/** Where built modules without a source map go in the scan input (`input/t2.ts`). */
+const BUILT_PREFIX = '_worker/';
+const NO_SOURCE_MAPS = 'no-source-maps';
+
+/** The scan's `statusReason` → what it means. */
+const STATUS_REASON_CAUSES = new Map([
+  ['turn_cap', 'A session used all its turns (turn_cap).'],
+  [
+    'call_cap',
+    'The scan used up its model-call limit (call_cap, policy limits.modelCallsPerScan).',
+  ],
+  ['token_cap', 'The scan used up its token limit (token_cap).'],
+  ['spend_cap', 'The scan hit its spend limit (spend_cap, policy limits.maxScanUsd).'],
+  ['budget', 'The project or platform budget stopped the scan (budget).'],
+  ['wall_clock', 'The scan ran past the policy timeout (wall_clock, limits.timeoutMinutes).'],
+  ['hard_cap', 'The scan controller stopped the scan at its hard time limit (hard_cap).'],
+  ['credits', 'The model credits ran out (credits).'],
+]);
+
+/** A runner session's `outcome` other than a report or bad output → what happened. */
+const SESSION_CAUSES = new Map([
+  ['stopped', 'was stopped by a limit'],
+  ['refused', 'was refused by the model'],
+  ['infrastructure', 'failed on infrastructure'],
+  ['credits', 'ran out of model credits'],
+  ['aborted', 'was cut off at the scan time limit'],
+]);
+
+const statusText = (scan: Pick<Scan, 'status' | 'statusReason'>) =>
+  `${scan.status}${scan.statusReason ? `:${scan.statusReason}` : ''}`;
+
+/** The first likely cause, added to the failure line. */
+const withCause = (message: string, causes: ReadonlyArray<string>) =>
+  causes.length > 0 ? `${message} Likely cause: ${causes[0]}` : message;
+
+/** One printable line of API or model text: no control characters, at most `max` long. */
+function clean(value: unknown, max = 160): string {
+  let out = '';
+  for (const char of String(value ?? '').slice(0, max)) {
+    const code = char.charCodeAt(0);
+    out += code < 0x20 || code === 0x7f ? ' ' : char;
+  }
+  return out;
+}
+
+function openFindings(d: SmokeDeps, projectId: string) {
+  return d.api
+    .call<{ findings: Array<Finding> }>(
+      'GET',
+      `/projects/${encodeURIComponent(projectId)}/security/findings?state=open&limit=100`,
+      { signal: d.signal },
+    )
+    .then((result) => result.findings ?? []);
+}
+
+/**
+ * The scan detail. An older API has no detail route: then the operator list row only.
+ * `runnerWait`: the scan has ended, so its runner sessions are read once more if not there yet.
+ */
+async function readScanDetail(
+  d: SmokeDeps,
+  projectId: string,
+  scan: Scan,
+  runnerWait: boolean,
+): Promise<ScanDetail> {
+  const op = { operator: true, signal: d.signal };
+  const path = `/operator/v1/security/scans/${encodeURIComponent(scan.id)}`;
   try {
-    const project = encodeURIComponent(projectId);
-    const { scans } = await d.api.call<{
-      scans: Array<Scan & { modelCalls: number; filesScanned: number; meteredUsd: number | null }>;
-    }>('GET', `/operator/v1/security/scans?project=${project}&limit=10`, {
+    const detail = await d.api.call<ScanDetail>('GET', path, op);
+    if (!runnerWait || detail.runner !== null || !RUNNER_ENDED.has(detail.scan.status)) {
+      return detail;
+    }
+    await d.sleep(RAW_OUTPUT_WAIT_MS);
+    return await d.api.call<ScanDetail>('GET', path, op);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) {
+      throw error;
+    }
+  }
+  const { scans } = await d.api.call<{ scans: Array<ScanDetail['scan']> }>(
+    'GET',
+    `/operator/v1/security/scans?project=${encodeURIComponent(projectId)}&limit=10`,
+    op,
+  );
+  const row = scans?.find((entry) => entry.id === scan.id) ?? scan;
+  return { scan: row, runner: null, input: null, older: true };
+}
+
+/** `true`: the whole input is known and holds no planted file. */
+function inputLacksPlanted(input: ScanDetail['input']): boolean {
+  return (
+    input !== null &&
+    input.full &&
+    input.files.length === input.total &&
+    !input.files.some((file) => file.endsWith(PLANTED_FILE))
+  );
+}
+
+/**
+ * While the scan runs, once its input is built: whether that input can hold the planted
+ * file. Resolves to `true` (and sets `watch.doomed`) when it cannot.
+ */
+async function checkInput(
+  d: SmokeDeps,
+  projectId: string,
+  scan: Scan,
+  watch: Watch,
+): Promise<boolean> {
+  if (watch.input === 'checked') {
+    return false;
+  }
+  try {
+    const detail = await readScanDetail(d, projectId, scan, false);
+    if (detail.older) {
+      watch.input = 'checked';
+    } else if (detail.input !== null && (detail.scan.tier ?? null) !== null) {
+      // scope.json lands in R2 before the row gets its tier and coverage notes, so the
+      // input is final (and its notes known) only once the row has its tier.
+      watch.input = 'checked';
+      if (inputLacksPlanted(detail.input)) {
+        watch.doomed = detail;
+        return true;
+      }
+    }
+  } catch (error) {
+    d.signal?.throwIfAborted();
+    d.log(`Could not read scan ${scan.id}: ${describe(error)}`);
+    watch.input = 'checked';
+  }
+  return false;
+}
+
+async function cancelOwnScan(d: SmokeDeps, scan: Scan) {
+  try {
+    await d.api.call('POST', `/operator/v1/security/scans/${encodeURIComponent(scan.id)}/cancel`, {
       operator: true,
       signal: d.signal,
+      body: {},
     });
-    const details = scans?.find((entry) => entry.id === scan.id);
-    if (details) {
-      d.log(
-        `Scan used ${details.modelCalls} model calls across ${details.filesScanned} files, costing $${details.meteredUsd ?? 'unknown'}.`,
-      );
-    }
-    const { findings } = await d.api.call<{ findings: Array<Finding> }>(
-      'GET',
-      `/projects/${project}/security/findings?state=open&limit=100`,
-      { signal: d.signal },
-    );
-    const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
-    d.log(`Expected finding: ${hit?.verdict ?? 'missing'}.`);
+    d.log(`Canceled scan ${scan.id}: it cannot report the planted bug.`);
   } catch (error) {
-    d.log(`Could not read scan diagnostics: ${describe(error)}`);
+    // 404 or 409: it has ended or is gone. Deleting the project ends it anyway.
+    if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 409)) {
+      d.log(`Could not cancel scan ${scan.id}: ${describe(error)}`);
+    }
   }
 }
 
+/** The planted file's name without its folder and extension: `search`. */
+const PLANTED_STEM = PLANTED_FILE.slice(PLANTED_FILE.lastIndexOf('/') + 1).split('.')[0];
+
+/** A bundled file named after the planted route, such as `_worker/assets/search-BUBs8gKZ.js`. */
+function bundledPlanted(file: string | null | undefined): boolean {
+  if (!file || file.endsWith(PLANTED_FILE)) {
+    return false;
+  }
+  const name = file.slice(file.lastIndexOf('/') + 1);
+  return name.startsWith(`${PLANTED_STEM}-`) || name.startsWith(`${PLANTED_STEM}.`);
+}
+
+/** Plain-language causes, the most specific first. A small fixed mapping of known signals. */
+function likelyCauses(detail: ScanDetail, findings: ReadonlyArray<Finding>): Array<string> {
+  const { scan, runner, input } = detail;
+  const notes = scan.coverageNotes ?? [];
+  const causes: Array<string> = [];
+  const hit = findings.find((finding) => finding.file?.endsWith(PLANTED_FILE));
+  const plantedInInput = input?.files.some((file) => file.endsWith(PLANTED_FILE)) ?? null;
+
+  if (notes.includes(NO_SOURCE_MAPS) && plantedInInput !== true && !hit) {
+    const bundled = [
+      ...(input?.files ?? []),
+      ...findings.flatMap((finding) => (finding.file ? [finding.file] : [])),
+    ].filter((file) => file.startsWith(BUILT_PREFIX));
+    const examples = [...new Set(bundled)].sort((a, b) =>
+      bundledPlanted(a) === bundledPlanted(b) ? 0 : bundledPlanted(a) ? -1 : 1,
+    );
+    causes.push(
+      `The deploy had no Worker source maps (coverage note ${NO_SOURCE_MAPS}), so the scan saw only bundled files${examples.length > 0 ? ` (e.g. ${examples.slice(0, 3).join(', ')})` : ''} and cannot name ${PLANTED_FILE}. Check that the Worker build emits .map modules.`,
+    );
+  } else if (plantedInInput === false && input !== null && input.files.length === input.total) {
+    causes.push(`The scan input (${input.total} files) had no ${PLANTED_FILE}.`);
+  }
+  for (const finding of findings) {
+    if (bundledPlanted(finding.file)) {
+      causes.push(
+        `Finding ${finding.id} in ${clean(finding.file)} may be the planted bug, reported under a bundled file name instead of ${PLANTED_FILE}.`,
+      );
+    }
+  }
+  if (hit && scan.status !== 'succeeded') {
+    causes.push(
+      `The scan reported the planted bug (${hit.id}, ${hit.verdict}) but ended ${statusText(scan)}.`,
+    );
+  }
+
+  const reason = scan.statusReason ?? '';
+  const limit = STATUS_REASON_CAUSES.get(reason);
+  let sessionCause = false;
+  for (const session of runner?.sessions ?? []) {
+    const name = `The ${session.phase} session ${session.index}`;
+    const why = session.detail ? ` (${clean(session.detail, 80)})` : '';
+    if (session.outcome === 'bad_output') {
+      sessionCause = true;
+      causes.push(
+        session.phase === 'verify'
+          ? `${name} returned bad output${why}: its candidate stayed a lead, which made the scan incomplete, and an incomplete scan stores confirmed findings only.`
+          : `${name} returned bad output${why}, so its report was not used.`,
+      );
+    } else if (SESSION_CAUSES.has(session.outcome)) {
+      if (session.outcome === 'stopped' && limit && !causes.includes(limit)) {
+        // The scan's reason names the policy limit; the session detail only the engine's.
+        causes.push(limit);
+      }
+      sessionCause = true;
+      causes.push(`${name} ${SESSION_CAUSES.get(session.outcome)}${why}.`);
+    }
+  }
+
+  if (scan.status === 'incomplete' && reason === 'run_incomplete' && !sessionCause) {
+    causes.push(
+      runner
+        ? 'Every session sent a report, so the hunt marked its own run incomplete, or the findings did not fit one report.'
+        : 'The scan ended run_incomplete, and no runner sessions are available to say which session.',
+    );
+  } else if (limit && !sessionCause) {
+    causes.push(limit);
+  } else if (scan.status === 'failed' && reason === 'infrastructure') {
+    const message = runner?.message ? `: ${clean(runner.message)}` : '';
+    causes.push(
+      `The scanner failed on infrastructure (${scan.errorClass ?? 'no error class'}${message}).`,
+    );
+  } else if (scan.status === 'failed' && reason === 'bad_output' && !sessionCause) {
+    causes.push(`The runner's output was unusable (${scan.errorClass ?? 'no error class'}).`);
+  } else if (scan.status === 'refused' && !sessionCause) {
+    causes.push(`The model refused the scan (${scan.refusalCategory ?? 'no category'}).`);
+  } else if (['skipped', 'canceled', 'superseded'].includes(scan.status)) {
+    causes.push(`The scan was ${statusText(scan)} before it reported.`);
+  }
+
+  if (causes.length === 0 && scan.status === 'succeeded' && !hit) {
+    causes.push(
+      plantedInInput
+        ? `${PLANTED_FILE} was in the input and the scan succeeded, so the model missed the planted bug.`
+        : `The scan succeeded without a finding in ${PLANTED_FILE}.`,
+    );
+  }
+  return causes;
+}
+
+/** Diagnosis lines for one scan. */
+function diagnosisLines(
+  detail: ScanDetail,
+  findings: ReadonlyArray<Finding>,
+  causes: ReadonlyArray<string>,
+): Array<string> {
+  const { scan, runner, input } = detail;
+  const notes = scan.coverageNotes;
+  const lines = [
+    `Diagnosis for scan ${scan.id}:`,
+    `  status: ${statusText(scan)}, error class ${scan.errorClass ?? 'none'}`,
+    `  engine: ${scan.engine ?? 'unknown'}${runner?.engineVersion ? ` (${runner.engineVersion})` : ''}, model ${scan.model ?? 'unknown'}, tier ${scan.tier ?? 'unknown'}${scan.coverageLabel ? ` (${scan.coverageLabel})` : ''}`,
+    `  files scanned: ${scan.filesScanned ?? 'unknown'}${
+      input
+        ? `; input ${input.total} files: ${input.files
+            .slice(0, 10)
+            .map((file) => clean(file))
+            .join(', ')}${input.total > 10 ? ', ...' : ''}`
+        : ''
+    }`,
+    `  model calls: ${scan.modelCalls ?? 'unknown'}, tokens ${scan.tokensIn ?? '?'} in / ${scan.tokensOut ?? '?'} out, cost $${scan.meteredUsd ?? 'unknown'}`,
+    `  coverage notes: ${notes === undefined ? 'unknown' : notes.length > 0 ? notes.map((note) => clean(note)).join(', ') : 'none'}`,
+  ];
+  if (runner?.message) {
+    lines.push(`  runner message: ${clean(runner.message)}`);
+  }
+  if (runner === null) {
+    lines.push(
+      `  sessions: unknown (${detail.older ? 'this API has no scan detail route yet' : 'no runner status for this scan'})`,
+    );
+  } else {
+    lines.push(`  sessions (${runner.sessions.length}):`);
+    for (const session of runner.sessions) {
+      lines.push(
+        `    ${session.phase} ${session.index}: ${session.outcome}${session.detail ? ` (${clean(session.detail, 80)})` : ''}, ${session.turns} turns, ${session.modelCalls} model calls`,
+      );
+    }
+  }
+  lines.push(`  findings (${findings.length} open):`);
+  for (const finding of findings) {
+    const at = finding.file
+      ? `${clean(finding.file)}${finding.line ? `:${finding.line}` : ''}`
+      : 'no file';
+    lines.push(
+      `    ${clean(finding.id, 20)} ${at}, ${finding.severity ?? 'no severity'}, ${finding.verdict}, ${finding.state ?? 'open'}: ${clean(finding.title ?? '')}`,
+    );
+  }
+  lines.push('  likely cause:');
+  for (const cause of causes.length > 0 ? causes : ['none of the known signals matched']) {
+    lines.push(`    - ${cause}`);
+  }
+  return lines;
+}
+
+/**
+ * Prints the diagnosis block of the run's scan before cleanup deletes the project, and
+ * with it the evidence. Resolves to the likely causes; a read that fails is printed.
+ */
+async function diagnose(
+  d: SmokeDeps,
+  projectId: string,
+  scan: Scan,
+  known: { detail?: ScanDetail; findings?: Array<Finding> } = {},
+): Promise<Array<string>> {
+  try {
+    const detail = known.detail ?? (await readScanDetail(d, projectId, scan, true));
+    const findings = known.findings ?? (await openFindings(d, projectId));
+    const causes = likelyCauses(detail, findings);
+    for (const line of diagnosisLines(detail, findings, causes)) {
+      d.log(line);
+    }
+    return causes;
+  } catch (error) {
+    d.log(`Could not read scan diagnostics: ${describe(error)}`);
+    return [];
+  }
+}
+
+/**
+ * Waits for the run's deploy scan to end. `watch` keeps the last scan seen, for the diagnosis
+ * after a deadline, and `doomed` when the running scan's input cannot hold the planted file:
+ * then it returns at once.
+ */
 async function waitForScan(
   d: SmokeDeps,
   projectId: string,
   deadline: number,
   window: Window | undefined,
+  watch: Watch,
 ): Promise<Scan> {
   let last = '';
   for (;;) {
@@ -479,7 +851,11 @@ async function waitForScan(
       last = `${scan.id} ${scan.status}`;
       d.log(`Scan ${scan.id}: ${scan.status}.`);
     }
+    watch.scan = scan ?? watch.scan;
     if (scan && !WAITING.has(scan.status)) {
+      return scan;
+    }
+    if (scan?.status === 'running' && (await checkInput(d, projectId, scan, watch))) {
       return scan;
     }
     if (d.now() >= deadline) {

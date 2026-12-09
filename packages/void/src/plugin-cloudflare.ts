@@ -8,7 +8,7 @@ import { convertToWranglerConfig } from '@cloudflare/config';
 import { cloudflare as cloudflareV2 } from '@cloudflare/vite-plugin';
 import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
-import type { BuildEnvironment, Plugin } from 'vite';
+import type { BuildEnvironment, BuildEnvironmentOptions, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
@@ -99,9 +99,17 @@ export function cloudflare(options: {
     }
   }
   const outputDirectories = new Map<string, string>();
+  let appSourcemap: BuildEnvironmentOptions['sourcemap'];
+  const appEnvironmentSourcemaps = new Map<string, BuildEnvironmentOptions['sourcemap']>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
-    config(_userConfig, environment) {
+    config(userConfig, environment) {
+      // Read the app's choice here, just before the Cloudflare plugin reads the same config.
+      appSourcemap = userConfig.build?.sourcemap;
+      appEnvironmentSourcemaps.clear();
+      for (const [name, options] of Object.entries(userConfig.environments ?? {})) {
+        appEnvironmentSourcemaps.set(name, options?.build?.sourcemap);
+      }
       serving = environment.command === 'serve';
       previewIdsByWorker.clear();
       localQueueBindings = undefined;
@@ -154,6 +162,22 @@ export function cloudflare(options: {
     },
     configureServer() {
       localQueueWarnings?.forEach(voidWarn);
+    },
+  };
+  const sourcemaps: Plugin = {
+    name: 'void:cloudflare-worker-sourcemaps',
+    configEnvironment(name, environment) {
+      // Cloudflare's plugin 2.0 emits Worker source maps only when Workers Observability is on.
+      // Void needs them for readable stack traces and for platform security scans, which review
+      // the original files. Keep the earlier default for every Worker environment (the ones with
+      // the workerd condition) and let an app's own build.sourcemap win. The client is untouched,
+      // so public assets get no maps.
+      if (
+        environment.resolve?.conditions?.includes('workerd') &&
+        (appEnvironmentSourcemaps.get(name) ?? appSourcemap) === undefined
+      ) {
+        return { build: { sourcemap: true } };
+      }
     },
   };
   const directories: Plugin = {
@@ -323,6 +347,7 @@ export function cloudflare(options: {
   };
   return skipOnVitestServer([
     bridge,
+    sourcemaps,
     directories,
     ...withLocalPreviewBindings(
       cloudflareV2({

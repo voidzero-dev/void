@@ -486,6 +486,37 @@ export function parseOperatorScanFilter(query: (name: string) => string | undefi
   } satisfies OperatorScanFilter;
 }
 
+/** Scan rows with their project, as the operator scan list and the scan detail read them. */
+export function operatorScanRows(db: DbOrTx) {
+  return db
+    .select({
+      ...scanColumns,
+      projectId: securityScans.project_id,
+      slug: projects.slug,
+      modelCalls: securityScans.model_calls,
+      tokensIn: securityScans.tokens_in,
+      tokensOut: securityScans.tokens_out,
+      gatewayNanoUsd: securityScans.cost_nano_usd,
+    })
+    .from(securityScans)
+    .innerJoin(projects, eq(projects.id, securityScans.project_id));
+}
+
+type OperatorScanRow = Awaited<ReturnType<typeof operatorScanRows>>[number];
+
+/** One scan as the operator scan list shows it. */
+export function operatorScanItem(row: OperatorScanRow) {
+  return {
+    ...securityScanView(row, 'full'),
+    projectId: row.projectId,
+    project: row.slug,
+    modelCalls: row.modelCalls,
+    tokensIn: row.tokensIn,
+    tokensOut: row.tokensOut,
+    gatewayUsd: row.gatewayNanoUsd === null ? null : row.gatewayNanoUsd / NANO_USD_PER_USD,
+  };
+}
+
 /** Scans of every project, newest first, with this month's totals (spec §11.4 Scans screen). */
 export async function listOperatorSecurityScans(
   db: Db,
@@ -504,18 +535,7 @@ export async function listOperatorSecurityScans(
   // the metered spend comes from the platform ledger, so it keeps deleted projects and
   // matches the budget.
   const [rows, page, summary, [spend]] = await Promise.all([
-    db
-      .select({
-        ...scanColumns,
-        projectId: securityScans.project_id,
-        slug: projects.slug,
-        modelCalls: securityScans.model_calls,
-        tokensIn: securityScans.tokens_in,
-        tokensOut: securityScans.tokens_out,
-        gatewayNanoUsd: securityScans.cost_nano_usd,
-      })
-      .from(securityScans)
-      .innerJoin(projects, eq(projects.id, securityScans.project_id))
+    operatorScanRows(db)
       .where(where)
       .orderBy(desc(securityScans.created_at), desc(securityScans.id))
       .limit(paging.limit)
@@ -538,15 +558,7 @@ export async function listOperatorSecurityScans(
   ]);
   const monthTotal = (status: string) => summary.find((row) => row.status === status)?.total ?? 0;
   return {
-    scans: rows.map((row) => ({
-      ...securityScanView(row, 'full'),
-      projectId: row.projectId,
-      project: row.slug,
-      modelCalls: row.modelCalls,
-      tokensIn: row.tokensIn,
-      tokensOut: row.tokensOut,
-      gatewayUsd: row.gatewayNanoUsd === null ? null : row.gatewayNanoUsd / NANO_USD_PER_USD,
-    })),
+    scans: rows.map(operatorScanItem),
     month: {
       month,
       scans: summary.reduce((sum, row) => sum + row.total, 0),
