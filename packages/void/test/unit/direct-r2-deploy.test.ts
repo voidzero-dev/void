@@ -620,10 +620,6 @@ describe('Worker module uploads', () => {
     }));
   }
 
-  function advertiseDirectWorkerUpload(): void {
-    globalThis.fetch = withPlatformDiscovery(fetchMock, undefined, { directWorkerUpload: true });
-  }
-
   async function deployWorker(
     origin: string,
     files: Map<string, Buffer>,
@@ -644,34 +640,30 @@ describe('Worker module uploads', () => {
     });
   }
 
-  it.each([false, true])(
-    'checks Flagship before %s direct Worker upload or any asset upload',
-    async (direct) => {
-      const origin = `https://api-flags-${String(direct)}.test`;
-      globalThis.fetch = withPlatformDiscovery(fetchMock, '1.13.0', { directWorkerUpload: direct });
-      const manifest: DeployManifest = {
-        ...workerManifest,
-        version: 8,
-        bindings: { flagship: true },
-      };
-      const disabled = installPlatformMocks({ capabilities: { flagship: false } });
-      await expect(deployWorker(origin, workerFiles(), ['/index.html'], manifest)).rejects.toThrow(
-        'Feature flags are unavailable',
-      );
-      expect(disabled.workerUploadUrlsCalls).toHaveLength(0);
-      expect(disabled.uploadUrlsCalls).toHaveLength(0);
-      expect(disabled.r2PutCalls).toHaveLength(0);
-      expect(disabled.finalizeCalls).toHaveLength(0);
+  it('checks Flagship before any Worker or asset upload', async () => {
+    const origin = 'https://api-flags.test';
+    const manifest: DeployManifest = {
+      ...workerManifest,
+      version: 8,
+      bindings: { flagship: true },
+    };
+    const disabled = installPlatformMocks({ capabilities: { flagship: false } });
+    await expect(deployWorker(origin, workerFiles(), ['/index.html'], manifest)).rejects.toThrow(
+      'Feature flags are unavailable',
+    );
+    expect(disabled.workerUploadUrlsCalls).toHaveLength(0);
+    expect(disabled.uploadUrlsCalls).toHaveLength(0);
+    expect(disabled.r2PutCalls).toHaveLength(0);
+    expect(disabled.finalizeCalls).toHaveLength(0);
 
-      const enabled = installPlatformMocks({ capabilities: { flagship: true } });
-      fetchMock.mockClear();
-      await deployWorker(origin, workerFiles(), ['/index.html'], manifest);
-      expect(fetchMock.mock.calls[0][0]).toBe(origin + '/capabilities');
-      expect(enabled.workerUploadUrlsCalls).toHaveLength(Number(direct));
-      expect(enabled.uploadUrlsCalls).toHaveLength(1);
-      expect(enabled.finalizeCalls).toHaveLength(1);
-    },
-  );
+    const enabled = installPlatformMocks({ capabilities: { flagship: true } });
+    fetchMock.mockClear();
+    await deployWorker(origin, workerFiles(), ['/index.html'], manifest);
+    expect(fetchMock.mock.calls[0][0]).toBe(origin + '/capabilities');
+    expect(enabled.workerUploadUrlsCalls).toHaveLength(1);
+    expect(enabled.uploadUrlsCalls).toHaveLength(1);
+    expect(enabled.finalizeCalls).toHaveLength(1);
+  });
 
   it('rejects a conflicting v8 binding before contacting the platform', async () => {
     const manifest: DeployManifest = {
@@ -687,7 +679,6 @@ describe('Worker module uploads', () => {
   });
 
   it('uploads modules to R2 before the assets and finalizes with workerInput', async () => {
-    advertiseDirectWorkerUpload();
     const state = installPlatformMocks();
     const files = workerFiles();
 
@@ -722,24 +713,7 @@ describe('Worker module uploads', () => {
     expect(files.size).toBe(0);
   });
 
-  it('keeps sending modules inline when discovery does not advertise direct uploads', async () => {
-    const state = installPlatformMocks();
-
-    await deployWorker('https://api-inline.test', workerFiles());
-
-    expect(state.workerUploadUrlsCalls).toHaveLength(0);
-    expect(state.r2PutCalls).toHaveLength(0);
-    const body = JSON.parse(state.finalizeCalls[0].init.body as string);
-    expect(body).not.toHaveProperty('workerInput');
-    expect(body.workerFiles).toEqual(
-      Object.fromEntries(
-        Array.from(workerFiles(), ([name, bytes]) => [name, bytes.toString('base64')]),
-      ),
-    );
-  });
-
   it('uploads nothing when the platform refuses the Worker size', async () => {
-    advertiseDirectWorkerUpload();
     const message = 'This Worker is 70 MB without source maps. Cloudflare allows at most 64 MiB.';
     const state = installPlatformMocks({
       workerUploadUrls: () =>

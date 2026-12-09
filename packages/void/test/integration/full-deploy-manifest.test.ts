@@ -86,6 +86,7 @@ const { runDeploy } = await import('../../src/cli/deploy.ts');
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const SOURCE_PLAYGROUND = 'playground/named-layouts';
+const R2_WORKER_UPLOAD_PREFIX = 'https://r2.fixture.test/worker/';
 let playground: IsolatedPlayground;
 let fixture = '';
 let projectJson = '';
@@ -106,7 +107,7 @@ type Captured = {
   } | null;
 };
 
-// Every asset is reported as present, so the deploy skips uploads and goes straight to finalize.
+// Every static asset is reported as present, so only Worker modules are uploaded.
 function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
   const captured: Captured = { finalizeBody: null };
 
@@ -144,6 +145,21 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
 
     if (url.endsWith('/projects/proj_named_layouts_test/prerender-token') && method === 'POST') {
       return json({ token: 'scoped-prerender-token' });
+    }
+
+    if (url.endsWith('/deploy/worker-upload-urls') && method === 'POST') {
+      const { modules } = JSON.parse(reqInit.body as string) as { modules: Array<unknown> };
+      return json({
+        id: 'wup_test',
+        urls: modules.map((_, index) => ({
+          url: `${R2_WORKER_UPLOAD_PREFIX}${index}`,
+          headers: {},
+        })),
+      });
+    }
+
+    if (url.startsWith(R2_WORKER_UPLOAD_PREFIX) && method === 'PUT') {
+      return new Response(null, { status: 200 });
     }
 
     if (url.endsWith('/deploy') && method === 'POST') {
@@ -417,7 +433,13 @@ describe('managed deployment manifests (built Worker)', () => {
       );
       expect(captured.finalizeBody?.manifest?.pages).toBeDefined();
       const urls = fetchMock.mock.calls.map(([url]) => String(url));
-      expect(urls.every((url) => url.startsWith('https://platform.example.test/'))).toBe(true);
+      expect(
+        urls.every(
+          (url) =>
+            url.startsWith('https://platform.example.test/') ||
+            url.startsWith(R2_WORKER_UPLOAD_PREFIX),
+        ),
+      ).toBe(true);
       expect(urls.some((url) => url.includes('project-on-original-platform'))).toBe(false);
       expect(urls).toContain(
         'https://platform.example.test/projects/proj_named_layouts_test/deploy',
