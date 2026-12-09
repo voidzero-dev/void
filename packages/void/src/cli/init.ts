@@ -3107,7 +3107,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     report.done('Generated the initial database migration');
   }
   report.unfinished = undefined;
-  // Last, so the formatter also covers the generated migration.
+  // After every step that writes project files.
   if (didScaffoldStarter && !workspaceSubpackageSkip && initArgs?.install !== false) {
     formatVitePlusStarter(root);
   }

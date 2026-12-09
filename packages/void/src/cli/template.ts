@@ -320,6 +320,9 @@ import { defineConfig } from "vite-plus";`
       "**/.cloudflare/**",
     ],
 ${overrides}  },
+  fmt: {
+    ignorePatterns: ["db/migrations/meta/**"],
+  },
 `
       : '';
   if (framework === 'react') {
