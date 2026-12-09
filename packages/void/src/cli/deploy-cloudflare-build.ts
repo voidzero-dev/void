@@ -14,6 +14,7 @@ import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import {
   assertNoPrerenderFailures,
+  cleanPrerenderedRoutesOutput,
   prerenderFailureKind,
   syncPrerenderedAssetsToWorker,
 } from '../prerender-render.ts';
@@ -289,6 +290,11 @@ export async function buildCloudflareWorker(input: {
         });
       }
     }
+  } else if (!detectedFramework) {
+    // Remove stale prerendered route artifacts if the last route opted out
+    // (VOID_CLOUDFLARE_DEPLOY_BUILD=1 skips plugin-prerender, and custom build
+    // commands or API-only builds may leave prior dist/client/ files behind).
+    cleanPrerenderedRoutesOutput(join(resolveDistDir(root), 'client'));
   }
 
   let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;

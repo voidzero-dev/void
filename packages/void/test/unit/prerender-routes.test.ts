@@ -10,6 +10,7 @@ import { readConfig } from '../../src/config.ts';
 import { prerenderPlugin } from '../../src/plugin-prerender.ts';
 import {
   assertNoPrerenderFailures,
+  canonicalizePrerenderPathname,
   cleanPrerenderedRoutesOutput,
   createPrerenderThrottleController,
   prerenderFailureKind,
@@ -38,7 +39,6 @@ import {
 } from '../../src/runtime/routing/pages.ts';
 import {
   PRERENDER_ERROR_HEADER,
-  canonicalizePrerenderPathname,
   createPrerenderedHttpRouteHandler,
   createPrerenderedRouteManifestLoader,
 } from '../../src/runtime/routing/prerender-route.ts';
@@ -644,7 +644,7 @@ describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
     const clientDir = join(TMP, 'canonical-client');
     mkdirSync(clientDir, { recursive: true });
     await renderPrerenderRoutes(
-      ['/café.txt', '/my feed.xml', '/tags/c%3Ad', '/tags/x%2By', '/tags/caf%C3%A9'],
+      ['/café.txt', '/my feed.xml', '/tags/c%3Ad', '/tags/./x%2By', '/tags/drafts/../caf%C3%A9'],
       clientDir,
       async (path) =>
         new Response(`body:${path}`, {
@@ -1236,5 +1236,89 @@ export default {
     expect(await second.text()).toBe('cached-body');
     expect(second.headers.get('x-source')).toBe('prerendered');
     expect(second.headers.get('x-global-mw')).toBe('ran');
+  });
+
+  it.each([
+    ['/', '/'],
+    ['/feed.xml', '/feed.xml'],
+    ['/og/a..b', '/og/a..b'],
+    ['/.well-known/card', '/.well-known/card'],
+    ['/.', '/'],
+    ['/og/.', '/og/'],
+    ['/og/..', '/'],
+    ['/og/drafts/..', '/og/'],
+    ['/og/./current', '/og/current'],
+    ['/og/a/../b', '/og/b'],
+    ['/og/%2e/current', '/og/current'],
+    ['/og/%2e%2e/secret', '/secret'],
+    ['/og/.%2E/secret', '/secret'],
+    ['/og/%2E./secret', '/secret'],
+    ['/og//./card/', '/og//card/'],
+    ['/og//../card', '/og/card'],
+    ['/og/a%2Fb/../card', '/og/card'],
+    ['/og/%252e%252e/card', '/og/%252e%252e/card'],
+  ])('canonicalizes prerender route %s to %s', (path, expected) => {
+    expect(canonicalizePrerenderPathname(path)).toBe(expected);
+  });
+
+  it.each([
+    '',
+    'relative/path',
+    '../../asd',
+    './foo',
+    '../foo',
+    String.raw`\/evil.example/foo`,
+    '//evil.example/og',
+    '///triple',
+  ])('requires a root-relative prerender route: %j', (path) => {
+    expect(() => canonicalizePrerenderPathname(path)).toThrow('must start with a single "/"');
+  });
+
+  it.each(['/..', '/../../qwe', '/asd/../../../../qwe', '/asd/%2e%2e/%2e%2e/qwe'])(
+    'rejects traversal above the route root: %s',
+    (path) => {
+      expect(() => canonicalizePrerenderPathname(path)).toThrow('goes above the route root');
+    },
+  );
+
+  it('fetches and records canonical paths and reports invalid inputs without fetching them', async () => {
+    const clientDir = join(TMP, 'client-unsafe-paths');
+    const fetched: Array<string> = [];
+    const result = await renderPrerenderRoutes(
+      [
+        '/og/valid',
+        '/og/a/../b',
+        '/asd/../../../../qwe',
+        '/og/../../api/posts.json',
+        '/og/%2e%2e/secret',
+        '/og/%2e/current',
+        '/og/..//other.example',
+        '//evil.example/og',
+        'relative/path',
+      ],
+      clientDir,
+      async (path) => {
+        fetched.push(path);
+        return new Response(`ok:${path}`, {
+          headers: { 'content-type': 'text/plain' },
+        });
+      },
+    );
+
+    expect(fetched).toEqual(['/og/valid', '/og/b', '/secret', '/og/current']);
+    expect(result.failed).toEqual([
+      { path: '/asd/../../../../qwe', error: 'prerender route path goes above the route root' },
+      { path: '/og/../../api/posts.json', error: 'prerender route path goes above the route root' },
+      {
+        path: '/og/..//other.example',
+        error: 'prerender route path resolves to a path starting with "//"',
+      },
+      { path: '//evil.example/og', error: 'prerender route path must start with a single "/"' },
+      { path: 'relative/path', error: 'prerender route path must start with a single "/"' },
+    ]);
+    const manifest = JSON.parse(
+      readFileSync(join(clientDir, '__void', 'prerendered.json'), 'utf8'),
+    ) as Record<string, { file: string }>;
+    expect(Object.keys(manifest)).toEqual([...fetched].sort());
   });
 });

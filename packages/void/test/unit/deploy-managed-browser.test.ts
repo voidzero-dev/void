@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -151,5 +151,45 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
     expect(manifest.version).toBe(6);
     expect(manifest.bindings).toMatchObject({ browser: 'BROWSER', r2: ['STORAGE'] });
     expect(manifest.storage).toEqual({ locationHint: 'apac' });
+  });
+});
+
+describe('managed deployment stale prerendered route cleanup', () => {
+  it('cleans stale dist/client/__void/prerendered* artifacts when no routes opt into prerendering', async () => {
+    for (const [path, content] of Object.entries({
+      'package.json': '{"name":"managed-stale-prerender"}',
+      'void.json': JSON.stringify({ output: 'server' }),
+      'routes/feed.xml.ts': 'export const GET = () => new Response("<rss/>");',
+      'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+      'dist/client/index.html': '<h1>App</h1>',
+      'dist/client/__void/prerendered.json': JSON.stringify({
+        '/feed.xml': { file: '__void/prerendered/deadbeef', headers: [] },
+      }),
+      'dist/client/__void/prerendered/deadbeef': '<rss>stale</rss>',
+    })) {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+
+    const client = {
+      preflight: async () => ({ needed: [], skipped: 0 }),
+      requireBrowserRunSupport,
+    } as unknown as PlatformClient;
+
+    await runFullDeploy(
+      root,
+      { projectId: 'proj_test', slug: 'managed-stale-prerender' },
+      client,
+      { output: 'server' },
+      undefined,
+      true,
+    );
+
+    expect(existsSync(join(root, 'dist/client/__void/prerendered.json'))).toBe(false);
+    expect(existsSync(join(root, 'dist/client/__void/prerendered'))).toBe(false);
+    expect(upload).toHaveBeenCalledOnce();
+    const assetKeys = Object.keys(upload.mock.calls[0][0].assetManifest ?? {});
+    expect(assetKeys.some((key) => key.startsWith('/__void/prerendered'))).toBe(false);
   });
 });

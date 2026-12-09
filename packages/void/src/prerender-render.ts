@@ -4,7 +4,7 @@ import { extractPageDataFromHtml } from '@void/isr/core';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
 import {
   PRERENDER_ERROR_HEADER,
-  canonicalizePrerenderPathname,
+  normalizePrerenderPathEncoding,
 } from './runtime/routing/prerender-route.ts';
 import type { PrerenderedRouteManifest } from './runtime/routing/prerender-route.ts';
 
@@ -420,6 +420,36 @@ export type RenderPrerenderRoutesOptions = {
 };
 
 /**
+ * Resolve URL dot segments without silently clamping a path that goes above root.
+ */
+export function canonicalizePrerenderPathname(path: string): string {
+  if (!path.startsWith('/') || path.startsWith('//')) {
+    throw new Error('prerender route path must start with a single "/"');
+  }
+  const segments = normalizePrerenderPathEncoding(path.slice(1)).split('/');
+  const resolved: Array<string> = [];
+  for (const [index, segment] of segments.entries()) {
+    if (segment === '..') {
+      if (resolved.pop() === undefined) {
+        throw new Error('prerender route path goes above the route root');
+      }
+    } else if (segment !== '.') {
+      resolved.push(segment);
+      continue;
+    }
+    // A final "." or ".." resolves to a directory URL, including its trailing slash.
+    if (index === segments.length - 1) {
+      resolved.push('');
+    }
+  }
+  const pathname = '/' + resolved.join('/');
+  if (pathname.startsWith('//')) {
+    throw new Error('prerender route path resolves to a path starting with "//"');
+  }
+  return pathname;
+}
+
+/**
  * Render flagged `GET` routes to content-addressed SHA-256 files under
  * `dist/client/__void/prerendered/` and write `dist/client/__void/prerendered.json`.
  */
@@ -464,9 +494,9 @@ export async function renderPrerenderRoutes(
         }
         const index = next++;
         const path = routes[index];
-        const canonicalPath = canonicalizePrerenderPathname(path);
         const result = results[index];
         try {
+          const canonicalPath = canonicalizePrerenderPathname(path);
           const response = await fetchRoute(canonicalPath);
           if (response.status !== 200) {
             let renderError = '';

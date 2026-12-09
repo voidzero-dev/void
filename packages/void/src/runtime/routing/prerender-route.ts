@@ -13,12 +13,12 @@ const EMPTY_MANIFEST: PrerenderedRouteManifest = Object.freeze(
 );
 
 /**
- * Normalize a route pathname so build-time manifest keys and runtime request
+ * Normalize pathname encoding so build-time manifest keys and runtime request
  * lookups agree regardless of non-ASCII static prefixes, URL sub-delimiters
  * (`:`, `+`, etc.), or percent-escape hex casing (`%c3%a9` vs `%C3%A9`).
  * Preserves `/` and `%2F` segment boundaries.
  */
-export function canonicalizePrerenderPathname(pathname: string): string {
+export function normalizePrerenderPathEncoding(pathname: string): string {
   return pathname
     .split('/')
     .map((segment) => {
@@ -166,7 +166,7 @@ export function createPrerenderedHttpRouteHandler(
       if (assets && typeof assets.fetch === 'function') {
         const manifest = await loadManifest(c.req.raw, env);
         if (manifest) {
-          const pathname = canonicalizePrerenderPathname(new URL(c.req.url).pathname);
+          const pathname = normalizePrerenderPathEncoding(new URL(c.req.url).pathname);
           const entry = Object.hasOwn(manifest, pathname) ? manifest[pathname] : undefined;
           if (entry) {
             const mod = await load();

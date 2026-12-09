@@ -12,7 +12,11 @@ import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
-import { assertNoPrerenderFailures, prerenderFailureKind } from '../prerender-render.ts';
+import {
+  assertNoPrerenderFailures,
+  cleanPrerenderedRoutesOutput,
+  prerenderFailureKind,
+} from '../prerender-render.ts';
 import {
   collectPrerenderPaths,
   collectPrerenderPathsNode,
@@ -221,6 +225,11 @@ export async function runFullDeploy(
         prerenderFailureKind(result, isStatic ? 'page' : 'route'),
       );
     }
+  } else if (!isFrameworkMode) {
+    // Remove stale prerendered route artifacts if the last route opted out
+    // (VOID_DEPLOY_BUILD=1 skips plugin-prerender, and API-only Node builds
+    // or --skip-build deploys do not clear dist/client/).
+    cleanPrerenderedRoutesOutput(join(distDir, 'client'));
   }
 
   if (isFrameworkMode && authEnabled) {
