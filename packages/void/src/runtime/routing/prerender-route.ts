@@ -1,5 +1,6 @@
-import type { Context } from 'hono';
+import type { Context, Hono } from 'hono';
 import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
+import type { HandlerLeaf } from '../handler/composition.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
 import { markRouteHandler } from './pages.ts';
@@ -7,6 +8,7 @@ import type { RuntimeEnvironment } from './worker.ts';
 
 export const PRERENDERED_ROUTES_MANIFEST_PATH = '/__void/prerendered.json';
 export const PRERENDER_ERROR_HEADER = 'x-void-prerender-error';
+export const PRERENDER_ROUTE_REQUEST_HEADER = 'x-void-prerender-route';
 
 const EMPTY_MANIFEST: PrerenderedRouteManifest = Object.freeze(
   Object.create(null) as PrerenderedRouteManifest,
@@ -143,6 +145,80 @@ function isHttpException(error: unknown): boolean {
   );
 }
 
+type RouteCapture = { leaf?: Response; bufferedBody?: ReadableStream | null };
+const routeCaptures = new WeakMap<Request, RouteCapture>();
+
+/** Return the leaf response to the build only after middleware has accepted it. */
+export function withPrerenderRouteCapture(
+  fetch: Hono['fetch'],
+  isPrerendering: (env: unknown) => boolean,
+): Hono['fetch'] {
+  return async (request, env, ctx) => {
+    if (!request.headers.has(PRERENDER_ROUTE_REQUEST_HEADER) || !isPrerendering(env)) {
+      return fetch(request, env, ctx);
+    }
+    const capture: RouteCapture = {};
+    routeCaptures.set(request, capture);
+    try {
+      const final = await fetch(request, env, ctx);
+      if (final.status !== 200 || final.headers.has('set-cookie')) {
+        return final;
+      }
+      if (!capture.leaf) {
+        await final.body?.cancel();
+        return prerenderErrorResponse(
+          'Middleware answered this prerender request without running its GET handler.',
+        );
+      }
+      if (final.body && final.body !== capture.bufferedBody) {
+        // Middleware replaced the already-buffered body. Check that its stream
+        // finishes, but leave the transformation itself to each live request.
+        try {
+          await final.arrayBuffer();
+        } catch (error) {
+          return prerenderErrorResponse(error);
+        }
+      }
+      return capture.leaf;
+    } finally {
+      routeCaptures.delete(request);
+    }
+  };
+}
+
+async function capturePrerenderLeaf(
+  c: CloudContext,
+  leaf: HandlerLeaf,
+  capture: RouteCapture,
+): Promise<Response> {
+  // c.json(), c.text() and the other Hono response builders inherit prepared headers.
+  // Give the leaf its own response headers on the same matched request/context.
+  const inherited = c.newResponse(null).headers;
+  for (const name of inherited.keys()) {
+    c.header(name, undefined);
+  }
+  let response: Response;
+  try {
+    const result = convertReturnValue(await leaf(c));
+    const leafInit = c.newResponse(null, result);
+    if (result.status === 200 && !leafInit.headers.has('set-cookie')) {
+      // A Blob can back independent streams without running a lazy renderer twice.
+      const body = result.body ? await result.blob() : null;
+      capture.leaf = new Response(body, leafInit);
+      response = new Response(body, result);
+      capture.bufferedBody = response.body;
+    } else {
+      capture.leaf = leafInit;
+      response = result;
+    }
+  } finally {
+    for (const [name, value] of inherited) {
+      c.header(name, value, { append: name === 'set-cookie' });
+    }
+  }
+  return c.newResponse(response.body, response);
+}
+
 /**
  * Route handler factory for `GET` routes flagged with `export const prerender = true`.
  * Serves the prebuilt bytes from `ASSETS` when `pathname` is in `__void/prerendered.json`
@@ -218,7 +294,17 @@ export function createPrerenderedHttpRouteHandler(
     // ImageResponse) inside the Worker so render errors surface verbatim instead
     // of being masked as a generic HTTP stream termination across Miniflare.
     try {
-      const response = convertReturnValue(await (await load())[method](c as CloudContext));
+      const handler = (await load())[method];
+      const capture = routeCaptures.get(c.req.raw);
+      if (capture) {
+        const composition = getHandlerComposition(handler);
+        const render = () =>
+          capturePrerenderLeaf(c as CloudContext, composition?.leaf ?? handler, capture);
+        return composition
+          ? await executeComposedHandler(c as CloudContext, composition.middlewares, render)
+          : await render();
+      }
+      const response = convertReturnValue(await handler(c as CloudContext));
       if (response.status === 200 && response.body && !response.headers.has('set-cookie')) {
         const bytes = await response.arrayBuffer();
         const materialized = new Response(bytes, {

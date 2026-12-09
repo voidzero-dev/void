@@ -39,8 +39,10 @@ import {
 } from '../../src/runtime/routing/pages.ts';
 import {
   PRERENDER_ERROR_HEADER,
+  PRERENDER_ROUTE_REQUEST_HEADER,
   createPrerenderedHttpRouteHandler,
   createPrerenderedRouteManifestLoader,
+  withPrerenderRouteCapture,
 } from '../../src/runtime/routing/prerender-route.ts';
 import type { PrerenderedRouteManifest } from '../../src/runtime/routing/prerender-route.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
@@ -442,6 +444,55 @@ describe('createPrerenderedHttpRouteHandler', () => {
 });
 
 describe('renderPrerenderRoutes & prerenderPathsResponse', () => {
+  it('checks middleware cookies, failures and short circuits before saving handler headers', async () => {
+    const app = new Hono();
+    let building = true;
+    app.fetch = withPrerenderRouteCapture(app.fetch, () => building);
+    app.use(async (c, next) => {
+      if (c.req.path === '/short') {
+        return c.text('middleware only');
+      }
+      if (c.req.path === '/cookie-before') {
+        c.header('Set-Cookie', 'a=1');
+      }
+      await next();
+      if (c.req.path === '/cookie-after') {
+        c.header('Set-Cookie', 'b=2');
+      }
+      if (c.req.path === '/denied') {
+        c.res = c.text('Forbidden', 403);
+      }
+    });
+    app.get(
+      '/:name',
+      createPrerenderedHttpRouteHandler(
+        async () => ({ GET: defineHandler((c) => c.json({ ok: true })) }),
+        'GET',
+        createPrerenderedRouteManifestLoader(),
+        () => building,
+      ),
+    );
+    const fetchRoute = (path: string) =>
+      app.request(`http://localhost${path}`, {
+        headers: { [PRERENDER_ROUTE_REQUEST_HEADER]: '1' },
+      });
+    const clientDir = join(TMP, 'middleware-errors');
+    const result = await renderPrerenderRoutes(
+      ['/cookie-before', '/cookie-after', '/denied', '/short'],
+      clientDir,
+      async (path) => fetchRoute(path),
+    );
+    expect(result.failed).toEqual([
+      { path: '/cookie-before', error: expect.stringContaining('Set-Cookie') },
+      { path: '/cookie-after', error: expect.stringContaining('Set-Cookie') },
+      { path: '/denied', error: expect.stringContaining('HTTP 403') },
+      { path: '/short', error: expect.stringContaining('without running its GET handler') },
+    ]);
+    expect(existsSync(join(clientDir, '__void', 'prerendered.json'))).toBe(false);
+    building = false;
+    expect(await (await fetchRoute('/short')).text()).toBe('middleware only');
+  });
+
   it('writes SHA-256 deduplicated files, strips hop-by-hop headers, rejects non-200/Set-Cookie/stream errors, and cleans stale files', async () => {
     const clientDir = join(TMP, 'client');
     mkdirSync(join(clientDir, '__void', 'prerendered'), { recursive: true });

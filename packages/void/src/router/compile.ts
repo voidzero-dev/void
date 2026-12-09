@@ -199,7 +199,7 @@ export function compileRouteTable(
   );
   if (hasPrerenderedRoutes && options.dev !== true) {
     lines.push(
-      `import { createPrerenderedHttpRouteHandler as __createPrerenderedHttpRouteHandler, createPrerenderedRouteManifestLoader as __createPrerenderedRouteManifestLoader } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `import { createPrerenderedHttpRouteHandler as __createPrerenderedHttpRouteHandler, createPrerenderedRouteManifestLoader as __createPrerenderedRouteManifestLoader, withPrerenderRouteCapture as __withPrerenderRouteCapture } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
   if (pages) {
@@ -386,7 +386,9 @@ export function compileRouteTable(
   if (hasPrerenderedRoutes && options.dev !== true) {
     lines.push(
       'const __loadPrerenderedRoutes = __createPrerenderedRouteManifestLoader();',
-      'const __isPrerenderingRoute = (c) => __getRawEnv()?.__VOID_PRERENDER === "1" || c.env?.__VOID_PRERENDER === "1";',
+      'const __isPrerenderingEnv = (env) => __getRawEnv()?.__VOID_PRERENDER === "1" || env?.__VOID_PRERENDER === "1";',
+      'const __isPrerenderingRoute = (c) => __isPrerenderingEnv(c.env);',
+      'app.fetch = __withPrerenderRouteCapture(app.fetch, __isPrerenderingEnv);',
     );
   }
   for (const route of scan.routes) {

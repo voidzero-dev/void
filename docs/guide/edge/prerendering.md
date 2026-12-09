@@ -113,11 +113,11 @@ export const GET = defineHandler(async (c) => {
 
 Route prerendering behavior:
 
-- **Static assets with headers:** Void writes each response body to static assets and replays its response headers on `GET` and `HEAD` requests without re-running the handler.
+- **Static assets with headers:** Void saves the handler’s body and headers for `GET` requests and serves just the headers for `HEAD`. Global and per-route middleware still run on each request, so a request ID is fresh and an appended `Vary` header is applied once. During prerendering, the handler starts with its own response headers; use `c.set()` and `c.get()` to pass data from middleware.
 - **Query strings:** prerendered routes match by URL pathname only; query strings are ignored when serving a prerendered entry.
 - **Dynamic fallback and other methods:** paths not returned by `getPrerenderPaths()` and non-`GET` exports (`POST`, `PUT`, `DELETE`, etc.) in the same file continue running live on request.
 - **Build-time bindings:** route prerenders run against local bindings (`void/db`, `void/kv`, `void/storage`) by default. Set `remote: true` in `void.config.ts` or `VOID_REMOTE=1` to read remote bindings during build-time prerendering. For `void/image` routes, see [Image Generation — Prerendering & caching](../image-generation.md) to configure `browser.remote`.
-- **Build checks:** a prerendered route must return HTTP `200` and must not emit `Set-Cookie`. Non-`200` statuses, `Set-Cookie` headers, and stream rendering errors fail the build.
+- **Build checks:** the build request must reach the `GET` handler. If middleware answers it without calling `next()`, there is no handler response to save. Non-`200` statuses, `Set-Cookie` headers, and stream rendering errors fail the build.
 
 ## Behavior details
 

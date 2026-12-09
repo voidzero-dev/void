@@ -612,6 +612,7 @@ export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export {
   createPrerenderedHttpRouteHandler,
   createPrerenderedRouteManifestLoader,
+  withPrerenderRouteCapture,
 } from './prerender-route.ts';
 export type {
   PrerenderedRouteEntry,

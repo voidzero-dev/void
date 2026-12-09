@@ -31,6 +31,7 @@ import {
 import type { PrerenderCollection, PrerenderResult } from './prerender-render.ts';
 export type { PrerenderResult } from './prerender-render.ts';
 import { renderDefaultErrorPage } from './runtime/routing/error-pages/index.ts';
+import { PRERENDER_ROUTE_REQUEST_HEADER } from './runtime/routing/prerender-route.ts';
 import { resolveBrowserRemoteMode, shouldUseRemoteBrowser } from './shared/browser-remote.ts';
 import type { BrowserRemotePhase } from './shared/browser-remote.ts';
 import { scopedAccessCredentials } from './shared/cf-access.ts';
@@ -741,10 +742,10 @@ async function createCloudflarePrerenderRunner(
         }),
       );
     },
-    async fetchPath(path: string): Promise<Response> {
+    async fetchPath(path: string, headers?: Record<string, string>): Promise<Response> {
       return mf.dispatchFetch(`http://localhost${path}`, {
         redirect: 'manual',
-        headers: { 'Accept-Encoding': 'identity' },
+        headers: { 'Accept-Encoding': 'identity', ...headers },
       });
     },
     async fetchPageData(path: string): Promise<Response> {
@@ -837,7 +838,7 @@ export async function prerenderPages(
       routeResult = await renderPrerenderRoutes(
         routes,
         options.clientDir,
-        (path) => runner.fetchPath(path),
+        (path) => runner.fetchPath(path, { [PRERENDER_ROUTE_REQUEST_HEADER]: '1' }),
         (path, error) => {
           if (error !== undefined) {
             voidWarn(`prerender route ${path} failed: ${error}`);
@@ -943,7 +944,7 @@ async function renderRoutes(routes) {
   return renderPrerenderRoutes(
     routes,
     clientDir,
-    (path) => fetch(new Request("http://localhost" + path), { __VOID_PRERENDER: "1" }),
+    (path) => fetch(new Request("http://localhost" + path, { headers: { ${JSON.stringify(PRERENDER_ROUTE_REQUEST_HEADER)}: "1" } }), { __VOID_PRERENDER: "1" }),
   );
 }
 

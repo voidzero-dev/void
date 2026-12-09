@@ -138,21 +138,30 @@ export const GET = defineHandler((c) =>
   new ImageResponse(<div>{c.req.param('slug')}</div>, { width: 120, height: 63 }),
 );
 `,
+        'middleware/headers.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  c.header('x-request-id', c.req.header('x-request-id') ?? 'build');
+  c.set('label', 'protected');
+  await next();
+  c.res.headers.append('Vary', 'Origin');
+});
+`,
         'routes/protected.txt.ts': `import { defineHandler, defineMiddleware } from 'void';
 export const prerender = true;
 const addRuntimeHeader = defineMiddleware(async (c, next) => {
   if (c.req.header('x-deny') === '1') {
     return c.text('Forbidden', 403);
   }
+  c.header('x-before', c.req.header('x-before') ?? 'build');
   await next();
+  c.res = new Response((await c.res.text()) + ':wrapped', c.res);
   c.res.headers.set('x-mw-ran', '1');
 });
 let liveCalls = 0;
-export const GET = defineHandler(addRuntimeHeader, () => {
+export const GET = defineHandler(addRuntimeHeader, (c) => {
   liveCalls++;
-  return new Response(\`protected:calls:\${liveCalls}\`, {
-    headers: { 'content-type': 'text/plain' },
-  });
+  c.header('x-leaf', 'preserved');
+  return c.text(\`\${c.get('label')}:calls:\${liveCalls}\`, 200, { Vary: 'Accept' });
 });
 `,
       });
@@ -193,6 +202,12 @@ export const GET = defineHandler(addRuntimeHeader, () => {
         '/accounts/acc_test/browser-rendering/screenshot?cacheTTL=0',
       );
       expect(mockCf.requests[0].auth).toBe('Bearer cf-test-token');
+      const saved = new Headers(manifest['/protected.txt'].headers);
+      expect(saved.get('x-request-id')).toBeNull();
+      expect(saved.get('x-before')).toBeNull();
+      expect(saved.get('x-mw-ran')).toBeNull();
+      expect(saved.get('x-leaf')).toBe('preserved');
+      expect(saved.get('vary')).toBe('Accept');
 
       // Also copied into Cloudflare Build Output assets dir
       expect(
@@ -267,10 +282,15 @@ export const GET = defineHandler(addRuntimeHeader, () => {
           headers: { 'x-deny': '1' },
         });
         expect(denied.status).toBe(403);
-        const allowed = await mf.dispatchFetch('http://localhost/protected.txt');
+        const allowed = await mf.dispatchFetch('http://localhost/protected.txt', {
+          headers: { 'x-request-id': 'live', 'x-before': 'current' },
+        });
         expect(allowed.status).toBe(200);
-        expect(await allowed.text()).toBe('protected:calls:1');
+        expect(await allowed.text()).toBe('protected:calls:1:wrapped');
         expect(allowed.headers.get('x-mw-ran')).toBe('1');
+        expect(allowed.headers.get('x-request-id')).toBe('live');
+        expect(allowed.headers.get('x-before')).toBe('current');
+        expect(allowed.headers.get('vary')).toBe('Accept, Origin');
 
         // Direct requests to internal prerender manifest and body files return 404
         const rawManifest = await mf.dispatchFetch('http://localhost/__void/prerendered.json');
@@ -307,6 +327,13 @@ export default defineConfig({
   output: 'server',
 });
 `,
+      'middleware/headers.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  c.header('x-request-id', c.req.header('x-request-id') ?? 'build');
+  await next();
+  c.res.headers.append('vary', 'Origin');
+});
+`,
       'routes/data/[id].ts': `import { defineHandler } from 'void';
 export const prerender = true;
 export function getPrerenderPaths() {
@@ -331,10 +358,17 @@ export const GET = defineHandler((c) => {
     const appMod = (await import(pathToFileURL(join(appDir, 'dist', 'ssr', 'app.js')).href)) as {
       default: { fetch: (req: Request) => Promise<Response> };
     };
-    const hit1 = await appMod.default.fetch(new Request('http://localhost/data/a'));
+    const hit1 = await appMod.default.fetch(
+      new Request('http://localhost/data/a', {
+        headers: { 'x-request-id': 'current' },
+      }),
+    );
     const hit2 = await appMod.default.fetch(new Request('http://localhost/data/a?ignore=1'));
     expect(await hit1.json()).toEqual({ id: 'a', calls: 1 });
     expect(await hit2.json()).toEqual({ id: 'a', calls: 1 });
+    expect(hit1.headers.get('x-request-id')).toBe('current');
+    expect(hit1.headers.get('vary')).toBe('Origin');
+    expect(hit1.headers.get('content-type')).toMatch(/application\/json/);
 
     const miss = await appMod.default.fetch(new Request('http://localhost/data/b'));
     expect(await miss.json()).toEqual({ id: 'b', calls: 1 });
