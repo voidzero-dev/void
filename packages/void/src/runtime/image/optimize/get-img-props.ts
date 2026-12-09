@@ -194,7 +194,7 @@ export function getImgProps(
   const { imgConf: config, showAltText, blurComplete, defaultLoader } = _state;
   if (defaultLoader === undefined) {
     throw new Error(
-      `images.loaderFile detected but the file is missing default export.\nRead more: ${IMAGE_DOCS_URL}`,
+      `image.loaderFile detected but the file is missing default export.\nRead more: ${IMAGE_DOCS_URL}`,
     );
   }
   const restProps = rest as Record<string, unknown>;
@@ -303,7 +303,7 @@ export function getImgProps(
   }
   if (
     isDefaultLoader &&
-    !config.dangerouslyAllowSVG &&
+    !config.dangerouslyAllowSvg &&
     srcString.split('?', 1)[0].endsWith('.svg')
   ) {
     // Serve SVG as-is instead of proxying it through the optimizer.
@@ -415,7 +415,7 @@ export function getImgProps(
       // oxlint-disable-next-line typescript/require-array-sort-compare -- next/image sorts these as strings in its message
       const suggested = [...config.qualities, qualityInt].sort().join(', ');
       warnOnce(
-        `Image with src "${srcString}" is using quality "${qualityInt}" which is not configured in images.qualities [${config.qualities.join(
+        `Image with src "${srcString}" is using quality "${qualityInt}" which is not configured in image.qualities [${config.qualities.join(
           ', ',
         )}]. Please update your config to [${suggested}].` + `\nRead more: ${IMAGE_DOCS_URL}`,
       );

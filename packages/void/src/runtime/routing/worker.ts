@@ -1,6 +1,7 @@
 import { redirectToHttps } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
+import { isProviderDefaultAssetCacheControl } from '../../shared/image-cache-ttl.ts';
 import { intentionalNotFoundRequests } from '../../shared/intentional-not-found.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import { collectImmutableFiles, createManifestLoader } from './assets.ts';
@@ -61,12 +62,7 @@ export function applyAssetCachePolicy(
     headers.set('Content-Type', ASSET_CONTENT_TYPES[extension]);
   }
   const policy = headers.get('Cache-Control');
-  const directives = (policy ?? '')
-    .toLowerCase()
-    .split(',')
-    .map((part) => part.trim())
-    .sort();
-  const providerDefault = directives.join(',') === 'max-age=0,must-revalidate,public';
+  const providerDefault = isProviderDefaultAssetCacheControl(policy);
   const hashed =
     fingerprinted &&
     pathname.startsWith('/' + assetsDir.replaceAll(/^\/+|\/+$/g, '') + '/') &&

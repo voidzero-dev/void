@@ -83,7 +83,7 @@ const referenceItems: Array<SidebarItem> = [
       { text: 'target', link: '/reference/config#target' },
       { text: 'routing', link: '/reference/config#routing' },
       { text: 'inference', link: '/reference/config#inference' },
-      { text: 'images', link: '/reference/config#images' },
+      { text: 'image', link: '/reference/config#image' },
       { text: 'output', link: '/reference/config#output' },
       { text: 'remote', link: '/reference/config#remote' },
       { text: 'sandbox', link: '/reference/config#sandbox' },

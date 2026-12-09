@@ -293,12 +293,12 @@ describe('image optimizer analysis', () => {
   });
 
   it.each<[string, VoidConfig]>([
-    ['unoptimized', { images: { unoptimized: true } }],
-    ['a custom loader', { images: { loader: 'custom' } }],
-    ['a loaderFile', { images: { loaderFile: './image-loader.ts' } }],
-    ['the cloudflare loader', { images: { loader: 'cloudflare' } }],
-    ['an image CDN loader', { images: { loader: 'imgix', path: 'https://example.imgix.net/' } }],
-    ['a bare-origin path', { images: { path: 'https://images.example.com' } }],
+    ['unoptimized', { image: { unoptimized: true } }],
+    ['a custom loader', { image: { loader: 'custom' } }],
+    ['a loaderFile', { image: { loaderFile: './image-loader.ts' } }],
+    ['the cloudflare loader', { image: { loader: 'cloudflare' } }],
+    ['an image CDN loader', { image: { loader: 'imgix', path: 'https://example.imgix.net/' } }],
+    ['a bare-origin path', { image: { path: 'https://images.example.com' } }],
     ['a Node target', { target: 'node' }],
     ['static output', { output: 'static' }],
   ])('does not require the Images binding with %s', (_name, config) => {
@@ -308,7 +308,7 @@ describe('image optimizer analysis', () => {
 
   it('requires the Images binding behind a CDN path, which the app serves at its pathname', () => {
     const analysis = analyzeApplicationSync(imageApp(), {
-      config: { images: { path: 'https://images.example.com/_void/image' } },
+      config: { image: { path: 'https://images.example.com/_void/image' } },
       environment: 'prod',
     });
     expect(analysis.bindings).toMatchObject({ needsImages: true, usesImageOptimizer: true });
@@ -322,7 +322,7 @@ describe('image optimizer analysis', () => {
       'export const GET = (c) => c.env.IMAGES.info(c.req.raw.body);',
     );
     const analysis = analyzeApplicationSync(applicationRoot, {
-      config: { images: { unoptimized: true } },
+      config: { image: { unoptimized: true } },
     });
     expect(analysis.bindings.needsImages).toBe(true);
   });
@@ -342,7 +342,7 @@ describe('image optimizer analysis', () => {
     expect(disabled.bindings.needsImages).toBe(false);
 
     const named = analyzeApplicationSync(root(), {
-      config: { images: { unoptimized: true }, inference: { bindings: { images: 'PHOTOS' } } },
+      config: { image: { unoptimized: true }, inference: { bindings: { images: 'PHOTOS' } } },
     });
     expect(named.bindings.needsImages).toBe(true);
     expect(named.bindingNames).toEqual({ images: 'PHOTOS' });

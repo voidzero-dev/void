@@ -1870,9 +1870,9 @@ describe('top-level email config validation', () => {
   });
 });
 
-describe('top-level images config validation', () => {
-  it('accepts an images object and returns it unchanged', () => {
-    const images = {
+describe('top-level image config validation', () => {
+  it('accepts an image object and returns it unchanged', () => {
+    const image = {
       deviceSizes: [640, 1080],
       qualities: [50, 75],
       formats: ['image/avif', 'image/webp'],
@@ -1881,14 +1881,14 @@ describe('top-level images config validation', () => {
       loader: 'default',
       unoptimized: false,
     };
-    setup(JSON.stringify({ images }));
-    expect(readConfig(tmpDir).images).toEqual(images);
+    setup(JSON.stringify({ image }));
+    expect(readConfig(tmpDir).image).toEqual(image);
     cleanup();
   });
 
-  it('accepts an empty top-level images object', () => {
-    setup(JSON.stringify({ images: {} }));
-    expect(readConfig(tmpDir).images).toEqual({});
+  it('accepts an empty top-level image object', () => {
+    setup(JSON.stringify({ image: {} }));
+    expect(readConfig(tmpDir).image).toEqual({});
     cleanup();
   });
 
@@ -1896,45 +1896,45 @@ describe('top-level images config validation', () => {
     setup();
     writeFileSync(
       join(tmpDir, 'void.config.ts'),
-      `export default { images: { remotePatterns: [new URL('https://example.com/account/**')] } };\n`,
+      `export default { image: { remotePatterns: [new URL('https://example.com/account/**')] } };\n`,
     );
-    const pattern = readConfig(tmpDir).images?.remotePatterns?.[0];
+    const pattern = readConfig(tmpDir).image?.remotePatterns?.[0];
     expect(pattern).toBeInstanceOf(URL);
     cleanup();
   });
 
-  it('throws when images is not an object', () => {
-    setup(JSON.stringify({ images: 'unoptimized' }));
-    expect(() => readConfig(tmpDir)).toThrow('"images" in void.json must be an object');
-    setup(JSON.stringify({ images: [] }));
-    expect(() => readConfig(tmpDir)).toThrow('"images" in void.json must be an object');
+  it('throws when image is not an object', () => {
+    setup(JSON.stringify({ image: 'unoptimized' }));
+    expect(() => readConfig(tmpDir)).toThrow('"image" in void.json must be an object');
+    setup(JSON.stringify({ image: [] }));
+    expect(() => readConfig(tmpDir)).toThrow('"image" in void.json must be an object');
     cleanup();
   });
 
-  it('throws when an images field has the wrong type', () => {
-    setup(JSON.stringify({ images: { qualities: [0] } }));
+  it('throws when an image field has the wrong type', () => {
+    setup(JSON.stringify({ image: { qualities: [0] } }));
     expect(() => readConfig(tmpDir)).toThrow(
-      '"images.qualities" in void.json must be an array of 1 to 20 integers between 1 and 100',
+      '"image.qualities" in void.json must be an array of 1 to 20 integers between 1 and 100',
     );
     cleanup();
   });
 
-  it('rejects an unknown images.* key and names the typed config file', () => {
-    setup(JSON.stringify({ images: { sizes: [100] } }));
-    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'images.sizes' in void.json");
+  it('rejects an unknown image.* key and names the typed config file', () => {
+    setup(JSON.stringify({ image: { sizes: [100] } }));
+    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'image.sizes' in void.json");
     setup();
-    writeFileSync(join(tmpDir, 'void.config.ts'), `export default { images: { quality: 80 } };\n`);
-    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'images.quality' in void.config.ts");
+    writeFileSync(join(tmpDir, 'void.config.ts'), `export default { image: { quality: 80 } };\n`);
+    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'image.quality' in void.config.ts");
     cleanup();
   });
 
-  it('schema.json images keys, enums and bounds match runtime validation', () => {
+  it('schema.json image keys, enums and bounds match runtime validation', () => {
     const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schema.json'), 'utf8'));
-    const images = schema.properties.images;
-    expect(images.type).toBe('object');
-    expect(images.additionalProperties).toBe(false);
-    expect(Object.keys(images.properties)).toEqual([...IMAGE_CONFIG_KEYS]);
-    const props = images.properties;
+    const image = schema.properties.image;
+    expect(image.type).toBe('object');
+    expect(image.additionalProperties).toBe(false);
+    expect(Object.keys(image.properties)).toEqual([...IMAGE_CONFIG_KEYS]);
+    const props = image.properties;
     expect(props.loader.enum).toEqual([...VALID_IMAGE_LOADERS]);
     expect(props.formats.items.enum).toEqual([...VALID_IMAGE_FORMATS]);
     expect(props.formats.maxItems).toBe(IMAGE_CONFIG_LIMITS.formatsMaxItems);
@@ -1954,7 +1954,6 @@ describe('top-level images config validation', () => {
     });
     expect(props.qualities.minItems).toBe(IMAGE_CONFIG_LIMITS.qualitiesMinItems);
     expect(props.qualities.maxItems).toBe(IMAGE_CONFIG_LIMITS.qualitiesMaxItems);
-    expect(props.domains.maxItems).toBe(IMAGE_CONFIG_LIMITS.domainsMaxItems);
     expect(props.maximumRedirects.maximum).toBe(IMAGE_CONFIG_LIMITS.maximumRedirectsMax);
     expect(props.contentDispositionType.enum).toEqual(['inline', 'attachment']);
 

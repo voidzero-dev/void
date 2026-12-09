@@ -1,7 +1,6 @@
 /**
  * Image configuration shared by `void.config.ts`, the `/_void/image` endpoint and
- * every adapter's `Image` component. Keys, types and defaults follow `images` in
- * Next.js 16 `next.config.js`; the endpoint path is `/_void/image`.
+ * every adapter's `Image` component.
  *
  * Worker- and browser-safe: no Node.js imports.
  */
@@ -36,7 +35,7 @@ export type LocalPattern = {
   search?: string;
 };
 
-/** `images` in `void.config.ts`. Every key is optional. */
+/** `image` in `void.config.ts`. Every key is optional. */
 export type ImageConfig = {
   /** Widths used for `w` descriptors when `sizes` or `fill` is set. */
   deviceSizes?: Array<number>;
@@ -46,16 +45,18 @@ export type ImageConfig = {
   qualities?: Array<number>;
   /** Output formats to negotiate from `Accept`, in order of preference. */
   formats?: Array<ImageFormat>;
-  /** Minimum `Cache-Control` max-age, in seconds, for optimized images. */
-  minimumCacheTtl?: number;
+  /** Default `Cache-Control` max-age, in seconds, when a source sends no cache header. */
+  defaultCacheTtl?: number;
+  /** Minimum `Cache-Control` max-age, in seconds, enforced for remote sources. */
+  minimumRemoteCacheTtl?: number;
   /** Remote sources the endpoint may fetch. Accepts `URL` instances. */
   remotePatterns?: Array<URL | RemotePattern>;
   /** Local sources the endpoint may load. All paths without a query when unset. */
   localPatterns?: Array<LocalPattern>;
   /** Serve SVG sources (unchanged) instead of rejecting them. */
-  dangerouslyAllowSVG?: boolean;
+  dangerouslyAllowSvg?: boolean;
   /** Allow remote sources that resolve to private or loopback IP literals. */
-  dangerouslyAllowLocalIP?: boolean;
+  dangerouslyAllowLocalIp?: boolean;
   /** `Content-Security-Policy` sent with every endpoint response. */
   contentSecurityPolicy?: string;
   /** `Content-Disposition` type sent with every endpoint response. */
@@ -72,44 +73,20 @@ export type ImageConfig = {
   path?: string;
   /** Render every image with its original `src`. */
   unoptimized?: boolean;
-  /** @deprecated Use `remotePatterns`. */
-  domains?: Array<string>;
-  /**
-   * @deprecated Use `minimumCacheTtl`. The compatibility spelling
-   * `minimumCacheTTL` is accepted when `minimumCacheTtl` is unset.
-   */
-  minimumCacheTTL?: number;
-  /** Accepted for Next.js compatibility. Workers have no disk cache, so it has no effect. */
-  maximumDiskCacheSize?: number;
-  /** Accepted for Next.js compatibility. Has no effect. */
-  disableStaticImages?: boolean;
-  /** Accepted for Next.js compatibility. Has no effect. */
-  customCacheHandler?: boolean;
 };
 
 /** `ImageConfig` with every key resolved to its default. */
 export type ImageConfigComplete = Required<
-  Omit<
-    ImageConfig,
-    | 'localPatterns'
-    | 'maximumDiskCacheSize'
-    | 'minimumCacheTTL'
-    | 'remotePatterns'
-    | 'disableStaticImages'
-    | 'customCacheHandler'
-  >
+  Omit<ImageConfig, 'localPatterns' | 'remotePatterns'>
 > & {
   remotePatterns: Array<URL | RemotePattern>;
   localPatterns: Array<LocalPattern> | undefined;
-  maximumDiskCacheSize: number | undefined;
-  disableStaticImages: boolean;
-  customCacheHandler: boolean;
 };
 
-/** Default `images.path` for the default loader. */
+/** Default `image.path` for the default loader. */
 export const DEFAULT_IMAGE_PATH = '/_void/image';
 
-/** Default `images.path` for `loader: 'cloudflare'`. */
+/** Default `image.path` for `loader: 'cloudflare'`. */
 export const CLOUDFLARE_IMAGE_PATH = '/cdn-cgi/image';
 
 /** Largest stream the Cloudflare Images binding accepts in `.input()`. */
@@ -118,29 +95,26 @@ export const IMAGES_BINDING_MAX_INPUT_BYTES = 20_000_000;
 /** Cloudflare Images encodes AVIF only up to this width. */
 export const AVIF_MAX_WIDTH = 1200;
 
-/** Next.js 16 `imageConfigDefault`, with Void's endpoint path. */
+/** Default `image` configuration. */
 export const imageConfigDefault: ImageConfigComplete = {
   deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
   imageSizes: [32, 48, 64, 96, 128, 256, 384],
   path: DEFAULT_IMAGE_PATH,
   loader: 'default',
   loaderFile: '',
-  domains: [],
-  disableStaticImages: false,
-  minimumCacheTtl: 14_400,
+  defaultCacheTtl: 14_400,
+  minimumRemoteCacheTtl: 14_400,
   formats: ['image/webp'],
-  maximumDiskCacheSize: undefined,
   maximumRedirects: 3,
   maximumResponseBody: 50_000_000,
-  dangerouslyAllowLocalIP: false,
-  dangerouslyAllowSVG: false,
+  dangerouslyAllowLocalIp: false,
+  dangerouslyAllowSvg: false,
   contentSecurityPolicy: `script-src 'none'; frame-src 'none'; sandbox;`,
   contentDispositionType: 'attachment',
   localPatterns: undefined,
   remotePatterns: [],
   qualities: [75],
   unoptimized: false,
-  customCacheHandler: false,
 };
 
 export const VALID_IMAGE_LOADERS: ReadonlyArray<ImageLoaderName> = [
@@ -154,17 +128,18 @@ export const VALID_IMAGE_LOADERS: ReadonlyArray<ImageLoaderName> = [
 
 export const VALID_IMAGE_FORMATS: ReadonlyArray<ImageFormat> = ['image/avif', 'image/webp'];
 
-/** Every key accepted under `images`, in documentation order. */
+/** Every key accepted under `image`, in documentation order. */
 export const IMAGE_CONFIG_KEYS: ReadonlyArray<keyof ImageConfig> = [
   'deviceSizes',
   'imageSizes',
   'qualities',
   'formats',
-  'minimumCacheTtl',
+  'defaultCacheTtl',
+  'minimumRemoteCacheTtl',
   'remotePatterns',
   'localPatterns',
-  'dangerouslyAllowSVG',
-  'dangerouslyAllowLocalIP',
+  'dangerouslyAllowSvg',
+  'dangerouslyAllowLocalIp',
   'contentSecurityPolicy',
   'contentDispositionType',
   'maximumRedirects',
@@ -173,11 +148,6 @@ export const IMAGE_CONFIG_KEYS: ReadonlyArray<keyof ImageConfig> = [
   'loaderFile',
   'path',
   'unoptimized',
-  'domains',
-  'minimumCacheTTL',
-  'maximumDiskCacheSize',
-  'disableStaticImages',
-  'customCacheHandler',
 ];
 
 /**
@@ -211,23 +181,23 @@ export type ResolvedImageConfig = {
   allSizes: Array<number>;
   qualities: Array<number>;
   formats: Array<ImageFormat>;
-  minimumCacheTtl: number;
+  defaultCacheTtl: number;
+  minimumRemoteCacheTtl: number;
   remotePatterns: Array<CompiledRemotePattern>;
   /** Defaults to `[{ pathname: '**', search: '' }]` (any path, no query). */
   localPatterns: Array<CompiledLocalPattern>;
-  domains: Array<string>;
-  dangerouslyAllowSVG: boolean;
-  dangerouslyAllowLocalIP: boolean;
+  dangerouslyAllowSvg: boolean;
+  dangerouslyAllowLocalIp: boolean;
   contentSecurityPolicy: string;
   contentDispositionType: 'inline' | 'attachment';
   maximumRedirects: number;
-  /** `min(images.maximumResponseBody, IMAGES_BINDING_MAX_INPUT_BYTES)`. */
+  /** `min(image.maximumResponseBody, IMAGES_BINDING_MAX_INPUT_BYTES)`. */
   maximumResponseBody: number;
   loader: ImageLoaderName;
-  /** Absolute, forward-slash path of `images.loaderFile`, or `''`. */
+  /** Absolute, forward-slash path of `image.loaderFile`, or `''`. */
   loaderFile: string;
   path: string;
-  /** `images.unoptimized`: every image renders with its original `src`. */
+  /** `image.unoptimized`: every image renders with its original `src`. */
   unoptimized: boolean;
   /**
    * Nothing serves the default loader's URLs in this build (`node`, `bun`
@@ -253,14 +223,13 @@ export type ClientImageConfig = {
   qualities: Array<number>;
   path: string;
   loader: ImageLoaderName;
-  dangerouslyAllowSVG: boolean;
+  dangerouslyAllowSvg: boolean;
   unoptimized: boolean;
   dev: boolean;
   /** `ResolvedImageConfig.noOptimizer`, present only when true. */
   noOptimizer?: boolean;
   localPatterns?: Array<CompiledLocalPattern>;
   remotePatterns?: Array<CompiledRemotePattern>;
-  domains?: Array<string>;
 };
 
 /**

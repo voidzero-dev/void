@@ -184,8 +184,8 @@ describe('voidPlugin image optimizer wiring', () => {
     ]);
   });
 
-  it('mounts the endpoint at the pathname of an absolute images.path', async () => {
-    const root = createProjectRoot({ images: { path: 'https://cdn.example.com/_next/image' } });
+  it('mounts the endpoint at the pathname of an absolute image.path', async () => {
+    const root = createProjectRoot({ image: { path: 'https://cdn.example.com/_next/image' } });
     const plugins = await createPlugins(root);
     const { routes } = await compileRoutes(root, plugins, BUILD);
 
@@ -203,8 +203,8 @@ describe('voidPlugin image optimizer wiring', () => {
   it.each([
     ['target: "node"', { target: 'node' }],
     ['output: "static"', { output: 'static' }],
-    ['images.unoptimized', { images: { unoptimized: true } }],
-    ['the cloudflare loader', { images: { loader: 'cloudflare' } }],
+    ['image.unoptimized', { image: { unoptimized: true } }],
+    ['the cloudflare loader', { image: { loader: 'cloudflare' } }],
   ])('resolves %s without an endpoint', async (_name, voidConfig) => {
     const root = createProjectRoot(voidConfig);
     const plugins = await createPlugins(root);
@@ -213,7 +213,7 @@ describe('voidPlugin image optimizer wiring', () => {
 
     expect(routes).not.toContain('__createImageHandler');
     expect(imageApi(plugins).getMountedConfig(true)).toBeUndefined();
-    if (!('images' in voidConfig)) {
+    if (!('image' in voidConfig)) {
       expect(resolved.noOptimizer).toBe(true);
     }
   });
@@ -248,27 +248,9 @@ describe('voidPlugin image optimizer wiring', () => {
   });
 
   it('reports invalid loader combinations as config errors', async () => {
-    const plugins = await createPlugins(createProjectRoot({ images: { loader: 'imgix' } }));
+    const plugins = await createPlugins(createProjectRoot({ image: { loader: 'imgix' } }));
     expect(() => runConfigHooks(plugins, BUILD)).toThrow(
-      'config: Invalid "images" in void.json. Specified images.loader property (imgix) also requires images.path property',
+      'config: Invalid "image" in void.json. Specified image.loader property (imgix) also requires image.path property',
     );
-  });
-
-  it('warns once about ignored and deprecated images keys', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const root = createProjectRoot({
-      images: { domains: ['cdn.example.com'], maximumDiskCacheSize: 0 },
-    });
-    // `vite build` resolves the config, and calls voidPlugin(), once per environment.
-    await createPlugins(root);
-    await createPlugins(root);
-    const messages = log.mock.calls.map((call) => String(call[0]));
-
-    expect(messages.filter((message) => message.includes('images.domains'))).toHaveLength(1);
-    expect(
-      messages.filter((message) => message.includes('images.maximumDiskCacheSize')),
-    ).toHaveLength(1);
-    expect(messages.join('\n')).toContain('Please update void.json to protect your application');
-    expect(messages.join('\n')).toContain('"images.maximumDiskCacheSize" in void.json is ignored');
   });
 });

@@ -80,7 +80,7 @@ import { needsWrapper } from './wrapper.ts';
  */
 export function managedImageOptimizerWarning(
   bindings: Pick<InferredBindings, 'usesImageOptimizer' | 'needsImages'>,
-  voidConfig: Pick<VoidConfig, 'images' | 'target' | 'output'>,
+  voidConfig: Pick<VoidConfig, 'image' | 'target' | 'output'>,
   detected: DetectedFramework | undefined,
 ): string | undefined {
   if (bindings.usesImageOptimizer && isImageOptimizerEnabled(voidConfig, detected)) {

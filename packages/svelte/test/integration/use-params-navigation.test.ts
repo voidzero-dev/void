@@ -85,7 +85,7 @@ it('useParams and link status getters follow navigation between two params of th
     logLevel: 'silent',
     server: { port: 0, host: '127.0.0.1' },
     // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
-    plugins: [svelte(), imagePlugin(root, { images: undefined, configFile: 'void.config.ts' })],
+    plugins: [svelte(), imagePlugin(root, { image: undefined, configFile: 'void.config.ts' })],
   });
   try {
     await server.listen();

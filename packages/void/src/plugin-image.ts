@@ -62,7 +62,7 @@ function realPath(file: string): string {
   }
 }
 
-export type ImagePluginOptions = Pick<VoidConfig, 'images' | 'target' | 'output'> & {
+export type ImagePluginOptions = Pick<VoidConfig, 'image' | 'target' | 'output'> & {
   /** `inference.bindings.images`: mounts the endpoint without detected `Image` usage. */
   inferenceBinding?: boolean | string;
   /** The config file name used in error messages (`void.config.ts` or `void.json`). */
@@ -94,12 +94,12 @@ export type ImagePluginApi = {
  */
 export function resolveImageConfigForCommand(
   root: string,
-  options: Pick<ImagePluginOptions, 'images' | 'target' | 'output' | 'configFile'>,
+  options: Pick<ImagePluginOptions, 'image' | 'target' | 'output' | 'configFile'>,
   env: Pick<ConfigEnv, 'command' | 'isPreview'>,
 ): ResolvedImageConfig {
   let resolved: ResolvedImageConfig;
   try {
-    resolved = resolveImageConfig(options.images, {
+    resolved = resolveImageConfig(options.image, {
       root,
       dev: env.command === 'serve' && env.isPreview !== true,
       target: options.target,
@@ -111,11 +111,11 @@ export function resolveImageConfigForCommand(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`config: Invalid "images" in ${options.configFile}. ${message}`, {
+    throw new Error(`config: Invalid "image" in ${options.configFile}. ${message}`, {
       cause: error,
     });
   }
-  if (usesFsStaticImageUrls(resolved, options.images)) {
+  if (usesFsStaticImageUrls(resolved, options.image)) {
     resolved.localPatterns.push(
       compileLocalPattern({ pathname: `${VITE_FS_PREFIX}**`, search: '' }),
     );
@@ -348,7 +348,7 @@ export function imagePlugin(
         this.addWatchFile(file);
         imageSources.add(source);
         return generateStaticImageModule(file, size, {
-          fsUrl: current !== undefined && usesFsStaticImageUrls(current, options.images),
+          fsUrl: current !== undefined && usesFsStaticImageUrls(current, options.image),
           build: this.environment?.mode === 'build',
         });
       },

@@ -51,16 +51,12 @@ export function matchRemotePattern(pattern: CompiledRemotePattern, url: URL): bo
   return true;
 }
 
-/** Whether `url` matches `images.domains` (exact hostname) or any remote pattern. */
+/** Whether `url` matches any remote pattern. */
 export function hasRemoteMatch(
-  domains: ReadonlyArray<string>,
   remotePatterns: ReadonlyArray<CompiledRemotePattern>,
   url: URL,
 ): boolean {
-  return (
-    domains.some((domain) => url.hostname === domain) ||
-    remotePatterns.some((p) => matchRemotePattern(p, url))
-  );
+  return remotePatterns.some((p) => matchRemotePattern(p, url));
 }
 
 /** Whether `url` (parsed against any base) matches one local pattern. */

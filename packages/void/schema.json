@@ -490,9 +490,9 @@
       },
       "additionalProperties": false
     },
-    "images": {
+    "image": {
       "type": "object",
-      "description": "Image optimization for Image components and the /_void/image endpoint. Keys, types and defaults follow images in Next.js 16 next.config.js.",
+      "description": "Image optimization for Image components and the /_void/image endpoint.",
       "properties": {
         "deviceSizes": {
           "type": "array",
@@ -534,10 +534,15 @@
           "maxItems": 4,
           "description": "Output formats negotiated from the Accept header, in order of preference. Default: [\"image/webp\"]."
         },
-        "minimumCacheTtl": {
+        "defaultCacheTtl": {
           "type": "integer",
           "minimum": 0,
-          "description": "Minimum Cache-Control max-age, in seconds, for optimized images. Default: 14400."
+          "description": "Default Cache-Control max-age, in seconds, when a source sends no cache header. Default: 14400."
+        },
+        "minimumRemoteCacheTtl": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Minimum Cache-Control max-age, in seconds, enforced for remote sources. Default: 14400."
         },
         "remotePatterns": {
           "type": "array",
@@ -585,11 +590,11 @@
           },
           "description": "Local sources the endpoint may load. Default: any path without a query string."
         },
-        "dangerouslyAllowSVG": {
+        "dangerouslyAllowSvg": {
           "type": "boolean",
           "description": "Serve SVG sources (unchanged) instead of rejecting them. Default: false."
         },
-        "dangerouslyAllowLocalIP": {
+        "dangerouslyAllowLocalIp": {
           "type": "boolean",
           "description": "Allow remote sources on private or loopback IP addresses. Default: false."
         },
@@ -629,32 +634,6 @@
         "unoptimized": {
           "type": "boolean",
           "description": "Render every image with its original src. Default: false."
-        },
-        "domains": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 50,
-          "description": "Deprecated: use remotePatterns."
-        },
-        "minimumCacheTTL": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Deprecated: use minimumCacheTtl. The compatibility spelling minimumCacheTTL is accepted when minimumCacheTtl is unset."
-        },
-        "maximumDiskCacheSize": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Accepted for Next.js compatibility. Has no effect."
-        },
-        "disableStaticImages": {
-          "type": "boolean",
-          "description": "Accepted for Next.js compatibility. Has no effect."
-        },
-        "customCacheHandler": {
-          "type": "boolean",
-          "description": "Accepted for Next.js compatibility. Has no effect."
         }
       },
       "additionalProperties": false

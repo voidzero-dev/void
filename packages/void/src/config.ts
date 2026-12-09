@@ -5,7 +5,7 @@ import { VOID_AUTH_PROVIDERS, isVoidAuthProvider } from './auth/providers.ts';
 import type { VoidAuthProvider } from './auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from './cli/types.ts';
 import { loadVoidConfig } from './config-loader.ts';
-import { validateImagesConfig } from './image-config.ts';
+import { validateImageConfig } from './image-config.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
@@ -206,8 +206,8 @@ export type VoidConfig = {
   database?: 'pg' | 'mysql' | DatabaseConfig;
   ai?: AiConfig;
   email?: EmailConfig;
-  /** Image optimization for `Image` components and the `/_void/image` endpoint (Next.js `images`). */
-  images?: ImageConfig;
+  /** Image optimization for `Image` components and the `/_void/image` endpoint. */
+  image?: ImageConfig;
 };
 
 const CONFIG_FILE = 'void.json';
@@ -1083,8 +1083,8 @@ function validateConfigObject(obj: unknown): VoidConfig {
     }
   }
 
-  // Validate images
-  validateImagesConfig(obj.images, CONFIG_FILE);
+  // Validate image
+  validateImageConfig(obj.image, CONFIG_FILE);
 
   // Legacy void.json files may carry an editor hint. It is not part of the
   // typed config and should never reach consumers of the resolved config.

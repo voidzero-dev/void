@@ -1,7 +1,7 @@
 /**
- * Node-side `images` config handling: validation for `void.config.ts`,
- * Next.js 16 normalization, glob compilation and the subsets sent to the
- * endpoint and to `Image` components.
+ * Node-side `image` config handling: validation for `void.config.ts`,
+ * normalization, glob compilation and the subsets sent to the endpoint and to
+ * `Image` components.
  */
 import { existsSync } from 'node:fs';
 import { isRecord } from '@void/deploy-core';
@@ -29,7 +29,7 @@ import { IMAGE_DOCS_URL } from './runtime/image/optimize/loader.ts';
 
 export { toClientImageConfig } from './runtime/image/optimize/client-config.ts';
 
-/** Next.js 16 `images` schema limits. */
+/** `image` schema limits. */
 export const IMAGE_CONFIG_LIMITS = {
   sizeMin: 1,
   sizeMax: 10_000,
@@ -40,20 +40,13 @@ export const IMAGE_CONFIG_LIMITS = {
   qualitiesMinItems: 1,
   qualitiesMaxItems: 20,
   formatsMaxItems: 4,
-  domainsMaxItems: 50,
   remotePatternsMaxItems: 50,
   localPatternsMaxItems: 25,
   portMaxLength: 5,
   maximumRedirectsMax: 20,
 } as const;
 
-const BOOLEAN_KEYS = [
-  'unoptimized',
-  'dangerouslyAllowSVG',
-  'dangerouslyAllowLocalIP',
-  'disableStaticImages',
-  'customCacheHandler',
-] as const;
+const BOOLEAN_KEYS = ['unoptimized', 'dangerouslyAllowSvg', 'dangerouslyAllowLocalIp'] as const;
 
 const STRING_KEYS = ['contentSecurityPolicy', 'loaderFile', 'path'] as const;
 
@@ -82,7 +75,7 @@ function validateSizes(
     !value.every((size) => isInteger(size, sizeMin, sizeMax))
   ) {
     throw new Error(
-      `config: "images.${key}" in ${configFile} must be an array of at most ${maxItems} integers between ${sizeMin} and ${sizeMax}.`,
+      `config: "image.${key}" in ${configFile} must be an array of at most ${maxItems} integers between ${sizeMin} and ${sizeMax}.`,
     );
   }
 }
@@ -102,7 +95,7 @@ function validateRemotePatterns(value: unknown, configFile: string): void {
   const { remotePatternsMaxItems, portMaxLength } = IMAGE_CONFIG_LIMITS;
   if (!Array.isArray(value) || value.length > remotePatternsMaxItems) {
     throw new Error(
-      `config: "images.remotePatterns" in ${configFile} must be an array of at most ${remotePatternsMaxItems} URL objects or patterns.`,
+      `config: "image.remotePatterns" in ${configFile} must be an array of at most ${remotePatternsMaxItems} URL objects or patterns.`,
     );
   }
   value.forEach((pattern: unknown, index) => {
@@ -110,7 +103,7 @@ function validateRemotePatterns(value: unknown, configFile: string): void {
     if (pattern instanceof URL) {
       return;
     }
-    const label = `images.remotePatterns[${index}]`;
+    const label = `image.remotePatterns[${index}]`;
     if (!isRecord(pattern)) {
       throw new Error(
         `config: "${label}" in ${configFile} must be a URL or an object with a "hostname".`,
@@ -150,11 +143,11 @@ function validateLocalPatterns(value: unknown, configFile: string): void {
   const { localPatternsMaxItems } = IMAGE_CONFIG_LIMITS;
   if (!Array.isArray(value) || value.length > localPatternsMaxItems) {
     throw new Error(
-      `config: "images.localPatterns" in ${configFile} must be an array of at most ${localPatternsMaxItems} patterns.`,
+      `config: "image.localPatterns" in ${configFile} must be an array of at most ${localPatternsMaxItems} patterns.`,
     );
   }
   value.forEach((pattern: unknown, index) => {
-    const label = `images.localPatterns[${index}]`;
+    const label = `image.localPatterns[${index}]`;
     if (!isRecord(pattern) || pattern instanceof URL) {
       throw new Error(`config: "${label}" in ${configFile} must be an object.`);
     }
@@ -171,37 +164,36 @@ function validateLocalPatterns(value: unknown, configFile: string): void {
 }
 
 /**
- * Validate `images` with the limits of the Next.js 16 schema. Unknown keys are
- * rejected. `loader`/`path`/`loaderFile` combinations are checked when the
- * config is resolved.
+ * Validate `image`. Unknown keys are rejected. `loader`/`path`/`loaderFile`
+ * combinations are checked when the config is resolved.
  */
-export function validateImagesConfig(value: unknown, configFile: string): void {
+export function validateImageConfig(value: unknown, configFile: string): void {
   if (value === undefined) {
     return;
   }
   // `isRecord` accepts URL instances, which have no own keys.
   if (!isRecord(value) || value instanceof URL) {
-    throw new Error(`config: "images" in ${configFile} must be an object.`);
+    throw new Error(`config: "image" in ${configFile} must be an object.`);
   }
   for (const key of Object.keys(value)) {
     if (!(IMAGE_CONFIG_KEYS as ReadonlyArray<string>).includes(key)) {
       throw new Error(
-        `config: Unknown key 'images.${key}' in ${configFile}. Valid: ${IMAGE_CONFIG_KEYS.join(', ')}.`,
+        `config: Unknown key 'image.${key}' in ${configFile}. Valid: ${IMAGE_CONFIG_KEYS.join(', ')}.`,
       );
     }
   }
 
-  const images = value;
+  const image = value;
   const limits = IMAGE_CONFIG_LIMITS;
 
-  if (images.deviceSizes !== undefined) {
-    validateSizes(images.deviceSizes, 'deviceSizes', limits.deviceSizesMaxItems, configFile);
+  if (image.deviceSizes !== undefined) {
+    validateSizes(image.deviceSizes, 'deviceSizes', limits.deviceSizesMaxItems, configFile);
   }
-  if (images.imageSizes !== undefined) {
-    validateSizes(images.imageSizes, 'imageSizes', limits.imageSizesMaxItems, configFile);
+  if (image.imageSizes !== undefined) {
+    validateSizes(image.imageSizes, 'imageSizes', limits.imageSizesMaxItems, configFile);
   }
-  if (images.qualities !== undefined) {
-    const qualities = images.qualities;
+  if (image.qualities !== undefined) {
+    const qualities = image.qualities;
     if (
       !Array.isArray(qualities) ||
       qualities.length < limits.qualitiesMinItems ||
@@ -209,132 +201,79 @@ export function validateImagesConfig(value: unknown, configFile: string): void {
       !qualities.every((q) => isInteger(q, limits.qualityMin, limits.qualityMax))
     ) {
       throw new Error(
-        `config: "images.qualities" in ${configFile} must be an array of ${limits.qualitiesMinItems} to ${limits.qualitiesMaxItems} integers between ${limits.qualityMin} and ${limits.qualityMax}.`,
+        `config: "image.qualities" in ${configFile} must be an array of ${limits.qualitiesMinItems} to ${limits.qualitiesMaxItems} integers between ${limits.qualityMin} and ${limits.qualityMax}.`,
       );
     }
   }
-  if (images.formats !== undefined) {
-    const formats = images.formats;
+  if (image.formats !== undefined) {
+    const formats = image.formats;
     if (
       !Array.isArray(formats) ||
       formats.length > limits.formatsMaxItems ||
       !formats.every((format) => (VALID_IMAGE_FORMATS as ReadonlyArray<unknown>).includes(format))
     ) {
       throw new Error(
-        `config: "images.formats" in ${configFile} must be an array of at most ${limits.formatsMaxItems} of: ${VALID_IMAGE_FORMATS.join(', ')}.`,
+        `config: "image.formats" in ${configFile} must be an array of at most ${limits.formatsMaxItems} of: ${VALID_IMAGE_FORMATS.join(', ')}.`,
       );
     }
   }
-  for (const key of ['minimumCacheTtl', 'minimumCacheTTL'] as const) {
-    if (images[key] !== undefined && !isInteger(images[key], 0, Number.MAX_SAFE_INTEGER)) {
-      throw new Error(`config: "images.${key}" in ${configFile} must be a non-negative integer.`);
+  for (const key of ['defaultCacheTtl', 'minimumRemoteCacheTtl'] as const) {
+    if (image[key] !== undefined && !isInteger(image[key], 0, Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`config: "image.${key}" in ${configFile} must be a non-negative integer.`);
     }
   }
-  if (images.remotePatterns !== undefined) {
-    validateRemotePatterns(images.remotePatterns, configFile);
+  if (image.remotePatterns !== undefined) {
+    validateRemotePatterns(image.remotePatterns, configFile);
   }
-  if (images.localPatterns !== undefined) {
-    validateLocalPatterns(images.localPatterns, configFile);
+  if (image.localPatterns !== undefined) {
+    validateLocalPatterns(image.localPatterns, configFile);
   }
   for (const key of BOOLEAN_KEYS) {
-    if (images[key] !== undefined && typeof images[key] !== 'boolean') {
-      throw new Error(`config: "images.${key}" in ${configFile} must be a boolean.`);
+    if (image[key] !== undefined && typeof image[key] !== 'boolean') {
+      throw new Error(`config: "image.${key}" in ${configFile} must be a boolean.`);
     }
   }
   for (const key of STRING_KEYS) {
-    if (images[key] !== undefined && typeof images[key] !== 'string') {
-      throw new Error(`config: "images.${key}" in ${configFile} must be a string.`);
+    if (image[key] !== undefined && typeof image[key] !== 'string') {
+      throw new Error(`config: "image.${key}" in ${configFile} must be a string.`);
     }
   }
   if (
-    images.contentDispositionType !== undefined &&
-    images.contentDispositionType !== 'inline' &&
-    images.contentDispositionType !== 'attachment'
+    image.contentDispositionType !== undefined &&
+    image.contentDispositionType !== 'inline' &&
+    image.contentDispositionType !== 'attachment'
   ) {
     throw new Error(
-      `config: "images.contentDispositionType" in ${configFile} must be "inline" or "attachment".`,
+      `config: "image.contentDispositionType" in ${configFile} must be "inline" or "attachment".`,
     );
   }
-  if (images.maximumRedirects !== undefined) {
-    if (!isInteger(images.maximumRedirects, 0, limits.maximumRedirectsMax)) {
+  if (image.maximumRedirects !== undefined) {
+    if (!isInteger(image.maximumRedirects, 0, limits.maximumRedirectsMax)) {
       throw new Error(
-        `config: "images.maximumRedirects" in ${configFile} must be an integer between 0 and ${limits.maximumRedirectsMax}.`,
+        `config: "image.maximumRedirects" in ${configFile} must be an integer between 0 and ${limits.maximumRedirectsMax}.`,
       );
     }
   }
-  if (images.maximumResponseBody !== undefined) {
-    if (!isInteger(images.maximumResponseBody, 1, Number.MAX_SAFE_INTEGER)) {
+  if (image.maximumResponseBody !== undefined) {
+    if (!isInteger(image.maximumResponseBody, 1, Number.MAX_SAFE_INTEGER)) {
       throw new Error(
-        `config: "images.maximumResponseBody" in ${configFile} must be a positive integer.`,
-      );
-    }
-  }
-  if (images.maximumDiskCacheSize !== undefined) {
-    if (!isInteger(images.maximumDiskCacheSize, 0, Number.MAX_SAFE_INTEGER)) {
-      throw new Error(
-        `config: "images.maximumDiskCacheSize" in ${configFile} must be a non-negative integer.`,
+        `config: "image.maximumResponseBody" in ${configFile} must be a positive integer.`,
       );
     }
   }
   if (
-    images.loader !== undefined &&
-    !(VALID_IMAGE_LOADERS as ReadonlyArray<unknown>).includes(images.loader)
+    image.loader !== undefined &&
+    !(VALID_IMAGE_LOADERS as ReadonlyArray<unknown>).includes(image.loader)
   ) {
     throw new Error(
-      `config: "images.loader" in ${configFile} must be one of: ${VALID_IMAGE_LOADERS.join(', ')}.`,
+      `config: "image.loader" in ${configFile} must be one of: ${VALID_IMAGE_LOADERS.join(', ')}.`,
     );
   }
-  if (images.domains !== undefined) {
-    if (
-      !Array.isArray(images.domains) ||
-      images.domains.length > limits.domainsMaxItems ||
-      !images.domains.every((domain) => typeof domain === 'string')
-    ) {
-      throw new Error(
-        `config: "images.domains" in ${configFile} must be an array of at most ${limits.domainsMaxItems} strings.`,
-      );
-    }
-  }
-}
-
-/**
- * Warnings for `images` keys that are deprecated or have no effect in Void.
- * Emitted once by the plugin after the config is read.
- */
-export function getImageConfigWarnings(
-  images: ImageConfig | undefined,
-  configFile: string,
-): Array<string> {
-  const warnings: Array<string> = [];
-  if (!images) {
-    return warnings;
-  }
-  if (images.domains?.length) {
-    warnings.push(
-      `\`images.domains\` is deprecated in favor of \`images.remotePatterns\`. Please update ${configFile} to protect your application from malicious users.`,
-    );
-  }
-  if (images.maximumDiskCacheSize !== undefined) {
-    warnings.push(
-      `"images.maximumDiskCacheSize" in ${configFile} is ignored: optimized images are cached in the Cloudflare cache, not on disk.`,
-    );
-  }
-  if (images.disableStaticImages) {
-    warnings.push(
-      `"images.disableStaticImages" in ${configFile} is ignored: image imports return URLs unless they end with "?image".`,
-    );
-  }
-  if (images.customCacheHandler) {
-    warnings.push(
-      `"images.customCacheHandler" in ${configFile} is ignored: optimized images are cached in the Cloudflare cache.`,
-    );
-  }
-  return warnings;
 }
 
 /** Options for `resolveImageConfig`. */
 export type ResolveImageConfigOptions = {
-  /** Project root. `images.loaderFile` resolves from here and must exist. */
+  /** Project root. `image.loaderFile` resolves from here and must exist. */
   root: string;
   /** True for the Vite dev server (`vp dev`), false for builds and preview. */
   dev: boolean;
@@ -352,14 +291,14 @@ export type ResolveImageConfigOptions = {
   assetsDir?: string;
 };
 
-/** Normalize one remote pattern as Next.js does and compile its globs (picomatch v4). */
+/** Normalize one remote pattern and compile its globs (picomatch v4). */
 export function compileRemotePattern(p: URL | RemotePattern): CompiledRemotePattern {
   // Read the fields through getters so `URL` instances work.
   const { protocol, hostname, port, pathname, search } = p;
   const proto = protocol?.replace(/:$/, '');
   if (proto !== undefined && proto !== 'http' && proto !== 'https') {
     throw new Error(
-      `Specified images.remotePatterns must have protocol "http" or "https" received "${proto}".`,
+      `Specified image.remotePatterns must have protocol "http" or "https" received "${proto}".`,
     );
   }
   const compiled: CompiledRemotePattern = {
@@ -458,33 +397,30 @@ function resolveLoaderFile(root: string, loaderFile: string): string {
     return resolve(loaderFile);
   }
   if (!existsSync(joined)) {
-    throw new Error(`Specified images.loaderFile does not exist at "${joined}".`);
+    throw new Error(`Specified image.loaderFile does not exist at "${joined}".`);
   }
   return joined;
 }
 
 /**
- * Apply defaults and Next.js 16 normalization to `images`, compile the
- * patterns, resolve `loaderFile`, and set `noOptimizer` where no optimizer
- * exists (`node`/`bun`/`deno` targets, static output, Void Platform builds)
- * unless a custom loader or `loaderFile` is set.
+ * Apply defaults and normalization to `image`, compile the patterns, resolve
+ * `loaderFile`, and set `noOptimizer` where no optimizer exists
+ * (`node`/`bun`/`deno` targets, static output, Void Platform builds) unless a
+ * custom loader or `loaderFile` is set.
  */
 export function resolveImageConfig(
-  images: ImageConfig | undefined,
+  image: ImageConfig | undefined,
   options: ResolveImageConfigOptions,
 ): ResolvedImageConfig {
-  const user: Partial<ImageConfig> = { ...images };
+  const user: Partial<ImageConfig> = { ...image };
   for (const key of Object.keys(user) as Array<keyof ImageConfig>) {
     if (user[key] === undefined || user[key] === null) {
       delete user[key];
     }
   }
-  // The compatibility spelling applies only when `minimumCacheTtl` is unset.
-  const { minimumCacheTTL, ...current } = user;
   const merged = {
     ...imageConfigDefault,
-    ...(minimumCacheTTL !== undefined && { minimumCacheTtl: minimumCacheTTL }),
-    ...current,
+    ...user,
   };
 
   const localPatterns = resolveLocalPatterns(
@@ -504,11 +440,11 @@ export function resolveImageConfig(
     path === DEFAULT_IMAGE_PATH
   ) {
     throw new Error(
-      `Specified images.loader property (${loader}) also requires images.path property to be assigned to a URL prefix.\nSee more info here: ${IMAGE_DOCS_URL}`,
+      `Specified image.loader property (${loader}) also requires image.path property to be assigned to a URL prefix.\nSee more info here: ${IMAGE_DOCS_URL}`,
     );
   }
-  // Next.js appends a trailing slash for non-default loaders. Cloudflare URLs
-  // add their own `/` separator.
+  // Append a trailing slash for non-default loaders. Cloudflare URLs add their
+  // own `/` separator.
   if (path && !path.endsWith('/') && loader !== 'default' && loader !== 'cloudflare') {
     path += '/';
   }
@@ -517,7 +453,7 @@ export function resolveImageConfig(
   if (merged.loaderFile) {
     if (loader !== 'default' && loader !== 'custom') {
       throw new Error(
-        `Specified images.loader property (${loader}) cannot be used with images.loaderFile property. Please set images.loader to "custom".`,
+        `Specified image.loader property (${loader}) cannot be used with image.loaderFile property. Please set image.loader to "custom".`,
       );
     }
     loaderFile = resolveLoaderFile(options.root, merged.loaderFile);
@@ -538,12 +474,12 @@ export function resolveImageConfig(
     allSizes: [...deviceSizes, ...imageSizes].sort(ascending),
     qualities: [...merged.qualities].sort(ascending),
     formats: [...merged.formats],
-    minimumCacheTtl: merged.minimumCacheTtl,
+    defaultCacheTtl: merged.defaultCacheTtl,
+    minimumRemoteCacheTtl: merged.minimumRemoteCacheTtl,
     remotePatterns: merged.remotePatterns.map(compileRemotePattern),
     localPatterns: localPatterns.map(compileLocalPattern),
-    domains: [...merged.domains],
-    dangerouslyAllowSVG: merged.dangerouslyAllowSVG,
-    dangerouslyAllowLocalIP: merged.dangerouslyAllowLocalIP,
+    dangerouslyAllowSvg: merged.dangerouslyAllowSvg,
+    dangerouslyAllowLocalIp: merged.dangerouslyAllowLocalIp,
     contentSecurityPolicy: merged.contentSecurityPolicy,
     contentDispositionType: merged.contentDispositionType,
     maximumRedirects: merged.maximumRedirects,

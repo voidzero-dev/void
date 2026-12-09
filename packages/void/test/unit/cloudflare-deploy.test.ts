@@ -3330,7 +3330,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   it('expects no Images binding for an app without Image usage', async () => {
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
-      'void.json': JSON.stringify({ images: { unoptimized: true } }),
+      'void.json': JSON.stringify({ image: { unoptimized: true } }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
       'src/components/Hero.tsx': `import { Image } from '@void/react';`,
     });

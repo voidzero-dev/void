@@ -36,7 +36,6 @@ import {
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { LEGACY_CONFIG_FILE, TYPED_CONFIG_FILE } from './config-loader.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
-import { getImageConfigWarnings } from './image-config.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
@@ -107,10 +106,6 @@ const scheduledPointerCleanups = new Set<string>();
 
 const scheduledPreviewPointerCleanups = new Set<string>();
 
-// Vite resolves the config, and so calls voidPlugin(), once per build
-// environment; print each `images` config warning once per process.
-const printedImageConfigWarnings = new Set<string>();
-
 /** Returns the Vite plugins that build and serve a Void app for its configured target. */
 export function voidPlugin(options?: {
   persistTo?: string;
@@ -139,12 +134,6 @@ export function voidPlugin(options?: {
   const configFile = existsSync(join(root, TYPED_CONFIG_FILE))
     ? TYPED_CONFIG_FILE
     : LEGACY_CONFIG_FILE;
-  for (const warning of getImageConfigWarnings(config.images, configFile)) {
-    if (!printedImageConfigWarnings.has(warning)) {
-      printedImageConfigWarnings.add(warning);
-      voidWarn(warning);
-    }
-  }
   const projectCloudflareConfigPath = !isNodeTarget(config.target)
     ? materializeCloudflareConfig(root)
     : undefined;
@@ -392,11 +381,11 @@ export function voidPlugin(options?: {
   // envPlugin.config so mergeBindings can gate credential injection on 'serve'.
   let viteCommand: 'serve' | 'build' = 'build';
   let versionMetadataBinding: string | undefined;
-  // Registered for Void apps (Cloudflare and Node targets) only. `images` is
+  // Registered for Void apps (Cloudflare and Node targets) only. `image` is
   // resolved per command in its config hook; Node targets resolve it with
   // `noOptimizer` (unless a custom loader is set) and mount nothing.
   const images = imagePlugin(root, {
-    images: config.images,
+    image: config.image,
     target: config.target,
     output: config.output,
     inferenceBinding: config.inference?.bindings?.images,

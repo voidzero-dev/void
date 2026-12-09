@@ -7,6 +7,7 @@ import {
   extractEtag,
   getContentDisposition,
   getFileNameWithExtension,
+  getImageCacheTags,
   getImageEtag,
   getMaxAge,
   getSharedMaxAge,
@@ -14,6 +15,9 @@ import {
   isAnimated,
   isFreshRequest,
   isPrivateIpLiteral,
+  isProviderDefaultAssetCacheControl,
+  parseCacheTags,
+  remoteCacheTtl,
   validateImageParams,
 } from '../../src/runtime/image/optimize/optimizer/index.ts';
 
@@ -245,12 +249,12 @@ describe('validateImageParams', () => {
     });
   });
 
-  it('uses the configured endpoint path, local patterns, domains and allow-lists', () => {
+  it('uses the configured endpoint path, local patterns, remote patterns and allow-lists', () => {
     const custom = resolveImageConfig(
       {
         path: '/media/resize',
         localPatterns: [{ pathname: '/photos/**', search: '' }],
-        domains: ['cdn.test'],
+        remotePatterns: [{ hostname: 'cdn.test' }],
         deviceSizes: [500],
         imageSizes: [20],
         qualities: [50, 90],
@@ -490,6 +494,112 @@ describe('getSharedMaxAge', () => {
   it('is 0 for a response that sets a cookie', () => {
     const headers = new Headers({ 'cache-control': 'public, max-age=60', 'set-cookie': 'a=1' });
     expect(getSharedMaxAge(headers)).toBe(0);
+  });
+});
+
+describe('remoteCacheTtl', () => {
+  const defaults = { defaultCacheTtl: 14_400, minimumRemoteCacheTtl: 14_400 };
+
+  it.each<
+    [string | null | undefined, { defaultCacheTtl: number; minimumRemoteCacheTtl: number }, number]
+  >([
+    [undefined, defaults, 14_400],
+    [null, defaults, 14_400],
+    ['', defaults, 14_400],
+    ['public', defaults, 14_400],
+    ['max-age=foo', defaults, 14_400],
+    ['max-age=-5', defaults, 14_400],
+    ['public, max-age=60', defaults, 14_400],
+    ['public, max-age=86400', defaults, 86_400],
+    ['public, max-age=60, s-maxage=86400', defaults, 86_400],
+    ['public, max-age=86400, s-maxage=60', defaults, 14_400],
+    ['no-store', defaults, 14_400],
+    ['no-cache', defaults, 14_400],
+    ['private', defaults, 14_400],
+    ['no-store, max-age=86400', defaults, 14_400],
+    ['no-cache, max-age=86400', defaults, 14_400],
+    ['private, max-age=86400', defaults, 14_400],
+    [null, { defaultCacheTtl: 86_400, minimumRemoteCacheTtl: 3600 }, 86_400],
+    [null, { defaultCacheTtl: 600, minimumRemoteCacheTtl: 3600 }, 3600],
+    ['no-store', { defaultCacheTtl: 86_400, minimumRemoteCacheTtl: 3600 }, 3600],
+    ['max-age=60', { defaultCacheTtl: 86_400, minimumRemoteCacheTtl: 3600 }, 3600],
+    ['max-age=7200', { defaultCacheTtl: 86_400, minimumRemoteCacheTtl: 3600 }, 7200],
+    ['max-age=0', { defaultCacheTtl: 14_400, minimumRemoteCacheTtl: 0 }, 0],
+    ['no-store', { defaultCacheTtl: 14_400, minimumRemoteCacheTtl: 0 }, 0],
+  ])('computes %j with %j as %d seconds', (header, settings, expected) => {
+    expect(remoteCacheTtl(header, settings)).toBe(expected);
+  });
+});
+
+describe('Cache-Tag', () => {
+  it.each<[string, string, string]>([
+    ['local path without query', '/og/hello', 'void:image,void:image:/og/hello'],
+    [
+      'local path with query',
+      '/badge.png?label=A',
+      'void:image,void:image:/badge.png,void:image:/badge.png?label=A',
+    ],
+    [
+      'remote URL without query',
+      'https://cdn.example.com/photo.jpg',
+      'void:image,void:image:https://cdn.example.com/photo.jpg',
+    ],
+    [
+      'remote URL with query',
+      'https://cdn.example.com/photo.jpg?v=2',
+      'void:image,void:image:https://cdn.example.com/photo.jpg,void:image:https://cdn.example.com/photo.jpg?v=2',
+    ],
+    [
+      'spaces, commas and UTF-8 bytes without double-encoding %20',
+      '/photos/my photo, café%201.jpg',
+      'void:image,void:image:/photos/my%20photo%2C%20caf%C3%A9%201.jpg',
+    ],
+  ])('builds Cache-Tag for %s', (_name, href, expected) => {
+    expect(getImageCacheTags(href)).toBe(expected);
+  });
+
+  it('merges valid local Cache-Tag tokens, deduplicates case-insensitively, and enforces limits', () => {
+    expect(
+      parseCacheTags(' og-cards, , Post-Hello, og-cards, bad tag, café, ' + 'x'.repeat(1025)),
+    ).toEqual(['og-cards', 'Post-Hello']);
+
+    expect(getImageCacheTags('/og/hello', 'og-cards, VOID:IMAGE, post-hello, invalid tag')).toBe(
+      'void:image,void:image:/og/hello,og-cards,post-hello',
+    );
+
+    // A very long query string omits the overlong full-URL tag while keeping void:image and the path tag.
+    const longQuery = '/badge.png?label=' + 'a'.repeat(1100);
+    expect(getImageCacheTags(longQuery)).toBe('void:image,void:image:/badge.png');
+
+    // Aggregate header stays within Cloudflare's 16 KB cap without truncating mid-tag.
+    const many = Array.from(
+      { length: 400 },
+      (_, i) => `tag-${String(i).padStart(4, '0')}-${'a'.repeat(50)}`,
+    ).join(',');
+    const combined = getImageCacheTags('/og/hello', many);
+    expect(combined.length).toBeLessThanOrEqual(16_384);
+    expect(
+      combined
+        .split(',')
+        .every(
+          (tag) => tag === 'void:image' || tag === 'void:image:/og/hello' || tag.length === 59,
+        ),
+    ).toBe(true);
+  });
+});
+
+describe('isProviderDefaultAssetCacheControl', () => {
+  it.each<[string | null | undefined, boolean]>([
+    ['public, max-age=0, must-revalidate', true],
+    ['max-age=0, public, must-revalidate', true],
+    ['PUBLIC, MUST-REVALIDATE, MAX-AGE=0', true],
+    ['public, max-age=0', false],
+    ['public, max-age=60, must-revalidate', false],
+    ['no-store', false],
+    [null, false],
+    [undefined, false],
+  ])('%j -> %s', (header, expected) => {
+    expect(isProviderDefaultAssetCacheControl(header)).toBe(expected);
   });
 });
 

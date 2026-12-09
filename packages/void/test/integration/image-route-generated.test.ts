@@ -17,6 +17,8 @@ let directory: string;
 let runtime: Miniflare | undefined;
 let pagesDirectory: string;
 let pagesRuntime: Miniflare | undefined;
+let assetsDirectory: string;
+let assetsRuntime: Miniflare | undefined;
 
 const CHROME = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
 
@@ -26,7 +28,8 @@ async function startWorker(
   scan: ScanResult,
   pages: PagesCompileOptions | null = null,
   modules: Record<string, string> = {},
-  images?: Parameters<typeof resolveImageConfig>[0],
+  image?: Parameters<typeof resolveImageConfig>[0],
+  headerRules?: Array<{ pattern: string; headers: Array<[string, string]> }>,
 ): Promise<Miniflare> {
   const assets = join(directory, 'client');
   const output = join(directory, 'output');
@@ -48,7 +51,8 @@ async function startWorker(
         reactRefresh: false,
         auth: null,
         assetsDir: 'assets',
-        images: { config: resolveImageConfig(images, { root: directory, dev: false }) },
+        ...(headerRules && { headerRules }),
+        images: { config: resolveImageConfig(image, { root: directory, dev: false }) },
       },
       pages,
     ),
@@ -168,6 +172,16 @@ export function GET(c) {
   if (slug === 'cover') {
     const cover = getImageUrl({ src: '/hero.png', width: 64, base: c.req.url });
     return new OgImageResponse(html\`<img src="\${cover}" />\`, { renderer: renderer(c) });
+  }
+  if (slug === 'live') {
+    return scope.run(
+      slug,
+      () =>
+        new OgImageResponse(html\`<h1>live</h1>\`, {
+          headers: { 'cache-control': 'no-store' },
+          renderer: renderer(c),
+        }),
+    );
   }
   // As \`await renderOgImage()\` does when the limit is reached.
   if (slug === 'limited-early') throw limit();
@@ -321,11 +335,43 @@ export default async (c, next) => {
       'hono/http-exception': fileURLToPath(import.meta.resolve('hono/http-exception')),
     },
   );
+
+  // An app with public files and routing.headers (no root catch-all).
+  assetsDirectory = mkdtempSync(join(tmpdir(), 'void-image-route-assets-'));
+  for (const path of ['routes', 'middleware', 'client']) {
+    mkdirSync(join(assetsDirectory, path));
+  }
+  copyFileSync(join(fixtures, 'test.png'), join(assetsDirectory, 'client', 'hero.png'));
+  copyFileSync(join(fixtures, 'test.png'), join(assetsDirectory, 'client', 'authored.png'));
+  copyFileSync(join(fixtures, 'test.png'), join(assetsDirectory, 'client', 'private.png'));
+  assetsRuntime = await startWorker(
+    assetsDirectory,
+    {
+      routes: [],
+      middleware: [],
+      jobs: [],
+      queues: [],
+      pages: { pages: [], layouts: [], namedLayouts: [] },
+    },
+    null,
+    {},
+    undefined,
+    [
+      {
+        pattern: '/authored.png',
+        headers: [
+          ['Cache-Control', 'public, max-age=600'],
+          ['Cache-Tag', 'hero-assets'],
+        ],
+      },
+      { pattern: '/private.png', headers: [['Cache-Control', 'no-store']] },
+    ],
+  );
 }, 120_000);
 
 afterAll(async () => {
-  await Promise.all([runtime?.dispose(), pagesRuntime?.dispose()]);
-  for (const path of [directory, pagesDirectory]) {
+  await Promise.all([runtime?.dispose(), pagesRuntime?.dispose(), assetsRuntime?.dispose()]);
+  for (const path of [directory, pagesDirectory, assetsDirectory]) {
     if (path) {
       rmSync(path, { recursive: true, force: true });
     }
@@ -399,6 +445,40 @@ describe('image optimizer in a generated Worker', () => {
     expect(response.headers.get('content-type')).not.toContain('text/html');
     expect(await response.text()).toBe('Access denied');
   });
+
+  it('ignores Cloudflare default static headers on public files while honoring routing.headers', async () => {
+    const plain = await assetsRuntime!.dispatchFetch(
+      'https://app.test/_void/image?url=%2Fhero.png&w=64&q=75',
+      { headers: { accept: CHROME } },
+    );
+    expect(plain.status).toBe(200);
+    await plain.arrayBuffer();
+    expect(plain.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+
+    const authored = await assetsRuntime!.dispatchFetch(
+      'https://app.test/_void/image?url=%2Fauthored.png&w=64&q=75',
+      { headers: { accept: CHROME } },
+    );
+    expect(authored.status).toBe(200);
+    await authored.arrayBuffer();
+    expect(authored.headers.get('cache-control')).toBe('public, max-age=600, must-revalidate');
+    expect(authored.headers.has('cache-tag')).toBe(false);
+    const caches = await assetsRuntime!.getCaches();
+    const cachedAuthored = await caches.default.match(
+      'https://app.test/_void/image?url=%2Fauthored.png&w=64&q=75&__void_img_fmt=image%2Fwebp&__void_img_v=2',
+    );
+    expect(cachedAuthored?.headers.get('cache-tag')).toBe(
+      'void:image,void:image:/authored.png,hero-assets',
+    );
+
+    const optedOut = await assetsRuntime!.dispatchFetch(
+      'https://app.test/_void/image?url=%2Fprivate.png&w=64&q=75',
+      { headers: { accept: CHROME } },
+    );
+    expect(optedOut.status).toBe(200);
+    await optedOut.arrayBuffer();
+    expect(optedOut.headers.get('cache-control')).toBe('no-store');
+  });
 });
 
 describe('generated image through the optimizer', () => {
@@ -448,7 +528,7 @@ describe('generated image through the optimizer', () => {
     expect(first.headers.get('content-type')).toBe('image/webp');
     expect(String.fromCharCode(...first.bytes.subarray(8, 12))).toBe('WEBP');
     expect(first.headers.get('x-void-image-cache')).toBe('MISS');
-    // OgImageResponse's one day is longer than minimumCacheTtl.
+    // OgImageResponse's one day is longer than defaultCacheTtl.
     expect(first.headers.get('cache-control')).toBe('public, max-age=86400, must-revalidate');
     expect((await renders()).count).toBe(before.count + 1);
 
@@ -484,7 +564,7 @@ describe('generated image through the optimizer', () => {
     const a = await optimize('/badge.png?label=A');
     expect(a.status).toBe(200);
     expect(a.headers.get('x-void-image-cache')).toBe('MISS');
-    // ImageResponse sets no Cache-Control, so minimumCacheTtl applies.
+    // ImageResponse sets no Cache-Control, so defaultCacheTtl applies.
     expect(a.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
     const b = await optimize('/badge.png?label=B');
     expect(b.headers.get('x-void-image-cache')).toBe('MISS');
@@ -561,5 +641,16 @@ describe('generated image through the optimizer', () => {
     }
     // Nothing remembers the failure: each request asks the route again.
     expect((await renders()).count).toBe(before.count + 2 * rendersPerRequest);
+  });
+
+  it('forwards no-store and skips caching when a route opts out', async () => {
+    const before = await renders();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await optimize('/og/live');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('x-void-image-cache')).toBe('MISS');
+    }
+    expect((await renders()).count).toBe(before.count + 2);
   });
 });

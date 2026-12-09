@@ -107,7 +107,7 @@ export default function Title() {
         { name: 'void-solid:pages' },
         ...islandsPlugin(join(root, 'pages')),
         // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
-        imagePlugin(root, { images: undefined, configFile: 'void.config.ts' }),
+        imagePlugin(root, { image: undefined, configFile: 'void.config.ts' }),
       ],
     });
     expect(visit.html).toContain(ISLAND_FRONTMATTER_SCRIPT);

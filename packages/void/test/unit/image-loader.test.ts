@@ -59,7 +59,7 @@ describe('defaultLoader', () => {
 
   it('rejects local query strings only with the default localPatterns', () => {
     expect(() => defaultLoader({ config, src: '/a.png?v=1', width: 32 })).toThrow(
-      `Image with src "/a.png?v=1" is using a query string which is not configured in images.localPatterns.\nRead more: ${IMAGE_DOCS_URL}`,
+      `Image with src "/a.png?v=1" is using a query string which is not configured in image.localPatterns.\nRead more: ${IMAGE_DOCS_URL}`,
     );
     const client = clientConfig(undefined, { consumer: 'client' });
     expect(defaultLoader({ config: client, src: '/a.png?v=1', width: 32 })).toBe(
@@ -88,7 +88,7 @@ describe('defaultLoader', () => {
       '/_void/image?url=%2Fassets%2Fa.123.png&w=32&q=75',
     );
     expect(() => defaultLoader({ config: dev, src: '/other/a.png', width: 32 })).toThrow(
-      'does not match `images.localPatterns` configured in your `void.config.ts`',
+      'does not match `image.localPatterns` configured in your `void.config.ts`',
     );
   });
 });

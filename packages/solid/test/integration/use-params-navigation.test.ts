@@ -106,7 +106,7 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
       solid(),
       pagesPlugin(pages, { root }),
       // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
-      imagePlugin(root, { images: undefined, configFile: 'void.config.ts' }),
+      imagePlugin(root, { image: undefined, configFile: 'void.config.ts' }),
       {
         name: 'test:void-page-responses',
         configureServer(viteServer) {

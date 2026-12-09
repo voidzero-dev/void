@@ -35,12 +35,12 @@ export function applyBindingOverrides(
  * default loader.
  */
 export function isImageOptimizerEnabled(
-  config: Pick<VoidConfig, 'images' | 'target' | 'output'>,
+  config: Pick<VoidConfig, 'image' | 'target' | 'output'>,
   framework: DetectedFramework | undefined,
 ): boolean {
   return (
     framework === undefined &&
-    imageOptimizerConfigured(config.images, { target: config.target, output: config.output })
+    imageOptimizerConfigured(config.image, { target: config.target, output: config.output })
   );
 }
 

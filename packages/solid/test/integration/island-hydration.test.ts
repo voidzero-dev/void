@@ -98,7 +98,7 @@ async function visitFixture(): Promise<{ visit: IslandPageVisit; close(): Promis
       plugins: [
         solid({ ssr: true }),
         ...islandsPlugin(join(root, 'pages')),
-        imagePlugin(root, { images: undefined, configFile: 'void.config.ts' }),
+        imagePlugin(root, { image: undefined, configFile: 'void.config.ts' }),
       ],
     });
     return {

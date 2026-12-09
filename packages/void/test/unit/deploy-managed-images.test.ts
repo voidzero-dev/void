@@ -20,10 +20,10 @@ describe('managedImageOptimizerWarning', () => {
   });
 
   it.each<[string, VoidConfig]>([
-    ['unoptimized', { images: { unoptimized: true } }],
-    ['a custom loader', { images: { loader: 'custom' } }],
-    ['a loaderFile', { images: { loaderFile: './image-loader.ts' } }],
-    ['the cloudflare loader', { images: { loader: 'cloudflare' } }],
+    ['unoptimized', { image: { unoptimized: true } }],
+    ['a custom loader', { image: { loader: 'custom' } }],
+    ['a loaderFile', { image: { loaderFile: './image-loader.ts' } }],
+    ['the cloudflare loader', { image: { loader: 'cloudflare' } }],
     ['static output', { output: 'static' }],
     ['a Node target', { target: 'node' }],
   ])('does not warn with %s', (_name, config) => {
@@ -49,7 +49,7 @@ describe('managedImageOptimizerWarning', () => {
     [
       'an env.IMAGES read with Image unoptimized',
       { needsImages: true, usesImageOptimizer: true },
-      { images: { unoptimized: true } },
+      { image: { unoptimized: true } },
     ],
     [
       'inference.bindings.images',

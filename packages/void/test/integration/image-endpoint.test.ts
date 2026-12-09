@@ -66,13 +66,13 @@ beforeAll(async () => {
   for (const file of ['test.png', 'test.jpg', 'test.webp', 'test.gif', 'animated.gif']) {
     copyFileSync(join(fixtures, file), join(publicDir, file));
   }
-  const images = {
+  const image = {
     formats: ['image/avif', 'image/webp'] as Array<'image/avif' | 'image/webp'>,
     remotePatterns: [{ protocol: 'http' as const, hostname: '127.0.0.1' }],
-    dangerouslyAllowLocalIP: true,
+    dangerouslyAllowLocalIp: true,
   };
-  const production = resolveImageConfig(images, { root: directory, dev: false });
-  const development = resolveImageConfig(images, { root: directory, dev: true });
+  const production = resolveImageConfig(image, { root: directory, dev: false });
+  const development = resolveImageConfig(image, { root: directory, dev: true });
   buildDeployment = async (name, fixture) => {
     const assets = join(directory, `client-${name}`);
     const output = join(directory, `output-${name}`);
@@ -171,7 +171,7 @@ beforeAll(async () => {
     if (request.url === '/remote.png') {
       response.writeHead(200, {
         'content-type': 'application/octet-stream',
-        // Above the default minimumCacheTtl (14400), so the response must use it.
+        // Above the default minimumRemoteCacheTtl (14400), so the response must use it.
         'cache-control': 'public, max-age=86400',
       });
       response.end(readFileSync(join(fixtures, 'test.png')));

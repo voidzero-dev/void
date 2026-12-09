@@ -1,4 +1,5 @@
 import { intentionalNotFoundRequests } from '../../../../shared/intentional-not-found.ts';
+import { staticAssetBodies } from '../../../../shared/static-asset-request.ts';
 import { asUsageLimit } from '../../../limits/index.ts';
 import { extractEtag, getSharedMaxAge } from './headers.ts';
 import {
@@ -20,9 +21,16 @@ export type ImageUpstream = {
   etag: string;
   /**
    * Seconds a shared cache may keep these bytes (`getSharedMaxAge`). Set only
-   * for a local source that the application answered, not a static file.
+   * for a local source that an application route answered, not a static file.
    */
   sharedMaxAge?: number;
+  /** True when the response came from static `ASSETS` rather than an application route. */
+  fromAssets?: boolean;
+  /**
+   * `Cache-Tag` header returned by a local source (app route or header rule).
+   * Never populated for remote origins.
+   */
+  cacheTag?: string;
 };
 
 export type ImageFetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -96,13 +104,13 @@ async function readBody(
 }
 
 export type RemoteImageOptions = {
-  dangerouslyAllowLocalIP: boolean;
+  dangerouslyAllowLocalIp: boolean;
   maximumResponseBody: number;
   /** Redirects still allowed; each followed redirect lowers it by one. */
   maximumRedirects: number;
   /**
    * Whether an `http`/`https` redirect target may be fetched (the endpoint
-   * checks `images.remotePatterns`); a refused target is `400`.
+   * checks `image.remotePatterns`); a refused target is `400`.
    */
   isAllowedRedirect?: (url: URL) => boolean;
   fetch?: ImageFetch;
@@ -131,7 +139,7 @@ export async function fetchRemoteImage(
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new ImageError(500, UPSTREAM_INVALID);
   }
-  if (!options.dangerouslyAllowLocalIP && isPrivateIpLiteral(url.hostname)) {
+  if (!options.dangerouslyAllowLocalIp && isPrivateIpLiteral(url.hostname)) {
     throw new ImageError(400, NOT_ALLOWED);
   }
   const signal = AbortSignal.timeout(options.timeoutMs ?? UPSTREAM_TIMEOUT_MS);
@@ -258,7 +266,7 @@ export async function loadLocalImage(
   const url = new URL(href, requestUrl);
   const signal = AbortSignal.timeout(options.timeoutMs ?? UPSTREAM_TIMEOUT_MS);
   let response: Response | undefined;
-  let routed = false;
+  let fromAssets = false;
   try {
     if (dispatch) {
       const source = new Request(url, { signal });
@@ -266,14 +274,17 @@ export async function loadLocalImage(
       if (response.status === 404 && fetcher && !intentionalNotFoundRequests.has(source)) {
         discard(response);
         response = undefined;
+      } else {
+        fromAssets =
+          staticAssetBodies.has(source) && staticAssetBodies.get(source) === response.body;
       }
-      routed = response !== undefined;
     }
     if (!response) {
       if (!fetcher) {
         throw new ImageError(500, UPSTREAM_INVALID);
       }
       response = await withTimeout(fetcher.fetch(new Request(url, { signal })), signal);
+      fromAssets = true;
     }
   } catch (error) {
     throw error instanceof ImageError
@@ -311,12 +322,15 @@ export async function loadLocalImage(
   if (bytes.byteLength === 0) {
     throw new ImageError(400, INTERNAL_INVALID);
   }
-  const sharedMaxAge = routed ? getSharedMaxAge(response.headers) : 0;
+  const sharedMaxAge = fromAssets ? 0 : getSharedMaxAge(response.headers);
+  const cacheTag = response.headers.get('cache-tag');
   return {
     bytes,
     contentType: response.headers.get('content-type'),
     cacheControl: response.headers.get('cache-control'),
     etag: await extractEtag(response.headers.get('etag'), bytes),
     ...(sharedMaxAge > 0 && { sharedMaxAge }),
+    ...(fromAssets && { fromAssets: true }),
+    ...(cacheTag && { cacheTag }),
   };
 }

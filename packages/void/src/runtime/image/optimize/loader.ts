@@ -61,7 +61,7 @@ function defaultLoaderImpl({ config, src, width, quality }: ImageLoaderPropsWith
 
   if (src.startsWith('/') && src.includes('?') && isDefaultLocalPatterns(config)) {
     throw new Error(
-      `Image with src "${src}" is using a query string which is not configured in images.localPatterns.` +
+      `Image with src "${src}" is using a query string which is not configured in image.localPatterns.` +
         `\nRead more: ${IMAGE_DOCS_URL}`,
     );
   }
@@ -75,12 +75,12 @@ function defaultLoaderImpl({ config, src, width, quality }: ImageLoaderPropsWith
     if (src.startsWith('/') && config.localPatterns) {
       if (!hasLocalMatch(config.localPatterns, src)) {
         throw new Error(
-          `Invalid src prop (${src}) on \`Image\` does not match \`images.localPatterns\` configured in your \`void.config.ts\`\n` +
+          `Invalid src prop (${src}) on \`Image\` does not match \`image.localPatterns\` configured in your \`void.config.ts\`\n` +
             `See more info: ${IMAGE_DOCS_URL}`,
         );
       }
     }
-    if (!src.startsWith('/') && (config.domains || config.remotePatterns)) {
+    if (!src.startsWith('/') && config.remotePatterns) {
       let parsedSrc: URL;
       try {
         parsedSrc = new URL(src);
@@ -91,9 +91,9 @@ function defaultLoaderImpl({ config, src, width, quality }: ImageLoaderPropsWith
           { cause: err },
         );
       }
-      if (!hasRemoteMatch(config.domains ?? [], config.remotePatterns ?? [], parsedSrc)) {
+      if (!hasRemoteMatch(config.remotePatterns, parsedSrc)) {
         throw new Error(
-          `Invalid src prop (${src}) on \`Image\`, hostname "${parsedSrc.hostname}" is not configured under images in your \`void.config.ts\`\n` +
+          `Invalid src prop (${src}) on \`Image\`, hostname "${parsedSrc.hostname}" is not configured under image in your \`void.config.ts\`\n` +
             `See more info: ${IMAGE_DOCS_URL}`,
         );
       }

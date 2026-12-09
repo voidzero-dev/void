@@ -135,7 +135,7 @@ export default defineConfig({
 });
 ```
 
-Void skips paths under `/api`. For an image that changes with a query parameter, list that parameter as above or put the value in the path.
+Void skips paths under `/api`. For an image that changes with a query parameter, list that parameter as above or put the value in the path. When you render a generated image through `Image`, see [Generated images](./image-optimization.md#generated-images) and [Purging cached images](./image-optimization.md#purging-cached-images).
 
 ## Third-party renderers {#third-party-renderer}
 

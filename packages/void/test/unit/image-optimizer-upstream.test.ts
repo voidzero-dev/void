@@ -33,7 +33,7 @@ let handler: (request: IncomingMessage, response: ServerResponse) => void;
 let requests: Array<{ url: string; headers: IncomingMessage['headers'] }>;
 const origin = (): string => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 const permissive: RemoteImageOptions = {
-  dangerouslyAllowLocalIP: true,
+  dangerouslyAllowLocalIp: true,
   maximumResponseBody: 50_000_000,
   maximumRedirects: 3,
 };
@@ -86,7 +86,7 @@ describe('fetchRemoteImage', () => {
         await failure(
           fetchRemoteImage(`http://${host}:${port}/private.jpg`, {
             ...permissive,
-            dangerouslyAllowLocalIP: false,
+            dangerouslyAllowLocalIp: false,
           }),
         ),
       ).toEqual({ status: 400, message: '"url" parameter is not allowed' });
@@ -211,7 +211,7 @@ describe('fetchRemoteImage', () => {
       }
       return new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } });
     };
-    const options = { ...permissive, dangerouslyAllowLocalIP: false, fetch };
+    const options = { ...permissive, dangerouslyAllowLocalIp: false, fetch };
     expect((await fetchRemoteImage('https://images.test/hop.jpg', options)).bytes).toEqual(
       new Uint8Array(JPEG),
     );
@@ -249,7 +249,7 @@ describe('fetchRemoteImage', () => {
     };
     const options: RemoteImageOptions = {
       ...permissive,
-      dangerouslyAllowLocalIP: false,
+      dangerouslyAllowLocalIp: false,
       fetch,
       isAllowedRedirect: (url) => {
         checked.push(url.href);
@@ -372,6 +372,7 @@ describe('loadLocalImage', () => {
       contentType: 'image/jpeg',
       cacheControl: 'public, max-age=0',
       etag: Buffer.from('W/"1"').toString('base64url'),
+      fromAssets: true,
     });
     expect(seen).toHaveLength(1);
     expect(seen[0].method).toBe('GET');

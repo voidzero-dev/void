@@ -42,7 +42,7 @@ export function validateImageParams(
   query: URLSearchParams,
   config: Pick<
     ResolvedImageConfig,
-    'allSizes' | 'qualities' | 'localPatterns' | 'remotePatterns' | 'domains' | 'path'
+    'allSizes' | 'qualities' | 'localPatterns' | 'remotePatterns' | 'path'
   >,
 ): ImageParamsResult {
   const url = queryValue(query, 'url');
@@ -92,7 +92,7 @@ export function validateImageParams(
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       return { errorMessage: '"url" parameter is invalid' };
     }
-    if (!hasRemoteMatch(config.domains, config.remotePatterns, parsed)) {
+    if (!hasRemoteMatch(config.remotePatterns, parsed)) {
       return { errorMessage: NOT_ALLOWED };
     }
   }

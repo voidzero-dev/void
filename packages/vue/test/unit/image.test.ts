@@ -48,7 +48,7 @@ function clientConfig(overrides: Partial<ClientImageConfig>): ClientImageConfig 
     qualities: [75],
     path: '/_void/image',
     loader: 'default',
-    dangerouslyAllowSVG: false,
+    dangerouslyAllowSvg: false,
     unoptimized: false,
     dev: false,
     ...overrides,

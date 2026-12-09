@@ -86,7 +86,7 @@ describe('matchRemotePattern', () => {
 
   it('rejects protocols other than http and https', () => {
     expect(() => compileRemotePattern(new URL('ftp://example.com'))).toThrow(
-      'Specified images.remotePatterns must have protocol "http" or "https" received "ftp".',
+      'Specified image.remotePatterns must have protocol "http" or "https" received "ftp".',
     );
   });
 });
@@ -94,11 +94,9 @@ describe('matchRemotePattern', () => {
 describe('hasRemoteMatch', () => {
   const patterns = [compileRemotePattern({ protocol: 'https', hostname: '**.example.com' })];
 
-  it('matches domains by exact hostname or any pattern', () => {
-    expect(hasRemoteMatch(['images.test'], [], new URL('https://images.test/a.png'))).toBe(true);
-    expect(hasRemoteMatch(['images.test'], [], new URL('https://a.images.test/a.png'))).toBe(false);
-    expect(hasRemoteMatch([], patterns, new URL('https://a.example.com/a.png'))).toBe(true);
-    expect(hasRemoteMatch([], patterns, new URL('https://example.org/a.png'))).toBe(false);
+  it('matches any remote pattern', () => {
+    expect(hasRemoteMatch(patterns, new URL('https://a.example.com/a.png'))).toBe(true);
+    expect(hasRemoteMatch(patterns, new URL('https://example.org/a.png'))).toBe(false);
   });
 });
 

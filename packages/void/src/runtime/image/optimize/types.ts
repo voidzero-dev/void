@@ -39,10 +39,10 @@ export type ImageUrlOptions = {
   src: string | StaticImport;
   /**
    * Width of the image in pixels. With the default loader it must be one of
-   * `images.deviceSizes` or `images.imageSizes`.
+   * `image.deviceSizes` or `image.imageSizes`.
    */
   width: number;
-  /** Defaults to 75. The default loader uses the closest of `images.qualities`. */
+  /** Defaults to 75. The default loader uses the closest of `image.qualities`. */
   quality?: number;
   /**
    * Resolve the URL against this one, such as the request URL, to get an

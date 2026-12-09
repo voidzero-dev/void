@@ -6,7 +6,7 @@ outline: deep
 
 `Image` renders an `<img>` that loads lazily, reserves its space while it loads, and picks a size that suits the screen from a responsive `srcset`. Void resizes the image and converts it to a modern format at `/_void/image`, using [Cloudflare Images](https://developers.cloudflare.com/images/transform-images/bindings/).
 
-`Image`, `getImageProps()`, loaders, and the `images` config match `next/image` in Next.js 16. Code written for `next/image` works in Void with the changes listed in [Migrating from `next/image`](#migrating-from-next-image).
+`Image`, `getImageProps()`, and loaders follow `next/image` in Next.js 16. Code written for `next/image` works in Void with the changes listed in [Migrating from `next/image`](#migrating-from-next-image).
 
 ## Rendering an Image
 
@@ -84,7 +84,7 @@ The page renders this element, shown here formatted for readability:
 | `width`, `height`   | —        | Intrinsic size in pixels. Required unless `src` is a static import or `fill` is set.                                                              |
 | `fill`              | `false`  | Fill the parent element instead of using `width` and `height`. See [Filling a container](#filling-a-container).                                   |
 | `sizes`             | —        | Media conditions for the displayed width, such as `(max-width: 768px) 100vw, 50vw`. See [Responsive images](#responsive-images).                  |
-| `quality`           | `75`     | Quality from 1 to 100. Void uses the closest value in [`images.qualities`](../reference/config.md#images).                                        |
+| `quality`           | `75`     | Quality from 1 to 100. Void uses the closest value in [`image.qualities`](../reference/config.md#image).                                          |
 | `preload`           | `false`  | Load the image early. See [Preloading](#preloading). `priority` is a deprecated alias.                                                            |
 | `loading`           | `lazy`   | `lazy` or `eager`.                                                                                                                                |
 | `fetchPriority`     | —        | `high`, `low`, or `auto`.                                                                                                                         |
@@ -108,7 +108,7 @@ With `width` and `height` only, the `srcset` offers the image at 1x and 2x densi
 
 ### Responsive images
 
-Add `sizes` when the displayed width depends on the viewport. The `srcset` then lists widths from [`images.deviceSizes` and `images.imageSizes`](../reference/config.md#images), and the browser downloads the smallest one that covers the displayed size:
+Add `sizes` when the displayed width depends on the viewport. The `srcset` then lists widths from [`image.deviceSizes` and `image.imageSizes`](../reference/config.md#image), and the browser downloads the smallest one that covers the displayed size:
 
 ```tsx
 <Image
@@ -265,7 +265,7 @@ Reference files in [`public/`](../reference/structure.md#public) by their root p
 
 Void requests a local image through your app, as a visitor without cookies would, so [middleware](#optimization-endpoint) that guards its path applies. When a route or page answers the path, its response is the image.
 
-A local `src` with a query string, such as `/photo.jpg?v=2`, is rejected unless [`images.localPatterns`](#allowed-sources) allows it.
+A local `src` with a query string, such as `/photo.jpg?v=2`, is rejected unless [`image.localPatterns`](#allowed-sources) allows it.
 
 ### Imported files
 
@@ -404,18 +404,26 @@ export default function Home() {
 
 `OgImageResponse` sends `Cache-Control: public, max-age=86400`, so the route renders once for every width and format. With `ImageResponse`, set that header in the route; see [Caching](#caching).
 
+Keep these details in mind when optimizing a generated image:
+
+- **Keep `og:image` on the route URL.** Point `<meta property="og:image">` at `/og/lake`, not `/_void/image`. Social crawlers should fetch the route directly; use `Image` when showing the card on a page.
+- **A changed template stays stale until the cache expires.** Optimized variants and cached route sources keep their cache lifetime across deployments (one day for `OgImageResponse`), while direct requests to the route show the new template right away. [Purge by tag](#purging-cached-images) to refresh cached cards after deploying a template change.
+- **Use `unoptimized` for per-request dynamic images.** Void honors `no-store`, `no-cache`, and `private` from local routes, so a live image stays fresh — but each unique output still counts toward Cloudflare's [monthly transformation allowance](#free-allowance). Render images whose content changes on every request with `unoptimized`.
+- **Personalised images cannot be optimized.** The endpoint requests local routes without the visitor's cookies, so a route that reads a session either fails authorization or caches an anonymous image for every visitor. Render personalised images with `unoptimized`, or put a public identifier in the URL when the image isn't private.
+- **Avoid `localPatterns` entries without `search`.** Allowing `{ pathname: '/badge.png' }` with no `search` lets anyone request arbitrary query strings (such as `?label=x1`, `?label=x2`, and so on), triggering a new render and transformation for each value. Prefer a path parameter that the route validates (for example `/badge/[label]`, returning `404` for unknown values) or match a fixed `search` string in `localPatterns`.
+
 To put an optimized photo inside a generated image, see [`getImageUrl`](#getimageurl).
 
 ## Remote Images
 
-Allow each remote source in [`images.remotePatterns`](../reference/config.md#images). Then pass the absolute URL with `width` and `height`:
+Allow each remote source in [`image.remotePatterns`](../reference/config.md#image). Then pass the absolute URL with `width` and `height`:
 
 ```ts
 // void.config.ts
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
-  images: {
+  image: {
     remotePatterns: [
       new URL('https://images.example.com/photos/**'),
       { protocol: 'https', hostname: '**.cdn.example.com', pathname: '/avatars/**' },
@@ -436,14 +444,14 @@ export default defineConfig({
 - **`localPatterns`** limits local sources. By default, any local path without a query string is allowed. When you set it, list every allowed `pathname` and `search`; static `?image` imports stay allowed.
 
 ```ts
-images: {
+image: {
   localPatterns: [{ pathname: '/photos/**', search: '' }],
 },
 ```
 
 During development, an `Image` whose `src` doesn't match these patterns throws an error that names the setting to change.
 
-Remote sources must use `http` or `https`. Void follows up to `images.maximumRedirects` redirects whose targets also match `remotePatterns`, and stops after 7 seconds. Unless `images.dangerouslyAllowLocalIP` is set, it refuses URLs whose host is `localhost` or a private or loopback IP address. Hostnames aren't resolved first, so allow only hosts you trust in `remotePatterns`.
+Remote sources must use `http` or `https`. Void follows up to `image.maximumRedirects` redirects whose targets also match `remotePatterns`, and stops after 7 seconds. Unless `image.dangerouslyAllowLocalIp` is set, it refuses URLs whose host is `localhost` or a private or loopback IP address. Hostnames aren't resolved first, so allow only hosts you trust in `remotePatterns`.
 
 ## `getImageProps`
 
@@ -574,16 +582,16 @@ export const GET = defineHandler((c) => {
 
 The browser that draws the card downloads a 1,200-pixel version of the photo instead of the original file, and later renders reuse the [cached](#caching) version.
 
-| Option    | Default  | Description                                                                                                                                                                                                 |
-| --------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src`     | Required | A path such as `/hero.jpg`, an absolute URL allowed by [`remotePatterns`](#remote-images), or a [static import](#imported-files).                                                                           |
-| `width`   | Required | Width of the returned image in pixels; a narrower source keeps its width. With the default loader, use one of `images.deviceSizes` or `images.imageSizes`; any other width throws an error that lists them. |
-| `quality` | `75`     | Quality from 1 to 100. Void uses the closest value in [`images.qualities`](../reference/config.md#images).                                                                                                  |
-| `base`    | —        | URL to resolve the result against, such as `c.req.url`. Without it, the URL of a local image starts with `/`.                                                                                               |
+| Option    | Default  | Description                                                                                                                                                                                               |
+| --------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src`     | Required | A path such as `/hero.jpg`, an absolute URL allowed by [`remotePatterns`](#remote-images), or a [static import](#imported-files).                                                                         |
+| `width`   | Required | Width of the returned image in pixels; a narrower source keeps its width. With the default loader, use one of `image.deviceSizes` or `image.imageSizes`; any other width throws an error that lists them. |
+| `quality` | `75`     | Quality from 1 to 100. Void uses the closest value in [`image.qualities`](../reference/config.md#image).                                                                                                  |
+| `base`    | —        | URL to resolve the result against, such as `c.req.url`. Without it, the URL of a local image starts with `/`.                                                                                             |
 
 `width` is the width of the image the URL returns. [`getImageProps`](#getimageprops) treats `width` as a display size, so its `src` can point at an image twice as wide.
 
-`getImageUrl` uses your [loader](#loaders). Where `Image` would show the original file, such as with `images.unoptimized` or on [Void Platform](#void-platform), it returns `src`, resolved against `base` when you pass one.
+`getImageUrl` uses your [loader](#loaders). Where `Image` would show the original file, such as with `image.unoptimized` or on [Void Platform](#void-platform), it returns `src`, resolved against `base` when you pass one.
 
 The browser that draws a generated image requests its images as a visitor without cookies. Pass `base` to give it an absolute URL, and let anonymous requests for the photo through your middleware. With [`remote: true`](./image-generation.md#setup) in development, the browser runs in Cloudflare and can't load images from `localhost`.
 
@@ -618,7 +626,7 @@ The prop works the same way in every adapter.
 
 ### Loader file
 
-To use a loader for every `Image`, export it as the default export of a module and set `images.loaderFile`. The path is relative to the project root:
+To use a loader for every `Image`, export it as the default export of a module and set `image.loaderFile`. The path is relative to the project root:
 
 ```ts
 // image-loader.ts
@@ -637,7 +645,7 @@ export default function imageServiceLoader({ src, width, quality }: ImageLoaderP
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
-  images: {
+  image: {
     loader: 'custom',
     loaderFile: './image-loader.ts',
   },
@@ -655,17 +663,17 @@ If your app is served from a domain in a Cloudflare zone with [image transformat
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
-  images: { loader: 'cloudflare' },
+  image: { loader: 'cloudflare' },
 });
 ```
 
-An image with `src="/hero.jpg"` then gets URLs such as `/cdn-cgi/image/width=640,quality=75,format=auto/hero.jpg`. Cloudflare picks the output format for each browser. Set `images.path` to use another zone, such as `https://images.example.com/cdn-cgi/image`.
+An image with `src="/hero.jpg"` then gets URLs such as `/cdn-cgi/image/width=640,quality=75,format=auto/hero.jpg`. Cloudflare picks the output format for each browser. Set `image.path` to use another zone, such as `https://images.example.com/cdn-cgi/image`.
 
 The `cloudflare` loader needs no Images binding and doesn't use `/_void/image`. During development it returns the original `src`, because zone transformations only exist on Cloudflare's network. Transformations count toward the same [Cloudflare Images allowance](#free-allowance).
 
 ### Unoptimized images
 
-Set `unoptimized` on an image, or `images.unoptimized: true` for every image, to serve `src` as is without a `srcset`. `data:` and `blob:` URLs are always served as is. With the default and `cloudflare` loaders, SVG files are too, unless `images.dangerouslyAllowSVG` is set.
+Set `unoptimized` on an image, or `image.unoptimized: true` for every image, to serve `src` as is without a `srcset`. `data:` and `blob:` URLs are always served as is. With the default and `cloudflare` loaders, SVG files are too, unless `image.dangerouslyAllowSvg` is set.
 
 ## Optimization Endpoint
 
@@ -678,19 +686,19 @@ GET /_void/image?url=%2Fphotos%2Flake.jpg&w=828&q=75
 | Parameter | Value                                                                             |
 | --------- | --------------------------------------------------------------------------------- |
 | `url`     | A local path starting with `/`, or an absolute `http` or `https` URL, URL-encoded |
-| `w`       | Output width. Must be one of `images.deviceSizes` or `images.imageSizes`          |
-| `q`       | Output quality. Must be one of `images.qualities`                                 |
+| `w`       | Output width. Must be one of `image.deviceSizes` or `image.imageSizes`            |
+| `q`       | Output quality. Must be one of `image.qualities`                                  |
 
-A request with a missing or disallowed parameter returns `400` with a plain-text reason, such as `"w" parameter (width) of 500 is not allowed` or `"url" parameter is not allowed`. A source that isn't an image also returns `400`. Sources larger than `images.maximumResponseBody` return `413`, sources that time out return `504`, and more than `images.maximumRedirects` redirects return `508`. An error status from the source, such as `404`, is passed through. When one of your routes reaches a [usage limit](./image-generation.md#await-rendering), for example while it renders a generated image, the endpoint returns `429` with the limit's `Retry-After` header. Errors are not cached, so the next request asks the source again. `/_void/image` answers `GET` and `HEAD` requests; other methods return `405`.
+A request with a missing or disallowed parameter returns `400` with a plain-text reason, such as `"w" parameter (width) of 500 is not allowed` or `"url" parameter is not allowed`. A source that isn't an image also returns `400`. Sources larger than `image.maximumResponseBody` return `413`, sources that time out return `504`, and more than `image.maximumRedirects` redirects return `508`. An error status from the source, such as `404`, is passed through. When one of your routes reaches a [usage limit](./image-generation.md#await-rendering), for example while it renders a generated image, the endpoint returns `429` with the limit's `Retry-After` header. Errors are not cached, so the next request asks the source again. `/_void/image` answers `GET` and `HEAD` requests; other methods return `405`.
 
 The endpoint runs after your middleware, so middleware that guards every path also applies to image requests. It then requests a local source through your middleware and routes without the visitor's cookies or headers, as Next.js does. If middleware refuses that request, for example because the source path requires a session, the image fails with that status even for signed-in visitors. Let anonymous requests for image paths through, or render those images with `unoptimized`.
 
 ### Output formats
 
-The endpoint picks the first type in [`images.formats`](../reference/config.md#images) that the request's `Accept` header lists explicitly. The default is `['image/webp']`. To prefer AVIF:
+The endpoint picks the first type in [`image.formats`](../reference/config.md#image) that the request's `Accept` header lists explicitly. The default is `['image/webp']`. To prefer AVIF:
 
 ```ts
-images: {
+image: {
   formats: ['image/avif', 'image/webp'],
 },
 ```
@@ -701,28 +709,62 @@ AVIF output is limited to 1,200 pixels wide, so wider images use the next listed
 
 Optimized images are cached in the Cloudflare data center that served them. Responses include:
 
-- `Cache-Control: public, max-age=<seconds>, must-revalidate`, where `<seconds>` is the larger of `images.minimumCacheTtl` (default four hours) and the source's own `max-age`. [Imported files](#imported-files) use `public, max-age=315360000, immutable`.
+- `Cache-Control` (described per source below).
 - `ETag`, and `304 Not Modified` for a matching `If-None-Match`.
 - `Vary: Accept`.
 - `X-Void-Image-Cache: HIT` or `MISS`.
-- `Content-Disposition` (`attachment` by default; see `images.contentDispositionType`), `Content-Security-Policy` from `images.contentSecurityPolicy`, and `X-Content-Type-Options: nosniff`.
+- `Content-Disposition` (`attachment` by default; see `image.contentDispositionType`), `Content-Security-Policy` from `image.contentSecurityPolicy`, and `X-Content-Type-Options: nosniff`.
 
-Deploying keeps this cache. Files in `public/` and [imported files](#imported-files) are cached by their content: an unchanged file keeps its optimized images across deployments, and a file you replace is optimized again on its next request. Remote images and images that your routes serve are cached by URL, so a change behind the same URL appears once the cache time has passed. To show it sooner, give the image a new URL.
+Cache lifetimes depend on the source:
 
-Each width and format of an image is optimized separately. When one of your routes serves the image, such as a [generated image](./image-generation.md), the route would run once for each of them. To run it once, send `Cache-Control: public` with a `max-age` or `s-maxage` above zero from the route, as `OgImageResponse` does by default. Void then keeps the route's response for that time and makes the other widths and formats from it. An image made from a kept response is cached for the time that response has left, or for `images.minimumCacheTtl` if that is longer. A response with `private`, `no-store`, `no-cache`, or `Set-Cookie` is not kept.
+- **[Imported files (`?image`)](#imported-files):** Cached by their content-hashed URL for one year in Cloudflare, with `Cache-Control: public, max-age=315360000, immutable` sent to the browser.
+- **Files in `public/`:** Cached by their file content across deployments for one year in Cloudflare. An unchanged file keeps its optimized variants after a deploy, and a replaced file is optimized again on its next request. Browsers receive `public, max-age=<seconds>, must-revalidate` using `image.defaultCacheTtl` (default four hours) or any `Cache-Control` you configure through [`routing.headers`](../reference/config.md#routing) or `public/_headers`. Setting `no-store`, `no-cache`, or `private` on a `public/` file skips Cloudflare caching and forwards that header as is.
+- **Local routes:** Honor the route's `Cache-Control`. A route returning `no-store`, `no-cache`, or `private` is not cached in Cloudflare and its `Cache-Control` header is forwarded as is. An explicit `s-maxage` or `max-age` is used as is; when the route sends no `Cache-Control`, `image.defaultCacheTtl` applies. When a route sends `Cache-Control: public` with a positive `max-age` or `s-maxage` (and no `private`, `no-store`, `no-cache`, or `Set-Cookie`), as `OgImageResponse` does by default, Void keeps the route's response for that lifetime and builds other widths and formats from it; each variant gets the time that copy has left.
+- **Remote sources:** Honor the upstream `Cache-Control` with `image.minimumRemoteCacheTtl` (default four hours) enforced as a minimum floor, including when the remote server sends `no-store`, `no-cache`, or `private`. Without a usable `Cache-Control`, the larger of `image.defaultCacheTtl` and `image.minimumRemoteCacheTtl` applies.
 
-A cached image is served without loading its source again. New middleware on the source path, or a stricter source setting such as `dangerouslyAllowSVG` or `maximumResponseBody`, applies to that image once its cache time has passed. Browsers also keep the responses they have cached until those expire.
+A cached image is served without loading its source again. New middleware on the source path, or a stricter source setting such as `dangerouslyAllowSvg` or `maximumResponseBody`, applies to that image once its cache time has passed (or after you purge it). Browsers also keep the responses they have cached until those expire.
+
+#### Purging cached images
+
+When your app runs on a custom domain proxied through Cloudflare, every cached variant and cached route source carries `Cache-Tag` values so you can purge them on demand through the Cloudflare dashboard (_Caching → Configuration → Custom Purge → Tag_) or the [Cloudflare Purge Cache API](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-tags/):
+
+| Tag                   | Purges                                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `void:image`          | Every cached optimized image and cached route source                                                      |
+| `void:image:<source>` | All widths, formats, and cached source for one source URL (for example `void:image:/og/lake`)             |
+| `void:image:<path>`   | When `<source>` has a query string, all query variants of that path (for example `void:image:/badge.png`) |
+
+Local routes and [`routing.headers`](../reference/config.md#routing) can also send a `Cache-Tag` header. Void merges those tags onto both the cached route source and every optimized variant built from it, so one purge clears all of them (remote `Cache-Tag` headers are ignored):
+
+```ts
+// routes/og/[slug].ts
+export const GET = defineHandler((c) => {
+  const slug = c.req.param('slug') ?? '';
+  return new OgImageResponse(renderCard(slug), {
+    headers: { 'Cache-Tag': `og-cards, post-${slug}` },
+  });
+});
+```
+
+After changing the card template, purge `og-cards` to refresh every OG card without clearing unrelated images:
+
+```bash
+curl -X POST "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/purge_cache" \
+  -H "Authorization: Bearer $CF_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"tags":["og-cards"]}'
+```
 
 ### Images served unchanged
 
 Some sources are returned exactly as stored:
 
 - Animated GIF, PNG, and WebP files.
-- SVG files, which are rejected unless `images.dangerouslyAllowSVG` is `true`. Keep the default `contentSecurityPolicy` when you allow SVG.
+- SVG files, which are rejected unless `image.dangerouslyAllowSvg` is `true`. Keep the default `contentSecurityPolicy` when you allow SVG.
 - ICO, BMP, HEIC, and JPEG XL files.
 - GIF, TIFF, and JPEG 2000 files when the browser accepts none of the configured formats.
 
-If a transformation fails, including when the [Free allowance](#free-allowance) is used up, the endpoint serves the original file with `images.minimumCacheTtl` as its cache time and logs a warning.
+If a transformation fails, including when the [Free allowance](#free-allowance) is used up, the endpoint serves the original file, caps its cache time at `image.defaultCacheTtl` (or `image.minimumRemoteCacheTtl` for remote sources), never uses the one-year immutable policy, and logs a warning.
 
 ## Development
 
@@ -749,23 +791,23 @@ export default defineConfig({
 
 Reading `env.IMAGES` or `c.env.IMAGES` in server code also adds the binding, so you can call the [Images binding](https://developers.cloudflare.com/images/transform-images/bindings/) directly.
 
-[`inference.bindings.images`](../reference/config.md#inference-bindings) also renames or removes the binding. Set it to a name, such as `'MY_IMAGES'`, to rename the binding. With `false`, Void deploys without the binding and `/_void/image` serves original files. To turn optimization off entirely, set `images.unoptimized: true`.
+[`inference.bindings.images`](../reference/config.md#inference-bindings) also renames or removes the binding. Set it to a name, such as `'MY_IMAGES'`, to rename the binding. With `false`, Void deploys without the binding and `/_void/image` serves original files. To turn optimization off entirely, set `image.unoptimized: true`.
 
 #### Free allowance
 
 Image optimization works on Workers Free. The [Cloudflare Images Free plan](https://developers.cloudflare.com/images/pricing/) includes 5,000 unique transformations per month at no charge. A unique transformation is one source image at one set of parameters, such as width and quality, and Cloudflare counts it once per calendar month however often it is requested. A responsive image can use several, one for each width that browsers request.
 
-When the month's allowance is used up, Cloudflare doesn't charge you. Optimized images already in the cache keep being served, and requests for transformations Cloudflare refuses serve the original file until the next month. To use fewer transformations, shorten `images.deviceSizes` and `images.imageSizes`. See [Cloudflare Images pricing](https://developers.cloudflare.com/images/pricing/) for paid limits.
+When the month's allowance is used up, Cloudflare doesn't charge you. Optimized images already in the cache keep being served, and requests for transformations Cloudflare refuses serve the original file until the next month. To use fewer transformations, shorten `image.deviceSizes` and `image.imageSizes`. See [Cloudflare Images pricing](https://developers.cloudflare.com/images/pricing/) for paid limits.
 
 ### Void Platform
 
-Void Platform doesn't provide image optimization yet. `Image` renders original files there, as if `images.unoptimized` were set, and `void deploy` prints a warning. A custom loader or the `cloudflare` loader still applies.
+Void Platform doesn't provide image optimization yet. `Image` renders original files there, as if `image.unoptimized` were set, and `void deploy` prints a warning. A custom loader or the `cloudflare` loader still applies.
 
 The Images binding isn't available on Void Platform either, so `env.IMAGES` is `undefined` there. To call the binding directly, deploy to [your Cloudflare account](../reference/cli/deploy.md#void-deploy-platform-cloudflare).
 
 ### Other targets and static output
 
-With [`target`](../reference/config.md#target) set to `node`, `bun`, or `deno`, or with [`output: "static"`](../reference/config.md#output), there is no `/_void/image` endpoint. `Image` renders original files, as if `images.unoptimized` were set, unless you configure a [custom loader](#loaders) that points at an image service.
+With [`target`](../reference/config.md#target) set to `node`, `bun`, or `deno`, or with [`output: "static"`](../reference/config.md#output), there is no `/_void/image` endpoint. `Image` renders original files, as if `image.unoptimized` were set, unless you configure a [custom loader](#loaders) that points at an image service.
 
 ## Islands
 
@@ -797,17 +839,17 @@ export default defineConfig({
 
 Void detects image usage from `next/image` imports too, so the alias needs no other configuration. The alias only affects bundling; TypeScript still has to resolve `next/image` on its own.
 
-Move the `images` object from `next.config.js` to `void.config.ts`. The keys, types, and defaults are the same, and loader functions and `loaderFile` modules work unchanged.
+Move the `images` object from `next.config.js` to `image` in `void.config.ts`. Loader functions and `loaderFile` modules work unchanged.
 
 These differences remain:
 
+- The config key is `image` (singular), with `defaultCacheTtl`, `minimumRemoteCacheTtl`, `dangerouslyAllowSvg`, and `dangerouslyAllowLocalIp` instead of `minimumCacheTTL`, `dangerouslyAllowSVG`, and `dangerouslyAllowLocalIP`.
+- `domains`, `maximumDiskCacheSize`, `disableStaticImages`, and `customCacheHandler` aren't supported. Use `remotePatterns` instead of `domains`.
 - The endpoint path is `/_void/image` instead of `/_next/image`. Its cache status header is `X-Void-Image-Cache`.
 - Static image imports need `?image`. An import without it returns the URL string.
 - `blurDataURL` isn't generated for imported images. Pass it yourself with `placeholder="blur"`.
-- AVIF output is limited to 1,200 pixels wide; wider images use the next format in `images.formats`.
-- `images.maximumResponseBody` is capped at 20 MB.
-- Remote hostnames aren't resolved before fetching, so `images.dangerouslyAllowLocalIP` only governs `localhost` and IP addresses written in the URL. Redirect targets must also match `images.remotePatterns`.
-- `images.maximumDiskCacheSize`, `images.disableStaticImages`, and `images.customCacheHandler` are accepted but have no effect, and Void prints a warning. `images.domains` is deprecated as in Next.js; use `remotePatterns`.
-- The compatibility spelling `minimumCacheTTL` is accepted when `minimumCacheTtl` is unset.
+- AVIF output is limited to 1,200 pixels wide; wider images use the next format in `image.formats`.
+- `image.maximumResponseBody` is capped at 20 MB.
+- Remote hostnames aren't resolved before fetching, so `image.dangerouslyAllowLocalIp` only governs `localhost` and IP addresses written in the URL. Redirect targets must also match `image.remotePatterns`.
 
-See [`images`](../reference/config.md#images) for every configuration key.
+See [`image`](../reference/config.md#image) for every configuration key.

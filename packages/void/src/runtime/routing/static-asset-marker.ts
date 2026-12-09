@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { staticAssetBodies } from '../../shared/static-asset-request.ts';
 
 const STATIC_ASSET_KEY = '__voidStaticAsset';
 
@@ -17,6 +18,7 @@ export function markStaticAsset(c: Context, response: Response): Response {
     body: response.body,
   };
   c.set(STATIC_ASSET_KEY, mark);
+  staticAssetBodies.set(c.req.raw, response.body);
   return response;
 }
 

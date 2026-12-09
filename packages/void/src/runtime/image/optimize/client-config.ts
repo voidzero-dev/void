@@ -18,7 +18,7 @@ export function toClientImageConfig(
     qualities: [...resolved.qualities],
     path: resolved.path,
     loader: resolved.loader,
-    dangerouslyAllowSVG: resolved.dangerouslyAllowSVG,
+    dangerouslyAllowSvg: resolved.dangerouslyAllowSvg,
     unoptimized: resolved.unoptimized,
     dev: resolved.dev,
   };
@@ -28,7 +28,6 @@ export function toClientImageConfig(
   if (consumer === 'server' || resolved.dev) {
     config.localPatterns = resolved.localPatterns.map((p) => ({ ...p }));
     config.remotePatterns = resolved.remotePatterns.map((p) => ({ ...p }));
-    config.domains = [...resolved.domains];
   }
   return config;
 }
@@ -36,8 +35,8 @@ export function toClientImageConfig(
 export const ascending = (a: number, b: number): number => a - b;
 
 /**
- * Next.js defaults in client form, without patterns (as `next/image` sees them
- * when no config is supplied). Used when no config is registered.
+ * Default image configuration in client form, without patterns. Used when no
+ * config is registered.
  */
 export function defaultClientImageConfig(): ClientImageConfig {
   const deviceSizes = [...imageConfigDefault.deviceSizes].sort(ascending);
@@ -49,7 +48,7 @@ export function defaultClientImageConfig(): ClientImageConfig {
     qualities: [...imageConfigDefault.qualities].sort(ascending),
     path: imageConfigDefault.path,
     loader: imageConfigDefault.loader,
-    dangerouslyAllowSVG: imageConfigDefault.dangerouslyAllowSVG,
+    dangerouslyAllowSvg: imageConfigDefault.dangerouslyAllowSvg,
     unoptimized: imageConfigDefault.unoptimized,
     dev: false,
   };

@@ -13,11 +13,17 @@ import {
   WEBP,
 } from './content-type.ts';
 import {
+  explicitMaxAge,
   getContentDisposition,
   getFileNameWithExtension,
+  getImageCacheTags,
   getImageEtag,
-  getMaxAge,
+  hasCacheOptOut,
   isFreshRequest,
+  isProviderDefaultAssetCacheControl,
+  parseCacheControl,
+  parseCacheTags,
+  remoteCacheTtl,
 } from './headers.ts';
 import { ImageError, NOT_AN_IMAGE, TYPE_NOT_ALLOWED } from './image-error.ts';
 import { fetchRemoteImage, loadLocalImage } from './upstream.ts';
@@ -86,11 +92,22 @@ type ImageResult = {
   etag: string;
   maxAge: number;
   /**
+   * Exact `Cache-Control` forwarded to the browser when a local source opts
+   * out of caching (`no-store`, `no-cache`, or `private`). Never cached.
+   */
+  cacheControl?: string;
+  /**
    * The original served because the transform failed or the binding is
-   * missing. It never gets the immutable policy, so the next request after
-   * `maxAge` (`minimumCacheTtl`) tries the transform again.
+   * missing. It never gets the immutable or 1-year digest policy, so the next
+   * request after `maxAge` tries the transform again.
    */
   fallback?: boolean;
+};
+
+type ImageCachePolicy = {
+  maxAge: number;
+  fallbackMaxAge: number;
+  optOutCacheControl?: string;
 };
 
 /** Next.js's `Cache-Control` for statically imported (fingerprinted) images. */
@@ -101,6 +118,8 @@ const CACHE_MAX_AGE_HEADER = 'X-Void-Image-Max-Age';
 const CACHE_FALLBACK_HEADER = 'X-Void-Image-Fallback';
 /** When a stored source expires, in epoch milliseconds. */
 const SOURCE_EXPIRES_HEADER = 'X-Void-Image-Source-Expires';
+/** Local route `Cache-Tag` tokens kept beside a stored source (Cloudflare strips `Cache-Tag` on reads). */
+const SOURCE_TAGS_HEADER = 'X-Void-Image-Source-Tags';
 const IMMUTABLE_CACHE_TTL = 31_536_000;
 
 const warnedSources = new Set<string>();
@@ -245,10 +264,15 @@ function writeCache(
   options: ImageRequestOptions,
   key: Request,
   result: ImageResult,
-  isStatic: boolean,
+  contentAddressed: boolean,
+  cacheTags: string,
 ): void {
-  const ttl = isStatic && !result.fallback ? IMMUTABLE_CACHE_TTL : result.maxAge;
+  if (result.cacheControl !== undefined) {
+    return;
+  }
+  const ttl = contentAddressed && !result.fallback ? IMMUTABLE_CACHE_TTL : result.maxAge;
   writeEntry(options, key, result, ttl, {
+    'Cache-Tag': cacheTags,
     [CACHE_MAX_AGE_HEADER]: String(result.maxAge),
     ...(result.fallback && { [CACHE_FALLBACK_HEADER]: '1' }),
   });
@@ -268,12 +292,14 @@ async function readSource(
   if (!(maxAge > 0)) {
     return undefined;
   }
+  const cacheTag = entry.headers.get(SOURCE_TAGS_HEADER);
   return {
     upstream: {
       bytes: entry.bytes,
       contentType: entry.contentType,
       cacheControl: null,
       etag: entry.etag,
+      ...(cacheTag && { cacheTag }),
     },
     maxAge,
   };
@@ -285,7 +311,9 @@ function writeSource(
   key: Request,
   upstream: ImageUpstream,
   ttl: number,
+  cacheTags: string,
 ): void {
+  const sourceTags = parseCacheTags(upstream.cacheTag).join(',');
   writeEntry(
     options,
     key,
@@ -295,31 +323,82 @@ function writeSource(
       etag: upstream.etag,
     },
     ttl,
-    { [SOURCE_EXPIRES_HEADER]: String(Date.now() + ttl * 1000) },
+    {
+      'Cache-Tag': cacheTags,
+      [SOURCE_EXPIRES_HEADER]: String(Date.now() + ttl * 1000),
+      ...(sourceTags && { [SOURCE_TAGS_HEADER]: sourceTags }),
+    },
   );
+}
+
+function resolveImageCachePolicy(
+  upstream: ImageUpstream,
+  storedMaxAge: number | undefined,
+  params: ImageParams,
+  digest: string | undefined,
+  config: ResolvedImageConfig,
+): ImageCachePolicy {
+  if (params.isAbsolute) {
+    const maxAge = remoteCacheTtl(upstream.cacheControl, {
+      defaultCacheTtl: config.defaultCacheTtl,
+      minimumRemoteCacheTtl: config.minimumRemoteCacheTtl,
+    });
+    return {
+      maxAge,
+      fallbackMaxAge: Math.min(maxAge, config.minimumRemoteCacheTtl),
+    };
+  }
+  if (storedMaxAge !== undefined) {
+    return {
+      maxAge: storedMaxAge,
+      fallbackMaxAge: Math.min(storedMaxAge, config.defaultCacheTtl),
+    };
+  }
+  const ignoreProviderDefault = digest !== undefined || upstream.fromAssets === true;
+  const cacheControl =
+    ignoreProviderDefault && isProviderDefaultAssetCacheControl(upstream.cacheControl)
+      ? null
+      : upstream.cacheControl;
+  const directives = parseCacheControl(cacheControl);
+  if (cacheControl && hasCacheOptOut(directives)) {
+    return {
+      maxAge: 0,
+      fallbackMaxAge: 0,
+      optOutCacheControl: cacheControl,
+    };
+  }
+  const maxAge = explicitMaxAge(directives) ?? config.defaultCacheTtl;
+  return {
+    maxAge,
+    fallbackMaxAge: Math.min(maxAge, config.defaultCacheTtl),
+  };
 }
 
 async function optimize(
   upstream: ImageUpstream,
-  sourceMaxAge: number,
+  policy: ImageCachePolicy,
   params: ImageParams,
   format: ImageFormat | '',
   options: ImageRequestOptions,
 ): Promise<ImageResult> {
   const { config } = options;
-  const maxAge = Math.max(config.minimumCacheTtl, sourceMaxAge);
   const type = detectContentType(upstream.bytes);
   if (!type || !type.startsWith('image/') || type.includes(',')) {
     throw new ImageError(400, NOT_AN_IMAGE);
   }
-  if (type.startsWith('image/svg') && !config.dangerouslyAllowSVG) {
+  if (type.startsWith('image/svg') && !config.dangerouslyAllowSvg) {
     throw new ImageError(400, TYPE_NOT_ALLOWED);
   }
+  const optOut =
+    policy.optOutCacheControl !== undefined
+      ? { cacheControl: policy.optOutCacheControl }
+      : undefined;
   const original: ImageResult = {
     bytes: upstream.bytes,
     contentType: type,
     etag: upstream.etag,
-    maxAge,
+    maxAge: policy.maxAge,
+    ...optOut,
   };
   if (ANIMATABLE_TYPES.includes(type) && isAnimated(upstream.bytes)) {
     warnSourceOnce(
@@ -338,8 +417,7 @@ async function optimize(
     // The binding cannot encode GIF (locally), TIFF or JPEG 2000.
     return original;
   }
-  // Next.js serves the original with `minimumCacheTtl` when its encoder fails.
-  const fallback: ImageResult = { ...original, maxAge: config.minimumCacheTtl, fallback: true };
+  const fallback: ImageResult = { ...original, maxAge: policy.fallbackMaxAge, fallback: true };
   if (!options.binding) {
     warnOnce(
       `[void] Image optimization is unavailable because the Worker has no Images binding (env.${options.bindingName ?? 'IMAGES'}), so ${config.path} serves original images.`,
@@ -357,7 +435,13 @@ async function optimize(
     if (bytes.byteLength === 0) {
       throw new Error('empty output');
     }
-    return { bytes, contentType: output, etag: await getImageEtag(bytes), maxAge };
+    return {
+      bytes,
+      contentType: output,
+      etag: await getImageEtag(bytes),
+      maxAge: policy.maxAge,
+      ...optOut,
+    };
   } catch (error) {
     // Binding errors carry a numeric `code` (9422 when the Free allowance is
     // used up) but no global class to test against. The source stream is
@@ -381,16 +465,16 @@ function loadSource(
     });
   }
   return fetchRemoteImage(params.href, {
-    dangerouslyAllowLocalIP: config.dangerouslyAllowLocalIP,
+    dangerouslyAllowLocalIp: config.dangerouslyAllowLocalIp,
     maximumResponseBody: config.maximumResponseBody,
     maximumRedirects: config.maximumRedirects,
     isAllowedRedirect: (target) => {
-      if (hasRemoteMatch(config.domains, config.remotePatterns, target)) {
+      if (hasRemoteMatch(config.remotePatterns, target)) {
         return true;
       }
       warnSourceOnce(
         `redirect:${target.origin}`,
-        `[void] An image source redirected to ${target.origin}, which images.remotePatterns doesn't allow, so ${config.path} refused it. Add the redirect target to images.remotePatterns to optimize it.`,
+        `[void] An image source redirected to ${target.origin}, which image.remotePatterns doesn't allow, so ${config.path} refused it. Add the redirect target to image.remotePatterns to optimize it.`,
       );
       return false;
     },
@@ -409,15 +493,13 @@ function respond(
 ): Response {
   const headers = new Headers();
   headers.set('Vary', 'Accept');
-  // Next.js also marks an original served after a failed transform
-  // immutable. Void keeps `minimumCacheTtl` for it, so browsers pick up the
-  // optimized image once the transform works again (the Free allowance resets
-  // monthly, while a static image's URL survives deployments).
   headers.set(
     'Cache-Control',
-    isStatic && !result.fallback
-      ? IMMUTABLE_CACHE_CONTROL
-      : `public, max-age=${config.dev ? 0 : result.maxAge}, must-revalidate`,
+    result.cacheControl !== undefined
+      ? result.cacheControl
+      : isStatic && !result.fallback
+        ? IMMUTABLE_CACHE_CONTROL
+        : `public, max-age=${config.dev ? 0 : result.maxAge}, must-revalidate`,
   );
   // Next.js sends the tag unquoted; Void quotes it as RFC 9110 requires.
   headers.set('ETag', `"${result.etag}"`);
@@ -450,7 +532,7 @@ function respond(
  * `X-Content-Type-Options: nosniff`, `X-Void-Image-Cache` instead of
  * `X-Nextjs-Cache`, no stale-while-revalidate (the Cache API has none), any
  * binding failure serves the original image (never marked immutable), and
- * remote redirect targets must match `images.remotePatterns`.
+ * remote redirect targets must match `image.remotePatterns`.
  */
 export async function handleImageRequest(
   request: Request,
@@ -501,13 +583,17 @@ export async function handleImageRequest(
     const upstream = stored?.upstream ?? (await loadSource(request, params, options));
     // An image made from a stored source gets the time that source has left,
     // so the copy never extends what the route allowed.
-    const sourceMaxAge = stored ? stored.maxAge : getMaxAge(upstream.cacheControl);
-    const result = await optimize(upstream, sourceMaxAge, params, format, options);
+    const policy = resolveImageCachePolicy(upstream, stored?.maxAge, params, digest, config);
+    const result = await optimize(upstream, policy, params, format, options);
+    const cacheTags =
+      key || sourceKey
+        ? getImageCacheTags(params.href, params.isAbsolute ? undefined : upstream.cacheTag)
+        : '';
     if (sourceKey && !stored && upstream.sharedMaxAge) {
-      writeSource(options, sourceKey, upstream, upstream.sharedMaxAge);
+      writeSource(options, sourceKey, upstream, upstream.sharedMaxAge, cacheTags);
     }
     if (key) {
-      writeCache(options, key, result, isStatic);
+      writeCache(options, key, result, isStatic || digest !== undefined, cacheTags);
     }
     return respond(request, params.href, result, isStatic, 'MISS', config);
   } catch (error) {

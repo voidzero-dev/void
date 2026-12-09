@@ -285,14 +285,14 @@ describe('handleImageRequest', () => {
     },
   );
 
-  it('serves SVG unchanged only with dangerouslyAllowSVG', async () => {
+  it('serves SVG unchanged only with dangerouslyAllowSvg', async () => {
     const assets = fakeAssets({ '/icon.svg': { body: SVG } }).assets;
     const rejected = await run(request('url=/icon.svg&w=64&q=75'), { assets });
     expect(rejected.status).toBe(400);
     expect(await rejected.text()).toBe('"url" parameter is valid but image type is not allowed');
     const allowed = await run(request('url=/icon.svg&w=64&q=75', { accept: 'image/webp' }), {
       assets,
-      config: config({ dangerouslyAllowSVG: true }),
+      config: config({ dangerouslyAllowSvg: true }),
     });
     expect(allowed.status).toBe(200);
     expect(allowed.headers.get('content-type')).toBe('image/svg+xml');
@@ -333,7 +333,7 @@ describe('handleImageRequest', () => {
     expect(await response.text()).toBe('"url" parameter is valid but internal response is invalid');
   });
 
-  it('uses the longer of minimumCacheTtl and the source max-age, and max-age=0 in development', async () => {
+  it('uses explicit source max-age in production and max-age=0 in development', async () => {
     const assets = fakeAssets({
       '/test.png': {
         body: fixture('test.png'),
@@ -362,7 +362,7 @@ describe('handleImageRequest', () => {
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'");
   });
 
-  it('serves originals with minimumCacheTtl and warns once when the binding is missing', async () => {
+  it('serves originals capped at defaultCacheTtl and warns once when the binding is missing', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const assets = fakeAssets({
       '/test.png': {
@@ -402,7 +402,7 @@ describe('handleImageRequest', () => {
       const { binding, calls } = fakeBinding(failure);
       const response = await run(request('url=/test.png&w=64&q=75', { accept: 'image/webp' }), {
         binding,
-        config: config({ minimumCacheTtl: 60 }),
+        config: config({ defaultCacheTtl: 60 }),
       });
       expect(calls).toHaveLength(1);
       expect(response.status).toBe(200);
@@ -579,7 +579,7 @@ describe('handleImageRequest', () => {
         fixture('test.png'),
       );
 
-      // Ten hours left: longer than minimumCacheTtl, so the image gets ten hours.
+      // Ten hours left: the image gets the remaining ten hours.
       now.mockReturnValue(1_000_000 + 14 * HOUR);
       const later = await get(128);
       expect(later.status).toBe(200);
@@ -587,10 +587,10 @@ describe('handleImageRequest', () => {
       expect(later.headers.get('cache-control')).toBe('public, max-age=36000, must-revalidate');
       expect(fetchLocal).toHaveBeenCalledTimes(1);
 
-      // One hour left: minimumCacheTtl is the floor, and the source keeps its expiry.
+      // One hour left: no floor on top, and the source keeps its expiry.
       now.mockReturnValue(1_000_000 + 23 * HOUR);
       const late = await get(256);
-      expect(late.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+      expect(late.headers.get('cache-control')).toBe('public, max-age=3600, must-revalidate');
       expect(fetchLocal).toHaveBeenCalledTimes(1);
 
       // Past its time the route answers again, and the new bytes are kept.
@@ -748,7 +748,7 @@ describe('handleImageRequest', () => {
     expect(isImmutable).toHaveBeenCalledWith('/assets/hero-abc123.png');
   });
 
-  it('keeps minimumCacheTtl for a fingerprinted original served after a failed transform', async () => {
+  it('keeps defaultCacheTtl for a fingerprinted original served after a failed transform', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { cache, entries } = fakeCache();
     const tasks = background();
@@ -763,7 +763,7 @@ describe('handleImageRequest', () => {
     const first = await run(request(query, { accept: 'image/webp' }), options);
     await tasks.settled();
     // A later request, once the transform works again, still finds the entry
-    // until minimumCacheTtl passes.
+    // until defaultCacheTtl passes.
     const second = await run(request(query, { accept: 'image/webp' }), {
       ...options,
       binding: fakeBinding().binding,
@@ -774,6 +774,197 @@ describe('handleImageRequest', () => {
       expect(response.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
     }
     expect([...entries.values()][0].headers.get('cache-control')).toBe('public, max-age=14400');
+  });
+
+  it('honors route Cache-Control opt-outs, explicit max-age, Set-Cookie, and fallback caps', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const optOut of [
+      'no-store',
+      'no-cache',
+      'private',
+      'private, max-age=60',
+      'public, no-store, max-age=3600',
+    ]) {
+      const { cache, entries } = fakeCache();
+      const tasks = background();
+      const fetchLocal = vi.fn(
+        async () => new Response(fixture('test.png'), { headers: { 'cache-control': optOut } }),
+      );
+      const response = await run(request('url=/live.png&w=64&q=75', { accept: 'image/webp' }), {
+        cache,
+        waitUntil: tasks.waitUntil,
+        fetchLocal,
+        assets: undefined,
+      });
+      await tasks.settled();
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe(optOut);
+      expect(entries.size).toBe(0);
+
+      // Opt-out routes are still never cached on transform fallback.
+      const fallback = await run(request('url=/live.png&w=64&q=75', { accept: 'image/webp' }), {
+        cache,
+        waitUntil: tasks.waitUntil,
+        fetchLocal,
+        assets: undefined,
+        binding: fakeBinding({ code: 9422 }).binding,
+      });
+      await tasks.settled();
+      expect(fallback.status).toBe(200);
+      expect(fallback.headers.get('cache-control')).toBe(optOut);
+      expect(entries.size).toBe(0);
+    }
+
+    // Explicit short max-age on a route is honored verbatim (no defaultCacheTtl floor).
+    {
+      const { cache, entries } = fakeCache();
+      const tasks = background();
+      const fetchLocal = vi.fn(
+        async () =>
+          new Response(fixture('test.png'), {
+            headers: { 'cache-control': 'public, max-age=60', 'set-cookie': 'a=1' },
+          }),
+      );
+      const response = await run(request('url=/short.png&w=64&q=75', { accept: 'image/webp' }), {
+        cache,
+        waitUntil: tasks.waitUntil,
+        fetchLocal,
+        assets: undefined,
+      });
+      await tasks.settled();
+      expect(response.headers.get('cache-control')).toBe('public, max-age=60, must-revalidate');
+      expect(entries.size).toBe(1);
+      expect([...entries.values()][0].headers.get('cache-control')).toBe('public, max-age=60');
+    }
+
+    // A route sending Cloudflare's default static-asset string still gets max-age=0.
+    {
+      const { cache, entries } = fakeCache();
+      const tasks = background();
+      const fetchLocal = vi.fn(
+        async () =>
+          new Response(fixture('test.png'), {
+            headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
+          }),
+      );
+      const response = await run(request('url=/zero.png&w=64&q=75'), {
+        cache,
+        waitUntil: tasks.waitUntil,
+        fetchLocal,
+        assets: undefined,
+      });
+      await tasks.settled();
+      expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+      expect(entries.size).toBe(0);
+    }
+  });
+
+  it('ignores Cloudflare default static headers and caches digest-keyed public files for one year', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { cache, entries } = fakeCache();
+    const tasks = background();
+    const assets = fakeAssets({
+      '/hero.png': {
+        body: fixture('test.png'),
+        headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
+      },
+      '/authored.png': {
+        body: fixture('test.png'),
+        headers: { 'cache-control': 'public, max-age=600' },
+      },
+      '/secret.png': {
+        body: fixture('test.png'),
+        headers: { 'cache-control': 'no-store' },
+      },
+    }).assets;
+
+    const common = {
+      cache,
+      waitUntil: tasks.waitUntil,
+      assets,
+      sourceDigest: () => 'digest-1',
+    };
+
+    // Default static header is ignored: browser gets defaultCacheTtl, edge keeps it for 1 year.
+    const first = await run(request('url=/hero.png&w=64&q=75'), common);
+    await tasks.settled();
+    expect(first.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+    const heroKey = [...entries.keys()][0];
+    expect(entries.get(heroKey)!.headers.get('cache-control')).toBe('public, max-age=31536000');
+    const hit = await run(request('url=/hero.png&w=64&q=75'), common);
+    expect(hit.headers.get('x-void-image-cache')).toBe('HIT');
+    expect(hit.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+
+    // defaultCacheTtl: 0 disables browser caching while keeping the digest-keyed edge entry.
+    const zeroBrowser = await run(request('url=/hero.png&w=128&q=75'), {
+      ...common,
+      config: config({ defaultCacheTtl: 0 }),
+    });
+    await tasks.settled();
+    expect(zeroBrowser.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+    const zeroKey = [...entries.keys()].find((k) => k.includes('w=128'))!;
+    expect(entries.get(zeroKey)!.headers.get('cache-control')).toBe('public, max-age=31536000');
+
+    // Authored Cache-Control on a public/ file sets the browser TTL; edge still caches for 1 year.
+    const authored = await run(request('url=/authored.png&w=64&q=75'), common);
+    await tasks.settled();
+    expect(authored.headers.get('cache-control')).toBe('public, max-age=600, must-revalidate');
+    const authoredKey = [...entries.keys()].find((k) => k.includes('authored.png'))!;
+    expect(entries.get(authoredKey)!.headers.get('cache-control')).toBe('public, max-age=31536000');
+
+    // Authored no-store on a public/ file opts out of caching and forwards no-store.
+    const beforeSecret = entries.size;
+    const secret = await run(request('url=/secret.png&w=64&q=75'), common);
+    await tasks.settled();
+    expect(secret.headers.get('cache-control')).toBe('no-store');
+    expect(entries.size).toBe(beforeSecret);
+
+    // Fallback on a digest-keyed file is not stored for one year.
+    const fallback = await run(request('url=/hero.png&w=256&q=75'), {
+      ...common,
+      binding: fakeBinding({ code: 9422 }).binding,
+    });
+    await tasks.settled();
+    expect(fallback.headers.get('cache-control')).toBe('public, max-age=14400, must-revalidate');
+    const fallbackKey = [...entries.keys()].find((k) => k.includes('w=256'))!;
+    expect(entries.get(fallbackKey)!.headers.get('cache-control')).toBe('public, max-age=14400');
+  });
+
+  it('enforces minimumRemoteCacheTtl for remote sources regardless of Cache-Control', async () => {
+    const { cache, entries } = fakeCache();
+    const tasks = background();
+    const remote = vi.fn(async (input: string) => {
+      const header = new URL(input).searchParams.get('cc');
+      return new Response(fixture('test.jpg'), {
+        headers: header ? { 'cache-control': header } : undefined,
+      });
+    });
+    const options = {
+      cache,
+      waitUntil: tasks.waitUntil,
+      fetch: remote,
+      config: config({
+        remotePatterns: [{ protocol: 'https', hostname: 'images.test' }],
+        defaultCacheTtl: 1800,
+        minimumRemoteCacheTtl: 3600,
+      }),
+    };
+    for (const [cc, expected] of [
+      ['no-store', 3600],
+      ['no-cache, max-age=86400', 3600],
+      ['private, max-age=86400', 3600],
+      ['public, max-age=60', 3600],
+      ['public, max-age=86400', 86_400],
+      ['', 3600],
+    ] as const) {
+      const url = `https://images.test/photo.jpg${cc ? `?cc=${encodeURIComponent(cc)}` : ''}`;
+      const response = await run(request(`url=${encodeURIComponent(url)}&w=64&q=75`), options);
+      await tasks.settled();
+      expect(response.headers.get('cache-control')).toBe(
+        `public, max-age=${expected}, must-revalidate`,
+      );
+    }
+    expect(entries.size).toBe(6);
   });
 
   it('refuses a remote redirect to a host outside remotePatterns and warns once', async () => {
@@ -805,7 +996,7 @@ describe('handleImageRequest', () => {
     expect(remote).toHaveBeenCalledTimes(2);
     expect(warn.mock.calls).toEqual([
       [
-        "[void] An image source redirected to http://127.0.0.1.nip.io:5432, which images.remotePatterns doesn't allow, so /_void/image refused it. Add the redirect target to images.remotePatterns to optimize it.",
+        "[void] An image source redirected to http://127.0.0.1.nip.io:5432, which image.remotePatterns doesn't allow, so /_void/image refused it. Add the redirect target to image.remotePatterns to optimize it.",
       ],
     ]);
     const followed = await run(via('https://cdn.partner.com/a.jpg'), options);
@@ -831,6 +1022,93 @@ describe('handleImageRequest', () => {
     expect(remote).toHaveBeenCalledWith(
       'https://images.test/photos/a.jpg?size=large',
       expect.objectContaining({ method: 'GET', redirect: 'manual' }),
+    );
+  });
+
+  it('stores Cache-Tag on cached variants and route sources, forwards local tags, and ignores remote tags', async () => {
+    const { cache, entries } = fakeCache();
+    // Simulate Cloudflare stripping Cache-Tag on cache.match() reads so we
+    // prove a second width built from the cached source still inherits route tags.
+    const strippingCache: ImageCacheLike = {
+      async match(key) {
+        const hit = await cache.match(key);
+        if (!hit) {
+          return undefined;
+        }
+        const headers = new Headers(hit.headers);
+        headers.delete('cache-tag');
+        return new Response(hit.body, { status: hit.status, headers });
+      },
+      put: (key, response) => cache.put(key, response),
+    };
+    const tasks = background();
+
+    // 1. Local route with custom Cache-Tag: both the cached source entry and
+    // every variant (including one built later from the cached source) get the tags.
+    const fetchLocal = vi.fn(
+      async () =>
+        new Response(fixture('test.png'), {
+          headers: {
+            'cache-control': 'public, max-age=3600',
+            'cache-tag': 'og-cards, post-hello',
+          },
+        }),
+    );
+    const localOptions = {
+      cache: strippingCache,
+      waitUntil: tasks.waitUntil,
+      fetchLocal,
+      assets: undefined,
+      config: config({ localPatterns: [{ pathname: '/**' }] }),
+    };
+    const first = await run(request('url=/og/hello&w=64&q=75'), localOptions);
+    await tasks.settled();
+    expect(first.headers.has('cache-tag')).toBe(false);
+    expect(first.headers.has('x-void-image-source-tags')).toBe(false);
+
+    const secondWidth = await run(request('url=/og/hello&w=128&q=75'), localOptions);
+    await tasks.settled();
+    expect(secondWidth.headers.has('cache-tag')).toBe(false);
+    expect(fetchLocal).toHaveBeenCalledTimes(1);
+
+    const sourceKey = [...entries.keys()].find((k) => k.includes('__void_img_source='))!;
+    const firstVariantKey = [...entries.keys()].find((k) => k.includes('w=64'))!;
+    const secondVariantKey = [...entries.keys()].find((k) => k.includes('w=128'))!;
+    expect(entries.get(sourceKey)!.headers.get('cache-tag')).toBe(
+      'void:image,void:image:/og/hello,og-cards,post-hello',
+    );
+    expect(entries.get(firstVariantKey)!.headers.get('cache-tag')).toBe(
+      'void:image,void:image:/og/hello,og-cards,post-hello',
+    );
+    expect(entries.get(secondVariantKey)!.headers.get('cache-tag')).toBe(
+      'void:image,void:image:/og/hello,og-cards,post-hello',
+    );
+
+    // 2. Local source with query string gets both the pathname tag and the full-URL tag.
+    await run(request('url=%2Fbadge.png%3Flabel%3DA&w=64&q=75'), {
+      ...localOptions,
+      fetchLocal: async () => new Response(fixture('test.png')),
+    });
+    await tasks.settled();
+    const badgeKey = [...entries.keys()].find((k) => k.includes('badge.png'))!;
+    expect(entries.get(badgeKey)!.headers.get('cache-tag')).toBe(
+      'void:image,void:image:/badge.png,void:image:/badge.png?label=A',
+    );
+
+    // 3. Remote origin Cache-Tag is never forwarded into the zone's Cache-Tag.
+    await run(request(`url=${encodeURIComponent('https://images.test/photo.jpg?v=2')}&w=64&q=75`), {
+      cache: strippingCache,
+      waitUntil: tasks.waitUntil,
+      fetch: async () =>
+        new Response(fixture('test.jpg'), {
+          headers: { 'cache-control': 'public, max-age=3600', 'cache-tag': 'foreign-tag' },
+        }),
+      config: config({ remotePatterns: [{ protocol: 'https', hostname: 'images.test' }] }),
+    });
+    await tasks.settled();
+    const remoteKey = [...entries.keys()].find((k) => k.includes('images.test'))!;
+    expect(entries.get(remoteKey)!.headers.get('cache-tag')).toBe(
+      'void:image,void:image:https://images.test/photo.jpg,void:image:https://images.test/photo.jpg?v=2',
     );
   });
 });

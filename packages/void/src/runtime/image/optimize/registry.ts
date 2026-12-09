@@ -97,12 +97,12 @@ export function resolveImageProps(
  * check on the server too.
  */
 function getInlinedImageConfig(config: ClientImageConfig): ClientImageConfig {
-  if (config.dev || (!config.localPatterns && !config.remotePatterns && !config.domains)) {
+  if (config.dev || (!config.localPatterns && !config.remotePatterns)) {
     return config;
   }
   let inlined = inlinedConfigs.get(config);
   if (!inlined) {
-    const { localPatterns: _local, remotePatterns: _remote, domains: _domains, ...rest } = config;
+    const { localPatterns: _local, remotePatterns: _remote, ...rest } = config;
     inlined = rest;
     inlinedConfigs.set(config, inlined);
   }
@@ -145,7 +145,7 @@ export function getImageUrl({ src, width, quality, base }: ImageUrlOptions): str
   const loader = getDefaultImageLoader(config);
   if (loader === undefined) {
     throw new Error(
-      `images.loaderFile detected but the file is missing default export.\nRead more: ${IMAGE_DOCS_URL}`,
+      `image.loaderFile detected but the file is missing default export.\nRead more: ${IMAGE_DOCS_URL}`,
     );
   }
   const source = typeof src === 'string' ? src : ('default' in src ? src.default : src).src;
@@ -160,14 +160,14 @@ export function getImageUrl({ src, width, quality, base }: ImageUrlOptions): str
   const isBuiltinLoader = '__void_img_default' in loader;
   if (isBuiltinLoader && config.loader === 'custom') {
     throw new Error(
-      `getImageUrl with src "${source}" has no loader: images.loader is "custom" and images.loaderFile is not set.` +
+      `getImageUrl with src "${source}" has no loader: image.loader is "custom" and image.loaderFile is not set.` +
         `\nRead more: ${IMAGE_DOCS_URL}`,
     );
   }
   // The endpoint answers 400 for any other width.
   if (isBuiltinLoader && config.loader === 'default' && !config.allSizes.includes(width)) {
     throw new Error(
-      `getImageUrl with src "${source}" has "width" ${width}, which is not one of images.deviceSizes or images.imageSizes (${config.allSizes.join(', ')}). Use one of these widths, or add ${width} to images.imageSizes.` +
+      `getImageUrl with src "${source}" has "width" ${width}, which is not one of image.deviceSizes or image.imageSizes (${config.allSizes.join(', ')}). Use one of these widths, or add ${width} to image.imageSizes.` +
         `\nRead more: ${IMAGE_DOCS_URL}`,
     );
   }
@@ -178,7 +178,7 @@ export function getImageUrl({ src, width, quality, base }: ImageUrlOptions): str
     source.startsWith('blob:') ||
     (isBuiltinLoader &&
       (config.noOptimizer === true ||
-        (!config.dangerouslyAllowSVG && source.split('?', 1)[0].endsWith('.svg'))));
+        (!config.dangerouslyAllowSvg && source.split('?', 1)[0].endsWith('.svg'))));
   const url = unoptimized
     ? source
     : isBuiltinLoader

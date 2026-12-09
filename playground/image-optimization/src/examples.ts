@@ -36,7 +36,7 @@ export const examples = {
   'remote-images': {
     title: 'Remote images',
     description: 'Allow one URL and see how the optimizer responds to a URL that does not match.',
-    code: `// void.config.ts\nimages: { remotePatterns: [new URL(remoteImage)] }\n\n// In a page\n<Image src={remoteImage} alt={lakeAlt} width={1440} height={960} />`,
+    code: `// void.config.ts\nimage: { remotePatterns: [new URL(remoteImage)] }\n\n// In a page\n<Image src={remoteImage} alt={lakeAlt} width={1440} height={960} />`,
     expected:
       'The allowed image renders. The rejected example changes the query, so the exact URL pattern no longer matches and the optimizer returns HTTP 400.',
   },

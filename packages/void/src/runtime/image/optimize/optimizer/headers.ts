@@ -1,13 +1,27 @@
 import { bytesToBase64 } from '../../../../shared/base64.ts';
+import {
+  explicitMaxAge,
+  hasCacheOptOut,
+  isProviderDefaultAssetCacheControl,
+  parseCacheControl,
+  remoteCacheTtl,
+} from '../../../../shared/image-cache-ttl.ts';
 import { getImageExtension } from './content-type.ts';
+
+export {
+  explicitMaxAge,
+  hasCacheOptOut,
+  isProviderDefaultAssetCacheControl,
+  parseCacheControl,
+  remoteCacheTtl,
+};
 
 /**
  * Seconds from an upstream `Cache-Control`: `s-maxage`, else `max-age`, else
- * `0` (Next.js `getMaxAge`). `no-store`, `private` and `no-cache` are ignored,
- * so the endpoint's `minimumCacheTtl` still applies.
+ * `0`.
  */
 export function getMaxAge(cacheControl: string | null | undefined): number {
-  return maxAgeOf(parseCacheControl(cacheControl));
+  return explicitMaxAge(parseCacheControl(cacheControl)) ?? 0;
 }
 
 /**
@@ -17,36 +31,10 @@ export function getMaxAge(cacheControl: string | null | undefined): number {
  */
 export function getSharedMaxAge(headers: Headers): number {
   const directives = parseCacheControl(headers.get('cache-control'));
-  if (
-    !directives.has('public') ||
-    directives.has('private') ||
-    directives.has('no-store') ||
-    directives.has('no-cache') ||
-    headers.has('set-cookie')
-  ) {
+  if (!directives.has('public') || hasCacheOptOut(directives) || headers.has('set-cookie')) {
     return 0;
   }
-  return Math.max(0, maxAgeOf(directives));
-}
-
-function parseCacheControl(
-  cacheControl: string | null | undefined,
-): Map<string, string | undefined> {
-  const directives = new Map<string, string | undefined>();
-  for (const directive of cacheControl ? cacheControl.split(',') : []) {
-    const [key = '', value] = directive.trim().split('=', 2);
-    directives.set(key.toLowerCase(), value?.toLowerCase());
-  }
-  return directives;
-}
-
-function maxAgeOf(directives: Map<string, string | undefined>): number {
-  let age = directives.get('s-maxage') || directives.get('max-age') || '';
-  if (age.startsWith('"') && age.endsWith('"')) {
-    age = age.slice(1, -1);
-  }
-  const seconds = Number.parseInt(age, 10);
-  return Number.isNaN(seconds) ? 0 : seconds;
+  return explicitMaxAge(directives) ?? 0;
 }
 
 const toBase64Url = (bytes: Uint8Array): string =>
@@ -123,6 +111,95 @@ const QUOTED_TEXT = /^[\u0020-\u007e\u0080-\u00ff]+$/;
 const HEX_ESCAPE = /%[0-9A-Fa-f]{2}/;
 // oxlint-disable-next-line no-control-regex -- RFC 8187 percent-encodes control characters
 const ATTRIBUTE_ESCAPES = /[\u0000-\u0020"'()*,/:;<=>?@[\\\]{}\u007f]/g;
+
+/** `Cache-Tag` shared by every cached image entry for whole-cache purging. */
+export const IMAGE_CACHE_TAG = 'void:image';
+const MAX_CACHE_TAG_LENGTH = 1024;
+const MAX_CACHE_TAG_HEADER_BYTES = 16_384;
+const MAX_CACHE_TAGS = 1000;
+/** Printable ASCII (`0x21`–`0x7E`) excluding comma (`0x2C`, the header delimiter). */
+const VALID_CACHE_TAG = /^[\u0021-\u002b\u002d-\u007e]+$/;
+
+function encodeCacheTagSource(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let encoded = '';
+  for (const byte of bytes) {
+    if (byte >= 0x21 && byte <= 0x7e && byte !== 0x2c) {
+      encoded += String.fromCharCode(byte);
+    } else {
+      encoded += '%' + byte.toString(16).toUpperCase().padStart(2, '0');
+    }
+  }
+  return encoded;
+}
+
+/**
+ * Valid Cloudflare `Cache-Tag` tokens parsed from a header value: printable
+ * ASCII without spaces or commas, case-insensitively deduplicated, and at most
+ * 1,024 bytes per tag (Cloudflare's purge API limit).
+ */
+export function parseCacheTags(header: string | null | undefined): Array<string> {
+  if (!header) {
+    return [];
+  }
+  const tags: Array<string> = [];
+  const seen = new Set<string>();
+  for (const raw of header.split(',')) {
+    const tag = raw.trim();
+    if (!tag || tag.length > MAX_CACHE_TAG_LENGTH || !VALID_CACHE_TAG.test(tag)) {
+      continue;
+    }
+    const key = tag.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    tags.push(tag);
+  }
+  return tags;
+}
+
+/**
+ * Build the `Cache-Tag` header stored on a cached image variant or cached
+ * local route source:
+ * - `void:image` (all optimized images)
+ * - `void:image:<path>` when `href` has a query or fragment (all query variants)
+ * - `void:image:<href>` (exact source URL)
+ * - any valid `Cache-Tag` tokens forwarded from a local source (`extraTags`)
+ */
+export function getImageCacheTags(href: string, extraTags?: string | null): string {
+  const tags: Array<string> = [];
+  const seen = new Set<string>();
+  let totalBytes = 0;
+
+  const add = (tag: string): void => {
+    if (!tag || tag.length > MAX_CACHE_TAG_LENGTH || tags.length >= MAX_CACHE_TAGS) {
+      return;
+    }
+    const key = tag.toLowerCase();
+    if (seen.has(key)) {
+      return;
+    }
+    const nextBytes = totalBytes + (tags.length > 0 ? 1 : 0) + tag.length;
+    if (nextBytes > MAX_CACHE_TAG_HEADER_BYTES) {
+      return;
+    }
+    seen.add(key);
+    tags.push(tag);
+    totalBytes = nextBytes;
+  };
+
+  add(IMAGE_CACHE_TAG);
+  const queryOrHash = href.search(/[?#]/);
+  if (queryOrHash > 0) {
+    add(`${IMAGE_CACHE_TAG}:${encodeCacheTagSource(href.slice(0, queryOrHash))}`);
+  }
+  add(`${IMAGE_CACHE_TAG}:${encodeCacheTagSource(href)}`);
+  for (const tag of parseCacheTags(extraTags)) {
+    add(tag);
+  }
+  return tags.join(',');
+}
 
 /**
  * `Content-Disposition` for `fileName`, formatted like the `content-disposition`

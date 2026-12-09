@@ -38,6 +38,10 @@ function adaptNextMessage(message: string): string {
     .replaceAll('next.config.js', 'void.config.ts')
     .replaceAll('`next/image`', '`Image`')
     .replaceAll('Next Image Optimization', 'Void Image Optimization')
+    .replaceAll('images.localPatterns', 'image.localPatterns')
+    .replaceAll('images.qualities', 'image.qualities')
+    .replaceAll('images.loaderFile', 'image.loaderFile')
+    .replaceAll('under images in your', 'under image in your')
     .replaceAll(/https:\/\/nextjs\.org\/docs\/\S+/g, IMAGE_DOCS_URL);
 }
 
@@ -148,7 +152,7 @@ describe('registry-aware entry points', () => {
       qualities: [75],
       path: '/_void/image',
       loader: 'default',
-      dangerouslyAllowSVG: false,
+      dangerouslyAllowSvg: false,
       unoptimized: false,
       dev: false,
     });
@@ -213,10 +217,10 @@ describe('registry-aware entry points', () => {
     setRegistration({ config, loader: undefined, hasLoaderFile: true });
     expect(getDefaultImageLoader()).toBeUndefined();
     expect(() => getImageProps(props)).toThrow(
-      'images.loaderFile detected but the file is missing default export.',
+      'image.loaderFile detected but the file is missing default export.',
     );
     expect(() => resolveImageProps(props)).toThrow(
-      'images.loaderFile detected but the file is missing default export.',
+      'image.loaderFile detected but the file is missing default export.',
     );
     // A default export that isn't a function fails like Next.js, not with /_void/image URLs.
     setRegistration({ config, loader: {} as ImageLoader, hasLoaderFile: true });
@@ -342,7 +346,7 @@ describe('getImageUrl', () => {
 
   it('rejects a width the endpoint would refuse', () => {
     expect(() => getImageUrl({ src: '/a.png', width: 1000 })).toThrow(
-      'getImageUrl with src "/a.png" has "width" 1000, which is not one of images.deviceSizes or images.imageSizes (32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840). Use one of these widths, or add 1000 to images.imageSizes.',
+      'getImageUrl with src "/a.png" has "width" 1000, which is not one of image.deviceSizes or image.imageSizes (32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840). Use one of these widths, or add 1000 to image.imageSizes.',
     );
     for (const width of [0, -64, 64.5, Number.NaN, '64' as unknown as number]) {
       expect(() => getImageUrl({ src: '/a.png', width })).toThrow(
@@ -377,7 +381,7 @@ describe('getImageUrl', () => {
     // No optimizer on a Node target or a Void platform.
     register(undefined, { target: 'node' });
     expect(getImageUrl({ src: '/a.png', width: 64, base })).toBe('https://app.test/a.png');
-    register({ dangerouslyAllowSVG: true });
+    register({ dangerouslyAllowSvg: true });
     expect(getImageUrl({ src: '/logo.svg', width: 64 })).toBe(
       '/_void/image?url=%2Flogo.svg&w=64&q=75',
     );
@@ -408,11 +412,11 @@ describe('getImageUrl', () => {
   it('reports a loader it cannot call', () => {
     register(undefined, {}, { loader: undefined, hasLoaderFile: true });
     expect(() => getImageUrl({ src: '/a.png', width: 64 })).toThrow(
-      'images.loaderFile detected but the file is missing default export.',
+      'image.loaderFile detected but the file is missing default export.',
     );
     register({ loader: 'custom' });
     expect(() => getImageUrl({ src: '/a.png', width: 64 })).toThrow(
-      'getImageUrl with src "/a.png" has no loader: images.loader is "custom" and images.loaderFile is not set.',
+      'getImageUrl with src "/a.png" has no loader: image.loader is "custom" and image.loaderFile is not set.',
     );
   });
 });

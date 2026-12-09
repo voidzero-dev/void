@@ -878,8 +878,8 @@ export const imagePropsGolden: Array<ImagePropsGoldenCase> = [
     },
   },
   {
-    name: 'svg with dangerouslyAllowSVG',
-    config: { dangerouslyAllowSVG: true },
+    name: 'svg with dangerouslyAllowSvg',
+    config: { dangerouslyAllowSvg: true },
     props: { src: '/logo.svg', alt: 'A', width: 10, height: 10 },
     expected: {
       props: {
@@ -3074,28 +3074,6 @@ export const imagePropsDevGolden: Array<ImagePropsDevGoldenCase> = [
         sizes: undefined,
         srcSet: '/_void/image?url=https%3A%2F%2Fcdn.example.com%2Fimg%2Fdev.png&w=32&q=75 1x',
         src: '/_void/image?url=https%3A%2F%2Fcdn.example.com%2Fimg%2Fdev.png&w=32&q=75',
-      },
-      meta: { unoptimized: false, preload: false, placeholder: 'empty', fill: false },
-    },
-    warnings: [],
-  },
-  {
-    name: 'remote host allowed by domains',
-    config: { domains: ['example.com'] },
-    props: { src: 'https://example.com/dev-domains.png', alt: 'A', width: 10, height: 10 },
-    expected: {
-      props: {
-        alt: 'A',
-        loading: 'lazy',
-        fetchPriority: undefined,
-        width: 10,
-        height: 10,
-        decoding: 'async',
-        className: undefined,
-        style: { color: 'transparent' },
-        sizes: undefined,
-        srcSet: '/_void/image?url=https%3A%2F%2Fexample.com%2Fdev-domains.png&w=32&q=75 1x',
-        src: '/_void/image?url=https%3A%2F%2Fexample.com%2Fdev-domains.png&w=32&q=75',
       },
       meta: { unoptimized: false, preload: false, placeholder: 'empty', fill: false },
     },

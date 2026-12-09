@@ -46,7 +46,7 @@ function createRoot(): string {
 }
 
 function createPlugin(root: string, options: Partial<ImagePluginOptions> = {}) {
-  return imagePlugin(root, { images: undefined, configFile: 'void.config.ts', ...options });
+  return imagePlugin(root, { image: undefined, configFile: 'void.config.ts', ...options });
 }
 
 type ImagePlugin = ReturnType<typeof createPlugin>;
@@ -142,7 +142,7 @@ describe('resolveImageConfigForCommand', () => {
     expect(resolveImageConfigForCommand(root, options, BUILD).noOptimizer).toBe(true);
     expect(resolveImageConfigForCommand(root, options, SERVE).noOptimizer).toBe(false);
     expect(
-      resolveImageConfigForCommand(root, { ...options, images: { loader: 'cloudflare' } }, BUILD)
+      resolveImageConfigForCommand(root, { ...options, image: { loader: 'cloudflare' } }, BUILD)
         .noOptimizer,
     ).toBe(false);
   });
@@ -151,20 +151,20 @@ describe('resolveImageConfigForCommand', () => {
     expect(() =>
       resolveImageConfigForCommand(
         root,
-        { configFile: 'void.config.ts', images: { loader: 'imgix' } },
+        { configFile: 'void.config.ts', image: { loader: 'imgix' } },
         BUILD,
       ),
     ).toThrow(
-      'config: Invalid "images" in void.config.ts. Specified images.loader property (imgix) also requires images.path property to be assigned to a URL prefix.',
+      'config: Invalid "image" in void.config.ts. Specified image.loader property (imgix) also requires image.path property to be assigned to a URL prefix.',
     );
     expect(() =>
       resolveImageConfigForCommand(
         createRoot(),
-        { configFile: 'void.json', images: { loaderFile: './missing-loader.ts' } },
+        { configFile: 'void.json', image: { loaderFile: './missing-loader.ts' } },
         SERVE,
       ),
     ).toThrow(
-      /^config: Invalid "images" in void\.json\. Specified images\.loaderFile does not exist/,
+      /^config: Invalid "image" in void\.json\. Specified image\.loaderFile does not exist/,
     );
   });
 });
@@ -206,7 +206,7 @@ describe('shouldMountImageOptimizer', () => {
 describe('imagePlugin config module', () => {
   it('registers the client config for the browser and the full patterns for servers', () => {
     const plugin = createPlugin('/project', {
-      images: { remotePatterns: [{ hostname: 'cdn.example.com' }], qualities: [50, 75] },
+      image: { remotePatterns: [{ hostname: 'cdn.example.com' }], qualities: [50, 75] },
     });
     runConfig(plugin, BUILD);
     const resolved = plugin.api.getConfig()!;
@@ -240,7 +240,7 @@ describe('imagePlugin config module', () => {
     const root = createRoot();
     writeFileSync(join(root, 'image-loader.ts'), 'export default ({ src }) => src;\n');
     const plugin = createPlugin(root, {
-      images: { loader: 'custom', loaderFile: './image-loader.ts' },
+      image: { loader: 'custom', loaderFile: './image-loader.ts' },
     });
     runConfig(plugin, BUILD);
 
@@ -260,7 +260,7 @@ describe('imagePlugin config module', () => {
   it('registers a loaderFile without a default export so Image reports it', () => {
     const root = createRoot();
     writeFileSync(join(root, 'image-loader.ts'), 'export function loader() {}\n');
-    const plugin = createPlugin(root, { images: { loaderFile: './image-loader.ts' } });
+    const plugin = createPlugin(root, { image: { loaderFile: './image-loader.ts' } });
     runConfig(plugin, BUILD);
     const code = load(plugin, '\0virtual:void/image-config', loadContext('server'))!;
     const body = code.split('\n').slice(1).join('\n');
@@ -268,7 +268,7 @@ describe('imagePlugin config module', () => {
     // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the module with a namespace lacking `default`.
     new Function('__voidImageLoaderModule', body)({ loader() {} });
     expect(() => getImageProps({ src: '/a.png', alt: '', width: 10, height: 10 })).toThrow(
-      'images.loaderFile detected but the file is missing default export.',
+      'image.loaderFile detected but the file is missing default export.',
     );
   });
 
@@ -308,9 +308,9 @@ describe('imagePlugin config module', () => {
     }
   });
 
-  it('mounts an absolute images.path at its pathname and keeps the URL for Image', () => {
+  it('mounts an absolute image.path at its pathname and keeps the URL for Image', () => {
     const path = 'https://cdn.example.com/_void/image';
-    const plugin = createPlugin('/project', { images: { path } });
+    const plugin = createPlugin('/project', { image: { path } });
     runConfig(plugin, BUILD);
 
     expect(plugin.api.getConfig()?.path).toBe(path);
@@ -466,8 +466,8 @@ describe('imagePlugin ?image imports', () => {
     const root = createRoot();
     const file = join(root, 'src', 'hero.png').replaceAll('\\', '/');
     copyFileSync(PNG_FIXTURE, file);
-    const images = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
-    const plugin = createPlugin(root, { images });
+    const image = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
+    const plugin = createPlugin(root, { image });
     getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({
       root,
     } as ResolvedConfig);
@@ -484,7 +484,7 @@ describe('imagePlugin ?image imports', () => {
     };
     // Vite's own dev URL for the file is its source path, which the patterns do not list.
     expect(() => getImageProps({ src: '/src/hero.png', alt: '', width: 100, height: 50 })).toThrow(
-      'does not match `images.localPatterns`',
+      'does not match `image.localPatterns`',
     );
     expect(getImageProps({ src: { src, width: 100, height: 50 }, alt: '' }).props.src).toBe(
       `/_void/image?url=${encodeURIComponent(src)}&w=256&q=75`,
@@ -495,7 +495,7 @@ describe('imagePlugin ?image imports', () => {
   });
 
   it('allows built ?image imports under a custom build.assetsDir', () => {
-    const images = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
+    const image = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
     const configResolved = (plugin: ImagePlugin) =>
       getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({
         root: '/project',
@@ -507,8 +507,8 @@ describe('imagePlugin ?image imports', () => {
         validateImageParams(new URLSearchParams({ url, w: '256', q: '75' }), resolved)
       );
 
-    // Vite resolves its config after the `config` hook resolved `images`.
-    const plugin = createPlugin('/project', { images });
+    // Vite resolves its config after the `config` hook resolved `image`.
+    const plugin = createPlugin('/project', { image });
     runConfig(plugin, BUILD);
     configResolved(plugin);
     const resolved = plugin.api.getMountedConfig(true)!;
@@ -529,14 +529,14 @@ describe('imagePlugin ?image imports', () => {
     const file = join(root, 'src', 'hero.png').replaceAll('\\', '/');
     copyFileSync(PNG_FIXTURE, file);
     const viteUrl = `import src from ${JSON.stringify(file)};\nexport default { src, width: 100, height: 50 };\n`;
-    const images = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
-    const options = { images, configFile: 'void.config.ts' };
+    const image = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
+    const options = { image, configFile: 'void.config.ts' };
 
     for (const [pluginOptions, env] of [
-      [{ images }, BUILD],
-      [{ images }, PREVIEW],
+      [{ image }, BUILD],
+      [{ image }, PREVIEW],
       [{}, SERVE],
-      [{ images: { ...images, unoptimized: true } }, SERVE],
+      [{ image: { ...image, unoptimized: true } }, SERVE],
     ] as const) {
       const plugin = createPlugin(root, pluginOptions);
       getHookHandler<(config: ResolvedConfig) => void>(plugin.configResolved)({

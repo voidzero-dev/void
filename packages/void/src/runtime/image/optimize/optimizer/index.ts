@@ -20,13 +20,21 @@ export {
   type ImageTransformerLike,
 } from './handler.ts';
 export {
+  explicitMaxAge,
   extractEtag,
   getContentDisposition,
   getFileNameWithExtension,
+  getImageCacheTags,
   getImageEtag,
   getMaxAge,
   getSharedMaxAge,
+  hasCacheOptOut,
+  IMAGE_CACHE_TAG,
   isFreshRequest,
+  isProviderDefaultAssetCacheControl,
+  parseCacheControl,
+  parseCacheTags,
+  remoteCacheTtl,
 } from './headers.ts';
 export { ImageError } from './image-error.ts';
 export { isPrivateIpLiteral } from './private-ip.ts';
