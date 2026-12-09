@@ -40,6 +40,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 
 | User intent                                             | Docs file(s)                                                                              |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Typed feature flags and live defaults                   | `docs/guide/flags.md`                                                                     |
 | CLI command syntax, flags, env vars                     | `docs/reference/cli.md`                                                                   |
 | Initial setup, onboarding, first app                    | `docs/guide/quickstart.md`, `docs/reference/cli/setup.md`                                 |
 | App type detection and mode behavior                    | `docs/guide/app-types.md`, `docs/reference/config.md`                                     |

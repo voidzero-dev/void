@@ -1008,13 +1008,20 @@ const HELP_TREE = {
     },
   },
   flags: {
-    summary: 'Manage Boolean feature flags on the saved deployment destination.',
-    usage: ['void flags set <key> <true|false>'],
+    summary: 'Manage feature flags on the saved deployment destination.',
+    usage: ['void flags set <key> <value> [--replace-definition]'],
     children: {
-      set: basicSubcommand(
-        'Set a Boolean feature flag default.',
-        'void flags set <key> <true|false>',
-      ),
+      set: {
+        summary: 'Set a boolean, string, number, or JSON flag default.',
+        usage: ['void flags set <key> <value> [--replace-definition]'],
+        options: [
+          {
+            command: '--replace-definition',
+            description:
+              'Add a missing variation by replacing the full flag. Concurrent edits can be overwritten.',
+          },
+        ],
+      },
     },
   },
   secret: {
@@ -1796,7 +1803,7 @@ export function printGlobalHelp(): void {
       '',
       categoryTitle('secrets'),
       ...globalCommandLines('secret'),
-      globalCommandLine(['flags', 'set'], 'void flags set <key> <true|false>'),
+      globalCommandLine(['flags', 'set'], 'void flags set <key> <value> [--replace-definition]'),
       '',
       ...globalCommandGroup('domain'),
       '',
@@ -1866,7 +1873,7 @@ export function getHelpPath(args: Array<string>): Array<string> | null {
   const helpIndex = args.findIndex(
     (arg, index) =>
       (arg === '--help' || arg === '-h') &&
-      !(index === 2 && args.length === 4 && command === 'flags' && args[1] === 'set'),
+      !(index === 2 && args.length >= 4 && command === 'flags' && args[1] === 'set'),
   );
   if (helpIndex === -1) {
     return null;

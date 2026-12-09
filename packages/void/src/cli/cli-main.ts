@@ -14,7 +14,7 @@ import { dbSubcommands, parseDbArgs } from './db-args.ts';
 import { domainSubcommands, parseDomainArgs } from './domain-args.ts';
 import { emailSubcommands, parseEmailArgs } from './email-args.ts';
 import { envSubcommands, parseEnvArgs } from './env-args.ts';
-import { flagSubcommands, parseFlagArgs } from './flags-args.ts';
+import { flagSubcommands, parseFlagArgs, splitFlagPromptArgs } from './flags-args.ts';
 import { genSubcommands, parseGenArgs } from './gen-args.ts';
 import { githubSubcommands, parseGithubArgs } from './github-args.ts';
 import { getHelpPath, printGlobalHelp, printHelpPage, printVoidHeader } from './help.ts';
@@ -32,11 +32,11 @@ import type { SubcommandDef, SubcommandResult } from './subcommand-prompt.ts';
 function buildArgs(
   result: SubcommandResult,
   trailingArgs: Array<string>,
-  splitArg = false,
+  flagPrompt = false,
 ): Array<string> {
   const out = [result.subcommand];
   if (result.arg) {
-    out.push(...(splitArg ? result.arg.trim().split(/\s+/) : [result.arg]));
+    out.push(...(flagPrompt ? splitFlagPromptArgs(result.arg) : [result.arg]));
   }
   if (result.extraArgs) {
     out.push(...result.extraArgs);
@@ -379,7 +379,7 @@ if (helpPath) {
       description: 'Manage projects, teams, deployments, and scoped CI credentials',
     },
     { name: 'secret', hint: 'list | put | delete | sync', description: 'Manage project secrets' },
-    { name: 'flags', hint: 'set', description: 'Manage Boolean feature flags' },
+    { name: 'flags', hint: 'set', description: 'Manage feature flags' },
     {
       name: 'domain',
       hint: 'add | delete | list | status',

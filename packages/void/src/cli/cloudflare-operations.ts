@@ -15,6 +15,7 @@ import {
   resolveD1MigrateTarget,
 } from '@void/deploy-cloudflare';
 import type { CloudflareVersionMetadata } from '@void/deploy-cloudflare';
+import type { FlagshipValue } from '@void/deploy-core';
 import { FLAGSHIP_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
@@ -155,7 +156,8 @@ export async function setCloudflareFlag(
   context: CloudflareOperationContext,
   appId: string,
   key: string,
-  value: boolean,
+  value: FlagshipValue,
+  replaceDefinition?: boolean,
 ): Promise<void> {
   await run(context, {
     type: 'flagship.flag.set',
@@ -163,6 +165,7 @@ export async function setCloudflareFlag(
     appId,
     key,
     value,
+    replaceDefinition,
   });
 }
 

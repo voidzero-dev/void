@@ -17,7 +17,13 @@ export {
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
 
-export { FLAGSHIP_BINDING, isFlagshipFlagKey, isFlagshipWorkerManifest } from './flagship.ts';
+export {
+  FLAGSHIP_BINDING,
+  type FlagshipValue,
+  isFlagshipFlagKey,
+  isFlagshipValue,
+  isFlagshipWorkerManifest,
+} from './flagship.ts';
 
 export type MigrationMeta = {
   name: string;

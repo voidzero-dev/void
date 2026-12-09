@@ -15,16 +15,21 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setFlagshipValue } from '@void/deploy-cloudflare/flagship';
+import type { FlagInput } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import { killChild, startServer } from '../../../../test/integration-helpers.ts';
+import { envContext } from '../../src/runtime/env/raw.ts';
+import { defineFlags } from '../../src/runtime/flags/index.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
 const vite = join(packageRoot, 'node_modules/vite-plus/bin/vp');
 const cli = join(packageRoot, 'dist/cli/cli.mjs');
 const route = [
   "import { defineFlags } from 'void/flags';",
-  'const flags = defineFlags({ checkout: false });',
-  "export const GET = async (c) => c.text(String(await flags.getBoolean('checkout')) + ':' + Reflect.get(c.env, 'K' + 'V'));",
+  'const flags = defineFlags({ checkout: false, theme: "light" });',
+  "export const GET = async (c) => c.text(String(await flags.getBoolean('checkout')) + ':' + Reflect.get(c.env, 'K' + 'V') + ':' + (await flags.getDetails('theme')).value);",
 ].join('\n');
 
 function app(remote: boolean, devOnly = false): string {
@@ -97,7 +102,9 @@ it('uses the opted-in proxy in native dev and keeps authored KV and preview fall
       .end(
         JSON.stringify(
           enabled
-            ? { value: true }
+            ? JSON.parse(data).flagKey === 'theme'
+              ? { flagKey: 'theme', value: 'dark', reason: 'DEFAULT', variant: 'night' }
+              : { value: true }
             : { capability: 'flagship', error: 'platform capability unavailable' },
         ),
       );
@@ -138,19 +145,19 @@ it('uses the opted-in proxy in native dev and keeps authored KV and preview fall
     VOID_PROXY_URL: undefined,
   };
   const dev = await serve(root, 'dev', env);
-  expect(await (await fetch(dev.base)).text()).toBe('true:authored');
+  expect(await (await fetch(dev.base)).text()).toBe('true:authored:dark');
   expect(calls).toContainEqual({
     path: '/flags/evaluate',
     body: { flagKey: 'checkout', projectId: 'proj_fixture' },
   });
   enabled = false;
-  expect(await (await fetch(dev.base)).text()).toBe('false:authored');
+  expect(await (await fetch(dev.base)).text()).toBe('false:authored:light');
   await killChild(dev.child);
 
   const beforePreview = calls.length;
   run(root, vite, 'build', { ...env, NODE_ENV: 'development' });
   const preview = await serve(root, 'preview', env);
-  expect(await (await fetch(preview.base)).text()).toBe('false:authored');
+  expect(await (await fetch(preview.base)).text()).toBe('false:authored:light');
   expect(calls).toHaveLength(beforePreview);
 });
 
@@ -164,7 +171,89 @@ it('includes dev-only types in dev and prepare and filters them out of productio
   expect(existsSync(bindings)).toBe(false);
   expect(JSON.parse(readFileSync(types, 'utf8')).files).not.toContain('bindings.d.ts');
   const dev = await serve(root, 'dev');
-  expect(await (await fetch(dev.base)).text()).toBe('false:authored');
+  expect(await (await fetch(dev.base)).text()).toBe('false:authored:light');
   expect(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
   expect(JSON.parse(readFileSync(types, 'utf8')).files).toContain('bindings.d.ts');
+});
+
+it('evaluates seeded typed flags and targeting details through a real Flagship binding', async () => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: 'export default {fetch(){return new Response("ok")}}',
+      compatibilityDate: '2026-04-30',
+      flagship: { FLAGS: { app_id: '00000000-0000-4000-8000-000000000001' } },
+    }),
+  );
+  onTestFinished(() => mf.dispose());
+  const admin = (await mf.getFlagshipBindingAPI('FLAGS'))();
+  const flags = defineFlags({
+    theme: 'light',
+    quota: 5,
+    policy: { limit: 2 },
+    tags: ['fallback'],
+    missing: 'fallback',
+  });
+  for (const [key, value] of Object.entries({
+    theme: 'dark',
+    quota: 0,
+    policy: { limit: 7 },
+    tags: ['a', 'b'],
+  })) {
+    await admin.createFlag({
+      key,
+      enabled: true,
+      rules:
+        key === 'policy'
+          ? [
+              {
+                priority: 1,
+                conditions: [{ attribute: 'plan', operator: 'equals', value: 'legacy' }],
+                serve_variation: 'active',
+              },
+            ]
+          : [],
+      variations: { active: value },
+      default_variation: 'active',
+      metadata: { team: 'checkout' },
+    });
+  }
+  // Exercise the same read/replace provider contract used by both CLI destinations.
+  await setFlagshipValue(
+    async (path, init) => {
+      expect(path).toBe('/flags/policy');
+      if (!init) {
+        return admin.getFlag('policy');
+      }
+      expect(init.method).toBe('PUT');
+      return admin.updateFlag('policy', JSON.parse(String(init.body)) as FlagInput);
+    },
+    'policy',
+    { limit: 10 },
+    { replaceDefinition: true },
+  );
+  const binding = await mf.getFlagshipBinding('FLAGS');
+  await envContext.run({ FLAGS: binding }, async () => {
+    expect(await flags.getValue('theme')).toBe('dark');
+    expect(await flags.getValue('quota')).toBe(0);
+    expect(await flags.getValue('policy')).toEqual({ limit: 10 });
+    expect(await flags.getValue('tags')).toEqual(['a', 'b']);
+    expect(await flags.getDetails('policy')).toMatchObject({
+      flagKey: 'policy',
+      value: { limit: 10 },
+      variant: 'v1',
+      reason: 'DEFAULT',
+      metadata: { team: 'checkout' },
+    });
+    expect(await flags.getDetails('policy', { plan: 'legacy' })).toMatchObject({
+      value: { limit: 7 },
+      variant: 'active',
+      reason: 'TARGETING_MATCH',
+    });
+    expect(await flags.getDetails('missing')).toMatchObject({
+      flagKey: 'missing',
+      value: 'fallback',
+      errorCode: 'FLAG_NOT_FOUND',
+    });
+  });
 });

@@ -10,14 +10,23 @@ import type { FlagArgs } from './flags-args.ts';
 import { printSuccess } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 
-export async function runFlagCommand(root: string, { key, value }: FlagArgs): Promise<void> {
+export async function runFlagCommand(
+  root: string,
+  { key, value, replaceDefinition }: FlagArgs,
+): Promise<void> {
   const platform = readDeploymentPlatform(root);
   if (!platform || platform === 'none') {
     throw new Error('flags: Choose a deployment destination with `void init` first.');
   }
   if (platform === 'cloudflare') {
     const appId = requireFlagshipAppId(readConfig(root).cloudflare);
-    await setCloudflareFlag(resolveCloudflareOperationContext(root), appId, key, value);
+    await setCloudflareFlag(
+      resolveCloudflareOperationContext(root),
+      appId,
+      key,
+      value,
+      replaceDefinition,
+    );
   } else {
     const project = readProjectConfig(root);
     if (!project?.platformUrl || project.platformUrl !== getApiUrl(root)) {
@@ -33,7 +42,8 @@ export async function runFlagCommand(root: string, { key, value }: FlagArgs): Pr
       project.projectId,
       key,
       value,
+      replaceDefinition,
     );
   }
-  printSuccess(`Set ${key} to ${value}.`);
+  printSuccess(`Set ${key} to ${JSON.stringify(value)}.`);
 }

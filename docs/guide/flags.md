@@ -32,6 +32,33 @@ export const loader = defineHandler(async (c) => {
 
 Use `showNewCheckout` in the page to render either checkout. Both versions ship together. The server chooses one each time it loads the page.
 
+## Read a typed flag
+
+Declare a fallback for each key. `getValue` infers the return type from that fallback. Flags can contain booleans, strings, finite numbers, JSON objects, or arrays. Use the same object shape across variations.
+
+```ts
+import { defineFlags } from 'void/flags';
+
+const flags = defineFlags({
+  theme: 'light',
+  retries: 3,
+  layout: { columns: 2, showImages: true },
+  sections: ['home', 'search'],
+});
+
+const theme = await flags.getValue('theme');
+const {
+  value: layout,
+  variant,
+  reason,
+  errorCode,
+} = await flags.getDetails('layout', {
+  targetingKey: 'shopper-123',
+});
+```
+
+`getDetails` includes the evaluated value and any variant, reason, metadata, or error information the provider supplies. A missing flag or a type mismatch uses the declared fallback. `getBoolean` remains available for boolean flags.
+
 ## Roll out the checkout
 
 On a Void platform with feature flags enabled, deploying the Worker sets up feature flags for your project. Then run `void flags set` in the same directory to create the flag with the existing checkout as its live default.
@@ -53,6 +80,24 @@ void flags set new-checkout true
 ```
 
 This changes the live default without a redeploy. Existing rules still apply, so a rule that serves `off` will keep those shoppers on the old checkout.
+
+Use a plain string or a JSON value to set other flag types. To store text that looks like a number or boolean, pass a JSON string including the double quotes.
+
+```sh
+void flags set theme dark
+void flags set retries 5
+void flags set layout '{"columns":3,"showImages":false}'
+void flags set sections '["home","offers"]'
+void flags set release-label '"42"'
+```
+
+For an existing flag, `void flags set` selects a variation that already contains the requested value. To add a value, create the variation in the Flagship dashboard or pass `--replace-definition`.
+
+```sh
+void flags set theme midnight --replace-definition
+```
+
+When it adds a variation, this option replaces the full flag definition. An edit made in the dashboard or by another deploy job at the same time can be lost.
 
 ## Try it locally
 

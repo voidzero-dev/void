@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { canonicalJson, isFlagshipValue } from '@void/deploy-core';
+import type { FlagshipValue } from '@void/deploy-core';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -2047,13 +2049,23 @@ export class PlatformClient {
     );
   }
 
-  async setFlag(projectId: string, key: string, value: boolean): Promise<void> {
-    const result = await this.json<{ ok?: boolean; key?: string; value?: boolean }>(
+  async setFlag(
+    projectId: string,
+    key: string,
+    value: FlagshipValue,
+    replaceDefinition?: boolean,
+  ): Promise<void> {
+    const result = await this.json<{ ok?: boolean; key?: string; value?: unknown }>(
       `${this.baseUrl}/projects/${encodeURIComponent(projectId)}/flags/${encodeURIComponent(key)}`,
       'Failed to set flag',
-      { method: 'PUT', body: { value }, permission: 'configure' },
+      { method: 'PUT', body: { value, replaceDefinition }, permission: 'configure' },
     );
-    if (result?.ok !== true || result.key !== key || result.value !== value) {
+    if (
+      result?.ok !== true ||
+      result.key !== key ||
+      !isFlagshipValue(result.value) ||
+      canonicalJson(result.value) !== canonicalJson(value)
+    ) {
       throw new Error('flags: The platform did not confirm the flag update.');
     }
   }

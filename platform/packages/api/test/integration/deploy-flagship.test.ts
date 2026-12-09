@@ -493,7 +493,7 @@ describe('Flagship name and write authorization', () => {
     expect(provider).not.toHaveBeenCalled();
 
     await updateDeploymentStatus(env.db, pending.id, 'failed');
-    expect((await request(path, jwt, 'PUT', { value: 'true' }, withFlagship())).status).toBe(400);
+    expect((await request(path, jwt, 'PUT', { value: null }, withFlagship())).status).toBe(400);
     expect(provider).not.toHaveBeenCalled();
     const success = await request(
       path,
@@ -505,6 +505,69 @@ describe('Flagship name and write authorization', () => {
     expect(success.status).toBe(200);
     expect(await success.json()).toEqual({ ok: true, key: 'probe', value: true });
     expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets an object default through the managed project API', async () => {
+    const { project, jwt } = await fixture();
+    await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
+    const value = { columns: 3, tags: ['new', null] };
+    const provider = mockFlagship((_url, init) => {
+      if ((init?.method ?? 'GET') === 'GET') {
+        return cfError('Flag not found', 404);
+      }
+      expect(init?.method).toBe('POST');
+      const body = JSON.parse(String(init?.body));
+      expect(body).toEqual({
+        key: 'layout',
+        enabled: true,
+        rules: [],
+        default_variation: 'v1',
+        variations: { v1: value },
+      });
+      return cfSuccess({ ...body, type: 'json' });
+    });
+    const response = await request(
+      '/projects/' + project.id + '/flags/layout',
+      jwt,
+      'PUT',
+      { value },
+      withFlagship(),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, key: 'layout', value });
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires explicit replacement to add a variation through the managed API', async () => {
+    const { project, jwt } = await fixture();
+    await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
+    const path = `/projects/${project.id}/flags/theme`;
+    const definition = {
+      key: 'theme',
+      type: 'string',
+      enabled: false,
+      rules: [],
+      default_variation: 'light',
+      variations: { light: 'light' },
+    };
+    const provider = mockFlagship((_url, init) => {
+      if ((init?.method ?? 'GET') === 'GET') {
+        return cfSuccess(definition);
+      }
+      expect(init?.method).toBe('PUT');
+      const body = JSON.parse(String(init?.body));
+      expect(body).toMatchObject({ enabled: false, variations: { light: 'light', v1: 'dark' } });
+      return cfSuccess({ ...body, type: 'string' });
+    });
+    const set = (body: Record<string, unknown>) => request(path, jwt, 'PUT', body, withFlagship());
+    expect((await set({ value: 'dark', replaceDefinition: 'false' })).status).toBe(400);
+    expect(provider).not.toHaveBeenCalled();
+    const conflict = await set({ value: 'dark' });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toContain('--replace-definition');
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect((await set({ value: 'dark', replaceDefinition: true })).status).toBe(200);
+    expect(provider).toHaveBeenCalledTimes(3);
   });
 
   it('Flagship writes an existing flag with its targeting rules and metadata intact', async () => {

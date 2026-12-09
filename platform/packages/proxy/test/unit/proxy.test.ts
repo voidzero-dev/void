@@ -318,11 +318,11 @@ describe('proxy worker', () => {
         ...createEnv(undefined, undefined, api),
         PLATFORM_CAPABILITIES: '{"flagship":true}',
       };
-      const evaluate = () =>
+      const evaluate = (details = false) =>
         worker.fetch(
           post(
             '/flags/evaluate',
-            { projectId, flagKey: 'probe' },
+            { projectId, flagKey: 'probe', details },
             { authorization: 'Bearer ' + validToken },
           ),
           env,
@@ -346,6 +346,29 @@ describe('proxy worker', () => {
         }),
       );
       expect(await (await evaluate()).json()).toEqual({ value: null });
+
+      const detail = {
+        flagKey: 'probe',
+        value: { modes: ['a', 'b'] },
+        metadata: { experiment: true },
+        variant: 'v1',
+        reason: 'TARGETING_MATCH',
+      };
+      provider.mockResolvedValueOnce(Response.json(detail));
+      expect(await (await evaluate(true)).json()).toEqual(detail);
+      provider.mockResolvedValueOnce(
+        Response.json(
+          { errorCode: 'FLAG_NOT_FOUND', errorMessage: 'Missing flag' },
+          { status: 404 },
+        ),
+      );
+      expect(await (await evaluate(true)).json()).toEqual({
+        flagKey: 'probe',
+        value: null,
+        reason: 'ERROR',
+        errorCode: 'FLAG_NOT_FOUND',
+        errorMessage: 'Missing flag',
+      });
 
       for (const status of [401, 403, 404, 429, 503]) {
         provider.mockResolvedValueOnce(new Response('unavailable', { status }));

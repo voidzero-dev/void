@@ -33,8 +33,8 @@ describe('defineFlags', () => {
     expect(() => defineFlags({ [key]: true })).toThrow(TypeError);
   });
 
-  it('rejects non-Boolean defaults and undeclared keys from JavaScript', async () => {
-    expect(() => defineFlags({ test: 'true' as never })).toThrow(TypeError);
+  it('rejects invalid defaults and undeclared keys from JavaScript', async () => {
+    expect(() => defineFlags({ test: Number.NaN })).toThrow(TypeError);
     await expect(defineFlags({ test: true }).getBoolean('toString' as never)).rejects.toThrow(
       /Unknown flag/,
     );
@@ -199,5 +199,86 @@ describe('native dev proxy evaluation', () => {
       vi.fn(async () => new Response('<html>', { status: 501 })),
     );
     await expect(read()).rejects.toThrow(SyntaxError);
+  });
+});
+
+it.each([
+  ['String', 'default', 'chosen'],
+  ['Number', 2, 0],
+  ['Object', { version: 0 }, { version: 1 }],
+  ['Object', ['fallback'], []],
+] as const)(
+  'evaluates %s values and details through native bindings',
+  async (kind, fallback, value) => {
+    const flags = defineFlags({ flag: fallback });
+    const details = { flagKey: 'flag', reason: 'TARGETING_MATCH', variant: 'canary', value };
+    const context = { targetingKey: 'sample' };
+    const getValue = vi.fn().mockResolvedValue(value);
+    const getDetails = vi.fn().mockResolvedValue(details);
+    await envContext.run(
+      { FLAGS: { ['get' + kind + 'Value']: getValue, ['get' + kind + 'Details']: getDetails } },
+      async () => {
+        expect(await flags.getValue('flag', context)).toEqual(value);
+        expect(await flags.getDetails('flag', context)).toEqual(details);
+      },
+    );
+    if (kind === 'Object') {
+      expect(getValue).not.toHaveBeenCalled();
+    } else {
+      expect(getValue).toHaveBeenCalledWith('flag', fallback, context);
+    }
+    expect(getDetails).toHaveBeenCalledWith('flag', fallback, context);
+  },
+);
+
+it('isolates mutable fallbacks across requests and reports missing bindings', async () => {
+  const original = { list: ['one'] };
+  const flags = defineFlags({ options: original });
+  original.list.push('two');
+  (await flags.getValue('options')).list.push('three');
+  expect(await flags.getDetails('options')).toMatchObject({
+    flagKey: 'options',
+    value: { list: ['one'] },
+    reason: 'ERROR',
+    errorCode: 'PROVIDER_NOT_READY',
+  });
+});
+
+it('preserves remote evaluation reasons, errors and type mismatches', async () => {
+  vi.stubGlobal('__VOID_FLAGSHIP_PROXY__', true);
+  const flags = defineFlags({ mode: 'fallback', count: 5 });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ flagKey: 'mode', value: 'dark', variant: 'night', reason: 'DEFAULT' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ flagKey: 'count', value: 'oops', variant: 'x', reason: 'DEFAULT' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        flagKey: 'mode',
+        value: null,
+        errorCode: 'FLAG_NOT_FOUND',
+        reason: 'ERROR',
+        errorMessage: 'missing',
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ value: null }));
+  vi.stubGlobal('fetch', fetch);
+  await envContext.run(proxyEnv, async () => {
+    expect(await flags.getDetails('mode')).toEqual({
+      flagKey: 'mode',
+      value: 'dark',
+      variant: 'night',
+      reason: 'DEFAULT',
+    });
+    expect(await flags.getDetails('count')).toMatchObject({ value: 5, errorCode: 'TYPE_MISMATCH' });
+    expect(await flags.getDetails('mode')).toMatchObject({
+      value: 'fallback',
+      errorCode: 'FLAG_NOT_FOUND',
+      errorMessage: 'missing',
+    });
+    expect(await flags.getValue('mode')).toBe('fallback');
   });
 });

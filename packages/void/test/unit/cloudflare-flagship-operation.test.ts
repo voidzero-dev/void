@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
+import type { FlagshipValue } from '@void/deploy-core';
 import { expect, it } from 'vite-plus/test';
 import {
   listen,
@@ -47,10 +48,10 @@ async function apiFixture(replies: Array<Reply>) {
   return {
     requests,
     inspect: () => runOperation(directory, { type: 'flagship.app.get', appId }, tokenEnv(api)),
-    set: () =>
+    set: (value: FlagshipValue = true, replaceDefinition?: boolean) =>
       runOperation(
         directory,
-        { type: 'flagship.flag.set', appId, key: 'checkout', value: true },
+        { type: 'flagship.flag.set', appId, key: 'checkout', value, replaceDefinition },
         tokenEnv(api),
       ),
   };
@@ -108,4 +109,36 @@ it.concurrent.each([
   expect(output.status).toBe(1);
   expect(output.stdout + output.stderr).not.toContain('synthetic-token');
   expect(requests).toHaveLength(1);
+});
+
+it.concurrent('creates a JSON default through the direct operation subprocess', async () => {
+  const value = ['large', { width: 3 }];
+  const created = {
+    key: 'checkout',
+    type: 'json',
+    variations: { v1: value },
+    default_variation: 'v1',
+  };
+  const { requests, set } = await apiFixture([{ status: 404 }, success(created)]);
+  const result = await set(value);
+  expect(result.status, result.stderr).toBe(0);
+  expect(requests[1]).toMatchObject({
+    method: 'POST',
+    path: base + '/flags',
+    body: { variations: { v1: value }, default_variation: 'v1' },
+  });
+});
+
+it.concurrent('requires explicit replacement to add a direct flag variation', async () => {
+  const definition = { ...flag, variations: { off: false }, enabled: false, rules: [] };
+  const { requests, set } = await apiFixture([
+    success(definition),
+    success(definition),
+    success({ ...definition, default_variation: 'v1', variations: { off: false, v1: true } }),
+  ]);
+  expect((await set()).status).toBe(1);
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+  const result = await set(true, true);
+  expect(result.status, result.stderr).toBe(0);
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET', 'PUT']);
 });

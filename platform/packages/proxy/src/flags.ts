@@ -1,4 +1,4 @@
-import { FLAGSHIP_BINDING, isFlagshipFlagKey, isRecord } from '@void/deploy-core';
+import { FLAGSHIP_BINDING, isFlagshipFlagKey, isFlagshipValue, isRecord } from '@void/deploy-core';
 import { Hono } from 'hono';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { resolveResource } from './resolve.ts';
@@ -14,12 +14,18 @@ flags.post('/evaluate', async (context) => {
   ) {
     return context.json({ error: 'platform capability unavailable', capability: 'flagship' }, 501);
   }
-  const { flagKey, context: attributes } = context.get('body');
+  const { flagKey, context: attributes, details } = context.get('body');
   if (!isFlagshipFlagKey(flagKey)) {
     return context.json({ error: 'A valid flag key is required.' }, 400);
   }
+  const fallback = (errorCode: string, errorMessage?: string) =>
+    context.json(
+      details === true
+        ? { flagKey, value: null, reason: 'ERROR', errorCode, errorMessage }
+        : { value: null },
+    );
   if (attributes !== undefined && !isRecord(attributes)) {
-    return context.json({ value: null });
+    return fallback('INVALID_CONTEXT');
   }
 
   try {
@@ -31,7 +37,7 @@ flags.post('/evaluate', async (context) => {
       FLAGSHIP_BINDING,
     );
     if (appId === null) {
-      return context.json({ value: null });
+      return fallback('FLAG_NOT_FOUND');
     }
     const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/flagship/apps/${encodeURIComponent(appId)}/evaluate`;
     const response = await fetch(url, {
@@ -50,7 +56,10 @@ flags.post('/evaluate', async (context) => {
           (code) => code === result.errorCode,
         )
       ) {
-        return context.json({ value: null });
+        return fallback(
+          String(result.errorCode),
+          typeof result.errorMessage === 'string' ? result.errorMessage : undefined,
+        );
       }
       if (
         response.ok &&
@@ -59,6 +68,15 @@ flags.post('/evaluate', async (context) => {
         typeof result.reason === 'string' &&
         Object.hasOwn(result, 'value')
       ) {
+        if (details === true && isFlagshipValue(result.value)) {
+          return context.json({
+            flagKey,
+            value: result.value,
+            variant: result.variant,
+            ...(isRecord(result.metadata) && { metadata: result.metadata }),
+            reason: result.reason,
+          });
+        }
         return context.json({ value: typeof result.value === 'boolean' ? result.value : null });
       }
     }
