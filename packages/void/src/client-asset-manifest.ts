@@ -46,7 +46,7 @@ export function stampClientAssetCachePolicy(
         continue;
       }
       const item = bundle[file];
-      // Rolldown before 1.4 has no `immutable` flag; there only hash-substituted chunks count.
+      // `immutable` is unset before Rolldown 1.4 (Vite 8.4.2); stamp hash-substituted chunks there, as before.
       const hashSubstituted =
         item.type === 'chunk' &&
         typeof item.preliminaryFileName === 'string' &&
