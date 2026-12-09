@@ -71,6 +71,8 @@ The data stays with your app when you rename the app or add [`cloudflare`](../re
 
 The pages that [revalidation](../guide/edge/revalidation.md) caches are part of this data. Each build starts with an empty cache. The pages that earlier builds cached are no longer served, and stay in the directory.
 
+Nothing is rendered ahead of time, because nothing deploys the build. A page with [prerendering](../guide/edge/prerendering.md) renders on its first request and is cached after that.
+
 ## What Works
 
 - [API routes](../guide/server-routing.md) (`routes/`)
@@ -191,6 +193,8 @@ Add a `.dockerignore` file. Without it, the image contains the data of your loca
 node_modules
 dist
 .void
+.cloudflare
+.void-wrangler.jsonc
 .env
 ```
 
