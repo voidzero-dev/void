@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import {
   getRootConfigPath,
@@ -33,6 +34,8 @@ import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
+
+const buildRoot = new AsyncLocalStorage<string>();
 
 function isInside(directory: string, path: string): boolean {
   const child = relative(directory, path);
@@ -124,12 +127,15 @@ export function cloudflare(options: {
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
+    async buildApp() {
+      // Vite awaits Cloudflare's pre-build hook first. Entering its build continuation here
+      // keeps prerender previews scoped to this build, even if a later plugin throws.
+      buildRoot.enterWith(root);
+    },
     config(_userConfig, environment) {
       serving = environment.command === 'serve';
-      // The Cloudflare plugin sets this flag in a build and uses it to select the prerender Worker in preview.
       const building =
-        environment.command === 'build' ||
-        (environment.isPreview && process.env.CLOUDFLARE_VITE_BUILD === 'true');
+        environment.command === 'build' || (environment.isPreview && buildRoot.getStore() === root);
       remoteBindings = options.remoteBindings ?? (building ? false : undefined);
       previewIdsByWorker.clear();
       localQueueBindings = undefined;

@@ -20,13 +20,13 @@ afterEach(() => {
 });
 
 const preview = { ...SERVE, isPreview: true };
-const buildPreview = { env: preview, buildFlag: true };
+const buildPreview = { env: preview, duringBuild: true };
 const id = '0123456789abcdef0123456789abcdef';
 
 const phases: Array<{
   phase: string;
   env: ConfigEnv;
-  buildFlag?: boolean;
+  duringBuild?: boolean;
   remoteBindings?: boolean;
   native?: boolean;
   remote?: boolean;
@@ -51,9 +51,9 @@ const phases: Array<{
   },
   { phase: 'a standalone preview', env: preview, expected: undefined },
   {
-    phase: 'dev with the Cloudflare build flag set',
+    phase: 'dev during a build',
     env: SERVE,
-    buildFlag: true,
+    duringBuild: true,
     expected: undefined,
   },
   {
@@ -79,8 +79,7 @@ const phases: Array<{
 
 it.each(phases)(
   'forwards the remote bindings setting for $phase',
-  async ({ env, buildFlag, remoteBindings, native, remote, expected, warns }) => {
-    vi.stubEnv('CLOUDFLARE_VITE_BUILD', buildFlag ? 'true' : undefined);
+  async ({ env, duringBuild, remoteBindings, native, remote, expected, warns }) => {
     const dependencies = native ? {} : { '@tanstack/react-start': '*' };
     const root = createVoidProject(
       {},
@@ -109,6 +108,9 @@ it.each(phases)(
       names.indexOf('vite-plugin-cloudflare'),
     );
     const bridge = plugins.find((plugin) => plugin.name === 'void:cloudflare-config');
+    if (duringBuild) {
+      await getHookHandler(bridge?.buildApp).call({} as never, {} as never);
+    }
     const config = getHookHandler<(config: UserConfig, env: ConfigEnv) => void>(bridge?.config);
     config({}, env);
     const entry = plugins.find((plugin) => plugin.name === 'vite-plugin-cloudflare');
