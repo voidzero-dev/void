@@ -122,15 +122,19 @@ async function deployedManifest(
 }
 
 describe.each([
-  { capability: 'Browser Run', importPath: 'void/image', check: requireBrowserRunSupport },
-  { capability: 'Flagship', importPath: 'void/flags', check: requireFlagsSupport },
-])('$capability readiness in native managed deployments', ({ importPath, check }) => {
+  {
+    capability: 'Browser Run',
+    source: "import { ImageResponse } from 'void/image';",
+    check: requireBrowserRunSupport,
+  },
+  { capability: 'Flagship', source: "import 'void/flags';", check: requireFlagsSupport },
+])('$capability readiness in native managed deployments', ({ source, check }) => {
   const worker = {
-    'routes/index.ts': `import '${importPath}'; export const GET = () => new Response('ok');`,
+    'routes/index.ts': `${source} export const GET = () => new Response('ok');`,
   };
   const pages = {
     'pages/index.vue': '<template><p>Prerendered page</p></template>',
-    'pages/index.server.ts': `import '${importPath}'; export const loader = () => ({});`,
+    'pages/index.server.ts': `${source} export const loader = () => ({});`,
   };
   it.each([
     { app: 'Worker', config: {}, files: worker, skipBuild: false },
@@ -275,6 +279,16 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
     const manifest = await deployedManifest(kind, {
       cloudflare: { images: { binding: 'IMAGES' } },
     });
+    expect(manifest).toMatchObject({ version: 9, bindings: { images: 'IMAGES' } });
+    expect(requireImagesSupport).toHaveBeenCalledOnce();
+  });
+
+  it('checks platform support and uploads the inferred Images binding', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      {},
+      'export const GET = (c) => c.json({ available: Boolean(c.env.IMAGES) });',
+    );
     expect(manifest).toMatchObject({ version: 9, bindings: { images: 'IMAGES' } });
     expect(requireImagesSupport).toHaveBeenCalledOnce();
   });

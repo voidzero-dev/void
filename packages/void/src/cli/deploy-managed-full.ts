@@ -103,7 +103,7 @@ export async function runFullDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
-  if (resolveImagesBinding(voidConfig) !== undefined) {
+  if (resolveImagesBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireImagesSupport();
   }
   if (preBuildBindings.needsFlags) {
@@ -220,8 +220,8 @@ export async function runFullDeploy(
     log.error('deploy: void/live is currently supported in Void apps only.');
     process.exit(1);
   }
-
   const browserBinding = resolveBrowserBinding(voidConfig, bindings);
+  const imagesBinding = resolveImagesBinding(voidConfig, bindings);
 
   const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
   if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
@@ -456,7 +456,7 @@ export async function runFullDeploy(
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
       browser: browserBinding,
-      images: resolveImagesBinding(voidConfig),
+      images: imagesBinding,
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),

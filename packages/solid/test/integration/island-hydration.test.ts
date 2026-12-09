@@ -11,6 +11,7 @@ import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts
 import { buildIslandApp } from '../../../../test/island-css-build.ts';
 import { openIslandPage } from '../../../../test/island-page-browser.ts';
 import type { IslandPageVisit } from '../../../../test/island-page-browser.ts';
+import { imagePlugin } from '../../../void/src/plugin-image.ts';
 import { islandsPlugin } from '../../src/plugin-islands.ts';
 
 type SnapshotWindow = Window & {
@@ -93,7 +94,12 @@ async function visitFixture(): Promise<{ visit: IslandPageVisit; close(): Promis
   try {
     const visit = await openIslandPage(root, {
       alias: { '@void/solid': join(import.meta.dirname, '../../src/runtime/index.ts') },
-      plugins: [solid({ ssr: true }), ...islandsPlugin(join(root, 'pages'))],
+      // As `voidPlugin()` does: the browser gets the client entry of `void/image`.
+      plugins: [
+        solid({ ssr: true }),
+        ...islandsPlugin(join(root, 'pages')),
+        imagePlugin(root, { image: undefined, configFile: 'void.config.ts' }),
+      ],
     });
     return {
       visit,

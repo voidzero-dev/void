@@ -184,7 +184,7 @@ export async function prepareDeployArtifact(
     {
       bindings,
       browser: resolveBrowserBinding(config, bindings),
-      images: resolveImagesBinding(config),
+      images: resolveImagesBinding(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,

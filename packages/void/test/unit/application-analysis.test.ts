@@ -85,6 +85,8 @@ describe('shared application analysis', () => {
         needsSandbox: false,
         needsLive: false,
         needsEmail: false,
+        needsImages: false,
+        usesImageOptimizer: false,
       },
     });
     expect(Object.values(analysis.reasons).every((reasons) => reasons.length === 0)).toBe(true);
@@ -305,5 +307,110 @@ describe('shared application analysis', () => {
       kv: ['inference.bindings.kv enables KV'],
       r2: ['inference.bindings.storage enables R2'],
     });
+  });
+});
+
+describe('image optimizer analysis', () => {
+  function imageApp(): string {
+    const applicationRoot = root();
+    source(
+      applicationRoot,
+      'pages/index.tsx',
+      'import { Image } from "@void/react"; export default () => <Image src="/a.png" alt="" />;',
+    );
+    return applicationRoot;
+  }
+
+  it('requires the Images binding when a Void app renders Image with the default loader', () => {
+    const analysis = analyzeApplicationSync(imageApp(), { config: {}, environment: 'prod' });
+    expect(analysis.bindings).toMatchObject({ needsImages: true, usesImageOptimizer: true });
+    expect(analysis.bindingNames).toBeUndefined();
+  });
+
+  it('requires the Images binding for next/image aliased to @void/react/image', () => {
+    const applicationRoot = root();
+    source(
+      applicationRoot,
+      'pages/index.tsx',
+      'import Image from "next/image"; export default () => <Image src="/a.png" alt="" />;',
+    );
+    const analysis = analyzeApplicationSync(applicationRoot, { config: {}, environment: 'prod' });
+    expect(analysis.bindings).toMatchObject({ needsImages: true, usesImageOptimizer: true });
+  });
+
+  it.each<[string, VoidConfig]>([
+    ['unoptimized', { image: { unoptimized: true } }],
+    ['a loaderFile', { image: { loaderFile: './image-loader.ts' } }],
+    ['the cloudflare loader', { image: { loader: 'cloudflare' } }],
+    ['a Node target', { target: 'node' }],
+  ])('does not require the Images binding with %s', (_name, config) => {
+    const analysis = analyzeApplicationSync(imageApp(), { config, environment: 'prod' });
+    expect(analysis.bindings).toMatchObject({ needsImages: false, usesImageOptimizer: true });
+  });
+
+  it('requires the Images binding behind a CDN path, which the app serves at its pathname', () => {
+    const analysis = analyzeApplicationSync(imageApp(), {
+      config: { image: { path: 'https://images.example.com/_void/image' } },
+      environment: 'prod',
+    });
+    expect(analysis.bindings).toMatchObject({ needsImages: true, usesImageOptimizer: true });
+  });
+
+  it('keeps an env.IMAGES read when the optimizer is off', () => {
+    const applicationRoot = imageApp();
+    source(
+      applicationRoot,
+      'routes/api/thumb.ts',
+      'export const GET = (c) => c.env.IMAGES.info(c.req.raw.body);',
+    );
+    const analysis = analyzeApplicationSync(applicationRoot, {
+      config: { image: { unoptimized: true } },
+    });
+    expect(analysis.bindings.needsImages).toBe(true);
+  });
+
+  it('does not infer the Images binding from Image usage in framework apps', () => {
+    const applicationRoot = root();
+    source(applicationRoot, 'package.json', JSON.stringify({ dependencies: { astro: '*' } }));
+    source(applicationRoot, 'src/components/Hero.tsx', 'import { Image } from "@void/react";');
+    const analysis = analyzeApplicationSync(applicationRoot, { config: {} });
+    expect(analysis.bindings).toMatchObject({ needsImages: false, usesImageOptimizer: true });
+  });
+
+  it('applies inference.bindings.images overrides and custom names', () => {
+    const disabled = analyzeApplicationSync(imageApp(), {
+      config: { inference: { bindings: { images: false } } },
+    });
+    expect(disabled.bindings.needsImages).toBe(false);
+
+    const named = analyzeApplicationSync(root(), {
+      config: { image: { unoptimized: true }, inference: { bindings: { images: 'PHOTOS' } } },
+    });
+    expect(named.bindings.needsImages).toBe(true);
+    expect(named.bindingNames).toEqual({ images: 'PHOTOS' });
+  });
+});
+
+describe('next/image in a vinext app', () => {
+  it.each([false, true])('leaves next/image to vinext (App Router: %s)', (appRouter) => {
+    const applicationRoot = root();
+    source(applicationRoot, 'package.json', JSON.stringify({ dependencies: { vinext: '1.1.0' } }));
+    source(
+      applicationRoot,
+      'vite.config.ts',
+      'import vinext from "vinext"; import { voidPlugin } from "void"; export default { plugins: [voidPlugin(), vinext()] };',
+    );
+    if (appRouter) {
+      source(applicationRoot, 'app/page.tsx', 'export default () => null;');
+    }
+    source(
+      applicationRoot,
+      appRouter ? 'app/hero.tsx' : 'pages/index.tsx',
+      'import Image from "next/image"; export default () => <Image src="/a.png" alt="" />;',
+    );
+    const analysis = analyzeApplicationSync(applicationRoot, { config: {} });
+    expect(analysis.framework?.name).toBe(appRouter ? 'vinext-app' : 'vinext-pages');
+    expect(analysis.bindings.needsImages).toBe(false);
+    expect(analysis.bindingNames).toBeUndefined();
   });
 });
