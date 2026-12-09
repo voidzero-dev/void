@@ -34,30 +34,26 @@ Use `showNewCheckout` in the page to render either checkout. Both versions ship 
 
 ## Read a typed flag
 
-Declare a fallback for each key. `getValue` infers the return type from that fallback. Flags can contain booleans, strings, finite numbers, JSON objects, or arrays. Use the same object shape across variations.
+Now suppose you want to try three columns in the new checkout and hide the product images. Put both settings in a single layout flag so you can roll them out together.
 
 ```ts
 import { defineFlags } from 'void/flags';
 
-const flags = defineFlags({
-  theme: 'light',
-  retries: 3,
+export const flags = defineFlags({
+  'new-checkout': false,
   layout: { columns: 2, showImages: true },
-  sections: ['home', 'search'],
-});
-
-const theme = await flags.getValue('theme');
-const {
-  value: layout,
-  variant,
-  reason,
-  errorCode,
-} = await flags.getDetails('layout', {
-  targetingKey: 'shopper-123',
 });
 ```
 
-`getDetails` includes the evaluated value and any variant, reason, metadata, or error information the provider supplies. A missing flag or a type mismatch uses the declared fallback. `getBoolean` remains available for boolean flags.
+In the checkout loader, pass the same shopper ID when you read the layout. TypeScript gets the types of `columns` and `showImages` from the fallback.
+
+```ts
+const { columns, showImages } = await flags.getValue('layout', { targetingKey: shopper.id });
+```
+
+If a shopper sees an unexpected layout, call `flags.getDetails('layout', { targetingKey: shopper.id })`. It returns the value and any variant, reason, metadata, or error details Flagship supplies. A missing flag or a mismatched value type uses the fallback.
+
+Flags also accept strings, finite numbers, booleans, and arrays. For an object flag, use the same shape in every variation.
 
 ## Roll out the checkout
 
@@ -81,15 +77,13 @@ void flags set new-checkout true
 
 This changes the live default without a redeploy. Existing rules still apply, so a rule that serves `off` will keep those shoppers on the old checkout.
 
-Use a plain string or a JSON value to set other flag types. To store text that looks like a number or boolean, pass a JSON string including the double quotes.
+To try a three-column checkout without product images, set the layout flag to a JSON object.
 
 ```sh
-void flags set theme dark
-void flags set retries 5
 void flags set layout '{"columns":3,"showImages":false}'
-void flags set sections '["home","offers"]'
-void flags set release-label '"42"'
 ```
+
+Plain text such as `dark` sets a string. For text that looks like a JSON value, include the double quotes, as in `void flags set release-label '"42"'`.
 
 For an existing flag, `void flags set` selects a variation that already contains the requested value. To add a value, create the variation in the Flagship dashboard or pass `--replace-definition`.
 
@@ -101,9 +95,15 @@ When it adds a variation, this option replaces the full flag definition. An edit
 
 ## Try it locally
 
-Local development and prerendering use the fallback from `defineFlags` when the `FLAGS` binding is unavailable. A prerendered checkout keeps the value it was built with. Use a server-rendered page for a per-shopper rollout.
+Open the checkout locally without a `FLAGS` binding and you'll see the original checkout. Both dev and prerendering use the fallback you declared in `defineFlags`. A prerendered checkout keeps that choice until the next build. Serve the page on demand to give each shopper their own rollout decision.
 
-To try your deployed rules locally, sign in and link the project, then run `VOID_REMOTE=1 vite dev` or set `remote: true` in `void.config.ts`. An available native `FLAGS` binding takes precedence. If the linked Void platform doesn't support feature flags, local development uses the fallback. [Remote development](./remote-dev.md)
+To see which checkout your linked project's rules would give you, sign in, link the project, and start the dev server in remote mode.
+
+```sh
+VOID_REMOTE=1 vite dev
+```
+
+You can also set `remote: true` in `void.config.ts`. Void uses a native `FLAGS` binding first when available. Otherwise it asks the linked platform, or uses the fallback if that platform doesn't support flags. [Remote development](./remote-dev.md)
 
 If you deploy to a Void platform without feature flags, a source deploy stops before the build when your app imports `void/flags`. For a fully prerendered site, build locally and publish the static output with `void deploy --platform void --dir dist/client`.
 

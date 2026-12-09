@@ -22,7 +22,7 @@ Void opens your browser to sign in and asks which account to use. Later deploys 
 
 Native apps work on Workers Free within its quotas. [Sandboxes](./sandboxes.md#requirements) require Workers Paid and Containers access. See the [Cloudflare guide](../integrations/cloudflare.md) for configuration, token permissions, and features with additional requirements.
 
-When your app needs a Worker at runtime and uses the Cloudflare Vite plugin, direct deploys upload its modules and assets from `.cloudflare/output/v1`. Run custom asset processing during the Vite build so preview and deployment include the result. Set Worker bindings and other deployment settings in `void.config.ts`.
+If you generate assets for a Worker app, generate them during the Vite build so you can preview the same files you deploy. Direct deploys with the Cloudflare Vite plugin read the built Worker and assets from `.cloudflare/output/v1`. Configure the Worker's bindings in `void.config.ts`.
 
 Static deploys upload files from the site's output directory. For fully static Void Pages apps, that directory is `dist/client`.
 
@@ -58,7 +58,7 @@ Keep the CLI and framework adapters on matching versions, and commit `void.confi
 
 ### Worker minification
 
-Void minifies production Worker bundles for non-static apps built directly by Void. The default keeps legal comments and preserves most function and class names. If your app depends on exact names, disable minification in `vite.config.ts`:
+If your app looks up a class by its name, you may need to preserve the exact name in production. Void normally minifies the Worker bundle for a native server app, keeping legal comments and most function and class names. To turn off minification for the Worker, set `minify: false` on its Vite environment.
 
 ```ts
 import { defineConfig } from 'vite';
@@ -74,7 +74,7 @@ export default defineConfig({
 
 If a Vite plugin overrides minification late, set `build.rolldownOptions.output.minify` for `void_worker` or set `minify` in the plugin's `outputOptions` hook. Use `false` to disable minification or `true` for standard minification.
 
-React Router, TanStack Start, and vinext server builds are minified by default with most function and class names preserved, and you can disable minification with `environments.ssr.build.minify: false` (and `environments.rsc.build.minify: false` for vinext App Router).
+For React Router, TanStack Start, or vinext, apply the same setting to `ssr` instead of `void_worker`. For vinext App Router, set it on both `ssr` and `rsc`. These builds also preserve most names by default.
 
 If only a server environment selects `minify: 'esbuild'`, Void warns and uses Oxc for that environment. To select Oxc explicitly, set `minify: 'oxc'` there.
 

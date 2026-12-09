@@ -15,7 +15,7 @@ Void already exports [HTML templates](../reference/api/html.md) from `void/html`
 
 ## Built-in Middleware
 
-Use Hono's built-in middleware in your global middleware files or per-route:
+Suppose a dashboard at `https://example.com` loads products from your API. Apply Hono's CORS middleware to those requests.
 
 ```ts
 // middleware/01.cors.ts
@@ -29,9 +29,11 @@ export default defineMiddleware((c, next) =>
 );
 ```
 
-With an `origin` other than `*`, `cors()` adds `Vary: Origin` to every response it handles, and [revalidation](../guide/edge/revalidation.md) does not cache responses that vary by request headers, so this middleware applies it only to paths under `/api/`.
+The dashboard can now read responses under `/api/`. Other pages keep their existing caching behavior. With a specific origin, `cors()` adds `Vary: Origin`, and Void skips [shared revalidation](../guide/edge/revalidation.md) for those responses.
 
 Your middleware handles preflight requests in dev and preview as well as in production. If you enable Vite’s [`server.cors`](https://vite.dev/config/server-options#server-cors), Vite answers preflights first. Preview uses that setting unless you override [`preview.cors`](https://vite.dev/config/preview-options#preview-cors).
+
+If every visitor sees the same product list, you can cache just that route for an hour.
 
 ```ts
 // routes/api/products.ts (per-route cache)
@@ -96,7 +98,7 @@ export const GET = defineHandler((c) => {
 
 ## Third-party Middleware
 
-Any `hono/*` or `@hono/*` package works. Install the package in your app, then use it directly:
+To block known AI crawlers, install `@hono/ua-blocker` in your app and add it to global middleware.
 
 ```ts
 // middleware/01.block-ai-bots.ts
@@ -107,9 +109,27 @@ import { defineMiddleware } from 'void';
 export default defineMiddleware(uaBlocker({ blocklist: aiBots }));
 ```
 
-Pass `validator()` from `hono/validator` or `zValidator()` from `@hono/zod-validator` to `defineHandler()` to type `c.req.valid()` in that handler. If two validators write to the same target, such as `query`, the handler receives the last validator’s result. The [typed fetch client](../guide/typed-fetch.md) does not read these validators. To check request bodies at the call site as well, validate with [`defineHandler.withValidator()`](../guide/server-routing.md#validation).
-
 Workers do not allow timers, random values, or I/O at the top level of a file. A package that uses them when you create its middleware, such as `hono-rate-limiter` with its default store, works in dev but fails in preview and production. To rate-limit requests, keep the count in [Durable State](../guide/durable-state.md) or, on direct Cloudflare deployments, use a [Workers Rate Limiting binding](../guide/type-safety.md#custom-binding-types).
+
+## Validate a query
+
+Say your search route requires a single `q` parameter. Pass Hono's validator to `defineHandler`, then read the checked value with `c.req.valid('query')`.
+
+```ts
+// routes/api/search.ts
+import { validator } from 'hono/validator';
+import { defineHandler } from 'void';
+
+export const GET = defineHandler(
+  validator('query', (query, c) => {
+    if (typeof query.q !== 'string' || !query.q.trim()) return c.text('Enter a search term', 400);
+    return { term: query.q.trim() };
+  }),
+  (c) => ({ term: c.req.valid('query').term }),
+);
+```
+
+`/api/search?q=coffee` returns `{ "term": "coffee" }`. Without `q`, the validator returns `400` before the handler runs. The same type inference works with `zValidator()` from `@hono/zod-validator`. If two validators handle `query`, the handler sees the last one's result. To check request bodies in the [typed fetch client](../guide/typed-fetch.md) as well, use [`defineHandler.withValidator()`](../guide/server-routing.md#validation).
 
 ## Utilities
 

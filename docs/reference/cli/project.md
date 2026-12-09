@@ -259,7 +259,13 @@ void project analytics [--range <range>] [--host <host>] [--path <path>] [--traf
 void project analytics <on|off> [--project <name>] [--json]
 ```
 
-Show page views: total views with the human and AI & bot split, a trend line, top pages, referrers, countries, devices, browsers, and the bots that visited. A direct Cloudflare deploy shows page loads from your Cloudflare zone instead; see the table below. See [Visit Analytics](/guide/analytics) for what counts as a page view.
+To see where visitors to your pricing page came from this month, run the command from your linked project.
+
+```sh
+void project analytics --path /pricing --range 30d
+```
+
+On a Void platform, the report shows views over time, referrers, countries, devices, browsers, and bot traffic. A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
 
 | Flag               | Purpose                                                                                                     | Default        |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
@@ -272,18 +278,9 @@ Show page views: total views with the human and AI & bot split, a trend line, to
 
 Counts are estimates and are marked with `≈`. The numbers refresh at most once a minute.
 
-When the platform is busy, the command prints the last numbers it has, with a line that says how old they are. With `--json`, those replies have a `stale` field: `cachedAt` is when the numbers were read, and `retryAfterSeconds` is how long to wait for fresh ones. When there are no earlier numbers, the command asks you to try again later.
+On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
 
 `void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
-
-Examples:
-
-```
-void project analytics --range 30d
-void project analytics --traffic bots
-void project analytics --host shop.example.com --path /pricing
-void project analytics off
-```
 
 When the project's saved deploy target is Cloudflare, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
 

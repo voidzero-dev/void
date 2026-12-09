@@ -1,115 +1,79 @@
 ---
-description: 'See page views, top pages, referrers, countries, devices, and AI & bot traffic for a project hosted on a Void platform, or page loads for a direct Cloudflare deploy.'
+description: 'See which pages people visit, where they come from, and how much traffic comes from bots.'
 outline: deep
 ---
 
 # Visit Analytics
 
-A Void platform counts page views as it serves your app. There is no script to add and no cookie: the count happens on the server. Analytics is on by default for every hosted project.
+Say you just published a post and want to see where readers came from. Open a terminal in the project directory and run this command.
 
 ```sh
 void project analytics
 ```
 
-```
+A project hosted on a Void platform starts counting page views when you deploy it. Any project member can see the last seven days in the terminal or on the project's **Analytics** page.
+
+```text
 Views (7d, all hosts)  ≈12,340   human 10,120   AI & bots 2,220
 ▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃
-The lists below leave out bots Cloudflare verified; other bots can still show.
 Top pages    Views   Referrers             Views   Countries  Views
 /            4,210   (direct)              6,001   US         5,120
 /blog/hello  1,904   news.ycombinator.com    812   DE         2,010
-Devices: desktop 7,010 · mobile 2,950 · tablet 160
-Browsers: Chrome 6,120 · Safari 2,440 · Firefox 830
-AI & bots: GPTBot 900 · Googlebot 700 · ClaudeBot 300 · other 320
 ```
 
-Counts are estimates, marked with `≈`: on busy projects the platform samples requests. Views are not unique visitors; Void does not track who a visitor is.
-
-If your platform runs the dashboard, the project's Analytics page shows the same numbers.
-
-The numbers refresh at most once a minute. When the platform is busy, the dashboard and the CLI show the last numbers they have, with a line that says how old they are, or ask you to try again in a few minutes.
+Here, `/blog/hello` had about 1,900 views. The referrers alongside it cover the whole project. To find out how many of _that post's_ views came from Hacker News, narrow the report to its path.
 
 ## Choose what to see
 
 ```sh
-void project analytics --range 30d                 # 24h, 7d (default), 30d or 90d
-void project analytics --host shop.example.com     # one of the project's hosts
-void project analytics --path /pricing             # one page
-void project analytics --traffic bots              # top lists for bots only
-void project analytics --json                      # the raw data, for scripts
+void project analytics --path /blog/hello --range 30d
 ```
 
-`--traffic` changes what the top lists count: `human` (default), `bots`, or `all`. The totals and trend line always show both humans and AI & bots. See [`void project analytics`](/reference/cli/project#void-project-analytics) for every flag.
+The referrers, countries, devices, and browsers now describe visits to the post over the last month. If the same path exists on two domains, add `--host blog.example.com` to select one. Use `--json` to read the report from a script.
+
+The top lists show human traffic by default. Switch to bots to see which pages crawlers visited this week.
+
+```sh
+void project analytics --traffic bots
+```
+
+The totals and trend still include everyone. The **AI & bots** breakdown names recognized crawlers such as GPTBot and Googlebot. A crawler that identifies itself as an ordinary browser can appear under human traffic. [CLI options](/reference/cli/project#void-project-analytics)
 
 ## What counts as a page view
 
-- A page load: a successful `GET` that returns a page's HTML, including a browser check that the page has not changed (`304`).
-- A client-side move in a [Pages](/guide/pages-routing/overview) app that asks the server for the next page's data.
+Opening `/blog/hello` and reloading it counts as two views. Void counts successful HTML requests, including a browser revalidation that returns `304`. In a [Pages app](/guide/pages-routing/overview), following a link also counts when the browser requests the next page's data.
 
-Each view records the page path (without the query string), the host, the referring site, the country, the device type, the browser, and the bot name for bots. Void stores no IP address, no full user agent, and no cookie.
+Void counts views on the server without a tracking script or cookie. It records the path without its query string, host, referring site, country, device, browser, and recognized bot name. It does not store IP addresses or full user agents. The `≈` symbol marks estimates from sampled traffic. One reader can account for several views.
 
 ## What is not counted
 
-- **Prefetches.** Links prefetched on hover, and pages the browser prerenders ahead of time, are not views. When the visitor then opens such a page, it shows from the prefetched copy and is not counted either.
-- **Client-side moves served from cache.** Going back or forward to a page the app already has, and routes that a single-page app handles in the browser, send nothing to the server.
-- **Everything that is not a page:** API calls, images, scripts, styles, redirects, errors, and `HEAD` requests.
-- **Uptime monitors**, and preview deployments.
-- **Bots are shown apart.** Crawlers and AI agents, such as GPTBot, ClaudeBot, and Googlebot, are counted under "AI & bots", matched by their user agent. A bot that presents itself as a browser counts as a human.
+Hovering over a link can prefetch a page. Neither that request nor opening the prefetched copy counts. The same applies when the browser restores a cached page with the Back button or a single-page app changes routes entirely in the browser.
 
-A single-page app answers every path with its page, so paths that scanners try can show up under top pages.
-
-Apps deployed with an earlier Void version can count hover prefetches as views, and some client-side moves twice. Redeploy them to stop that.
+API calls, assets, redirects, errors, `HEAD` requests, uptime monitors, and preview deployments are excluded. If a single-page app serves HTML for every path, requests from scanners can still appear under **Top pages**. If an older deployment counts hover prefetches or counts a navigation twice, redeploy the app.
 
 ## Who can see it
 
-Every project member can read analytics, readers included. See [Project Collaboration](/guide/project-collaboration#roles) for roles.
+Even a project member with the [reader role](/guide/project-collaboration#roles) can see analytics. Reports refresh at most once a minute. When the platform is busy, Void shows the age of the last available report or tells you when to try again.
 
 ## Turn analytics off
 
-The owner or a project administrator can stop collecting page views:
-
-```sh
-void project analytics off
-void project analytics on
-```
-
-The change takes effect within a couple of minutes. Turning analytics off does not delete what was already collected: page views are kept for about 90 days and then age out.
+As the owner or a project administrator, run `void project analytics off` to stop collecting views. Run `void project analytics on` to resume. Allow a couple of minutes for the change to take effect. Previously collected views expire after about 90 days.
 
 ## Platforms that record no paths
 
-A platform installed with [minimal runtime logs](/guide/platform/installation/setup#runtime-logs) still counts page views, countries, devices, browsers, and AI & bots, but records no page paths or referrers. On such a platform, top pages and referrers are not shown and `--path` is not available.
+If your platform uses [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths and referrers, so there is no **Top pages** list or `--path` filter.
 
 ## Direct Cloudflare deploys
 
-When the project's saved deploy target is Cloudflare, the same command reads the analytics Cloudflare already keeps for your zone. Choosing Cloudflare in `void init` or running `void connect --platform cloudflare` saves that target; a one-off `void deploy --platform cloudflare` does not change it. Nothing is added to your app or your deploy, and it works on the Workers Free plan.
+If you deploy to your own Cloudflare account, the same command reads Cloudflare's zone analytics. Here's how to check the last day of page loads on your blog's custom domain.
 
 ```sh
-void project analytics
+void project analytics --host blog.example.com --range 24h
 ```
 
-```
-Views (7d, all hosts)  ≈3,120   human ≈2,900   AI & bots ≈220   (Cloudflare zone data, page loads only)
-▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃
-Top pages    Views   Countries  Views
-/            2,010   US         1,480
-/pricing       640   DE           520
-Devices: desktop 2,300 · mobile 760 · tablet 60
-Browsers: Chrome 1,720 · Safari 840 · Firefox 210
-AI & bots: Googlebot 120 · GPTBot 60 · other 40
-Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.
-```
+The report says **Cloudflare zone data, page loads only**. It counts HTML loads across the whole host, including pages served by another Worker. Browser prefetches can count. Client-side navigations are omitted. Zone analytics are always on, including on Workers Free. You can request `24h`, `7d`, or `30d` of data. Referrers are unavailable.
 
-It needs a custom domain or a route on a zone in your Cloudflare account. Cloudflare keeps no zone analytics for `workers.dev`, so an app served only there has none. Zone analytics count the whole host, so a route counts only when it covers every path, such as `example.com/*` or `https://example.com/*`. A route limited to a path (`example.com/blog/*`), a route with no path (`example.com`, which serves only the home page) and an `http://` route are left out. Add a domain with [`void domain add`](/reference/cli/domains#void-domain-add).
-
-The hosts come from your Wrangler config. After [`void project rollback`](/reference/cli/project#void-project-rollback-deployid) restores different routes, the numbers follow the config again once you run `void deploy`.
-
-What is different from a Void platform:
-
-- **Whole hosts.** The counts cover every page on the app's hosts, also paths that another Worker or a more specific route serves.
-- **Page loads only.** A view is a successful `GET` from a visitor that returns HTML. Client-side moves in a Pages app are not counted, and pages prefetched by the browser can count.
-- **No referrers.** Cloudflare does not offer them on every plan, so there is no Referrers list.
-- **Up to 30 days.** Use `--range 24h`, `7d` or `30d`. Cloudflare keeps 31 days, so `90d` is not available.
-- **Bots.** Bots that Cloudflare verifies and bots Void recognizes by user agent are both counted under "AI & bots". Void checks only the 1,000 most common user agents for bot names. When page loads come from more user agents than that, a note says how many were not checked; they count as human unless Cloudflare verified them. In the top lists, `--traffic human` drops only the bots Cloudflare verifies, so other bots can still show there, and `--traffic bots` shows only the bots Cloudflare verifies.
-- **No switch.** Cloudflare zone analytics are always on, so `on` and `off` are not available: the command stops with an error.
-
-A browser login (`void cloudflare login`) can read zone analytics. If yours is older and is refused, run `void cloudflare logout`, then `void cloudflare login`. An API token in `CLOUDFLARE_API_TOKEN` needs **Zone → Analytics → Read** and **Zone → Zone → Read** for the app's zones.
+- **Which deploy target?** The CLI uses the project's saved target. Choose Cloudflare during `void init` or save it with `void connect --platform cloudflare`. A one-off `void deploy --platform cloudflare` keeps your previously saved target.
+- **Which hosts?** Use a custom domain or a whole-host route in your Wrangler config, such as `example.com/*` or `https://example.com/*`. A path-specific route, a bare route pattern such as `example.com`, or an HTTP-only route does not qualify. An app served only on `workers.dev` needs a [custom domain](/reference/cli/domains#void-domain-add) to see zone analytics. If a [rollback](/reference/cli/project#void-project-rollback-deployid) restores different routes, run `void deploy` to bring the configured hosts back into sync.
+- **Which bots?** The totals include bots verified by Cloudflare and bots Void recognizes among the 1,000 most common user agents. If there are more, the report shows how many were left unchecked. Those count as human unless Cloudflare verified them. The `--traffic` filter on the top lists uses only Cloudflare's verification.
+- **Which credentials?** Sign in with `void cloudflare login`, or give your `CLOUDFLARE_API_TOKEN` **Zone → Analytics → Read** and **Zone → Zone → Read** for the app's zones. If an older login is refused, run `void cloudflare logout` and sign in again.

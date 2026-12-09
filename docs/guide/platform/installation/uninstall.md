@@ -50,14 +50,20 @@ Even with `--purge-data`, Void retains Workers, the Queues they use, R2, AI Gate
 
 ### Remove everything Void created
 
-To delete every Cloudflare resource the installation created:
+Start with `--plan` to see which resources Void will delete, in order, and which it will keep. Review that list before running the second command.
 
 ```sh
 void platform uninstall [id] --purge-resources --plan
 void platform uninstall [id] --purge-resources
 ```
 
-`--purge-resources` includes `--purge-data`. It also deletes the platform Workers, Queues, the application Workers left in the dispatch namespace, the workers.dev forwarding Workers left by deleted apps, the R2 bucket and its objects, the AI Gateway, the platform DNS record, Worker routes and custom domains, and the Access applications and service tokens the installer created. The plan lists each resource in deletion order, and everything that stays. If Cloudflare shows that the AI Gateway was created after installation, for example because it was deleted and created again under the same name, it is kept and listed.
+`--purge-resources` includes `--purge-data`. For resources the installation created, the plan also covers:
+
+- Platform Workers and Queues, application Workers left in the dispatch namespace, and `workers.dev` forwarding Workers left by deleted apps.
+- The R2 bucket and its objects, and the AI Gateway.
+- The platform DNS record, Worker routes, custom domains, Access applications, and service tokens.
+
+For example, if you deleted the AI Gateway and created another with the same name, check the list of resources Void will keep. Void keeps the replacement when Cloudflare reports that it was created after installation.
 
 If you enabled [security audits](/guide/platform/administration/security-audits), even a standard uninstall removes the scanner Worker, its container applications and registry images, the scan copy namespace and its sandbox Worker, and leftover scan copies. The CLI lists scanner resources owned by another installation and leaves them in place.
 
@@ -86,7 +92,7 @@ After an uninstall without `--purge-resources`, Cloudflare refuses to delete a r
 1. Delete the platform DNS record, Worker routes, and custom domains.
 2. If the platform sends email, open **Email Routing** for the sender domain's zone. Delete the routing rules and any catch-all rule that send mail to the platform email gateway Worker. Then remove the sender subdomain from Email Routing, or disable Email Routing if you enabled it only for the platform.
 3. Open each platform Queue and remove the platform API Worker from its consumers.
-4. Delete the platform Workers, except the tail Worker (its name ends in `-tail`). On a platform installed with `--workers-dev`, first delete the app forwarding Workers: their names start with `void-` followed by the last 12 characters of the installation ID, and Cloudflare refuses to delete the dispatch Worker while they exist.
+4. If you installed with `--workers-dev`, delete the app forwarding Workers first. Their names start with `void-` followed by the last 12 characters of the installation ID. Cloudflare can then delete the dispatch Worker. Delete the platform Workers, keeping the tail Worker (its name ends in `-tail`) for step 7.
 5. Delete the platform Queues.
 6. Delete the application Workers in the dispatch namespace, then delete the namespace.
 7. Delete the tail Worker. Cloudflare refuses while other Workers still send logs to it.

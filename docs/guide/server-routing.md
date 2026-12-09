@@ -262,36 +262,53 @@ Use `c.set()` to share data with downstream handlers. Augment `CloudContextVaria
 
 ### Protecting a Pages section
 
-Put a section guard in `middleware/`. For an admin section, check `c.req.path === '/admin' || c.req.path.startsWith('/admin/')` before allowing the request to proceed. The check must match the route that ultimately serves the request, because configured rewrites run before application middleware. Return 401 when sign-in is required and 403 when a signed-in user lacks permission. The same guard covers document requests, navigation data and action submissions.
+Suppose the pages under `/account` require sign-in. Put the check in global middleware so it also runs when a visitor follows a link or submits a page action.
 
-You can also share a guard across each affected page's [loader](./pages-routing/loaders.md) and [actions](./pages-routing/actions-and-forms.md), including default and named actions. Prefer this approach for sections that use rewrites. Void warns during development and build if you put a `_middleware` file with a `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs` extension under `pages/`. The file does not protect any pages.
+```ts
+// middleware/02.account.ts
+import { defineMiddleware } from 'void';
+import { requireAuth } from 'void/auth';
+
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path === '/account' || c.req.path.startsWith('/account/')) {
+    requireAuth(c);
+  }
+  await next();
+});
+```
+
+A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
+
+Configured rewrites run before application middleware. If several URLs lead to a protected page, check access in its [loader](./pages-routing/loaders.md) and every [action](./pages-routing/actions-and-forms.md), including named actions. A `_middleware` file under `pages/` never protects a page. Void warns about it during development and build.
 
 Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
 
 ### Directory middleware
 
-Put a guard next to the route files it protects. This example requires sign-in for the files under `routes/admin/`. Check the user's admin permission before calling `next()` if the section requires it.
+For HTTP routes, you can put the same sign-in check beside the handlers. If your account endpoints live under `routes/api/account/`, add one file there.
 
 ```ts
-// routes/admin/_middleware.ts
+// routes/api/account/_middleware.ts
 import { defineMiddleware } from 'void';
-import { getUser } from 'void/auth';
+import { requireAuth } from 'void/auth';
 
 export default defineMiddleware(async (c, next) => {
-  if (!getUser()) return c.text('Unauthorized', 401);
+  requireAuth(c);
   await next();
 });
 ```
 
-Use one `_middleware` file per directory with an active route below it. It takes the same extensions as route files: `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs`. Default-export a callable middleware. Return a response, set `c.res`, or await `next()` once. Rename an existing helper with one of these filenames if you want to keep importing it yourself.
+Both `routes/api/account/index.ts` and `routes/api/account/settings.ts` now require sign-in. A sibling file such as `routes/api/account.ts` sits outside that directory, even if it serves another method at the same URL.
 
-After global middleware, Void runs the guards from `routes/` down to the directory containing the selected file. Guards see that file's route params and can edit the response after `await next()`, in reverse order. For example, `routes/admin.ts` and `routes/admin/index.ts` can answer different methods at `/admin`. Only the second uses `routes/admin/_middleware.ts`.
+Global middleware runs first. Void then starts at `routes/` and calls each directory's middleware on the way to the selected file. Each middleware can read the route params. Code after `await next()` runs on the way back out, starting with the innermost directory. Return a response or set `c.res` to stop early.
 
-HEAD selects GET and omits the body. OPTIONS uses an explicit OPTIONS or all-method handler when it matches. An unmatched request has no directory chain. An HTTP rewrite dispatches the destination, which can run globals and common ancestors again. Return a 404 directly to keep its body, or return `c.notFound()` to render a not-found response.
+Use one `_middleware` file per directory that contains routes. Void recognizes the same extensions as route files (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.mjs`). Rename any ordinary helper that already uses that filename.
+
+The selected handler determines which middleware runs. A `HEAD` request uses the `GET` handler. An `OPTIONS` request needs a matching `OPTIONS` or all-method handler. An unmatched path skips directory middleware. A rewrite runs the destination's middleware and can visit a shared ancestor twice. To send your own 404 body, return that response directly. Use `c.notFound()` for the app's not-found response.
 
 On Cloudflare, guards also run before a WebSocket upgrade or an ordinary request handled by the WebSocket file. When a rewrite reaches that file, its guard runs on the destination. Use direct upgrade URLs in development, where an allowed rewritten upgrade can return 500. Durable Object hooks and direct `getRoom()` calls do not go through route middleware.
 
-The guard runs when Void dispatches the route, including after a host server strips a mount prefix. Vite CORS can answer a preflight first. Node production and preview send GET and HEAD under `/assets/*` directly to the asset handler. Provider-served files and reserved endpoints also use their own serving paths. Removing the last global middleware can allow Cloudflare to serve disjoint fingerprinted assets without invoking the Worker.
+Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight, and Node production and preview serve `GET` and `HEAD` requests under `/assets/*` directly. Provider-served files and reserved endpoints also have their own handlers.
 
 Keep private content out of public files and [prerendered output](./edge/prerendering.md). Set `routing.isr: false` or use an effective ISR TTL of zero for protected URLs and any rewrite sources that serve them. [ISR](./edge/revalidation.md) also applies to eligible HTTP routes and can answer before middleware runs.
 

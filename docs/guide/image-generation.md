@@ -98,29 +98,17 @@ For shared options, import `RenderImageOptions` or `ImageResponseOptions` from `
 
 ### High-DPI images
 
-Set `scale: 2` to render a sharp image for high-density screens without changing your CSS sizes. `width` and `height` still set the layout size; `scale` multiplies only the PNG pixels:
+Let's make the [badge](#usage) sharp on a high-density screen. Keep its CSS and dimensions and add `scale: 2` to the `ImageResponse` options.
 
-```ts
-// routes/badge.png.ts
-import { defineHandler } from 'void';
-import { html } from 'void/html';
-import { ImageResponse } from 'void/image';
-
-export const GET = defineHandler((c) => {
-  const label = c.req.query('label') ?? 'Built with Void';
-  return new ImageResponse(
-    html`<div style="padding: 12px; background: #0f172a; color: white; font-size: 24px">
-      ${label}
-    </div>`,
-    { width: 320, height: 64, scale: 2 },
-  );
-});
+```diff
+-    { width: 320, height: 64 },
++    { width: 320, height: 64, scale: 2 },
 ```
 
-That route returns a 640 × 128 PNG laid out at 320 × 64, which stays sharp when displayed at its layout size:
+The PNG now has 640 × 128 pixels. Display it at 320 × 64 so the extra pixels sharpen the text.
 
 ```html
-<img src="/badge.png?label=Preview" width="320" height="64" />
+<img src="/badge.png?label=Preview" alt="Preview" width="320" height="64" />
 ```
 
 Higher scales produce larger PNGs and take more browser time, so `2` is usually enough for high-density screens.

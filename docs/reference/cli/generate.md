@@ -11,13 +11,13 @@ outline: deep
 void gen model <name> [columns...]
 ```
 
-Scaffold a Drizzle table, list and create routes, and a route to fetch one row by ID.
+To add posts to a blog, generate the table and its API routes together.
 
 ```sh
 void gen model posts title:string body:text published:boolean
 ```
 
-Creates:
+The command creates the following files and updates your schema exports.
 
 - `db/schema/posts.ts`: a table with `id`, `createdAt`, `updatedAt`, and your columns
 - An export from `db/schema.ts`
@@ -27,13 +27,11 @@ Creates:
 
 The generated routes automatically detect your validation library from `package.json` (`valibot`, `zod`, or `arktype`). If none is found, you will be prompted to choose one or skip validation. Run `void db push` to apply the schema locally, or `void db generate` to create migrations before deploying.
 
-Column format: `name:type` or `name:type?` (nullable). Types: `string`, `text`, `datetime`, `integer`, `boolean`, `real`, `blob`.
+Use `title:string` for a required column or `subtitle:string?` for a nullable one. Supported types are `string`, `text`, `datetime`, `integer`, `boolean`, `real`, and `blob`. Give each column a unique name. Void supplies `id`, `created_at`, and `updated_at`.
 
-Column names must be unique. The names `id`, `created_at`, and `updated_at` are reserved for automatically generated columns.
+Choose a model name you can use as a TypeScript variable, such as `posts` or `user_roles`. Start with a lowercase letter and use only lowercase letters, digits, and underscores.
 
-Model names must start with a lowercase letter and can contain lowercase letters, digits, and underscores (e.g. `posts`, `user_roles`). Choose a name that can be used as a TypeScript variable. Existing files are never overwritten.
-
-If the model's schema file already exists, the command exits with an error before creating any files. Edit the schema and use `void db generate` to create a migration for column changes.
+To add a column to an existing `posts` table, edit `db/schema/posts.ts` and run `void db generate`. Running the model generator again stops as soon as it finds that schema file and leaves your files intact.
 
 ## `void gen migration` {#void-gen-migration}
 

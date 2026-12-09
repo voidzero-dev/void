@@ -11,7 +11,9 @@ The operator commands for users, projects, deployments, and system status requir
 
 ## Busy platform
 
-Cloudflare limits how often the platform can call its API. Dashboard pages and CLI reads, such as analytics, logs, requests, domain status and database migration status, share a part of that limit, so deploys always keep the rest. When the reads use up their part, users see "The platform is busy right now" with a time to wait. Analytics shows its last numbers instead when it has them. Wait the time shown and try again. `void platform deployment logs --follow` waits on its own and keeps following. `void db migrate --remote` reads migration status first, so it may also ask you to retry when the platform is busy.
+If the dashboard or CLI says **The platform is busy right now**, wait for the time shown and try again. The platform reserves some of its Cloudflare API requests for deploys, so reads such as domain status or migration status can ask you to retry.
+
+Two commands handle the wait for you. `void platform deployment logs --follow` resumes streaming on its own. `void project analytics` shows its last report when one is available and tells you how old it is. If `void db migrate --remote` asks you to retry while checking migration status, run it again after the wait.
 
 ## Administration Guides
 

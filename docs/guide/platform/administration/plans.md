@@ -86,9 +86,9 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
 
-Each provisioned definition uses one Worker from the installation’s [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
+### Workflow limits
 
-Default Workflow limits per project:
+Say a project on the Free plan schedules five posts for tomorrow. If all five Workflow instances have started and are sleeping until publication, a sixth waits for a slot before it runs application code. Sleeping, paused, and waiting instances still count toward the project's limit.
 
 | Plan                 | Definitions | Recurring schedules | Concurrent instances |
 | -------------------- | ----------: | ------------------: | -------------------: |
@@ -97,7 +97,11 @@ Default Workflow limits per project:
 | Pro                  |          32 |                  10 |                  100 |
 | Sponsored and Custom |   Unlimited |           Unlimited |            Unlimited |
 
-The schedule limit counts each cron expression and applies on deploy and rollback. An instance keeps its slot while it sleeps or waits for an event. Other instances wait for a slot before running application code. A lower limit applies to new admissions and lets existing instances finish. When a new definition needs a slot, Void can reclaim a removed Workflow once no active or retained deployment references it and Cloudflare no longer holds any instances or their results. To replace a Workflow at the cap, deploy its removal first and wait for rollback retention and instance history to expire, or raise the limit.
+The schedule limit counts each cron expression across the project's Workflows, including on rollback. Lowering the instance limit lets running instances finish. Each provisioned definition also uses one Worker from the installation's [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
+
+To replace a definition when a project is at its limit, raise the limit or deploy the removal first. Void can reuse the slot once active and retained deployments no longer reference the old Workflow and its Cloudflare instances and results have expired.
+
+### Build and runtime limits
 
 `cpuMsPerRequest` cannot exceed `maxCpuMsPerRequest`. An unlimited default CPU limit requires an unlimited ceiling. Build instance sizes are `standard-3` (2 vCPU, 8 GiB) and `standard-4` (4 vCPU, 12 GiB). New builds use the new size and timeout; running builds keep their recorded settings.
 
