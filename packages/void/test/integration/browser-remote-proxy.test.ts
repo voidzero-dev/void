@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getWorkerBundleDir, getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
-import { createBuilder, createServer, preview } from 'vite';
+import { createBuilder, createServer, preview, resolveConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
@@ -154,6 +154,54 @@ describe('applyPreviewBrowserRemoteConfig', () => {
 });
 
 describe('Void Browser Run proxy auxiliary worker in vp dev and vp preview', () => {
+  it.each([
+    ['void account login', { status: 'no-token' }],
+    [
+      'void project link',
+      { status: 'no-project', apiUrl: 'https://void.test', token: 'dev-token' },
+    ],
+  ] as const)(
+    'keeps a legacy remote browser binding local in dev and suggests `%s`',
+    async (hint, credentials) => {
+      const root = createTempProject();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const browserBinding = vi.fn();
+      const plugins = cloudflare({
+        config: () => ({
+          name: 'app',
+          main: 'virtual:entry',
+          browser: { binding: 'RENDERER', remote: true },
+        }),
+        viteEnvironment: { name: 'ssr' },
+        browserRemote: {
+          directCloudflareDestination: false,
+          enableVoidDevBrowserProxy: true,
+          readVoidCredentials: () => credentials,
+        },
+        auxiliaryWorkers: [
+          {
+            config(_config, { entryWorkerConfig }) {
+              browserBinding(entryWorkerConfig.browser);
+              return { name: 'helper', main: 'virtual:helper' };
+            },
+          },
+        ],
+      });
+
+      const config = await resolveConfig({ root, configFile: false, plugins }, 'serve');
+      expect(browserBinding).toHaveBeenCalledExactlyOnceWith({
+        binding: 'RENDERER',
+        remote: false,
+      });
+      expect(config.environments).toHaveProperty('helper');
+      expect(config.environments).not.toHaveProperty(
+        VOID_BROWSER_PROXY_WORKER_NAME.replaceAll('-', '_'),
+      );
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(hint));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('local Chromium'));
+    },
+  );
+
   it('routes direct env.BROWSER.quickAction() through the Void proxy in vp dev without exposing Void tokens to the app worker', async () => {
     const root = createTempProject();
     const proxy = await startMockVoidProxy();

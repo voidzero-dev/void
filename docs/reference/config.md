@@ -148,6 +148,8 @@ export default defineConfig({
 | `"deploy"`          | Local Chromium | Local Chromium                           | Remote         |
 | `"never"`           | Local Chromium | Local Chromium                           | Local Chromium |
 
+For a Void platform project, `vp dev` falls back to local Chromium if remote Browser Run is selected but you are signed out or the project is not linked. The dev server prints the command to sign in or link the project.
+
 Override for a single command with `VOID_BROWSER_REMOTE=always|build|deploy|never`. Build-time Browser Run outputs are cached in `.void/cache/browser-run/` across builds; set `VOID_PRERENDER_CACHE=0` to force fresh renders.
 
 ### `database`

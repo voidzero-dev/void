@@ -3,6 +3,7 @@ import { getWorkerBundleDir, getWorkerConfigPath } from '@cloudflare/build-outpu
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
 import { join } from 'pathslash';
 import type { Plugin } from 'vite';
+import { voidWarn } from './log.ts';
 import { readVoidDevCredentials } from './plugin-ai-setup.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from './shared/browser-compat.ts';
@@ -14,7 +15,7 @@ export const VOID_BROWSER_PROXY_ENTRYPOINT = 'BrowserRunProxy';
 export const VOID_BROWSER_PROXY_VIRTUAL_ID = 'virtual:void-browser-proxy';
 const RESOLVED_VIRTUAL_ID = `\0${VOID_BROWSER_PROXY_VIRTUAL_ID}`;
 
-export type VoidDevBrowserCredentials = {
+type VoidDevBrowserCredentials = {
   token: string;
   projectId: string;
   proxyUrl: string;
@@ -201,42 +202,31 @@ export function createVoidBrowserProxyVirtualPlugin(): Plugin {
   };
 }
 
-export type VoidBrowserProxyVars = {
-  __VOID_BROWSER_PROXY_URL: string;
-  __VOID_BROWSER_TOKEN: string;
-  __VOID_BROWSER_PROJECT_ID: string;
-  __VOID_BROWSER_ACCESS_CREDENTIALS?: string;
-};
-
-export function buildVoidBrowserProxyVars(
-  credentials: VoidDevBrowserCredentials,
-): VoidBrowserProxyVars {
+function buildVoidBrowserProxyBindings(credentials: VoidDevBrowserCredentials) {
   return {
-    __VOID_BROWSER_PROXY_URL: credentials.proxyUrl,
-    __VOID_BROWSER_TOKEN: credentials.token,
-    __VOID_BROWSER_PROJECT_ID: credentials.projectId,
+    __VOID_BROWSER_PROXY_URL: { type: 'text', value: credentials.proxyUrl },
+    __VOID_BROWSER_TOKEN: { type: 'text', value: credentials.token },
+    __VOID_BROWSER_PROJECT_ID: { type: 'text', value: credentials.projectId },
     ...(credentials.accessCredentials
-      ? { __VOID_BROWSER_ACCESS_CREDENTIALS: credentials.accessCredentials }
+      ? {
+          __VOID_BROWSER_ACCESS_CREDENTIALS: { type: 'text', value: credentials.accessCredentials },
+        }
       : {}),
-  };
+  } satisfies NonNullable<CloudflareConfig['worker']['env']>;
 }
 
-function buildVoidBrowserProxyBindings(
-  credentials: VoidDevBrowserCredentials,
-): Record<string, { type: 'text'; value: string }> {
-  return Object.fromEntries(
-    Object.entries(buildVoidBrowserProxyVars(credentials)).map(([key, value]) => [
-      key,
-      { type: 'text' as const, value },
-    ]),
+function getBrowserBindings(env: NonNullable<CloudflareConfig['worker']['env']>) {
+  return Object.entries(env).filter(
+    (entry): entry is [string, Extract<(typeof env)[string], { type: 'browser' }>] =>
+      entry[1].type === 'browser',
   );
 }
 
 /**
  * In `vp dev` on a Void platform project with `browser.remote: "always"`, replace
  * the app Worker's local `browser` binding(s) with a service binding to the isolated
- * `BrowserRunProxy` auxiliary Worker. Returns the credentials for the auxiliary Worker,
- * or `undefined` when no browser binding exists or no Void session is available.
+ * `BrowserRunProxy` and return the Worker to register. Without a linked Void session,
+ * keep those bindings local, including bindings authored with `remote: true`.
  */
 export function applyDevVoidBrowserProxy(
   worker: CloudflareConfig['worker'],
@@ -244,17 +234,29 @@ export function applyDevVoidBrowserProxy(
   readCredentials: (
     root: string,
   ) => ReturnType<typeof readVoidDevCredentials> = readVoidDevCredentials,
-): VoidDevBrowserCredentials | undefined {
+): CloudflareConfig['worker'] | undefined {
   const env = worker.env;
   if (!env) {
     return undefined;
   }
-  const browserBindings = Object.entries(env).filter(([, binding]) => binding.type === 'browser');
+  const browserBindings = getBrowserBindings(env);
   if (browserBindings.length === 0) {
     return undefined;
   }
   const credentials = readCredentials(root);
   if (credentials.status !== 'ok') {
+    for (const [name, binding] of browserBindings) {
+      if (binding.dev?.remote === true) {
+        env[name] = { ...binding, dev: { ...binding.dev, remote: false } };
+      }
+    }
+    const hint =
+      credentials.status === 'no-token'
+        ? 'You are not signed in to Void. Run `void account login`'
+        : 'This app is not linked to a Void project. Run `void project link`';
+    voidWarn(
+      `Browser Run is using local Chromium. ${hint} and restart the dev server to use remote Browser Run.`,
+    );
     return undefined;
   }
   for (const [name] of browserBindings) {
@@ -265,10 +267,10 @@ export function applyDevVoidBrowserProxy(
     };
   }
   return {
-    token: credentials.token,
-    projectId: credentials.projectId,
-    proxyUrl: credentials.proxyUrl,
-    accessCredentials: credentials.accessCredentials,
+    name: VOID_BROWSER_PROXY_WORKER_NAME,
+    entrypoint: VOID_BROWSER_PROXY_VIRTUAL_ID,
+    compatibilityDate: worker.compatibilityDate ?? DEFAULT_WORKER_COMPAT_DATE,
+    env: buildVoidBrowserProxyBindings(credentials),
   };
 }
 
@@ -290,14 +292,7 @@ export function applyPreviewBrowserRemoteConfig(
   if (!options || !worker.env) {
     return;
   }
-  const browserBindings = Object.entries(worker.env).filter(
-    (
-      entry,
-    ): entry is [
-      string,
-      Extract<NonNullable<CloudflareConfig['worker']['env']>[string], { type: 'browser' }>,
-    ] => entry[1].type === 'browser',
-  );
+  const browserBindings = getBrowserBindings(worker.env);
   if (browserBindings.length === 0) {
     return;
   }

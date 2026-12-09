@@ -12,16 +12,10 @@ import type { BuildEnvironment, Plugin } from 'vite';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { voidWarn } from './log.ts';
 import {
-  VOID_BROWSER_PROXY_VIRTUAL_ID,
-  VOID_BROWSER_PROXY_WORKER_NAME,
   applyDevVoidBrowserProxy,
-  buildVoidBrowserProxyVars,
   createVoidBrowserProxyVirtualPlugin,
 } from './plugin-browser-proxy.ts';
-import type {
-  CloudflareBrowserRemoteOptions,
-  VoidDevBrowserCredentials,
-} from './plugin-browser-proxy.ts';
+import type { CloudflareBrowserRemoteOptions } from './plugin-browser-proxy.ts';
 import {
   addLocalQueueProducers,
   mergeCloudflareConfig,
@@ -37,7 +31,6 @@ import type {
 import { withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
-import { DEFAULT_WORKER_COMPAT_DATE } from './shared/browser-compat.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
@@ -83,14 +76,14 @@ export function cloudflare(options: {
   let pluginNative: ReturnType<typeof toNativeCloudflareConfig>;
   let localQueueBindings: Array<string> | undefined;
   let localQueueWarnings: Array<string> | undefined;
-  let devBrowserProxyCreds: VoidDevBrowserCredentials | undefined;
+  let devBrowserProxy: ReturnType<typeof applyDevVoidBrowserProxy>;
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
     config(userConfig, environment) {
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
-      devBrowserProxyCreds = undefined;
+      devBrowserProxy = undefined;
       if (environment.isPreview) {
         return;
       }
@@ -134,7 +127,7 @@ export function cloudflare(options: {
         );
         if (options.browserRemote?.enableVoidDevBrowserProxy) {
           const projectRoot = userConfig.root ? resolve(userConfig.root) : root;
-          devBrowserProxyCreds = applyDevVoidBrowserProxy(
+          devBrowserProxy = applyDevVoidBrowserProxy(
             pluginNative.worker,
             projectRoot,
             options.browserRemote.readVoidCredentials,
@@ -305,26 +298,11 @@ export function cloudflare(options: {
       },
     },
   };
-  const auxiliaryWorkers: Array<AuxiliaryWorkerConfig> | undefined = options.browserRemote
-    ?.enableVoidDevBrowserProxy
-    ? [
-        ...(options.auxiliaryWorkers ?? []),
-        {
-          devOnly: true,
-          config(_config, { entryWorkerConfig }) {
-            return {
-              name: VOID_BROWSER_PROXY_WORKER_NAME,
-              main: VOID_BROWSER_PROXY_VIRTUAL_ID,
-              compatibility_date:
-                entryWorkerConfig.compatibility_date ?? DEFAULT_WORKER_COMPAT_DATE,
-              ...(devBrowserProxyCreds
-                ? { vars: buildVoidBrowserProxyVars(devBrowserProxyCreds) }
-                : {}),
-            };
-          },
-        },
-      ]
-    : options.auxiliaryWorkers;
+  const auxiliaryWorkers = nativeAuxiliaryWorkers(
+    options.auxiliaryWorkers,
+    root,
+    () => localQueueBindings,
+  );
 
   return skipOnVitestServer([
     ...(options.browserRemote?.enableVoidDevBrowserProxy
@@ -337,7 +315,12 @@ export function cloudflare(options: {
         inspectorPort: options.inspectorPort,
         persistState: options.persistState,
         viteEnvironment: options.viteEnvironment,
-        auxiliaryWorkers: nativeAuxiliaryWorkers(auxiliaryWorkers, root, () => localQueueBindings),
+        // The preceding config hook decides whether the app actually binds the proxy.
+        get auxiliaryWorkers() {
+          return devBrowserProxy
+            ? [...(auxiliaryWorkers ?? []), { devOnly: true, config: devBrowserProxy }]
+            : auxiliaryWorkers;
+        },
         types: { generate: false },
         config() {
           // Replace the complete parsed configuration, including account settings
