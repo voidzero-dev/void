@@ -1240,6 +1240,56 @@ describe('createImageHandler', () => {
     expect(await head.text()).toBe('');
   });
 
+  it('caches in the named cache and reads promised results of a Void Platform binding', async () => {
+    const { cache, entries } = fakeCache();
+    const open = vi.fn(async (_name: string) => cache);
+    const defaultCache = {
+      match: vi.fn(() => {
+        throw new Error('caches.default is disabled');
+      }),
+      put: vi.fn(),
+    };
+    vi.stubGlobal('caches', { default: defaultCache, open });
+    const { binding, calls } = fakeBinding();
+    // The platform's Images binding is a service binding: every call returns a promise.
+    const rpcBinding = {
+      input: (stream: ReadableStream<Uint8Array>) => {
+        const transformer = binding.input(stream);
+        return {
+          transform: (transform: { width: number; fit: 'scale-down' }) =>
+            transformer.transform(transform),
+          output: async (options: Parameters<typeof transformer.output>[0]) => {
+            const result = await transformer.output(options);
+            return { image: async () => result.image() };
+          },
+        };
+      },
+    };
+    const tasks = background();
+    const ctx = { waitUntil: tasks.waitUntil, passThroughOnException() {}, props: {} };
+    const env = { ASSETS: fakeAssets(png).assets, IMAGES: rpcBinding };
+    const hono = app({ config: config(), loadManifest: async () => null, cacheName: 'void:image' });
+    const first = await hono.fetch(
+      request('url=/test.png&w=64&q=75', { accept: 'image/webp' }),
+      env,
+      ctx,
+    );
+    await tasks.settled();
+    const second = await hono.fetch(
+      request('url=/test.png&w=64&q=75', { accept: 'image/webp' }),
+      env,
+      ctx,
+    );
+
+    expect(first.headers.get('content-type')).toBe('image/webp');
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(OUTPUTS['image/webp']);
+    expect(second.headers.get('x-void-image-cache')).toBe('HIT');
+    expect(calls).toHaveLength(1);
+    expect(entries.size).toBe(1);
+    expect(open).toHaveBeenCalledWith('void:image');
+    expect(defaultCache.match).not.toHaveBeenCalled();
+  });
+
   it('reads a custom binding name from the private runtime var', async () => {
     const { binding, calls } = fakeBinding();
     const raw = { __VOID_IMAGES_BINDING: 'MEDIA', MEDIA: binding, ASSETS: fakeAssets(png).assets };

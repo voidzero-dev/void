@@ -591,7 +591,7 @@ The browser that draws the card downloads a 1,200-pixel version of the photo ins
 
 `width` is the width of the image the URL returns. [`getImageProps`](#getimageprops) treats `width` as a display size, so its `src` can point at an image twice as wide.
 
-`getImageUrl` uses your [loader](#loaders). Where `Image` would show the original file, such as with `image.unoptimized` or on [Void Platform](#void-platform), it returns `src`, resolved against `base` when you pass one.
+`getImageUrl` uses your [loader](#loaders). Where `Image` would show the original file, such as with `image.unoptimized` or on a [Node target](#other-targets-and-static-output), it returns `src`, resolved against `base` when you pass one.
 
 The browser that draws a generated image requests its images as a visitor without cookies. Pass `base` to give it an absolute URL, and let anonymous requests for the photo through your middleware. With [`remote: true`](./image-generation.md#setup) in development, the browser runs in Cloudflare and can't load images from `localhost`.
 
@@ -801,9 +801,13 @@ When the month's allowance is used up, Cloudflare doesn't charge you. Optimized 
 
 ### Void Platform
 
-Void Platform doesn't provide image optimization yet. `Image` renders original files there, as if `image.unoptimized` were set, and `void deploy` prints a warning. A custom loader or the `cloudflare` loader still applies.
+On Void Platform, `/_void/image` works as it does in your Cloudflare account, and the platform provides the Images binding. Your app needs no Cloudflare Images setup of its own.
 
-The Images binding isn't available on Void Platform either, so `env.IMAGES` is `undefined` there. To call the binding directly, deploy to [your Cloudflare account](../reference/cli/deploy.md#void-deploy-platform-cloudflare).
+Your plan may limit unique transformations per UTC calendar month. They are counted the way Cloudflare counts them: one source image with one set of transformation parameters counts once per month, across all of your projects. Other output formats and qualities of the same image don't count again. When the limit is reached, images already transformed this month keep being served, and new ones serve the original file until the next month.
+
+You can also call `env.IMAGES` directly with `input()`, `transform()`, `output()`, and `info()`. `info()` doesn't count toward the limit. Overlays (`draw()`) and hosted image storage aren't available on Void Platform. Deploy to [your Cloudflare account](../reference/cli/deploy.md#void-deploy-platform-cloudflare) to use them.
+
+If your platform predates image optimization, `void deploy` prints a warning and `Image` serves original files. Ask its administrator to upgrade with `void platform upgrade`.
 
 ### Other targets and static output
 

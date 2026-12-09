@@ -136,15 +136,11 @@ describe('resolveImageConfigForCommand', () => {
     expect(resolved.unoptimized).toBe(false);
   });
 
-  it('resolves Void Platform builds of Cloudflare apps without an optimizer', () => {
+  it('keeps the optimizer for Void Platform builds of Cloudflare apps', () => {
     vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'proj_1');
     const options = { configFile: 'void.config.ts' };
-    expect(resolveImageConfigForCommand(root, options, BUILD).noOptimizer).toBe(true);
+    expect(resolveImageConfigForCommand(root, options, BUILD).noOptimizer).toBe(false);
     expect(resolveImageConfigForCommand(root, options, SERVE).noOptimizer).toBe(false);
-    expect(
-      resolveImageConfigForCommand(root, { ...options, image: { loader: 'cloudflare' } }, BUILD)
-        .noOptimizer,
-    ).toBe(false);
   });
 
   it('names the config file in loader, path and loaderFile errors', () => {

@@ -1544,7 +1544,7 @@ describe('POST /projects/:id/deploy', () => {
 
   it('advertises Browser Run support', async () => {
     const response = await app.fetch(new Request('https://api.test/capabilities'), env);
-    expect(await response.json()).toMatchObject({ browserRun: true });
+    expect(await response.json()).toMatchObject({ browserRun: true, images: true });
   });
 
   it('advertises D1 read replication support', async () => {

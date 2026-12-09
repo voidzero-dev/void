@@ -348,7 +348,8 @@ export type ProxyInternalRoute =
   | 'resolve-worker'
   | 'resolve-resource'
   | 'verify-prerender-build'
-  | 'ai-logging';
+  | 'ai-logging'
+  | 'image-usage';
 
 function proxyInternalMessage(route: ProxyInternalRoute, projectId: string): string {
   return `void-proxy-internal\n${route}\n${projectId}`;

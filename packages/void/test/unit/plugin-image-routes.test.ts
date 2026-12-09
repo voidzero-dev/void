@@ -218,14 +218,15 @@ describe('voidPlugin image optimizer wiring', () => {
     }
   });
 
-  it('resolves Void Platform builds without an optimizer or an endpoint', async () => {
+  it('mounts the endpoint with a named cache in Void Platform builds', async () => {
     vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'proj_1');
     const root = createProjectRoot();
     const plugins = await createPlugins(root);
     const { routes } = await compileRoutes(root, plugins, BUILD);
 
-    expect(imageApi(plugins).getConfig()?.noOptimizer).toBe(true);
-    expect(routes).not.toContain('__createImageHandler');
+    expect(imageApi(plugins).getConfig()?.noOptimizer).toBe(false);
+    expect(routes).toContain('__createImageHandler');
+    expect(routes).toContain('"cacheName":"void:image"');
   });
 
   it('registers the image plugin for Void apps only', async () => {

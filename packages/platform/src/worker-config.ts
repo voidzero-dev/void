@@ -267,6 +267,8 @@ export function createPlatformWorkerConfigs(input: {
     // Tenant Workers reach Browser Run only through the proxy's metered
     // BrowserRun entrypoint; the account binding stays here.
     browser: { binding: 'BROWSER' },
+    // Tenant Workers transform images only through the proxy's metered Images entrypoint.
+    images: { binding: 'IMAGES' },
     // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30
     // requests per second on Workers Paid, 1 every 10 seconds on Workers Free. The proxy
     // applies the second to Free-plan projects. The period must match

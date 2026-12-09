@@ -250,7 +250,6 @@ describe('registry-aware entry points', () => {
   it.each([
     ['a node target', { target: 'node' }],
     ['static output', { output: 'static' as const }],
-    ['a Void Platform build', { managed: true }],
   ])('keeps loader props on %s, which has no optimizer', (_name, options) => {
     const config = toClientImageConfig(
       resolveImageConfig(undefined, { root: '/', dev: false, ...options }),

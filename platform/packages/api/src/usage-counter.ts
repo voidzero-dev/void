@@ -10,6 +10,14 @@ import {
 } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import {
+  commitImageTransformation,
+  isImageFingerprint,
+  isImageUsageMonthValue,
+  readImageUsage,
+  releaseImageTransformation,
+  reserveImageTransformation,
+} from './image-usage.ts';
 import { resolvePlanLimits } from './plans.ts';
 import { queryProjectAiUsage } from './routes/usage.ts';
 import {
@@ -328,8 +336,60 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     if (request.method === 'GET' && path === '/state') {
       return this.handleGetState();
     }
+    if (request.method === 'GET' && path === '/images/usage') {
+      return Response.json(await readImageUsage(this.ctx.storage));
+    }
+    if (request.method === 'POST' && path.startsWith('/images/')) {
+      return this.handleImageUsage(path.slice('/images/'.length), request);
+    }
 
     return new Response('not found', { status: 404 });
+  }
+
+  /** Unique image transformations: separate records, so they never touch `state`. */
+  private async handleImageUsage(action: string, request: Request): Promise<Response> {
+    const body = await request.json<Record<string, unknown>>().catch(() => null);
+    if (
+      !body ||
+      !isImageFingerprint(body.fingerprint) ||
+      typeof body.reservationId !== 'string' ||
+      body.reservationId.length === 0 ||
+      body.reservationId.length > 64
+    ) {
+      return Response.json({ error: 'invalid image usage request' }, { status: 400 });
+    }
+    const { fingerprint, reservationId } = body;
+    if (action === 'reserve') {
+      const limit = body.limit;
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) {
+        return Response.json({ error: 'invalid image usage request' }, { status: 400 });
+      }
+      return Response.json(
+        await reserveImageTransformation(this.ctx.storage, { fingerprint, reservationId, limit }),
+      );
+    }
+    if (!isImageUsageMonthValue(body.month)) {
+      return Response.json({ error: 'invalid image usage request' }, { status: 400 });
+    }
+    if (action === 'commit' && typeof body.projectId === 'string' && body.projectId) {
+      return Response.json(
+        await commitImageTransformation(this.ctx.storage, {
+          month: body.month,
+          fingerprint,
+          reservationId,
+          projectId: body.projectId,
+        }),
+      );
+    }
+    if (action === 'release') {
+      await releaseImageTransformation(this.ctx.storage, {
+        month: body.month,
+        fingerprint,
+        reservationId,
+      });
+      return Response.json({ ok: true });
+    }
+    return Response.json({ error: 'invalid image usage request' }, { status: 400 });
   }
 
   private async handleRecord(request: Request): Promise<Response> {
@@ -929,7 +989,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
 
   private async handleGetState(): Promise<Response> {
     const state = await this.getState();
-    return Response.json(state);
+    return Response.json({ ...state, imageUsage: await readImageUsage(this.ctx.storage) });
   }
 
   // --- AI alarm handler ---

@@ -81,6 +81,7 @@ type UploadedBinding = {
   service?: string;
   entrypoint?: string;
   props?: Record<string, string>;
+  text?: string;
 };
 
 /** Deploys the manifest and returns the bindings of each application Worker upload. */
@@ -224,6 +225,61 @@ describe('Browser Run binding in managed deployments', () => {
 
     expect(result.status).toBe(400);
     expect(result.body).toContain(error);
+    expect(result.uploads).toEqual([]);
+  });
+});
+
+// Images requires manifest v8, so older platforms refuse the app.
+describe('Images binding in managed deployments', () => {
+  it('binds the app to the metered proxy entrypoint, never the account binding', async () => {
+    const result = await deploy({ version: 8, bindings: { images: 'IMAGES' } });
+
+    expect(result.status, result.body).toBe(200);
+    expect(result.uploads).not.toHaveLength(0);
+    for (const bindings of result.uploads) {
+      expect(bindings.filter(({ type }) => type === 'images')).toEqual([]);
+      expect(bindings.filter(({ name }) => name === 'IMAGES')).toEqual([
+        {
+          type: 'service',
+          name: 'IMAGES',
+          service: expect.any(String),
+          entrypoint: 'Images',
+          props: { projectId: result.projectId },
+        },
+      ]);
+      expect(bindings.filter(({ name }) => name === '__VOID_IMAGES_BINDING')).toEqual([]);
+    }
+  });
+
+  it('records a custom binding name for the image endpoint', async () => {
+    const result = await deploy({ version: 8, bindings: { images: 'PHOTOS' } });
+
+    expect(result.status, result.body).toBe(200);
+    for (const bindings of result.uploads) {
+      expect(bindings.find(({ name }) => name === 'PHOTOS')).toMatchObject({
+        entrypoint: 'Images',
+      });
+      expect(bindings.find(({ name }) => name === '__VOID_IMAGES_BINDING')).toMatchObject({
+        type: 'plain_text',
+        text: 'PHOTOS',
+      });
+    }
+  });
+
+  it('uploads no Images binding for an app that does not use one', async () => {
+    const result = await deploy({ version: 8, bindings: {} });
+
+    expect(result.status, result.body).toBe(200);
+    for (const bindings of result.uploads) {
+      expect(bindings.filter(({ entrypoint }) => entrypoint === 'Images')).toEqual([]);
+    }
+  });
+
+  it('refuses an Images binding in a v7 manifest before uploading', async () => {
+    const result = await deploy({ version: 7, bindings: { images: 'IMAGES' } });
+
+    expect(result.status).toBe(400);
+    expect(result.body).toContain('version 8');
     expect(result.uploads).toEqual([]);
   });
 });

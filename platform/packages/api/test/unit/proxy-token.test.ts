@@ -35,6 +35,7 @@ const INTERNAL: Record<ProxyInternalRoute, string> = {
   'resolve-resource': 'qqnenNPCqY-C4RMAfPn0AUdXlvKS0tvkDcC8lyjTYck',
   'verify-prerender-build': 'L-_KXs8KdULytY5ibjHuH095R-1L3OM91NokMoj6828',
   'ai-logging': 'wrzsGDsBbCmnE9y7-oiaKILziYTHDffhfKqUGvpBQpM',
+  'image-usage': 'FOvOZFnYpbVyOfPp_PkhHq5Jd3MDokj5VcEmUBlObv8',
 };
 const ROUTES = Object.keys(INTERNAL) as Array<ProxyInternalRoute>;
 

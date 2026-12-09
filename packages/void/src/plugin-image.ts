@@ -89,8 +89,7 @@ export type ImagePluginApi = {
 
 /**
  * `resolveImageConfig` for a Vite command: `dev` for the dev server (not
- * `vite preview`), and a Void Platform build (`VOID_DEPLOY_PROJECT_ID`) on
- * the Cloudflare target as `managed`. Resolution errors name the config file.
+ * `vite preview`). Resolution errors name the config file.
  */
 export function resolveImageConfigForCommand(
   root: string,
@@ -104,10 +103,6 @@ export function resolveImageConfigForCommand(
       dev: env.command === 'serve' && env.isPreview !== true,
       target: options.target,
       output: options.output,
-      managed:
-        env.command === 'build' &&
-        Boolean(process.env.VOID_DEPLOY_PROJECT_ID) &&
-        !isNodeTarget(options.target),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

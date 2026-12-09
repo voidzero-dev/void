@@ -11,6 +11,7 @@ export {
 export {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
@@ -287,6 +288,8 @@ export type DeployManifest = {
     hyperdrive?: Array<string>;
     /** Browser Run binding name. Requires manifest version 6 or later. */
     browser?: string;
+    /** Cloudflare Images binding name. Requires manifest version 8 or later. */
+    images?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

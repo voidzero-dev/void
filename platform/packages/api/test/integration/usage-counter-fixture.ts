@@ -9,6 +9,7 @@ type FixtureStorage = {
   list: (options: {
     prefix: string;
     startAfter?: string;
+    end?: string;
     limit: number;
   }) => Promise<Map<string, unknown>>;
   getAlarm: () => Promise<number | null>;
@@ -46,15 +47,22 @@ export function createUsageCounterFixture(
           list: async ({
             prefix,
             startAfter,
+            end,
             limit,
           }: {
             prefix: string;
             startAfter?: string;
+            end?: string;
             limit: number;
           }) =>
             new Map(
               [...data.entries()]
-                .filter(([key]) => key.startsWith(prefix) && (!startAfter || key > startAfter))
+                .filter(
+                  ([key]) =>
+                    key.startsWith(prefix) &&
+                    (!startAfter || key > startAfter) &&
+                    (!end || key < end),
+                )
                 .sort(([a], [b]) => a.localeCompare(b))
                 .slice(0, limit)
                 .map(([key, value]) => [key, structuredClone(value)]),

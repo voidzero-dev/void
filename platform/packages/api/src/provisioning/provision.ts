@@ -218,6 +218,25 @@ export async function provisionBindings(
     }
   }
 
+  // The app's Images binding is the proxy's metered Images entrypoint, which
+  // counts unique transformations against the owner's plan.
+  if (manifest.bindings.images) {
+    bindings.push({
+      type: 'service',
+      name: manifest.bindings.images,
+      service: aiProxyService,
+      entrypoint: 'Images',
+      props: { projectId },
+    });
+    if (manifest.bindings.images !== 'IMAGES') {
+      bindings.push({
+        type: 'plain_text',
+        name: '__VOID_IMAGES_BINDING',
+        text: manifest.bindings.images,
+      });
+    }
+  }
+
   return bindings;
 }
 

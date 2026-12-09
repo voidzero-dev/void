@@ -114,6 +114,26 @@ describe('minimum platform version', () => {
     },
   );
 
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+    [404, false],
+  ] as const)(
+    'reports Images support only when the platform advertises it (advertised: %s)',
+    async (images, supported) => {
+      fetchMock.mockImplementation(async (input: string) => {
+        if (isPlatformDiscoveryRequest(input)) {
+          return platformDiscoveryResponse(input, 'hosted');
+        }
+        return images === 404
+          ? Response.json({ error: 'not found' }, { status: 404 })
+          : Response.json({ browserRun: true, images });
+      });
+      await expect(client().supportsImages()).resolves.toBe(supported);
+    },
+  );
+
   it('treats a platform without a capabilities route as lacking D1 read replication', async () => {
     fetchMock.mockImplementation(async (input: string) => {
       if (isPlatformDiscoveryRequest(input)) {

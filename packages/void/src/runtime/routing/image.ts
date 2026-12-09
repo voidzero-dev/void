@@ -29,6 +29,12 @@ export type ImageHandlerOptions = {
   immutableFiles?: Iterable<string>;
   /** Client manifest loader; tests replace it. */
   loadManifest?: ManifestLoader;
+  /**
+   * Cache API cache to open instead of `caches.default`. Managed builds set it:
+   * Workers for Platforms disables `caches.default` for tenant Workers and gives
+   * each Worker its own named caches.
+   */
+  cacheName?: string;
 };
 
 /** The generated Hono app, which local source requests run through. */
@@ -58,18 +64,46 @@ function rawEnv(): RuntimeEnv | undefined {
   }
 }
 
-/** `caches.default`, when this runtime has the Workers Cache API. */
-function defaultCache(): ImageCacheLike | undefined {
+type CacheStorageLike = {
+  default?: ImageCacheLike;
+  open?: (name: string) => Promise<ImageCacheLike>;
+};
+
+function cacheStorage(): CacheStorageLike | undefined {
   try {
     // The DOM lib that the pages client modules reference declares
     // CacheStorage without `.default`, shadowing the Workers type here.
-    const cache = (globalThis as { caches?: { default?: ImageCacheLike } }).caches?.default;
+    return (globalThis as { caches?: CacheStorageLike }).caches;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `caches.default`, when this runtime has the Workers Cache API. */
+function defaultCache(): ImageCacheLike | undefined {
+  try {
+    const cache = cacheStorage()?.default;
     return cache && typeof cache.match === 'function' && typeof cache.put === 'function'
       ? cache
       : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** A named cache, opened on first use in a request. Failures are misses, as for `caches.default`. */
+function namedCache(name: string): ImageCacheLike | undefined {
+  const storage = cacheStorage();
+  const openCache = storage?.open;
+  if (typeof openCache !== 'function') {
+    return undefined;
+  }
+  let opened: Promise<ImageCacheLike> | undefined;
+  const open = () => (opened ??= openCache.call(storage, name));
+  return {
+    match: async (request) => (await open()).match(request),
+    put: async (request, response) => (await open()).put(request, response),
+  };
 }
 
 function executionContext(c: Context): ExecutionContext | undefined {
@@ -136,7 +170,11 @@ export function createImageHandler(
               ctx ? app.fetch(source, env, ctx) : app.fetch(source, env),
             )
         : undefined,
-      cache: config.dev ? undefined : defaultCache(),
+      cache: config.dev
+        ? undefined
+        : options.cacheName
+          ? namedCache(options.cacheName)
+          : defaultCache(),
       waitUntil: ctx ? (promise) => ctx.waitUntil(promise) : undefined,
       isImmutable: config.dev
         ? undefined

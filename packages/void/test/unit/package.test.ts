@@ -202,6 +202,22 @@ describe('buildVoidManifest', () => {
         browser: 'BROWSER',
       }).version,
     ).toBe(6);
+    const images = buildVoidManifest({
+      bindings: makeBindings(),
+      browser: 'BROWSER',
+      images: 'PHOTOS',
+    });
+    expect(images.version).toBe(8);
+    expect(images.bindings).toEqual({ browser: 'BROWSER', images: 'PHOTOS' });
+    expect(validateManifestShape(images)).toBeNull();
+    expect(
+      buildFrameworkManifest({
+        frameworkName: 'vinext',
+        workerMain: 'index.mjs',
+        bindings: makeBindings(),
+        images: 'IMAGES',
+      }).bindings.images,
+    ).toBe('IMAGES');
   });
   it('advertises authenticated email protocol only for a managed inbound handler', () => {
     expect(

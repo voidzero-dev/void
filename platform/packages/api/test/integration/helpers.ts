@@ -145,6 +145,13 @@ function createMockDoNamespace(): DurableObjectNamespace {
         if (url.pathname === '/state') {
           return Response.json({});
         }
+        if (url.pathname === '/images/usage') {
+          return Response.json({
+            month: new Date().toISOString().slice(0, 7),
+            total: 0,
+            projects: {},
+          });
+        }
         return Response.json({ totalRequests: 0, suspended: false });
       },
     }),

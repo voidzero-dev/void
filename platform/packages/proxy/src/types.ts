@@ -36,6 +36,23 @@ export type BrowserRunQuickActions = Readonly<{
 }>;
 
 /**
+ * The part of Cloudflare's Images binding the proxy calls with validated,
+ * already-parsed tenant input, without the binding's per-option overloads.
+ */
+export type ImagesTransformer = Readonly<{
+  transform(transform: Record<string, unknown>): ImagesTransformer;
+  output(options: unknown): Promise<{
+    image(): ReadableStream<Uint8Array>;
+    contentType(): string;
+  }>;
+}>;
+export type ImagesBinding = Readonly<{
+  input(stream: ReadableStream<Uint8Array>, options?: Record<string, unknown>): ImagesTransformer;
+  // oxlint-disable-next-line quality/no-unknown-returns -- Images owns the info response.
+  info(stream: ReadableStream<Uint8Array>, options?: Record<string, unknown>): Promise<unknown>;
+}>;
+
+/**
  * Account-level Cloudflare `send_email` binding.
  *
  * CF returns a result object on success (currently `{ messageId?: string }`);
@@ -55,6 +72,8 @@ export type Env = Readonly<{
    */
   BROWSER_RATE_LIMIT?: RateLimit;
   BROWSER_RATE_LIMIT_FREE?: RateLimit;
+  /** Account-level Images binding, reached by tenants only through `Images`. */
+  IMAGES?: ImagesBinding;
   /** Signed usage events for Browser Run Quick Actions. */
   USAGE_QUEUE?: Queue<unknown>;
   /** The requests dataset, where Browser Run time is reported for usage pages. */

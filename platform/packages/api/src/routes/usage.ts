@@ -4,6 +4,8 @@ import { uploadPool } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { emptyImageUsage, fetchImageUsage } from '../image-usage.ts';
+import type { ImageUsageMonth } from '../image-usage.ts';
 import { deriveAiUsageTag } from '../proxy-token.ts';
 import { projectOwnershipPeriods, projects as projectsTable } from '../schema.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
@@ -29,6 +31,8 @@ const projectUsage = new Hono<ApiEnv>()
         bandwidthBytes: 0,
         aiNeurons: 0,
         browserRuntimeSeconds: 0,
+        imageTransformations: 0,
+        imageTransformationsMonth: emptyImageUsage().month,
       });
     }
 
@@ -36,8 +40,9 @@ const projectUsage = new Hono<ApiEnv>()
     const requestsDataset = getRequestsDataset(context.env);
     let usage: UsageEntry;
     let aiUsage: { neurons: number };
+    let imageUsage: ImageUsageMonth;
     try {
-      [usage, aiUsage] = await Promise.all([
+      [usage, aiUsage, imageUsage] = await Promise.all([
         queryProjectUsage(
           context.env.CF_ACCOUNT_ID,
           context.env.CF_API_TOKEN,
@@ -55,6 +60,7 @@ const projectUsage = new Hono<ApiEnv>()
           undefined,
           true,
         ),
+        fetchImageUsage(context.env.USAGE_COUNTER, access.owner.id),
       ]);
     } catch {
       return context.json({ error: 'usage unavailable' }, 503);
@@ -65,6 +71,9 @@ const projectUsage = new Hono<ApiEnv>()
       billingPeriodStart: since.toISOString(),
       ...usage,
       aiNeurons: aiUsage.neurons,
+      // Unique transformations count per UTC calendar month, like Cloudflare Images.
+      imageTransformations: imageUsage.projects[projectId] ?? 0,
+      imageTransformationsMonth: imageUsage.month,
     });
   });
 
@@ -86,6 +95,8 @@ const accountUsage = new Hono<ApiEnv>()
         bandwidthBytes: 0,
         aiNeurons: 0,
         browserRuntimeSeconds: 0,
+        imageTransformations: 0,
+        imageTransformationsMonth: emptyImageUsage().month,
         projects: [],
       });
     }
@@ -98,6 +109,8 @@ const accountUsage = new Hono<ApiEnv>()
         bandwidthBytes: 0,
         aiNeurons: 0,
         browserRuntimeSeconds: 0,
+        imageTransformations: 0,
+        imageTransformationsMonth: emptyImageUsage().month,
         projects: projectWindows.map(({ project }) => ({
           projectId: project.id,
           slug: project.slug,
@@ -105,6 +118,7 @@ const accountUsage = new Hono<ApiEnv>()
           bandwidthBytes: 0,
           aiNeurons: 0,
           browserRuntimeSeconds: 0,
+          imageTransformations: 0,
         })),
       });
     }
@@ -113,8 +127,9 @@ const accountUsage = new Hono<ApiEnv>()
 
     let usageMap: Map<string, UsageEntry>;
     let aiUsages: Array<number>;
+    let imageUsage: ImageUsageMonth;
     try {
-      [usageMap, aiUsages] = await Promise.all([
+      [usageMap, aiUsages, imageUsage] = await Promise.all([
         queryBatchProjectUsageWindows(
           context.env.CF_ACCOUNT_ID,
           context.env.CF_API_TOKEN,
@@ -129,6 +144,7 @@ const accountUsage = new Hono<ApiEnv>()
           context.env.JWT_SECRET,
           projectWindows.map(({ project, intervals }) => ({ projectId: project.id, intervals })),
         ),
+        fetchImageUsage(context.env.USAGE_COUNTER, context.get('user').id),
       ]);
     } catch {
       return context.json({ error: 'usage unavailable' }, 503);
@@ -138,6 +154,7 @@ const accountUsage = new Hono<ApiEnv>()
       slug: project.slug,
       ...(usageMap.get(project.id) ?? ZERO_USAGE),
       aiNeurons: aiUsages[i],
+      imageTransformations: imageUsage.projects[project.id] ?? 0,
     }));
 
     const totals = projectUsages.reduce(
@@ -153,6 +170,9 @@ const accountUsage = new Hono<ApiEnv>()
     return context.json({
       billingPeriodStart: since.toISOString(),
       ...totals,
+      // Includes units of projects transferred away this month, which the account paid for.
+      imageTransformations: imageUsage.total,
+      imageTransformationsMonth: imageUsage.month,
       projects: projectUsages,
     });
   });

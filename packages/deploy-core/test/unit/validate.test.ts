@@ -258,6 +258,36 @@ describe('Browser Run binding', () => {
   });
 });
 
+// A platform without the Images entrypoint rejects v8 instead of deploying
+// without the binding.
+describe('Images binding', () => {
+  it.each([3, 6, 7])('requires manifest v8 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { images: 'IMAGES' } })).toContain(
+      'bindings.images requires manifest version 8',
+    );
+  });
+  it('accepts a binding name beside Browser Run', () => {
+    expect(
+      validateManifestShape({ version: 8, bindings: { browser: 'BROWSER', images: 'PHOTOS' } }),
+    ).toBeNull();
+  });
+  it.each([42, '', ['IMAGES'], '__VOID_IMAGES_BINDING', 'ASSETS'])(
+    'rejects the binding name %j',
+    (images) => {
+      expect(validateManifestShape({ version: 8, bindings: { images } })).toContain(
+        'bindings.images',
+      );
+    },
+  );
+  it.each([
+    ['a var', { bindings: { images: 'IMAGES' }, vars: { IMAGES: 'x' } }],
+    ['the Browser Run binding', { bindings: { browser: 'MEDIA', images: 'MEDIA' } }],
+    ['an R2 binding', { bindings: { r2: ['IMAGES'], images: 'IMAGES' } }],
+  ])('rejects a binding name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 8, ...fields })).toContain('unique');
+  });
+});
+
 function manifestWithMigration(migration: unknown): DeployManifest {
   return {
     version: 3,

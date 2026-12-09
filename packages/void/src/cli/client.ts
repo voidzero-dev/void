@@ -839,6 +839,18 @@ export class PlatformClient {
     }
   }
 
+  /** Whether the platform provides an Images binding; older platforms reject its manifest field. */
+  async supportsImages(): Promise<boolean> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check Cloudflare Images support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
+    return capabilities?.images === true;
+  }
+
   /** Reads the platform version from public discovery, without credentials. */
   private async probePlatformVersion(): Promise<PlatformVersionProbe> {
     let response: Response;

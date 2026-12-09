@@ -395,7 +395,6 @@ describe('resolveImageConfig', () => {
     ['bun target', { target: 'bun' }],
     ['deno target', { target: 'deno' }],
     ['static output', { output: 'static' as const }],
-    ['Void Platform build', { managed: true }],
   ])('has no optimizer for a %s unless a custom loader is set', (_label, options) => {
     const resolved = resolve(undefined, options);
     // `unoptimized` stays the user's switch, so `loader` props still apply.

@@ -253,7 +253,7 @@ A `RemotePattern` is `{ protocol?: 'http' | 'https', hostname: string, port?: st
 }
 ```
 
-Void rejects unknown keys and out-of-range values when it reads the config. With a `node`, `bun`, or `deno` [`target`](#target), `output: "static"`, or on Void Platform, `Image` serves original files unless a custom loader or the `cloudflare` loader is set.
+Void rejects unknown keys and out-of-range values when it reads the config. With a `node`, `bun`, or `deno` [`target`](#target) or `output: "static"`, `Image` serves original files unless a custom loader or the `cloudflare` loader is set.
 
 ### `output`
 

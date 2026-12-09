@@ -1699,6 +1699,19 @@ describe('compileRouteTable — image optimizer mount', () => {
     expect(code).not.toContain('__voidAssets');
   });
 
+  it('caches in a named cache on Void Platform, where caches.default is disabled', () => {
+    const code = compileWithImages({ managedDispatch: true });
+    const options: unknown = JSON.parse(
+      /app\.all\("\/_void\/image", __createImageHandler\((.*), app\)\);/.exec(code)![1],
+    );
+
+    expect(options).toEqual({
+      config: images.config,
+      assetsDir: 'assets',
+      cacheName: 'void:image',
+    });
+  });
+
   it('adds the image facts of the client build from the assets module', () => {
     const code = compileWithImages({ assetsModule: 'virtual:assets' });
 

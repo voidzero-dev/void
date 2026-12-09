@@ -281,8 +281,6 @@ export type ResolveImageConfigOptions = {
   target?: string;
   /** `output` from the Void config. Static output has no optimizer. */
   output?: 'server' | 'static';
-  /** A Void Platform build, which has no Images binding yet. */
-  managed?: boolean;
   /**
    * Vite's `build.assetsDir` (default `assets`). User `localPatterns` get a
    * pattern for it so static `?image` imports stay allowed. The plugin
@@ -461,8 +459,7 @@ export function resolveImageConfig(
 
   const optimizerUnavailable =
     (options.target !== undefined && NODE_TARGETS.has(options.target)) ||
-    options.output === 'static' ||
-    options.managed === true;
+    options.output === 'static';
   const customLoader = loader !== 'default' || loaderFile !== '';
 
   const deviceSizes = [...merged.deviceSizes].sort(ascending);
@@ -552,12 +549,12 @@ export function toMountedImageConfig(resolved: ResolvedImageConfig): ResolvedIma
  */
 export function imageOptimizerConfigured(
   images: ImageConfig | undefined,
-  project: { target?: string; output?: string; managed?: boolean },
+  project: { target?: string; output?: string },
 ): boolean {
   if (project.target !== undefined && NODE_TARGETS.has(project.target)) {
     return false;
   }
-  if (project.output === 'static' || project.managed === true) {
+  if (project.output === 'static') {
     return false;
   }
   if (images?.unoptimized || images?.loaderFile) {

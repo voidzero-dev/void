@@ -368,6 +368,8 @@ export function compileRouteTable(
     const imageHandlerOptions = JSON.stringify({
       config: imageConfig,
       assetsDir: options.assetsDir,
+      // Workers for Platforms disables `caches.default` for tenant Workers.
+      ...(managedDispatch && { cacheName: 'void:image' }),
     });
     lines.push(
       `app.all(${JSON.stringify(imageConfig.path)}, __createImageHandler(${assetsModule ? `{ ...${imageHandlerOptions}, ...__voidAssets.images }` : imageHandlerOptions}, app));`,

@@ -1,72 +1,73 @@
-import { describe, expect, it } from 'vite-plus/test';
-import { managedImageOptimizerWarning } from '../../src/cli/deploy-managed-full.ts';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { log, resolveManagedImagesBinding } from '../../src/cli/deploy-helpers.ts';
 import type { VoidConfig } from '../../src/config.ts';
 
-const WARNING =
-  "Image optimization isn't available on Void Platform yet, so Image serves original files.";
+const OPTIMIZER_WARNING =
+  'This Void platform does not support image optimization yet, so Image serves original files. Ask its administrator to upgrade with `void platform upgrade`.';
 const BINDING_WARNING =
-  "The Cloudflare Images binding (env.IMAGES) isn't available on Void Platform yet, so reading it returns undefined. Use `void deploy --platform cloudflare` to deploy with it.";
+  'This Void platform does not provide the Cloudflare Images binding yet, so env.IMAGES is undefined. Ask its administrator to upgrade with `void platform upgrade`.';
 
-describe('managedImageOptimizerWarning', () => {
-  it('warns when a Void app renders Image with the default loader', () => {
-    expect(managedImageOptimizerWarning({ usesImageOptimizer: true }, {}, undefined)).toBe(WARNING);
+function platform(images: boolean) {
+  return { supportsImages: vi.fn(async () => images) };
+}
+
+describe('resolveManagedImagesBinding', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it('does not warn when the app never renders Image', () => {
-    expect(managedImageOptimizerWarning({ usesImageOptimizer: false }, {}, undefined)).toBe(
-      undefined,
-    );
-    expect(managedImageOptimizerWarning({}, {}, undefined)).toBe(undefined);
-  });
-
-  it.each<[string, VoidConfig]>([
-    ['unoptimized', { image: { unoptimized: true } }],
-    ['a custom loader', { image: { loader: 'custom' } }],
-    ['a loaderFile', { image: { loaderFile: './image-loader.ts' } }],
-    ['the cloudflare loader', { image: { loader: 'cloudflare' } }],
-    ['static output', { output: 'static' }],
-    ['a Node target', { target: 'node' }],
-  ])('does not warn with %s', (_name, config) => {
-    expect(managedImageOptimizerWarning({ usesImageOptimizer: true }, config, undefined)).toBe(
-      undefined,
-    );
-  });
-
-  it('does not warn for framework apps', () => {
+  it('asks nothing of the platform when the app needs no Images binding', async () => {
+    const client = platform(true);
     expect(
-      managedImageOptimizerWarning({ usesImageOptimizer: true }, {}, { name: 'astro', class: 'c' }),
-    ).toBe(undefined);
+      await resolveManagedImagesBinding(client, {}, { usesImageOptimizer: false }, undefined),
+    ).toBeUndefined();
+    expect(client.supportsImages).not.toHaveBeenCalled();
   });
 
-  it('warns once with the Image message when the optimizer requires the binding', () => {
+  it.each<[string, VoidConfig, string]>([
+    ['the default name', {}, 'IMAGES'],
+    ['inference.bindings.images', { inference: { bindings: { images: 'PHOTOS' } } }, 'PHOTOS'],
+    ['cloudflare.images', { cloudflare: { images: { binding: 'MEDIA' } } }, 'MEDIA'],
+  ])('binds %s when the platform supports Images', async (_name, config, binding) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
     expect(
-      managedImageOptimizerWarning({ usesImageOptimizer: true, needsImages: true }, {}, undefined),
-    ).toBe(WARNING);
-  });
-
-  it.each<[string, { usesImageOptimizer?: boolean; needsImages?: boolean }, VoidConfig]>([
-    ['an env.IMAGES read', { needsImages: true, usesImageOptimizer: false }, {}],
-    [
-      'an env.IMAGES read with Image unoptimized',
-      { needsImages: true, usesImageOptimizer: true },
-      { image: { unoptimized: true } },
-    ],
-    [
-      'inference.bindings.images',
-      { needsImages: true },
-      { inference: { bindings: { images: true } } },
-    ],
-  ])('warns that env.IMAGES is undefined for %s', (_name, bindings, config) => {
-    expect(managedImageOptimizerWarning(bindings, config, undefined)).toBe(BINDING_WARNING);
-  });
-
-  it('warns that env.IMAGES is undefined for framework apps that need the binding', () => {
-    expect(
-      managedImageOptimizerWarning(
-        { needsImages: true, usesImageOptimizer: true },
-        {},
-        { name: 'vinext-app', class: 'a' },
+      await resolveManagedImagesBinding(
+        platform(true),
+        config,
+        { usesImageOptimizer: true, needsImages: true },
+        undefined,
       ),
-    ).toBe(BINDING_WARNING);
+    ).toBe(binding);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('serves originals with a warning on a platform without Images', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    expect(
+      await resolveManagedImagesBinding(
+        platform(false),
+        {},
+        { usesImageOptimizer: true, needsImages: true },
+        undefined,
+      ),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(OPTIMIZER_WARNING);
+  });
+
+  it.each<[string, VoidConfig, { name: string; class: 'a' | 'b' | 'c' } | undefined]>([
+    ['an env.IMAGES read', {}, undefined],
+    ['Image unoptimized', { image: { unoptimized: true } }, undefined],
+    ['a framework app', {}, { name: 'vinext-app', class: 'a' }],
+  ])('warns that env.IMAGES is undefined for %s', async (_name, config, detected) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    expect(
+      await resolveManagedImagesBinding(
+        platform(false),
+        config,
+        { usesImageOptimizer: _name !== 'an env.IMAGES read', needsImages: true },
+        detected,
+      ),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(BINDING_WARNING);
   });
 });

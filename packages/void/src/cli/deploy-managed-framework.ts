@@ -16,6 +16,7 @@ import {
   validateDeployMigrations,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
+  resolveManagedImagesBinding,
 } from './deploy-helpers.ts';
 import {
   mergeAndLintRoutingRules,
@@ -124,6 +125,7 @@ export async function runFrameworkDeploy(
   }
 
   const browserBinding = resolveBrowserBinding(voidConfig, bindings);
+  const imagesBinding = await resolveManagedImagesBinding(client, voidConfig, bindings, detected);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -224,6 +226,7 @@ export async function runFrameworkDeploy(
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
     browser: browserBinding,
+    images: imagesBinding,
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,

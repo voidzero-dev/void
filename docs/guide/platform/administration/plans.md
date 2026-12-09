@@ -83,8 +83,11 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `workflowMaxConcurrentInstances` | Unfinished Workflow instances admitted per project, including sleeping and paused instances |
 | `browserRuntimeSecondsPerMonth`  | Browser Run seconds per account billing month                                               |
 | `browserRequestsPer10Seconds`    | Browser Run requests per app in 10 seconds                                                  |
+| `imageTransformationsPerMonth`   | Unique image transformations per account in a UTC calendar month                            |
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
+
+Image transformations are counted the way [Cloudflare Images bills them](https://developers.cloudflare.com/images/pricing/): one source image with one set of transformation parameters counts once per month, across the account's projects, whatever output format or quality is requested. Cloudflare counts all accounts together against the installation's own Images allowance, so the account totals can add up to more than Cloudflare bills when tenants transform the same image. The built-in plans set no image limit. When an account reaches its limit, new transformations serve the original image until the next month, and images already transformed that month keep being served.
 
 Each provisioned definition uses one Worker from the installation’s [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
 

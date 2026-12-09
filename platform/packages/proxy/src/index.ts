@@ -59,6 +59,7 @@ app.get('/health', (context) =>
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,
       browser: !!context.env.BROWSER,
+      images: !!context.env.IMAGES,
       emailDomain: !!context.env.EMAIL_SENDER_DOMAIN,
     },
   }),
@@ -326,6 +327,7 @@ app.route('/email', email);
 
 export default { fetch: app.fetch };
 export { BrowserRun } from './browser.ts';
+export { Images } from './images.ts';
 
 // --- JWT verification ---
 

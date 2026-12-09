@@ -35,13 +35,16 @@ import type { ImageParams } from './validate.ts';
 type OutputFormat = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif';
 const OUTPUT_FORMATS: ReadonlySet<string> = new Set([JPEG, PNG, WEBP, AVIF]);
 
-/** The part of the Cloudflare Images binding the endpoint uses. */
+/**
+ * The part of the Cloudflare Images binding the endpoint uses. On Void
+ * Platform the binding is a service binding whose calls return promises.
+ */
 export type ImageTransformerLike = {
   transform(transform: { width: number; fit: 'scale-down' }): ImageTransformerLike;
   output(options: {
     format: OutputFormat;
     quality: number;
-  }): Promise<{ image(): ReadableStream<Uint8Array> }>;
+  }): Promise<{ image(): ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>> }>;
 };
 export type ImagesBindingLike = {
   input(stream: ReadableStream<Uint8Array>): ImageTransformerLike;
@@ -67,7 +70,7 @@ export type ImageRequestOptions = {
   binding?: ImagesBindingLike;
   /** Binding name for the missing-binding warning. */
   bindingName?: string;
-  /** Response cache (`caches.default`). Ignored in development. */
+  /** Response cache (`caches.default`, or a named cache on Void Platform). Ignored in development. */
   cache?: ImageCacheLike;
   /** Keeps cache writes alive after the response; nothing is cached without it. */
   waitUntil?: (promise: Promise<unknown>) => void;
@@ -431,7 +434,7 @@ async function optimize(
       .input(new Response(upstream.bytes).body as ReadableStream<Uint8Array>)
       .transform({ width: params.width, fit: 'scale-down' })
       .output({ format: output as OutputFormat, quality: params.quality });
-    const bytes = new Uint8Array(await new Response(result.image()).arrayBuffer());
+    const bytes = new Uint8Array(await new Response(await result.image()).arrayBuffer());
     if (bytes.byteLength === 0) {
       throw new Error('empty output');
     }

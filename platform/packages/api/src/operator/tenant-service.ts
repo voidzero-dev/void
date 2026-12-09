@@ -46,6 +46,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
+import { fetchImageUsage } from '../image-usage.ts';
 import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
 import { teardownProject } from '../provisioning/cleanup.ts';
 import {
@@ -221,16 +222,21 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
     since,
     new Date(),
   );
-  const usageMap = await queryBatchProjectUsageWindows(
-    context.env.CF_ACCOUNT_ID,
-    context.env.CF_API_TOKEN,
-    getRequestsDataset(context.env),
-    usageWindows,
-  );
+  const [usageMap, imageUsage] = await Promise.all([
+    queryBatchProjectUsageWindows(
+      context.env.CF_ACCOUNT_ID,
+      context.env.CF_API_TOKEN,
+      getRequestsDataset(context.env),
+      usageWindows,
+    ),
+    // Unknown usage is reported as unavailable, never as zero.
+    fetchImageUsage(context.env.USAGE_COUNTER, id).catch(() => null),
+  ]);
   const projectUsages = usageWindows.map(({ project }) => ({
     projectId: project.id,
     slug: project.slug,
     ...(usageMap.get(project.id) ?? ZERO_USAGE),
+    imageTransformations: imageUsage ? (imageUsage.projects[project.id] ?? 0) : null,
   }));
   return {
     user,
@@ -244,6 +250,8 @@ export async function getOperatorUser(context: Context<ApiEnv>, id: string) {
         (sum, p) => sum + p.browserRuntimeSeconds,
         0,
       ),
+      totalImageTransformations: imageUsage?.total ?? null,
+      imageTransformationsMonth: imageUsage?.month ?? null,
       projects: projectUsages,
     },
   };

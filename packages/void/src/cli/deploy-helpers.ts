@@ -1,12 +1,15 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
+import { isImageOptimizerEnabled } from '../application-features.ts';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import type { JobDefinition } from '../crons/scan.ts';
+import type { InferredBindings } from '../inference/walk.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
+import type { DetectedFramework } from '../plugin-inference.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
@@ -23,6 +26,7 @@ import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, getErrorMessage, pc } from './output.ts';
+import { resolveImagesBinding } from './package.ts';
 import {
   isStaticAppType,
   defaultViteClientDir,
@@ -573,4 +577,27 @@ export async function assertEnvSchemaValid(
     );
   }
   throw new DeployEventError('deploy: Aborting because env.ts schema is not satisfied.');
+}
+
+/**
+ * The Images binding of a Void Platform deploy. A platform that predates it would reject the
+ * manifest, so the app deploys without it and a warning: `Image` through the default
+ * `/_void/image` optimizer serves original files, and an `env.IMAGES` read gets `undefined`.
+ */
+export async function resolveManagedImagesBinding(
+  client: Pick<PlatformClient, 'supportsImages'>,
+  voidConfig: VoidConfig,
+  bindings: Pick<InferredBindings, 'usesImageOptimizer' | 'needsImages'>,
+  detected: DetectedFramework | undefined,
+): Promise<string | undefined> {
+  const images = resolveImagesBinding(voidConfig, bindings);
+  if (images === undefined || (await client.supportsImages())) {
+    return images;
+  }
+  log.warn(
+    bindings.usesImageOptimizer && isImageOptimizerEnabled(voidConfig, detected)
+      ? 'This Void platform does not support image optimization yet, so Image serves original files. Ask its administrator to upgrade with `void platform upgrade`.'
+      : 'This Void platform does not provide the Cloudflare Images binding yet, so env.IMAGES is undefined. Ask its administrator to upgrade with `void platform upgrade`.',
+  );
+  return undefined;
 }

@@ -287,7 +287,7 @@ function makeFakeStorage() {
   let rejectCommit = false;
   let alarm: number | null = null;
   let pendingAlarm: number | null = null;
-  type ListOptions = { prefix: string; startAfter?: string; limit: number };
+  type ListOptions = { prefix: string; startAfter?: string; end?: string; limit: number };
   type Transaction = {
     get: <T>(key: string) => Promise<T | undefined>;
     put: (key: string, value: unknown) => Promise<void>;
@@ -315,7 +315,9 @@ function makeFakeStorage() {
       const page = Array.from(pending ?? data)
         .filter(
           ([key]) =>
-            key.startsWith(options.prefix) && (!options.startAfter || key > options.startAfter),
+            key.startsWith(options.prefix) &&
+            (!options.startAfter || key > options.startAfter) &&
+            (!options.end || key < options.end),
         )
         .sort(([left], [right]) => left.localeCompare(right))
         .slice(0, options.limit);

@@ -2,6 +2,7 @@ import { isRecord } from './is-record.ts';
 import {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isSupportedManifestVersion,
@@ -196,20 +197,27 @@ export function validateManifestShape(manifest: unknown): string | null {
       return `invalid manifest shape: bindings.${key} must be an array of strings`;
     }
   }
-  if (bindings.browser !== undefined) {
-    if (version < BROWSER_MANIFEST_VERSION) {
-      return 'invalid manifest shape: bindings.browser requires manifest version 6 or later';
+  for (const [key, minimum] of [
+    ['browser', BROWSER_MANIFEST_VERSION],
+    ['images', IMAGES_MANIFEST_VERSION],
+  ] as const) {
+    const name = bindings[key];
+    if (name === undefined) {
+      continue;
     }
-    if (typeof bindings.browser !== 'string' || !isApplicationBindingName(bindings.browser)) {
-      return 'invalid manifest shape: bindings.browser must be a valid binding name';
+    if (version < minimum) {
+      return `invalid manifest shape: bindings.${key} requires manifest version ${minimum} or later`;
+    }
+    if (typeof name !== 'string' || !isApplicationBindingName(name)) {
+      return `invalid manifest shape: bindings.${key} must be a valid binding name`;
     }
     const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
-    const others = otherBindingNames(manifest, { ...bindings, browser: undefined });
+    const others = otherBindingNames(manifest, { ...bindings, [key]: undefined });
     for (const binding of Array.isArray(durable) ? durable : []) {
       others.add(isRecord(binding) ? binding.bindingName : undefined);
     }
-    if (others.has(bindings.browser)) {
-      return 'invalid manifest shape: bindings.browser must be unique among bindings and vars';
+    if (others.has(name)) {
+      return `invalid manifest shape: bindings.${key} must be unique among bindings and vars`;
     }
   }
 
@@ -732,6 +740,7 @@ function otherBindingNames(
       .filter((value): value is Array<unknown> => Array.isArray(value))
       .flat(),
     ...(typeof bindings.browser === 'string' ? [bindings.browser] : []),
+    ...(typeof bindings.images === 'string' ? [bindings.images] : []),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
     ...(Array.isArray(manifest.queues)
       ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))
