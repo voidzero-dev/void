@@ -603,12 +603,8 @@ describe('writeWorkerdOutput', () => {
       no_bundle: true,
       assets: { binding: 'ASSETS', directory: 'assets' },
     });
-    // The build's own config and Vite's manifest are not Worker modules.
-    expect(files(join(build.output, 'worker'))).toEqual([
-      'assets/chunk-abc.js',
-      'index.js',
-      'index.js.map',
-    ]);
+    // The build's own config, Vite's manifest and the source map are not Worker modules.
+    expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
     // The client build is copied whole, with the generated `_headers`.
     expect(files(join(build.output, 'assets'))).toEqual([
       '.vite/manifest.json',
@@ -617,6 +613,21 @@ describe('writeWorkerdOutput', () => {
       'hello.txt',
     ]);
     expect(readFileSync(join(build.output, 'assets/hello.txt'), 'utf8')).toBe('hello');
+  });
+
+  it('leaves the source maps of the Worker in the build, and copies those of the client build', () => {
+    const build = createBuild();
+    write(join(build.workerDir, 'assets/chunk-abc.js.map'), '{}');
+    write(join(build.clientDir, 'assets/pages-client-abc.js.map'), '{}');
+    writeWorkerdOutput(build.root, build);
+
+    // workerd reads no source map, and each holds the source of the app.
+    expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
+    expect(files(build.workerDir)).toEqual(
+      expect.arrayContaining(['assets/chunk-abc.js.map', 'index.js.map']),
+    );
+    // A client build has source maps only when the app asks for them, to serve them.
+    expect(files(join(build.output, 'assets'))).toContain('assets/pages-client-abc.js.map');
   });
 
   it('binds the server env values that the Worker entry loads, the required ones first', () => {
@@ -711,11 +722,7 @@ describe('writeWorkerdOutput', () => {
     );
     writeWorkerdOutput(build.root, build);
 
-    expect(files(join(build.output, 'worker'))).toEqual([
-      'assets/chunk-def.js',
-      'index.js',
-      'index.js.map',
-    ]);
+    expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-def.js', 'index.js']);
     expect(files(join(build.output, 'assets'))).toEqual([
       '.vite/manifest.json',
       '_headers',

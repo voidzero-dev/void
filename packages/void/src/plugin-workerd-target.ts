@@ -273,12 +273,23 @@ export function workerdDevWarningPlugin(getProblems: () => Array<string>): Plugi
   };
 }
 
+/** True for the name of a source map, such as `index.js.map`. */
+function isSourceMap(name: string): boolean {
+  return name.endsWith('.map');
+}
+
 /**
- * Copy the files below `source`, without the entries of `source` named in `skip`. A link is
- * copied as the file or directory it points to, so the copy also works on another machine.
- * (`cpSync` with `dereference` follows only a link passed as its source.)
+ * Copy the files below `source`, without the entries of `source` named in `skip` and without
+ * the files at any depth whose name `skipFile` accepts. A link is copied as the file or
+ * directory it points to, so the copy also works on another machine. (`cpSync` with
+ * `dereference` follows only a link passed as its source.)
  */
-function copyFiles(source: string, destination: string, skip?: ReadonlySet<string>): void {
+function copyFiles(
+  source: string,
+  destination: string,
+  skip?: ReadonlySet<string>,
+  skipFile?: (name: string) => boolean,
+): void {
   mkdirSync(destination, { recursive: true });
   for (const name of readdirSync(source)) {
     if (skip?.has(name)) {
@@ -287,8 +298,8 @@ function copyFiles(source: string, destination: string, skip?: ReadonlySet<strin
     const from = join(source, name);
     const to = join(destination, name);
     if (statSync(from).isDirectory()) {
-      copyFiles(from, to);
-    } else {
+      copyFiles(from, to, undefined, skipFile);
+    } else if (!skipFile?.(name)) {
       copyFileSync(from, to);
     }
   }
@@ -336,8 +347,10 @@ export function writeWorkerdOutput(
   // The config goes first and comes back last, so workerd cannot start a half-written build.
   rmSync(join(outputDir, 'wrangler.json'), { force: true });
   rmSync(workerDir, { recursive: true, force: true });
-  // The config is replaced by the derived one, and Vite's manifest is not a Worker module.
-  copyFiles(source.workerDir, workerDir, new Set(['wrangler.json', '.vite']));
+  // The config is replaced by the derived one, and Vite's manifest is not a Worker module. Nor
+  // is a source map: workerd reads none, and each holds the source of the app. They stay in the
+  // build that this reads.
+  copyFiles(source.workerDir, workerDir, new Set(['wrangler.json', '.vite']), isSourceMap);
 
   rmSync(assetsDir, { recursive: true, force: true });
   // An app without a client build has no assets. The directory `assets` names must still exist.

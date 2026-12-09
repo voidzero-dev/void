@@ -92,6 +92,12 @@ describe('playground/workerd-app build', () => {
     expect(existsSync(join(output, 'worker/index.js'))).toBe(true);
     expect(existsSync(join(output, 'worker/wrangler.json'))).toBe(false);
     expect(existsSync(join(output, 'worker/.vite'))).toBe(false);
+    // Nor a source map, which workerd does not read and which holds the source of the app.
+    expect(
+      readdirSync(join(output, 'worker'), { recursive: true, encoding: 'utf8' }).filter((name) =>
+        name.endsWith('.map'),
+      ),
+    ).toEqual([]);
     expect(existsSync(join(output, 'worker/hello.txt'))).toBe(false);
     expect(existsSync(join(output, 'assets/hello.txt'))).toBe(true);
     expect(readFileSync(join(output, 'assets/_headers'), 'utf8')).toContain(
@@ -122,6 +128,8 @@ describe('playground/workerd-app build', () => {
     expect(readFileSync(join(output, 'worker/index.js'))).toEqual(
       readFileSync(join(playground.root, 'dist/ssr/index.js')),
     );
+    // The source maps of the Worker stay here. The copy for workerd has none.
+    expect(existsSync(join(playground.root, 'dist/ssr/index.js.map'))).toBe(true);
     expect(readdirSync(join(output, 'assets')).sort()).toEqual(
       readdirSync(join(playground.root, 'dist/client')).sort(),
     );
