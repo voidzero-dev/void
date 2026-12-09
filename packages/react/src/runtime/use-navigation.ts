@@ -1,28 +1,25 @@
-import { useContext, useSyncExternalStore } from 'react';
+import { createElement, useContext, useMemo, useSyncExternalStore } from 'react';
+import type { JSX, ReactNode } from 'react';
+import { createStaticNavigationStore } from 'void/pages-client';
 import type { NavigationState } from 'void/pages-client';
-import { NavigationContext, NavigationStoreContext, defaultNavigation } from './context.ts';
-
-const subscribeNever = () => () => {};
-const identity = (navigation: NavigationState) => navigation;
-
-/**
- * Selects from the router's navigation store, or from the value of a `NavigationContext`
- * provider that overrides it. A reader re-renders only when its selection changes, and reads
- * idle navigation while the server-rendered page hydrates. An overriding provider supplies its
- * own server value.
- */
-export function useNavigationSelection<T>(select: (navigation: NavigationState) => T): T {
-  const navigation = useContext(NavigationContext);
-  const store = useContext(NavigationStoreContext);
-  const fromStore = store !== null && navigation === defaultNavigation;
-  const fromContext = () => select(navigation);
-  return useSyncExternalStore(
-    fromStore ? store.subscribe : subscribeNever,
-    fromStore ? () => select(store.getSnapshot()) : fromContext,
-    fromStore ? () => select(store.getServerSnapshot()) : fromContext,
-  );
-}
+import { NavigationContext } from './context.ts';
 
 export function useNavigation(): NavigationState {
-  return useNavigationSelection(identity);
+  const store = useContext(NavigationContext);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+}
+
+/**
+ * Gives a subtree fixed navigation state, for example to render a component as it looks
+ * while a page loads. `useNavigation()`, `useLinkStatus()` and `Link` below it read `value`.
+ */
+export function NavigationProvider({
+  value,
+  children,
+}: {
+  value: NavigationState;
+  children?: ReactNode;
+}): JSX.Element {
+  const store = useMemo(() => createStaticNavigationStore(value), [value]);
+  return createElement(NavigationContext.Provider, { value: store }, children);
 }

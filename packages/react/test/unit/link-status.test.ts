@@ -4,61 +4,14 @@ import { act, createElement, Fragment, useLayoutEffect } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
-import { createSsrRouter, idleNavigationState, navigationPendingPath } from 'void/pages-client';
+import { createNavigationStore, createSsrRouter, idleNavigationState } from 'void/pages-client';
 import type { LinkStatus, NavigationState } from 'void/pages-client';
-import {
-  NavigationContext,
-  NavigationStoreContext,
-  RouterContext,
-} from '../../src/runtime/context.ts';
-import type { NavigationStore } from '../../src/runtime/context.ts';
+import { NavigationContext, RouterContext } from '../../src/runtime/context.ts';
 import { Link, useLinkStatus } from '../../src/runtime/link.tsx';
 import type { LinkProps } from '../../src/runtime/link.tsx';
-import { useNavigation } from '../../src/runtime/use-navigation.ts';
+import { NavigationProvider, useNavigation } from '../../src/runtime/use-navigation.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-function testStore(initial: NavigationState): NavigationStore & {
-  set(navigation: NavigationState): void;
-} {
-  const idle = idleNavigationState();
-  let snapshot = initial;
-  const listeners = new Set<() => void>();
-  const pending = new Map<string, Set<() => void>>();
-  const subscribers = new Map<string, (listener: () => void) => () => void>();
-  return {
-    getSnapshot: () => snapshot,
-    getServerSnapshot: () => (snapshot.state === 'idle' ? snapshot : idle),
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    subscribePending(path) {
-      let subscribe = subscribers.get(path);
-      if (!subscribe) {
-        subscribe = (listener) => {
-          const set = pending.get(path) ?? new Set();
-          pending.set(path, set.add(listener));
-          return () => set.delete(listener);
-        };
-        subscribers.set(path, subscribe);
-      }
-      return subscribe;
-    },
-    set(navigation) {
-      const paths = new Set([navigationPendingPath(snapshot), navigationPendingPath(navigation)]);
-      snapshot = navigation;
-      for (const listener of listeners) {
-        listener();
-      }
-      for (const path of paths) {
-        for (const listener of path === undefined ? [] : (pending.get(path) ?? [])) {
-          listener();
-        }
-      }
-    },
-  };
-}
 
 it('keeps the status object until current, active or pending changes', () => {
   const router = createSsrRouter('/posts');
@@ -89,7 +42,7 @@ it('keeps the status object until current, active or pending changes', () => {
         createElement(
           RouterContext.Provider,
           { value: router },
-          createElement(NavigationContext.Provider, { value: navigation }, createElement(Item)),
+          createElement(NavigationProvider, { value: navigation }, createElement(Item)),
         ),
       );
     });
@@ -143,7 +96,7 @@ it('re-renders only the Link contents whose pending state a visit changes', () =
         createElement(
           RouterContext.Provider,
           { value: router },
-          createElement(NavigationContext.Provider, { value: navigation }, contents),
+          createElement(NavigationProvider, { value: navigation }, contents),
         ),
       );
     });
@@ -186,8 +139,8 @@ it('hydrates Links as the server rendered them while a visit is loading', () => 
           RouterContext.Provider,
           { value: router },
           createElement(
-            NavigationStoreContext.Provider,
-            { value: testStore(navigation) },
+            NavigationContext.Provider,
+            { value: createNavigationStore(navigation) },
             createElement(Link, props),
           ),
         ),
@@ -205,7 +158,7 @@ it('hydrates Links as the server rendered them while a visit is loading', () => 
 
 it('re-renders only the store readers whose selection a visit changes', () => {
   const router = createSsrRouter('/posts');
-  const store = testStore(idleNavigationState());
+  const store = createNavigationStore(idleNavigationState());
   const hrefs = ['/posts/1', '/posts/2', '/posts/3'];
   const renders = new Map<string, number>();
   const states: Array<string> = [];
@@ -235,12 +188,12 @@ it('re-renders only the store readers whose selection a visit changes', () => {
           RouterContext.Provider,
           { value: router },
           createElement(
-            NavigationStoreContext.Provider,
+            NavigationContext.Provider,
             { value: store },
             createElement(NavigationProbe),
             hrefs.map((href) => createElement(Link, { key: href, ...countedLink(href) })),
             createElement(
-              NavigationContext.Provider,
+              NavigationProvider,
               {
                 value: {
                   state: 'loading',

@@ -26,12 +26,7 @@ import type {
   LinkStatusMatch,
   LinkStatusOptions,
 } from 'void/pages-client';
-import {
-  NavigationContext,
-  NavigationStoreContext,
-  RouterContext,
-  defaultNavigation,
-} from './context.ts';
+import { NavigationContext, RouterContext } from './context.ts';
 
 type CommonProps = BaseLinkProps & {
   children?: ReactNode | ((status: LinkStatus) => ReactNode);
@@ -46,7 +41,7 @@ type LinkEventHandlers = Pick<
   'onClick' | 'onFocus' | 'onMouseDown' | 'onMouseEnter' | 'onMouseLeave' | 'onTouchStart'
 >;
 
-const subscribeNever = () => () => {};
+const unsubscribeNever = () => {};
 
 export function useLinkStatus(
   href: BaseLinkProps['href'],
@@ -66,16 +61,17 @@ export function useLinkStatus(
  * so a visit doesn't check every Link on the page.
  */
 function useLinkPending(match: LinkStatusMatch): boolean {
-  const navigation = useContext(NavigationContext);
-  const store = useContext(NavigationStoreContext);
-  const fromStore = store !== null && navigation === defaultNavigation;
-  const fromContext = () => match.pending(navigation);
+  const store = useContext(NavigationContext);
+  const path = match.pendingPath;
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      path === undefined ? unsubscribeNever : store.subscribePending(path, listener),
+    [path, store],
+  );
   return useSyncExternalStore(
-    fromStore && match.pendingPath !== undefined
-      ? store.subscribePending(match.pendingPath)
-      : subscribeNever,
-    fromStore ? () => match.pending(store.getSnapshot()) : fromContext,
-    fromStore ? () => match.pending(store.getServerSnapshot()) : fromContext,
+    subscribe,
+    () => match.pending(store.getSnapshot()),
+    () => match.pending(store.getServerSnapshot()),
   );
 }
 

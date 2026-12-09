@@ -34,6 +34,12 @@ import { createUrlCache, currentRouterUrl, isSameOrigin, pageUrlQuery } from './
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 export {
+  createNavigationStore,
+  createStaticNavigationStore,
+  type NavigationStore,
+  type RouterNavigationStore,
+} from './navigation-store.ts';
+export {
   getLinkStatus,
   handleLinkClick,
   isLinkActive,
