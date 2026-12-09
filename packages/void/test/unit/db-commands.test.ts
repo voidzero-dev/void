@@ -307,6 +307,27 @@ describe('void db drizzle-kit subprocesses', () => {
     expect(authSchema).toContain('export const verificationTable = sqliteTable("verification"');
   });
 
+  it('stops before Drizzle Kit when the auth config has a syntax error', async () => {
+    const root = createDrizzleProjectRoot();
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
+    writeFileSync(
+      join(root, 'auth.ts'),
+      [
+        "import { defineAuth } from 'void/auth';",
+        'export default defineAuth(({ defaults }) => ({',
+        '  ...defaults,',
+        '});',
+        '',
+      ].join('\n'),
+    );
+
+    const generate = runDbCommand(root, { action: 'generate' });
+    await expect(generate).rejects.toThrow('Expected `,` or `)` but found `;`');
+    await expect(generate).rejects.toThrow('auth.ts:4:3');
+    expect(existsSync(join(root, '.void', 'drizzle.config.json'))).toBe(false);
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid generated SQLite SQL and restores migration artifacts', async () => {
     const root = createDrizzleProjectRoot();
     const migrations = join(root, 'db', 'migrations');

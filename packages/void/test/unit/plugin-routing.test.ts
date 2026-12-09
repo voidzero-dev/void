@@ -1041,6 +1041,16 @@ describe('routingPlugin', () => {
       await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(2));
       save('add', extraPath, "export const extra = 'created';");
       await vi.waitFor(() => expect(schema()).toContain('"created"'));
+
+      const lastGoodSchema = schema();
+      const updatedAuth = authSource('', "profile: { type: 'string' }");
+      save('change', authPath, `const = 1;\n${updatedAuth}`);
+      await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(3));
+      expect(logError.mock.lastCall?.[0]).toContain('auth.ts:1:7');
+      expect(schema()).toBe(lastGoodSchema);
+
+      save('change', authPath, updatedAuth);
+      await vi.waitFor(() => expect(schema()).toContain('"profile"'));
     } finally {
       await server.close();
     }

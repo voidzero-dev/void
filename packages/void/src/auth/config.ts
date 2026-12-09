@@ -6,18 +6,19 @@ import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
 import type { VoidAuthConfig } from '../runtime/auth/index.ts';
 import { asAstProgram } from '../shared/ast.ts';
-import type { AstNode, AstProgram } from '../shared/ast.ts';
+import type { AstNode } from '../shared/ast.ts';
 
 function isVoidAuthConfigSource(code: string, filename: string): boolean {
   if (!code.includes('void/auth')) {
     return false;
   }
-  let program: AstProgram;
-  try {
-    program = asAstProgram(parseSync(filename, code).program);
-  } catch {
-    return false;
+  const parsed = parseSync(filename, code);
+  // Hand a file that doesn't parse but still imports `void/auth` to the loader, which
+  // reports the error, instead of falling back to the default auth config.
+  if (parsed.errors.length > 0) {
+    return /^\s*(?:import|export)\b[^;]*?\bfrom\s*['"]void\/auth['"]/m.test(code);
   }
+  const program = asAstProgram(parsed.program);
   return (program.body ?? []).some((node: AstNode) => {
     if (
       node.type !== 'ImportDeclaration' &&
