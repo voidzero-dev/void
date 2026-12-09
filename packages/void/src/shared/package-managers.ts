@@ -37,6 +37,8 @@ export type PackageManagerDefinition = {
   runScript: (script: string) => string;
   /** The command that runs the project's installed `void` CLI. */
   voidRunner: string;
+  /** Whether Vite+ can run it, so that `vp install` installs a project that uses Vite+. */
+  vitePlusInstall: boolean;
   /** Install arguments after `void init` changed the manifest: the lockfile must update. */
   initInstallArgs: ReadonlyArray<string>;
   /** The lockfile-respecting install a CI job runs. */
@@ -65,6 +67,7 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     readsOtherLockfiles: true,
     runScript: (script) => `aube run ${script}`,
     voidRunner: 'aube exec void',
+    vitePlusInstall: false,
     // Like pnpm, aube freezes the lockfile by default when it detects a CI host.
     initInstallArgs: ['install', '--no-frozen-lockfile'],
     ciInstall: 'aube ci',
@@ -77,6 +80,7 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     workspaceFile: 'pnpm-workspace.yaml',
     runScript: (script) => `pnpm ${script}`,
     voidRunner: 'pnpm exec void',
+    vitePlusInstall: true,
     // pnpm freezes the lockfile by default when it detects a CI host.
     initInstallArgs: ['install', '--no-frozen-lockfile'],
     ciInstall: 'pnpm install --frozen-lockfile',
@@ -97,6 +101,7 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     lockfiles: ['yarn.lock'],
     runScript: (script) => `yarn ${script}`,
     voidRunner: 'yarn void',
+    vitePlusInstall: true,
     initInstallArgs: ['install'],
     ciInstall: 'yarn install --immutable',
     setupNodeCache: 'yarn',
@@ -109,6 +114,7 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     lockfiles: ['bun.lock', 'bun.lockb'],
     runScript: (script) => `bun run ${script}`,
     voidRunner: 'bunx void',
+    vitePlusInstall: true,
     initInstallArgs: ['install'],
     ciInstall: 'bun install --frozen-lockfile',
     setupAction: 'oven-sh/setup-bun@v2',
@@ -118,6 +124,7 @@ export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> 
     lockfiles: ['package-lock.json', 'npm-shrinkwrap.json'],
     runScript: (script) => `npm run ${script}`,
     voidRunner: 'npx void',
+    vitePlusInstall: true,
     initInstallArgs: ['install'],
     ciInstall: 'npm ci',
     setupNodeCache: 'npm',
