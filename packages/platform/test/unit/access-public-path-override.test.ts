@@ -5,6 +5,7 @@ import {
   isAccessPublicPathOverridesPreviewEnabled,
   parsePlatformAppAccessSetup,
   platformHealthPublicDestination,
+  platformInstallerHealthAccessAppName,
   sameAccessPublicDestinations,
   verifyExternalHealthPublicPathOverride,
 } from '../../src/index.ts';
@@ -238,6 +239,27 @@ describe('access public path overrides', () => {
     expect(instructions).toContain('void-platform-health.apps.example.com');
     expect(instructions).toContain('Keep account-wide Default-Deny enabled');
     expect(instructions).not.toContain('Bypass');
+  });
+
+  it('derives deterministic installer health Access app names bound to installationId, ownershipNonce, and destination', async () => {
+    const first = await platformInstallerHealthAccessAppName({
+      installationId: 'team-installation',
+      ownershipNonce: 'a'.repeat(43),
+      destination: 'void-platform-health.apps.example.com/health',
+    });
+    const same = await platformInstallerHealthAccessAppName({
+      installationId: 'team-installation',
+      ownershipNonce: 'a'.repeat(43),
+      destination: 'void-platform-health.apps.example.com/health',
+    });
+    const differentNonce = await platformInstallerHealthAccessAppName({
+      installationId: 'team-installation',
+      ownershipNonce: 'b'.repeat(43),
+      destination: 'void-platform-health.apps.example.com/health',
+    });
+    expect(first).toBe(same);
+    expect(first).toMatch(/^void-team-installation-health-dispatch-[0-9a-f]{12}-[0-9a-f]{16}$/);
+    expect(first).not.toBe(differentNonce);
   });
 
   it('validates protectedProjectsOnly and healthAccessMode on PlatformAppAccessSetup', () => {

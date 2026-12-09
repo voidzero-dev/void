@@ -1,3 +1,7 @@
+import {
+  createPlatformResourceOwnershipMarker,
+  platformInstallerHealthAccessAppName,
+} from '@void/platform';
 import { eq, isNull } from 'drizzle-orm';
 import {
   afterAll,
@@ -1257,6 +1261,109 @@ describe('project Zero Trust reconciliation', () => {
         uri: 'void-platform-health.apps.example.com',
         overrides: [{ behavior: 'public', path_pattern: '/health' }],
       });
+    });
+
+    it('retires CLI-owned legacy health Bypass apps proven by PLATFORM_OWNERSHIP_MARKER during override migration while preserving them on disable', async () => {
+      const cloudflare = accessApi();
+      const ownershipNonce = 'n'.repeat(43);
+      const destination = 'void-platform-health.apps.example.com/health';
+      const cliHealthAppName = await platformInstallerHealthAccessAppName({
+        installationId: 'installation-test',
+        ownershipNonce,
+        destination,
+      });
+      const marker = JSON.stringify(
+        createPlatformResourceOwnershipMarker({
+          accountId: env.CF_ACCOUNT_ID,
+          installationId: 'installation-test',
+          ownershipNonce,
+          resourceId: 'void-test-api',
+          resourceKey: 'api-worker',
+          resourceKind: 'worker',
+          resourceName: 'void-test-api',
+        }),
+      );
+      const bindingsWithMarker = {
+        ...platformBindings(),
+        PLATFORM_OWNERSHIP_MARKER: marker,
+        PLATFORM_HEALTH_PROBE_TOKEN: 'probe-secret',
+      } as unknown as ApiEnv['Bindings'];
+
+      // Pre-seed the CLI-created legacy health Bypass app before initial Zero Trust configure.
+      cloudflare.applications.set('cli-legacy-health', {
+        id: 'cli-legacy-health',
+        aud: 'aud-cli-legacy-health',
+        name: cliHealthAppName,
+        type: 'self_hosted',
+        domain: destination,
+        destinations: [{ type: 'public', uri: destination }],
+        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      });
+      const probeUrls: Array<string> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const url = input.toString();
+          if (url === 'https://void-platform-health.apps.example.com/health') {
+            probeUrls.push(url);
+            return Response.json({ ok: true, installationId: 'installation-test' });
+          }
+          return cloudflare.fetcher(input, init);
+        }),
+      );
+
+      // Legacy configure adopts reference to the CLI-created health Bypass app.
+      await configurePlatformZeroTrust(bindingsWithMarker, env.db, {
+        ...PROTECTED_CONFIGURATION,
+        existingProjects: 'protected',
+      });
+      const legacySaved = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(legacySaved.healthApplication?.id).toBe('cli-legacy-health');
+      expect(legacySaved.healthApplication?.name).toBe(cliHealthAppName);
+
+      // Disabling legacy Zero Trust still leaves the CLI-owned health app intact
+      // so Default-Deny health probes keep working after project Access ends.
+      await disablePlatformZeroTrust(bindingsWithMarker, env.db);
+      expect(cloudflare.applications.has('cli-legacy-health')).toBe(true);
+
+      // Re-configure in legacy mode, then simulate a lingering CLI-owned Bypass app
+      // after switching to override mode: status --check reports reconcilable drift
+      // (NOT a manual operator-owned warning).
+      await configurePlatformZeroTrust(bindingsWithMarker, env.db, {
+        ...PROTECTED_CONFIGURATION,
+        existingProjects: 'protected',
+      });
+      const beforeMigrate = (await readZeroTrustConfigurationStrict(env.db))!;
+      await writeZeroTrustConfiguration(env.db, {
+        ...beforeMigrate,
+        revision: beforeMigrate.revision + 1,
+        healthAccessMode: 'public-path-override',
+      });
+      const driftedStatus = await zeroTrustStatus(bindingsWithMarker, env.db, { check: true });
+      expect(driftedStatus.live?.drifted).toBe(true);
+      expect(driftedStatus.live?.legacyHealthBypassWarning).toBeUndefined();
+
+      // Reconciling in override mode retires the CLI-owned Bypass app immediately,
+      // re-probes /health, and leaves status --check clean with no warning.
+      await writeZeroTrustConfiguration(env.db, {
+        ...beforeMigrate,
+        revision: beforeMigrate.revision + 2,
+      });
+      const migrated = await reconcilePlatformZeroTrust(bindingsWithMarker, env.db, {
+        healthAccessMode: 'public-path-override',
+      });
+      expect(migrated).toMatchObject({
+        enabled: true,
+        status: 'ready',
+        healthAccessMode: 'public-path-override',
+      });
+      expect(cloudflare.applications.has('cli-legacy-health')).toBe(false);
+      expect(probeUrls).toEqual(['https://void-platform-health.apps.example.com/health']);
+      const afterMigrate = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(afterMigrate.healthApplication).toBeNull();
+      const cleanStatus = await zeroTrustStatus(bindingsWithMarker, env.db, { check: true });
+      expect(cleanStatus.live?.drifted).toBe(false);
+      expect(cleanStatus.live?.legacyHealthBypassWarning).toBeUndefined();
     });
   });
 

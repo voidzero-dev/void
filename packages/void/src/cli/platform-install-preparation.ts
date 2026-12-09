@@ -10,6 +10,7 @@ import type { PlatformDeploymentManifest } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import {
   ensurePlatformAccessHealthChecks,
+  hasRecordedLegacyDispatchHealthApps,
   verifyPlatformAccessHealthChecks,
 } from './platform-access-health.ts';
 import { verifyInstalledPlatformAccessProtection } from './platform-access-preflight.ts';
@@ -370,7 +371,11 @@ export async function prepareInstallationAuthentication(
     state.plan.deployment.authentication.accessProtection ||
     (appAccessSetupRequired &&
       state.secrets.appAccessSetupJson &&
-      (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true)
+      (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true) ||
+    // Installations without `--access-protection` may still record a CLI-owned
+    // legacy dispatch `/health` Bypass app (including pre-init crash orphans);
+    // run reconciliation so it is retired or pruned after switching to overrides.
+    hasRecordedLegacyDispatchHealthApps(state.secrets.accessHealthProvisioningJson)
   ) {
     dependencies.onProgress?.('Preparing Access for authenticated platform health checks');
     const serverZeroTrust = (await releaseDatabaseLock.readProjectZeroTrust?.()) ?? null;

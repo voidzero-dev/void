@@ -1,11 +1,14 @@
 import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
+  platformInstallerHealthAccessAppName,
   recordInstallationStep,
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { log } from '../../src/cli/interactive-prompts.ts';
 import {
   ensurePlatformAccessHealthChecks,
+  hasRecordedLegacyDispatchHealthApps,
   platformAccessHealthTargets,
 } from '../../src/cli/platform-access-health.ts';
 import {
@@ -563,6 +566,126 @@ describe('protected platform health checks', () => {
           serverZeroTrust: { active: true, healthAccessMode: 'public-path-override' },
         }),
       ).rejects.toThrow(/require a Project Zero Trust parent application/);
+    });
+
+    it('retires recorded CLI legacy Bypass apps (including pending crash orphans) without --access-protection and warns gracefully on 403', async () => {
+      const { env, input } = fixture(false, { defaultDeny: true });
+      const deployment = createPlatformDeploymentManifest({
+        ...input.plan.deployment,
+        appAccess: 'custom',
+        authentication: { providers: ['github'] },
+      });
+      const completedAt = new Date().toISOString();
+      const manifest = recordInstallationStep(
+        { ...input.manifest, deployment },
+        { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+        completedAt,
+      );
+      const { key, destination } = platformAccessHealthTargets(input.plan)[0];
+      const cliAppName = await platformInstallerHealthAccessAppName({
+        installationId: manifest.id,
+        ownershipNonce: manifest.ownershipNonce,
+        destination,
+      });
+      // Seed the verified parent override app and a crashed `pending: true` legacy Bypass app
+      // (no saved `id` in recovery checkpoint) on an install without `accessSetupSpecJson`.
+      env.apps.set('zt-parent', {
+        id: 'zt-parent',
+        name: 'void-team-projects',
+        type: 'self_hosted',
+        domain: '*.apps.example.com',
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com' },
+          {
+            type: 'public',
+            uri: 'void-platform-health.apps.example.com',
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ],
+        policies: [{ id: 'employees', precedence: 1 }],
+      });
+      env.apps.set('orphan-legacy-health', {
+        id: 'orphan-legacy-health',
+        name: cliAppName,
+        type: 'self_hosted',
+        domain: destination,
+        destinations: [{ type: 'public', uri: destination }],
+        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      });
+      const nonce = (await import('node:crypto'))
+        .createHash('sha256')
+        .update(`void-access-health:${manifest.ownershipNonce}`)
+        .digest('hex')
+        .slice(0, 32);
+      const checkpoint: Record<string, string> = {
+        accessHealthProvisioningJson: JSON.stringify({
+          version: 1,
+          accountId: 'account',
+          installationId: manifest.id,
+          nonce,
+          resources: {
+            [key]: { name: cliAppName, fingerprint: 'fp', pending: true },
+          },
+        }),
+      };
+      expect(hasRecordedLegacyDispatchHealthApps(checkpoint.accessHealthProvisioningJson)).toBe(
+        true,
+      );
+
+      // In legacy mode (override not active), retirement-only must leave the Bypass app untouched.
+      await ensurePlatformAccessHealthChecks({
+        ...input,
+        plan: { ...input.plan, deployment },
+        manifest,
+        checkpoint,
+        save: (encoded) => {
+          checkpoint.accessHealthProvisioningJson = encoded;
+        },
+        serverZeroTrust: { active: true, healthAccessMode: null },
+      });
+      expect(env.apps.has('orphan-legacy-health')).toBe(true);
+
+      // In override mode without Access credentials (403), warn gracefully instead of blocking upgrade.
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+      await ensurePlatformAccessHealthChecks({
+        ...input,
+        plan: { ...input.plan, deployment },
+        manifest,
+        checkpoint,
+        client: {
+          request: async () => {
+            throw new PlatformCloudflareApiError('Forbidden', 403);
+          },
+        },
+        save: (encoded) => {
+          checkpoint.accessHealthProvisioningJson = encoded;
+        },
+        serverZeroTrust: { active: true, healthAccessMode: 'public-path-override' },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(cliAppName));
+      expect(env.apps.has('orphan-legacy-health')).toBe(true);
+
+      // With valid Access authority, recover the `pending: true` app by name, delete it, prune
+      // the checkpoint entry, and re-probe `/health`.
+      const probed: Array<string> = [];
+      await ensurePlatformAccessHealthChecks({
+        ...input,
+        plan: { ...input.plan, deployment },
+        manifest,
+        checkpoint,
+        save: (encoded) => {
+          checkpoint.accessHealthProvisioningJson = encoded;
+        },
+        serverZeroTrust: { active: true, healthAccessMode: 'public-path-override' },
+        probeHealth: async (hostname) => {
+          probed.push(hostname);
+        },
+      });
+      expect(env.apps.has('orphan-legacy-health')).toBe(false);
+      expect(probed).toEqual(['void-platform-health.apps.example.com']);
+      expect(hasRecordedLegacyDispatchHealthApps(checkpoint.accessHealthProvisioningJson)).toBe(
+        false,
+      );
     });
   });
 });

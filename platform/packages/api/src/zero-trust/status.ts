@@ -13,7 +13,11 @@ import {
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration } from './configuration.ts';
-import { clientForConfiguration, projectZeroTrustState } from './state.ts';
+import {
+  clientForConfiguration,
+  isInstallerOwnedHealthApplication,
+  projectZeroTrustState,
+} from './state.ts';
 
 /**
  * Installation status from saved state. `check` also asks Cloudflare whether
@@ -107,15 +111,21 @@ export async function zeroTrustStatus(
       );
       live = { ...inspected, defaultDeny: selection.defaultDeny };
       if (overrideMode) {
-        // A Void-owned legacy Bypass app still lingering after switching to public path overrides is drift.
-        if (
-          configuration.healthApplication &&
-          configuration.healthApplication.name === configuration.healthApplicationName
-        ) {
+        // A Void-owned legacy Bypass app (server- or CLI-owned) still lingering after
+        // switching to public path overrides is reconcilable drift, whereas a truly
+        // operator-owned Bypass app surfaces a manual review warning.
+        const lingeringOwnedHealthApp =
+          configuration.healthApplication !== null &&
+          (configuration.healthApplication.name === configuration.healthApplicationName ||
+            (await isInstallerOwnedHealthApplication(
+              env,
+              configuration.accountId,
+              configuration.healthApplication,
+            )));
+        if (lingeringOwnedHealthApp) {
           live = { ...live, drifted: true };
         } else if (
           configuration.healthApplication &&
-          configuration.healthApplication.name !== configuration.healthApplicationName &&
           (await client.applicationExists(configuration.healthApplication.id))
         ) {
           live = {

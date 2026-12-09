@@ -50,6 +50,7 @@ import {
   clientForConfiguration,
   getProjectZeroTrustState,
   initialProjectProtection,
+  isInstallerOwnedHealthApplication,
   putProjectState,
   sameConfiguration,
   updateProjectState,
@@ -557,10 +558,22 @@ export async function runConfigureOperation(
             let nextHealthApplication = configuration.healthApplication;
             let nextHealthApplicationName = configuration.healthApplicationName;
             const existingHealthApplication = configuration.healthApplication;
-            if (
-              existingHealthApplication &&
-              existingHealthApplication.name !== configuration.healthApplicationName
-            ) {
+            // Distinguish CLI-created legacy health Bypass apps (proven via
+            // PLATFORM_OWNERSHIP_MARKER) from truly operator-owned apps. The
+            // former can be retired safely once the parent `/health` override
+            // is verified; the latter must never be modified or deleted.
+            const ownedByServer =
+              !existingHealthApplication ||
+              existingHealthApplication.name === configuration.healthApplicationName;
+            const ownedByInstaller =
+              existingHealthApplication !== null &&
+              !ownedByServer &&
+              (await isInstallerOwnedHealthApplication(
+                env,
+                configuration.accountId,
+                existingHealthApplication,
+              ));
+            if (existingHealthApplication && !ownedByServer && !ownedByInstaller) {
               // Never modify or delete an operator-owned legacy Bypass application.
               const stillPresent = await client.applicationExists(existingHealthApplication.id);
               if (!stillPresent) {
@@ -568,10 +581,19 @@ export async function runConfigureOperation(
                 nextHealthApplicationName = null;
               }
             } else if (existingHealthApplication || configuration.healthApplicationName) {
-              const deletedLiveLegacy = await client.deleteApplication(
-                existingHealthApplication?.id,
-                configuration.healthApplicationName,
-              );
+              // When retiring a CLI-owned app, pass its verified CLI name to
+              // `deleteApplication` (whose ownership check compares live name),
+              // and also clean up any lingering server-named health app.
+              const deletedLiveLegacy = ownedByInstaller
+                ? (await client.deleteApplication(
+                    existingHealthApplication.id,
+                    existingHealthApplication.name,
+                  )) ||
+                  (await client.deleteApplication(undefined, configuration.healthApplicationName))
+                : await client.deleteApplication(
+                    existingHealthApplication?.id,
+                    configuration.healthApplicationName,
+                  );
               const retiringLiveLegacy = existingHealthApplication !== null || deletedLiveLegacy;
               nextHealthApplication = null;
               nextHealthApplicationName = null;

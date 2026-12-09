@@ -11,6 +11,7 @@ export {
   parseAccessDestinationOverrides,
   platformHealthPublicDestination,
   platformHealthPublicPathOverride,
+  platformInstallerHealthAccessAppName,
   sameAccessPublicDestinations,
   verifyExternalHealthPublicPathOverride,
   type AccessPublicDestination,

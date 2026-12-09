@@ -165,6 +165,8 @@ export type ApiEnv = Env & {
     PLATFORM_BOOTSTRAP_GITHUB_ID?: string;
     PLATFORM_HEALTH_PROBE_TOKEN?: string;
     PLATFORM_INSTALLATION_ID?: string;
+    /** JSON-encoded PlatformResourceOwnershipMarker bound to installed platform Workers. */
+    PLATFORM_OWNERSHIP_MARKER?: string;
     PLATFORM_TRAFFIC_STATE?: string;
     PLATFORM_VERSION?: string;
     PLATFORM_CAPABILITIES?: string;

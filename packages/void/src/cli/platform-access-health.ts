@@ -4,9 +4,11 @@ import {
   isAccessPublicPathOverridesPreviewEnabled,
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   parsePlatformAppAccessSetup,
+  platformInstallerHealthAccessAppName,
   verifyExternalHealthPublicPathOverride,
 } from '@void/platform';
 import type { PlatformAccessHealthMode, PlatformInstallationManifest } from '@void/platform';
+import { log } from './interactive-prompts.ts';
 import {
   PlatformAccessClient,
   platformAccessCreateRejected,
@@ -129,6 +131,46 @@ export function verifyPlatformAccessHealthChecks(input: AccessHealthInput): Prom
   return reconcilePlatformAccessHealthChecks(input);
 }
 
+/**
+ * Returns true when encrypted installer recovery still records at least one
+ * CLI-owned legacy dispatch `/health` Bypass application. Used so upgrades and
+ * repairs on installations without `--access-protection` can still sweep crash
+ * orphans or prune checkpoint entries after migrating to public path overrides.
+ */
+export function hasRecordedLegacyDispatchHealthApps(encoded?: string): boolean {
+  if (!encoded) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(encoded) as { resources?: unknown } | null;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.resources ||
+      typeof parsed.resources !== 'object' ||
+      Array.isArray(parsed.resources)
+    ) {
+      return false;
+    }
+    return Object.entries(
+      parsed.resources as Record<string, { adopted?: unknown } | undefined>,
+    ).some(([key, entry]) => key.startsWith('health-dispatch-') && !!entry && !entry.adopted);
+  } catch {
+    return false;
+  }
+}
+
+function warnLegacyHealthRetirementUnavailable(state: PlatformAccessCheckpoint): void {
+  const names = Object.entries(state.resources)
+    .filter(([key, entry]) => key.startsWith('health-dispatch-') && !entry.adopted)
+    .map(([, entry]) => entry.name);
+  const listed = names.length > 0 ? ` (${names.join(', ')})` : '';
+  log.warn(
+    `Could not check or retire CLI-recorded legacy Access health Bypass app${listed} without Access API credentials. ` +
+      'Run with VOID_PLATFORM_APP_ACCESS_TOKEN set or remove any lingering Bypass app manually in Cloudflare Zero Trust.',
+  );
+}
+
 /** Keep the same path-only exception used by project Zero Trust available during bootstrap. */
 export function ensurePlatformAccessHealthChecks(
   input: AccessHealthInput & { save: (encoded: string) => void },
@@ -150,30 +192,49 @@ async function reconcilePlatformAccessHealthChecks(
   if (appAccess && appAccess.accountId !== input.plan.account.id) {
     throw new Error('platform: App access recovery belongs to another Cloudflare account.');
   }
-  if (!input.plan.deployment.authentication.accessProtection && !appAccess?.managed) {
+  const hasLegacyDispatchRecords = hasRecordedLegacyDispatchHealthApps(
+    input.checkpoint.accessHealthProvisioningJson,
+  );
+  // When `--access-protection` is off and initial app-access setup already
+  // finished, we only enter here to sweep lingering CLI-recorded legacy Bypass
+  // apps (e.g. crash-before-init `pending: true` orphans) after cutover to
+  // public path overrides.
+  const retirementOnly =
+    !input.plan.deployment.authentication.accessProtection && !appAccess?.managed;
+  if (retirementOnly && !hasLegacyDispatchRecords) {
     return;
   }
-  const spec = appAccess?.managed
-    ? { mode: 'create' as const, accountId: input.plan.account.id }
-    : parsePlatformAccessSetupSpec(JSON.parse(input.checkpoint.accessSetupSpecJson || 'null'));
+  const serverOverrideMode = input.serverZeroTrust?.healthAccessMode === 'public-path-override';
+  const previewPublicPathOverrides =
+    input.previewPublicPathOverrides ??
+    (isAccessPublicPathOverridesPreviewEnabled(process.env) ||
+      appAccess?.healthAccessMode === 'public-path-override' ||
+      serverOverrideMode);
+  if (retirementOnly && !previewPublicPathOverrides) {
+    return;
+  }
   const accountId = input.plan.account.id;
+  const spec =
+    appAccess?.managed || retirementOnly
+      ? { mode: 'create' as const, accountId }
+      : parsePlatformAccessSetupSpec(JSON.parse(input.checkpoint.accessSetupSpecJson || 'null'));
   const identityAccountId = spec.accountId ?? accountId;
+  // Never reuse `appAccessSetupJson.apiToken` after `app-access-initialized:v1`:
+  // the server owns ongoing app access credentials and may have rotated them.
   const token = appAccess?.managed
     ? appAccess.apiToken
-    : identityAccountId === accountId
-      ? process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN || input.checkpoint.accessManagementToken
-      : undefined;
+    : retirementOnly
+      ? process.env.VOID_PLATFORM_APP_ACCESS_TOKEN ||
+        process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN ||
+        input.checkpoint.accessManagementToken
+      : identityAccountId === accountId
+        ? process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN || input.checkpoint.accessManagementToken
+        : undefined;
   const accessClient = token
     ? new PlatformCloudflareClient(token, { apiBase: input.client.apiBaseUrl })
     : input.client.request
       ? { request: input.client.request.bind(input.client) }
       : undefined;
-  if (!accessClient) {
-    throw new Error(
-      'platform: Access management is required to configure the reserved health endpoints.',
-    );
-  }
-  const access = new PlatformAccessClient(accessClient, accountId);
   const nonce = createHash('sha256')
     .update(`void-access-health:${input.manifest.ownershipNonce}`)
     .digest('hex')
@@ -195,14 +256,33 @@ async function reconcilePlatformAccessHealthChecks(
   ) {
     throw new Error('platform: Access health recovery data belongs to a different installation.');
   }
+  if (!accessClient) {
+    if (retirementOnly) {
+      warnLegacyHealthRetirementUnavailable(state);
+      return;
+    }
+    throw new Error(
+      'platform: Access management is required to configure the reserved health endpoints.',
+    );
+  }
+  const access = new PlatformAccessClient(accessClient, accountId);
   const save = () => writeCheckpoint?.(JSON.stringify(state));
-  const inventory = await access.list('apps');
-  const serverOverrideMode = input.serverZeroTrust?.healthAccessMode === 'public-path-override';
-  const previewPublicPathOverrides =
-    input.previewPublicPathOverrides ??
-    (isAccessPublicPathOverridesPreviewEnabled(process.env) ||
-      appAccess?.healthAccessMode === 'public-path-override' ||
-      serverOverrideMode);
+  let inventory: Array<Record<string, unknown>>;
+  try {
+    inventory = await access.list('apps');
+  } catch (error) {
+    if (
+      retirementOnly &&
+      error instanceof PlatformCloudflareApiError &&
+      (error.status === 401 || error.status === 403)
+    ) {
+      // Do not block an unrelated upgrade/repair when the saved CLI setup token
+      // was rotated on Cloudflare and no Access-scoped replacement was supplied.
+      warnLegacyHealthRetirementUnavailable(state);
+      return;
+    }
+    throw error;
+  }
   if (previewPublicPathOverrides) {
     let defaultDeny: boolean | undefined;
     let defaultDenyChecked = false;
@@ -220,10 +300,23 @@ async function reconcilePlatformAccessHealthChecks(
         if (typeof candidate.id !== 'string' || !candidate.id) {
           continue;
         }
-        const full = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as Record<
-          string,
-          unknown
-        >;
+        let full: Record<string, unknown>;
+        try {
+          full = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as Record<
+            string,
+            unknown
+          >;
+        } catch (error) {
+          if (
+            retirementOnly &&
+            error instanceof PlatformCloudflareApiError &&
+            (error.status === 401 || error.status === 403)
+          ) {
+            warnLegacyHealthRetirementUnavailable(state);
+            return;
+          }
+          throw error;
+        }
         let defect: string | null;
         try {
           defect = verifyExternalHealthPublicPathOverride(full, healthHostname);
@@ -240,18 +333,44 @@ async function reconcilePlatformAccessHealthChecks(
         if (writeCheckpoint) {
           let retiredAnyLiveLegacy = false;
           for (const [resourceKey, recorded] of Object.entries(state.resources)) {
-            if (!resourceKey.startsWith('health-dispatch-') || recorded.adopted || !recorded.id) {
+            if (!resourceKey.startsWith('health-dispatch-') || recorded.adopted) {
+              continue;
+            }
+            // Recover crashed `pending: true` creations that never saved an ID by
+            // matching their deterministic installation-scoped name in inventory.
+            let resolvedId = recorded.id;
+            if (!resolvedId) {
+              const matches = inventory.filter(
+                (app) => app.name === recorded.name && typeof app.id === 'string' && app.id,
+              );
+              if (matches.length > 1) {
+                throw new Error(
+                  'platform: Multiple legacy Access health applications match this installation identity. Inspect Cloudflare before resuming.',
+                );
+              }
+              resolvedId = typeof matches[0]?.id === 'string' ? matches[0].id : undefined;
+            }
+            if (!resolvedId) {
+              delete state.resources[resourceKey];
+              save();
               continue;
             }
             let live: Record<string, unknown> | null;
             try {
-              live = (await access.get(`apps/${encodeURIComponent(recorded.id)}`)) as Record<
+              live = (await access.get(`apps/${encodeURIComponent(resolvedId)}`)) as Record<
                 string,
                 unknown
               >;
             } catch (error) {
               if (error instanceof PlatformCloudflareApiError && error.status === 404) {
                 live = null;
+              } else if (
+                retirementOnly &&
+                error instanceof PlatformCloudflareApiError &&
+                (error.status === 401 || error.status === 403)
+              ) {
+                warnLegacyHealthRetirementUnavailable(state);
+                return;
               } else {
                 throw error;
               }
@@ -262,7 +381,19 @@ async function reconcilePlatformAccessHealthChecks(
               );
             }
             if (live) {
-              await access.delete(`apps/${encodeURIComponent(recorded.id)}`);
+              try {
+                await access.delete(`apps/${encodeURIComponent(resolvedId)}`);
+              } catch (error) {
+                if (
+                  retirementOnly &&
+                  error instanceof PlatformCloudflareApiError &&
+                  (error.status === 401 || error.status === 403)
+                ) {
+                  warnLegacyHealthRetirementUnavailable(state);
+                  return;
+                }
+                throw error;
+              }
               retiredAnyLiveLegacy = true;
             }
             delete state.resources[resourceKey];
@@ -272,6 +403,11 @@ async function reconcilePlatformAccessHealthChecks(
             await input.probeHealth(healthHostname);
           }
         }
+        continue;
+      }
+      if (retirementOnly) {
+        // Never retire a legacy Bypass app or fail an unrelated upgrade/repair
+        // when no verified public path override is live on Cloudflare yet.
         continue;
       }
       if (appAccess?.managed) {
@@ -357,7 +493,11 @@ async function reconcilePlatformAccessHealthChecks(
     };
     const fingerprint = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
     let recorded = state.resources[key];
-    const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
+    const name = await platformInstallerHealthAccessAppName({
+      installationId: input.manifest.id,
+      ownershipNonce: input.manifest.ownershipNonce,
+      destination,
+    });
     if (
       recorded &&
       (recorded.name !== name || recorded.fingerprint !== fingerprint || recorded.adopted)

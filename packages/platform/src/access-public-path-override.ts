@@ -241,3 +241,29 @@ export function formatManualPublicPathOverrideInstructions(
     'Keep account-wide Default-Deny enabled; Void’s private probe token still protects this endpoint.',
   ].join('\n');
 }
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Computes the deterministic Cloudflare Access application name created by the
+ * CLI installer for legacy dispatch `/health` Bypass exceptions.
+ *
+ * Shared by the CLI (`platform-access-health.ts`) and API (`zero-trust/state.ts`)
+ * so the API can verify ownership via `PLATFORM_OWNERSHIP_MARKER` and retire
+ * CLI-owned legacy Bypass apps during public path override migration.
+ */
+export async function platformInstallerHealthAccessAppName(
+  input: Readonly<{
+    installationId: string;
+    ownershipNonce: string;
+    destination: string;
+  }>,
+): Promise<string> {
+  const destinationHash = (await sha256Hex(input.destination)).slice(0, 12);
+  const key = `health-dispatch-${destinationHash}`;
+  const nonce = (await sha256Hex(`void-access-health:${input.ownershipNonce}`)).slice(0, 32);
+  return `void-${input.installationId}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
+}

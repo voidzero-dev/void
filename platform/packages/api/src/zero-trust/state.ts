@@ -1,4 +1,9 @@
-import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
+import {
+  parsePlatformResourceOwnershipMarker,
+  platformInstallerHealthAccessAppName,
+  platformProjectHostnames,
+  readPlatformApplication,
+} from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
 import { getDomainsByProjectId } from '../db.ts';
@@ -36,6 +41,48 @@ export async function applicationName(env: ApiEnv['Bindings'], suffix: string): 
   ).join('');
   const nonce = crypto.randomUUID().replaceAll('-', '');
   return `void-${identity}-${fingerprint}-${nonce}-${suffix}`.slice(0, 120);
+}
+
+/**
+ * Returns true when `healthApplication` (whose name differs from the server's
+ * random `healthApplicationName`) was created by this installation's CLI
+ * (`platform-access-health.ts`) rather than manually by an operator.
+ *
+ * Uses `PLATFORM_OWNERSHIP_MARKER` (`installationId` + `ownershipNonce` +
+ * `accountId`) to cryptographically prove ownership before retiring the app
+ * during public path override migration.
+ */
+export async function isInstallerOwnedHealthApplication(
+  env: Pick<ApiEnv['Bindings'], 'PLATFORM_INSTALLATION_ID' | 'PLATFORM_OWNERSHIP_MARKER'>,
+  accountId: string,
+  healthApplication: NonNullable<ZeroTrustConfiguration['healthApplication']>,
+): Promise<boolean> {
+  if (
+    !env.PLATFORM_INSTALLATION_ID ||
+    !env.PLATFORM_OWNERSHIP_MARKER ||
+    healthApplication.destinations.length !== 1
+  ) {
+    return false;
+  }
+  let marker: ReturnType<typeof parsePlatformResourceOwnershipMarker>;
+  try {
+    marker = parsePlatformResourceOwnershipMarker(JSON.parse(env.PLATFORM_OWNERSHIP_MARKER));
+  } catch {
+    return false;
+  }
+  if (marker.installationId !== env.PLATFORM_INSTALLATION_ID || marker.accountId !== accountId) {
+    return false;
+  }
+  const destination = healthApplication.destinations[0];
+  if (!destination) {
+    return false;
+  }
+  const expectedName = await platformInstallerHealthAccessAppName({
+    installationId: marker.installationId,
+    ownershipNonce: marker.ownershipNonce,
+    destination,
+  });
+  return healthApplication.name === expectedName;
 }
 
 export async function clientForConfiguration(
