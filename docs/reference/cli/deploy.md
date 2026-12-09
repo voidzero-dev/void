@@ -147,7 +147,7 @@ Before the first preview:
 - Pin the account with `cloudflare.account_id` (`account_id` in `wrangler.jsonc`) or `CLOUDFLARE_ACCOUNT_ID`.
 - Workers that serve only routes or custom domains need `preview_urls: true`.
 
-Static sites and SPAs get no access to the Worker’s bindings, variables, or secrets. Full-stack apps use shared Preview resources and their own secrets; see [Preview resources and secrets](../../integrations/cloudflare.md#preview-resources-and-secrets). Framework apps and apps using Queues, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
+Static sites and SPAs get no access to the Worker’s bindings, variables, or secrets. Full-stack apps use shared Preview resources and their own secrets; see [Preview resources and secrets](../../integrations/cloudflare.md#preview-resources-and-secrets). Framework apps and apps using Queues, Workflows, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
 
 Use lowercase letters, digits and single hyphens, starting with a letter. `<name>-<worker>` must fit in 63 characters. Name previews after the pull request, such as `pr-64`.
 

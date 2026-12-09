@@ -254,14 +254,34 @@ const mockRestoreCloudflareD1Database =
   >();
 
 // The D1 context still comes from the real config reader; only the Cloudflare calls are fake.
-vi.mock('../../src/cli/cloudflare-operations.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/cli/cloudflare-operations.ts')>()),
-  readCloudflareD1Migrations: (...args: Array<unknown>) => mockReadCloudflareD1Migrations(...args),
-  applyCloudflareD1Migrations: (...args: Array<unknown>) =>
-    mockApplyCloudflareD1Migrations(...args),
-  restoreCloudflareD1Database: (...args: Array<unknown>) =>
-    mockRestoreCloudflareD1Database(...args),
-}));
+vi.mock('../../src/cli/cloudflare-operations.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/cli/cloudflare-operations.ts')>();
+  return {
+    ...actual,
+    resolveCloudflarePreviewD1Context: (
+      root: string,
+      binding: string,
+      databaseName: (workerName: string) => string,
+    ) =>
+      actual.resolveCloudflarePreviewD1Context(root, binding, databaseName, (operation) => ({
+        status: 0,
+        data: {
+          uuid: '00000000-0000-4000-8000-000000000001',
+          name: operation.type === 'd1.info' ? operation.name : '',
+        },
+        stdout: '',
+        stderr: '',
+        signal: null,
+        error: null,
+      })),
+    readCloudflareD1Migrations: (...args: Array<unknown>) =>
+      mockReadCloudflareD1Migrations(...args),
+    applyCloudflareD1Migrations: (...args: Array<unknown>) =>
+      mockApplyCloudflareD1Migrations(...args),
+    restoreCloudflareD1Database: (...args: Array<unknown>) =>
+      mockRestoreCloudflareD1Database(...args),
+  };
+});
 
 describe('void db migrate', () => {
   let runDbCommand: typeof import('../../src/cli/db.ts').runDbCommand;
@@ -795,7 +815,8 @@ describe('void db restore', () => {
 
     await expect(
       runDbCommand(root, { action: 'restore', target: { bookmark }, preview: true, yes: true }),
-    ).rejects.toThrow('has no worker name');
+    ).rejects.toThrow('process.exit:1');
+    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('has no worker name'));
     expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
   });
 

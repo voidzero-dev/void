@@ -205,9 +205,11 @@ export async function prepareCloudflareDeploySource(
       ? 'Sandbox'
       : facts.analysis.queues.length > 0
         ? 'Queues'
-        : facts.desired.hyperdrive
-          ? `${dialect === 'mysql' ? 'MySQL' : 'PostgreSQL'} databases`
-          : undefined;
+        : facts.analysis.workflows.length > 0
+          ? 'Workflows'
+          : facts.desired.hyperdrive
+            ? `${dialect === 'mysql' ? 'MySQL' : 'PostgreSQL'} databases`
+            : undefined;
     if (unsupported) {
       log.error(`deploy: Previews do not support ${unsupported} yet.`);
       return null;

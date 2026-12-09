@@ -5586,6 +5586,27 @@ describe('runCloudflareDeploy — full-stack previews', () => {
     }
   });
 
+  it('rejects inferred Workflows, which would run in production, before provisioning', async () => {
+    const root = d1Project(PROVISIONED_D1, {
+      'workflows/notify.ts':
+        "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+    });
+    const { deps, desired, wranglerArgs } = previewHarness();
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(error.mock.calls.flat().join('\n')).toContain(
+        'Previews do not support Workflows yet.',
+      );
+    } finally {
+      error.mockRestore();
+    }
+    expect(desired).toEqual([]);
+    expect(wranglerArgs.some((args) => args[0] === 'previews')).toBe(false);
+  });
+
   it('rejects Sandbox before provisioning Preview resources', async () => {
     const root = sandboxProject();
     const { deps, desired, wranglerArgs } = previewHarness();

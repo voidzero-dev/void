@@ -31,6 +31,7 @@ import { getErrorMessage } from './output.ts';
 import {
   assertNoTransportRedirectInProjectDotenv,
   deleteEnvVarCaseAware,
+  normalizeD1,
   provisionEnv,
   resolvePinnedApiBaseUrl,
 } from './provision.ts';
@@ -256,32 +257,71 @@ export function resolveCloudflareD1Context(
 }
 
 /**
- * The D1 database every Preview shares. The config binds the production database, so
- * Cloudflare resolves the Preview database by name.
+ * The D1 database every Preview shares. The production config binds the production database,
+ * so D1 operations run against a temporary config that binds the Preview database found by
+ * name. `dispose` removes that config.
  */
-export function resolveCloudflarePreviewD1Context(
+export async function resolveCloudflarePreviewD1Context(
   root: string,
   binding: string,
   databaseName: (workerName: string) => string,
   runner?: CloudflareOperationRunner,
-): CloudflareD1Context {
-  const operation = resolveCloudflareOperationContext(root, runner);
-  const config = parseRootWranglerConfig(operation.configPath);
+): Promise<CloudflareD1Context & { dispose: () => void }> {
+  const production = resolveCloudflareOperationContext(root, runner);
+  const config = parseRootWranglerConfig(production.configPath);
   const migrationsTable = readBindingFieldPresence(
     config,
     'd1_databases',
     binding,
     'migrations_table',
   );
+  const name = databaseName(production.workerName);
+  const info = await Promise.resolve(
+    production.runWrangler(
+      { type: 'd1.info', name, configPath: production.configPath },
+      { capture: true },
+    ),
+  );
+  if (info.failure === 'not-found') {
+    throw new Error(
+      `The Preview D1 database ${name} does not exist. Deploy a Preview with \`void deploy --platform cloudflare --preview <name>\` first.`,
+    );
+  }
+  if (info.status !== 0 || info.error) {
+    const detail = info.stderr.trim() || info.stdout.trim() || info.error || 'unknown error';
+    throw new Error(`Could not find the Preview D1 database ${name}: ${detail}`);
+  }
+  const match = normalizeD1(
+    typeof info.data === 'object' && info.data !== null
+      ? Object.fromEntries(Object.entries(info.data))
+      : undefined,
+    name,
+  );
+  if (match.kind !== 'match') {
+    throw new Error(
+      `Cloudflare did not return one database ID for the Preview D1 database ${name}.`,
+    );
+  }
+  const directory = mkdtempSync(join(tmpdir(), 'void-preview-d1-'));
+  const configPath = join(directory, 'wrangler.json');
+  writeFileSync(
+    configPath,
+    `${JSON.stringify({
+      name: production.workerName,
+      account_id: production.accountId,
+      d1_databases: [{ binding, database_name: name, database_id: match.id }],
+    })}\n`,
+  );
   return {
-    operation,
+    operation: { ...production, configPath },
     binding,
-    migrateToken: databaseName(operation.workerName),
+    migrateToken: name,
     migrationsDir: undefined,
     migrationsTable:
       typeof migrationsTable.value === 'string' && migrationsTable.value.length > 0
         ? migrationsTable.value
         : 'd1_migrations',
+    dispose: () => rmSync(directory, { recursive: true, force: true }),
   };
 }
 

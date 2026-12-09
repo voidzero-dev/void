@@ -1745,7 +1745,18 @@ async function runRestore(
   let context;
   if (preview) {
     const { previewD1DatabaseName } = await import('./deploy-resources.ts');
-    context = resolveCloudflarePreviewD1Context(root, binding, previewD1DatabaseName);
+    try {
+      const previewContext = await resolveCloudflarePreviewD1Context(
+        root,
+        binding,
+        previewD1DatabaseName,
+      );
+      process.once('exit', previewContext.dispose);
+      context = previewContext;
+    } catch (error) {
+      log.error(`db: ${getErrorMessage(error)}`);
+      process.exit(1);
+    }
   } else {
     context = resolveCloudflareD1Context(root, binding);
   }

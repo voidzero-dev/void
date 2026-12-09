@@ -252,7 +252,7 @@ Add the same `--dir` and `--spa` flags as your production deploy. Using npm, Yar
 
 Full-stack previews of a Worker share one set of resources, named after the Worker: `<worker>-preview-db`, `<worker>-preview-kv`, `<worker>-preview-isr-cache`, and `<worker>-preview-storage`. Void creates the ones your app uses on the first preview deploy and applies migrations to the preview database. Deleting a preview keeps them.
 
-Previews are served only at their preview URLs, and they run no Cron Triggers, inbound email, or production Tail Workers. Framework apps and apps using Queues, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
+Previews are served only at their preview URLs, and they run no Cron Triggers, inbound email, or production Tail Workers. Framework apps and apps using Queues, Workflows, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
 
 For other resource bindings, add preview resources under `cloudflare.previews`. Other settings there override production values, and a binding entry replaces the production binding with the same name. Service bindings and Durable Objects of other Workers keep calling production unless you replace them:
 
