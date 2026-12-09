@@ -1,5 +1,6 @@
 import { isPlatformAccessIdentityRule } from '@void/platform';
 import type { ManagedAccessApplication } from './configuration.ts';
+import { ZeroTrustUnavailableError } from './errors.ts';
 
 type ObjectValue = Record<string, unknown>;
 
@@ -58,23 +59,62 @@ function destinationList(application: ObjectValue): ReadonlyArray<string> {
   ].filter((value, index, all) => all.indexOf(value) === index);
 }
 
-type AccessApplicationSpec = Readonly<{
+export type AccessApplicationSpec = Readonly<{
   name: string;
   destinations: ReadonlyArray<string>;
+  /** Exact dispatch health hostname whose `/health` path skips Access. */
+  publicHealthHostname?: string;
   allowedIdentityProviderIds?: ReadonlyArray<string>;
   policies: ReadonlyArray<ObjectValue>;
 }>;
 
+const PUBLIC_HEALTH_OVERRIDES = [{ behavior: 'public', path_pattern: '/health' }];
+
+function specDestinations(spec: AccessApplicationSpec): ReadonlyArray<string> {
+  return [
+    ...new Set([
+      ...spec.destinations,
+      ...(spec.publicHealthHostname ? [spec.publicHealthHostname] : []),
+    ]),
+  ];
+}
+
+/**
+ * Compare destinations and their public path overrides. Only the exact health
+ * hostname may carry one, so a widened or stripped override counts as drift.
+ */
 function sameDestinations(
   application: ObjectValue,
   expectedDestinations: ReadonlyArray<string>,
+  publicHealthHostname?: string,
 ): boolean {
   const actual = [...destinationList(application)].sort();
   const expected = [...new Set(expectedDestinations)].sort();
-  return (
-    actual.length === expected.length &&
-    expected.every((destination, index) => destination === actual[index])
-  );
+  if (
+    actual.length !== expected.length ||
+    !expected.every((destination, index) => destination === actual[index])
+  ) {
+    return false;
+  }
+  let healthOverride = false;
+  for (const value of Array.isArray(application.destinations) ? application.destinations : []) {
+    const destination = object(value, 'Access application destination');
+    const overrides = JSON.stringify(
+      (Array.isArray(destination.overrides) ? destination.overrides : []).map((entry) => {
+        const override = object(entry, 'Access destination override');
+        return { behavior: override.behavior, path_pattern: override.path_pattern };
+      }),
+    );
+    if (
+      destination.uri === publicHealthHostname &&
+      overrides === JSON.stringify(PUBLIC_HEALTH_OVERRIDES)
+    ) {
+      healthOverride = true;
+    } else if (overrides !== '[]') {
+      return false;
+    }
+  }
+  return !publicHealthHostname || healthOverride;
 }
 
 function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>): boolean {
@@ -113,7 +153,7 @@ function applicationConfigurationDrift(
     application.name !== spec.name ||
     application.type !== 'self_hosted' ||
     application.session_duration !== '12h' ||
-    !sameDestinations(application, spec.destinations) ||
+    !sameDestinations(application, specDestinations(spec), spec.publicHealthHostname) ||
     idpsDrifted ||
     !samePolicies(application.policies, spec.policies)
   );
@@ -307,7 +347,7 @@ export class ZeroTrustCloudflareClient {
   }
 
   private applicationBody(spec: AccessApplicationSpec) {
-    const destinations = [...new Set(spec.destinations)];
+    const destinations = specDestinations(spec);
     if (destinations.length < 1 || destinations.length > 100) {
       throw new Error('An Access application needs between 1 and 100 destinations.');
     }
@@ -315,7 +355,11 @@ export class ZeroTrustCloudflareClient {
       name: spec.name,
       type: 'self_hosted',
       domain: destinations[0],
-      destinations: destinations.map((uri) => ({ type: 'public', uri })),
+      destinations: destinations.map((uri) =>
+        uri === spec.publicHealthHostname
+          ? { type: 'public', uri, overrides: PUBLIC_HEALTH_OVERRIDES }
+          : { type: 'public', uri },
+      ),
       session_duration: '12h',
       ...(spec.allowedIdentityProviderIds
         ? {
@@ -374,7 +418,7 @@ export class ZeroTrustCloudflareClient {
     spec: AccessApplicationSpec,
   ): ManagedAccessApplication {
     const id = text(application.id, 'application id');
-    const expectedDestinations = [...new Set(spec.destinations)].sort();
+    const expectedDestinations = [...specDestinations(spec)].sort();
     if (applicationConfigurationDrift(application, spec)) {
       throw new Error('Cloudflare Access did not retain the requested application configuration.');
     }
@@ -435,28 +479,56 @@ export class ZeroTrustCloudflareClient {
         );
       }
     }
+    const healthHostname = spec.publicHealthHostname;
+    // A matching application may carry an override added in the dashboard,
+    // which a write could strip on accounts without API support.
+    if (healthHostname && application && !applicationConfigurationDrift(application, spec)) {
+      return this.verifyApplication(application, spec);
+    }
     const body = this.applicationBody(spec);
-    if (application) {
-      const id = text(application.id, 'application id');
-      application = object(
-        await this.request(`apps/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          body: JSON.stringify(body),
-        }),
-        'updated Access application',
-      );
-      if (text(application.id, 'application id') !== id) {
-        throw new Error('Cloudflare returned a different Access application id.');
+    try {
+      if (application) {
+        const id = text(application.id, 'application id');
+        application = object(
+          await this.request(`apps/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(body),
+          }),
+          'updated Access application',
+        );
+        if (text(application.id, 'application id') !== id) {
+          throw new Error('Cloudflare returned a different Access application id.');
+        }
+      } else {
+        application = object(
+          await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
+          'created Access application',
+        );
+        const id = text(application.id, 'application id');
+        if (inventory?.has(id)) {
+          throw new Error('Cloudflare reused an existing Access application id.');
+        }
       }
-    } else {
-      application = object(
-        await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
-        'created Access application',
-      );
-      const id = text(application.id, 'application id');
-      if (inventory?.has(id)) {
-        throw new Error('Cloudflare reused an existing Access application id.');
+    } catch (error) {
+      if (
+        healthHostname &&
+        error instanceof ZeroTrustCloudflareError &&
+        (error.status === 400 || error.status === 422)
+      ) {
+        throw publicHealthOverrideUnavailable(healthHostname, error.message);
       }
+      throw error;
+    }
+    if (healthHostname) {
+      // An accepted write does not prove that Cloudflare kept the override.
+      const saved = await this.application(text(application.id, 'application id'));
+      if (!saved || applicationConfigurationDrift(saved, spec)) {
+        throw publicHealthOverrideUnavailable(
+          healthHostname,
+          'Cloudflare Access did not keep the /health public path override.',
+        );
+      }
+      application = saved;
     }
     return this.verifyApplication(application, spec);
   }
@@ -620,6 +692,12 @@ export class ZeroTrustCloudflareClient {
       }
     }
   }
+}
+
+function publicHealthOverrideUnavailable(hostname: string, detail: string) {
+  return new ZeroTrustUnavailableError(
+    `${detail} Public path overrides may not be available for this Cloudflare account yet. No health check exception was removed. To add the override yourself, edit the Access application, open Destinations → Public path overrides → Manage public paths, add /health for ${hostname}, save the application, and reconcile again.`,
+  );
 }
 
 export function reusablePolicyReferences(policyIds: ReadonlyArray<string>) {

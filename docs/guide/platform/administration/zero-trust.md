@@ -152,13 +152,37 @@ application for each API, proxy, and email gateway hostname of a platform withou
 Access protection. Count them as well. See
 [Default-Deny accounts](../installation/maintenance#default-deny).
 
+#### Public Path Override for Health Checks (Preview)
+
+Instead of a separate health-check exception, Void can add
+`void-platform-health.<your domain>` to the shared application and open only
+`/health` on that hostname with a Cloudflare Access
+[public path override](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/).
+This saves one Access application. To switch an existing installation, run:
+
+```sh
+VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1 void platform zero-trust reconcile
+```
+
+The platform must be upgraded first; otherwise the command stops without making
+changes. Void keeps the health-check exception until Cloudflare has saved the
+override, then deletes the exception it created. An exception created by the
+installer is kept: delete the Access application named `void-<installation>-health-dispatch-…`
+in Cloudflare after the reconcile. Later reconciles keep using the override.
+Set the same variable during `void platform install` to use the override from
+the start.
+
+If Cloudflare rejects the override, add it in the dashboard: open the shared
+application, then **Destinations** → **Public path overrides** → **Manage public
+paths**, add `/health` for the health hostname, and reconcile again.
+
 The number of applications Void needs is:
 
 ```text
 1 + health-check applications + public projects + projects with managed custom domains
 ```
 
-The first application is the shared company policy or the public-app management check. Count a health exception once, including when it is shared with the installer. For example, 40 projects with one health exception, 10 public projects, and 5 projects with managed custom domains need 1 + 1 + 10 + 5 = 17 applications. Void stops with an error when the account has more than 500 Access applications.
+The first application is the shared company policy or the public-app management check. With a public path override for health checks, count no health exception. Otherwise, count it once, including when it is shared with the installer. For example, 40 projects with one health exception, 10 public projects, and 5 projects with managed custom domains need 1 + 1 + 10 + 5 = 17 applications. Void stops with an error when the account has more than 500 Access applications.
 
 #### Recognizing Void's Applications
 

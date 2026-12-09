@@ -34,7 +34,10 @@ limited to `/health` and the paths under it on the reserved dispatch health
 hostname. Void still requires its private probe token on that endpoint; requests
 without it cannot reach an application. This lets installation check routing while employee protection and
 account-wide Default-Deny remain enabled. It does not bypass Access for an entire
-Worker or for deployed apps.
+Worker or for deployed apps. With
+[`VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1`](../administration/zero-trust.md#public-path-override-for-health-checks-preview),
+project Zero Trust opens `/health` with a public path override on its shared
+application instead, and the installer creates no separate exception.
 
 For externally supplied credentials, set `VOID_ACCESS_CREDENTIALS` from your
 secret manager to an object keyed by each exact API/proxy origin, with

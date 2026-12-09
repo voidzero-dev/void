@@ -166,6 +166,7 @@ try {
     managedWorkflows: 1,
     authenticationProtocolVersion: 2,
     deploymentExecution: 1,
+    accessPublicPathOverrides: 1,
     appAccessSetup: 1,
     runtimeLogs: 1,
     securityAudits: 1,

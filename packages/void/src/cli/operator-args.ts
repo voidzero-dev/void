@@ -921,6 +921,12 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
       ...(existingProjects ? { existingProjects } : {}),
       protectNewProjects: flags.has('protect-new-projects'),
     };
+  } else if (
+    group === 'zero-trust' &&
+    action === 'reconcile' &&
+    process.env.VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES === '1'
+  ) {
+    parsed.body.healthAccessMode = 'public-path-override';
   } else if (group === 'zero-trust' && action === 'status') {
     // A GET carries its options in the query string.
     delete parsed.body.check;

@@ -4,12 +4,11 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectZeroTrust } from '../schema.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
-import { publicAppManagementApplication, reusablePolicyReferences } from './cloudflare.ts';
 import {
   ZeroTrustConfigurationError,
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
-  zeroTrustWildcardDestinations,
+  zeroTrustSharedApplication,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration } from './configuration.ts';
 import { clientForConfiguration, projectZeroTrustState } from './state.ts';
@@ -74,22 +73,16 @@ export async function zeroTrustStatus(
             identityProviderIds: configuration.identityProviderIds,
             policyIds: configuration.policyIds,
           });
-      const guardDestination = configuration.publicAccessGuardDestination;
-      if (configuration.publicAccess && !guardDestination) {
-        throw new ZeroTrustConfigurationError('Public app management destination is missing.');
-      }
+      const application = readPlatformApplication(env);
       live = await client.inspectApplication(
         configuration.wildcardApplication,
-        configuration.publicAccess && guardDestination
-          ? publicAppManagementApplication(configuration.wildcardApplicationName, guardDestination)
-          : {
-              name: configuration.wildcardApplicationName,
-              destinations: zeroTrustWildcardDestinations(readPlatformApplication(env)),
-              allowedIdentityProviderIds: configuration.identityProviderIds,
-              policies: reusablePolicyReferences(configuration.policyIds),
-            },
+        zeroTrustSharedApplication(configuration, application, env.DISPATCH_WORKER_NAME),
       );
-      const healthHostname = platformHealthHostname(readPlatformApplication(env));
+      // In override mode the shared application above carries the health exception.
+      const healthHostname =
+        configuration.healthAccessMode === 'public-path-override'
+          ? null
+          : platformHealthHostname(application);
       if (healthHostname) {
         // A missing health exception sends platform health probes to Access;
         // one that covers more than `/health` leaves project paths outside it.

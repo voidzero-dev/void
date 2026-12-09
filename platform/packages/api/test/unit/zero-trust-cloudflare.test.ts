@@ -348,6 +348,77 @@ describe('ZeroTrustCloudflareClient', () => {
     ).toHaveLength(1);
   });
 
+  describe('public path override for /health', () => {
+    const spec = {
+      name: 'void-installation-project-zero-trust',
+      destinations: ['*.apps.example.com'],
+      publicHealthHostname: healthHostname,
+      allowedIdentityProviderIds: ['idp-1'],
+      policies: reusablePolicyReferences(['policy-1']),
+    };
+    const override = [{ behavior: 'public', path_pattern: '/health' }];
+
+    it('adds it only to the exact health hostname and treats any other override as drift', async () => {
+      const { applications, client, fetcher } = applicationFixture();
+      const created = await client.ensureApplication(spec);
+      expect(created.destinations).toEqual(['*.apps.example.com', healthHostname]);
+      expect(applications.get(created.id)?.destinations).toEqual([
+        { type: 'public', uri: '*.apps.example.com' },
+        { type: 'public', uri: healthHostname, overrides: override },
+      ]);
+
+      // A matching application, such as one fixed in the dashboard, is not rewritten.
+      fetcher.mockClear();
+      await client.ensureApplication(spec, { id: created.id, name: created.name });
+      expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+
+      // On the wildcard, the override would exempt every project's /health.
+      applications.set(created.id, {
+        ...applications.get(created.id),
+        destinations: [
+          { type: 'public', uri: '*.apps.example.com', overrides: override },
+          { type: 'public', uri: healthHostname },
+        ],
+      });
+      await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+        present: true,
+        drifted: true,
+      });
+    });
+
+    it('fails closed when Cloudflare rejects the override or does not keep it', async () => {
+      const { applications, fetcher } = applicationFixture();
+      const rejecting = new ZeroTrustCloudflareClient('account-1', 'secret', async (input, init) =>
+        init?.method === 'POST'
+          ? Response.json(
+              { success: false, errors: [{ message: 'unknown field overrides' }] },
+              { status: 400 },
+            )
+          : fetcher(input, init),
+      );
+      await expect(rejecting.ensureApplication(spec)).rejects.toThrow(
+        'unknown field overrides (HTTP 400). Public path overrides may not be available',
+      );
+
+      const stripping = new ZeroTrustCloudflareClient(
+        'account-1',
+        'secret',
+        async (input, init) => {
+          const response = await fetcher(input, init);
+          for (const application of applications.values()) {
+            application.destinations = (
+              application.destinations as Array<Record<string, unknown>>
+            ).map(({ overrides: _overrides, ...destination }) => destination);
+          }
+          return response;
+        },
+      );
+      await expect(stripping.ensureApplication(spec)).rejects.toThrow(
+        'Cloudflare Access did not keep the /health public path override.',
+      );
+    });
+  });
+
   it('recovers and deletes an application from a durable name checkpoint', async () => {
     const application = {
       id: 'created-before-checkpoint',

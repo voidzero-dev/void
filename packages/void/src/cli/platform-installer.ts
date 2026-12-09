@@ -14,6 +14,7 @@ import { PLATFORM_ADMIN_ASSETS_DIRECTORY, resolvePlatformRuntime } from '@void/p
 import { join } from 'pathslash';
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { getErrorMessage } from './output.ts';
+import { publicPathOverridesPreview } from './platform-access-health.ts';
 import { publishInstallationAiLogging } from './platform-ai-logging-projection.ts';
 import {
   initializeInstalledAppAccess,
@@ -246,6 +247,11 @@ export async function installPlatform(
   const runtime = resolvedRuntime.manifest;
   if (plan.deployment.appAccess && runtime.appAccessSetup !== 1) {
     throw new Error('platform: This runtime does not support the installation’s app access setup.');
+  }
+  if (publicPathOverridesPreview() && runtime.accessPublicPathOverrides !== 1) {
+    throw new Error(
+      'platform: This runtime does not support Cloudflare Access public path overrides. Use the current packaged runtime, or unset VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES.',
+    );
   }
   assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
   assertPlatformFlagsSupported(plan.deployment, runtime);

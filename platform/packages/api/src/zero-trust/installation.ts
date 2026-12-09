@@ -1,8 +1,4 @@
-import {
-  PLATFORM_APPLICATION_KEY,
-  readPlatformApplication,
-  platformHealthHostname,
-} from '@void/platform';
+import { PLATFORM_APPLICATION_KEY, readPlatformApplication } from '@void/platform';
 import type { PlatformApplication } from '@void/platform';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -23,6 +19,8 @@ import {
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
   writeZeroTrustConfiguration,
+  zeroTrustHealthHostname,
+  zeroTrustSharedApplication,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustConfigureInput } from './configuration.ts';
@@ -36,7 +34,7 @@ import {
   runConfigureOperation,
   runDisableOperation,
 } from './operation.ts';
-import { applicationName, installationId } from './state.ts';
+import { applicationName, clientForConfiguration, installationId } from './state.ts';
 
 /** The installer calls this only after DNS, token permissions and HTTPS are verified. */
 export async function activatePlatformApplication(
@@ -231,12 +229,10 @@ export async function configurePlatformZeroTrust(
   if (!replacingDisableCredential && !input.publicAccess) {
     assertWildcardExcludesControlPlane(env, destinations, options.requestUrl);
   }
-  const application = readPlatformApplication(env);
-  const publicGuardHostname =
-    platformHealthHostname(application) ??
-    (application.workersDev && env.DISPATCH_WORKER_NAME
-      ? `${env.DISPATCH_WORKER_NAME}.${application.workersDev.subdomain}.workers.dev`
-      : null);
+  const publicGuardHostname = zeroTrustHealthHostname(
+    readPlatformApplication(env),
+    env.DISPATCH_WORKER_NAME,
+  );
   if (input.publicAccess && !publicGuardHostname) {
     throw new ZeroTrustUnavailableError(
       'The installation’s reserved dispatch hostname is unavailable. Repair the installation before configuring public app rules.',
@@ -293,6 +289,8 @@ export async function configurePlatformZeroTrust(
         };
       }
       const now = new Date().toISOString();
+      const healthAccessMode =
+        current?.healthAccessMode ?? (current?.enabled ? undefined : input.healthAccessMode);
       return {
         version: 1,
         ...(input.publicAccess
@@ -301,6 +299,7 @@ export async function configurePlatformZeroTrust(
         ...(input.managePublicCustomDomains || current?.managePublicCustomDomains
           ? { managePublicCustomDomains: true as const }
           : {}),
+        ...(healthAccessMode ? { healthAccessMode } : {}),
         revision: (current?.revision ?? 0) + 1,
         enabled: current?.enabled ?? false,
         protectNewProjects: input.protectNewProjects,
@@ -315,7 +314,8 @@ export async function configurePlatformZeroTrust(
           current?.wildcardApplicationName ?? (await applicationName(env, 'project-zero-trust')),
         wildcardApplication: current?.wildcardApplication ?? null,
         healthApplicationName:
-          current?.healthApplicationName ?? (await applicationName(env, 'platform-health')),
+          current?.healthApplicationName ??
+          (healthAccessMode ? null : await applicationName(env, 'platform-health')),
         healthApplication: current?.healthApplication ?? null,
         operation: {
           id: crypto.randomUUID(),
@@ -392,10 +392,54 @@ async function runClaimedOperation(
     : runConfigureOperation(env, db, configuration);
 }
 
+/**
+ * Add the `/health` public path override to the shared application and save
+ * the mode only after Cloudflare has kept it. The reconcile that follows
+ * removes the Void-owned bypass; a failure here changes no saved state.
+ */
+async function enablePublicHealthOverride(env: ApiEnv['Bindings'], db: Db): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lockZeroTrustConfiguration(tx, 'exclusive');
+    const current = await readZeroTrustConfigurationStrict(tx);
+    if (current?.healthAccessMode) {
+      return;
+    }
+    if (!current?.enabled || !current.wildcardApplication) {
+      throw new ZeroTrustUnavailableError('Project Zero Trust is not enabled.');
+    }
+    if (current.operation) {
+      throw new ZeroTrustUnavailableError(
+        'Finish the saved Zero Trust operation before switching the health check to a public path override.',
+      );
+    }
+    const currentEnv = await resolveZeroTrustApplicationEnvironment(env, tx, current);
+    const next = { ...current, healthAccessMode: 'public-path-override' as const };
+    const client = await clientForConfiguration(currentEnv, current);
+    const wildcard = await client.ensureApplication(
+      zeroTrustSharedApplication(
+        next,
+        readPlatformApplication(currentEnv),
+        currentEnv.DISPATCH_WORKER_NAME,
+      ),
+      { id: current.wildcardApplication.id, name: current.wildcardApplicationName },
+    );
+    await writeZeroTrustConfiguration(tx, {
+      ...next,
+      revision: current.revision + 1,
+      wildcardApplication: wildcard,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+}
+
 export async function reconcilePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
+  options: Readonly<{ healthAccessMode?: 'public-path-override' }> = {},
 ): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
+  if (options.healthAccessMode) {
+    await enablePublicHealthOverride(env, db);
+  }
   const configuration = await claimReconcileOperation(db);
   // A cancelled request never reaches the after-request hook, so arm the two-minute
   // cron here; it resumes the operation once the lease frees.

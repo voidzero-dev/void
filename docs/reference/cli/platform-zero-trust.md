@@ -54,6 +54,9 @@ Cloudflare Access. Large changes run in steps: `configure`, `reconcile`, and
 `disable` can return while status is still `configuring` or `disabling`. Void
 continues the change within a few minutes; run `void platform zero-trust reconcile`
 to continue it right away. Protected projects support up to 100 custom domains.
+With `VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES=1`, `reconcile` replaces the
+health-check exception with a
+[public path override](../../guide/platform/administration/zero-trust.md#public-path-override-for-health-checks-preview).
 
 The token needs **Access: Apps and Policies Write** plus **Access:
 Organizations, Identity Providers, and Groups Read**, scoped to the platform's

@@ -49,6 +49,16 @@ describe('platform runtime manifest', () => {
     ).toThrow('Unsupported authentication protocol version');
   });
 
+  it('declares Access public path overrides without rejecting legacy runtime manifests', () => {
+    const current = readPlatformRuntimeManifest();
+    expect(current.accessPublicPathOverrides).toBe(1);
+    const { accessPublicPathOverrides: _protocol, ...legacy } = current;
+    expect(parsePlatformRuntimeManifest(legacy).accessPublicPathOverrides).toBeUndefined();
+    expect(() => parsePlatformRuntimeManifest({ ...legacy, accessPublicPathOverrides: 2 })).toThrow(
+      'Access public path override protocol',
+    );
+  });
+
   it('packages migration inputs without Drizzle authoring snapshots', () => {
     const runtimeDirectory = getPlatformRuntimeDirectory();
     const manifest = readPlatformRuntimeManifest();

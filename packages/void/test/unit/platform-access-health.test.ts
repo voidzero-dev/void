@@ -313,6 +313,73 @@ describe('protected platform health checks', () => {
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
+  it('retires its own bypass once an Access application has the /health public path override', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [bypass] = env.apps.keys();
+    const shared = {
+      id: 'project-zero-trust',
+      name: 'Project Zero Trust',
+      type: 'self_hosted',
+      domain: '*.apps.example.com',
+      destinations: [
+        { type: 'public', uri: '*.apps.example.com' },
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+    };
+    env.apps.set(shared.id, structuredClone(shared));
+
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()]).toEqual([shared]);
+    expect(env.calls.filter((call) => call.method === 'DELETE')).toEqual([
+      expect.objectContaining({ path: `apps/${bypass}` }),
+    ]);
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).toEqual({});
+
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('leaves the override to project Zero Trust when previewing public path overrides', async () => {
+    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
+    const { env, input } = fixture();
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      env.transport.request,
+    );
+    const deployment = createPlatformDeploymentManifest({
+      ...input.plan.deployment,
+      appAccess: 'platform',
+    });
+    await ensurePlatformAccessHealthChecks({
+      ...input,
+      plan: { ...input.plan, deployment },
+      manifest: { ...input.manifest, deployment },
+      checkpoint: {
+        appAccessSetupJson: JSON.stringify({
+          version: 1,
+          accountId: 'account',
+          mode: 'protected',
+          managed: true,
+          apiToken: 'app-management',
+          identityProviderIds: ['company-idp'],
+          policyIds: ['employees'],
+        }),
+      },
+    });
+    expect(env.apps.size).toBe(0);
+
+    // Without project Zero Trust, no application would carry the override.
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
+      'Public path overrides need an Access application that covers void-platform-health.apps.example.com.',
+    );
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
   it('does not create resources when the operator chose externally managed Access', async () => {
     const { env, input } = fixture();
     input.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'existing' });

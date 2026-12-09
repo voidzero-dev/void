@@ -1,11 +1,20 @@
 import type { PlatformApplication } from '@void/platform';
-import { platformProjectIngressPrefix, readPlatformApplication } from '@void/platform';
+import {
+  platformHealthHostname,
+  platformProjectIngressPrefix,
+  readPlatformApplication,
+} from '@void/platform';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
 import type { EncryptedPlatformCredential } from '../project-secrets.ts';
 import { platformSettings } from '../schema.ts';
-import { publicAppManagementDestination } from './cloudflare.ts';
+import {
+  publicAppManagementApplication,
+  publicAppManagementDestination,
+  reusablePolicyReferences,
+} from './cloudflare.ts';
+import type { AccessApplicationSpec } from './cloudflare.ts';
 
 const ZERO_TRUST_SETTING = 'zeroTrust.configuration';
 export const ZERO_TRUST_CREDENTIAL_ID = 'zero-trust-cloudflare-api-token';
@@ -35,6 +44,8 @@ export type ZeroTrustConfiguration = Readonly<{
   /** Public-only setups reserve a dispatch check path; the shared application never bypasses a wildcard. */
   publicAccessGuardDestination?: string;
   managePublicCustomDomains?: true;
+  /** Health probes pass Access through a public path override on the shared application. */
+  healthAccessMode?: 'public-path-override';
   version: 1;
   /** Compare-and-swap token; every write increments it. */
   revision: number;
@@ -85,6 +96,8 @@ export type ZeroTrustConfigureInput = Readonly<{
   protectNewProjects: boolean;
   /** Required when enabling from disabled; rejected otherwise. */
   existingProjects?: 'protected' | 'public';
+  /** Applies only when enabling; an enabled configuration keeps its mode. */
+  healthAccessMode?: 'public-path-override';
 }>;
 
 export class ZeroTrustConfigurationError extends Error {
@@ -288,6 +301,9 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
   ) {
     throw new ZeroTrustConfigurationError('invalid public app access configuration');
   }
+  if (input.healthAccessMode !== undefined && input.healthAccessMode !== 'public-path-override') {
+    throw new ZeroTrustConfigurationError('Zero Trust health access mode is invalid');
+  }
   const teamDomain = requiredText(input.teamDomain, 'Access team domain', 512).replace(/\/+$/, '');
   let parsedTeamDomain: URL;
   try {
@@ -359,6 +375,9 @@ function parseZeroTrustConfiguration(value: unknown): ZeroTrustConfiguration | n
     ...(input.managePublicCustomDomains === true
       ? { managePublicCustomDomains: true as const }
       : {}),
+    ...(input.healthAccessMode === 'public-path-override'
+      ? { healthAccessMode: 'public-path-override' as const }
+      : {}),
     identityProviderIds: ids(
       input.identityProviderIds,
       'identity providers',
@@ -396,6 +415,9 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
   ) {
     throw new ZeroTrustConfigurationError('existingProjects must be protected or public');
   }
+  if (value.healthAccessMode !== undefined && value.healthAccessMode !== 'public-path-override') {
+    throw new ZeroTrustConfigurationError('healthAccessMode must be public-path-override');
+  }
   const apiToken = requiredText(value.apiToken, 'Cloudflare API token', 8192);
   return {
     apiToken,
@@ -410,6 +432,7 @@ export function normalizeZeroTrustConfigureInput(input: unknown): ZeroTrustConfi
     policyIds: ids(value.policyIds, 'policies', value.publicAccess === true ? 0 : 1),
     protectNewProjects: value.protectNewProjects,
     ...(existingProjects ? { existingProjects } : {}),
+    ...(value.healthAccessMode ? { healthAccessMode: 'public-path-override' as const } : {}),
   };
 }
 
@@ -465,6 +488,51 @@ export function zeroTrustWildcardDestinations(
         : []),
     ]),
   ];
+}
+
+/** The reserved dispatch health hostname: on the application domain, else dispatch's workers.dev host. */
+export function zeroTrustHealthHostname(
+  application: PlatformApplication,
+  dispatchWorkerName: string | undefined,
+): string | null {
+  return (
+    platformHealthHostname(application) ??
+    (application.workersDev && dispatchWorkerName
+      ? `${dispatchWorkerName}.${application.workersDev.subdomain}.workers.dev`
+      : null)
+  );
+}
+
+/** The shared application: company policies on the wildcard, or the public-app management check. */
+export function zeroTrustSharedApplication(
+  configuration: ZeroTrustConfiguration,
+  application: PlatformApplication,
+  dispatchWorkerName: string | undefined,
+): AccessApplicationSpec {
+  const name = configuration.wildcardApplicationName;
+  let publicHealthHostname: string | undefined;
+  if (configuration.healthAccessMode === 'public-path-override') {
+    publicHealthHostname = zeroTrustHealthHostname(application, dispatchWorkerName) ?? undefined;
+    if (!publicHealthHostname) {
+      throw new ZeroTrustConfigurationError('The dispatch health hostname is unavailable.');
+    }
+  }
+  if (configuration.publicAccess) {
+    if (!configuration.publicAccessGuardDestination) {
+      throw new ZeroTrustConfigurationError('Public app management destination is missing.');
+    }
+    return {
+      ...publicAppManagementApplication(name, configuration.publicAccessGuardDestination),
+      publicHealthHostname,
+    };
+  }
+  return {
+    name,
+    destinations: zeroTrustWildcardDestinations(application),
+    publicHealthHostname,
+    allowedIdentityProviderIds: configuration.identityProviderIds,
+    policies: reusablePolicyReferences(configuration.policyIds),
+  };
 }
 
 export function redactedZeroTrustConfiguration(configuration: ZeroTrustConfiguration | null) {

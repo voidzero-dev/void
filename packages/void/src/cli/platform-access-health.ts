@@ -134,6 +134,55 @@ export function platformDefaultDenyInstructions(input: {
   ].join('\n');
 }
 
+/** Preview opt-in for Cloudflare Access public path overrides on the dispatch health check. */
+export function publicPathOverridesPreview(): boolean {
+  return process.env.VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES === '1';
+}
+
+/** Whether an Access application lets `/health` on this exact hostname skip Access. */
+async function hasPublicHealthOverride(
+  access: PlatformAccessClient,
+  inventory: ReadonlyArray<Record<string, unknown>>,
+  hostname: string,
+): Promise<boolean> {
+  for (const candidate of inventory) {
+    if (
+      typeof candidate.id !== 'string' ||
+      !platformAccessPublicDestinations(candidate).includes(hostname)
+    ) {
+      continue;
+    }
+    // Inventory entries may omit destination details, so read the application.
+    const app = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as {
+      type?: unknown;
+      destinations?: unknown;
+    } | null;
+    const destinations: ReadonlyArray<unknown> = Array.isArray(app?.destinations)
+      ? app.destinations
+      : [];
+    if (
+      app?.type === 'self_hosted' &&
+      destinations.some((value) => {
+        const entry = value as { type?: unknown; uri?: unknown; overrides?: unknown } | null;
+        const overrides: ReadonlyArray<unknown> = Array.isArray(entry?.overrides)
+          ? entry.overrides
+          : [];
+        return (
+          entry?.type === 'public' &&
+          entry.uri === hostname &&
+          overrides.some((item) => {
+            const override = item as { behavior?: unknown; path_pattern?: unknown } | null;
+            return override?.behavior === 'public' && override.path_pattern === '/health';
+          })
+        );
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 type AccessHealthInput = {
   plan: PlatformInstallPlan;
   manifest: PlatformInstallationManifest;
@@ -384,6 +433,30 @@ async function reconcilePlatformAccessHealthChecks(
     ) {
       return;
     }
+    const hostname = destination.slice(0, -'/health'.length);
+    // Project Zero Trust or the operator may admit health probes with a public
+    // path override instead; Void's own bypass is then no longer needed.
+    if (await hasPublicHealthOverride(access, inventory, hostname)) {
+      if (recorded?.id && writeCheckpoint) {
+        const app = (await access
+          .get(`apps/${encodeURIComponent(recorded.id)}`)
+          .catch((error: unknown) => {
+            if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+              return null;
+            }
+            throw error;
+          })) as Record<string, unknown> | null;
+        if (app && app.name !== recorded.name) {
+          throw new Error('platform: The Access health application changed ownership identity.');
+        }
+        if (app) {
+          await access.delete(`apps/${encodeURIComponent(recorded.id)}`);
+        }
+        delete state.resources[key];
+        save();
+      }
+      continue;
+    }
     const matching = inventory.filter((app) =>
       platformAccessPublicDestinations(app).includes(destination),
     );
@@ -411,6 +484,15 @@ async function reconcilePlatformAccessHealthChecks(
       const missing = target.missing?.();
       if (missing) {
         throw missing;
+      }
+      if (publicPathOverridesPreview() || appAccess?.healthAccessMode) {
+        // Project Zero Trust adds the override before the installer checks health.
+        if (appAccess?.managed) {
+          continue;
+        }
+        throw new Error(
+          `platform: Public path overrides need an Access application that covers ${hostname}. Enable project Zero Trust, or add the hostname to an Access application and add /health under Destinations → Public path overrides → Manage public paths, then resume.`,
+        );
       }
       if (inventory.some((app) => app.name === name)) {
         throw new Error(

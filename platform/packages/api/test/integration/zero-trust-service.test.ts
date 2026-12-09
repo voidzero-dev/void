@@ -78,9 +78,22 @@ const PROTECTED_CONFIGURATION: ZeroTrustConfigureInput = {
 
 function accessApi(options?: {
   beforeCreateApplication?: (application: Record<string, unknown>) => Promise<void> | void;
+  /** Accept writes but drop public path overrides, as an account without the feature may. */
+  stripOverrides?: () => boolean;
 }) {
   const applications = new Map<string, Record<string, unknown>>();
   let nextApplication = 1;
+  const requestBody = (init: RequestInit): Record<string, unknown> => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    return options?.stripOverrides?.() && Array.isArray(body.destinations)
+      ? {
+          ...body,
+          destinations: body.destinations.map(
+            ({ overrides: _overrides, ...destination }: Record<string, unknown>) => destination,
+          ),
+        }
+      : body;
+  };
   const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input.toString());
     const path = url.pathname.split('/access/')[1] ?? '';
@@ -105,7 +118,7 @@ function accessApi(options?: {
       });
     }
     if (path === 'apps' && init?.method === 'POST') {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const body = requestBody(init);
       await options?.beforeCreateApplication?.(body);
       if ([...applications.values()].some((app) => app.domain === body.domain)) {
         return Response.json(
@@ -136,7 +149,7 @@ function accessApi(options?: {
     }
     const match = path.match(/^apps\/([^/]+)$/);
     if (match && init?.method === 'PUT') {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const body = requestBody(init);
       const previous = applications.get(match[1]);
       const application = { ...body, id: match[1], aud: previous?.aud ?? `aud-${match[1]}` };
       applications.set(match[1], application);
@@ -513,6 +526,89 @@ describe('project Zero Trust reconciliation', () => {
     expect((await readZeroTrustConfigurationStrict(env.db))!.healthApplication).toBeNull();
     expect([...cloudflare.applications.values()].map((application) => application.domain)).toEqual([
       'void-123456abcdef-*.test-account.workers.dev',
+    ]);
+  });
+
+  it('moves the health exception to a public path override once Cloudflare keeps it', async () => {
+    let strip = true;
+    const cloudflare = accessApi({ stripOverrides: () => strip });
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const health = (await readZeroTrustConfigurationStrict(env.db))!.healthApplication!;
+
+    // Without the override, the saved mode and the bypass both stay.
+    await expect(
+      reconcilePlatformZeroTrust(bindings, env.db, { healthAccessMode: 'public-path-override' }),
+    ).rejects.toThrow('Cloudflare Access did not keep the /health public path override.');
+    const unchanged = (await readZeroTrustConfigurationStrict(env.db))!;
+    expect(unchanged.healthAccessMode).toBeUndefined();
+    expect(unchanged).toMatchObject({ operation: null, healthApplication: { id: health.id } });
+    expect(cloudflare.applications.has(health.id)).toBe(true);
+
+    strip = false;
+    await reconcilePlatformZeroTrust(bindings, env.db, {
+      healthAccessMode: 'public-path-override',
+    });
+    const migrated = (await readZeroTrustConfigurationStrict(env.db))!;
+    expect(migrated).toMatchObject({
+      healthAccessMode: 'public-path-override',
+      healthApplicationName: null,
+      healthApplication: null,
+      operation: null,
+    });
+    expect(cloudflare.applications.has(health.id)).toBe(false);
+    expect(cloudflare.applications.get(migrated.wildcardApplication!.id)?.destinations).toEqual([
+      { type: 'public', uri: '*.apps.example.com' },
+      {
+        type: 'public',
+        uri: 'void-platform-health.apps.example.com',
+        overrides: [{ behavior: 'public', path_pattern: '/health' }],
+      },
+    ]);
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      healthAccessMode: 'public-path-override',
+      live: { present: true, drifted: false },
+    });
+
+    // Later reconciles keep the mode without asking and never restore the bypass.
+    await reconcilePlatformZeroTrust(bindings, env.db);
+    expect(cloudflare.applications.size).toBe(1);
+  });
+
+  it('creates no health bypass for a new configuration that uses the override', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = {
+      ...env,
+      SITE_DOMAIN: 'test-account.workers.dev',
+      DISPATCH_WORKER_NAME: 'void-example-dispatch',
+      PLATFORM_INSTALLATION_ID: 'example-123456abcdef',
+      PLATFORM_APPLICATION: JSON.stringify({
+        baseDomain: 'test-account.workers.dev',
+        zoneName: '',
+        dedicatedZone: false,
+        workersDev: { subdomain: 'test-account', installationId: 'example-123456abcdef' },
+      }),
+    } as unknown as ApiEnv['Bindings'];
+    await configurePlatformZeroTrust(bindings, env.db, {
+      ...PROTECTED_CONFIGURATION,
+      healthAccessMode: 'public-path-override',
+    });
+    expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
+      healthAccessMode: 'public-path-override',
+      healthApplicationName: null,
+      healthApplication: null,
+    });
+    expect([...cloudflare.applications.values()].map((app) => app.destinations)).toEqual([
+      [
+        { type: 'public', uri: 'void-123456abcdef-*.test-account.workers.dev' },
+        {
+          type: 'public',
+          uri: 'void-example-dispatch.test-account.workers.dev',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
     ]);
   });
 

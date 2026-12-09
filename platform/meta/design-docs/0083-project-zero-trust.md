@@ -62,6 +62,20 @@ bypass before the wildcard; `wildcard-delete` deletes it right after the
 wildcard. A configuration saved without its name gets one committed (separate
 CAS write) before the create. `status --check` reports it missing as drift.
 
+Public path override (preview, `healthAccessMode: 'public-path-override'`):
+the shared application (wildcard, or the public-app management application)
+also lists the exact health hostname with
+`overrides: [{ behavior: 'public', path_pattern: '/health' }]`; no health
+application exists. Wildcard destinations never carry overrides, and any other
+override is drift. `zero-trust reconcile` with the mode requested runs
+`enablePublicHealthOverride` under the exclusive lock: write, read back, and
+save the mode only if Cloudflare kept the override. The following wildcard
+phase deletes the server-owned bypass (`name === healthApplicationName`);
+installer or operator health applications are left for manual removal. The
+mode is never cleared. The installer passes the mode through the app access
+handoff, and its own health step accepts an existing override and deletes its
+recorded bypass. Dispatch behavior is unchanged.
+
 The Access token is separate from the runtime token, always used with the
 installation's `CF_ACCOUNT_ID`, encrypted with the platform credential keyring,
 and redacted from reads, previews, and audit targets. Protection policies need

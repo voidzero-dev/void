@@ -25,16 +25,12 @@ import {
   skippedProjectIds,
 } from './candidates.ts';
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
-import {
-  ZeroTrustCloudflareError,
-  reusablePolicyReferences,
-  publicAppManagementApplication,
-} from './cloudflare.ts';
+import { ZeroTrustCloudflareError } from './cloudflare.ts';
 import {
   readZeroTrustConfigurationStrict,
   replaceZeroTrustConfiguration,
   writeZeroTrustConfiguration,
-  zeroTrustWildcardDestinations,
+  zeroTrustSharedApplication,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustOperation } from './configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
@@ -506,7 +502,10 @@ export async function runConfigureOperation(
       }
 
       if (operation.phase === 'wildcard') {
-        const healthHostname = platformHealthHostname(readPlatformApplication(env));
+        const overrideMode = configuration.healthAccessMode === 'public-path-override';
+        const healthHostname = overrideMode
+          ? null
+          : platformHealthHostname(readPlatformApplication(env));
         if (healthHostname && !configuration.healthApplicationName) {
           // Configurations saved before the health exception existed lack its
           // name. Commit it before any create so a lost response is recoverable.
@@ -528,25 +527,27 @@ export async function runConfigureOperation(
                   configuration.healthApplication,
                 )
               : configuration.healthApplication;
-          const guardDestination = configuration.publicAccessGuardDestination;
-          if (configuration.publicAccess && !guardDestination) {
-            throw new ZeroTrustUnavailableError('Public app management destination is missing.');
-          }
+          // In override mode the shared application admits health probes
+          // itself, and its write is verified before any bypass is removed.
           const wildcard = await client.ensureApplication(
-            configuration.publicAccess && guardDestination
-              ? publicAppManagementApplication(name, guardDestination)
-              : {
-                  name,
-                  destinations: zeroTrustWildcardDestinations(readPlatformApplication(env)),
-                  allowedIdentityProviderIds: configuration.identityProviderIds,
-                  policies: reusablePolicyReferences(configuration.policyIds),
-                },
+            zeroTrustSharedApplication(
+              configuration,
+              readPlatformApplication(env),
+              env.DISPATCH_WORKER_NAME,
+            ),
             { id: configuration.wildcardApplication?.id, name },
           );
+          // A differently named exception is installer- or operator-owned; keep it.
+          const retireHealth =
+            overrideMode && (!health || health.name === configuration.healthApplicationName);
+          if (retireHealth) {
+            await client.deleteApplication(health?.id, configuration.healthApplicationName);
+          }
           return advanceOperation(lockedDb, configuration, 'projects', {
             enabled: true,
             wildcardApplication: wildcard,
-            healthApplication: health,
+            healthApplication: retireHealth ? null : health,
+            ...(retireHealth ? { healthApplicationName: null } : {}),
             lastError: null,
           });
         });
