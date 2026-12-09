@@ -35,39 +35,18 @@ npm install -D void
 
 ### 3. Configure `vite.config.ts`
 
-::: code-group
+Add this import to the starter's `vite.config.ts`.
 
-```ts [React]
-import { tanstackStart } from '@tanstack/react-start/plugin/vite';
-import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+```ts
 import { voidPlugin } from 'void';
-
-export default defineConfig({
-  plugins: [
-    voidPlugin(), // must come before the framework plugin
-    tanstackStart(),
-    react(),
-  ],
-});
 ```
 
-```ts [Solid]
-import { tanstackStart } from '@tanstack/solid-start/plugin/vite';
-import { defineConfig } from 'vite';
-import solid from 'vite-plugin-solid';
-import { voidPlugin } from 'void';
+For both React and Solid, insert `voidPlugin()` immediately before `tanstackStart()` in the existing `plugins` array.
 
-export default defineConfig({
-  plugins: [
-    voidPlugin(), // must come before the framework plugin
-    tanstackStart(),
-    solid({ ssr: true }),
-  ],
-});
+```diff
++    voidPlugin(),
+     tanstackStart(),
 ```
-
-:::
 
 ### 4. Deploy
 
