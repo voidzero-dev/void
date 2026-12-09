@@ -65,7 +65,7 @@ export function securityInputFilter(path: string): SecurityInputFilter | null {
   const skipped =
     segments.includes('.void') ||
     LOCKFILES.has(lower) ||
-    ['.d.ts', '.d.mts', '.d.cts'].some((suffix) => lower.endsWith(suffix)) ||
+    /\.d\.[cm]?ts$/.test(lower) ||
     SKIPPED_EXTENSIONS.has(extension(lower));
   return skipped ? 'skipped' : null;
 }

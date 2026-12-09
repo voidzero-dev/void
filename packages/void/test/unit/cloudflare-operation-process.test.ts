@@ -17,6 +17,7 @@ import { voidSecretDraftVersion } from '../../../deploy-cloudflare/test/secret-d
 import {
   executeCloudflareD1Sql,
   importCloudflareD1Sql,
+  readCloudflareD1Migrations,
   resolveCloudflareD1Context,
 } from '../../src/cli/cloudflare-operations.ts';
 import {
@@ -56,9 +57,17 @@ function unproxiedEnv(api: string): NodeJS.ProcessEnv {
 }
 
 it.each(['apac', undefined] as const)(
-  'creates R2 buckets with location hint %s through installed cf',
+  'creates R2 buckets with location hint %s through pinned cf despite a project-local CLI',
   async (locationHint) => {
     const directory = temporaryDirectory('void-cf-r2-location-');
+    const local = join(directory, 'node_modules', 'cf');
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(directory, 'package.json'), '{}');
+    writeFileSync(
+      join(local, 'package.json'),
+      JSON.stringify({ name: 'cf', version: '0.0.0', bin: { cf: 'fake.cjs' } }),
+    );
+    writeFileSync(join(local, 'fake.cjs'), 'console.log("UNPINNED_PROJECT_CF_EXECUTED");');
     const configPath = join(directory, 'wrangler.json');
     writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
     const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
@@ -881,7 +890,7 @@ it.each([
   30_000,
 );
 
-it('uses pinned cf despite a project-local CLI and preserves D1 results and the CF token alias', async () => {
+it('preserves D1 query results and accepts the CF token alias', async () => {
   const directory = temporaryDirectory('void-cf-d1-contract-');
   const requests: Array<{ method: string; path: string; authorization: string | undefined }> = [];
   const api = await listen(
@@ -903,14 +912,6 @@ it('uses pinned cf despite a project-local CLI and preserves D1 results and the 
       );
     }),
   );
-  const local = join(directory, 'node_modules', 'cf');
-  mkdirSync(local, { recursive: true });
-  writeFileSync(join(directory, 'package.json'), '{}');
-  writeFileSync(
-    join(local, 'package.json'),
-    JSON.stringify({ name: 'cf', version: '0.0.0', bin: { cf: 'fake.cjs' } }),
-  );
-  writeFileSync(join(local, 'fake.cjs'), 'console.log("UNPINNED_PROJECT_CF_EXECUTED");');
   const configPath = join(directory, 'wrangler.json');
   writeFileSync(
     configPath,
@@ -937,7 +938,7 @@ it('uses pinned cf despite a project-local CLI and preserves D1 results and the 
   ]);
 }, 30_000);
 
-it('sends D1 SQL that starts with a comment through the pinned cf', async () => {
+it('sends D1 SQL that starts with a comment to the query API', async () => {
   const directory = temporaryDirectory('void-cf-d1-comment-sql-');
   const bodies: Array<unknown> = [];
   const api = await listen(
@@ -1050,6 +1051,94 @@ it('preserves rows from large D1 queries without importing or exceeding argv lim
   ]);
 }, 30_000);
 
+it('treats a missing D1 migration table as no applied migrations', async () => {
+  const directory = temporaryDirectory('void-cf-d1-missing-table-');
+  const api = await listen(
+    createServer((request, response) => {
+      request.resume();
+      response.writeHead(400, { 'Content-Type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 7500, message: 'no such table: d1_migrations' }],
+        }),
+      );
+    }),
+  );
+  writeFileSync(
+    join(directory, 'wrangler.json'),
+    JSON.stringify({
+      name: 'test-worker',
+      account_id: 'test-account',
+      d1_databases: [{ binding: 'DB', database_id: 'test-database' }],
+    }),
+  );
+  const context = resolveCloudflareD1Context(directory, 'DB', async (operation) =>
+    decodeCloudflareOperationResult(await runOperation(directory, operation, tokenEnv(api))),
+  );
+  await expect(readCloudflareD1Migrations(context)).resolves.toEqual([]);
+});
+
+it.each([true, false])('creates Hyperdrive through the API (accepted=%s)', async (accepted) => {
+  const directory = temporaryDirectory('void-cf-hyperdrive-create-');
+  const configPath = join(directory, 'wrangler.json');
+  writeFileSync(configPath, JSON.stringify({ account_id: 'test-account' }));
+  const password = 'synthetic-password';
+  const requests: Array<unknown> = [];
+  const api = await listen(
+    createServer(async (request, response) => {
+      let body = '';
+      for await (const chunk of request) {
+        body += chunk;
+      }
+      requests.push({
+        method: request.method,
+        path: request.url,
+        authorization: request.headers.authorization,
+        body: JSON.parse(body),
+      });
+      response.writeHead(accepted ? 201 : 400, { 'Content-Type': 'application/json' });
+      response.end(
+        JSON.stringify(
+          accepted
+            ? { success: true, result: { id: 'test-hyperdrive' } }
+            : { success: false, errors: [{ message: `Rejected password: ${password}` }] },
+        ),
+      );
+    }),
+  );
+  const result = await runOperation(
+    directory,
+    { type: 'hyperdrive.create', name: 'test-config', binding: 'DB', configPath },
+    tokenEnv(api),
+    undefined,
+    `postgres://user:${password}@database.example.test/test-db`,
+  );
+  expect(requests).toEqual([
+    {
+      method: 'POST',
+      path: '/client/v4/accounts/test-account/hyperdrive/configs',
+      authorization: 'Bearer synthetic-token',
+      body: {
+        name: 'test-config',
+        origin: {
+          host: 'database.example.test',
+          port: 5432,
+          database: 'test-db',
+          scheme: 'postgres',
+          user: 'user',
+          password,
+        },
+      },
+    },
+  ]);
+  expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
+  expect(result.stdout + result.stderr).not.toContain(password);
+  expect(JSON.parse(readFileSync(configPath, 'utf8')).hyperdrive).toEqual(
+    accepted ? [{ binding: 'DB', id: 'test-hyperdrive' }] : undefined,
+  );
+});
+
 it('imports large D1 SQL without putting its contents in process arguments', async () => {
   const directory = temporaryDirectory('void-cf-d1-large-sql-');
   const sql = "INSERT INTO messages (text) VALUES ('" + 'synthetic data '.repeat(40) + "');\n";
@@ -1110,7 +1199,7 @@ it('imports large D1 SQL without putting its contents in process arguments', asy
   ]);
 }, 30_000);
 
-it('uses the configured HTTP proxy for cf resource requests', async () => {
+it('uses the configured HTTP proxy for D1 query requests', async () => {
   const directory = temporaryDirectory('void-cf-resource-proxy-');
   let proxied = 0;
   let queried = 0;

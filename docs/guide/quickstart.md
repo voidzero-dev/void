@@ -103,15 +103,55 @@ Database starters also include `db/schema.ts`. Its Drizzle schema defines your t
 
 If you chose a target during setup:
 
-```sh
+::: code-group
+
+```sh [npm]
 npx void deploy
 ```
 
+```sh [pnpm]
+pnpm void deploy
+```
+
+```sh [yarn]
+yarn void deploy
+```
+
+```sh [bun]
+bunx void deploy
+```
+
+```sh [vp]
+vpx void deploy
+```
+
+:::
+
 If you skipped setup, select your Cloudflare account:
 
-```sh
+::: code-group
+
+```sh [npm]
 npx void deploy --platform cloudflare
 ```
+
+```sh [pnpm]
+pnpm void deploy --platform cloudflare
+```
+
+```sh [yarn]
+yarn void deploy --platform cloudflare
+```
+
+```sh [bun]
+bunx void deploy --platform cloudflare
+```
+
+```sh [vp]
+vpx void deploy --platform cloudflare
+```
+
+:::
 
 Void opens your browser to sign in when needed, builds the app, provisions resources, applies migrations, and prints the deployed URL. Later deploys use the saved target. See [Deployment](./deployment.md) for team platforms, CI, and rollback.
 

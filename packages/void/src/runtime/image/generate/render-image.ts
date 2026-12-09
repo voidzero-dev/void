@@ -30,6 +30,9 @@ export async function renderImage<
   }
   const [renderer, rendererOptions] =
     typeof selection === 'function' ? ([selection, undefined] as const) : selection;
+  if (rendererOptions && renderOptions.scale === undefined) {
+    delete renderOptions.scale;
+  }
   // The callable signature sees the renderer-specific options flattened alongside
   // the shared options, whether they were supplied in a tuple or omitted.
   // oxlint-disable-next-line quality/no-chained-type-assertions -- A renderer is generic over its font family; this call passes concrete settings.
@@ -45,9 +48,9 @@ export type RenderOgImageOptions<
   Renderer extends AnyImageRenderer = DefaultImageRenderer,
   FontFamily extends string = never,
 > = Omit<RendererRenderSettings<Renderer, FontFamily>, 'width' | 'height'> & {
-  /** Image width in pixels. Defaults to 1200. */
+  /** Layout width in CSS pixels (PNG width is multiplied by `scale`). Defaults to 1200. */
   width?: number;
-  /** Image height in pixels. Defaults to 630. */
+  /** Layout height in CSS pixels (PNG height is multiplied by `scale`). Defaults to 630. */
   height?: number;
 } & RendererSelection<Renderer>;
 

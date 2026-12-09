@@ -15,6 +15,7 @@
     "@astryxdesign/core": "catalog:",
     "@astryxdesign/theme-neutral": "catalog:",
     "@stylexjs/stylex": "catalog:",
+    "@void/edge": "workspace:*",
     "@void/platform": "workspace:*",
     "hono": "catalog:",
     "lucide-react": "catalog:",

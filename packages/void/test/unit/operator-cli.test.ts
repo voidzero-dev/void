@@ -1505,6 +1505,85 @@ describe('operator transport and execution', () => {
     expect(String(fetcher.mock.calls[1][0])).toContain('after=2000');
     expect(String(fetcher.mock.calls[1][0])).not.toContain('since=');
   });
+  it('waits as long as a busy platform asks, then keeps following', async () => {
+    const controller = new AbortController();
+    const write = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const busy = () =>
+      Response.json(
+        {
+          error: 'platform busy',
+          message: 'The platform is busy right now. Try again in about 2 minutes.',
+          details: { retryAfterSeconds: 90 },
+        },
+        { status: 503 },
+      );
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [], nextCursor: null, watermark: '2000' }))
+      .mockResolvedValueOnce(busy())
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return Response.json({ data: [], nextCursor: null, watermark: '3000' });
+      });
+    const waits: Array<number> = [];
+
+    await followOperatorLogs(
+      new OperatorClient('https://one.example', 'token', fetcher),
+      parseOperatorArgs(['deployment', 'logs', 'id', '--follow', '--since', '1h']),
+      controller.signal,
+      0,
+      async (ms) => {
+        waits.push(ms);
+      },
+    );
+
+    expect(waits).toEqual([0, 90_000, 0]);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    // The busy poll is retried with the same cursor.
+    expect(String(fetcher.mock.calls[1][0])).toContain('after=2000');
+    expect(String(fetcher.mock.calls[2][0])).toContain('after=2000');
+    const lines = write.mock.calls.map(([line]) => stripVTControlCharacters(String(line)));
+    expect(lines).toEqual(['Platform busy; waiting 90s before the next poll.']);
+  });
+  it('stops waiting on a busy platform when the follow is aborted', async () => {
+    const controller = new AbortController();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        Response.json({ error: 'platform busy', message: 'Busy.' }, { status: 503 }),
+      );
+    const waits: Array<number> = [];
+
+    await followOperatorLogs(
+      new OperatorClient('https://one.example', 'token', fetcher),
+      parseOperatorArgs(['deployment', 'logs', 'id', '--follow']),
+      controller.signal,
+      0,
+      (ms, signal) => {
+        waits.push(ms);
+        controller.abort();
+        return Promise.reject(signal.reason);
+      },
+    );
+
+    expect(waits).toEqual([60_000]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('still fails on any other 503 while following', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        Response.json({ error: 'logs unavailable', message: 'Logs are down.' }, { status: 503 }),
+      );
+    await expect(
+      followOperatorLogs(
+        new OperatorClient('https://one.example', 'token', fetcher),
+        parseOperatorArgs(['deployment', 'logs', 'id', '--follow']),
+      ),
+    ).rejects.toMatchObject({ code: 'logs unavailable', status: 503 });
+  });
   it('notes minimal runtime logs once while following', async () => {
     const controller = new AbortController();
     const write = vi.spyOn(console, 'log').mockImplementation(() => {});

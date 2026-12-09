@@ -9,6 +9,8 @@ outline: deep
 
 Apply your Drizzle schema directly to the development database without creating migration files. D1 updates the local database; PostgreSQL and MySQL use `DATABASE_URL` from `.env`.
 
+On D1, push preserves migration history, including a custom Wrangler journal set with `migrations_table`. Tables you declare in your Drizzle schema remain managed by that schema.
+
 Use this for quick schema iteration while prototyping. Before deploying, generate and review migration files with `void db generate`.
 
 ## `void db generate` {#void-db-generate}

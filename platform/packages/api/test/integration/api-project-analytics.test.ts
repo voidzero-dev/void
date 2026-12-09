@@ -1,0 +1,1111 @@
+import { eq } from 'drizzle-orm';
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterAll,
+  onTestFinished,
+  vi,
+} from 'vite-plus/test';
+import app from '../../src/index.ts';
+import { VISIT_QUERIES_TIMEOUT_MS } from '../../src/routes/project-analytics.ts';
+import { projectAnalyticsOffKey } from '../../src/routing-records.ts';
+import { domains, projectMembers, projects } from '../../src/schema.ts';
+import {
+  setupEnv,
+  teardownEnv,
+  clearTables,
+  createTestUser,
+  createTestProject,
+  mockCfApi,
+  readBudgetNamespace,
+  skipOrphanSweepDelay,
+  withTestTransaction,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+import { setTestDb } from './setup.ts';
+
+let env: TestEnv;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+
+afterAll(async () => {
+  await teardownEnv();
+});
+
+beforeEach(async () => {
+  await clearTables(env.db);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+type AnalyticsBody = {
+  projectId: string;
+  range: string;
+  bucketSeconds: number;
+  enabled: boolean;
+  settingPending: boolean;
+  pathsHidden: boolean;
+  hosts: Array<string>;
+  filter: { host: string | null; path: string | null; traffic: string };
+  totals: Record<string, number>;
+  series: Array<{ t: string; views: number; botViews: number }>;
+  bots: { labels: Array<{ key: string }>; series: Array<unknown> };
+  topPages: Array<{ path: string; views: number }> | null;
+  referrers: Array<{ host: string; views: number }> | null;
+  countries: Array<{ code: string; views: number }>;
+};
+
+/** Answer each Analytics Engine query by the column it groups on, recording the SQL. */
+function mockAnalytics(
+  answers: Partial<Record<'series' | 'blob8' | 'blob10' | 'blob11', Array<unknown>>> = {},
+): Array<string> {
+  const queries: Array<string> = [];
+  mockCfApi({
+    analyticsQuery: (_url, init) => {
+      const sql = String(init?.body);
+      queries.push(sql);
+      const name = sql.includes('AS bucket')
+        ? 'series'
+        : (['blob8', 'blob10', 'blob11'] as const).find((column) =>
+            sql.includes(`${column} AS value`),
+          );
+      return Response.json({ data: (name && answers[name]) ?? [] });
+    },
+  });
+  return queries;
+}
+
+async function getAnalytics(
+  projectId: string,
+  jwt: string,
+  query = '',
+  extraEnv: Record<string, unknown> = {},
+): Promise<Response> {
+  return app.fetch(
+    new Request(`http://localhost/projects/${projectId}/analytics${query}`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    }),
+    { ...env, ...extraEnv },
+  );
+}
+
+async function putSettings(projectId: string, jwt: string, body: unknown): Promise<Response> {
+  return app.fetch(
+    new Request(`http://localhost/projects/${projectId}/analytics/settings`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    env,
+  );
+}
+
+async function setup(slug = 'shop') {
+  const owner = await createTestUser(env.db, `${slug}-owner`);
+  const reader = await createTestUser(env.db, `${slug}-reader`);
+  const project = await createTestProject(env.db, owner.id, slug);
+  await env.db.insert(projectMembers).values({
+    project_id: project.id,
+    user_id: reader.id,
+    role: 'reader',
+    added_by_user_id: owner.id,
+  });
+  return { owner, reader, project };
+}
+
+describe('GET /projects/:id/analytics', () => {
+  it('refuses a non-member without querying analytics', async () => {
+    const { project } = await setup();
+    const stranger = await createTestUser(env.db, 'stranger');
+    const queries = mockAnalytics();
+
+    const res = await getAnalytics(project.id, stranger.jwt);
+
+    expect(res.status).toBe(403);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('answers a reader with the full shape', async () => {
+    const { reader, project } = await setup();
+    await env.db.insert(domains).values({
+      id: 'dom_shop',
+      project_id: project.id,
+      hostname: 'shop.example.com',
+      cf_hostname_id: 'cf-shop',
+      status: 'active',
+    });
+    const now = Math.floor(Date.now() / 1000 / 21_600) * 21_600;
+    const queries = mockAnalytics({
+      series: [
+        { bucket: String(now), kind: 'document', bot_label: '', bot_group: '', views: 5 },
+        { bucket: now, kind: 'nav', bot_label: '', bot_group: '', views: 2 },
+        { bucket: now, kind: 'document', bot_label: 'GPTBot', bot_group: 'ai', views: 4 },
+      ],
+      blob8: [{ value: '/', views: 7 }],
+      blob10: [
+        { value: '', views: 3 },
+        { value: 'shop.example.com', views: 2 },
+        { value: 'shop.void.app', views: 1 },
+        { value: 'news.ycombinator.com', views: 1 },
+      ],
+      blob11: [{ value: 'DE', views: 7 }],
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, max-age=60');
+    const body = await res.json<AnalyticsBody>();
+    expect(body).toMatchObject({
+      projectId: project.id,
+      range: '7d',
+      bucketSeconds: 21_600,
+      enabled: true,
+      settingPending: false,
+      pathsHidden: false,
+      hosts: ['shop.void.app', 'shop.example.com'],
+      filter: { host: null, path: null, traffic: 'human' },
+      totals: { views: 11, humanViews: 7, botViews: 4, documentViews: 9, navViews: 2 },
+      topPages: [{ path: '/', views: 7 }],
+      countries: [{ code: 'DE', views: 7 }],
+      devices: [],
+      browsers: [],
+    });
+    expect(body.series).toHaveLength(28);
+    expect(body.series.at(-1)).toMatchObject({ views: 11, botViews: 4 });
+    expect(body.bots.labels).toEqual([{ key: 'GPTBot', name: 'GPTBot', category: 'ai', views: 4 }]);
+    // Self-referrals from the project's own hosts are dropped; direct visits stay.
+    expect(body.referrers).toEqual([
+      { host: '', views: 3 },
+      { host: 'news.ycombinator.com', views: 1 },
+    ]);
+    expect(queries).toHaveLength(6);
+    for (const sql of queries) {
+      expect(sql).toContain('SUM(_sample_interval * double5)');
+      expect(sql).toContain('double5 > 0');
+      expect(sql).toContain(`blob1 = '${project.id}'`);
+    }
+    // Referrers ask for room to drop the project's two hosts.
+    expect(queries.find((sql) => sql.includes('blob10 AS value'))).toContain('LIMIT 12');
+  });
+
+  it.each([
+    ['24h', 3600, 24],
+    ['7d', 21_600, 28],
+    ['30d', 86_400, 30],
+    ['90d', 86_400, 90],
+  ])('zero-fills every %s bucket', async (range, bucketSeconds, buckets) => {
+    const { reader, project } = await setup();
+    mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt, `?range=${range}`);
+
+    expect(res.status).toBe(200);
+    const body = await res.json<AnalyticsBody>();
+    expect(body.bucketSeconds).toBe(bucketSeconds);
+    expect(body.series).toHaveLength(buckets);
+    expect(body.bots.series).toHaveLength(buckets);
+    expect(body.series.every((point) => point.views === 0 && point.botViews === 0)).toBe(true);
+    const times = body.series.map((point) => Date.parse(point.t));
+    expect(
+      times.every((time, index) => index === 0 || time - times[index - 1] === bucketSeconds * 1000),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['?range=1y', 'invalid range parameter'],
+    ['?traffic=robots', 'invalid traffic parameter'],
+    ['?host=evil.example.com', 'invalid host parameter'],
+    ['?path=no-slash', 'invalid path parameter'],
+    [`?path=/${'a'.repeat(1024)}`, 'invalid path parameter'],
+    ['?path=/a%0Ab', 'invalid path parameter'],
+    ['?path=/a%7Fb', 'invalid path parameter'],
+  ])('rejects %s without querying analytics', async (query, error) => {
+    const { reader, project } = await setup();
+    const queries = mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt, query);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error });
+    expect(queries).toHaveLength(0);
+  });
+
+  it('escapes the path and filters by a project host', async () => {
+    const { reader, project } = await setup();
+    const queries = mockAnalytics();
+    const path = String.raw`/it's\here`;
+
+    const res = await getAnalytics(
+      project.id,
+      reader.jwt,
+      `?path=${encodeURIComponent(path)}&host=SHOP.void.app&traffic=all`,
+    );
+
+    expect(res.status).toBe(200);
+    expect((await res.json<AnalyticsBody>()).filter).toEqual({
+      host: 'shop.void.app',
+      path,
+      traffic: 'all',
+    });
+    expect(queries).toHaveLength(6);
+    for (const sql of queries) {
+      expect(sql).toContain(String.raw`AND blob8 = '/it\'s\\here'`);
+      expect(sql).toContain("AND blob9 = 'shop.void.app'");
+      expect(sql).not.toContain(path);
+    }
+  });
+
+  it('hides paths and referrers in minimal runtime-log mode', async () => {
+    const { reader, project } = await setup();
+    // Rows written before the switch to minimal still hold paths and referrers.
+    const queries = mockAnalytics({
+      blob8: [{ value: '/old', views: 2 }],
+      blob10: [{ value: 'news.ycombinator.com', views: 2 }],
+    });
+    const minimal = { PLATFORM_RUNTIME_LOGS: 'minimal' };
+
+    const res = await getAnalytics(project.id, reader.jwt, '', minimal);
+    expect(res.status).toBe(200);
+    const body = await res.json<AnalyticsBody>();
+    expect(body).toMatchObject({ pathsHidden: true, topPages: null, referrers: null });
+    expect(queries).toHaveLength(4);
+    for (const sql of queries) {
+      expect(sql).not.toContain('blob8');
+      expect(sql).not.toContain('blob10');
+    }
+
+    queries.length = 0;
+    const filtered = await getAnalytics(project.id, reader.jwt, '?path=/', minimal);
+    expect(filtered.status).toBe(400);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('answers 503 without the Analytics Engine body when a query fails', async () => {
+    const { reader, project } = await setup();
+    const secret = 'upstream detail with account test-account-id';
+    mockCfApi({ analyticsQuery: () => new Response(secret, { status: 500 }) });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(503);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ error: 'analytics unavailable' });
+    expect(text).not.toContain('upstream');
+  });
+
+  it('still returns stored data while analytics is off', async () => {
+    const { reader, project } = await setup();
+    await env.db
+      .update(projects)
+      .set({ analytics_enabled: false })
+      .where(eq(projects.id, project.id));
+    mockAnalytics({ blob11: [{ value: 'US', views: 3 }] });
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      enabled: false,
+      settingPending: false,
+      countries: [{ code: 'US', views: 3 }],
+    });
+  });
+
+  it('reports off and pending while the column is on but the off marker remains', async () => {
+    const { reader, project } = await setup();
+    await env.ROUTING.put(projectAnalyticsOffKey(project.id), '1');
+    mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ enabled: false, settingPending: true });
+  });
+
+  it('reports the saved setting when the off marker cannot be read', async () => {
+    const { reader, project } = await setup();
+    vi.spyOn(env.ROUTING, 'get').mockRejectedValue(new Error('KV GET failed: 500'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ enabled: true, settingPending: false });
+  });
+
+  it('returns zeros under the dev bypass without querying analytics', async () => {
+    const { reader, project } = await setup();
+    const queries = mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt, '?range=24h', {
+      DEV_AUTH_BYPASS: 'true',
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json<AnalyticsBody>();
+    expect(body.series).toHaveLength(24);
+    expect(body.totals.views).toBe(0);
+    expect(queries).toHaveLength(0);
+  });
+});
+
+type StaleBody = AnalyticsBody & {
+  stale?: { cachedAt: string; reason: string; retryAfterSeconds: number };
+};
+
+/** Fake only `Date`, so the database driver keeps its real timers. */
+function freezeTime(): { advance(ms: number): void } {
+  let now = Date.now();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(now);
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return {
+    advance(ms: number) {
+      now += ms;
+      vi.setSystemTime(now);
+    },
+  };
+}
+
+describe('GET /projects/:id/analytics cache and read budget', () => {
+  it('serves a repeat within 60 s from the cache and reads again after it', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    const queries = mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+
+    const first = await getAnalytics(project.id, reader.jwt, '', counter);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('private, max-age=60');
+    expect(queries).toHaveLength(6);
+    expect(budget.calls.store).toBe(1);
+
+    clock.advance(20_000);
+    const second = await getAnalytics(project.id, reader.jwt, '', counter);
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('private, max-age=40');
+    expect(await second.json()).toMatchObject({ countries: [{ code: 'DE', views: 7 }] });
+    expect(queries).toHaveLength(6);
+
+    clock.advance(41_000);
+    const third = await getAnalytics(project.id, reader.jwt, '', counter);
+    expect(third.status).toBe(200);
+    expect(queries).toHaveLength(12);
+  });
+
+  it('keys the cache by range, traffic, host, path, hosts and project', async () => {
+    const { reader, project } = await setup();
+    const other = await createTestProject(env.db, reader.id, 'other');
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    const queries = mockAnalytics();
+    const count = async (projectId: string, query: string) => {
+      const before = queries.length;
+      const res = await getAnalytics(projectId, reader.jwt, query, counter);
+      expect(res.status).toBe(200);
+      return queries.length - before;
+    };
+
+    expect(await count(project.id, '')).toBe(6);
+    expect(await count(project.id, '')).toBe(0);
+    expect(await count(project.id, '?range=24h')).toBe(6);
+    expect(await count(project.id, '?traffic=all')).toBe(6);
+    expect(await count(project.id, '?host=shop.void.app')).toBe(6);
+    expect(await count(project.id, '?path=/a')).toBe(6);
+    await env.db.insert(domains).values({
+      id: 'dom_shop_cache',
+      project_id: project.id,
+      hostname: 'shop.example.com',
+      cf_hostname_id: 'cf-shop',
+      status: 'active',
+    });
+    expect(await count(project.id, '')).toBe(6);
+    expect(await count(other.id, '')).toBe(6);
+  });
+
+  it('still refuses a non-member when the cache is warm', async () => {
+    const { reader, project } = await setup();
+    const stranger = await createTestUser(env.db, 'stranger');
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    const queries = mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+
+    const res = await getAnalytics(project.id, stranger.jwt, '', counter);
+
+    expect(res.status).toBe(403);
+    expect(queries).toHaveLength(6);
+  });
+
+  it('shows a settings change on the next read of a cached copy', async () => {
+    const { owner, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    const queries = mockAnalytics();
+    expect(await (await getAnalytics(project.id, owner.jwt, '', counter)).json()).toMatchObject({
+      enabled: true,
+    });
+
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    const res = await getAnalytics(project.id, owner.jwt, '', counter);
+
+    expect(await res.json()).toMatchObject({ enabled: false, settingPending: false });
+    expect(queries).toHaveLength(6);
+  });
+
+  it('serves the last copy, marked stale, when the budget is used up', async () => {
+    const { reader, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 6 }).namespace };
+    const clock = freezeTime();
+    const queries = mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    const cachedAt = new Date().toISOString();
+
+    clock.advance(61_000);
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await res.json<StaleBody>();
+    expect(body).toMatchObject({ enabled: true, countries: [{ code: 'DE', views: 7 }] });
+    // The units free 300-310 s after they were taken (10 s slots); 61 s have passed.
+    expect(body.stale).toMatchObject({ cachedAt, reason: 'rate_limited' });
+    expect(body.stale?.retryAfterSeconds).toBeGreaterThanOrEqual(239);
+    expect(body.stale?.retryAfterSeconds).toBeLessThanOrEqual(249);
+    expect(queries).toHaveLength(6);
+  });
+
+  it('answers 503 platform busy with Retry-After when the budget is used up and nothing is cached', async () => {
+    const { reader, project } = await setup();
+    const other = await createTestProject(env.db, reader.id, 'other');
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 6 }).namespace };
+    freezeTime();
+    const queries = mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+
+    const res = await getAnalytics(other.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    const retryAfter = Number(res.headers.get('Retry-After'));
+    expect(retryAfter).toBeGreaterThanOrEqual(300);
+    expect(retryAfter).toBeLessThanOrEqual(310);
+    expect(await res.json()).toEqual({
+      error: 'platform busy',
+      message: 'The platform is busy right now. Try again in about 6 minutes.',
+      retryAfterSeconds: retryAfter,
+    });
+    expect(queries).toHaveLength(6);
+  });
+
+  it('serves the stale copy after a Cloudflare 429 and stops reading while blocked', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    clock.advance(61_000);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let limited = 0;
+    mockCfApi({
+      analyticsQuery: () => {
+        limited++;
+        return new Response('slow down', { status: 429, headers: { 'Retry-After': '120' } });
+      },
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(200);
+    expect((await res.json<StaleBody>()).stale).toMatchObject({
+      reason: 'rate_limited',
+      retryAfterSeconds: 120,
+    });
+    expect(budget.calls.rateLimit).toBe(1);
+    const afterFirst = limited;
+
+    const next = await getAnalytics(project.id, reader.jwt, '?range=7d', counter);
+    expect(next.status).toBe(200);
+    expect((await next.json<StaleBody>()).stale?.retryAfterSeconds).toBe(120);
+    const fresh = await getAnalytics(project.id, reader.jwt, '?range=24h', counter);
+    expect(fresh.status).toBe(503);
+    expect(limited).toBe(afterFirst);
+  });
+
+  it('answers 503 platform busy after a Cloudflare 429 with nothing cached', async () => {
+    const { reader, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({ analyticsQuery: () => new Response('slow down', { status: 429 }) });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('300');
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ error: 'platform busy', retryAfterSeconds: 300 });
+    expect(text).not.toContain('slow down');
+  });
+
+  it('stops the remaining queries after the first 429', async () => {
+    const { reader, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let calls = 0;
+    mockCfApi({
+      analyticsQuery: () => {
+        calls++;
+        return new Response(null, { status: 429, headers: { 'Retry-After': '30' } });
+      },
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThan(6);
+  });
+
+  it('records a 429 and answers at once, aborting a sibling query that never answers', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const siblings: Array<AbortSignal | undefined> = [];
+    let calls = 0;
+    mockCfApi({
+      analyticsQuery: async (_url, init) => {
+        calls++;
+        if (calls > 1) {
+          // Never answers, even when aborted.
+          siblings.push(init?.signal ?? undefined);
+          return new Promise<Response>(() => {});
+        }
+        await vi.waitFor(() => {
+          expect(siblings).toHaveLength(2);
+        });
+        return new Response('slow down', { status: 429, headers: { 'Retry-After': '60' } });
+      },
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 60 });
+    expect(budget.calls.rateLimit).toBe(1);
+    expect(calls).toBe(3);
+    expect(siblings.every((signal) => signal?.aborted === true)).toBe(true);
+  });
+
+  it('answers analytics unavailable when the queries miss the deadline', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
+    );
+    const signals: Array<AbortSignal | undefined> = [];
+    mockCfApi({
+      analyticsQuery: async (_url, init) => {
+        signals.push(init?.signal ?? undefined);
+        if (signals.length === 3) {
+          deadline.abort();
+        }
+        return new Promise<Response>(() => {});
+      },
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(budget.calls.rateLimit).toBe(0);
+    expect(signals).toHaveLength(3);
+    expect(signals.every((signal) => signal?.aborted === true)).toBe(true);
+    // Like any failed read, its refresh lease runs out on its own.
+    const held = await getAnalytics(project.id, reader.jwt, '', counter);
+    expect(held.status).toBe(503);
+    expect(await held.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 5 });
+    expect(signals).toHaveLength(3);
+  });
+
+  it('keeps answering analytics unavailable, not stale, when Analytics Engine fails', async () => {
+    const { reader, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    const clock = freezeTime();
+    mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    clock.advance(61_000);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockCfApi({ analyticsQuery: () => new Response('boom', { status: 500 }) });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+  });
+
+  it.each([
+    'Resource limit: Your query requires too much memory. Try simplifying the query or narrowing the time range.',
+    'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
+    'Resource limit: Too many queries queued for this account. Please try again later.',
+    'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.\n',
+  ])('fails only this read, blocking nothing, on the Analytics Engine 429 %j', async (message) => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    clock.advance(61_000);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response(message, { status: 429, headers: { 'Content-Type': 'text/plain' } }),
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(budget.calls.rateLimit).toBe(0);
+    // Another report still reads: nothing is blocked. (The failed report's
+    // own refresh lease runs out on its own.)
+    const queries = mockAnalytics();
+    expect((await getAnalytics(project.id, reader.jwt, '?range=30d', counter)).status).toBe(200);
+    expect(queries).toHaveLength(6);
+  });
+
+  it('blocks every capped read on an Analytics Engine 429 with any other body', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response('Resource limit: something new', {
+          status: 429,
+          headers: { 'Retry-After': '60' },
+        }),
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 60 });
+    expect(budget.calls.rateLimit).toBe(1);
+  });
+
+  it('still records a 429 whose body fails to read or cancel', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('body broke'));
+            },
+            cancel() {
+              throw new Error('cancel broke');
+            },
+          }),
+          { status: 429, headers: { 'Retry-After': '90' } },
+        ),
+    });
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 90 });
+    expect(budget.calls.rateLimit).toBe(1);
+  });
+
+  it('makes no Cloudflare call when the counter fails', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace({ throws: true });
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const queries = mockAnalytics();
+
+    for (const query of ['', '?range=7d', '?traffic=bots']) {
+      const res = await getAnalytics(project.id, reader.jwt, query, counter);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('30');
+      expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 30 });
+    }
+    expect(queries).toHaveLength(0);
+    expect(budget.calls.begin).toBe(3);
+    expect(budget.calls.store).toBe(0);
+  });
+
+  it("serves this isolate's last copy as stale when the counter fails", async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    const queries = mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+    expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+    expect(queries).toHaveLength(6);
+    clock.advance(61_000);
+    budget.setThrows(true);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await getAnalytics(project.id, reader.jwt, '', counter);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await res.json<StaleBody>();
+    expect(body.stale).toMatchObject({ reason: 'rate_limited', retryAfterSeconds: 30 });
+    expect(queries).toHaveLength(6);
+  });
+
+  it('takes 4 units when paths are hidden', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    mockAnalytics();
+
+    const res = await getAnalytics(project.id, reader.jwt, '', {
+      ...counter,
+      PLATFORM_RUNTIME_LOGS: 'minimal',
+    });
+
+    expect(res.status).toBe(200);
+    const state = budget.storage.get('cf-read-budget-v1') as { slots: Array<Array<number>> };
+    expect(state.slots.reduce((sum, slot) => sum + slot[1], 0)).toBe(4);
+  });
+
+  describe('one refresh per report', () => {
+    /** Analytics Engine answers only after `release()`, so reads overlap. */
+    function gatedAnalytics(): { queries: Array<string>; release(): void } {
+      const queries: Array<string> = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockCfApi({
+        analyticsQuery: async (_url, init) => {
+          queries.push(String(init?.body));
+          await gate;
+          return Response.json({ data: [] });
+        },
+      });
+      return { queries, release };
+    }
+
+    /** Starts every read, waits until all but `granted` have answered, then lets Cloudflare answer. */
+    async function overlapping(
+      reads: ReadonlyArray<() => Promise<Response>>,
+      granted: number,
+      release: () => void,
+    ): Promise<Array<Response>> {
+      let answered = 0;
+      const running = reads.map(async (read) => {
+        const res = await read();
+        answered++;
+        return res;
+      });
+      await vi.waitFor(() => {
+        expect(answered).toBe(reads.length - granted);
+      });
+      release();
+      return Promise.all(running);
+    }
+
+    function spent(budget: ReturnType<typeof readBudgetNamespace>): number {
+      const state = budget.storage.get('cf-read-budget-v1') as
+        | { slots: Array<Array<number>> }
+        | undefined;
+      return (state?.slots ?? []).reduce((sum, slot) => sum + slot[1], 0);
+    }
+
+    it('reads a cold report once for concurrent misses; another report is not held up', async () => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const { queries, release } = gatedAnalytics();
+      const same = () => getAnalytics(project.id, reader.jwt, '', counter);
+      const other = () => getAnalytics(project.id, reader.jwt, '?range=24h', counter);
+
+      const answers = await overlapping([same, same, same, same, other], 2, release);
+
+      expect(queries).toHaveLength(12);
+      expect(spent(budget)).toBe(12);
+      expect(answers[4].status).toBe(200);
+      const statuses = answers.slice(0, 4).map((res) => res.status);
+      expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+      expect(statuses.filter((status) => status === 503)).toHaveLength(3);
+      for (const res of answers.slice(0, 4).filter((answer) => answer.status === 503)) {
+        expect(res.headers.get('Retry-After')).toBe('5');
+        expect(await res.json()).toEqual({
+          error: 'platform busy',
+          message: 'The platform is busy right now. Try again in about a minute.',
+          retryAfterSeconds: 5,
+        });
+      }
+    });
+
+    it('serves the stale copy to a caller that waits on another refresh', async () => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const clock = freezeTime();
+      mockAnalytics({ blob11: [{ value: 'DE', views: 7 }] });
+      expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+      clock.advance(61_000);
+      const { queries, release } = gatedAnalytics();
+      const read = () => getAnalytics(project.id, reader.jwt, '', counter);
+
+      const answers = await overlapping([read, read, read], 1, release);
+
+      expect(queries).toHaveLength(6);
+      expect(spent(budget)).toBe(12);
+      const stale = answers.filter(
+        (res) => res.headers.get('Cache-Control') === 'private, no-store',
+      );
+      expect(stale).toHaveLength(2);
+      for (const res of stale) {
+        expect(res.status).toBe(200);
+        expect(await res.json<StaleBody>()).toMatchObject({
+          countries: [{ code: 'DE', views: 7 }],
+          stale: { reason: 'rate_limited', retryAfterSeconds: 5 },
+        });
+      }
+    });
+
+    it('lets a failed refresh be retried once its lease runs out', async () => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const clock = freezeTime();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      mockCfApi({ analyticsQuery: () => new Response('boom', { status: 500 }) });
+      expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(503);
+      const queries = mockAnalytics();
+
+      const held = await getAnalytics(project.id, reader.jwt, '', counter);
+      expect(held.status).toBe(503);
+      expect(await held.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 5 });
+      expect(queries).toHaveLength(0);
+
+      clock.advance(30_000);
+      expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
+      expect(queries).toHaveLength(6);
+    });
+  });
+});
+
+/**
+ * The stored column and whether dispatch would see the off marker. Every test
+ * also checks that dispatch never collects while the column says off.
+ */
+async function storedState(projectId: string): Promise<{ enabled: boolean; marker: boolean }> {
+  const [row] = await env.db.select().from(projects).where(eq(projects.id, projectId));
+  const marker = (await env.ROUTING.get(projectAnalyticsOffKey(projectId))) !== null;
+  expect(row.analytics_enabled || marker).toBe(true);
+  return { enabled: row.analytics_enabled, marker };
+}
+
+/** Make the next transaction fail at commit: its work, KV writes included, runs first. */
+function failNextCommit(): void {
+  const realTransaction = env.db.transaction.bind(env.db);
+  let failed = false;
+  setTestDb(
+    withTestTransaction(env.db, async (fn) => {
+      if (failed) {
+        return realTransaction(fn);
+      }
+      failed = true;
+      return realTransaction(async (tx) => {
+        await fn(tx);
+        throw new Error('COMMIT failed');
+      });
+    }),
+  );
+  onTestFinished(() => setTestDb(env.db));
+}
+
+describe('PUT /projects/:id/analytics/settings', () => {
+  it('is on by default', async () => {
+    const { project } = await setup();
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.analytics_enabled).toBe(true);
+    expect(await env.ROUTING.get(projectAnalyticsOffKey(project.id))).toBeNull();
+  });
+
+  it('refuses a reader without changing anything', async () => {
+    const { reader, project } = await setup();
+
+    const res = await putSettings(project.id, reader.jwt, { enabled: false });
+
+    expect(res.status).toBe(403);
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.analytics_enabled).toBe(true);
+    expect(await env.ROUTING.get(projectAnalyticsOffKey(project.id))).toBeNull();
+  });
+
+  it('rejects a body without a boolean', async () => {
+    const { owner, project } = await setup();
+    const res = await putSettings(project.id, owner.jwt, { enabled: 'no' });
+    expect(res.status).toBe(400);
+  });
+
+  it('writes and removes the column and the routing marker', async () => {
+    const { owner, project } = await setup();
+    const key = projectAnalyticsOffKey(project.id);
+
+    const off = await putSettings(project.id, owner.jwt, { enabled: false });
+    expect(off.status).toBe(200);
+    expect(await off.json()).toEqual({ projectId: project.id, enabled: false });
+    let [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.analytics_enabled).toBe(false);
+    expect(await env.ROUTING.get(key)).not.toBeNull();
+
+    const on = await putSettings(project.id, owner.jwt, { enabled: true });
+    expect(on.status).toBe(200);
+    expect(await on.json()).toEqual({ projectId: project.id, enabled: true });
+    [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.analytics_enabled).toBe(true);
+    expect(await env.ROUTING.get(key)).toBeNull();
+  });
+
+  it('retries a failed marker write', async () => {
+    const { owner, project } = await setup();
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put')
+      .mockRejectedValueOnce(new Error('KV PUT failed: 500'))
+      .mockImplementation(put);
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: false });
+
+    expect(res.status).toBe(200);
+    expect(await env.ROUTING.get(projectAnalyticsOffKey(project.id))).not.toBeNull();
+  });
+
+  it('keeps the column when the marker cannot be written', async () => {
+    const { owner, project } = await setup();
+    vi.spyOn(env.ROUTING, 'put').mockRejectedValue(new Error('KV PUT failed: 500'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: false });
+
+    expect(res.status).toBe(503);
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.analytics_enabled).toBe(true);
+  });
+
+  it('keeps collection off when committing "on" fails', async () => {
+    const { owner, project } = await setup();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    failNextCommit();
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: true });
+
+    expect(res.status).toBe(500);
+    expect(await storedState(project.id)).toEqual({ enabled: false, marker: true });
+  });
+
+  it('keeps collection off when committing "off" fails', async () => {
+    const { owner, project } = await setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    failNextCommit();
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: false });
+
+    expect(res.status).toBe(500);
+    // The column stays on, but the marker already stops collection.
+    expect(await storedState(project.id)).toEqual({ enabled: true, marker: true });
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    expect(await storedState(project.id)).toEqual({ enabled: false, marker: true });
+  });
+
+  it('keeps collection off when the marker cannot be removed after "on" commits', async () => {
+    const { owner, project } = await setup();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    const remove = vi
+      .spyOn(env.ROUTING, 'delete')
+      .mockRejectedValue(new Error('KV DELETE failed: 500'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await putSettings(project.id, owner.jwt, { enabled: true });
+
+    expect(res.status).toBe(503);
+    expect(await storedState(project.id)).toEqual({ enabled: true, marker: true });
+    mockAnalytics();
+    expect(await (await getAnalytics(project.id, owner.jwt)).json()).toMatchObject({
+      enabled: false,
+      settingPending: true,
+    });
+    // Sending the setting again repairs it.
+    remove.mockRestore();
+    expect((await putSettings(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    expect(await storedState(project.id)).toEqual({ enabled: true, marker: false });
+    expect(await (await getAnalytics(project.id, owner.jwt)).json()).toMatchObject({
+      enabled: true,
+      settingPending: false,
+    });
+  });
+
+  it('keeps the marker when "off" commits between "on" and its marker removal', async () => {
+    const { owner, project } = await setup();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    const realTransaction = env.db.transaction.bind(env.db);
+    let calls = 0;
+    setTestDb(
+      withTestTransaction(env.db, async (fn) => {
+        calls++;
+        if (calls === 2) {
+          // A concurrent "off" commits after "on" but before its marker removal.
+          await env.db
+            .update(projects)
+            .set({ analytics_enabled: false })
+            .where(eq(projects.id, project.id));
+        }
+        return realTransaction(fn);
+      }),
+    );
+    try {
+      expect((await putSettings(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    } finally {
+      setTestDb(env.db);
+    }
+
+    expect(calls).toBe(2);
+    expect(await storedState(project.id)).toEqual({ enabled: false, marker: true });
+  });
+
+  it('removes the marker when the project is deleted', async () => {
+    skipOrphanSweepDelay();
+    const { owner, project } = await setup();
+    mockCfApi();
+    expect((await putSettings(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${owner.jwt}` },
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await env.ROUTING.get(projectAnalyticsOffKey(project.id))).toBeNull();
+  });
+});

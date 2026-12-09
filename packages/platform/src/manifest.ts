@@ -21,6 +21,8 @@ export type PlatformCapabilities = Readonly<{
    * missing means `false`. `true` requires deployment schema version 7.
    */
   securityAudits: boolean;
+  /** Missing means off. Enabling feature flags requires deployment schema version 8. */
+  flagship?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
@@ -86,11 +88,8 @@ export type PlatformDeploymentManifest = Readonly<{
   runtimeLogs?: PlatformRuntimeLogs;
   /** Requires schema version 6 so older CLIs cannot silently drop this setting. */
   storageLocationHint?: R2LocationHint;
-  /**
-   * Version 7 means `capabilities.securityAudits` is on, so an older CLI refuses
-   * the manifest instead of dropping the capability.
-   */
-  schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7;
+  /** Enabling security audits requires version 7 or later. Feature flags require version 8. */
+  schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 }>;
 
 export type PlatformDeploymentManifestInput = Readonly<{
@@ -133,12 +132,14 @@ const CORE_CAPABILITIES: PlatformCapabilities = {
   managedBuilds: false,
   sandbox: false,
   securityAudits: false,
+  flagship: false,
 };
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
-const OPTIONAL_CAPABILITIES = new Set<string>(['securityAudits'] satisfies ReadonlyArray<
-  keyof PlatformCapabilities
->);
+const OPTIONAL_CAPABILITIES = new Set<string>([
+  'securityAudits',
+  'flagship',
+] satisfies ReadonlyArray<keyof PlatformCapabilities>);
 
 /**
  * Reads one capability from an untrusted record. An optional capability that
@@ -423,19 +424,21 @@ export function createPlatformDeploymentManifest(
     resources,
     ...(input.runtimeLogs ? { runtimeLogs: input.runtimeLogs } : {}),
     ...(input.storageLocationHint ? { storageLocationHint: input.storageLocationHint } : {}),
-    schemaVersion: capabilities.securityAudits
-      ? 7
-      : input.storageLocationHint
-        ? 6
-        : input.runtimeLogs
-          ? 5
-          : input.appAccess !== undefined
-            ? 4
-            : configurable
-              ? 3
-              : workersDev
-                ? 2
-                : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
+    schemaVersion: capabilities.flagship
+      ? 8
+      : capabilities.securityAudits
+        ? 7
+        : input.storageLocationHint
+          ? 6
+          : input.runtimeLogs
+            ? 5
+            : input.appAccess !== undefined
+              ? 4
+              : configurable
+                ? 3
+                : workersDev
+                  ? 2
+                  : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
   };
   createApplicationRoutes(manifest.application);
   for (const [key, value] of Object.entries(manifest.controlPlane)) {
@@ -467,7 +470,8 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     value.schemaVersion !== 4 &&
     value.schemaVersion !== 5 &&
     value.schemaVersion !== 6 &&
-    value.schemaVersion !== 7
+    value.schemaVersion !== 7 &&
+    value.schemaVersion !== 8
   ) {
     throw new Error(
       `Unsupported platform deployment schema version: ${String(value.schemaVersion)}.`,
@@ -513,6 +517,12 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   }
   if (value.schemaVersion === 7 && !capabilities.securityAudits) {
     throw new Error('Deployment schema version 7 requires capabilities.securityAudits.');
+  }
+  if (capabilities.flagship && Number(value.schemaVersion) < 8) {
+    throw new Error('Feature flags require deployment schema version 8.');
+  }
+  if (value.schemaVersion === 8 && !capabilities.flagship) {
+    throw new Error('Deployment schema version 8 requires capabilities.flagship.');
   }
   const providers = authentication.providers;
   if (
@@ -564,7 +574,7 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   if (
     value.schemaVersion === 6
       ? storageLocationHint === undefined
-      : value.schemaVersion === 7
+      : Number(value.schemaVersion) >= 7
         ? value.storageLocationHint !== undefined && storageLocationHint === undefined
         : value.storageLocationHint !== undefined
   ) {

@@ -47,6 +47,7 @@ import {
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
+import { assertPlatformFlagsSupported } from './platform-installer-runtime.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   createPlatformHealthProbeToken,
@@ -514,6 +515,7 @@ export async function runInstalledPlatformCommand(
       }),
     );
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
+    assertPlatformFlagsSupported(plan.deployment, runtime.manifest);
     assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
     assertPlatformStorageSupported(plan.deployment, runtime.manifest);
     markPhase('plan');
@@ -795,6 +797,7 @@ export async function runInstalledPlatformCommand(
         Object.assign(async () => {}, {
           checkpoint: databaseLock?.checkpoint,
           assertWorkflowRollbackSafe: databaseLock?.assertWorkflowRollbackSafe,
+          assertFlagsRollbackSafe: databaseLock?.assertFlagsRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
@@ -1025,6 +1028,7 @@ export function assertPlatformRollbackCompatibility(
     );
   }
   assertPlatformStorageSupported(installation.deployment, target.manifest);
+  assertPlatformFlagsSupported(installation.deployment, target.manifest);
   if (installation.deployment.runtimeLogs && target.manifest.runtimeLogs !== 1) {
     throw new Error(
       'platform: The rollback target cannot keep runtime logs minimal. Run `void platform upgrade --runtime-logs full` first, then roll back.',

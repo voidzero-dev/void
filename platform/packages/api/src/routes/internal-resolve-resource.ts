@@ -1,3 +1,4 @@
+import { FLAGS_BINDING } from '@void/deploy-core';
 import { Hono } from 'hono';
 import { getResourceByBinding } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -11,7 +12,8 @@ const app = new Hono<ApiEnv>();
  *
  * POST /internal/resolve-resource/:projectId
  * Body: { "type": "d1" | "kv" | "r2" | "queue", "binding": "DB" }
- * Returns: { "cf_id": "..." } or 404
+ * Flagship uses { "type": "flagship", "binding": "FLAGS" }.
+ * Returns { "cf_id": "..." }, 204 for a missing Flagship app, or 404 for other missing bindings.
  */
 app.post('/:projectId', async (context) => {
   const projectId = context.req.param('projectId');
@@ -22,15 +24,21 @@ app.post('/:projectId', async (context) => {
   }
 
   const { type, binding } = await context.req.json<{
-    type: 'd1' | 'kv' | 'r2' | 'queue';
+    type: 'd1' | 'kv' | 'r2' | 'queue' | 'flagship';
     binding: string;
   }>();
   if (!type || !binding) {
     return context.json({ error: 'type and binding required' }, 400);
   }
 
+  if (type === 'flagship' && binding !== FLAGS_BINDING) {
+    return context.json({ error: 'Feature flags require the FLAGS binding' }, 400);
+  }
   const resource = await getResourceByBinding(context.get('db'), projectId, type, binding);
   if (!resource) {
+    if (type === 'flagship') {
+      return context.body(null, 204);
+    }
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 

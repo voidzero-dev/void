@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
+import { PlatformBusyError } from '../../src/cloudflare-read-budget.ts';
+import type { ReadBudget } from '../../src/cloudflare-read-budget.ts';
 import { deriveAiUsageTag } from '../../src/proxy-token.ts';
 import {
+  AI_USAGE_BATCH_SIZE,
   queryBatchProjectUsageWindows,
   queryProjectAiUsage,
   sumAiUsageForWindows,
@@ -184,28 +187,183 @@ describe('queryProjectAiUsage best-effort compatibility', () => {
   });
 });
 
+/** The number of aliased nodes in a batched AI usage query. */
+function aliasCount(query: string): number {
+  return query.split('aiGatewayRequestsAdaptiveGroups(').length - 1;
+}
+
+/** Answer each alias `tN` with `rows(N)`. */
+function respondPerAlias(rows: (position: number) => unknown): Array<string> {
+  const queries: Array<string> = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const { query: text } = JSON.parse(String(init?.body)) as { query: string };
+    queries.push(text);
+    const account: Record<string, unknown> = {};
+    for (let position = 0; position < aliasCount(text); position++) {
+      account[`t${position}`] = rows(position);
+    }
+    return Response.json({ data: { viewer: { accounts: [account] } } });
+  });
+  return queries;
+}
+
 describe('account usage query bounds', () => {
-  it('limits concurrent AI queries while preserving each project total', async () => {
+  it('batches pairs into aliased requests and keeps each project total', async () => {
     let active = 0;
     let peak = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    const queries = respondPerAlias((position) => [{ sum: { cost: 0.000011 * (position + 1) } }]);
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
       active++;
       peak = Math.max(peak, active);
       await new Promise((resolve) => {
         setTimeout(resolve, 1);
       });
       active--;
-      return Response.json(payload([{ sum: { cost: 0.000011 } }]));
+      return answer(url, init);
     });
-    const intervals = Array.from({ length: 12 }, () => ({ start: since, end: until }));
+    const later = new Date('2026-09-03T00:00:00.000Z');
+    const intervals = Array.from({ length: 23 }, () => ({ start: since, end: until }));
     await expect(
       sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, [
         { projectId: 'one', intervals },
-        { projectId: 'two', intervals: [intervals[0]] },
+        { projectId: 'empty', intervals: [] },
+        { projectId: 'two', intervals: [{ start: until, end: later }, intervals[0]] },
       ]),
-    ).resolves.toEqual([12, 1]);
-    expect(peak).toBeLessThanOrEqual(4);
-    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(13);
+    ).resolves.toEqual([
+      // Batches of 10: 1..10, 1..10, then 1..3 for "one" and 4..5 for "two".
+      55 + 55 + 6,
+      0,
+      9,
+    ]);
+    expect(AI_USAGE_BATCH_SIZE).toBe(10);
+    expect(queries.map(aliasCount)).toEqual([10, 10, 5]);
+    expect(peak).toBeLessThanOrEqual(2);
+    // The filters and signed tag of queryProjectAiUsage, once per alias.
+    const tagOne = JSON.stringify(
+      JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'one') }),
+    );
+    const tagTwo = JSON.stringify(
+      JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'two') }),
+    );
+    expect(queries[0].split(`metadataRaw: ${tagOne}`)).toHaveLength(11);
+    expect(queries[2].split(`metadataRaw: ${tagOne}`)).toHaveLength(4);
+    expect(queries[2].split(`metadataRaw: ${tagTwo}`)).toHaveLength(3);
+    expect(queries[2]).toContain(`t3: aiGatewayRequestsAdaptiveGroups(`);
+    expect(queries[2]).toContain(`datetime_geq: "${until.toISOString()}"`);
+    expect(queries[2]).toContain(`datetime_lt: "${later.toISOString()}"`);
+    expect(queries[0]).toContain('accounts(filter: { accountTag: "account-1" })');
+    expect(queries[0]).toContain('gateway: "void"');
+    expect(queries[0]).toContain('limit: 1');
+    expect(queries[0]).not.toContain('"one"');
+  });
+
+  it('makes no request without intervals', async () => {
+    const queries = respondPerAlias(() => []);
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, [
+        { projectId: 'one', intervals: [] },
+      ]),
+    ).resolves.toEqual([0]);
+    expect(queries).toEqual([]);
+  });
+
+  it('fails the whole sum when one alias reports a GraphQL error', async () => {
+    const intervals = Array.from({ length: 25 }, () => ({ start: since, end: until }));
+    let call = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      call++;
+      if (call === 1) {
+        return Response.json({
+          data: { viewer: { accounts: [{ t0: [] }] } },
+          errors: [{ message: 'not authorized to access aiGatewayRequests', path: ['t4'] }],
+        });
+      }
+      return Response.json({ data: { viewer: { accounts: [{}] } } });
+    });
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, [
+        { projectId: 'one', intervals },
+      ]),
+    ).rejects.toThrow('AI usage query failed: not authorized to access aiGatewayRequests');
+  });
+
+  it.each([
+    ['a missing alias', () => ({}), 'invalid request data'],
+    [
+      'two rows for an alias',
+      () => ({ t0: [{ sum: { cost: 0 } }, { sum: { cost: 0 } }] }),
+      'invalid request data',
+    ],
+    ['a bad cost', () => ({ t0: [{ sum: { cost: -1 } }] }), 'invalid cost data'],
+  ])('rejects %s', async (_name, account, message) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ data: { viewer: { accounts: [account()] } } }),
+    );
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, [
+        { projectId: 'one', intervals: [{ start: since, end: until }] },
+      ]),
+    ).rejects.toThrow(message);
+  });
+
+  it('rejects HTTP failures, missing account data and invalid JSON', async () => {
+    const windows = [{ projectId: 'one', intervals: [{ start: since, end: until }] }];
+    respond({ error: apiToken }, 403);
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, windows),
+    ).rejects.toThrow('AI usage query failed with HTTP 403');
+    respond({ data: { viewer: { accounts: [] } } });
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, windows),
+    ).rejects.toThrow('AI usage query returned no account data');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(`invalid ${apiToken}`));
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, windows),
+    ).rejects.toThrow('AI usage query returned invalid JSON');
+  });
+
+  it('takes one GraphQL unit per request and blocks only GraphQL on a budget error', async () => {
+    const spend = vi.fn(async () => {});
+    const graphqlRateLimited = vi.fn(async () => ({ retryAfterSeconds: 300 }));
+    const rateLimited = vi.fn(async () => ({ retryAfterSeconds: 300 }));
+    const budget = {
+      spend,
+      graphqlRateLimited,
+      rateLimited,
+      checkResponse: async (response: Response) => response,
+    } as unknown as ReadBudget;
+    const intervals = Array.from({ length: 21 }, () => ({ start: since, end: until }));
+    respondPerAlias(() => []);
+    await sumAiUsageForWindows(
+      'account-1',
+      apiToken,
+      'void',
+      jwtSecret,
+      [{ projectId: 'one', intervals }],
+      budget,
+    );
+    expect(spend.mock.calls).toEqual([
+      [1, 'graphql'],
+      [1, 'graphql'],
+      [1, 'graphql'],
+    ]);
+
+    respond({
+      data: null,
+      errors: [{ message: 'rate limited', extensions: { code: 'budget' } }],
+    });
+    const error = await sumAiUsageForWindows(
+      'account-1',
+      apiToken,
+      'void',
+      jwtSecret,
+      [{ projectId: 'one', intervals: [intervals[0]] }],
+      budget,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PlatformBusyError);
+    expect(graphqlRateLimited).toHaveBeenCalledTimes(1);
+    expect(rateLimited).not.toHaveBeenCalled();
   });
 
   it('chunks ownership predicates and adds usage across chunks', async () => {
@@ -232,5 +390,165 @@ describe('account usage query bounds', () => {
     expect(queries[0]).toContain('SUM(_sample_interval * double4) as browser_ms');
     expect(queries[0].match(/blob1 =/g)).toHaveLength(50);
     expect(queries[1].match(/blob1 =/g)).toHaveLength(1);
+  });
+});
+
+describe('GraphQL 429 classification', () => {
+  const BUDGET = 'rate limiter budget depleted, try again after 5 minutes';
+  const TOO_MANY_NODES = 'in combination, your request queries too many nodes, zones and accounts';
+  const EXCESSIVE =
+    'query consumed excessive resources, please try running smaller queries which consume fewer resources';
+
+  function recordingBudget() {
+    const graphqlRateLimited = vi.fn(async (seconds?: number) => ({
+      retryAfterSeconds: seconds ?? 300,
+    }));
+    const rateLimited = vi.fn(async (seconds?: number) => ({ retryAfterSeconds: seconds ?? 300 }));
+    const checkResponse = vi.fn(async (response: Response) => response);
+    const budget = {
+      spend: vi.fn(async () => {}),
+      graphqlRateLimited,
+      rateLimited,
+      checkResponse,
+    } as unknown as ReadBudget;
+    return { budget, graphqlRateLimited, rateLimited, checkResponse };
+  }
+
+  function respond429(body: BodyInit | null, retryAfter?: string): void {
+    const headers = retryAfter ? { 'Retry-After': retryAfter } : undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(body, { status: 429, headers }),
+    );
+  }
+
+  const readers = {
+    batched: async (budget: ReadBudget) =>
+      sumAiUsageForWindows(
+        'account-1',
+        apiToken,
+        'void',
+        jwtSecret,
+        [{ projectId: 'one', intervals: [{ start: since, end: until }] }],
+        budget,
+      ),
+    single: async (budget: ReadBudget) =>
+      queryProjectAiUsage(
+        'account-1',
+        apiToken,
+        'void',
+        jwtSecret,
+        'project-1',
+        since,
+        until,
+        true,
+        budget,
+      ),
+  };
+
+  describe.each(Object.entries(readers))('%s request', (_name, read) => {
+    it.each([
+      ['the documented budget message', { data: null, errors: [{ message: BUDGET }] }],
+      [
+        'extensions.code budget',
+        {
+          data: null,
+          errors: [
+            { message: 'Account a has exceeded its rate limit.', extensions: { code: 'budget' } },
+          ],
+        },
+      ],
+      [
+        'a budget error next to a too-large error',
+        { data: null, errors: [{ message: TOO_MANY_NODES }, { message: BUDGET }] },
+      ],
+    ])('blocks only GraphQL reads on %s', async (_case, body) => {
+      const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+      respond429(JSON.stringify(body), '120');
+      const error = await read(budget).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PlatformBusyError);
+      expect((error as PlatformBusyError).retryAfterSeconds).toBe(120);
+      expect(graphqlRateLimited.mock.calls).toEqual([[120]]);
+      expect(rateLimited).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['too many nodes', TOO_MANY_NODES],
+      ['excessive resources', EXCESSIVE],
+    ])('fails the read without a block on %s', async (_case, message) => {
+      const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      respond429(JSON.stringify({ data: null, errors: [{ message }] }));
+      const error = await read(budget).catch((caught: unknown) => caught);
+      expect(error).not.toBeInstanceOf(PlatformBusyError);
+      expect(String(error)).toContain('HTTP 429');
+      expect(graphqlRateLimited).not.toHaveBeenCalled();
+      expect(rateLimited).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an unknown message', JSON.stringify({ errors: [{ message: 'slow down' }] })],
+      [
+        'a too-large error next to an unknown one',
+        JSON.stringify({ errors: [{ message: EXCESSIVE }, { message: 'slow down' }] }),
+      ],
+      ['a REST error body', JSON.stringify({ success: false, errors: [{ code: 971 }] })],
+      ['an empty errors array', JSON.stringify({ errors: [] })],
+      ['a body that is not JSON', `<html>${BUDGET}</html>`],
+      ['no body', null],
+      [
+        'a body over 16 KiB',
+        JSON.stringify({ errors: [{ message: BUDGET }], padding: 'x'.repeat(17 * 1024) }),
+      ],
+    ])('blocks every capped read on %s', async (_case, body) => {
+      const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+      respond429(body);
+      const error = await read(budget).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PlatformBusyError);
+      expect(rateLimited.mock.calls).toEqual([[300]]);
+      expect(graphqlRateLimited).not.toHaveBeenCalled();
+    });
+  });
+
+  it('blocks every capped read when a 429 body is still open after 2 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+    let cancelled = 0;
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`{"errors":[{"message":"${BUDGET}"`));
+      },
+      async cancel() {
+        cancelled++;
+        // A cancel that never settles must not hold the read either.
+        await new Promise<never>(() => {});
+      },
+    });
+    respond429(stalled, '120');
+
+    const error = readers.single(budget).catch((caught: unknown) => caught);
+    // The usage tag is derived with real crypto first; wait for the body deadline to be set.
+    while (vi.getTimerCount() === 0) {
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(await error).toBeInstanceOf(PlatformBusyError);
+    expect(rateLimited.mock.calls).toEqual([[120]]);
+    expect(graphqlRateLimited).not.toHaveBeenCalled();
+    expect(cancelled).toBe(1);
+  });
+
+  it('also treats the documented budget message in a 200 answer as a GraphQL block', async () => {
+    const { budget, graphqlRateLimited, rateLimited } = recordingBudget();
+    respond({ data: null, errors: [{ message: BUDGET }] });
+    const error = await readers.single(budget).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PlatformBusyError);
+    expect(graphqlRateLimited).toHaveBeenCalledTimes(1);
+    expect(rateLimited).not.toHaveBeenCalled();
   });
 });

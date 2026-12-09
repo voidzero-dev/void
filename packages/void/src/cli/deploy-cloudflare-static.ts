@@ -34,6 +34,7 @@ import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
+import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
@@ -205,11 +206,8 @@ export async function prepareCloudflareFrameworkArtifact(options: {
           assetsIgnore: [
             preset.workerMain,
             '_routes.json',
-            '__original.js',
-            '__original.mjs',
             // Vite names the job bundle `.js` in an ES module package, `.mjs` otherwise.
-            '__void_handlers.js',
-            '__void_handlers.mjs',
+            ...['js', 'mjs'].flatMap((ext) => [`__original.${ext}`, `__void_handlers.${ext}`]),
             '__void_isr*.mjs',
             '__void_migration_handler*.mjs',
           ],
@@ -413,6 +411,12 @@ export async function runCloudflareStaticDeploy(
     runWrangler,
   } = connection;
 
+  const flagshipAppId =
+    (options.reuseExistingWorker || initialCloudflareLink) &&
+    voidConfig.cloudflare?.flagship &&
+    analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }).bindings.needsFlags
+      ? requireFlagshipAppId(voidConfig.cloudflare)
+      : undefined;
   const existingWorker = await prepareExistingCloudflareDeployWithAuth(
     {
       root,
@@ -422,6 +426,7 @@ export async function runCloudflareStaticDeploy(
       pinnedLink: initialCloudflareLink,
       runWrangler,
       readExistingWorker: deps.readExistingWorker,
+      flagshipAppId,
     },
     assertUploaderStillPinned,
   );
@@ -568,7 +573,13 @@ export async function runCloudflareStaticDeploy(
   );
 
   if (existingWorker) {
-    assertExistingCloudflareConfig(existingWorker, parseRootWranglerConfig(staticConfigPath), true);
+    assertExistingCloudflareConfig(
+      existingWorker,
+      parseRootWranglerConfig(staticConfigPath),
+      true,
+      [],
+      flagshipAppId,
+    );
   }
 
   const stagedAssetsDirectory = join(stagingDirectory, 'assets');

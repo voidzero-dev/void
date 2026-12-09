@@ -1,5 +1,6 @@
 import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import type { Env } from './env.ts';
+import type { PageView } from './page-view.ts';
 
 export type RequestType = 'api' | 'static' | 'ssr' | 'isr' | 'websocket';
 export type FailureKind =
@@ -7,6 +8,26 @@ export type FailureKind =
   | 'platform-static-asset-error'
   | 'platform-static-asset-missing';
 
+// A page-view row must stay far below the 16 KB blob budget (see
+// `truncateUtf8` below): a row over it is dropped, and with it the billing
+// count. The path is the only long value; hosts are capped too because the
+// referrer host comes straight from a request header.
+export const MAX_VIEW_PATH_BYTES = 512;
+const MAX_VIEW_HOST_BYTES = 256;
+
+/**
+ * Write the one `void_requests` row for a request.
+ *
+ * Every request gets exactly one row; billing sums double1 per row. A page
+ * view adds blobs 7-15 and doubles 4-5 to that same row:
+ *
+ *   blob7 kind · blob8 path · blob9 host · blob10 referrer host · blob11 country
+ *   blob12 device · blob13 browser · blob14 bot label · blob15 bot group
+ *   double4 always 0 (the proxy's browser time lives there) · double5 = 1
+ *
+ * Other rows keep the 6-blob, 3-double shape. With
+ * `PLATFORM_RUNTIME_LOGS=minimal` the path and referrer blobs are empty.
+ */
 export function recordRequest(
   env: Env,
   data: {
@@ -19,19 +40,33 @@ export function recordRequest(
     slug: string;
     failureKind?: FailureKind;
   },
+  view?: PageView,
 ): void {
-  env.ANALYTICS.writeDataPoint({
-    indexes: [data.projectId],
-    blobs: [
-      data.projectId,
-      data.type,
-      data.method,
-      String(data.status),
-      data.slug,
-      data.failureKind ?? '',
-    ],
-    doubles: [1, data.responseBytes, data.durationMs],
-  });
+  const blobs = [
+    data.projectId,
+    data.type,
+    data.method,
+    String(data.status),
+    data.slug,
+    data.failureKind ?? '',
+  ];
+  const doubles = [1, data.responseBytes, data.durationMs];
+  if (view) {
+    const minimal = env.PLATFORM_RUNTIME_LOGS === 'minimal';
+    blobs.push(
+      view.kind,
+      minimal ? '' : truncateUtf8(view.path, MAX_VIEW_PATH_BYTES),
+      truncateUtf8(view.host, MAX_VIEW_HOST_BYTES),
+      minimal ? '' : truncateUtf8(view.referrerHost, MAX_VIEW_HOST_BYTES),
+      truncateUtf8(view.country, MAX_VIEW_HOST_BYTES),
+      view.device,
+      view.browser,
+      view.botLabel,
+      view.botGroup,
+    );
+    doubles.push(0, 1);
+  }
+  env.ANALYTICS.writeDataPoint({ indexes: [data.projectId], blobs, doubles });
 }
 
 /**

@@ -196,6 +196,8 @@ export function generateRouteTypes(
     '    V[K] extends StandardSchemaV1 ? StandardSchemaV1.InferInput<V[K]> : never;',
     '};',
     '',
+    'type PageActionValueOf<H> = H extends { __pageActionResult: true; __output: infer R } ? R : undefined;',
+    '',
     'type ExtractOutput<S> =',
     '  S extends StandardSchemaV1 ? StandardSchemaV1.InferOutput<S> : never;',
     '',
@@ -453,6 +455,21 @@ export function generateRouteTypes(
     '        : PageNamedActionBody<PageActionMap[ParseActionUrl<U>["base"]], ParseActionUrl<U>["action"]>',
     '      : Record<string, unknown>;',
     '',
+    '  type PageActionValue<A> = A extends { result: infer R } ? R : undefined;',
+    '',
+    // Single actions ignore the selector. Named actions use "default" when it is absent.
+    '  type PageActionValueFor<P, K> = P extends { body: unknown }',
+    '    ? PageActionValue<P>',
+    '    : P extends { actions: infer A }',
+    '      ? PageActionValue<A[Extract<[K] extends [""] ? "default" : K, keyof A>]>',
+    '      : never;',
+    '',
+    '  export type ResolveActionResult<U extends string> = U extends unknown',
+    "    ? ParseActionUrl<U>['base'] extends keyof PageActionMap",
+    "      ? PageActionValueFor<PageActionMap[ParseActionUrl<U>['base']], ParseActionUrl<U>['action']>",
+    '      : undefined',
+    '    : never;',
+    '',
     '  export type ResolveActionParams<U extends string> =',
     '    ParseActionUrl<U>["base"] extends keyof PageActionMap',
     '      ? PageActionMap[ParseActionUrl<U>["base"]] extends { params: infer P }',
@@ -584,12 +601,14 @@ export function generateRouteTypes(
         body.push(
           `      actions: { [K in keyof ${actionsImport}]: {`,
           `        body: ExtractInput<${actionsImport}[K]["__validators"]> extends { body: infer B } ? B : Record<string, unknown>;`,
+          `        result: PageActionValueOf<${actionsImport}[K]>;`,
           '      } };',
         );
       } else {
         const importExpr = `(typeof import(${JSON.stringify(importPath)}))["action"]`;
         body.push(
           `      body: ExtractInput<${importExpr}["__validators"]> extends { body: infer B } ? B : Record<string, unknown>;`,
+          `      result: PageActionValueOf<${importExpr}>;`,
         );
       }
 

@@ -148,6 +148,29 @@ function readJson(root: string, path: string) {
   return JSON.parse(readFileSync(join(root, path), 'utf8')) as Record<string, unknown>;
 }
 
+it('builds a Worker with a plain directory guard and no Containers probe', async () => {
+  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-directory-guard-');
+  roots.push(parent);
+  const name = 'directory-guard';
+  const root = project(parent, name);
+  writeFileSync(join(root, 'routes/_middleware.ts'), 'export default (_c, next) => next();');
+
+  await withProvider(async (api, requests) => {
+    const output = await deploy(root, api);
+    expect(
+      requests.filter((request) => request.includes('/containers/')),
+      output,
+    ).toEqual([]);
+    expect(output).toContain(`Could not verify existing Cloudflare Worker "${name}"`);
+    const { config } = readGeneratedDeployConfig(root);
+    expect(config.containers ?? []).toEqual([]);
+    expect(config.durable_objects).toHaveProperty('bindings', [
+      { name: 'COUNTER', class_name: 'CounterDurableObject' },
+      { name: 'ChatWs', class_name: 'ChatWs' },
+    ]);
+  });
+});
+
 it('reuses a committed KV create after the first deploy loses its reply and the project moves', async () => {
   const parent = createPackageFixtureDir(packageRoot, 'cloudflare-seed-');
   roots.push(parent);

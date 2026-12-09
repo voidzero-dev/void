@@ -692,7 +692,7 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/page': 'hashhtml' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode(html).buffer as ArrayBuffer,
+          content: new TextEncoder().encode(html).buffer,
           ct: 'text/html',
         },
       },
@@ -773,7 +773,7 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/assets/app-abc.js': 'hashjs' },
       staticAssets: {
         'assets/proj_1/hashjs': {
-          content: new TextEncoder().encode('console.log(1)').buffer as ArrayBuffer,
+          content: new TextEncoder().encode('console.log(1)').buffer,
           ct: 'application/javascript',
         },
       },
@@ -806,7 +806,7 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/assets/app-abc.js': 'hashjs' },
       staticAssets: {
         'assets/proj_1/hashjs': {
-          content: new TextEncoder().encode('console.log(1)').buffer as ArrayBuffer,
+          content: new TextEncoder().encode('console.log(1)').buffer,
           ct: 'application/javascript',
         },
       },
@@ -841,7 +841,7 @@ describe('WfP asset fallback on CF stub', () => {
       staticAssets: {
         'assets/proj_1/hashxyz': { content: PNG_BYTES, ct: 'image/png' },
         'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode('<html>fallback</html>').buffer as ArrayBuffer,
+          content: new TextEncoder().encode('<html>fallback</html>').buffer,
           ct: 'text/html',
         },
       },
@@ -877,11 +877,11 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/index.html': 'hashhtml', '/404.html': 'hash404' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode('<html>mirror</html>').buffer as ArrayBuffer,
+          content: new TextEncoder().encode('<html>mirror</html>').buffer,
           ct: 'text/html',
         },
         'assets/proj_1/hash404': {
-          content: new TextEncoder().encode('<html>not found</html>').buffer as ArrayBuffer,
+          content: new TextEncoder().encode('<html>not found</html>').buffer,
           ct: 'text/html',
         },
       },
@@ -922,7 +922,7 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/page': 'hashhtml' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode(html).buffer as ArrayBuffer,
+          content: new TextEncoder().encode(html).buffer,
           ct: 'text/html',
         },
       },
@@ -954,7 +954,7 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/page': 'hashhtml' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode(html).buffer as ArrayBuffer,
+          content: new TextEncoder().encode(html).buffer,
           ct: 'text/html',
         },
       },
@@ -964,7 +964,7 @@ describe('WfP asset fallback on CF stub', () => {
             'content-type': 'text/plain;charset=UTF-8',
             'content-length': String(STUB_BODY.length),
           },
-          stubBytes.buffer as ArrayBuffer,
+          stubBytes.buffer,
         ),
         metadata: { s: 200, c: Date.now(), t: 60, p: SHARED_CACHE_POLICY_VERSION },
       },
@@ -993,7 +993,7 @@ describe('WfP asset fallback on CF stub', () => {
       servingManifest: { '/index.html': 'hashhtml' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode('<html>mirror</html>').buffer as ArrayBuffer,
+          content: new TextEncoder().encode('<html>mirror</html>').buffer,
           ct: 'text/html',
         },
       },

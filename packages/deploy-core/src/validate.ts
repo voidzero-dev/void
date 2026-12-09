@@ -1,7 +1,9 @@
+import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
+  FLAGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isSupportedManifestVersion,
@@ -705,6 +707,38 @@ export function validateManifestShape(manifest: unknown): string | null {
       }
       names.add(binding.bindingName);
       classes.add(binding.className);
+    }
+  }
+  if (version === FLAGS_MANIFEST_VERSION && bindings.flagship !== undefined) {
+    if (bindings.flagship !== true) {
+      return 'invalid manifest shape: bindings.flagship must be true';
+    }
+    if (!isWorkerManifestWithFlags(manifest)) {
+      return 'invalid manifest shape: feature flags require a Worker deployment';
+    }
+    const names = otherBindingNames(manifest, bindings);
+    if (isRecord(manifest.sandbox)) {
+      names.add(manifest.sandbox.bindingName);
+    }
+    const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
+    for (const entries of [durable, manifest.workflows]) {
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (isRecord(entry)) {
+          names.add(entry.bindingName);
+        }
+      }
+    }
+    if (isRecord(manifest.websocket) && Array.isArray(manifest.websocket.classes)) {
+      const routes = Array.isArray(manifest.websocket.routes) ? manifest.websocket.routes : [];
+      const bound = new Set(routes.map((route) => (isRecord(route) ? route.className : undefined)));
+      for (const className of manifest.websocket.classes) {
+        if (!bound.has(className)) {
+          names.add(className);
+        }
+      }
+    }
+    if (names.has(FLAGS_BINDING)) {
+      return `invalid manifest shape: ${FLAGS_BINDING} is reserved for feature flags`;
     }
   }
   return null;

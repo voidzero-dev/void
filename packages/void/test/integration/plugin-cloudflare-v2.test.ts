@@ -658,6 +658,59 @@ export default {
     );
   });
 
+  it('uses local bindings in a prerender and restores remote bindings for a subsequent preview', async () => {
+    const root = project();
+    vi.stubEnv('CLOUDFLARE_API_BASE_URL', 'http://127.0.0.1:1');
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'test-token');
+    vi.stubEnv('CLOUDFLARE_VITE_BUILD', undefined);
+    writeFileSync(join(root, 'index.html'), '<p>asset</p>');
+    writeFileSync(
+      join(root, 'worker.js'),
+      `export default {
+      async fetch(request, env) { return new Response(await env.CONTENT.get('message') ?? 'local KV'); }
+    };`,
+    );
+    const config = () =>
+      ({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: cloudflare({
+          config: () => ({
+            name: 'app',
+            main: './worker.js',
+            account_id: 'a'.repeat(32),
+            compatibility_date: '2026-02-24',
+            kv_namespaces: [{ binding: 'CONTENT', id: 'b'.repeat(32), remote: true }],
+          }),
+          inspectorPort: false,
+          viteEnvironment: { name: 'ssr' },
+        }),
+      }) satisfies InlineConfig;
+    async function readPreview() {
+      const server = await preview({ ...config(), preview: { port: 0 } });
+      try {
+        return await (await fetch(new URL('/message', server.resolvedUrls!.local[0]))).text();
+      } finally {
+        await server.close();
+      }
+    }
+    const build = config();
+    build.plugins.push({
+      name: 'test:prerender',
+      enforce: 'post',
+      buildApp: {
+        order: 'post',
+        async handler() {
+          expect(await readPreview()).toBe('local KV');
+        },
+      },
+    });
+    const builder = await createBuilder(build);
+    await builder.buildApp();
+    await expect(readPreview()).rejects.toThrow(/remote/i);
+  });
+
   it('builds native output and the existing dist layout, then previews the native artifact', async () => {
     const root = project();
     // Upgrading a checkout must replace v0 instead of leaving two versions that

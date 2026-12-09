@@ -17,6 +17,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { isRecord } from '@void/deploy-core';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { parse as parseYaml } from 'yaml';
 import { InitReport } from '../../src/cli/init-report.ts';
 import {
   detectProjectState,
@@ -1193,6 +1194,85 @@ describe('GitHub Actions deployment workflows', () => {
         '          check-latest: true\n' +
         '          cache: pnpm\n',
     );
+  });
+
+  it.each([
+    ['latest before pnpm has installed the project', undefined, 'latest'],
+    ['the major that pnpm wrote as YAML', 'layoutVersion: 5\npackageManager: pnpm@10.28.0\n', '10'],
+    [
+      'the major that pnpm wrote as JSON',
+      '{\n  "layoutVersion": 5,\n  "packageManager": "pnpm@12.26.0",\n  "pendingBuilds": []\n}\n',
+      '12',
+    ],
+  ])('gives pnpm/action-setup %s', (_name, modules, version) => {
+    withTempDir((root) => {
+      // What init writes for a new Vite+ project: pnpm without a version.
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', onFail: 'download' } } }),
+      );
+      if (modules) {
+        mkdirSync(join(root, 'node_modules'));
+        writeFileSync(join(root, 'node_modules', '.modules.yaml'), modules);
+      }
+      expect(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')).toContain(
+        `          PNPM_FALLBACK: '${version}'\n`,
+      );
+    });
+  });
+
+  it('uses a fallback only while the checked-out manifest has no pnpm version', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    withTempDir((root) => {
+      const manifest = join(root, 'package.json');
+      writeFileSync(manifest, '{"type":"module"}');
+      const workflow = parseYaml(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')) as {
+        jobs: {
+          deploy: {
+            steps: Array<{
+              id?: string;
+              uses?: string;
+              shell?: string;
+              run?: string;
+              env?: Record<string, string>;
+              with?: { version?: string };
+            }>;
+          };
+        };
+      };
+      const steps = workflow.jobs.deploy.steps;
+      const select = steps.find((step) => step.id === 'pnpm');
+      expect(select?.shell).toBe('node {0}');
+      expect(steps.find((step) => step.uses === 'pnpm/action-setup@v6')?.with?.version).toBe(
+        '${{ steps.pnpm.outputs.version }}',
+      );
+      const script = join(root, 'runner-script.cjs');
+      const output = join(root, 'output');
+      writeFileSync(script, select!.run!);
+      for (const [pkg, expected] of [
+        [{ packageManager: 'pnpm@10.28.0' }, ''],
+        [{ packageManager: 'pnpm@12.26.0+sha512.0123abcd' }, ''],
+        [{ devEngines: { packageManager: { name: 'pnpm', version: '^12.0.0' } } }, ''],
+        [
+          { devEngines: { packageManager: [{ name: 'pnpm', version: '^12.0.0' }] } },
+          'version=latest',
+        ],
+        [
+          { devEngines: { packageManager: { name: 'pnpm', onFail: 'download' } } },
+          'version=latest',
+        ],
+        [{}, 'version=latest'],
+      ] as const) {
+        writeFileSync(manifest, JSON.stringify(pkg));
+        writeFileSync(output, '');
+        execFileSync(process.execPath, [script], {
+          cwd: root,
+          env: { ...process.env, ...select!.env, GITHUB_OUTPUT: output },
+        });
+        expect(readFileSync(output, 'utf8').trim()).toBe(expected);
+      }
+    });
   });
 
   it('retains the GitHub OIDC workflow for managed deployments', () => {
@@ -4438,6 +4518,97 @@ export default config;
       expect(readFileSync(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8')).toContain(
         'void deploy --platform cloudflare',
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sets the pnpm version in the workflow after the install that follows it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const workflowPath = join(root, '.github', 'workflows', 'void-deploy.yml');
+    let workflowAtInstall: string | undefined;
+    try {
+      mockSelect.mockImplementation((options: { message?: string }) => {
+        switch (options.message) {
+          case 'Choose a Pages scaffold toolchain:':
+            return 'vite-plus';
+          case 'Choose a Pages framework to scaffold:':
+            return 'react';
+          case 'Choose a Pages starter:':
+            return 'static';
+          case 'Where should this project deploy?':
+            return 'cloudflare';
+          default:
+            return undefined;
+        }
+      });
+      mockConfirm.mockImplementation((options: { message?: string }) =>
+        options.message === 'Create .github/workflows/void-deploy.yml to deploy on pushes to main?'
+          ? true
+          : undefined,
+      );
+      mockSpawnSync.mockImplementation((_command, args) => {
+        if (cloudflareOperationType(args) === 'auth.whoami') {
+          return { status: 1, stdout: '', stderr: 'Not authenticated' };
+        }
+        if (Array.isArray(args) && args[0] === 'install') {
+          // Init asked about the workflow and wrote it before this install.
+          workflowAtInstall = readFileSync(workflowPath, 'utf8');
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(
+            join(root, 'node_modules', '.modules.yaml'),
+            'packageManager: pnpm@10.28.0\n',
+          );
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      });
+
+      await runInitCommand(root);
+
+      expect(installCalls()[0][0]).toBe('vp');
+      expect(workflowAtInstall).toContain("PNPM_FALLBACK: 'latest'");
+      expect(readFileSync(workflowPath, 'utf8')).toBe(
+        workflowAtInstall?.replace("PNPM_FALLBACK: 'latest'", "PNPM_FALLBACK: '10'"),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the pnpm version of a workflow that existed before the install', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const workflowPath = join(root, '.github', 'workflows', 'void-deploy.yml');
+    const existing =
+      '      - uses: pnpm/action-setup@v6\n        with:\n          version: latest\n';
+    try {
+      writeExistingAstroProject(root);
+      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+      writeFileSync(workflowPath, existing);
+      selectCloudflareDuringInit();
+      mockConfirm.mockImplementation((options: { message?: string }) =>
+        options.message === 'Create .github/workflows/void-deploy.yml to deploy on pushes to main?'
+          ? true
+          : undefined,
+      );
+      mockSpawnSync.mockImplementation((_command, args) => {
+        if (cloudflareOperationType(args) === 'auth.whoami') {
+          return { status: 1, stdout: '', stderr: 'Not authenticated' };
+        }
+        if (Array.isArray(args) && args[0] === 'install') {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(
+            join(root, 'node_modules', '.modules.yaml'),
+            'packageManager: pnpm@10.28.0\n',
+          );
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      });
+
+      await runInitCommand(root);
+
+      expect(installCalls()[0][0]).toBe('pnpm');
+      expect(readFileSync(workflowPath, 'utf8')).toBe(existing);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -18,6 +18,7 @@ export const CF_ONLY_IMPORTS: Array<string> = [
   'void/storage',
   'void/ai',
   'void/sandbox',
+  'void/flags',
   'void/env',
 ];
 
@@ -26,13 +27,17 @@ const CF_ONLY_REGEX = new RegExp(
 );
 
 type NodeTarget = 'node' | 'bun' | 'deno';
+type HonoApp = {
+  fetch: (request: Request) => Promise<Response>;
+  __voidIsDirectoryDenial?: (request: Request) => boolean;
+};
 
 /**
  * Bridge Node.js HTTP to Web API and serve via a Hono app.
  * Used by both dev server and preview server middleware.
  */
 function honoMiddleware(
-  getApp: () => Promise<{ fetch: (req: Request) => Promise<Response> } | null>,
+  getApp: () => Promise<HonoApp | null>,
   isViteFile?: (request: Request) => Promise<boolean>,
 ) {
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
@@ -78,6 +83,7 @@ function honoMiddleware(
       // requests still fall through so Vite can serve assets and dev resources.
       if (
         response.status === 404 &&
+        !app.__voidIsDirectoryDenial?.(request) &&
         ((await isViteFile?.(request)) ||
           (!response.headers.get('content-type')?.includes('text/html') &&
             !response.headers.has('X-VoidPages')))
@@ -292,8 +298,12 @@ export function nodeTargetPlugin(
               default: {
                 fetch(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
               };
+              __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
             };
-            return { fetch: (request: Request) => mod.default.fetch(request, { ASSETS: assets }) };
+            return {
+              fetch: (request: Request) => mod.default.fetch(request, { ASSETS: assets }),
+              __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
+            };
           },
           async (request) => {
             try {
@@ -311,14 +321,20 @@ export function nodeTargetPlugin(
     configurePreviewServer(server) {
       // Import the built app module (not index.js which starts a server).
       const entryPath = join(process.cwd(), 'dist', 'ssr', 'app.js');
-      let appPromise: Promise<{ fetch: (req: Request) => Promise<Response> } | null> | null = null;
+      let appPromise: Promise<HonoApp | null> | null = null;
 
       server.middlewares.use(
         honoMiddleware(() => {
           if (!appPromise) {
             const entryUrl = pathToFileURL(entryPath).href;
             appPromise = import(/* @vite-ignore */ entryUrl).then(
-              (m: { default: { fetch: (req: Request) => Promise<Response> } }) => m.default,
+              (m: {
+                default: HonoApp;
+                __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
+              }) => ({
+                fetch: (request) => m.default.fetch(request),
+                __voidIsDirectoryDenial: m.__voidIsDirectoryDenial,
+              }),
               () => null,
             );
           }

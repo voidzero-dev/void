@@ -4,6 +4,7 @@ import {
   cfFetch,
   createD1Database,
   createR2Bucket,
+  ensureFlagshipApp,
   setD1ReadReplication,
   createHyperdrive,
   ensureHyperdriveCachingDisabled,
@@ -19,6 +20,18 @@ const ACCOUNT = 'acc_test';
 const TOKEN = 'token_test';
 const QUEUE_ID = 'queue-uuid';
 const SCRIPT = 'void-dispatch';
+
+describe('Flagship app discovery', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('stops before creating an app if the provider repeats a page cursor', async () => {
+    const page = () =>
+      Response.json({ success: true, result: [], result_info: { cursor: 'next' } });
+    const request = vi.fn().mockImplementationOnce(page).mockImplementationOnce(page);
+    vi.stubGlobal('fetch', request);
+    await expect(ensureFlagshipApp(ACCOUNT, TOKEN, 'example')).rejects.toThrow('repeated cursor');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('R2 bucket creation', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -545,5 +558,44 @@ describe('getDispatchWorkerProxyToken', () => {
     if (result.kind === 'error') {
       expect(result.error.message).toMatch(/ECONNRESET/);
     }
+  });
+});
+
+describe('cfFetch response hook', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const url = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/d1/database`;
+  const plainTextLimit = () =>
+    new Response('rate limited', { status: 429, headers: { 'Retry-After': '120' } });
+
+  it('hands the raw response to checkResponse before parsing its body', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(plainTextLimit()));
+    const seen: Array<{ status: number; retryAfter: string | null; used: boolean }> = [];
+    const checkResponse = async (response: Response) => {
+      seen.push({
+        status: response.status,
+        retryAfter: response.headers.get('Retry-After'),
+        used: response.bodyUsed,
+      });
+      throw new Error('busy');
+    };
+
+    await expect(cfFetch(url, TOKEN, undefined, { checkResponse })).rejects.toThrow('busy');
+    expect(seen).toEqual([{ status: 429, retryAfter: '120', used: false }]);
+  });
+
+  it('still parses the body when checkResponse passes', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(cfSuccess([{ uuid: 'db-1' }])));
+    const checkResponse = vi.fn(async (response: Response) => response);
+
+    await expect(cfFetch(url, TOKEN, undefined, { checkResponse })).resolves.toEqual([
+      { uuid: 'db-1' },
+    ]);
+    expect(checkResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps today’s behaviour without a hook: a plain-text 429 fails to parse', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(plainTextLimit()));
+
+    await expect(cfFetch(url, TOKEN)).rejects.toBeInstanceOf(SyntaxError);
   });
 });

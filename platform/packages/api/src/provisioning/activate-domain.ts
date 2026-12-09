@@ -12,7 +12,7 @@ import {
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
 import { getCustomHostname, patchCustomHostname } from './cloudflare-api.ts';
-import type { CustomHostnameInfo } from './cloudflare-api.ts';
+import type { CfFetchOptions, CustomHostnameInfo } from './cloudflare-api.ts';
 
 export type ActivateDomainResult = Readonly<{
   cf: CustomHostnameInfo;
@@ -38,18 +38,23 @@ export type ActivateDomainResult = Readonly<{
 // other tenants' hostname operations, while CF's own sub-minute early retries
 // already cover that window. The PATCH's real value (re-triggering the long tail
 // + resetting CF's decaying 7-day backoff) is fully served by the hourly cadence.
+//
+// `options.checkResponse` sees the raw custom-hostname read response; the
+// status route passes the read budget's check so a 429 is recorded.
 export async function tryActivateDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   domain: Domain,
   project: Project,
-  options?: { retriggerDcv?: boolean },
+  options?: { retriggerDcv?: boolean; checkResponse?: CfFetchOptions['checkResponse'] },
 ): Promise<ActivateDomainResult> {
   // Capture original pending status before any mutation so awaitingDeployment
   // is computed against the pre-mutation state.
   const wasPending = domain.status === 'pending';
 
-  const cf = await getCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id);
+  const cf = await getCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id, {
+    checkResponse: options?.checkResponse,
+  });
 
   // Custom-hostname validation has two independent axes:
   //   - Hostname OWNERSHIP — the input to the top-level `status`. CF accepts

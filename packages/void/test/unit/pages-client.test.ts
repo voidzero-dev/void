@@ -1,9 +1,14 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
+import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { pageActionTargetId } from '../../src/pages/action-key.ts';
 import {
+  createActionClient,
   createRouterFacade,
   createSsrRouter,
   createVoidRouter,
@@ -11,6 +16,7 @@ import {
   mergeDataIntoHref,
   readPageQuery,
   ssrProxy,
+  submitIslandAction,
   submitAction,
 } from '../../src/pages/client.ts';
 import type { VoidRouterConfig } from '../../src/pages/client.ts';
@@ -20,6 +26,7 @@ import { parseCacheFor } from '../../src/pages/prefetch.ts';
 import { ValidationError } from '../../src/pages/protocol.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
+import { defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import {
   createPageGetHandler,
@@ -34,6 +41,12 @@ type DeferredTestWindow = Window & {
 };
 
 declare module 'void/routes' {
+  interface PageActionMap {
+    '/preview/[id]': {
+      params: { id: string };
+      actions: { save: { body: Record<string, unknown>; result: number } };
+    };
+  }
   interface RoutePathMap {
     '/typed-router/:id': 'id';
   }
@@ -705,7 +718,7 @@ describe('createVoidRouter', () => {
         url,
         errors: null,
       };
-      const fetchMock = vi.fn(async (input: string) => {
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
         if (input === dataUrl) {
           return prerender === false
             ? new Response(null, { status: 404 })
@@ -736,18 +749,100 @@ describe('createVoidRouter', () => {
           expect(fetchMock).toHaveBeenCalledWith(
             url,
             expect.objectContaining({
-              headers: expect.objectContaining({
-                'X-VoidPages': 'true',
-                ...(operation === 'prefetch' ? { Purpose: 'prefetch' } : {}),
-              }),
+              headers: expect.objectContaining({ 'X-VoidPages': 'true' }),
             }),
           );
         }
+        // Static JSON and dynamic page requests both mark a prefetch; a visit never does.
+        expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Purpose')).toBe(
+          operation === 'prefetch' ? 'prefetch' : null,
+        );
       } finally {
         router.flushAll();
       }
     });
   });
+
+  it.each([
+    { operation: 'navigation', fastPath: false },
+    { operation: 'prefetch', fastPath: false },
+    { operation: 'navigation', fastPath: true },
+    { operation: 'prefetch', fastPath: true },
+  ] as const)(
+    'marks only prefetch requests when HTML comes before static page data ($operation, fast path $fastPath)',
+    async ({ operation, fastPath }) => {
+      stubClientGlobals();
+      const htmlPageData = {
+        component: 'home',
+        props: { title: 'Docs' },
+        url: '/docs',
+        errors: null,
+        deferredKeys: { stats: 'stats' },
+      };
+      const filePageData = {
+        component: 'home',
+        props: { title: 'Docs', stats: { count: 42 } },
+        url: '/docs',
+        errors: null,
+      };
+      // The node test environment has no DOMParser; return the HTML's page-data script.
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString() {
+            return {
+              getElementById: (id: string) =>
+                id === '__VOID_PAGE_DATA__'
+                  ? { textContent: serializePageData(htmlPageData) }
+                  : null,
+            };
+          }
+        },
+      );
+      // On the fast path the first static JSON fetch misses, so the HTML answer retries it.
+      let staticFetches = 0;
+      const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+        if (input !== '/_void/pages/docs.json') {
+          return new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+        }
+        staticFetches += 1;
+        return fastPath && staticFetches === 1
+          ? new Response(null, { status: 404 })
+          : Response.json(filePageData);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: fastPath,
+        adapter: { applyUpdate },
+      });
+      try {
+        if (operation === 'navigation') {
+          await router.visit('/docs');
+          expect(applyUpdate.mock.calls[0][0]).toMatchObject(filePageData);
+        } else {
+          await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
+        }
+        const purpose = operation === 'prefetch' ? 'prefetch' : null;
+        // Only the page-data fetch after the HTML answer is a follow-up, so the
+        // server counts this navigation once, on the HTML answer.
+        expect(
+          fetchMock.mock.calls.map(([input, init]) => {
+            const headers = new Headers(init?.headers);
+            return [input, headers.get('Purpose'), headers.get('X-VoidPages-Followup')];
+          }),
+        ).toEqual([
+          ...(fastPath ? [['/_void/pages/docs.json', purpose, null]] : []),
+          ['/docs', purpose, null],
+          ['/_void/pages/docs.json', purpose, 'true'],
+        ]);
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
     'preserves scroll for an in-place %s action',
@@ -3351,4 +3446,236 @@ describe('superseded navigation commits (#507)', () => {
       expect(window.location.pathname).toBe('/a');
     });
   });
+});
+
+it('sends long preserved action queries within the Node HTTP header limit', async () => {
+  stubClientGlobals();
+  const path = '/preview/2';
+  const query = `search=${'a'.repeat(6000)}&tag=a%20b&tag=c+d`;
+  const pageUrl = `${path}?${query}`;
+  window.location.pathname = path;
+  window.location.search = `?${query}`;
+  const page = { component: 'home', props: { fresh: true }, errors: null, url: pageUrl };
+  const requests: Array<{
+    url: string | undefined;
+    preserved: string | Array<string> | undefined;
+  }> = [];
+  const server = createServer((request, response) => {
+    requests.push({ url: request.url, preserved: request.headers['x-voidpages-preserved-query'] });
+    response.writeHead(200, { 'X-VoidPages': 'true', 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(page));
+  });
+  server.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected a TCP server address');
+    }
+    const fetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}${url}`, init);
+      expect(response.status).toBe(200);
+      return response;
+    });
+    const { router } = await createTestRouter();
+    const { action, setActionRouter } = createActionClient();
+    setActionRouter(router);
+    expect(await action('/preview/[id]?save', { params: { id: '2' } })).toMatchObject({
+      ok: true,
+      pageData: page,
+    });
+    expect(requests).toEqual([{ url: `${path}?save&${query}`, preserved: query }]);
+    expect(router.url.pathname + router.url.search).toBe(pageUrl);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+it.each(['native', 'hosted'] as const)(
+  'preserves the action result content type through %s header rules',
+  async (runtimeKind) => {
+    stubClientGlobals();
+    const path = '/preview/2';
+    const ruleHeaders: Array<[string, string]> = [
+      ['content-type', 'application/json'],
+      ['X-Rule', 'applied'],
+    ];
+    const rules = [{ pattern: path, headers: ruleHeaders }];
+    const loader = vi.fn(() => ({ fresh: true }));
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    if (runtimeKind === 'native') {
+      app.use(runtime.headerMiddleware(rules));
+    }
+    app.post(
+      path,
+      createPageMutationHandler({
+        componentId: 'home',
+        namedActions: true,
+        load: async () => ({
+          actions: {
+            save: definePageAction(
+              defineHandler(() => 42),
+              { reload: false },
+            ),
+          },
+          loader,
+        }),
+        render: async () => '<html></html>',
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+        headConfig: undefined,
+        renderOptions: {},
+      }),
+    );
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const originResponse = await app.fetch(
+        new Request(new URL(url, window.location.origin), init),
+      );
+      const response =
+        runtimeKind === 'hosted' ? applyHeaderRules(originResponse, path, rules) : originResponse;
+      expect(response.headers.get('X-Rule')).toBe('applied');
+      return response;
+    });
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
+    const { action, setActionRouter } = createActionClient();
+    setActionRouter(router);
+    expect(await action('/preview/[id]?save', { params: { id: '2' } })).toEqual({
+      ok: true,
+      result: 42,
+      pageData: undefined,
+    });
+    expect(loader).not.toHaveBeenCalled();
+    expect(applyUpdate).not.toHaveBeenCalled();
+    expect(window.location.href).toBeUndefined();
+  },
+);
+
+it('releases a result-only navigation resource when its shell settles', async () => {
+  stubClientGlobals();
+  const target = '/preview/2?save';
+  const result = new Response('[{"result":1},42]', {
+    headers: {
+      'Content-Type': 'application/vnd.void.action-result+json',
+      'X-VoidPages-Action-Result': pageActionTargetId(new URL(target, window.location.origin)),
+    },
+  });
+  const page = { component: 'home', props: {}, errors: null, url: '/next' };
+  const fetch = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce(pageJson(page));
+  vi.stubGlobal('fetch', fetch);
+  const engine = await createPageNavigationEngine({
+    adapter: {
+      createDeferred: () => ({}),
+      resolveDeferred: (_ref, value) => value,
+      rejectDeferred: (_ref, error) => error,
+      isLoading: () => false,
+    },
+    components: { home: loadComponent },
+    layoutTree: {},
+    routeMeta: {},
+    matchRoute: () => 'home',
+    viewTransitions: false,
+    prefetchHoverDelay: 75,
+    prefetchDefaultCacheFor: parseCacheFor('30s'),
+  });
+  const onResult = vi.fn();
+  const resource = engine.prepareVisit(target, {
+    method: 'POST',
+    data: { draft: 'preview' },
+    _onActionResult: onResult,
+  });
+  const abort = vi.spyOn(resource, 'abort');
+  await expect(resource.shell).resolves.toBeUndefined();
+  expect(onResult).toHaveBeenCalledWith(42);
+
+  const next = engine.prepareVisit('/next');
+  await expect(next.shell).resolves.toMatchObject({ pageData: page });
+  expect(abort).not.toHaveBeenCalled();
+});
+
+it('settles result-only actions without a page commit and preserves newer visits', async () => {
+  stubClientGlobals();
+  const resultHeader = 'X-VoidPages-Action-Result';
+  const resultType = 'application/vnd.void.action-result+json';
+  window.location.pathname = '/preview/2';
+  window.location.search = '?tab=profile';
+  const target = '/preview/2?save&tab=profile';
+  const targetId = pageActionTargetId(new URL(target, window.location.origin));
+  expect(targetId).toMatch(/^[0-9a-f]{16}$/);
+  const payload = (text: string, echo = targetId) =>
+    new Response(text, { headers: { 'Content-Type': resultType, [resultHeader]: echo } });
+  const applyUpdate = vi.fn();
+  const { router } = await createTestRouter({ adapter: { applyUpdate } });
+  const { action, setActionRouter } = createActionClient();
+  setActionRouter(router);
+  const preview = () => action('/preview/[id]?save', { params: { id: '2' } });
+  const page = { component: 'home', props: { fresh: true }, errors: null, url: '/next' };
+  const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  vi.stubGlobal('fetch', fetch);
+
+  fetch.mockResolvedValueOnce(payload('[{"result":1},42]'));
+  expect(await preview()).toEqual({ ok: true, result: 42, pageData: undefined });
+  expect(new Headers(fetch.mock.calls[0][1].headers).get(resultHeader)).toBe(targetId);
+  expect(router.url.pathname + router.url.search).toBe('/preview/2?tab=profile');
+  expect(window.location.href).toBeUndefined();
+  expect(history.pushState).not.toHaveBeenCalled();
+  expect(history.replaceState).not.toHaveBeenCalled();
+  expect(window.scrollTo).not.toHaveBeenCalled();
+  expect(applyUpdate).not.toHaveBeenCalled();
+
+  fetch.mockResolvedValueOnce(payload('{"result":42}'));
+  await expect(preview()).rejects.toThrow();
+  expect(window.location.href).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  const pending = controlledPromise<Response>();
+  fetch.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(pageJson(page));
+  const canceled = preview();
+  const rejected = expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
+  await router.visit('/next');
+  pending.resolve(payload('[{"result":1},42]'));
+  await rejected;
+  expect(applyUpdate).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+    [target, 'POST'],
+    [target, 'POST'],
+    [target, 'POST'],
+    ['/next', 'GET'],
+  ]);
+
+  fetch.mockResolvedValueOnce(pageJson(page));
+  const legacy = await preview();
+  expect(legacy).toMatchObject({ ok: true, pageData: page });
+  if (legacy.ok) {
+    expect(legacy.result).toBeUndefined();
+  }
+  fetch.mockResolvedValueOnce(pageJson(page));
+  await submitAction(router, '/next', { method: 'POST' });
+  expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
+
+  fetch.mockResolvedValueOnce(Response.json({ success: true }));
+  await submitIslandAction('/preview/2?save', 'POST', {});
+  expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
+
+  const otherTargetId = pageActionTargetId(new URL('/other?save', window.location.origin));
+  fetch.mockResolvedValueOnce(payload('[{"result":1},42]', otherTargetId));
+  expect(await preview()).toEqual({
+    ok: true,
+    pageData: undefined,
+  });
+  expect(window.location.href).toBe(target);
+  const redirected = payload('[{"result":1},42]');
+  Object.defineProperties(redirected, {
+    redirected: { value: true },
+    url: { value: 'http://localhost/preview/3?save' },
+  });
+  fetch.mockClear();
+  fetch.mockResolvedValueOnce(redirected);
+  expect(await preview()).toEqual({ ok: true, pageData: undefined });
+  expect(window.location.href).toBe('/preview/3?save');
+  expect(fetch).toHaveBeenCalledOnce();
 });

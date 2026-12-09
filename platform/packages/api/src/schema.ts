@@ -402,6 +402,9 @@ export const projects = pgTable(
     // A second mailbox name on the shared mail domain, set once by the owner. It
     // shares one namespace with slugs; a database trigger keeps them apart.
     email_alias: text('email_alias'),
+    // Visit analytics switch. Dispatch reads the ROUTING KV marker
+    // `project-analytics-off:<id>`, which mirrors this column when it is false.
+    analytics_enabled: boolean('analytics_enabled').notNull().default(true),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [
@@ -769,6 +772,7 @@ export const projectCleanupJobs = pgTable(
         | 'routing-put'
         | 'cron'
         | 'custom-hostname'
+        | 'project-ingress'
         | 'proxy-token-rotation'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
@@ -841,7 +845,15 @@ export const resources = pgTable(
     type: text('type')
       .notNull()
       .$type<
-        'd1' | 'kv' | 'r2' | 'queue' | 'hyperdrive' | 'container' | 'durable-object' | 'workflow'
+        | 'd1'
+        | 'kv'
+        | 'r2'
+        | 'queue'
+        | 'hyperdrive'
+        | 'container'
+        | 'durable-object'
+        | 'workflow'
+        | 'flagship'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

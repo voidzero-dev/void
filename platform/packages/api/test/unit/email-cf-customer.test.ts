@@ -33,6 +33,36 @@ describe('cf-customer client', () => {
     vi.unstubAllGlobals();
   });
 
+  describe('checkResponse', () => {
+    const plainTextLimit = () =>
+      new Response('rate limited', { status: 429, headers: { 'Retry-After': '120' } });
+
+    it('sees each raw response before its body is parsed', async () => {
+      fetchMock.mockResolvedValueOnce(plainTextLimit());
+      const seen: Array<{ status: number; retryAfter: string | null; used: boolean }> = [];
+      const client = createCfCustomerClient(CREDENTIAL, {
+        checkResponse: async (response) => {
+          seen.push({
+            status: response.status,
+            retryAfter: response.headers.get('Retry-After'),
+            used: response.bodyUsed,
+          });
+          throw new Error('busy');
+        },
+      });
+
+      await expect(client.listRoutingRules(ZONE)).rejects.toThrow('busy');
+      expect(seen).toEqual([{ status: 429, retryAfter: '120', used: false }]);
+    });
+
+    it('keeps today’s behaviour without a hook: a plain-text 429 fails to parse', async () => {
+      fetchMock.mockResolvedValueOnce(plainTextLimit());
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listRoutingRules(ZONE)).rejects.toBeInstanceOf(SyntaxError);
+    });
+  });
+
   describe('verifyToken', () => {
     it('GETs /user/tokens/verify with the bearer and returns the result', async () => {
       fetchMock.mockResolvedValueOnce(

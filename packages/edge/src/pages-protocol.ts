@@ -8,6 +8,40 @@ export const PAGES_PROTOCOL_VERSION = '2';
  */
 export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
 
+export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
+export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
+export const PAGE_ACTION_VALIDATION_HEADER = 'X-VoidPages-Action-Validation';
+
+export function isPageActionResult(headers: Headers): boolean {
+  const type = headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+  return type === PAGE_ACTION_RESULT_TYPE;
+}
+
+export function hasProtectedPageActionContentType(response: Response): boolean {
+  const { headers, status } = response;
+  return (
+    isPageActionResult(headers) ||
+    (status === 422 &&
+      headers.get(PAGE_ACTION_VALIDATION_HEADER) === 'true' &&
+      headers.get('Content-Type') === 'application/json')
+  );
+}
+
+/** Result-only action replies, including field errors, must stay uncached after header rules. */
+export function protectPageActionResultCache(headers: Headers, original: Headers = headers): void {
+  if (
+    !original.has(PAGE_ACTION_RESULT_HEADER) &&
+    original.get(PAGE_ACTION_VALIDATION_HEADER) !== 'true' &&
+    !isPageActionResult(original)
+  ) {
+    return;
+  }
+  headers.set('Cache-Control', 'no-store');
+  headers.delete('CDN-Cache-Control');
+  headers.delete('Cloudflare-CDN-Cache-Control');
+  headers.delete('Surrogate-Control');
+}
+
 /**
  * Whether a build id seen on the wire belongs to another deployment. A peer
  * that sends no id (an older Void, or a parse of a partial response) is not

@@ -252,6 +252,50 @@ void project requests --status 5xx
 void project requests --range 24h
 ```
 
+## `void project analytics` {#void-project-analytics}
+
+```
+void project analytics [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
+void project analytics <on|off> [--project <name>] [--json]
+```
+
+To see where visitors to your pricing page came from this month, run the command from your linked project.
+
+```sh
+void project analytics --path /pricing --range 30d
+```
+
+On a Void platform, the report shows views over time, referrers, countries, devices, browsers, and bot traffic. A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
+
+| Flag               | Purpose                                                                                                     | Default        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
+| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`           |
+| `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
+| `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
+| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
+| `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
+| `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
+
+Counts are estimates and are marked with `≈`. The numbers refresh at most once a minute.
+
+On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
+
+`void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
+
+When the project's saved deploy target is Cloudflare, the command reads your Cloudflare zone analytics for the app's custom domains and zone routes:
+
+| What         | Void platform                    | Direct Cloudflare deploy                                                |
+| ------------ | -------------------------------- | ----------------------------------------------------------------------- |
+| Views        | Page loads and client-side moves | Page loads only                                                         |
+| Referrers    | Shown                            | Not shown                                                               |
+| `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
+| `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
+| `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
+| `--project`  | Read another project             | Not available                                                           |
+| Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
+
+The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
+
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
 ```

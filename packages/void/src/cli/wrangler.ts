@@ -29,6 +29,7 @@ import type { InferredBindings } from '../inference/walk.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import { DEFAULT_WORKER_COMPAT_DATE as LATEST_KNOWN_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import { Buffer } from './node-buffer.ts';
 
 const COMPAT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -42,7 +43,7 @@ function projectWranglerPaths(root: string): Array<string> {
   if (existsSync(join(root, TYPED_CONFIG_FILE))) {
     return [materializeCloudflareConfig(root)];
   }
-  return ['wrangler.jsonc', 'wrangler.json'].map((name) => join(root, name));
+  return WRANGLER_JSON_FILES.map((name) => join(root, name));
 }
 
 /** Record a change to the generated Cloudflare config in `void.lock.json`. */
@@ -1656,6 +1657,112 @@ export function readWranglerCustomDomains(root: string): WranglerCustomDomainUpd
 }
 
 /**
+ * What the root config's routes tell analytics about the app's hosts:
+ * - `hosts`: hosts of zone routes that cover the whole host (`example.com/*`, `https://example.com/*`).
+ * - `partial`: zone routes that cover only part of a host. `path` names that part: a path
+ *   (`example.com/blog/*`), `/` for a route with no path (`example.com`, which Cloudflare
+ *   matches at the root only), or `http:// requests` for an `http://` route.
+ * - `wildcards`: route patterns whose host has a wildcard (`*.example.com/*`).
+ * - `customDomains`: a singular `route` with `custom_domain: true`, which
+ *   {@link readWranglerCustomDomains} leaves out because it reads only `routes`.
+ */
+export type WranglerZoneRouteHosts = {
+  hosts: Array<string>;
+  partial: Array<{ pattern: string; host: string; path: string }>;
+  wildcards: Array<string>;
+  customDomains: Array<string>;
+};
+
+/**
+ * Hosts of the root config's zone routes (`example.com/*`, or `{ pattern, zone_name }`), which
+ * the user's own zone serves. Custom domains in `routes` are left to
+ * {@link readWranglerCustomDomains}. Zone analytics filter by host, so a route limited to a path
+ * is returned in `partial`, and a pattern whose host has a wildcard names no single host, so it
+ * is returned in `wildcards`.
+ *
+ * Cloudflare route matching (developers.cloudflare.com/workers/configuration/routing/routes/):
+ * a pattern with no path has an implied path of `/` and matches the root only; a pattern with a
+ * scheme matches only that scheme. An `https://` route still counts as the whole host: the zone
+ * query keeps 2xx HTML only, and a plain HTTP page load on a Cloudflare zone is normally a
+ * redirect to HTTPS. An `http://` route misses every HTTPS page load, so it is partial.
+ */
+export function readWranglerZoneRouteHosts(root: string): WranglerZoneRouteHosts {
+  const configPath = discoverWranglerConfigPath(root);
+  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '{}';
+  const text = raw.startsWith(UTF8_BOM) ? raw.slice(UTF8_BOM.length) : raw;
+  const parsed = parseJsonc(text);
+  assertNoDuplicateMembers(text, configPath);
+  const patterns: Array<string> = [];
+  const customDomains: Array<string> = [];
+  const single: unknown = parsed.route;
+  if (isRecord(single) && single.custom_domain === true && typeof single.pattern === 'string') {
+    customDomains.push(single.pattern);
+  }
+  const listed: unknown = parsed.routes;
+  const routes: Array<unknown> = Array.isArray(listed) ? [...(listed as Array<unknown>)] : [];
+  if (single !== undefined) {
+    routes.unshift(single);
+  }
+  for (const route of routes) {
+    if (typeof route === 'string') {
+      patterns.push(route);
+    } else if (
+      isRecord(route) &&
+      route.custom_domain !== true &&
+      typeof route.pattern === 'string'
+    ) {
+      patterns.push(route.pattern);
+    }
+  }
+  const hosts = new Set<string>();
+  const partial: WranglerZoneRouteHosts['partial'] = [];
+  const wildcards: Array<string> = [];
+  for (const pattern of patterns) {
+    const { scheme, host, path } = splitRoutePattern(pattern);
+    if (host === '') {
+      continue;
+    }
+    if (host.includes('*')) {
+      wildcards.push(pattern);
+    } else if (path === '' || path === '/') {
+      partial.push({ pattern, host, path: '/' });
+    } else if (path !== '/*') {
+      partial.push({ pattern, host, path });
+    } else if (scheme === 'http') {
+      partial.push({ pattern, host, path: 'http:// requests' });
+    } else {
+      hosts.add(host);
+    }
+  }
+  return { hosts: [...hosts], partial, wildcards, customDomains };
+}
+
+/**
+ * `https://Shop.Example.com:443/app/*` → `{ scheme: 'https', host: 'shop.example.com', path: '/app/*' }`.
+ * `scheme` is `''` when the pattern names none, and `path` is `''` when it has none.
+ */
+function splitRoutePattern(pattern: string) {
+  let rest = pattern.trim();
+  let scheme: '' | 'https' | 'http' = '';
+  for (const name of ['https', 'http'] as const) {
+    const prefix = `${name}://`;
+    if (rest.toLowerCase().startsWith(prefix)) {
+      rest = rest.slice(prefix.length);
+      scheme = name;
+      break;
+    }
+  }
+  const slash = rest.indexOf('/');
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  const colon = authority.indexOf(':');
+  return {
+    scheme,
+    host: (colon === -1 ? authority : authority.slice(0, colon)).toLowerCase(),
+    path: slash === -1 ? '' : rest.slice(slash),
+  };
+}
+
+/**
  * Add or remove one Wrangler `custom_domain` route without rewriting unrelated
  * configuration. The returned domain list is the post-edit source of truth used
  * by `void domain list|status` on direct Cloudflare projects.
@@ -2202,7 +2309,7 @@ export const FRIENDLY_BINDING_NAMES = {
   ratelimits: 'Rate Limit',
   assets: 'Assets',
   unsafe_hello_world: 'Hello World',
-  flagship: 'Flagship',
+  flagship: 'Feature flags',
   worker_loaders: 'Worker Loader',
   vpc_services: 'VPC Service',
   vpc_networks: 'VPC Network',

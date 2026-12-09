@@ -26,6 +26,35 @@ afterEach(() => {
 });
 
 describe('shared application analysis', () => {
+  it('ignores TypeScript declaration files in handler and resource directories', () => {
+    const applicationRoot = root();
+    for (const dir of [
+      'routes',
+      'crons',
+      'queues',
+      'middleware',
+      'email',
+      'durable-objects',
+      'workflows',
+    ]) {
+      for (const suffix of ['d.ts', 'd.mts', 'd.cts']) {
+        source(applicationRoot, `${dir}/types.${suffix}`, 'export interface Context {}');
+      }
+    }
+    source(applicationRoot, 'routes/home.mts', 'export const GET = () => "Home";');
+    source(applicationRoot, 'durable-objects/counter.cts', 'export default class Counter {}');
+
+    expect(analyzeApplicationSync(applicationRoot, { config: {} })).toMatchObject({
+      routes: [{ filePath: 'home.mts' }],
+      durableObjects: [{ bindingName: 'COUNTER' }],
+      jobs: [],
+      queues: [],
+      middleware: [],
+      email: { addresses: [] },
+      workflows: [],
+    });
+  });
+
   it('requires no resources or paid features for an empty application', () => {
     const applicationRoot = root();
     const analysis = analyzeApplicationSync(applicationRoot, { config: {}, environment: 'prod' });
@@ -207,6 +236,23 @@ describe('shared application analysis', () => {
     expect(prod.allWebsockets).toEqual(dev.allWebsockets);
     expect(prod.allWebsockets).toHaveLength(2);
     expect(prod.websockets[0]?.className).toBe(dev.websockets[0]?.className);
+  });
+
+  it('infers directory middleware bindings in both environments', () => {
+    const applicationRoot = root();
+    source(applicationRoot, 'app/routes/admin/index.dev.ts', 'export const GET = () => {};');
+    source(
+      applicationRoot,
+      'app/routes/admin/_middleware.ts',
+      'import { getSandbox } from "void/sandbox"; import { kv } from "void/kv"; export default (c, next) => { c.set("getSandbox", getSandbox); c.set("kv", kv); return next(); };',
+    );
+
+    const config: VoidConfig = { sourceDir: 'app' };
+    const dev = analyzeApplicationSync(applicationRoot, { config, environment: 'dev' });
+    const prod = analyzeApplicationSync(applicationRoot, { config, environment: 'prod' });
+    expect(dev.bindings).toMatchObject({ needsSandbox: true, needsKV: true });
+    expect(prod.routes).toEqual([]);
+    expect(prod.bindings).toMatchObject({ needsSandbox: true, needsKV: true });
   });
 
   it('uses framework directories by default and honors custom directories without losing src helpers', () => {

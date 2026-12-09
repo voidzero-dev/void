@@ -76,6 +76,40 @@ it('preserves an existing authored version metadata binding without permitting a
   expect(() => assertCloudflareBindingsPreserved(worker, existing)).toThrow('preserve');
 });
 
+it.each([false, true])('preserves the pinned SDK Flagship app at handoff (built=%s)', (built) => {
+  const binding = { type: 'flagship', name: 'FLAGS', app_id: 'checkout-app' };
+  const existing = { ...worker, bindings: [...worker.bindings, binding] };
+  const authored = {
+    ...config,
+    flagship: [{ binding: 'FLAGS', app_id: binding.app_id, remote: true }],
+  };
+  expect(() => assertExistingCloudflareConfig(existing, authored, built)).toThrow(
+    'The existing binding FLAGS (flagship) is not yet supported when linking.',
+  );
+  expect(() =>
+    assertExistingCloudflareConfig(existing, authored, built, [], binding.app_id),
+  ).not.toThrow();
+  for (const flagship of [
+    [],
+    [{ ...authored.flagship[0], app_id: 'retargeted' }],
+    [...authored.flagship, { binding: 'OTHER', app_id: 'other-app' }],
+  ]) {
+    expect(() =>
+      assertExistingCloudflareConfig(
+        existing,
+        { ...authored, flagship },
+        built,
+        [],
+        binding.app_id,
+      ),
+    ).toThrow();
+  }
+  const extra = { ...existing, bindings: [...existing.bindings, { ...binding, name: 'OTHER' }] };
+  expect(() => assertExistingCloudflareConfig(extra, authored, built, [], binding.app_id)).toThrow(
+    'The existing binding OTHER (flagship) is not yet supported when linking.',
+  );
+});
+
 describe('assets-only Worker handoff', () => {
   const assetsOnly: ExistingCloudflareWorker = {
     versionId: 'original',

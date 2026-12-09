@@ -40,6 +40,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 
 | User intent                                             | Docs file(s)                                                                              |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Typed feature flags and live defaults                   | `docs/guide/flags.md`                                                                     |
 | CLI command syntax, flags, env vars                     | `docs/reference/cli.md`                                                                   |
 | Initial setup, onboarding, first app                    | `docs/guide/quickstart.md`, `docs/reference/cli/setup.md`                                 |
 | App type detection and mode behavior                    | `docs/guide/app-types.md`, `docs/reference/config.md`                                     |
@@ -78,6 +79,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Project status, deployment history                      | `docs/reference/cli/project.md`                                                           |
 | Cache purging                                           | `docs/reference/cli/project.md`                                                           |
 | Project logs, runtime errors                            | `docs/reference/cli/project.md`                                                           |
+| Visit analytics, page views, AI & bot traffic           | `docs/guide/analytics.md`, `docs/reference/cli/project.md`                                |
 | Secrets management (put/sync/delete)                    | `docs/reference/cli/secrets.md`, `docs/guide/env-vars.md`                                 |
 | Typed env vars (`defineEnv`, `env.ts`)                  | `docs/guide/env-vars.md`                                                                  |
 | Custom domain setup                                     | `docs/reference/cli/domains.md`                                                           |

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isRecord } from '@void/deploy-core';
+import { FLAGS_BINDING, isRecord } from '@void/deploy-core';
 import { parseRootWranglerConfig } from './config.ts';
 import { isCleanCommandExit, isWorkerNotFound } from './execute.ts';
 import type { CloudflareCommandRunner } from './execute.ts';
@@ -502,7 +502,20 @@ export function assertExistingCloudflareConfig(
   config: Record<string, unknown>,
   built = false,
   approvedKv: ReadonlyArray<ApprovedCloudflareKvBinding> = [],
+  flagshipAppId?: string,
 ): void {
+  if (flagshipAppId !== undefined) {
+    const matches = existing.bindings.filter((binding) => binding.name === FLAGS_BINDING);
+    if (
+      matches.length !== 1 ||
+      matches[0].type !== 'flagship' ||
+      matches[0].app_id !== flagshipAppId ||
+      !Array.isArray(config.flagship) ||
+      config.flagship.length !== 1
+    ) {
+      throw new Error('Keep the existing FLAGS binding and Flagship app when linking.');
+    }
+  }
   const additions = newApprovedKvBindings(existing, approvedKv);
   if (additions.length > 0) {
     const entries = config.kv_namespaces;
@@ -644,7 +657,10 @@ export function assertExistingCloudflareConfig(
       }
       continue;
     }
-    const mapping = supported[String(binding.type)];
+    const mapping =
+      flagshipAppId !== undefined && binding.type === 'flagship' && binding.name === FLAGS_BINDING
+        ? (['flagship', 'app_id', 'app_id'] as const)
+        : supported[String(binding.type)];
     if (!mapping) {
       throw new Error(
         `The existing binding ${binding.name} (${String(binding.type)}) is not yet supported when linking.`,

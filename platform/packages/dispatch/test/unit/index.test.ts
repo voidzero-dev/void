@@ -2,6 +2,10 @@ import { isrEdgeCacheUrl } from '@void/isr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { Mock } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../../../packages/edge/src/pages-protocol.ts';
+import {
+  ANALYTICS_SETTING_DEADLINE_MS,
+  clearAnalyticsSettingCache,
+} from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
 import app, { rebuildRequest } from '../../src/index.ts';
 import {
@@ -11,11 +15,18 @@ import {
   markSharedCachePolicy,
   unpackIsrValue,
 } from '../../src/isr.ts';
+import { classifyPageView } from '../../src/page-view.ts';
 import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
 import {
   createMockExecutionContext as createCtx,
   waitForBackgroundTasks,
 } from '../execution-context.ts';
+
+// Wraps the real classifier so one test can make it throw.
+vi.mock('../../src/page-view.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/page-view.ts')>();
+  return { ...actual, classifyPageView: vi.fn(actual.classifyPageView) };
+});
 
 // Mock caches.default (CF edge cache) with a Map-backed store.
 // Uses full URL as key — callers (isrEdgeCacheKey, hashed asset code) already normalize.
@@ -119,6 +130,9 @@ function createEnv(options: {
   assetManifest?: Record<string, string>;
   workerResponse?: Response;
   workerFetchImpl?: () => Promise<Response>;
+  // The project-analytics-off:<id> read. Omitted, it returns the routing entry
+  // like every other key, which reads as "off" and keeps today's row shape.
+  analyticsMarker?: () => Promise<string | null>;
 }): {
   env: Env;
   workerFetch: Mock<(request: Request) => Promise<Response>>;
@@ -157,10 +171,14 @@ function createEnv(options: {
 
   const env = {
     ROUTING: {
-      get: async (key: string) =>
-        key.startsWith('manifest:')
+      get: async (key: string) => {
+        if (options.analyticsMarker && key.startsWith('project-analytics-off:')) {
+          return options.analyticsMarker();
+        }
+        return key.startsWith('manifest:')
           ? JSON.stringify(options.assetManifest ?? {})
-          : JSON.stringify(options.routing),
+          : JSON.stringify(options.routing);
+      },
     },
     DISPATCH: {
       get: dispatchGet,
@@ -7591,5 +7609,298 @@ describe('request type metering after a fallback rewrite', () => {
     expect(response.status).toBe(200);
     expect(workerFetch).toHaveBeenCalledTimes(2);
     expect(meteredRequestType(analyticsWrites)).toBe('static');
+  });
+});
+
+describe('page-view fields on the usage row', () => {
+  beforeEach(() => clearAnalyticsSettingCache());
+  afterEach(() => clearAnalyticsSettingCache());
+
+  type Row = { indexes: Array<string>; blobs: Array<string>; doubles: Array<number> };
+  const htmlPage = () =>
+    new Response('<html>page</html>', { headers: { 'Content-Type': 'text/html' } });
+  const ssrRouting: RoutingEntry = {
+    workerName: 'user-app',
+    projectId: 'proj_views',
+    type: 'void',
+    ssr: true,
+  };
+  const on = async () => null;
+
+  async function fetchRow(
+    options: Parameters<typeof createEnv>[0],
+    request: Request,
+    privatePreview = false,
+  ): Promise<{ response: Response; row: Row }> {
+    const { env, analyticsWrites } = createEnv(options);
+    const ctx = createCtx();
+    const response = await app.fetch(request, env, ctx, privatePreview);
+    await waitForBackgroundTasks(ctx);
+    expect(analyticsWrites).toHaveLength(1);
+    return { response, row: analyticsWrites[0] as Row };
+  }
+
+  it('adds the view fields to the one row of an SSR page load', async () => {
+    const { row } = await fetchRow(
+      { routing: ssrRouting, workerResponse: htmlPage(), analyticsMarker: on },
+      new Request('https://my-app.void.app/blog/hello?ref=x', {
+        headers: {
+          Referer: 'https://news.ycombinator.com/',
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+        },
+      }),
+    );
+    expect(row.blobs.slice(0, 6)).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
+    expect(row.blobs.slice(6)).toEqual([
+      'document',
+      '/blog/hello',
+      'my-app.void.app',
+      'news.ycombinator.com',
+      '',
+      'desktop',
+      'Firefox',
+      '',
+      '',
+    ]);
+    expect(row.doubles).toHaveLength(5);
+    expect(row.doubles[0]).toBe(1);
+    expect(row.doubles[3]).toBe(0);
+    expect(row.doubles[4]).toBe(1);
+  });
+
+  it('writes the row in the background while the setting read is still pending', async () => {
+    let release!: (value: string | null) => void;
+    const marker = new Promise<string | null>((resolve) => {
+      release = resolve;
+    });
+    const { env, analyticsWrites } = createEnv({
+      routing: ssrRouting,
+      workerResponse: htmlPage(),
+      analyticsMarker: () => marker,
+    });
+    const ctx = createCtx();
+    await app.fetch(new Request('https://my-app.void.app/'), env, ctx);
+    expect(analyticsWrites).toHaveLength(0);
+    release(null);
+    await waitForBackgroundTasks(ctx);
+    expect(analyticsWrites).toHaveLength(1);
+    expect((analyticsWrites[0] as Row).blobs[6]).toBe('document');
+  });
+
+  it('counts an ISR JSON cache hit as a nav view', async () => {
+    edgeCacheStore.set(
+      'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
+      currentSharedCacheResponse(
+        new Response('{"component":"Dashboard","props":{},"url":"/dashboard"}', {
+          // Same headers jsonCacheResponse stores with a page-data entry.
+          headers: {
+            'content-type': 'application/json',
+            'X-VoidPages': 'true',
+            'x-isr-cache': 'HIT',
+          },
+        }),
+      ),
+    );
+    const { env, workerFetch, analyticsWrites } = createEnv({
+      routing: { ...ssrRouting, revalidate: 60 },
+      analyticsMarker: on,
+    });
+    const ctx = createCtx();
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      }),
+      env,
+      ctx,
+    );
+    await waitForBackgroundTasks(ctx);
+    expect(workerFetch).not.toHaveBeenCalled();
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(analyticsWrites).toHaveLength(1);
+    const row = analyticsWrites[0] as Row;
+    expect(row.blobs[1]).toBe('isr');
+    expect(row.blobs[6]).toBe('nav');
+    expect(row.blobs[7]).toBe('/dashboard');
+    expect(row.doubles[4]).toBe(1);
+  });
+
+  it('does not count a redirect rule', async () => {
+    const { row, response } = await fetchRow(
+      {
+        routing: {
+          ...ssrRouting,
+          redirectRules: [{ source: '/old', destination: '/new', status: 301 }],
+        },
+        analyticsMarker: on,
+      },
+      new Request('https://my-app.void.app/old'),
+    );
+    expect(response.status).toBe(301);
+    expect(row.blobs).toHaveLength(6);
+    expect(row.doubles).toHaveLength(3);
+  });
+
+  it('counts a rewritten page under the path the visitor opened', async () => {
+    const { env, workerFetch, analyticsWrites } = createEnv({
+      routing: {
+        ...ssrRouting,
+        redirectRules: [{ source: '/docs', destination: '/en/docs', status: 200 }],
+      },
+      workerResponse: htmlPage(),
+      analyticsMarker: on,
+    });
+    const ctx = createCtx();
+    await app.fetch(new Request('https://my-app.void.app/docs'), env, ctx);
+    await waitForBackgroundTasks(ctx);
+    expect(new URL(workerFetch.mock.calls[0][0].url).pathname).toBe('/en/docs');
+    expect(analyticsWrites).toHaveLength(1);
+    expect((analyticsWrites[0] as Row).blobs[7]).toBe('/docs');
+  });
+
+  it('writes one plain row within the deadline when the setting read stalls', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { env, analyticsWrites } = createEnv({
+        routing: ssrRouting,
+        workerResponse: htmlPage(),
+        analyticsMarker: () => new Promise<string | null>(() => {}),
+      });
+      const ctx = createCtx();
+      const response = await app.fetch(new Request('https://my-app.void.app/'), env, ctx);
+      expect(response.status).toBe(200);
+      expect(analyticsWrites).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(ANALYTICS_SETTING_DEADLINE_MS);
+      expect(analyticsWrites).toHaveLength(1);
+      await waitForBackgroundTasks(ctx);
+      expect(analyticsWrites).toHaveLength(1);
+      const row = analyticsWrites[0] as Row;
+      expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
+      expect(row.doubles).toHaveLength(3);
+      expect(row.doubles[0]).toBe(1);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps one row when the stalled read answers after the deadline', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let release!: (value: string | null) => void;
+      const marker = vi.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const { env, analyticsWrites } = createEnv({
+        routing: ssrRouting,
+        workerResponse: htmlPage(),
+        analyticsMarker: marker,
+      });
+      const ctx = createCtx();
+      await app.fetch(new Request('https://my-app.void.app/'), env, ctx);
+      await vi.advanceTimersByTimeAsync(ANALYTICS_SETTING_DEADLINE_MS);
+      release(null);
+      await waitForBackgroundTasks(ctx);
+      expect(analyticsWrites).toHaveLength(1);
+      expect((analyticsWrites[0] as Row).blobs).toHaveLength(6);
+
+      // The late answer is a real KV value, so the next request uses it.
+      const next = createCtx();
+      await app.fetch(new Request('https://my-app.void.app/'), env, next);
+      await waitForBackgroundTasks(next);
+      expect(marker).toHaveBeenCalledOnce();
+      expect(analyticsWrites).toHaveLength(2);
+      expect((analyticsWrites[1] as Row).blobs[6]).toBe('document');
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps today’s row shape when the project turned analytics off', async () => {
+    const { row } = await fetchRow(
+      { routing: ssrRouting, workerResponse: htmlPage(), analyticsMarker: async () => '1' },
+      new Request('https://my-app.void.app/'),
+    );
+    expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
+    expect(row.doubles).toHaveLength(3);
+  });
+
+  it('writes one plain row when the setting read throws', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { row, response } = await fetchRow(
+        {
+          routing: ssrRouting,
+          workerResponse: htmlPage(),
+          analyticsMarker: async () => {
+            throw new Error('KV unavailable');
+          },
+        },
+        new Request('https://my-app.void.app/'),
+      );
+      expect(response.status).toBe(200);
+      expect(row.blobs).toHaveLength(6);
+      expect(row.doubles).toHaveLength(3);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('writes one plain row when the classifier throws', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(classifyPageView).mockImplementationOnce(() => {
+      throw new Error('classifier bug');
+    });
+    try {
+      const { row, response } = await fetchRow(
+        { routing: ssrRouting, workerResponse: htmlPage(), analyticsMarker: on },
+        new Request('https://my-app.void.app/'),
+      );
+      expect(response.status).toBe(200);
+      expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('does not count a private preview', async () => {
+    const marker = vi.fn(on);
+    const { row } = await fetchRow(
+      {
+        routing: { ...ssrRouting, privatePreview: true } as RoutingEntry,
+        workerResponse: htmlPage(),
+        analyticsMarker: marker,
+      },
+      new Request('https://my-app.void.app/'),
+      true,
+    );
+    expect(marker).not.toHaveBeenCalled();
+    expect(row.blobs).toHaveLength(6);
+  });
+
+  it('does not read the setting for a HEAD request', async () => {
+    const marker = vi.fn(on);
+    const { row } = await fetchRow(
+      { routing: ssrRouting, workerResponse: htmlPage(), analyticsMarker: marker },
+      new Request('https://my-app.void.app/', { method: 'HEAD' }),
+    );
+    expect(marker).not.toHaveBeenCalled();
+    expect(row.blobs).toHaveLength(6);
+  });
+
+  it('caches the setting in the isolate between requests', async () => {
+    const marker = vi.fn(on);
+    for (let i = 0; i < 3; i++) {
+      await fetchRow(
+        { routing: ssrRouting, workerResponse: htmlPage(), analyticsMarker: marker },
+        new Request('https://my-app.void.app/'),
+      );
+    }
+    expect(marker).toHaveBeenCalledOnce();
   });
 });

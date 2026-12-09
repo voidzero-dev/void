@@ -150,4 +150,6 @@ curl -X POST http://localhost:5173/__void/queue \
   -d '{"queue":"emails","messages":[{"id":"1","timestamp":'"$(date +%s000)"',"body":{"to":"alice@example.com","subject":"Order confirmed"},"attempts":1}]}'
 ```
 
+A queue name that no consumer handles returns `404`.
+
 In a supported meta-framework, use the dev endpoint to run the consumer with your framework’s bindings. A local send alone won’t run it. The manual trigger is available in the dev server only.

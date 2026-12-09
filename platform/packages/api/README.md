@@ -47,6 +47,7 @@ src/
   migrations/                 # Validation + remote D1 migration runner
   auth/
     deploy-token.ts           # Mint short-lived project-scoped deploy JWT (aud: "deploy")
+  analytics/visit-queries.ts  # Analytics Engine SQL and response shaping for visit analytics
   routes/
     auth.ts                   # OAuth login/callback (also backfills GitHub installation -> user)
     me.ts                     # Current user
@@ -64,6 +65,7 @@ src/
     secrets.ts
     domains.ts
     usage.ts
+    project-analytics.ts      # Visit analytics read and per-project off switch
   admin/
     fate/                     # Admin-only Fate schema, data loaders, typed client, and SSR snapshots
     react/                    # React page components and Void page-router entry
@@ -108,9 +110,11 @@ drizzle/
   - `POST /projects/:id/prerender-token` — mint a five-minute, project-scoped token accepted only by the remote-binding proxy
   - `/projects/:id/github` — connect/inspect/update/disconnect the GitHub repo (POST/GET/PATCH/DELETE; readers may inspect, owners and project administrators may mutate)
   - `/projects/:id/email/*` — monthly usage, and the verified-recipient list the project may send to (`GET|POST|DELETE`). Adding a recipient triggers a verification email; the address only becomes sendable once the recipient consents. See [Email](#email).
+  - `GET /projects/:id/analytics` — visit analytics (readers): page views per bucket, the bot split, and top pages, referrers, countries, devices and browsers, read from the dispatch `void_requests` page-view fields (`src/analytics/visit-queries.ts`). Query `range` (`24h|7d|30d|90d`), `host` (one of the project's hosts), `path` and `traffic` (`human|bots|all`, top lists only; totals and series always count humans and bots); a bad value returns 400 before any Analytics Engine call. Paths and referrers are hidden (`null`) with `PLATFORM_RUNTIME_LOGS=minimal`, including rows stored before the switch. `enabled` is the setting dispatch acts on: true only while `projects.analytics_enabled` is true and the ROUTING marker `project-analytics-off:<id>` is absent. `settingPending: true` (with `enabled: false`) means the column is on but the marker is still there, because a settings change failed part way; new page views are not recorded until the setting is saved again. If the marker read fails, the response reports the column and `settingPending: false` rather than failing the read.
+  - `PUT /projects/:id/analytics/settings` — `{ "enabled": boolean }` (owners and project administrators). Writes `projects.analytics_enabled` and the ROUTING marker `project-analytics-off:<id>` that dispatch reads, ordered so a failure leaves collection off: off puts the marker, then commits the column; on commits the column, then deletes the marker under the project row lock. A marker write that keeps failing returns 503 and sending the setting again repairs it; until then `GET` reports `settingPending`. Turning analytics off stops new page-view fields; stored rows stay until Analytics Engine retention drops them. Project deletion removes the marker.
 - `GET /usage`
 
-Project and account usage endpoints return HTTP 503 when upstream analytics are unavailable, so clients can distinguish missing data from zero usage.
+Project usage, account usage and visit analytics endpoints return HTTP 503 when upstream analytics are unavailable, so clients can distinguish missing data from zero usage.
 
 Project authorization resolves the implicit owner from `projects.user_id` and
 shared access from `project_members`. Readers can inspect, collaborators can

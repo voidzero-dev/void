@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
   BROWSER_MANIFEST_VERSION,
+  FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
@@ -20,6 +21,7 @@ import { PRECOMPRESSED_ASSET_DIR } from '../precompress-assets.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { collectFiles } from '../shared/collect-files.ts';
+import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import { Buffer } from './node-buffer.ts';
 import type {
   AssetConfig,
@@ -380,7 +382,7 @@ export function detectNonSpaFallbackWarning(
   );
 }
 
-/** Add the database, KV, R2, and AI bindings shared by Void and framework manifests. */
+/** Add inferred resource bindings shared by Void and framework Worker manifests. */
 function applyResourceBindings(
   manifest: DeployManifest,
   bindings: InferredBindings,
@@ -407,6 +409,10 @@ function applyResourceBindings(
   }
   if (bindings.needsAI) {
     manifest.bindings.ai = true;
+  }
+  if (bindings.needsFlags) {
+    manifest.bindings.flagship = true;
+    requireManifestVersion(manifest, FLAGS_MANIFEST_VERSION);
   }
 }
 
@@ -907,7 +913,7 @@ function isWorkerModule(relativePath: string): boolean {
     return false;
   }
   // Skip wrangler config
-  if (norm === 'wrangler.json' || norm === 'wrangler.jsonc') {
+  if (WRANGLER_JSON_FILES.includes(norm)) {
     return false;
   }
   // Only include CF-compatible module extensions

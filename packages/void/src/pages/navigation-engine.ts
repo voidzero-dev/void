@@ -1,11 +1,24 @@
 /// <reference lib="dom" />
 
-import { buildHeaders, isStaleBuild, PAGES_BUILD_HEADER, PAGES_PROTOCOL_VERSION } from '@void/edge';
-import { PRESERVED_QUERY_HEADER, searchWithoutActionKey } from './action-key.ts';
+import {
+  buildHeaders,
+  isPageActionResult,
+  isStaleBuild,
+  PAGE_ACTION_RESULT_HEADER,
+  PAGES_BUILD_HEADER,
+  PAGES_PROTOCOL_VERSION,
+} from '@void/edge';
+import { parse } from 'devalue';
+import {
+  pageActionTargetId,
+  PRESERVED_QUERY_HEADER,
+  searchWithoutActionKey,
+} from './action-key.ts';
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
 import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { pagesBuildId } from './build-id.ts';
+import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
 import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
@@ -71,6 +84,8 @@ export type VisitOptions = {
   _refresh?: boolean;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
   _preservedQuery?: string;
+  /** @internal Receives an action result without changing the visit return value. */
+  _onActionResult?: (result: unknown) => void;
 };
 
 export type PrefetchOptions = {
@@ -356,6 +371,15 @@ function restoreScroll(
   window.scrollTo(0, 0);
 }
 
+/** Why a page-data request was made. Only a prefetch is marked; a visit sends no `Purpose`. */
+type FetchPurpose = 'prefetch';
+
+/**
+ * Sent on a page-data file fetch that follows an HTML answer to the same
+ * navigation, so the server counts that navigation once.
+ */
+const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
+
 function getStaticPageDataUrl(url: string): string {
   const { pathname } = new URL(url || '/', window.location.origin);
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
@@ -639,17 +663,24 @@ export async function createPageNavigationEngine<Component>(
   async function loadStaticPageDataFile(
     fetchUrl: string,
     signal?: AbortSignal,
+    purpose?: FetchPurpose,
+    followup = false,
   ): Promise<StaticPageDataResult | null> {
     const matchedId = matchStaticPageId(fetchUrl);
     if (!matchedId) {
       return null;
     }
 
+    // A prefetch says so, as the dynamic page request does, so the server can tell
+    // it from a visit. A fetch after an HTML answer says so too: the server already
+    // saw that navigation. The file and its cache key do not depend on these headers.
+    const headers = {
+      Accept: 'application/json',
+      ...(purpose ? { Purpose: purpose } : {}),
+      ...(followup ? { [PAGE_DATA_FOLLOWUP_HEADER]: 'true' } : {}),
+    };
     try {
-      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), {
-        headers: { Accept: 'application/json' },
-        signal,
-      });
+      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), { headers, signal });
       if (pageDataResponse.ok) {
         const pageData = decodePageData<PageData>(await pageDataResponse.json());
         if (isUsablePageData(pageData, matchedId)) {
@@ -670,6 +701,7 @@ export async function createPageNavigationEngine<Component>(
     response: Response,
     signal?: AbortSignal,
     verifyPageResponse = false,
+    purpose?: FetchPurpose,
   ): Promise<StaticPageDataResult | null> {
     if (!response.ok) {
       return null;
@@ -694,10 +726,10 @@ export async function createPageNavigationEngine<Component>(
       if (!pageData.deferredKeys) {
         return { pageData, resolvedDeferred: false };
       }
-      return loadStaticPageDataFile(fetchUrl, signal);
+      return loadStaticPageDataFile(fetchUrl, signal, purpose, true);
     }
 
-    const filePageData = await loadStaticPageDataFile(fetchUrl, signal);
+    const filePageData = await loadStaticPageDataFile(fetchUrl, signal, purpose, true);
     if (filePageData) {
       return filePageData;
     }
@@ -721,7 +753,7 @@ export async function createPageNavigationEngine<Component>(
     };
     return (
       STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH
-        ? loadStaticPageDataFile(url).then((result) => result?.pageData)
+        ? loadStaticPageDataFile(url, undefined, 'prefetch').then((result) => result?.pageData)
         : Promise.resolve(undefined)
     ).then((pageData) => {
       if (pageData !== undefined) {
@@ -741,8 +773,8 @@ export async function createPageNavigationEngine<Component>(
         }
         if (!r.headers.get('X-VoidPages')) {
           return (
-            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH))?.pageData ??
-            null
+            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH, 'prefetch'))
+              ?.pageData ?? null
           );
         }
         const data = decodePageData<PageData>(await r.json());
@@ -820,7 +852,12 @@ export async function createPageNavigationEngine<Component>(
     preloadComponentPromise?.catch(() => {});
 
     const headers: Record<'X-VoidPages' | 'X-VoidPages-Version' | 'Accept', string> &
-      Partial<Record<typeof PRESERVED_QUERY_HEADER | 'Content-Type', string>> = {
+      Partial<
+        Record<
+          typeof PRESERVED_QUERY_HEADER | typeof PAGE_ACTION_RESULT_HEADER | 'Content-Type',
+          string
+        >
+      > = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
       ...buildHeaders(pagesBuildId()),
@@ -828,6 +865,11 @@ export async function createPageNavigationEngine<Component>(
     };
     if (options._preservedQuery && method !== 'GET') {
       headers[PRESERVED_QUERY_HEADER] = options._preservedQuery;
+    }
+    const actionTargetId =
+      options._onActionResult && method !== 'GET' ? pageActionTargetId(target) : undefined;
+    if (actionTargetId) {
+      headers[PAGE_ACTION_RESULT_HEADER] = actionTargetId;
     }
     const fetchOptions: PageFetchOptions = { method, headers, signal };
 
@@ -966,6 +1008,31 @@ export async function createPageNavigationEngine<Component>(
 
       if (response && method !== 'GET' && !response.ok) {
         throw await createActionErrorFromResponse(response, fetchUrl);
+      }
+
+      if (
+        response?.ok &&
+        options._onActionResult &&
+        actionTargetId &&
+        isPageActionResult(response.headers)
+      ) {
+        signal.throwIfAborted();
+        if (
+          response.headers.get(PAGE_ACTION_RESULT_HEADER) === actionTargetId &&
+          (!fetched?.redirectedTo || fetchUrl === target.pathname + target.search)
+        ) {
+          const text = await response.text();
+          signal.throwIfAborted();
+          const payload: unknown = parse(text);
+          if (!isPlainObject(payload) || !Object.hasOwn(payload, 'result')) {
+            throw new Error('pages: Invalid action result payload.');
+          }
+          options._onActionResult(payload.result);
+          if (_pendingResource?.id === id) {
+            _pendingResource = null;
+          }
+          return undefined;
+        }
       }
 
       if (response && !response.headers.get('X-VoidPages')) {

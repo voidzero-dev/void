@@ -281,14 +281,13 @@ When a page exports named actions, append `?actionName` to the URL:
 
 ```ts
 const form = useForm('/users/[id]?update', { name: '' }, { params: { id } });
-<Form form={form} method="put">{/* submits to /users/42?update */}</Form>
 ```
 
-Each named action has its own validator schema, which supplies types for its URL, body, and error keys. See [Type Safety](../type-safety#action-%E2%86%92-useform) for an example.
+Pass `form` to your adapter's `Form` with `method="put"`. With `id` set to `'42'`, it submits to `/users/42?update`. Each named action has its own validator schema, which supplies types for its URL, body, and error keys. [Type Safety](../type-safety#action-%E2%86%92-useform)
 
 ## `action()` Helper
 
-Use `action()` for a button or other mutation that does not need form state. It updates the page after a successful request:
+Use `action()` for a button or other mutation that does not need form state. By default, it refreshes the page after a successful request:
 
 ```ts
 import { action } from '@void/react'; // or "@void/vue", "@void/svelte", "@void/solid"
@@ -307,6 +306,39 @@ if (!result.ok) {
 A successful call returns `{ ok: true, pageData }`. Expected errors, such as validation failures or conflicts, return `{ ok: false, error }`.
 
 For `4xx` errors, `error.message` uses the [`HTTPException`](../../integrations/hono.md#utilities) message or the body of a plain-text response. Other response formats use a status summary, such as `Action failed with 404 Not Found`.
+
+### Returning a result without refreshing
+
+Say your import page lets someone paste a list of names. A **Preview** button can show how many names will be imported while keeping the list on screen. Wrap the preview handler with `definePageAction` and set `reload: false`.
+
+```ts
+// pages/imports.server.ts
+import * as v from 'valibot';
+import { defineHandler, definePageAction } from 'void';
+
+export const actions = {
+  preview: definePageAction(
+    defineHandler.withValidator({ body: v.object({ names: v.string() }) })((_c, { body }) => {
+      const names = body.names.split('\n').filter((name) => name.trim() !== '');
+      return { count: names.length };
+    }),
+    { reload: false },
+  ),
+};
+```
+
+```ts
+import { action } from '@void/react'; // or "@void/vue", "@void/svelte", "@void/solid"
+
+const reply = await action('/imports?preview', { data: { names: 'Ada\n\nGrace' } });
+if (reply.ok) console.log(reply.result?.count); // 2
+```
+
+The full Pages router returns the count in `reply.result` and skips the loader. The URL and history entry stay the same, and `pageData` is undefined. The action can return a serializable value such as a `Date`, or simply acknowledge the request by returning nothing. Check permissions in the action or middleware because the loader won't run.
+
+Forms and older servers still refresh the page. If you navigate away or refresh while waiting, `action()` rejects with an `AbortError`. The server may still finish the work. In React, showing a navigation fallback while waiting can affect focus or scroll position.
+
+To refresh the page after a mutation, await the action before calling `router.refresh()`. A refresh can still serve a cached page from public ISR.
 
 ## Validation Errors
 
@@ -511,5 +543,5 @@ Pick the storage key on the server and allow only the file types you expect. See
 | Primitive        | Page update | Form state                 | Framework-specific |
 | ---------------- | ----------- | -------------------------- | ------------------ |
 | `useForm`        | Yes         | Yes (errors, dirty, reset) | Yes                |
-| `action()`       | Yes         | No                         | Yes                |
+| `action()`       | By default  | No                         | Yes                |
 | Native `fetch()` | No          | No                         | No                 |

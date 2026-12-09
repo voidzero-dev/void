@@ -27,6 +27,7 @@ afterEach(() => {
 const typedCheck = `import type { Context } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
+import { validator } from 'hono/validator';
 import { routeUrl, type Href, type RouteUrl } from 'void/routes';
 import { defineConfig } from 'void/config';
 import type { VoidRouter } from 'void/pages-client';
@@ -136,6 +137,20 @@ defineMiddleware(async (c) => {
 const honoContext: Context = context;
 void [honoContext, getCookie(context, 'session')];
 defineHandler(etag(), (c) => c.redirect('/about'));
+// Inline middleware and a handler after a validator keep checked redirects.
+defineHandler(
+  async (c, next) => {
+    // @ts-expect-error unknown routes are rejected
+    if (!getCookie(c, 'session')) return c.redirect('/unknown');
+    await next();
+  },
+  validator('json', (value: unknown) => ({ name: String(value) })),
+  (c) => {
+    void c.req.valid('json').name;
+    // @ts-expect-error unknown routes are rejected
+    return c.redirect('/unknown');
+  },
+);
 defineMiddleware(async (c, next) => {
   if (!getCookie(c, 'session')) return c.redirect('/about');
   await next();

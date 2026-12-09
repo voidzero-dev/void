@@ -236,7 +236,7 @@ export default {
   });
 });
 
-describe('collectPrerenderPaths (Cloudflare target)', () => {
+describe('prerender (Cloudflare target)', () => {
   afterEach(() => {
     while (tempDirs.length > 0) {
       rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -327,6 +327,70 @@ export default {
     await expect(
       collectPrerenderPaths({ root, workerDir, persistDir: join(root, '.void') }),
     ).resolves.toEqual(['/browser']);
+  }, 60_000);
+
+  function rateLimitedWorker(limitedPath: string) {
+    const root = createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    mkdirSync(workerDir, { recursive: true });
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        main: 'index.js',
+        compatibility_date: '2026-02-12',
+        vars: { LIMITED_PATH: limitedPath },
+        ratelimits: [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } }],
+      }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    if (path === env.LIMITED_PATH) {
+      const { success } = await env.LIMITER.limit({ key: path });
+      if (!success) {
+        return new Response('Too Many Requests', { status: 429 });
+      }
+    }
+    if (path === '/__void/prerender-paths') {
+      return Response.json({ paths: ['/limited'] });
+    }
+    if (path === '/limited') {
+      return new Response('<h1>Rate-limited page</h1>');
+    }
+    if (path === '/__void/static-not-found') {
+      return new Response(null, { status: 204 });
+    }
+    return new Response('Not Found', { status: 404 });
+  },
+};
+`,
+    );
+    return {
+      root,
+      workerDir,
+      clientDir: join(root, 'dist', 'client'),
+      persistDir: join(root, '.void'),
+    };
+  }
+
+  it('provides rate limit bindings during path discovery', async () => {
+    const options = rateLimitedWorker('/__void/prerender-paths');
+    await expect(collectPrerenderPaths(options)).resolves.toEqual(['/limited']);
+  }, 60_000);
+
+  it('provides rate limit bindings when rendering a page', async () => {
+    const options = rateLimitedWorker('/limited');
+    expect(await prerenderPages(options)).toEqual({
+      paths: ['/limited'],
+      rendered: ['/limited'],
+      failed: [],
+    });
+    expect(readFileSync(join(options.clientDir, 'limited.html'), 'utf8')).toBe(
+      '<h1>Rate-limited page</h1>',
+    );
   }, 60_000);
 });
 

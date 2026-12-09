@@ -11,6 +11,7 @@ interface Example {
   description: string;
   file: string;
   code: string;
+  displaySize?: { width: number; height: number };
   checks: Array<string>;
   controls: Array<Control>;
 }
@@ -84,6 +85,33 @@ export const examples: Array<Example> = [
       'The response shows Content-Type image/png, Cache-Control no-store, and X-OG-Demo square.',
     ],
     controls: [],
+  },
+  {
+    id: 'scale',
+    title: 'High-DPI render scale',
+    description:
+      'Lay out a 320 × 64 badge in CSS pixels and multiply the encoded PNG pixels with scale.',
+    file: 'routes/og/scale.ts',
+    code: 'new ImageResponse(badge, { width: 320, height: 64, scale: 2 });',
+    displaySize: { width: 320, height: 64 },
+    checks: [
+      'At scale 2, the PNG is 640 × 128 while displayed at its 320 × 64 badge layout size.',
+      'Switch between 1, 1.5, 2, 3, and 4 to compare natural PNG dimensions, file size, and sharpness.',
+    ],
+    controls: [
+      {
+        name: 'scale',
+        label: 'Scale',
+        value: '2',
+        options: [
+          { value: '2', label: '2x (640 × 128)' },
+          { value: '1.5', label: '1.5x (480 × 96)' },
+          { value: '1', label: '1x (320 × 64)' },
+          { value: '3', label: '3x (960 × 192)' },
+          { value: '4', label: '4x (1280 × 256)' },
+        ],
+      },
+    ],
   },
   {
     id: 'fonts',

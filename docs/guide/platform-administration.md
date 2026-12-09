@@ -9,6 +9,12 @@ outline: deep
 
 The operator commands for users, projects, deployments, and system status require an administrator account. Connection and installation lifecycle commands use their own authentication. If you're setting up a platform for the first time, start with [Install a Void Platform](/guide/self-hosted-platform).
 
+## Busy platform
+
+If the dashboard or CLI says **The platform is busy right now**, wait for the time shown and try again. The platform reserves some of its Cloudflare API requests for deploys, so reads such as domain status or migration status can ask you to retry.
+
+Two commands handle the wait for you. `void platform deployment logs --follow` resumes streaming on its own. `void project analytics` shows its last report when one is available and tells you how old it is. If `void db migrate --remote` asks you to retry while checking migration status, run it again after the wait.
+
 ## Administration Guides
 
 - [Sign-in and Access](/guide/platform/administration/access)

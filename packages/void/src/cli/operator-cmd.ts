@@ -463,12 +463,35 @@ async function runAuth(origin: string, args: OperatorArgs): Promise<void> {
   }
 }
 
+/**
+ * Seconds a `503 platform busy` refusal asks the follow loop to wait, or null for any other error.
+ * The operator API puts `retryAfterSeconds` in `details`; a missing or odd value waits a minute.
+ */
+function platformBusyWait(error: unknown): number | null {
+  if (
+    !(error instanceof OperatorClientError) ||
+    error.status !== 503 ||
+    error.code !== 'platform busy'
+  ) {
+    return null;
+  }
+  const seconds =
+    error.details && typeof error.details === 'object'
+      ? (error.details as { retryAfterSeconds?: unknown }).retryAfterSeconds
+      : undefined;
+  return typeof seconds === 'number' && Number.isFinite(seconds)
+    ? Math.min(Math.max(Math.ceil(seconds), 1), 600)
+    : 60;
+}
+
 /** Poll cursors until interrupted (runtime) or terminal (build), without mutation retries. */
 export async function followOperatorLogs(
   client: OperatorClient,
   args: OperatorArgs,
   signal?: AbortSignal,
   pollIntervalMs = 2000,
+  wait: (ms: number, signal: AbortSignal) => Promise<void> = (ms, signal) =>
+    delay(ms, undefined, { signal }),
 ): Promise<void> {
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -482,7 +505,25 @@ export async function followOperatorLogs(
   const outputState = {};
   try {
     while (!combined.aborted) {
-      const result = await client.request(args.path, { query, signal: combined });
+      let result: Record<string, unknown>;
+      try {
+        result = await client.request(args.path, { query, signal: combined });
+      } catch (error) {
+        // The platform's shared Cloudflare read budget is spent: wait as asked, then poll again.
+        const seconds = platformBusyWait(error);
+        if (seconds === null || combined.aborted) {
+          throw error;
+        }
+        const line = dim(`Platform busy; waiting ${seconds}s before the next poll.`);
+        // Keep stdout to JSON rows under --json.
+        if (args.json) {
+          console.error(line);
+        } else {
+          console.log(line);
+        }
+        await wait(seconds * 1000, combined);
+        continue;
+      }
       let visibleResult = result;
       if (args.group === 'deployment') {
         if (!Array.isArray(result.data)) {
@@ -587,7 +628,7 @@ export async function followOperatorLogs(
         query.after = String(result.watermark);
         delete query.since;
       }
-      await delay(pollIntervalMs, undefined, { signal: combined });
+      await wait(pollIntervalMs, combined);
     }
   } catch (error) {
     if (!combined.aborted) {

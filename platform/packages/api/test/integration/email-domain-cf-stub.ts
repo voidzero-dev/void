@@ -69,7 +69,13 @@ export function stubCustomerCf(
     sendingSubdomains?: ReadonlyArray<{ name: string; enabled: boolean }>;
     /** POST sending/subdomains/preview `errors`; default []. */
     sendingPreviewErrors?: ReadonlyArray<{ code: string; existing?: { name: string } }>;
-    failOn?: Partial<Record<StubFailTag, { message: string; status: number; code?: number }>>;
+    failOn?: Partial<
+      Record<
+        StubFailTag,
+        // `response` replaces the JSON error envelope, e.g. a plain-text 429.
+        { message: string; status: number; code?: number; response?: () => Response }
+      >
+    >;
     /** Tags whose configured failure is returned before the provider-side mutation occurs. */
     failBeforeEffect?: ReadonlyArray<StubFailTag>;
     /** Side-effect hook fired right after a call is recorded (mid-request seams). */
@@ -80,7 +86,10 @@ export function stubCustomerCf(
   const publishedMx = new Map<string, Array<string>>();
   const fail = (tag: StubFailTag): Response | null => {
     const failure = config.failOn?.[tag];
-    return failure ? cfError(failure.message, failure.status, failure.code) : null;
+    if (!failure) {
+      return null;
+    }
+    return failure.response?.() ?? cfError(failure.message, failure.status, failure.code);
   };
   const record = async (call: RecordedCall): Promise<void> => {
     calls.push(call);

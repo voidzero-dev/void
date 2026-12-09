@@ -35,6 +35,7 @@ const workers = [
   ['dispatch', join(repositoryRoot, 'platform', 'packages', 'dispatch', 'src', 'index.ts')],
 ];
 const sourceAliases = {
+  '@void/deploy-cloudflare/flags': join(packageRoot, '..', 'deploy-cloudflare/src/flags.ts'),
   '@void/deploy-core': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'index.ts'),
   '@void/edge': join(repositoryRoot, 'packages', 'edge', 'src', 'index.ts'),
   '@void/isr': join(repositoryRoot, 'packages', 'isr', 'src', 'index.ts'),
@@ -161,6 +162,7 @@ try {
     },
     applicationRoutingVersion: 1,
     privatePreviews: 1,
+    flagship: 1,
     managedWorkflows: 1,
     authenticationProtocolVersion: 1,
     deploymentExecution: 1,

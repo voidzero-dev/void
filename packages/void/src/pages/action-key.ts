@@ -43,6 +43,21 @@ export function searchWithoutActionKey(search: string): string {
  */
 export const PRESERVED_QUERY_HEADER = 'X-VoidPages-Preserved-Query';
 
+/** A fixed-size FNV-1a identity check for the concrete action target, not a security boundary. */
+export function pageActionTargetId(url: URL): string {
+  const target = url.pathname + url.search;
+  let high = 0xcb_f2_9c_e4;
+  let low = 0x84_22_23_25;
+  for (let index = 0; index < target.length; index++) {
+    low = (low ^ target.charCodeAt(index)) >>> 0;
+    // Multiply by the FNV prime (2^40 + 435), carrying from the low word.
+    const lowProduct = low * 435;
+    high = (Math.imul(high, 435) + (low << 8) + Math.floor(lowProduct / 2 ** 32)) >>> 0;
+    low = lowProduct >>> 0;
+  }
+  return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0');
+}
+
 export function queryKey(segment: string): string | undefined {
   return new URLSearchParams(segment).keys().next().value;
 }

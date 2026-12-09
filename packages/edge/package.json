@@ -1,6 +1,6 @@
 {
   "name": "@void/edge",
-  "version": "1.13.1",
+  "version": "1.14.0",
   "description": "Routing, headers, and static asset helpers for Void runtimes.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -20,6 +20,10 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
+    },
+    "./visit-analytics": {
+      "types": "./dist/visit-analytics.d.mts",
+      "import": "./dist/visit-analytics.mjs"
     }
   },
   "publishConfig": {

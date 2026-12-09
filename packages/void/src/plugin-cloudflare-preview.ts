@@ -24,6 +24,7 @@ export function withLocalPreviewBindings(
   root: string,
   d1BindingName: string,
   localQueueProducers?: LocalQueueProducers,
+  readBuildOutputCopy?: (directory: string) => Promise<void>,
 ): Array<Plugin> {
   let directory: string | undefined;
   const cleanup = () => {
@@ -52,6 +53,7 @@ export function withLocalPreviewBindings(
     try {
       const output = dirname(getRootConfigPath(root));
       cpSync(output, dirname(getRootConfigPath(directory)), { recursive: true });
+      await readBuildOutputCopy?.(directory);
       const d1Overrides = join(output, D1_PREVIEW_FILE);
       if (existsSync(d1Overrides)) {
         const ids = new Map(

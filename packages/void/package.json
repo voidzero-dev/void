@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.13.1",
+  "version": "1.14.0",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -37,6 +37,7 @@
     "#self/remote": "./dist/runtime/remote/index.mjs",
     "#self/remote/binding-handler": "./dist/runtime/remote/binding-handler.mjs",
     "#self/sandbox": "./dist/runtime/sandbox/index.mjs",
+    "#self/sandbox.Dockerfile": "./sandbox.Dockerfile",
     "#self/runtime/live-server": "./dist/runtime/live/server.mjs",
     "#self/runtime/fetch": "./dist/runtime/client/fetch.mjs",
     "#self/runtime/fetch-server": "./dist/runtime/client/fetch-server.mjs",
@@ -105,6 +106,11 @@
       "types": "./dist/runtime/image/index.d.mts",
       "import": "./dist/runtime/image/index.mjs",
       "require": "./dist/runtime/image/index.mjs"
+    },
+    "./flags": {
+      "types": "./dist/runtime/flags/index.d.mts",
+      "import": "./dist/runtime/flags/index.mjs",
+      "require": "./dist/runtime/flags/index.mjs"
     },
     "./auth": {
       "types": "./dist/runtime/auth/index.d.mts",

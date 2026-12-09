@@ -43,6 +43,7 @@ import {
   createTestUser,
   JWT_SECRET,
   mockCfApi,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -1860,5 +1861,58 @@ describe('proxy token rotation', () => {
     }
     expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
     expect(cf).not.toHaveBeenCalled();
+  });
+});
+
+describe('operator reads with the shared Cloudflare read budget', () => {
+  test('deployment logs answer 503 platform busy with the wait in details when refused', async () => {
+    const project = await createTestProject(env.db, ownerId);
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    const fetch = vi.spyOn(globalThis, 'fetch');
+
+    const response = await req(`/deployments/${deployment.id}/logs`, undefined, {
+      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'platform busy',
+      message: expect.stringContaining('The platform is busy right now.'),
+      details: { retryAfterSeconds: expect.any(Number) },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('a Cloudflare 429 on deployment logs answers platform busy and blocks the next read', async () => {
+    const project = await createTestProject(env.db, ownerId);
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async () => new Response('rate limited', { status: 429, headers: { 'Retry-After': '90' } }),
+      );
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+
+    const response = await req(`/deployments/${deployment.id}/logs`, undefined, counter);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('90');
+    expect(await response.json()).toMatchObject({
+      error: 'platform busy',
+      details: { retryAfterSeconds: 90 },
+    });
+    expect(budget.calls.rateLimit).toBe(1);
+    expect((await req(`/deployments/${deployment.id}/logs`, undefined, counter)).status).toBe(503);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('the system overview shows no top projects while the budget refuses', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+
+    const response = await req('/system/overview', undefined, {
+      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ topProjects: [] });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

@@ -871,7 +871,7 @@ describe('writeIsrCache — variant cap', () => {
 describe('packIsrValue / unpackIsrValue', () => {
   it('round-trips headers and body', () => {
     const headers = { 'content-type': 'text/html', etag: '"abc"' };
-    const body = new TextEncoder().encode('<html>hello</html>').buffer as ArrayBuffer;
+    const body = new TextEncoder().encode('<html>hello</html>').buffer;
     const packed = packIsrValue(headers, body);
     const result = unpackIsrValue(packed);
     expect(result).not.toBeNull();
@@ -891,7 +891,7 @@ describe('packIsrValue / unpackIsrValue', () => {
 
   it('handles empty headers', () => {
     const headers = {};
-    const body = new TextEncoder().encode('hello').buffer as ArrayBuffer;
+    const body = new TextEncoder().encode('hello').buffer;
     const packed = packIsrValue(headers, body);
     const result = unpackIsrValue(packed);
     expect(result).not.toBeNull();

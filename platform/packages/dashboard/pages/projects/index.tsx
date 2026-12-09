@@ -17,6 +17,8 @@ export default function ProjectsPage({ projects, error }: Props) {
               <li key={project.slug}>
                 <strong>{project.slug}</strong> · {project.role} ·{' '}
                 <a href={`/projects/${encodeURIComponent(project.slug)}/security`}>Security</a>
+                {' · '}
+                <a href={`/projects/${encodeURIComponent(project.slug)}/analytics`}>Analytics</a>
               </li>
             ))}
           </ul>

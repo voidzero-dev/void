@@ -45,7 +45,11 @@ export class ConcurrentDeployError extends Error {
 // FOR UPDATE lock teardown uses, serializing the two flows.
 export const PROJECT_DELETING_ERROR_MESSAGE = 'project deletion in progress';
 
-export async function assertProjectNotDeleting(db: Db, projectId: string): Promise<void> {
+export async function assertProjectNotDeleting(
+  db: Db,
+  projectId: string,
+  onDeleting?: () => Promise<void>,
+): Promise<void> {
   const project = await getProject(db, projectId);
   // Fail closed: a missing project row is treated the same as `status='deleting'`.
   // After teardown flips status='deleting' and `deleteProjectCascade` removes the
@@ -54,6 +58,7 @@ export async function assertProjectNotDeleting(db: Db, projectId: string): Promi
   // project. Throwing here funnels both cases into the same catch-path branch
   // (PROJECT_DELETING_ERROR_MESSAGE) which rolls back KV writes and the worker.
   if (!project || project.status === 'deleting') {
+    await onDeleting?.();
     throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
   }
 }

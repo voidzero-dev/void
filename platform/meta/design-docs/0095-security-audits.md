@@ -508,7 +508,7 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 | BYOK (M33)                                                | Not run live; needs a real provider key. The first live probe with a saved key is the check                                                                                                                             |
 | Engine A / C images                                       | Published 2026-11-30 from main `556e0dd47` (workflow run 46373075151); both digests pinned in `scanner-images.json`. The first probe copies them into the operator registry; a full-size copy is still unmeasured (S1b) |
 | Hosted (Void Cloud)                                       | Capability on, with the AI binding in every API environment; Scan defaults to Off until an admin sets it on the Security page                                                                                           |
-| Release smoke (`platform/scripts/security-smoke-test.ts`) | Offline-tested; the first live run on staging is a release step (`platform/meta/operations.md`)                                                                                                                         |
+| Release smoke (`platform/scripts/security-smoke-test.ts`) | Offline-tested; runs daily on staging from `platform-smoke-test.yml` and does not gate releases (`platform/meta/operations.md`)                                                                                         |
 
 ## Phase 0 spike conclusions
 

@@ -42,7 +42,7 @@ routes/
   report.prod.jsx      →  production only, with JSX
 ```
 
-`.dev` routes run only in development; `.prod` routes run in builds, deployments, and production previews. A resource used only by `.dev` routes is not provisioned for production.
+`.dev` routes run only in development; `.prod` routes run in builds, deployments, and production previews. A resource imported only in `.dev` route files is not provisioned for production. Imports in directory middleware and other helper files count for both environments.
 
 Suffixes apply in `routes/` and [`pages/`](./pages-routing/overview.md#environment-only-pages), not in `middleware/`, `crons/`, or `queues/`. `void prepare` generates types for both environments.
 
@@ -212,7 +212,7 @@ import { cors } from 'hono/cors';
 const allowDashboard = cors({ origin: 'https://app.example.com' });
 ```
 
-You can apply middleware globally or per-route.
+You can apply middleware globally, to a route directory, or to a single handler.
 
 ### Global middleware
 
@@ -259,6 +259,58 @@ Set `BASIC_AUTH_USERNAME` and `BASIC_AUTH_PASSWORD` as local environment variabl
 For app-specific bypasses such as health checks or public webhooks, compose that logic in your own middleware before calling `basicAuth()`.
 
 Use `c.set()` to share data with downstream handlers. Augment `CloudContextVariables` for typed access with `c.get()`. See [Context variables](./type-safety.md#context-variables).
+
+### Protecting a Pages section
+
+Suppose the pages under `/account` require sign-in. Put the check in global middleware so it also runs when a visitor follows a link or submits a page action.
+
+```ts
+// middleware/02.account.ts
+import { defineMiddleware } from 'void';
+import { requireAuth } from 'void/auth';
+
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path === '/account' || c.req.path.startsWith('/account/')) {
+    requireAuth(c);
+  }
+  await next();
+});
+```
+
+A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
+
+Configured rewrites run before application middleware. If several URLs lead to a protected page, check access in its [loader](./pages-routing/loaders.md) and every [action](./pages-routing/actions-and-forms.md), including named actions. A `_middleware` file under `pages/` never protects a page. Void warns about it during development and build.
+
+Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
+
+### Directory middleware
+
+For HTTP routes, you can put the same sign-in check beside the handlers. If your account endpoints live under `routes/api/account/`, add one file there.
+
+```ts
+// routes/api/account/_middleware.ts
+import { defineMiddleware } from 'void';
+import { requireAuth } from 'void/auth';
+
+export default defineMiddleware(async (c, next) => {
+  requireAuth(c);
+  await next();
+});
+```
+
+Both `routes/api/account/index.ts` and `routes/api/account/settings.ts` now require sign-in. A sibling file such as `routes/api/account.ts` sits outside that directory, even if it serves another method at the same URL.
+
+Global middleware runs first. Void then starts at `routes/` and calls each directory's middleware on the way to the selected file. Each middleware can read the route params. Code after `await next()` runs on the way back out, starting with the innermost directory. Return a response or set `c.res` to stop early.
+
+Use one `_middleware` file per directory that contains routes. Void recognizes the same extensions as route files (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.mjs`). Rename any ordinary helper that already uses that filename.
+
+The selected handler determines which middleware runs. A `HEAD` request uses the `GET` handler. An `OPTIONS` request needs a matching `OPTIONS` or all-method handler. An unmatched path skips directory middleware. A rewrite runs the destination's middleware and can visit a shared ancestor twice. To send your own 404 body, return that response directly. Use `c.notFound()` for the app's not-found response.
+
+On Cloudflare, guards also run before a WebSocket upgrade or an ordinary request handled by the WebSocket file. When a rewrite reaches that file, its guard runs on the destination. Use direct upgrade URLs in development, where an allowed rewritten upgrade can return 500. Durable Object hooks and direct `getRoom()` calls do not go through route middleware.
+
+Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight, and Node production and preview serve `GET` and `HEAD` requests under `/assets/*` directly. Provider-served files and reserved endpoints also have their own handlers.
+
+Keep private content out of public files and [prerendered output](./edge/prerendering.md). Set `routing.isr: false` or use an effective ISR TTL of zero for protected URLs and any rewrite sources that serve them. [ISR](./edge/revalidation.md) also applies to eligible HTTP routes and can answer before middleware runs.
 
 ### Per-route middleware
 

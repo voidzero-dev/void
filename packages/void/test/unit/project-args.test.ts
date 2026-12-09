@@ -458,3 +458,102 @@ describe('parseProjectArgs preview', () => {
     );
   });
 });
+
+describe('parseProjectArgs analytics', () => {
+  it('reads the last 7 days of human views by default', () => {
+    expect(parseProjectArgs(['analytics'])).toEqual({
+      subcommand: 'analytics',
+      action: 'show',
+      projectSlug: '',
+      range: '7d',
+      host: '',
+      path: '',
+      traffic: 'human',
+      json: false,
+    });
+  });
+
+  it('parses every read flag', () => {
+    expect(
+      parseProjectArgs([
+        'analytics',
+        '--range',
+        '90d',
+        '--host',
+        'shop.example.com',
+        '--path',
+        '/blog/hello',
+        '--traffic',
+        'bots',
+        '--project',
+        'shop',
+        '--json',
+      ]),
+    ).toEqual({
+      subcommand: 'analytics',
+      action: 'show',
+      projectSlug: 'shop',
+      range: '90d',
+      host: 'shop.example.com',
+      path: '/blog/hello',
+      traffic: 'bots',
+      json: true,
+    });
+  });
+
+  it.each(['on', 'off'] as const)('parses analytics %s', (action) => {
+    expect(parseProjectArgs(['analytics', action])).toEqual({
+      subcommand: 'analytics',
+      action,
+      projectSlug: '',
+      json: false,
+    });
+    expect(parseProjectArgs(['analytics', '--json', action, '--project', 'shop'])).toEqual({
+      subcommand: 'analytics',
+      action,
+      projectSlug: 'shop',
+      json: true,
+    });
+  });
+
+  it.each(['1h', '365d', '7D'])('rejects --range %o', (range) => {
+    expect(() => parseProjectArgs(['analytics', '--range', range])).toThrow(
+      `Invalid --range '${range}'. Use one of 24h|7d|30d|90d.`,
+    );
+  });
+
+  it('rejects a bad --traffic and a --path without a leading slash', () => {
+    expect(() => parseProjectArgs(['analytics', '--traffic', 'robots'])).toThrow(
+      "Invalid --traffic 'robots'",
+    );
+    expect(() => parseProjectArgs(['analytics', '--path', 'blog'])).toThrow(
+      'A path starts with "/"',
+    );
+  });
+
+  it('rejects read filters on on/off, unknown words, duplicates, and missing values', () => {
+    expect(() => parseProjectArgs(['analytics', 'off', '--range', '7d'])).toThrow(
+      '--range is not used with analytics off.',
+    );
+    expect(() => parseProjectArgs(['analytics', 'on', 'off'])).toThrow(
+      'Usage: void project analytics',
+    );
+    expect(() => parseProjectArgs(['analytics', 'show'])).toThrow('Usage: void project analytics');
+    expect(() => parseProjectArgs(['analytics', '--range', '7d', '--range', '30d'])).toThrow(
+      "Duplicate flag '--range'",
+    );
+    expect(() => parseProjectArgs(['analytics', '--range'])).toThrow('--range requires a value');
+    expect(() => parseProjectArgs(['analytics', '--host', '--json'])).toThrow(
+      '--host requires a value',
+    );
+    expect(() => parseProjectArgs(['analytics', '--since', '1d'])).toThrow(
+      "Unknown flag '--since'",
+    );
+  });
+
+  it('is offered in the interactive project list with its on/off hint', () => {
+    const entry = projectSubcommands.find((item) => item.name === 'analytics');
+    expect(entry).toMatchObject({ hint: 'on | off' });
+    expect(() => parseProjectArgs(['nope'])).toThrow('logs|analytics|requests');
+  });
+});

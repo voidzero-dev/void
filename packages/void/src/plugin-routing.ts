@@ -2,14 +2,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, join, relative, resolve } from 'pathslash';
 import {
   createRunnableDevEnvironment,
   isRunnableDevEnvironment,
   normalizePath,
   parseSync,
 } from 'vite';
-import type { Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
+import type { DevEnvironment, Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
@@ -37,6 +37,7 @@ import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './confi
 import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
+import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
 import {
@@ -56,6 +57,7 @@ import type {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
@@ -138,6 +140,16 @@ function isInDirectory(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory + '/');
 }
 
+function invalidateRouteModule(environment: DevEnvironment, structural: boolean): void {
+  const module = environment.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
+  if (module) {
+    environment.moduleGraph.invalidateModule(module);
+    if (structural) {
+      environment.hot.send({ type: 'full-reload' });
+    }
+  }
+}
+
 /**
  * Vite plugin that provides file-based routing.
  * - Scans routes/ and middleware/ directories
@@ -160,6 +172,7 @@ export function routingPlugin(
   api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
 } {
   let scan: ScanResult | null = null;
+  let directoryMiddleware: ScanResult['directoryMiddleware'];
   let routeEnvironment: RouteEnvironment = 'prod';
   let platformBuild = false;
   let previewing = false;
@@ -213,6 +226,17 @@ export function routingPlugin(
     ),
   );
 
+  function pageMiddlewareMessage(
+    files = scanMisplacedPageMiddleware(pagesDir),
+  ): string | undefined {
+    if (files.length > 0) {
+      const locations = files
+        .map((file) => `"${paths.sourceRelative(`pages/${file}`)}"`)
+        .join(', ');
+      return `pages: Directory middleware is unsupported in Void Pages (${locations}). Use global middleware in ${paths.sourceRelative('middleware/')} or a shared guard in page loaders and actions.`;
+    }
+  }
+
   function hasEmailHandlers(): boolean {
     const email = scan?.email;
     return Boolean(email && (email.addresses.length > 0 || email.defaultHandler));
@@ -238,6 +262,7 @@ export function routingPlugin(
 
   async function rescan(refresh = false) {
     const analysis = options.getApplicationAnalysis(routeEnvironment, refresh);
+    directoryMiddleware = analysis.directoryMiddleware;
     const nextScan = (await completeApplicationAnalysis(analysis)).scan;
     const entries = validateSsrEntries(root, paths);
     scan = nextScan;
@@ -862,7 +887,28 @@ export function routingPlugin(
     buildStart() {
       return regenerateInOrder(async () => {
         generatedRouteInputs = undefined;
-        await rescan();
+        const watchBuild = !compileOptions.dev && this.meta.watchMode;
+        if (watchBuild && existsSync(routesDir)) {
+          // A new directory guard is not in the previous build's module graph.
+          this.addWatchFile(routesDir);
+        }
+        await rescan(watchBuild);
+        if (!compileOptions.dev) {
+          const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
+          if (this.meta.watchMode && existsSync(pagesDir)) {
+            this.addWatchFile(pagesDir);
+            for (const file of misplacedMiddleware) {
+              this.addWatchFile(join(pagesDir, file));
+            }
+          }
+          if (directoryMiddleware?.diagnostic) {
+            throw new Error(directoryMiddleware.diagnostic);
+          }
+          const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
+          if (diagnostic) {
+            this.warn(diagnostic);
+          }
+        }
         if (options.target && (scan?.websockets?.length ?? 0) > 0) {
           throw new Error('routing: WebSocket routes require the default Cloudflare target.');
         }
@@ -1005,7 +1051,7 @@ export function routingPlugin(
           await regenerateInOrder(() => rescan());
         }
         return compileRouteTable(
-          completedScan(),
+          { ...completedScan(), directoryMiddleware },
           routesDir,
           middlewareDir,
           jobsDir,
@@ -1035,6 +1081,17 @@ export function routingPlugin(
 
       // Watch the source convention directories for file changes
       const watcher = devServer.watcher;
+
+      let previousPageMiddlewareWarning: string | undefined;
+      function refreshPageMiddlewareDiagnostic() {
+        const diagnostic = pageMiddlewareMessage();
+        if (diagnostic !== previousPageMiddlewareWarning) {
+          previousPageMiddlewareWarning = diagnostic;
+          if (diagnostic) {
+            devServer.config.logger.warn(diagnostic, { timestamp: true });
+          }
+        }
+      }
 
       const handleFileChange = async (path: string, event: 'add' | 'change' | 'unlink') => {
         const normalizedPath = normalizePath(path);
@@ -1066,6 +1123,13 @@ export function routingPlugin(
 
         const shouldRestart = await regenerateInOrder(async () => {
           invalidateSourceAnalysis(normalizedPath);
+          if (
+            isInDirectory(normalizedPath, normalizedPagesDir) &&
+            event !== 'change' &&
+            DIRECTORY_MIDDLEWARE_FILES.has(basename(normalizedPath))
+          ) {
+            refreshPageMiddlewareDiagnostic();
+          }
           if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
             return true;
           }
@@ -1076,8 +1140,15 @@ export function routingPlugin(
           // Re-scan and invalidate the virtual module in ALL environments.
           // The route table virtual module lives in the workerd environment,
           // not the client — so we must iterate all environments.
+          const guardChanged =
+            isInDirectory(normalizedPath, normalizedRoutesDir) &&
+            basename(normalizedPath).startsWith('_middleware.') &&
+            Object.values(directoryMiddleware?.chains ?? {}).some((chain) =>
+              chain.includes(relative(normalizedRoutesDir, normalizedPath)),
+            );
           const forceRegeneration =
             event !== 'change' ||
+            guardChanged ||
             authConfigChanged ||
             isPotentialEnvFilePath(normalizedPath) ||
             ssrEntryAbsPaths.has(normalizedPath);
@@ -1086,9 +1157,18 @@ export function routingPlugin(
             generatedRouteInputs = undefined;
           }
 
+          const previousDirectoryMiddleware = directoryMiddleware;
           try {
             await rescan(true);
           } catch (error) {
+            if (
+              guardChanged ||
+              !isDeepStrictEqual(previousDirectoryMiddleware, directoryMiddleware)
+            ) {
+              for (const environment of Object.values(devServer.environments)) {
+                invalidateRouteModule(environment, event !== 'change');
+              }
+            }
             // Keep the last good route table; the next change rescans.
             const message = error instanceof Error ? error.message : String(error);
             // An adapter's pages plugin rescans page adds, removals and .md saves
@@ -1163,12 +1243,8 @@ export function routingPlugin(
                 }
               }
             }
-            const mod = env.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
-            if (mod && routeInputsChanged) {
-              env.moduleGraph.invalidateModule(mod);
-              if (structural) {
-                env.hot.send({ type: 'full-reload' });
-              }
+            if (routeInputsChanged) {
+              invalidateRouteModule(env, structural);
             }
           }
 
@@ -1201,6 +1277,10 @@ export function routingPlugin(
       watcher.on('add', (path) => onFileChange(path, 'add'));
       watcher.on('change', (path) => onFileChange(path, 'change'));
       watcher.on('unlink', (path) => onFileChange(path, 'unlink'));
+      // Seed before later plugins import the routes. Vite ignores initial add
+      // events, so reconcile again once the watcher has finished its scan.
+      watcher.on('ready', refreshPageMiddlewareDiagnostic);
+      refreshPageMiddlewareDiagnostic();
 
       // File-based routing rule HMR: `public/_redirects` / `public/_headers`
       // changes re-merge + invalidate the route module so rules take effect

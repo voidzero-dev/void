@@ -35,6 +35,15 @@ describe('parseDeployArgs', () => {
     expect(result.dir).toBe('public');
   });
 
+  it.each([
+    { args: ['--dir'] },
+    { args: ['--dir', '--debug'] },
+    { args: ['--dir='] },
+    { args: ['--dir', ''] },
+  ])('reports a missing directory path for $args', ({ args }) => {
+    expect(() => parseDeployArgs(args)).toThrow('deploy: --dir requires a directory path.');
+  });
+
   it('parses --spa flag', () => {
     const result = parseDeployArgs(['--spa']);
     expect(result.spa).toBe(true);

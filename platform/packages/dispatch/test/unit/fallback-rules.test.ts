@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { clearAnalyticsSettingCache } from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { SHARED_CACHE_POLICY_VERSION } from '../../src/isr.ts';
@@ -66,7 +67,7 @@ function createStaticEnv(opts: {
     if (body === undefined) {
       continue;
     }
-    const buf = new TextEncoder().encode(body).buffer as ArrayBuffer;
+    const buf = new TextEncoder().encode(body).buffer;
     assetStore.set(`assets/${routing.projectId}/${hash}`, buf);
   }
 
@@ -143,6 +144,58 @@ describe('SPA app — no user fallbacks (zero-overhead common case)', () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('console.log(1)');
   });
+
+  it.each([
+    [
+      'not_found_handling',
+      { assetConfig: { not_found_handling: 'single-page-application', html_handling: 'none' } },
+    ],
+    [
+      'a fallback rule',
+      {
+        assetConfig: { not_found_handling: 'none', html_handling: 'none' },
+        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+      },
+    ],
+  ] as const)(
+    'counts the SPA shell from %s under the deep path the visitor opened',
+    async (_, config) => {
+      clearAnalyticsSettingCache();
+      const routing: StaticRoutingEntry = {
+        staticDeploymentId: 'dep_1',
+        projectId: 'proj_spa_views',
+        type: 'spa',
+        ...config,
+        fallbackRules: 'fallbackRules' in config ? [...config.fallbackRules] : undefined,
+      };
+      const manifest = { '/index.html': 'h_index' };
+      const { env } = createStaticEnv({
+        routing,
+        manifest,
+        assetBodies: { '/index.html': '<html>spa</html>' },
+      });
+      const writes: Array<{ blobs: Array<string>; doubles: Array<number> }> = [];
+      Object.assign(env, {
+        ROUTING: {
+          get: async (key: string) =>
+            key.startsWith('project-analytics-off:')
+              ? null
+              : JSON.stringify(key.startsWith('manifest:') ? manifest : routing),
+        },
+        ANALYTICS: { writeDataPoint: (row: (typeof writes)[number]) => writes.push(row) },
+      });
+
+      const ctx = createCtx();
+      const res = await app.fetch(new Request('https://test.void.app/app/settings'), env, ctx);
+      await waitForBackgroundTasks(ctx);
+      clearAnalyticsSettingCache();
+
+      expect(res.status).toBe(200);
+      expect(writes).toHaveLength(1);
+      expect(writes[0].blobs.slice(6, 8)).toEqual(['document', '/app/settings']);
+      expect(writes[0].doubles[4]).toBe(1);
+    },
+  );
 });
 
 describe('SPA app — user fallbacks with not_found_handling: none', () => {
@@ -585,6 +638,38 @@ describe('fallbackRules rewrite — WfP/framework branch', () => {
     expect(await res.text()).toBe('<html>spa</html>');
     expect(workerFetch).toHaveBeenCalledTimes(2);
     expect(res.headers.get('X-Void-No-Match')).toBeNull();
+  });
+
+  it('preserves marked and unmarked managed misses and a directory denial', async () => {
+    // Void's runtime needs the SDK's types, so Vitest loads this fixture at runtime.
+    const { createManagedFallbackWorker } = await vi.importActual<{
+      createManagedFallbackWorker(
+        pages: boolean,
+      ): (request: Request) => Response | Promise<Response>;
+    }>('../../../../../packages/void/test/fixtures/managed-fallback-worker.ts');
+    for (const { pages, path, calls, status } of [
+      { pages: true, path: '/missing', calls: 2, status: 200 },
+      { pages: false, path: '/missing', calls: 1, status: 404 },
+      { pages: true, path: '/private', calls: 1, status: 404 },
+    ]) {
+      const { env, workerFetch } = createWorkerEnv({
+        routing: {
+          workerName: 'middleware-test',
+          projectId: 'proj_1',
+          type: 'void',
+          fallbackRules: [{ source: '/*', destination: '/fallback', status: 200 }],
+        },
+        workerHandler: createManagedFallbackWorker(pages),
+      });
+      const response = await app.fetch(
+        new Request(`https://test.void.app${path}`),
+        env,
+        createCtx(),
+      );
+      expect(response.status).toBe(status);
+      expect(workerFetch).toHaveBeenCalledTimes(calls);
+      expect(response.headers.get('X-Void-No-Match')).toBeNull();
+    }
   });
 
   it('preserves the request body across worker fallback re-dispatch on POST', async () => {

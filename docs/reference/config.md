@@ -235,13 +235,13 @@ When omitted or set to `"server"`, pages are server-rendered on request. Individ
 
 ### `precompress`
 
-Store Brotli and gzip copies of compressible files of at least 1 KiB under `dist/client/assets` in the server build and serve them to clients that accept those encodings. Applies to `target` `"node"` and `"bun"`, where it defaults to `true`. Setting it to `true` with any other target is an error. Cloudflare compresses responses itself, and Deno builds serve assets uncompressed.
-
-The added build time grows with the size of your client JavaScript and CSS. Behind a CDN or reverse proxy that already compresses responses, the copies gain nothing, so you can turn them off:
+If your CDN already compresses your Node app's JavaScript and CSS, skip compression during the Void build.
 
 ```json
 { "target": "node", "precompress": false }
 ```
+
+Node and Bun enable `precompress` by default. Void builds Brotli and gzip copies of compressible assets of at least 1 KiB under `dist/client/assets` and serves the encoding the browser accepts. Larger assets take longer to build. Only Node and Bun accept `precompress: true`. Cloudflare handles compression itself and Deno serves the original files.
 
 ### `remote`
 
@@ -382,7 +382,17 @@ If you need to remove a value that Void previously generated, remove it from the
 
 ### `deploy.cloudflare.readinessAttempts`
 
-Set a positive integer to control how many times Void probes a Cloudflare deployment for readiness. Use `--readiness-attempts <count>` to override it for one deploy.
+If a new Worker regularly needs more time to become ready, set the maximum number of checks in `void.config.ts`.
+
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  deploy: { cloudflare: { readinessAttempts: 25 } },
+});
+```
+
+Use a positive integer. To try a different limit for one deploy, run `void deploy --platform cloudflare --readiness-attempts 30`.
 
 ### `deploy.cloudflare.mode`
 

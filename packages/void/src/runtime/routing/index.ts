@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   compilePattern,
+  hasProtectedPageActionContentType,
   matchPattern,
   matchPatternCaptures,
   mergeQueryIntoLocation,
+  protectPageActionResultCache,
   substituteParams,
 } from '@void/edge';
-import type { Context, Hono, MiddlewareHandler, NotFoundHandler } from 'hono';
+import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
 import type { TypedResponse } from 'hono';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
 import type { RouteDestination, RouteUrlInput } from 'void/routes';
@@ -54,6 +56,7 @@ export type RoutingContext = Context & {
   originalUrl: () => URL | null;
   isRewritten: () => boolean;
 };
+type DirectoryGuard = (c: Context, next: Next) => Response | void | Promise<Response | void>;
 export type RoutingRuntime = {
   requestContext: AsyncLocalStorage<RequestContextStore>;
   contextMiddleware: MiddlewareHandler;
@@ -64,6 +67,27 @@ export type RoutingRuntime = {
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
   markNoMatch: (request: Request, response: Response) => Response;
+  onError: (handler: ErrorHandler) => void;
+  directoryMiddleware: (
+    guards: ReadonlyArray<readonly [file: string, handler: DirectoryGuard]>,
+    terminal: (c: Context) => Response | Promise<Response>,
+    notFound: NotFoundHandler,
+  ) => (c: Context) => Promise<Response>;
+};
+
+const directoryDenials = new WeakSet<Request>();
+export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
+
+type NotFoundOrigin = 'miss' | 'guard' | 'endpoint';
+
+// Match Hono's default response for apps that do not install a Pages error handler.
+const defaultDirectoryError: ErrorHandler = (error, c) => {
+  if ('getResponse' in error) {
+    const response = error.getResponse();
+    return c.newResponse(response.body, response);
+  }
+  console.error(error);
+  return c.text('Internal Server Error', 500);
 };
 
 /** One state owner per generated app: recursive dispatch shares rewrite and fallback guards. */
@@ -74,6 +98,7 @@ export function createRoutingRuntime(
     nodeTarget?: boolean;
     managedDispatch?: boolean;
     blockedAssetExtensions?: Array<string>;
+    middlewareDiagnostic?: string;
   } = {},
 ): RoutingRuntime {
   const originalUrls = new WeakMap<Request, URL>();
@@ -86,90 +111,131 @@ export function createRoutingRuntime(
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
   let trackAssetMisses = false;
+  let trackDirectoryDenials = false;
+  let middlewareDiagnostic = options.middlewareDiagnostic;
   const intentionalResponses = new WeakSet<Response>();
-  const routeMisses = new WeakMap<Context, Array<Response>>();
-  const missBodies = new WeakMap<Context, WeakSet<ReadableStream>>();
-  const trackMissBody = (c: Context, body: ReadableStream | null): void => {
+  const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
+  const bodyOrigins = new WeakMap<Context, WeakMap<ReadableStream, NotFoundOrigin>>();
+  const responseContext = new AsyncLocalStorage<Context>();
+  const trackedCopies = new WeakSet<Response | ReadableStream>();
+  const compressedHeadCandidates = new WeakSet<Response>();
+  const guardErrors = new WeakMap<Context, Error>();
+  let onError = defaultDirectoryError;
+  const trackBody = (c: Context, body: ReadableStream | null, origin: NotFoundOrigin): void => {
     if (!body) {
       return;
     }
-    let bodies = missBodies.get(c);
+    let bodies = bodyOrigins.get(c);
     if (!bodies) {
-      bodies = new WeakSet();
-      missBodies.set(c, bodies);
+      bodies = new WeakMap();
+      bodyOrigins.set(c, bodies);
     }
     if (bodies.has(body)) {
       return;
     }
-    bodies.add(body);
-    // Middleware such as Hono's compress() replaces the body with a transform
-    // of this stream. That still carries a miss; an unrelated replacement does not.
-    if (Object.isExtensible(body)) {
-      // oxlint-disable-next-line typescript/unbound-method -- The wrapper calls the original with its own receiver.
+    bodies.set(body, origin);
+    // Compression can transform the same body into a new stream.
+    if (Object.isExtensible(body) && !trackedCopies.has(body)) {
+      trackedCopies.add(body);
+      // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
       const pipeThrough = body.pipeThrough;
       Object.defineProperty(body, 'pipeThrough', {
         configurable: true,
         writable: true,
         value(this: ReadableStream, ...args: Parameters<ReadableStream['pipeThrough']>) {
           const transformed = pipeThrough.apply(this, args);
-          if (this === body) {
-            trackMissBody(c, transformed);
+          const current = responseContext.getStore();
+          const source = current && bodyOrigins.get(current)?.get(this);
+          if (current && source) {
+            trackBody(current, transformed, source);
           }
           return transformed;
         },
       });
     }
   };
-  const recordMiss = (c: Context, response: Response): void => {
-    const misses = routeMisses.get(c) ?? [];
-    if (misses.includes(response)) {
+  const markOrigin = (c: Context, response: Response, origin: NotFoundOrigin): void => {
+    let responses = responseOrigins.get(c);
+    if (!responses) {
+      responses = new WeakMap();
+      responseOrigins.set(c, responses);
+    }
+    if (responses.has(response)) {
       return;
     }
-    misses.push(response);
-    routeMisses.set(c, misses);
-    trackMissBody(c, response.body);
+    responses.set(response, origin);
+    trackBody(c, response.body, origin);
     trackResponseCopies(c);
     // Fetch's clone tees the body, so neither clone shares its former stream.
-    if (Object.isExtensible(response)) {
-      // oxlint-disable-next-line typescript/unbound-method -- The wrapper calls the original with its own receiver.
+    if (Object.isExtensible(response) && !trackedCopies.has(response)) {
+      trackedCopies.add(response);
+      // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
       const clone = response.clone;
       Object.defineProperty(response, 'clone', {
         configurable: true,
         writable: true,
         value(this: Response) {
           const copy = clone.call(this);
-          if (this === response) {
-            trackMissBody(c, this.body);
-            recordMiss(c, copy);
+          const current = responseContext.getStore();
+          const source = current && responseOrigins.get(current)?.get(this);
+          if (current && source) {
+            trackBody(current, this.body, source);
+            markOrigin(current, copy, source);
           }
           return copy;
         },
       });
     }
   };
-  const isRouteMiss = (c: Context, response: Response): boolean =>
-    routeMisses
-      .get(c)
-      ?.some((miss) => miss === response || (miss.body !== null && miss.body === response.body)) ===
-      true ||
-    (response.body !== null && missBodies.get(c)?.has(response.body) === true);
+  const originOf = (c: Context, response: Response): NotFoundOrigin | undefined => {
+    if (
+      compressedHeadCandidates.has(response) &&
+      /^(gzip|deflate)$/.test(response.headers.get('Content-Encoding') ?? '')
+    ) {
+      return 'guard';
+    }
+    return (
+      responseOrigins.get(c)?.get(response) ??
+      (response.body ? bodyOrigins.get(c)?.get(response.body) : undefined)
+    );
+  };
   const tracksResponseCopies = new WeakSet<Context>();
   const trackResponseCopies = (c: Context): void => {
     if (tracksResponseCopies.has(c)) {
       return;
     }
     tracksResponseCopies.add(c);
-    // Carry provenance to the response Hono exposes after assignment or a header edit.
+    // Carry provenance through Hono assignment and header edits.
     const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(c), 'res');
     if (descriptor?.get && descriptor.set) {
-      // oxlint-disable-next-line typescript/unbound-method -- The original setter is called with the Hono context below.
+      // oxlint-disable-next-line typescript/unbound-method -- Call the original on the Hono context.
       const set = descriptor.set;
       Object.defineProperty(c, 'res', {
         ...descriptor,
         set(response: Response | undefined) {
+          const before = c.finalized ? c.res : undefined;
           set.call(c, response);
-          if (response && isRouteMiss(c, response) && c.res !== response) {
-            recordMiss(c, c.res);
+          if (!response) {
+            return;
+          }
+          const fromError = c.error && guardErrors.get(c) === c.error;
+          if (fromError) {
+            guardErrors.delete(c);
+          }
+          const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+          if (origin) {
+            markOrigin(c, c.res, origin);
+          } else if (
+            c.req.method === 'HEAD' &&
+            response.status === 404 &&
+            !response.body &&
+            before?.body &&
+            originOf(c, before) === 'guard' &&
+            !before.headers.has('Content-Encoding')
+          ) {
+            // Hono compress() assigns a bodyless copy, then sets Content-Encoding on it.
+            // An independent replacement with the same original headers stays unmarked.
+            compressedHeadCandidates.add(c.res);
           }
         },
       });
@@ -178,8 +244,11 @@ export function createRoutingRuntime(
     c.header = (...args) => {
       const before = c.finalized ? c.res : undefined;
       header(...args);
-      if (before && c.res !== before && isRouteMiss(c, before)) {
-        recordMiss(c, c.res);
+      if (before && c.res !== before) {
+        const origin = originOf(c, before);
+        if (origin) {
+          markOrigin(c, c.res, origin);
+        }
       }
     };
   };
@@ -212,11 +281,17 @@ export function createRoutingRuntime(
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (trackAssetMisses && response.status === 404) {
-      if (intentionalNotFoundRequests.has(request)) {
+    if (response.status === 404 && (trackAssetMisses || trackDirectoryDenials)) {
+      if (isDirectoryDenial(request)) {
+        markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
+      } else if (trackAssetMisses && intentionalNotFoundRequests.has(request)) {
+        intentionalResponses.add(response);
+        if (trackDirectoryDenials) {
+          markOrigin(c, response, 'endpoint');
+        }
       } else {
-        recordMiss(c, response);
+        markOrigin(c, response, 'miss');
       }
     }
     return response;
@@ -288,6 +363,9 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    if (directoryDenials.delete(c.req.raw)) {
+      intentionalNotFoundRequests.delete(c.req.raw);
+    }
     if (trackAssetMisses) {
       intentionalNotFoundRequests.delete(c.req.raw);
       const notFound = c.notFound.bind(c);
@@ -349,13 +427,20 @@ export function createRoutingRuntime(
     };
     c.originalUrl = () => originalUrls.get(c.req.raw) ?? null;
     c.isRewritten = () => originalUrls.has(c.req.raw);
-    await next();
+    await responseContext.run(c, next);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
-    if (!trackAssetMisses) {
-      return;
-    }
-    if (c.res.status === 404 && !isRouteMiss(c, c.res)) {
-      intentionalNotFoundRequests.add(c.req.raw);
+    protectPageActionResultCache(c.res.headers);
+    if (c.res.status === 404) {
+      const origin = originOf(c, c.res);
+      if (origin === 'guard') {
+        // Hono's final HEAD copy retains this request object.
+        directoryDenials.add(c.req.raw);
+        intentionalNotFoundRequests.add(c.req.raw);
+        c.header('X-Void-No-Match', undefined);
+      }
+      if (trackAssetMisses && origin !== 'miss') {
+        intentionalNotFoundRequests.add(c.req.raw);
+      }
     }
   };
   return {
@@ -371,7 +456,7 @@ export function createRoutingRuntime(
         }
         return Promise.resolve(response).then((miss) => {
           if (miss.status === 404 && !intentionalResponses.has(miss)) {
-            recordMiss(c, miss);
+            markOrigin(c, miss, 'miss');
           }
           return miss;
         });
@@ -383,7 +468,113 @@ export function createRoutingRuntime(
       }
       return response;
     },
+    onError: (handler) => {
+      onError = handler;
+      app.onError(handler);
+    },
+    directoryMiddleware: (guards, terminal, notFound) => {
+      for (const [file, handler] of guards) {
+        if (typeof handler !== 'function') {
+          const message = `routes: '${file}' must have a callable default export.`;
+          if (!options.dev) {
+            throw new TypeError(message);
+          }
+          middlewareDiagnostic ??= message;
+        }
+      }
+      trackDirectoryDenials = true;
+      return async (c) => {
+        const originalNotFound = c.notFound;
+        const denyNotFound = () => notFound(c);
+        const renderError = async (error: unknown) => {
+          if (!(error instanceof Error)) {
+            throw error;
+          }
+          c.error = error;
+          c.notFound = originalNotFound;
+          try {
+            const response = await onError(error, c);
+            if (response.status === 404 && guardErrors.get(c) !== error && !originOf(c, response)) {
+              markOrigin(c, response, 'endpoint');
+            }
+            c.res = response;
+          } finally {
+            c.notFound = denyNotFound;
+          }
+        };
+        const run = async (index: number): Promise<void> => {
+          const entry = guards[index];
+          if (!entry) {
+            c.notFound = originalNotFound;
+            try {
+              const result = await terminal(c);
+              const response = c.finalized ? c.res : result;
+              if (response.status === 404 && !originOf(c, response)) {
+                markOrigin(c, response, 'endpoint');
+              }
+              if (!c.finalized) {
+                c.res = response;
+              }
+            } finally {
+              c.notFound = denyNotFound;
+            }
+            return;
+          }
+          const [file, handler] = entry;
+          const before = c.finalized ? c.res : undefined;
+          let nextCalled = false;
+          let nextError: unknown;
+          try {
+            const response = await handler(c, async () => {
+              if (nextCalled) {
+                throw new Error(`routes: '${file}' called next() more than once.`);
+              }
+              nextCalled = true;
+              try {
+                await run(index + 1).catch(renderError);
+              } catch (error) {
+                nextError = error;
+                throw error;
+              }
+            });
+            if (response instanceof Response) {
+              // Hono keeps the response once the context is finalized.
+              if (!c.finalized) {
+                if (response.status === 404 && !originOf(c, response)) {
+                  markOrigin(c, response, 'guard');
+                }
+                c.res = response;
+              }
+            } else if (!c.finalized || (!nextCalled && c.res === before)) {
+              throw new Error(
+                `routes: '${file}' must return a response, set c.res, or call next().`,
+              );
+            }
+            if (c.res.status === 404 && !originOf(c, c.res)) {
+              markOrigin(c, c.res, 'guard');
+            }
+          } catch (error) {
+            if (error instanceof Error && error !== nextError) {
+              guardErrors.set(c, error);
+              trackResponseCopies(c);
+            }
+            throw error;
+          }
+        };
+        c.notFound = denyNotFound;
+        try {
+          await run(0);
+          guardErrors.delete(c);
+          return c.res;
+        } finally {
+          c.notFound = originalNotFound;
+        }
+      };
+    },
     requestMiddleware: async (c, next) => {
+      if (middlewareDiagnostic) {
+        return c.text(middlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
+      }
       await requestContext.run(
         options.nodeTarget
           ? { request: c.req.raw }
@@ -454,6 +645,9 @@ export function createRoutingRuntime(
       }
       const asset = isUnchangedStaticAsset(c);
       for (const [key, [name, value]] of last) {
+        if (key === 'content-type' && hasProtectedPageActionContentType(c.res)) {
+          continue;
+        }
         if (
           protectCache &&
           (key === 'cache-control' || key === 'pragma' || SHARED_CACHE_HEADERS.includes(key))
@@ -586,6 +780,7 @@ export {
   createStaticNotFound,
   createPageMutationHandler,
   createPagesFallback,
+  renderDirectoryNotFound,
   createNamedActionMarker,
   markRouteHandler,
 } from './pages.ts';

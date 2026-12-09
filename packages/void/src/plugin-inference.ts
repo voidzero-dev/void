@@ -15,11 +15,16 @@ import {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { isWebSocketPatternFile } from './router/websocket.ts';
 import { conventionFileGlobs, isRouteFile } from './shared/convention-files.ts';
+import {
+  COMMONJS_EXTENSIONS,
+  DECLARATION_GLOB,
+  ROUTE_EXTENSIONS,
+} from './shared/file-extensions.ts';
 import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
 import { scanWorkflowModules } from './workflows/scan.ts';
 
-const SOURCE_GLOB = '**/*.{ts,tsx,mts,js,jsx,mjs,astro}';
+const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro}`;
 
 /** Framework class determines integration depth. */
 export type FrameworkClass = 'a' | 'b' | 'c';
@@ -70,6 +75,7 @@ export const DEFAULT_SCAN_DIRS = [
  */
 const FRAMEWORK_PACKAGES = {
   '@tanstack/react-start': { name: 'tanstack-start', class: 'a' },
+  '@tanstack/solid-start': { name: 'tanstack-start', class: 'a' },
   '@react-router/dev': { name: 'react-router', class: 'a' },
   vinext: { name: 'vinext-pages', class: 'a' },
   '@sveltejs/kit': { name: 'sveltekit', class: 'b' },
@@ -78,11 +84,8 @@ const FRAMEWORK_PACKAGES = {
   astro: { name: 'astro', class: 'c' },
 } satisfies Record<string, DetectedFramework>;
 
-/**
- * Detect a meta-framework by checking package.json dependencies.
- * Returns the detected framework with class info, or `undefined`.
- */
-export function detectFramework(root: string): DetectedFramework | undefined {
+/** The first of `FRAMEWORK_PACKAGES` that package.json depends on, with its framework. */
+function findFrameworkPackage(root: string): [string, DetectedFramework] | undefined {
   let pkg: Record<string, unknown>;
   try {
     pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, unknown>;
@@ -93,16 +96,35 @@ export function detectFramework(root: string): DetectedFramework | undefined {
     ...(pkg.dependencies as Record<string, string> | undefined),
     ...(pkg.devDependencies as Record<string, string> | undefined),
   };
-  for (const [pkgName, framework] of Object.entries(FRAMEWORK_PACKAGES)) {
-    if (pkgName in deps) {
-      // vinext has two modes: App Router (app/ exists) vs Pages Router
-      if (framework.name === 'vinext-pages' && existsSync(join(root, 'app'))) {
-        return { name: 'vinext-app', class: 'a' };
-      }
-      return framework;
-    }
+  return Object.entries(FRAMEWORK_PACKAGES).find(([pkgName]) => pkgName in deps);
+}
+
+/**
+ * Detect a meta-framework by checking package.json dependencies.
+ * Returns the detected framework with class info, or `undefined`.
+ */
+export function detectFramework(root: string): DetectedFramework | undefined {
+  const framework = findFrameworkPackage(root)?.[1];
+  // vinext has two modes: App Router (app/ exists) vs Pages Router
+  if (framework?.name === 'vinext-pages' && existsSync(join(root, 'app'))) {
+    return { name: 'vinext-app', class: 'a' };
   }
-  return undefined;
+  return framework;
+}
+
+/**
+ * The package that `detectFramework()` found. TanStack Start has one package per UI library,
+ * and each exports its own server entry.
+ */
+export function detectFrameworkPackage(root: string): string | undefined {
+  return findFrameworkPackage(root)?.[0];
+}
+
+/** The packages that identify the `name` framework, in detection order. */
+export function getFrameworkPackages(name: string): Array<string> {
+  return Object.entries(FRAMEWORK_PACKAGES)
+    .filter(([, framework]) => framework.name === name)
+    .map(([pkgName]) => pkgName);
 }
 
 export type InferenceOptions = {
@@ -170,12 +192,12 @@ export function inferProjectBindings(
     const withinWorkflows = dirPath === workflowsDir || dirPath.startsWith(`${workflowsDir}/`);
     const prefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
     if (hasWorkflows && prefix !== '..' && !prefix.startsWith('../')) {
-      patterns.push(join(prefix, '**/*.{cts,cjs}'));
+      patterns.push(join(prefix, `**/*.{${COMMONJS_EXTENSIONS.join(',')}}`));
     }
     return globSync(patterns, {
       cwd: dirPath,
       absolute: true,
-      ignore: [join(prefix, '**/node_modules/**')],
+      ignore: [join(prefix, '**/node_modules/**'), DECLARATION_GLOB],
     });
   };
   const addFile = (file: string): void => {

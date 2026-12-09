@@ -121,8 +121,10 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
 
   security-audits:
-    if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.security_audits }}
-    needs: check-ref
+    # Runs on dispatch, and daily after the kitchen-sink smoke whether it passed or not:
+    # its deploy would take the scan model's only slot. Not a release gate.
+    if: ${{ !cancelled() && needs.check-ref.result == 'success' && vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.security_audits) || github.event_name == 'schedule') }}
+    needs: [check-ref, smoke-test]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: Staging
     concurrency:

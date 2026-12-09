@@ -116,7 +116,7 @@ describe('Pages metadata wiring', () => {
     );
     expect(
       code.includes(
-        'app.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError))',
+        '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError))',
       ),
     ).toBe(true);
     expect(code).toContain('import { matchedRoutes as __matchedRoutes }');
@@ -138,7 +138,7 @@ describe('Pages metadata wiring', () => {
       '__createErrorRenderer({"dev":true,"projectRoot":"/project","homeDir":"/Users/test"})',
     );
     expect(code).toContain(
-      'app.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError))',
+      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError))',
     );
     expect(code).toContain('app.notFound(__routingRuntime.trackNotFound(__createPagesFallback(');
     expect(code).not.toContain('function __voidRenderDevErrorOverlay');

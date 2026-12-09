@@ -107,11 +107,17 @@ If your config already declares the Workflow in `cloudflare.exports`, use the ge
 
 ## Deploy to a Void platform
 
-Deploy the app with `void deploy --platform void`. Void provisions a separate Workflow for each definition in your project. Two projects can use the same Workflow and instance names.
+Deploy the app that schedules your posts to your team's platform.
 
-Workflow schedules, concurrency, step limits, and retention settings in `cloudflare.workflows` apply on deploy and rollback. The platform chooses the account-wide resource name.
+```sh
+void deploy --platform void
+```
 
-An instance uses the deployment active when it first runs. It resumes on that same deployment after a sleep, a new deploy, or a rollback. The project’s [plan](./platform/administration/plans.md) sets how many Workflows it can provision, how many recurring cron schedules it can activate across them, and how many instances can run at once. Further instances wait for capacity. To publish only the static site, run `void deploy --platform void --dir dist/client`.
+Suppose a post is waiting for its publication time when you deploy a new version. When that instance wakes up, it finishes with the code it started with. A rollback works the same way. New instances use the deployment active when they first run.
+
+Each Workflow belongs to its project. Another project can call its Workflow `publish-post` and reuse the same instance IDs. The platform chooses the Cloudflare resource names and applies your `cloudflare.workflows` settings for schedules, concurrency, step limits, and retention on deploy and rollback.
+
+Your project's [plan](./platform/administration/plans.md) limits definitions, recurring schedules, and unfinished instances. Once the project reaches its instance limit, new instances wait for capacity. To publish just the static site, run `void deploy --platform void --dir dist/client`.
 
 ## Deploy to Cloudflare
 

@@ -6,6 +6,7 @@ import worker from '../../src/index.ts';
 import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
 import { readRequestJson } from '../../src/request-body.ts';
+import { clearResolveCache } from '../../src/resolve.ts';
 
 const JWT_SECRET = 'test-secret-key';
 const EMAIL_SIGNING_SECRET = 'test-email-signing-key-independent';
@@ -202,6 +203,184 @@ describe('proxy worker', () => {
       aiTokens[pid] = await signAiToken(pid, JWT_SECRET);
       usageTags[pid] = await deriveAiUsageTag(JWT_SECRET, pid);
     }
+  });
+
+  describe('Flagship proxy', () => {
+    beforeEach(clearResolveCache);
+
+    it('Flagship proxy uses authorized project resolution and preserves JSON context', async () => {
+      const projectId = 'proj_000000000001';
+      const api = createMockApi(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (url.includes('/internal/verify-owner/')) {
+          return new Response(null, { status: 200 });
+        }
+        expect(url).toBe(`https://api/internal/resolve-resource/${projectId}`);
+        expect(JSON.parse(String(init?.body))).toEqual({ type: 'flagship', binding: 'FLAGS' });
+        return Response.json({ cf_id: 'resolved-app' });
+      });
+      const context = { userId: '001', traits: { tags: ['a', 1] } };
+      const provider = vi.fn(async (url: string, init: RequestInit) => {
+        expect(url).toBe(
+          'https://api.cloudflare.com/client/v4/accounts/test-account-id/flagship/apps/resolved-app/evaluate',
+        );
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer test-api-token');
+        expect(JSON.parse(String(init.body))).toEqual({ flagKey: 'probe', context });
+        return Response.json({
+          flagKey: 'probe',
+          value: false,
+          variant: 'off',
+          reason: 'DISABLED',
+        });
+      });
+      vi.stubGlobal('fetch', provider);
+      const request = () =>
+        post(
+          '/flags/evaluate',
+          { projectId, flagKey: 'probe', context },
+          { authorization: `Bearer ${validToken}` },
+        );
+      const res = await worker.fetch(request(), {
+        ...createEnv(undefined, undefined, api),
+        PLATFORM_CAPABILITIES: '{"flagship":true}',
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ value: false });
+      expect(provider).toHaveBeenCalledOnce();
+      const disabled = await worker.fetch(request(), createEnv(undefined, undefined, api));
+      expect(disabled.status).toBe(501);
+      expect(provider).toHaveBeenCalledOnce();
+    });
+
+    it('distinguishes first deploy from resolver errors and rechecks prerender access', async () => {
+      const projectId = 'proj_000000000042';
+      const prerender = (exp?: number) =>
+        signJwt(
+          { sub: 'user_1', login: 'testuser', aud: 'prerender', project: projectId, exp },
+          JWT_SECRET,
+        );
+      const token = await prerender();
+      let revoked = false;
+      let slot = 204;
+      const api = createMockApi(async (input) => {
+        const url = String(input);
+        expect(url.endsWith('/' + projectId)).toBe(true);
+        if (url.includes('/internal/verify-prerender-build/')) {
+          return new Response(null, { status: revoked ? 403 : 200 });
+        }
+        expect(url).toContain('/internal/resolve-resource/');
+        return slot === 200
+          ? Response.json({ cf_id: 'created-app' })
+          : new Response(null, { status: slot });
+      });
+      const provider = vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ flagKey: 'probe', value: true, reason: 'STATIC', variant: 'on' }),
+        );
+      vi.stubGlobal('fetch', provider);
+      const env = {
+        ...createEnv(undefined, undefined, api),
+        PLATFORM_CAPABILITIES: '{"flagship":true}',
+      };
+      const evaluate = (project = projectId, auth = token) =>
+        worker.fetch(
+          post(
+            '/flags/evaluate',
+            { projectId: project, flagKey: 'probe' },
+            { authorization: 'Bearer ' + auth },
+          ),
+          env,
+        );
+
+      expect((await evaluate(projectId, await prerender(1))).status).toBe(401);
+      expect((await evaluate('proj_000000000001')).status).toBe(403);
+      expect(api.fetch).not.toHaveBeenCalled();
+      expect(await (await evaluate()).json()).toEqual({ value: null });
+      slot = 404;
+      expect((await evaluate()).status).toBe(502);
+      expect(provider).not.toHaveBeenCalled();
+      slot = 200;
+      expect(await (await evaluate()).json()).toEqual({ value: true });
+      revoked = true;
+      expect((await evaluate()).status).toBe(403);
+      expect(provider).toHaveBeenCalledOnce();
+    });
+
+    it('keeps provider auth and transport failures visible and returns documented fallback cases', async () => {
+      const projectId = 'proj_000000000099';
+      const api = createMockApi(async (url) =>
+        String(url).includes('/internal/verify-owner/')
+          ? new Response(null)
+          : Response.json({ cf_id: 'evaluated-app' }),
+      );
+      const env = {
+        ...createEnv(undefined, undefined, api),
+        PLATFORM_CAPABILITIES: '{"flagship":true}',
+      };
+      const evaluate = (details = false) =>
+        worker.fetch(
+          post(
+            '/flags/evaluate',
+            { projectId, flagKey: 'probe', details },
+            { authorization: 'Bearer ' + validToken },
+          ),
+          env,
+        );
+      const provider = vi.fn();
+      vi.stubGlobal('fetch', provider);
+      for (const [status, errorCode] of [
+        [404, 'FLAG_NOT_FOUND'],
+        [400, 'INVALID_CONTEXT'],
+        [500, 'TYPE_MISMATCH'],
+      ] as const) {
+        provider.mockResolvedValueOnce(Response.json({ success: false, errorCode }, { status }));
+        expect(await (await evaluate()).json()).toEqual({ value: null });
+      }
+      provider.mockResolvedValueOnce(
+        Response.json({
+          flagKey: 'probe',
+          value: 'not-boolean',
+          reason: 'DEFAULT',
+          variant: 'text',
+        }),
+      );
+      expect(await (await evaluate()).json()).toEqual({ value: null });
+
+      const detail = {
+        flagKey: 'probe',
+        value: { modes: ['a', 'b'] },
+        metadata: { experiment: true },
+        variant: 'v1',
+        reason: 'TARGETING_MATCH',
+      };
+      provider.mockResolvedValueOnce(Response.json(detail));
+      expect(await (await evaluate(true)).json()).toEqual(detail);
+      provider.mockResolvedValueOnce(
+        Response.json(
+          { errorCode: 'FLAG_NOT_FOUND', errorMessage: 'Missing flag' },
+          { status: 404 },
+        ),
+      );
+      expect(await (await evaluate(true)).json()).toEqual({
+        flagKey: 'probe',
+        value: null,
+        reason: 'ERROR',
+        errorCode: 'FLAG_NOT_FOUND',
+        errorMessage: 'Missing flag',
+      });
+
+      for (const status of [401, 403, 404, 429, 503]) {
+        provider.mockResolvedValueOnce(new Response('unavailable', { status }));
+        const failed = await evaluate();
+        expect(failed.status).toBe(502);
+        expect(await failed.json()).toMatchObject({ status });
+      }
+      provider.mockResolvedValueOnce(Response.json({ value: true }));
+      expect((await evaluate()).status).toBe(502);
+      provider.mockRejectedValueOnce(new Error('upstream transport'));
+      expect((await evaluate()).status).toBe(502);
+    });
   });
 
   it('rejects every request while the platform is disabled', async () => {

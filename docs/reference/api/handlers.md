@@ -77,6 +77,23 @@ interface ValidatorSlots {
 
 The inferred output types of each validator slot. For a `ValidatorSlots` with `body` and `query`, the input object has `{ body: ..., query: ... }` with types inferred from the schema output.
 
+## `definePageAction(handler, options)` {#definepageaction-handler-options}
+
+Pass `{ reload: false }` when the caller needs a result and the page's existing data is still current. For example, a client can ask for the server's time while keeping the page open.
+
+```ts
+import { defineHandler, definePageAction } from 'void';
+
+export const actions = {
+  serverTime: definePageAction(
+    defineHandler(() => new Date()),
+    { reload: false },
+  ),
+};
+```
+
+On success, `action()` returns the date in `reply.result` and skips the page loader. For a complete server and client example, see [Returning a result without refreshing](../../guide/pages-routing/actions-and-forms.md#returning-a-result-without-refreshing).
+
 ## `defineMiddleware(handler)` {#definemiddleware-handler}
 
 Type-safe wrapper for Hono middleware.

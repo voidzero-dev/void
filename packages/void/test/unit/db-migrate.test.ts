@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { getToken } from '../../src/cli/auth.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as output from '../../src/cli/output.ts';
+import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const mockIntro = vi.fn<(...args: Array<unknown>) => void>();
 const mockConfirm = vi.fn<(...args: Array<unknown>) => Promise<boolean | symbol>>();
@@ -63,6 +65,24 @@ const mockRunMySqlMigrations =
 vi.mock('../../src/cli/auth.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/auth.ts')>()),
   getToken: vi.fn(() => null),
+}));
+
+const PLATFORM_URL = 'https://api.example.test';
+
+// The real client, pointed at a test platform, so its error messages are the ones users see.
+vi.mock('../../src/cli/client.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/cli/client.ts')>();
+  class TestPlatformClient extends actual.PlatformClient {
+    constructor(token: string) {
+      super(token, { apiUrl: PLATFORM_URL });
+    }
+  }
+  return { ...actual, PlatformClient: TestPlatformClient };
+});
+
+vi.mock('../../src/cli/cf-access.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/cf-access.ts')>()),
+  ensurePlatformAccessToken: vi.fn(),
 }));
 
 vi.mock('../../src/cli/interactive-prompts.ts', () => import('@voidzero-dev/vite-plus-prompts'));
@@ -177,6 +197,36 @@ function createMySqlProjectRoot(migrations: Record<string, string>): string {
   return root;
 }
 
+/** Links the project to the test Void platform. */
+function linkVoidProject(root: string): void {
+  mkdirSync(join(root, '.void'), { recursive: true });
+  writeFileSync(
+    join(root, '.void', 'project.json'),
+    JSON.stringify({ projectId: 'project_1', slug: 'app', platformUrl: PLATFORM_URL }, null, 2) +
+      '\n',
+  );
+}
+
+/** Every platform request answers `503 platform busy`. Returns the request URLs. */
+function stubBusyPlatform(retryAfterSeconds: number): Array<string> {
+  const urls: Array<string> = [];
+  vi.stubGlobal(
+    'fetch',
+    withPlatformDiscovery(async (input: RequestInfo | URL) => {
+      urls.push(input instanceof Request ? input.url : String(input));
+      return Response.json(
+        {
+          error: 'platform busy',
+          message: 'The platform is busy right now. Try again in about 5 minutes.',
+          retryAfterSeconds,
+        },
+        { status: 503, headers: { 'Retry-After': String(retryAfterSeconds) } },
+      );
+    }),
+  );
+  return urls;
+}
+
 function selectCloudflare(root: string): void {
   mkdirSync(join(root, '.void'), { recursive: true });
   writeFileSync(
@@ -238,7 +288,44 @@ describe('void db migrate', () => {
     for (const root of roots.splice(0, roots.length)) {
       rmSync(root, { recursive: true, force: true });
     }
+    vi.unstubAllGlobals();
     delete process.env.DATABASE_URL;
+  });
+
+  it('asks the user to retry when the platform is busy before a remote migrate', async () => {
+    const root = createProjectRoot({
+      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+    });
+    linkVoidProject(root);
+    vi.mocked(getToken).mockReturnValueOnce('test-token');
+    const urls = stubBusyPlatform(250);
+
+    await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
+      'process.exit:1',
+    );
+
+    expect(mockLog.error).toHaveBeenCalledWith(
+      'db: The platform is busy right now. Try again in about 5 minutes.',
+    );
+    // Only the status read was sent; nothing was applied.
+    expect(urls).toEqual([`${PLATFORM_URL}/projects/project_1/migrations?dialect=sqlite`]);
+  });
+
+  it('shows local status and says the platform is busy when remote status is refused', async () => {
+    const root = createProjectRoot({
+      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+    });
+    linkVoidProject(root);
+    vi.mocked(getToken).mockReturnValueOnce('test-token');
+    mockGetAppliedMigrations.mockResolvedValue([{ name: '001_create_users.sql', applied_at: '' }]);
+    stubBusyPlatform(30);
+
+    await runDbCommand(root, { action: 'status' });
+
+    expect(mockLog.warn).toHaveBeenCalledWith(
+      'db: The platform is busy right now. Try again in about a minute.',
+    );
+    expect(infoMessagesWithoutColor()).toContain('  001_create_users.sql  local: applied');
   });
 
   it('fails before applying a pending destructive migration without pragma', async () => {

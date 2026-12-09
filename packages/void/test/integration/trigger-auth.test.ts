@@ -208,4 +208,24 @@ describe('generated trigger auth', () => {
       200,
     );
   });
+
+  it('reports a dev queue trigger whose queue no handler exports', async () => {
+    const unknownQueue = (headers: Record<string, string>) =>
+      new Request('https://internal/__void/queue', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ queue: 'emials', messages: [] }),
+      });
+    const response = await dev.fetch(unknownQueue({ 'x-void-dev-trigger': DEV_TOKEN }), {});
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: 'No unambiguous queue handler matches "emials"',
+    });
+
+    // Deployed Workers keep answering the platform's queue relay as before.
+    expect((await prod.fetch(unknownQueue({ 'x-void-internal': prod.buildKey }), {})).status).toBe(
+      200,
+    );
+  });
 });

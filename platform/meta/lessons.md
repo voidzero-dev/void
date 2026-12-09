@@ -119,6 +119,35 @@
   Read nested `script.migration_tag`; omit migrations when already at the
   target instead of resending the same tag.
 
+- The platform's one `CF_API_TOKEN` has 1,200 Cloudflare calls per 5 minutes,
+  and going over also blocks deploys. User-triggered Cloudflare reads
+  (analytics, usage, logs, requests, domain status, email destinations, the
+  email settings recipient check, D1 migration status for every role,
+  operator Analytics Engine reads) take the shared read budget in `cloudflare-read-budget.ts`
+  and answer `503 platform busy` when it is spent. Deploy, rollback, provisioning, migration apply, cron, queue and
+  Durable Object alarm paths must never take it; background readers stay in
+  the reserve. The budget fails closed: when its counter cannot be reached, no
+  capped read calls Cloudflare (a per-isolate cap would not bound the total
+  across isolates). A GraphQL `budget` error blocks only GraphQL reads
+  (GraphQL has its own limit), and the GraphQL endpoint also sends it as an
+  HTTP 429, so read a GraphQL 429 body before deciding: a documented
+  too-large query blocks nothing, and any other 429 blocks every capped read.
+  Analytics Engine SQL does the same through `checkAnalyticsResponse`: its
+  documented plain-text "Resource limit: ..." 429s fail only that read.
+  Record a confirmed 429 before any body cleanup, and make the cleanup best
+  effort, so a broken body cannot lose the block. Read a 429 body with a
+  deadline (`readBoundedText`, 2 s): a body that never ends counts as an
+  unclassified 429 and blocks every capped read.
+  Do not exempt a role from a capped read: any member can poll it. Migration
+  status is capped for every role, so `void db migrate --remote` may ask the
+  user to retry; migration apply stays uncapped.
+  A granted cache miss holds a 30 s refresh lease on its key until the result
+  is stored, so concurrent misses for one report spend its units once; the
+  others get the stale copy or a 5 s busy wait.
+  User GraphQL reads that fan out batch aliased nodes into one request
+  (`sumAiUsageForWindows`), so the 30-unit GraphQL sub-cap is not spent one
+  unit per project.
+
 ## Build logs and concurrency
 
 - Set `CI=true` on build children so interactive tools do not animate into

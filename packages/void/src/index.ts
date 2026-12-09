@@ -29,6 +29,7 @@ import {
   stashCloudflareDeployPointer,
 } from './cloudflare-config.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
+import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
 import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
@@ -55,6 +56,7 @@ import { envClientGuardPlugin } from './plugin-env-client-guard.ts';
 import { envSchemaPlugin } from './plugin-env-schema.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import {
+  findTanStackStartPackage,
   getFrameworkEntry,
   generateClassATriggerWrapper,
   hasVinextMiddleware,
@@ -63,7 +65,11 @@ import {
 } from './plugin-framework-entry.ts';
 import { frameworkTriggersPlugin } from './plugin-framework-triggers.ts';
 import { createFrameworkPlugins } from './plugin-framework.ts';
-import { DEFAULT_SCAN_DIRS, FRAMEWORK_SCAN_DIRS } from './plugin-inference.ts';
+import {
+  DEFAULT_SCAN_DIRS,
+  FRAMEWORK_SCAN_DIRS,
+  detectFrameworkPackage,
+} from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
@@ -143,10 +149,12 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
 export function voidPlugin(options?: {
   persistTo?: string;
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig>;
+  remoteBindings?: boolean;
 }): Array<Plugin> {
   // Resolve root relative to CWD — this runs at config time
   const root = process.cwd();
-  const directCloudflareDestination = readDeploymentPlatform(root) === 'cloudflare';
+  const deploymentPlatform = readDeploymentPlatform(root);
+  const directCloudflareDestination = deploymentPlatform === 'cloudflare';
   if (directCloudflareDestination) {
     // Here, not in a hook: `astro preview` runs no plugin hooks. Every command
     // needs it, because build prerendering can open a remote session too.
@@ -193,6 +201,12 @@ export function voidPlugin(options?: {
     enforce: 'pre',
     config(_config, environment) {
       previewing = environment.isPreview === true;
+      if (hasFlagsSource) {
+        const mode = environment.command === 'serve' && !previewing ? 'dev' : 'prod';
+        const { workflows, bindings } = getApplicationAnalysis(mode);
+        syncBindingTypes(root, config, workflows, bindings.needsFlags);
+        syncTypeInProjectTsconfig(root, 'bindings.d.ts');
+      }
       if (previewing) {
         restorePreviewPointer();
       }
@@ -217,7 +231,8 @@ export function voidPlugin(options?: {
     },
   };
   let application = analyzeApplicationSync(root, { config });
-  syncBindingTypes(root, config, application.workflows);
+  const hasFlagsSource = application.bindings.needsFlags;
+  syncBindingTypes(root, config, application.workflows, hasFlagsSource);
   const { paths, dialect, bindingNames, authConfigPath } = application;
   const analyses = new Map<RouteEnvironment, ApplicationAnalysis>();
   const getApplicationAnalysis = (environment: RouteEnvironment, refresh = false) => {
@@ -395,6 +410,7 @@ export function voidPlugin(options?: {
 
   // Remote mode — use platform proxy for D1/KV/R2 instead of local miniflare.
   const remoteMode = resolveRemoteMode(config.remote);
+  let flagsCredentials: ReturnType<typeof readVoidDevCredentials> | undefined;
 
   // Core worker config — always set by voidPlugin (main, triggers, assets).
   // Bindings are handled separately in the config function below.
@@ -470,6 +486,7 @@ export function voidPlugin(options?: {
       liveConfig,
       root,
       remoteMode,
+      flagsCredentials,
     });
     versionMetadataBinding = merged.versionMetadataBinding;
     return merged.patch;
@@ -544,6 +561,21 @@ export function voidPlugin(options?: {
       application = getApplicationAnalysis(routeEnvironment);
       bindings = application.bindings;
       authEnabled = application.authEnabled;
+      flagsCredentials = undefined;
+      if (
+        !detected &&
+        routeEnvironment === 'dev' &&
+        remoteMode &&
+        bindings.needsFlags &&
+        !directCloudflareDestination &&
+        deploymentPlatform !== 'none'
+      ) {
+        try {
+          flagsCredentials = readVoidDevCredentials(root, true);
+        } catch {
+          // A local binding can still serve reads when the managed proxy is unavailable.
+        }
+      }
       // Re-resolve for the real environment. Framework and node-target branches return before
       // `ssrEntry` is declared (TDZ) and must leave `workerConfig.assets` unset.
       if (!framework && !isNodeTarget(config.target)) {
@@ -648,10 +680,17 @@ export function voidPlugin(options?: {
         }
       }
     },
+    configEnvironment(name) {
+      if (name === DEFAULT_WORKER_ENVIRONMENT_NAME && flagsCredentials?.status === 'ok') {
+        return { define: { 'globalThis.__VOID_FLAGS_PROXY__': 'true' } };
+      }
+    },
     configureServer(server) {
       // Remote mode status — log which bindings are using the proxy
-      if (remoteMode && (bindings.needsD1 || bindings.needsKV || bindings.needsR2)) {
-        const credentials = readVoidDevCredentials(root);
+      const remoteResources =
+        remoteMode && (bindings.needsD1 || bindings.needsKV || bindings.needsR2);
+      const credentials = remoteResources ? readVoidDevCredentials(root) : flagsCredentials;
+      if (credentials) {
         if (credentials.status === 'ok') {
           const lines = [pc.blue('Remote bindings active')];
           if (bindings.needsD1) {
@@ -662,6 +701,9 @@ export function voidPlugin(options?: {
           }
           if (bindings.needsR2) {
             lines.push(`  STORAGE ${pc.dim('→ remote R2')}`);
+          }
+          if (flagsCredentials?.status === 'ok') {
+            lines.push('  FLAGS   ' + pc.dim('→ remote feature flags'));
           }
           afterServerReady(server, () => {
             console.log();
@@ -762,6 +804,9 @@ export function voidPlugin(options?: {
           if (fileBindings.needsBrowser && !bindings.needsBrowser) {
             newBindings.push('Browser Run (void/image)');
           }
+          if (fileBindings.needsFlags && !bindings.needsFlags) {
+            newBindings.push('Feature flags (void/flags)');
+          }
           if (autoDetectAuth && fileBindings.needsAuth) {
             newBindings.push('Auth (void/auth)');
           }
@@ -817,7 +862,23 @@ export function voidPlugin(options?: {
     const frameworkBuildWrapperPlugin: Plugin = {
       name: 'void:framework-build-wrapper',
       configResolved(resolved) {
+        // package.json can list a TanStack Start package that the app no longer uses, such as
+        // React's in an app moved to Solid. The loaded Vite plugin names the one in use.
+        const startPackage =
+          framework === 'tanstack-start' ? findTanStackStartPackage(resolved.plugins) : undefined;
         if (resolved.command !== 'build') {
+          // The wrapper written above took its entry from package.json.
+          if (startPackage !== undefined && startPackage !== detectFrameworkPackage(root)) {
+            getFrameworkEntry(
+              framework,
+              root,
+              devTriggerToken,
+              dialect,
+              config.routing?.notFound,
+              config.cloudflare?.main,
+              startPackage,
+            );
+          }
           return;
         }
         if (
@@ -837,7 +898,7 @@ export function voidPlugin(options?: {
         generateClassATriggerWrapper(
           root,
           framework,
-          getOriginalFrameworkEntry(framework, root, config.cloudflare?.main),
+          getOriginalFrameworkEntry(framework, root, config.cloudflare?.main, startPackage),
           true,
           dialect,
           resolved.build.assetsDir,
@@ -955,6 +1016,7 @@ export function voidPlugin(options?: {
         persistState: { path: localD1.persistRoot },
         d1BindingName: localD1.bindingName,
         auxiliaryWorkers: options?.auxiliaryWorkers,
+        remoteBindings: options?.remoteBindings,
         viteEnvironment,
         config: mergeBindings,
         localQueueProducers: () => ({
@@ -1233,6 +1295,7 @@ export function voidPlugin(options?: {
       persistState: { path: localD1.persistRoot },
       d1BindingName: localD1.bindingName,
       auxiliaryWorkers: options?.auxiliaryWorkers,
+      remoteBindings: options?.remoteBindings,
       viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
       config: mergeBindings,
       finalizeAssets(clientDir, environment) {
@@ -1258,6 +1321,7 @@ export function voidPlugin(options?: {
 // Re-export runtime types and functions
 export {
   defineHandler,
+  definePageAction,
   defineMiddleware,
   basicAuth,
   defineScheduled,

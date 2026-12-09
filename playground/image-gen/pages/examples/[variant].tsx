@@ -3,7 +3,15 @@ import { getExample } from '../../src/examples.ts';
 import { SourceLink } from '../../src/source-link.tsx';
 import type { Props } from './[variant].server.ts';
 
-function Preview({ imageUrl, title }: { imageUrl: string; title: string }) {
+function Preview({
+  imageUrl,
+  title,
+  displaySize,
+}: {
+  imageUrl: string;
+  title: string;
+  displaySize?: { width: number; height: number };
+}) {
   const [imageSrc, setImageSrc] = useState<string>();
   const [size, setSize] = useState('Loading image…');
   const [responseInfo, setResponseInfo] = useState('Fetching image…');
@@ -67,6 +75,8 @@ function Preview({ imageUrl, title }: { imageUrl: string; title: string }) {
           <img
             src={imageSrc}
             alt={title}
+            width={displaySize?.width}
+            height={displaySize?.height}
             onLoad={(event) =>
               setSize(
                 `${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight} PNG`,
@@ -147,7 +157,12 @@ export default function ExamplePage({ variant, values, imageUrl }: Props) {
         </form>
       )}
       <div className="demo">
-        <Preview key={imageUrl} imageUrl={imageUrl} title={example.title} />
+        <Preview
+          key={imageUrl}
+          imageUrl={imageUrl}
+          title={example.title}
+          displaySize={example.displaySize}
+        />
         <section>
           <h2>Expected</h2>
           <ul>

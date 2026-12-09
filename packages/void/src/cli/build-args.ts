@@ -40,7 +40,7 @@ export function parseBuildArgs(args: Array<string>): BuildArgs {
         throw new Error('build: --output requires a value.');
       }
       const value = rest[++i];
-      if (value.trim() === '') {
+      if (value.trim() === '' || (value.startsWith('-') && value !== '-')) {
         throw new Error('build: --output requires a value.');
       }
       output = value;
@@ -49,7 +49,7 @@ export function parseBuildArgs(args: Array<string>): BuildArgs {
         throw new Error('build: --project requires a value.');
       }
       const value = rest[++i];
-      if (value.trim() === '') {
+      if (value.trim() === '' || (value.startsWith('-') && value !== '-')) {
         throw new Error('build: --project requires a value.');
       }
       projectName = value;

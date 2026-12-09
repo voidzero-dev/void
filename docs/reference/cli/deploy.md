@@ -39,7 +39,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--skip-migrations`             | Deploy without applying application or authentication SQL migrations; supported on Cloudflare and Void platforms |
 | `--require-email`               | Fail when email cannot be set up instead of deploying without it; requires `--platform cloudflare`               |
 | `--provision`                   | Run resource provisioning again even when every resource exists; requires `--platform cloudflare`                |
-| `--readiness-attempts <count>`  | Maximum readiness probes for a Cloudflare deployment. Overrides `deploy.cloudflare.readinessAttempts`.           |
+| `--readiness-attempts <count>`  | Override the [maximum number of readiness checks][readiness-attempts] for one Cloudflare deploy.                 |
 | `--atomic`                      | Send traffic before checking readiness on an existing Worker with Durable Objects or Workflows                   |
 | `--preview <name>`              | Deploy a static site or SPA to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))      |
 | `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |
@@ -125,6 +125,8 @@ Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/worker
 For email, set `email.from` and run `void email setup --platform cloudflare` locally. Commit the lock file and pass `--require-email` in CI. See [Email setup](../../guide/email/domains.md#your-own-cloudflare-account).
 
 For Access credentials, Hyperdrive permissions, readiness, and rollback, see [Cloudflare deployment](../../integrations/cloudflare.md#deploy-to-your-own-cloudflare-account).
+
+[readiness-attempts]: ../config.md#deploy-cloudflare-readinessattempts
 
 ## `void deploy --platform cloudflare --preview <name>` {#void-deploy-preview}
 

@@ -5,43 +5,30 @@ outline: deep
 
 # Cron Jobs
 
-Put scheduled jobs in `crons/`. Each file declares a cron expression and a handler, and Void configures the schedule when you deploy.
+Let's record a heartbeat once an hour. Put the job in `crons/` and Void registers its schedule when you deploy.
 
 ## Job files
-
-Create files in `crons/**/*.ts` (`.mts`, `.js`, `.mjs` also supported).
-
-Each job file must export:
-
-- `export const cron = "<expression>"` (or an array of expressions)
-- a default handler (recommended: wrapped with `defineScheduled`)
-
-Example:
 
 ```ts
 // crons/hourly-heartbeat.ts
 import { defineScheduled } from 'void';
+import { kv } from 'void/kv';
 
 export const cron = '0 * * * *';
 
-export default defineScheduled(async (controller, env) => {
-  await env.KV.put('jobs:last-heartbeat', controller.scheduledTime.toString());
+export default defineScheduled(async (controller) => {
+  await kv.put('jobs:last-heartbeat', controller.scheduledTime);
 });
 ```
 
+At the top of each hour, the handler writes the scheduled time to KV. The named `cron` export sets the schedule and the default export does the work. You can also use `.mts`, `.js`, or `.mjs` files, including in subdirectories of `crons/`.
+
 ### Multiple schedules
 
-A single job file can export an array of cron expressions:
+To record a second heartbeat at half past the hour, change just the `cron` export in the same file.
 
 ```ts
-// crons/cleanup.ts
-import { defineScheduled } from 'void';
-
 export const cron = ['0 * * * *', '30 * * * *'];
-
-export default defineScheduled(async (controller, env) => {
-  // Runs at :00 and :30 every hour
-});
 ```
 
 ## `defineScheduled`
@@ -52,17 +39,7 @@ Jobs sharing a cron expression each run once per invocation. Void waits for all 
 
 ## Local development
 
-Schedules don't fire automatically in local development. Test a job by sending a request to Void's development endpoint:
-
-```
-POST /__void/scheduled
-Content-Type: application/json
-{ "cron": "<expression>", "scheduledTime": <unix_ms> }
-```
-
-Set `cron` to an expression exported by your job. A successful call returns `{ "ok": true }`. An expression that no job exports returns `404`.
-
-Start the dev server and copy the `curl` command it prints. It includes the port and trigger token. You can run the job from a native Void app or a supported framework this way. The trigger is available only on the dev server.
+To try the heartbeat without waiting for the next hour, start the dev server and copy the `curl` command it prints. It includes your port and trigger token. Local schedules run only when you trigger them, in both native Void apps and supported frameworks.
 
 ```bash
 curl -X POST http://localhost:5173/__void/scheduled \
@@ -70,6 +47,8 @@ curl -X POST http://localhost:5173/__void/scheduled \
   -H "x-void-dev-trigger: <printed-token>" \
   -d '{"cron":"0 * * * *","scheduledTime":'"$(date +%s000)"'}'
 ```
+
+The dev server returns `{ "ok": true }` after the job runs. If it returns `404`, check that the expression in the request matches one exported by a job. Pass `scheduledTime` as a Unix timestamp in milliseconds.
 
 ## Deployment behavior
 

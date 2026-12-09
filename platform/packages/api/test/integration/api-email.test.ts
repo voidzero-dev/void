@@ -75,6 +75,7 @@ import {
   createTestProject,
   createTestUser,
   mockCfApi,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -699,6 +700,93 @@ describe('GET /projects/:id/email/destinations', () => {
     expect(body).toHaveLength(1);
     expect(body[0]?.status).toBe('pending');
   });
+
+  it('keeps the cached view without a Cloudflare call when the read budget refuses', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id);
+    mockCfApi();
+    await addDestination(project.id, user.jwt, 'busy@example.com');
+    const cf = mockCfApi({
+      listEmailDestinations: () =>
+        cfSuccess([cfRow('cf-tag-busy@example.com', 'busy@example.com', '2026-04-27T01:00:00Z')]),
+    });
+    const refused = {
+      ...env,
+      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
+    };
+
+    const res = await listDestinations(project.id, user.jwt, refused);
+    expect(res.status).toBe(200);
+    const body = await res.json<Array<{ status: string }>>();
+    expect(body[0]?.status).toBe('pending');
+    expect(cf.state.recordedCalls.filter((call) => call.url.includes('/email/routing'))).toEqual(
+      [],
+    );
+  });
+
+  it('takes one read unit per destinations page and records a Cloudflare 429', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id);
+    mockCfApi();
+    await addDestination(project.id, user.jwt, 'paged@example.com');
+    const fullPage = Array.from({ length: 50 }, (_, index) =>
+      cfRow(`cf-tag-${index}`, `other-${index}@example.com`, null),
+    );
+    mockCfApi({
+      listEmailDestinations: (url) =>
+        url.includes('page=1&')
+          ? cfSuccess(fullPage)
+          : cfSuccess([
+              cfRow('cf-tag-paged@example.com', 'paged@example.com', '2026-04-27T01:00:00Z'),
+            ]),
+    });
+    const budget = readBudgetNamespace();
+    const counted = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+
+    const res = await listDestinations(project.id, user.jwt, counted);
+    expect((await res.json<Array<{ status: string }>>())[0]?.status).toBe('verified');
+    expect(budget.calls.begin).toBe(2);
+
+    await addDestination(project.id, user.jwt, 'limited@example.com');
+    mockCfApi({ listEmailDestinations: () => cfError('rate limited', 429) });
+    const limited = await listDestinations(project.id, user.jwt, counted);
+    expect(limited.status).toBe(200);
+    expect(budget.calls.rateLimit).toBe(1);
+  });
+
+  for (const [label, body] of [
+    ['a plain-text body', 'rate limited'],
+    ['an empty body', null],
+  ] as const) {
+    it(`records a Cloudflare 429 with ${label} and keeps the cached view`, async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id);
+      mockCfApi();
+      await addDestination(project.id, user.jwt, 'text-limited@example.com');
+      const cf = mockCfApi({
+        listEmailDestinations: () =>
+          new Response(body, {
+            status: 429,
+            headers: { 'Content-Type': 'text/plain', 'Retry-After': '120' },
+          }),
+      });
+      const budget = readBudgetNamespace();
+      const counted = { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+      const routingCalls = () =>
+        cf.state.recordedCalls.filter((call) => call.url.includes('/email/routing')).length;
+
+      const res = await listDestinations(project.id, user.jwt, counted);
+      expect(res.status).toBe(200);
+      expect((await res.json<Array<{ status: string }>>())[0]?.status).toBe('pending');
+      expect(budget.calls.rateLimit).toBe(1);
+      expect(routingCalls()).toBe(1);
+
+      // The block holds: the next read keeps the cached view without calling Cloudflare.
+      const next = await listDestinations(project.id, user.jwt, counted);
+      expect(next.status).toBe(200);
+      expect(routingCalls()).toBe(1);
+    });
+  }
 
   it('skips CF refresh for platform-pending rows', async () => {
     // CF says verified — a DIFFERENT project earned that. The per-project

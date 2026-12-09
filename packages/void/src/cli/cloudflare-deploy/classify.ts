@@ -10,6 +10,7 @@ import { LEGACY_CONFIG_FILE, TYPED_CONFIG_FILE } from '../../config-loader.ts';
 import { renderDeploySeedConfig } from '../../config-write.ts';
 import type { VoidConfig } from '../../config.ts';
 import { assertNoRootSourceConventionConflicts } from '../../project-paths.ts';
+import { WRANGLER_CONFIG_FILES } from '../../shared/wrangler-config-files.ts';
 import { validateSsrEntry } from '../../ssr/entry.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../../workflows/platform.ts';
 import { CANDIDATE_FILE } from '../cloudflare-candidate.ts';
@@ -23,7 +24,7 @@ import {
   syncWranglerWebSockets,
 } from '../wrangler.ts';
 
-const workerSources = ['wrangler.jsonc', 'wrangler.json', 'wrangler.toml', 'cloudflare.config.ts'];
+const workerSources = [...WRANGLER_CONFIG_FILES, 'cloudflare.config.ts'];
 const configSources = [TYPED_CONFIG_FILE, LEGACY_CONFIG_FILE, ...workerSources];
 const savedFiles = [VOID_LOCK_FILE, MATERIALIZED_CLOUDFLARE_FILE, CANDIDATE_FILE];
 const configChanged = 'deploy: Configuration changed during setup. Rerun `void deploy`.';

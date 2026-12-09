@@ -127,6 +127,7 @@ import internalVerifyPrerenderBuild from './routes/internal-verify-prerender-bui
 import me from './routes/me.ts';
 import oauth, { oauthMetadata } from './routes/oauth.ts';
 import platformBootstrapRoutes from './routes/platform-bootstrap.ts';
+import projectAnalyticsRoutes from './routes/project-analytics.ts';
 import projectSecurityRoutes from './routes/project-security.ts';
 import {
   myProjectInvitationRoutes,
@@ -556,6 +557,7 @@ const app = new Hono<ApiEnv>()
       skipMigrations: true,
       d1ReadReplication: true,
       browserRun: true,
+      flagship: getPlatformCapabilities(context.env).flagship === true,
       migrationProtocolVersion: 2,
       supportedClassifierVersions: [1],
     }),
@@ -635,6 +637,7 @@ const app = new Hono<ApiEnv>()
   .route('/projects', emailRoutes)
   .route('/projects', githubProjectRoutes)
   .route('/projects', projectUsage)
+  .route('/projects', projectAnalyticsRoutes)
   .use('/usage', authMiddleware)
   .route('/usage', accountUsage);
 

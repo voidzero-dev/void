@@ -1,4 +1,13 @@
-import type { Context, Env, MiddlewareHandler, Next, TypedResponse } from 'hono';
+import type {
+  Context,
+  Env,
+  HonoRequest,
+  Input,
+  MiddlewareHandler,
+  Next,
+  TypedResponse,
+} from 'hono';
+import type { BlankInput } from 'hono/types';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
 import type { RewriteDestination, RouteDestination, RouteUrl, RouteUrlInput } from 'void/routes';
 import type { HeadConfig } from '../../pages/head.ts';
@@ -7,7 +16,11 @@ import type { AuthSession, AuthUser } from '../auth/index.ts';
 import type { CloudBindings } from '../env/bindings.ts';
 import { isVoidInternalPath } from '../routing/internal-path.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
-import { executeComposedHandler, setHandlerComposition } from './composition.ts';
+import {
+  executeComposedHandler,
+  getHandlerComposition,
+  setHandlerComposition,
+} from './composition.ts';
 import type { HandlerLeaf } from './composition.ts';
 import { convertReturnValue } from './response.ts';
 import { runValidation } from './validator.ts';
@@ -111,6 +124,10 @@ declare module 'hono' {
  * This is the type of the `c` parameter in route handlers and middleware
  * created with {@link defineHandler} and {@link defineMiddleware}.
  * `redirect` accepts a {@link RouteUrlInput}.
+ *
+ * `I` is Hono's input type, as in `Context<E, P, I>`. After a validator
+ * middleware such as `validator()` from `hono/validator`, the handler's `c`
+ * is a `CloudContext<{ out: { json: ... } }>`, which types `c.req.valid()`.
  */
 // `c` must still be assignable to Hono's `Context`, as in `getCookie(c)` and
 // `etag()`. An interface with its own members is compared member by member,
@@ -125,7 +142,8 @@ declare module 'hono' {
 // `(location: string | URL)` signature callable.
 // Keep method variance on both overloads so an unchecked Hono context is
 // assignable back to CloudContext, including in raw Hono middleware.
-export interface CloudContext extends Context<CloudEnv> {
+// oxlint-disable-next-line typescript/no-explicit-any -- The path type of `Context<CloudEnv>`.
+export interface CloudContext<I extends Input = BlankInput> extends Context<CloudEnv, any, I> {
   redirect<T extends RedirectStatusCode = 302>(
     this: never,
     location: string | URL,
@@ -143,10 +161,44 @@ export interface CloudContext extends Context<CloudEnv> {
 
 type HandlerFn = (c: CloudContext) => unknown | Promise<unknown>;
 // `R` is the loader's data, so `defineHandler<Props>(async (c) => ...)` works.
-type LoaderFn<R> = (c: CloudContext) => R | Response | Promise<R | Response>;
+// `C` is the handler's context after middleware.
+type LoaderFn<R, C = CloudContext> = (c: C) => R | Response | Promise<R | Response>;
 // For loaders that LoaderFn cannot infer, such as `cond ? loadA() : loadB()`.
-type LoaderOutput<F extends HandlerFn> = Exclude<Awaited<ReturnType<F>>, Response>;
-type MiddlewareFn = (c: CloudContext, next: Next) => ReturnType<MiddlewareHandler<CloudEnv>>;
+type LoaderOutput<F extends (c: never) => unknown> = Exclude<Awaited<ReturnType<F>>, Response>;
+// A validator may return a `TypedResponse`, as from `c.text()`.
+type MiddlewareFn = (c: CloudContext, next: Next) => Promise<Response | TypedResponse | void>;
+// What validators store for `c.req.valid()`, by target, such as
+// `{ json: { name: string } }`: the `out` of Hono's input type.
+type HonoValidated = NonNullable<Input['out']>;
+// What a middleware validates, read from the `c.req` of its context. A
+// conditional middleware is a union and gives one result per branch. A context
+// without an input type, or with `any`, validates nothing.
+type MiddlewareValidated<M> = M extends (c: infer C, next: Next) => unknown
+  ? // oxlint-disable-next-line typescript/no-explicit-any -- Any route path.
+    C extends { req: HonoRequest<any, infer V extends HonoValidated> }
+    ? 0 extends 1 & V
+      ? HonoValidated
+      : V
+    : HonoValidated
+  : HonoValidated;
+type ValidatedTargets<V> = V extends unknown ? keyof V : never;
+type WrappedMiddleware<V extends HonoValidated> = [ValidatedTargets<V>] extends [never]
+  ? MiddlewareHandler<CloudEnv>
+  : MiddlewareHandler<CloudEnv, string, { out: V }>;
+// Hono replaces the value stored for a target each time a validator writes it.
+// Distribute over a conditional middleware so a branch can leave earlier data in place.
+type ApplyValidated<Previous, Latest> = Latest extends unknown
+  ? Omit<Previous, keyof Latest> & Latest
+  : never;
+// Only targets present in every branch are available to the handler.
+type HandlerContext<
+  Middleware extends ReadonlyArray<unknown>,
+  V = HonoValidated,
+> = Middleware extends readonly [infer M, ...infer Rest]
+  ? HandlerContext<Rest, ApplyValidated<V, MiddlewareValidated<M>>>
+  : [keyof V] extends [never]
+    ? CloudContext
+    : CloudContext<{ out: { [K in keyof V & string]: V[K] } }>;
 type BasicAuthOptionValue = string | (() => string);
 
 export interface BasicAuthOptions {
@@ -232,67 +284,120 @@ export function defineHandler<R>(
   handler: LoaderFn<R>,
 ): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
 // Middleware keeps a typed leaf's validators and output (e.g. withValidator).
+// Keep this overload before the ones below, which would take the leaf for a
+// loader and lose its output type.
 export function defineHandler<V extends ValidatorSlots, R>(
   ...args: [MiddlewareFn, ...Array<MiddlewareFn>, TypedHandler<V, R>]
 ): TypedHandler<V, R>;
-export function defineHandler<R>(
-  firstMiddleware: MiddlewareFn,
-  handler: LoaderFn<R>,
+// The middleware type parameters come after `R` and have defaults, so
+// `defineHandler<Props>(middleware, handler)` names only the loader data. Each
+// middleware is inferred as a whole, so a conditional one keeps its branches.
+// A middleware parameter is `M | MiddlewareFn` and not `M`: a type parameter
+// alone gives a middleware factory called in place, such as `createMiddleware()`
+// or a rate limiter with a key function, no expected type, so its callbacks
+// would lose CloudEnv.
+export function defineHandler<R, M1 extends MiddlewareFn = MiddlewareFn>(
+  firstMiddleware: M1 | MiddlewareFn,
+  handler: LoaderFn<R, HandlerContext<[M1]>>,
 ): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
-export function defineHandler<F extends HandlerFn>(
-  firstMiddleware: MiddlewareFn,
+export function defineHandler<
+  F extends (c: HandlerContext<[M1]>) => unknown,
+  M1 extends MiddlewareFn = MiddlewareFn,
+>(firstMiddleware: M1 | MiddlewareFn, handler: F): TypedHandler<NoValidators, LoaderOutput<F>>;
+export function defineHandler<
+  R,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  handler: LoaderFn<R, HandlerContext<[M1, M2]>>,
+): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
+export function defineHandler<
+  F extends (c: HandlerContext<[M1, M2]>) => unknown,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
   handler: F,
 ): TypedHandler<NoValidators, LoaderOutput<F>>;
-export function defineHandler<R>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  handler: LoaderFn<R>,
+export function defineHandler<
+  R,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  handler: LoaderFn<R, HandlerContext<[M1, M2, M3]>>,
 ): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
-export function defineHandler<F extends HandlerFn>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
+export function defineHandler<
+  F extends (c: HandlerContext<[M1, M2, M3]>) => unknown,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
   handler: F,
 ): TypedHandler<NoValidators, LoaderOutput<F>>;
-export function defineHandler<R>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  thirdMiddleware: MiddlewareFn,
-  handler: LoaderFn<R>,
+export function defineHandler<
+  R,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
+  handler: LoaderFn<R, HandlerContext<[M1, M2, M3, M4]>>,
 ): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
-export function defineHandler<F extends HandlerFn>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  thirdMiddleware: MiddlewareFn,
+export function defineHandler<
+  F extends (c: HandlerContext<[M1, M2, M3, M4]>) => unknown,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
   handler: F,
 ): TypedHandler<NoValidators, LoaderOutput<F>>;
-export function defineHandler<R>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  thirdMiddleware: MiddlewareFn,
-  fourthMiddleware: MiddlewareFn,
-  handler: LoaderFn<R>,
+export function defineHandler<
+  R,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
+  M5 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
+  fifthMiddleware: M5 | MiddlewareFn,
+  handler: LoaderFn<R, HandlerContext<[M1, M2, M3, M4, M5]>>,
 ): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
-export function defineHandler<F extends HandlerFn>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  thirdMiddleware: MiddlewareFn,
-  fourthMiddleware: MiddlewareFn,
-  handler: F,
-): TypedHandler<NoValidators, LoaderOutput<F>>;
-export function defineHandler<R>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  thirdMiddleware: MiddlewareFn,
-  fourthMiddleware: MiddlewareFn,
-  fifthMiddleware: MiddlewareFn,
-  handler: LoaderFn<R>,
-): TypedHandler<NoValidators, Exclude<Awaited<R>, Response>>;
-export function defineHandler<F extends HandlerFn>(
-  firstMiddleware: MiddlewareFn,
-  secondMiddleware: MiddlewareFn,
-  thirdMiddleware: MiddlewareFn,
-  fourthMiddleware: MiddlewareFn,
-  fifthMiddleware: MiddlewareFn,
+export function defineHandler<
+  F extends (c: HandlerContext<[M1, M2, M3, M4, M5]>) => unknown,
+  M1 extends MiddlewareFn = MiddlewareFn,
+  M2 extends MiddlewareFn = MiddlewareFn,
+  M3 extends MiddlewareFn = MiddlewareFn,
+  M4 extends MiddlewareFn = MiddlewareFn,
+  M5 extends MiddlewareFn = MiddlewareFn,
+>(
+  firstMiddleware: M1 | MiddlewareFn,
+  secondMiddleware: M2 | MiddlewareFn,
+  thirdMiddleware: M3 | MiddlewareFn,
+  fourthMiddleware: M4 | MiddlewareFn,
+  fifthMiddleware: M5 | MiddlewareFn,
   handler: F,
 ): TypedHandler<NoValidators, LoaderOutput<F>>;
 export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHandler {
@@ -309,6 +414,20 @@ export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHa
     handler,
   );
   return composed as TypedHandler;
+}
+
+/** Publish a composed page action's return value to action() without reloading page data. */
+export function definePageAction<V extends ValidatorSlots, R>(
+  handler: TypedHandler<V, R>,
+  _options: { reload: false },
+): TypedHandler<V, R> & { readonly __pageActionResult: true } {
+  const wrapped = Object.assign((c: CloudContext) => handler(c), {
+    __pageActionResult: true as const,
+  });
+  if (getHandlerComposition(handler)) {
+    setHandlerComposition(wrapped, [], handler);
+  }
+  return wrapped as TypedHandler<V, R> & { readonly __pageActionResult: true };
 }
 
 /**
@@ -355,7 +474,17 @@ export namespace defineHandler {
  * Identity function that provides type inference for middleware.
  * At runtime it simply returns the function passed to it.
  */
-export function defineMiddleware(handler: MiddlewareFn): MiddlewareHandler<CloudEnv> {
+// A Hono validator keeps what it validates, so defineHandler() still types
+// `c.req.valid()` after it. Other middleware are typed as
+// `MiddlewareHandler<CloudEnv>`. The return type names `M` only inside
+// MiddlewareValidated, so the type a call is expected to have, as in
+// `app.use(defineMiddleware(...))`, does not infer `M`: inline middleware would
+// get Hono's context instead of CloudContext. The parameter is
+// `M | MiddlewareFn` for the same reason as in defineHandler().
+export function defineMiddleware<M extends MiddlewareFn>(
+  handler: M | MiddlewareFn,
+): WrappedMiddleware<MiddlewareValidated<M>>;
+export function defineMiddleware(handler: MiddlewareFn): MiddlewareFn {
   return handler;
 }
 

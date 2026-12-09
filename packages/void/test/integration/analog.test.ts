@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -25,6 +25,13 @@ describe('playground/analog dev', () => {
 
   beforeAll(async () => {
     fixture = createIsolatedPlayground(ROOT, 'playground/analog');
+    writeFileSync(
+      join(fixture.root, 'src/server/routes/api/flags.ts'),
+      "import { defineFlags } from 'void/flags';\n" +
+        "import { defineEventHandler } from 'h3';\n" +
+        'const flags = defineFlags({ checkout: true });\n' +
+        "export default defineEventHandler(async () => ({ value: await flags.getBoolean('checkout') }));\n",
+    );
     // Dev must generate the inferred binding config itself in a fresh fixture.
     rmSync(join(fixture.root, '.void-wrangler.jsonc'), { force: true });
     removeWranglerConfig(fixture.root);
@@ -87,5 +94,11 @@ describe('playground/analog dev', () => {
       expect(response.status, path).toBe(404);
       expect(await response.text(), path).not.toContain(token);
     }
+  });
+
+  it('reads the declared Boolean fallback in Analog dev', async () => {
+    const response = await fetch(DEV_BASE + '/api/flags');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ value: true });
   });
 });

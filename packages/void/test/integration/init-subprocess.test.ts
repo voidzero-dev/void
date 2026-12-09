@@ -83,7 +83,7 @@ afterEach(() => {
       // The test has stopped it.
     }
   }
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 it('finishes the spinner while a background process still has the output open', async () => {

@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import type { ApiEnv } from './env.ts';
 import domains from './routes/domains.ts';
 import me from './routes/me.ts';
+import projectAnalyticsRoutes from './routes/project-analytics.ts';
 import projectSecurityRoutes from './routes/project-security.ts';
 import projectZeroTrustRoutes from './routes/project-zero-trust.ts';
 import projects from './routes/projects.ts';
@@ -24,6 +25,7 @@ const api = new Hono<ApiEnv>()
   .route('/projects', projectZeroTrustRoutes)
   .route('/projects', projectSecurityRoutes)
   .route('/projects', projectUsage)
+  .route('/projects', projectAnalyticsRoutes)
   .route('/usage', accountUsage);
 
 export type ApiRoutes = typeof api;
@@ -45,3 +47,9 @@ export type ProjectSecurityFindingsBody = Awaited<ReturnType<typeof listSecurity
 
 /** `GET /projects/:id/security/scans`. */
 export type ProjectSecurityScansBody = Awaited<ReturnType<typeof listSecurityScans>>;
+
+/** `GET /projects/:id/analytics` and `PUT /projects/:id/analytics/settings`. */
+export type {
+  ProjectAnalyticsBody,
+  ProjectAnalyticsSettingsBody,
+} from './analytics/visit-queries.ts';

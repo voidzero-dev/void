@@ -675,6 +675,10 @@ const HELP_TREE = {
       },
       { command: 'security <command>', description: 'Review security audit findings and settings' },
       { command: 'logs', description: 'Show runtime logs from the deployed project' },
+      {
+        command: 'analytics [on|off]',
+        description: 'Show page views, top pages, referrers, and AI & bot traffic',
+      },
       { command: 'requests', description: 'Show request-level traffic (status, method, timing)' },
       { command: 'rollback [deployId]', description: 'Roll back to a previous deployment' },
       {
@@ -907,6 +911,39 @@ const HELP_TREE = {
           },
         ],
       },
+      analytics: {
+        summary:
+          'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
+        usage: [
+          'void project analytics [options]',
+          'void project analytics <on|off> [--project <name>] [--json]',
+        ],
+        options: [
+          {
+            command: '--range <range>',
+            description: 'Time range: 24h|7d|30d|90d (default: 7d; 90d is Void hosting only)',
+          },
+          { command: '--host <host>', description: 'Only count views of one of the project hosts' },
+          {
+            command: '--path <path>',
+            description: 'Only count views of one page, such as /pricing',
+          },
+          {
+            command: '--traffic <kind>',
+            description: 'Top lists count human|bots|all (default: human); totals show both',
+          },
+          { command: '--project <name>', description: 'Project name override' },
+          { command: '--json', description: 'Print machine-readable output' },
+        ],
+        examples: [
+          { command: 'void project analytics --range 30d', description: 'Show the last 30 days' },
+          {
+            command: 'void project analytics --traffic bots',
+            description: 'See which pages AI & bots read',
+          },
+          { command: 'void project analytics off', description: 'Stop collecting page views' },
+        ],
+      },
       requests: {
         summary:
           'Show request-level traffic (status, method, type, timing). Surfaces 5xx that the edge router generated itself and requests to static/SPA projects that never invoke a worker — neither of which appears in `project logs`.',
@@ -967,6 +1004,23 @@ const HELP_TREE = {
         summary: 'Purge all cached pages for a Void platform project.',
         usage: ['void project purge-cache [options]'],
         options: [{ command: '--project <name>', description: 'Project name override' }],
+      },
+    },
+  },
+  flags: {
+    summary: 'Manage feature flags on the saved deployment destination.',
+    usage: ['void flags set <key> <value> [--replace-definition]'],
+    children: {
+      set: {
+        summary: 'Set a boolean, string, number, or JSON flag default.',
+        usage: ['void flags set <key> <value> [--replace-definition]'],
+        options: [
+          {
+            command: '--replace-definition',
+            description:
+              'Add a missing variation by replacing the full flag. Concurrent edits can be overwritten.',
+          },
+        ],
       },
     },
   },
@@ -1749,6 +1803,7 @@ export function printGlobalHelp(): void {
       '',
       categoryTitle('secrets'),
       ...globalCommandLines('secret'),
+      globalCommandLine(['flags', 'set'], 'void flags set <key> <value> [--replace-definition]'),
       '',
       ...globalCommandGroup('domain'),
       '',
@@ -1815,7 +1870,11 @@ export function getHelpPath(args: Array<string>): Array<string> | null {
     return [command, ...args.slice(2)];
   }
 
-  const helpIndex = args.findIndex((arg) => arg === '--help' || arg === '-h');
+  const helpIndex = args.findIndex(
+    (arg, index) =>
+      (arg === '--help' || arg === '-h') &&
+      !(index === 2 && args.length >= 4 && command === 'flags' && args[1] === 'set'),
+  );
   if (helpIndex === -1) {
     return null;
   }

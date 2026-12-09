@@ -11,6 +11,7 @@ import {
 import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import { escape } from 'minimatch';
 import { basename, dirname, extname, join, relative, resolve } from 'pathslash';
 import type { QueryResult } from 'pg';
 import {
@@ -38,13 +39,14 @@ import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import type { SeedFn } from '../runtime/db/seed.ts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { loadLocalEnv } from '../shared/env.ts';
+import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { getProxyUrl, getToken } from './auth.ts';
 import {
   ensurePlatformAccessToken,
   ensurePlatformProxyAccess,
   isCloudflareAccessChallenge,
 } from './cf-access.ts';
-import { PlatformApiError, PlatformClient } from './client.ts';
+import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
 import type { DbArgs } from './db-args.ts';
 import {
   formatStatementResults,
@@ -75,14 +77,8 @@ import { printSuccess, dim, formatCount, formatUrl, getErrorMessage, pc } from '
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
-const DEFAULT_SEED_FILES = [
-  'db/seed.ts',
-  'db/seed.mts',
-  'db/seed.js',
-  'db/seed.mjs',
-  'db/seed.sql',
-];
-const MODULE_SEED_EXTENSIONS = new Set(['.ts', '.mts', '.js', '.mjs']);
+const DEFAULT_SEED_FILES = [...SCRIPT_EXTENSIONS, 'sql'].map((ext) => `db/seed.${ext}`);
+const MODULE_SEED_EXTENSIONS = new Set(SCRIPT_EXTENSIONS.map((ext) => `.${ext}`));
 
 export function getLocalD1Target(root: string): LocalD1Target {
   const detected = detectFramework(root);
@@ -101,11 +97,38 @@ function configuredD1Binding(root: string): string {
   return resolveBindingNames(readConfig(root).inference?.bindings)?.d1 ?? 'DB';
 }
 
-// Drizzle Kit applies a push when Escape answers its confirmation (drizzle-team/drizzle-orm#6745).
-// While its prompt reads keys, cancel on Escape, also when Node reads it together with the next key.
+// Drizzle Kit applies a push when Escape answers its confirmation (drizzle-team/drizzle-orm#6745)
+// and exits 0 when an interactive prompt fails without a TTY or is declined ("No, abort").
+// Wrap push so Escape, declined prompts, and non-TTY prompt failures exit non-zero cleanly.
 const DRIZZLE_PUSH_SCRIPT = String.raw`
 const { writeSync } = require('node:fs');
-const { stdin, stdout } = process;
+const { stdin, stdout, stderr } = process;
+let pushAborted = false;
+const noTTY =
+  'Interactive prompts require a TTY terminal (process.stdin.isTTY or process.stdout.isTTY is false). ' +
+  'This can happen when running in CI, piped input, or non-interactive shells.';
+const checkAbort = (chunk) => {
+  const text = String(chunk).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+  if (text.split(/\r?\n/).some((line) =>
+    line === '[x] All changes were aborted' || line === noTTY || line === 'Error: ' + noTTY
+  )) {
+    pushAborted = true;
+  }
+};
+for (const stream of [stdout, stderr]) {
+  const origWrite = stream.write.bind(stream);
+  stream.write = (chunk, encoding, cb) => {
+    checkAbort(chunk);
+    return origWrite(chunk, encoding, cb);
+  };
+}
+const origExit = process.exit.bind(process);
+process.exit = (code = 0) => origExit(pushAborted && (code === 0 || code === undefined) ? 1 : code);
+process.on('beforeExit', () => {
+  if (pushAborted && !process.exitCode) {
+    process.exitCode = 1;
+  }
+});
 stdin.on('keypress', (_, key) => {
   const sequence = key?.sequence;
   if (!stdin.isRaw || !sequence?.startsWith('\x1b')) return;
@@ -122,7 +145,7 @@ require(process.argv[1]);
 function runDrizzleKit(root: string, args: Array<string>): void {
   const kitArgs = [drizzleKitBin, ...args];
   const nodeArgs =
-    args[0] === 'push' && process.stdin.isTTY
+    args[0] === 'push'
       ? ['--input-type=commonjs', '--eval', DRIZZLE_PUSH_SCRIPT, '--', ...kitArgs]
       : kitArgs;
   execFileSync(process.execPath, nodeArgs, {
@@ -142,7 +165,7 @@ async function runDrizzleKitWithDatabaseUrl(
   url: string,
   dialect: DatabaseDialect,
   command: 'push' | 'studio',
-  options?: { additionalSchemas?: Array<string> },
+  options?: { additionalSchemas?: Array<string>; tablesFilter?: Array<string> },
 ): Promise<void> {
   const { withPrivateDrizzleConfig } = await import('../drizzle/config.ts');
   const succeeded = withPrivateDrizzleConfig(
@@ -448,16 +471,14 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
     return;
   }
 
-  const { writeDrizzleConfig } = await import('../drizzle/config.ts');
-  const { databasePath: dbPath } = getLocalD1Target(root);
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const configPath = writeDrizzleConfig(root, dbPath, dialect, { additionalSchemas });
-
-  try {
-    runDrizzleKit(root, ['push', '--config', configPath]);
-  } catch {
-    process.exit(1);
-  }
+  const { databasePath, migrationsTable } = getLocalD1Target(root);
+  mkdirSync(dirname(databasePath), { recursive: true });
+  await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
+    additionalSchemas,
+    tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
+      (table) => `!${escape(table, { magicalBraces: true })}`,
+    ),
+  });
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
@@ -569,8 +590,12 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
         const client = new PlatformClient(token, { root });
         const result = await client.getMigrationStatus(config.projectId, dialect);
         remoteApplied = result.applied;
-      } catch {
-        // graceful degradation — remote unavailable
+      } catch (error) {
+        // Graceful degradation: local status stays useful. A busy platform
+        // says so, so a missing remote column is not a surprise.
+        if (isPlatformBusyError(error)) {
+          log.warn(error.message);
+        }
       }
     }
   }
@@ -1560,7 +1585,9 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
       log.error(
-        `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
+        isPlatformBusyError(err)
+          ? err.message
+          : `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
       );
       process.exit(1);
     }
@@ -2767,11 +2794,7 @@ function collectSchemaModuleFiles(dir: string): Array<string> {
       files.push(...collectSchemaModuleFiles(fullPath));
       continue;
     }
-    if (
-      MODULE_SEED_EXTENSIONS.has(extname(entry.name)) &&
-      !entry.name.endsWith('.d.ts') &&
-      !entry.name.endsWith('.d.mts')
-    ) {
+    if (MODULE_SEED_EXTENSIONS.has(extname(entry.name)) && !isDeclarationFile(entry.name)) {
       files.push(fullPath);
     }
   }

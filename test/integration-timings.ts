@@ -54,6 +54,7 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   'packages/void/test/integration/ssr-playground.test.ts': 13_008,
   'packages/void/test/integration/static-pages.test.ts': 7034,
   'packages/void/test/integration/sveltekit.test.ts': 32_000,
+  'packages/void/test/integration/tanstack-solid-start.test.ts': 20_000,
   'packages/void/test/integration/tanstack-start.test.ts': 12_000,
   'packages/void/test/integration/trigger-auth.test.ts': 400,
   'packages/void/test/integration/vinext-app.test.ts': 12_000,

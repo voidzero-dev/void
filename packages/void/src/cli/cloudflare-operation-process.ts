@@ -13,6 +13,7 @@ import type {
   CloudflareCommandResult as Result,
   CloudflareOperation,
 } from '@void/deploy-cloudflare';
+import { setFlagValue } from '@void/deploy-cloudflare/flags';
 import { parse } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
 import { workflowSettingsFit } from '../workflows/limits.ts';
@@ -41,6 +42,8 @@ import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 type Json = Record<string, unknown>;
 
 const cf = join(dirname(fileURLToPath(import.meta.resolve('cf/package.json'))), 'bin', 'cf');
+// Match cf's timeout for the resource operations now sent directly.
+const CF_RESOURCE_REQUEST_TIMEOUT_MS = 60_000;
 const operation = (() => {
   try {
     const argument = process.argv[2];
@@ -121,9 +124,19 @@ function result(status: number, stdout = '', stderr = '', data?: unknown): Resul
 
 function runCf(
   command: Array<string>,
-  cwd = process.cwd(),
-  bounds?: { timeoutMs: number; maxOutputBytes: number },
-  interactive = false,
+  {
+    cwd = process.cwd(),
+    timeoutMs,
+    maxOutputBytes = 32 * 1024 * 1024,
+    interactive = false,
+    input,
+  }: {
+    cwd?: string;
+    timeoutMs?: number;
+    maxOutputBytes?: number;
+    interactive?: boolean;
+    input?: string;
+  } = {},
 ): Result {
   const env = cfEnvironment();
   env.CF_QUIET = '1';
@@ -133,10 +146,11 @@ function runCf(
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    maxBuffer: bounds?.maxOutputBytes ?? 32 * 1024 * 1024,
-    ...(bounds ? { timeout: bounds.timeoutMs } : {}),
+    maxBuffer: maxOutputBytes,
+    timeout: timeoutMs,
+    input,
     // An interactive command shares this process's terminal, so cf can ask there.
-    stdio: interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+    stdio: interactive ? 'inherit' : [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
   const stderr = [
     child.stderr || '',
@@ -842,8 +856,51 @@ async function checkWorkflowEntitlement(
   );
 }
 
+async function flagshipOperation(
+  request: Extract<CloudflareOperation, { type: 'flagship.app.get' | 'flagship.flag.set' }>,
+): Promise<Result> {
+  const app = `/accounts/${encodeURIComponent(accountId())}/flagship/apps/${encodeURIComponent(request.appId)}`;
+  if (request.type === 'flagship.app.get') {
+    const body = await cloudflareApiGet(app, 'Could not read the Cloudflare Flagship app.');
+    const { id } = object(body.result);
+    if (id !== request.appId) {
+      throw new Error('Cloudflare returned a different Flagship app ID.');
+    }
+    return result(0, '', '', id);
+  }
+
+  const headers = { ...(await apiHeaders()), 'Content-Type': 'application/json' };
+  await setFlagValue(
+    async (path, init) => {
+      const response = await fetch(`${apiBaseUrl()}${app}${path}`, {
+        ...init,
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        throw Object.assign(new Error(`Cloudflare flag update failed (HTTP ${response.status}).`), {
+          status: response.status,
+        });
+      }
+      const body = object(await response.json());
+      if (body.success !== true) {
+        throw new Error('Cloudflare did not confirm the flag update.');
+      }
+      return object(body.result) as Awaited<ReturnType<Parameters<typeof setFlagValue>[0]>>;
+    },
+    request.key,
+    request.value,
+    { replaceDefinition: request.replaceDefinition },
+  );
+  return result(0);
+}
+
 async function resources(): Promise<Result> {
   switch (operation.type) {
+    case 'flagship.app.get':
+    case 'flagship.flag.set':
+      return flagshipOperation(operation);
     case 'workflows.entitlement':
       return checkWorkflowEntitlement(operation);
     case 'd1.import': {
@@ -870,11 +927,17 @@ async function resources(): Promise<Result> {
       const database = d1Database(operation.database);
       const source =
         operation.file !== undefined ? readFileSync(operation.file, 'utf8') : operation.sql;
-      // cf sends the body as is, and the query API fails on CRLF inside a trigger body.
+      // The query API fails on CRLF inside a trigger body.
       const sql = normalizeD1SqlLineEndings(source);
-      return withSecretFile(JSON.stringify({ sql }), (path) =>
-        runCf(['d1', 'query', database.id, '--body', '@' + path]),
+      const queried = await postCloudflareAccountApi(
+        `/d1/database/${encodeURIComponent(database.id)}/query`,
+        { sql },
+        CF_RESOURCE_REQUEST_TIMEOUT_MS,
       );
+      if (!queried.ok || queried.body?.success !== true) {
+        throw cloudflareApiFailure('execute the D1 query', queried);
+      }
+      return result(0, '', '', queried.body.result);
     }
     case 'd1.migrations.list':
     case 'd1.migrations.apply': {
@@ -1003,8 +1066,9 @@ async function resources(): Promise<Result> {
     case 'hyperdrive.create': {
       const url = new URL(readFileSync(0, 'utf8'));
       const name = operation.name;
-      const created = await withSecretFile(
-        JSON.stringify({
+      const created = await postCloudflareAccountApi(
+        '/hyperdrive/configs',
+        {
           name,
           origin: {
             host: url.hostname,
@@ -1014,13 +1078,13 @@ async function resources(): Promise<Result> {
             user: decodeURIComponent(url.username),
             password: decodeURIComponent(url.password),
           },
-        }),
-        (path) => runCf(['hyperdrive', 'create', '--body', '@' + path]),
+        },
+        CF_RESOURCE_REQUEST_TIMEOUT_MS,
       );
-      if (created.status !== 0) {
-        return { ...created, stdout: '', stderr: 'Hyperdrive creation failed.' };
+      if (!created.ok || created.body?.success !== true) {
+        return result(1, '', 'Hyperdrive creation failed.');
       }
-      const hyperdrive = object(parsedJson(created.stdout));
+      const hyperdrive = object(created.body.result);
       if (typeof hyperdrive.id !== 'string') {
         throw new Error('Hyperdrive creation returned no ID.');
       }
@@ -1102,29 +1166,34 @@ function email(): Result {
   }
 }
 
-async function postWorkersApi(
+async function postCloudflareAccountApi(
   path: string,
   body: unknown,
-): Promise<{ status: number; body: Json | null }> {
+  timeoutMs = 30_000,
+): Promise<{ ok: boolean; status: number; body: Json | null }> {
   const response = await fetch(
-    `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}/workers/workers${path}`,
+    `${apiBaseUrl()}/accounts/${encodeURIComponent(accountId())}${path}`,
     {
       method: 'POST',
       headers: { ...(await apiHeaders()), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   const parsed: unknown = await response.json().catch(() => null);
   return {
+    ok: response.ok,
     status: response.status,
     body: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Json) : null,
   };
 }
 
 /** An error that keeps the first few reasons Cloudflare gave, so the user can act on them. */
-function workersApiFailure(action: string, response: { status: number; body: Json | null }): Error {
+function cloudflareApiFailure(
+  action: string,
+  response: { status: number; body: Json | null },
+): Error {
   const errors = Array.isArray(response.body?.errors) ? response.body.errors : [];
   const reasons = errors.slice(0, 3).flatMap((error: unknown) => {
     if (!error || typeof error !== 'object') {
@@ -1166,7 +1235,7 @@ async function setSecretsOnWorkerWithoutCode(
   values: Record<string, string>,
   retry: () => Result,
 ): Promise<Result> {
-  const created = await postWorkersApi('', {
+  const created = await postCloudflareAccountApi('/workers/workers', {
     name: worker,
     subdomain: { enabled: false, previews_enabled: false },
   });
@@ -1179,25 +1248,28 @@ async function setSecretsOnWorkerWithoutCode(
     return result(1, '', workerWithoutDeploymentMessage(worker));
   }
   if (created.status !== 200 || created.body?.success !== true) {
-    throw workersApiFailure('create the Worker', created);
+    throw cloudflareApiFailure('create the Worker', created);
   }
   const { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } =
     await import('@void/deploy-cloudflare');
-  const uploaded = await postWorkersApi(`/${encodeURIComponent(worker)}/versions?deploy=true`, {
-    main_module: 'index.js',
-    modules: [
-      {
-        name: 'index.js',
-        content_type: 'application/javascript+module',
-        content_base64: Buffer.from(VOID_SECRET_DRAFT_SOURCE).toString('base64'),
-      },
-    ],
-    compatibility_date: config().compatibility_date ?? '2025-01-01',
-    bindings: Object.entries(values).map(([name, text]) => ({ type: 'secret_text', name, text })),
-    annotations: { 'workers/message': VOID_SECRET_DRAFT_MESSAGE },
-  });
+  const uploaded = await postCloudflareAccountApi(
+    `/workers/workers/${encodeURIComponent(worker)}/versions?deploy=true`,
+    {
+      main_module: 'index.js',
+      modules: [
+        {
+          name: 'index.js',
+          content_type: 'application/javascript+module',
+          content_base64: Buffer.from(VOID_SECRET_DRAFT_SOURCE).toString('base64'),
+        },
+      ],
+      compatibility_date: config().compatibility_date ?? '2025-01-01',
+      bindings: Object.entries(values).map(([name, text]) => ({ type: 'secret_text', name, text })),
+      annotations: { 'workers/message': VOID_SECRET_DRAFT_MESSAGE },
+    },
+  );
   if (uploaded.status !== 200 || uploaded.body?.success !== true) {
-    throw workersApiFailure('deploy the secret placeholder', uploaded);
+    throw cloudflareApiFailure('deploy the secret placeholder', uploaded);
   }
   return result(0);
 }
@@ -1215,11 +1287,24 @@ async function secrets(): Promise<Result> {
     case 'secret.list':
       return runCf(['workers', 'secrets', 'list', '--worker', worker]);
     case 'secret.put': {
-      const value = readFileSync(0, 'utf8').replace(/\n$/, '');
+      const input = readFileSync(0, 'utf8');
+      const value = input.replace(/\n$/, '');
       const name = operation.name;
-      return withSecretFile(JSON.stringify({ name, text: value, type: 'secret_text' }), (path) =>
-        apply({ [name]: value }, () =>
-          runCf(['workers', 'secrets', 'update', name, '--worker', worker, '--body', '@' + path]),
+      return apply({ [name]: value }, () =>
+        runCf(
+          [
+            'workers',
+            'secrets',
+            'update',
+            name,
+            '--worker',
+            worker,
+            '--type',
+            'secret_text',
+            // cf removes one trailing newline from stdin and requires a flag for an empty value.
+            ...(value === '' ? ['--text='] : []),
+          ],
+          { input },
         ),
       );
     }
@@ -1237,7 +1322,7 @@ async function secrets(): Promise<Result> {
       );
       return withSecretFile(JSON.stringify({ secrets: patch }), (path) =>
         apply(texts, () =>
-          runCf(['workers', 'secrets', 'bulk', '--worker', worker, '--file', path]),
+          runCf(['workers', 'secrets', 'bulk-edit', '--worker', worker, '--file', path]),
         ),
       );
     }
@@ -1289,7 +1374,6 @@ async function workerHistory(): Promise<Result> {
           worker,
           ...(operation.includeSource ? ['--include', 'modules'] : []),
         ],
-        process.cwd(),
         operation.includeSource
           ? { timeoutMs: 30_000, maxOutputBytes: CF_VERSION_SOURCE_MAX_OUTPUT_BYTES }
           : undefined,
@@ -1430,7 +1514,7 @@ async function workerChanges(): Promise<Result> {
   }
   if (operation.type === 'triggers.deploy') {
     const deployed = await withBuildOutput(raw, null, (directory) =>
-      runCf(['workers', 'triggers', 'deploy', '--prebuilt'], directory),
+      runCf(['workers', 'triggers', 'deploy', '--prebuilt'], { cwd: directory }),
     );
     if (deployed.status === 0 && (raw.observability !== undefined || raw.logpush !== undefined)) {
       await publishCloudflareWorkerSettings({
@@ -1466,9 +1550,7 @@ async function workerChanges(): Promise<Result> {
             ...(annotation ? [`--message=${annotation}`] : []),
             ...(request.secretsFilePath ? ['--secrets-file', request.secretsFilePath] : []),
           ],
-          directory,
-          undefined,
-          request.interactive === true,
+          { cwd: directory, interactive: request.interactive === true },
         ),
       request,
     );

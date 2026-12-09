@@ -80,6 +80,40 @@ export async function resolvePlatformApplicationEnvironment<
   };
 }
 
+type ProjectIngressBinding =
+  | Readonly<{ type: 'plain_text'; name: string; text: string }>
+  | Readonly<{ type: 'service'; name: string; service: string }>;
+
+export function platformProjectIngressBindings(
+  projectId: string,
+  installationId: string,
+  hostname: string,
+  dispatchWorker: string,
+): ReadonlyArray<ProjectIngressBinding> {
+  return [
+    { type: 'plain_text', name: 'VOID_APP_HOSTNAME', text: hostname },
+    { type: 'plain_text', name: 'VOID_PROJECT_ID', text: projectId },
+    { type: 'plain_text', name: 'PLATFORM_INSTALLATION_ID', text: installationId },
+    { type: 'service', name: 'PLATFORM_DISPATCH', service: dispatchWorker },
+  ];
+}
+
+/** Compare the generated bindings with the Worker settings returned by Cloudflare. */
+export function matchesPlatformProjectIngressBindings(
+  current: ReadonlyArray<Record<string, unknown>>,
+  expected: ReadonlyArray<ProjectIngressBinding>,
+): boolean {
+  return expected.every((binding) =>
+    current.some(
+      (live) =>
+        Object.entries(binding).every(([key, value]) => live[key] === value) &&
+        (binding.type !== 'service' ||
+          ((live.entrypoint ?? 'default') === 'default' &&
+            (live.environment ?? 'production') === 'production')),
+    ),
+  );
+}
+
 export function platformProjectIngressPrefix(
   workersDev: NonNullable<PlatformApplication['workersDev']>,
 ): string {

@@ -41,6 +41,8 @@ export type PlatformRuntimeDatabaseManifest = Readonly<{
 
 export type PlatformRuntimeManifest = Readonly<{
   appAccessSetup?: 1;
+  /** Can provision and delete managed Flagship apps. */
+  flagship?: 1;
   managedWorkflows?: 1;
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs?: 1;
@@ -101,6 +103,9 @@ export function platformDatabaseSchemaDigest(
 
 export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeManifest {
   const root = record(value, 'runtime manifest');
+  if (root.flagship !== undefined && root.flagship !== 1) {
+    throw new Error('Unsupported feature flag protocol.');
+  }
   if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
     throw new Error('Unsupported managed Workflow protocol.');
   }
@@ -242,6 +247,7 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   return {
     artifacts,
+    ...(root.flagship === 1 ? { flagship: 1 as const } : {}),
     ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),

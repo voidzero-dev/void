@@ -14,6 +14,7 @@ import { dbSubcommands, parseDbArgs } from './db-args.ts';
 import { domainSubcommands, parseDomainArgs } from './domain-args.ts';
 import { emailSubcommands, parseEmailArgs } from './email-args.ts';
 import { envSubcommands, parseEnvArgs } from './env-args.ts';
+import { flagSubcommands, parseFlagArgs, splitFlagPromptArgs } from './flags-args.ts';
 import { genSubcommands, parseGenArgs } from './gen-args.ts';
 import { githubSubcommands, parseGithubArgs } from './github-args.ts';
 import { getHelpPath, printGlobalHelp, printHelpPage, printVoidHeader } from './help.ts';
@@ -28,10 +29,14 @@ import { projectSubcommands, parseProjectArgs } from './project-args.ts';
 import { secretSubcommands, parseSecretArgs } from './secret-args.ts';
 import type { SubcommandDef, SubcommandResult } from './subcommand-prompt.ts';
 
-function buildArgs(result: SubcommandResult, trailingArgs: Array<string>): Array<string> {
+function buildArgs(
+  result: SubcommandResult,
+  trailingArgs: Array<string>,
+  flagPrompt = false,
+): Array<string> {
   const out = [result.subcommand];
   if (result.arg) {
-    out.push(result.arg);
+    out.push(...(flagPrompt ? splitFlagPromptArgs(result.arg) : [result.arg]));
   }
   if (result.extraArgs) {
     out.push(...result.extraArgs);
@@ -82,7 +87,7 @@ async function runSubcommandGroup<T>(
       if (!result) {
         process.exit(0);
       }
-      const parsed = parse(buildArgs(result, args.slice(1)));
+      const parsed = parse(buildArgs(result, args.slice(1), command === 'flags'));
       await run(root, parsed);
     } else {
       const parsed = parse(args.slice(1));
@@ -187,6 +192,10 @@ const subcommandGroups = {
   secret: () =>
     runSubcommandGroup('secret', secretSubcommands, parseSecretArgs, (root, parsed) =>
       import('./secret.ts').then(({ runSecretCommand }) => runSecretCommand(root, parsed)),
+    ),
+  flags: () =>
+    runSubcommandGroup('flags', flagSubcommands, parseFlagArgs, (root, parsed) =>
+      import('./flags.ts').then(({ runFlagCommand }) => runFlagCommand(root, parsed)),
     ),
   domain: () =>
     runSubcommandGroup('domain', domainSubcommands, parseDomainArgs, (root, parsed) =>
@@ -366,10 +375,11 @@ if (helpPath) {
     },
     {
       name: 'project',
-      hint: 'status | link | list | team | token | zero-trust | security | logs | requests | rollback | preview | cancel | delete | purge-cache',
+      hint: 'status | link | list | team | token | zero-trust | security | logs | analytics | requests | rollback | preview | cancel | delete | purge-cache',
       description: 'Manage projects, teams, deployments, and scoped CI credentials',
     },
     { name: 'secret', hint: 'list | put | delete | sync', description: 'Manage project secrets' },
+    { name: 'flags', hint: 'set', description: 'Manage feature flags' },
     {
       name: 'domain',
       hint: 'add | delete | list | status',

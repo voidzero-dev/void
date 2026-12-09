@@ -11,7 +11,7 @@
  *   hyperdrive, sandbox,    left out (named in `dropped`)
  *   assets, cron, consumers
  */
-import { createDeployIntent } from '@void/deploy-core';
+import { createDeployIntent, FLAGS_BINDING, isWorkerManifestWithFlags } from '@void/deploy-core';
 import type { SecurityEngine } from '@void/platform/security-models';
 import type { DeployManifest } from '../types.ts';
 import { runtimeCopyStoreName } from './runtime-copy-names.ts';
@@ -115,6 +115,8 @@ export function planSecurityRuntimeCopy(
       case 'queue':
         queues.push(resource.bindingName);
         break;
+      case 'flagship':
+        break;
       case 'hyperdrive':
         dropped.push(`${resource.bindingName} (hyperdrive)`);
         break;
@@ -146,9 +148,16 @@ export function planSecurityRuntimeCopy(
   if (manifest.queues?.length) {
     dropped.push('queue consumers');
   }
+  const usesFlags = isWorkerManifestWithFlags(manifest);
   const fakes = new Set<string>(options.secretNames);
+  if (usesFlags) {
+    fakes.delete(FLAGS_BINDING);
+  }
   const vars: Array<{ name: string; value: string }> = [];
   for (const [name, value] of Object.entries(manifest.vars ?? {})) {
+    if (usesFlags && name === FLAGS_BINDING) {
+      continue;
+    }
     if (looksSecretName(name)) {
       fakes.add(name);
     } else if (!fakes.has(name)) {
@@ -183,6 +192,7 @@ export type SecurityCopyIds = Readonly<{
 }>;
 
 interface SecurityCopyScriptMetadata {
+  bindings: Array<Record<string, unknown>>;
   [field: string]: unknown;
 }
 

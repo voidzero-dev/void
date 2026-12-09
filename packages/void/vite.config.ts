@@ -35,6 +35,7 @@ function injectWorkersTypesReferencePlugin() {
           'runtime/email/index.d.mts',
           'runtime/email/testing.d.mts',
           'runtime/workflows/index.d.mts',
+          'runtime/flags/index.d.mts',
         ]);
         if (!targets.has(output.fileName)) {
           continue;
@@ -128,6 +129,7 @@ export default defineConfig({
       'src/runtime/jsx/jsx-runtime.ts',
       'src/runtime/jsx/jsx-dev-runtime.ts',
       'src/runtime/image/index.ts',
+      'src/runtime/flags/index.ts',
       'src/runtime/email/testing.ts',
       'src/runtime/sandbox/index.ts',
       'src/runtime/sandbox/container.ts',
@@ -148,6 +150,7 @@ export default defineConfig({
       'src/pages/serialize.ts',
       'src/pages/islands-plugin.ts',
       'src/cli/cli.ts',
+      'src/drizzle/d1-push-config.ts',
       // Runs `db execute --json` and `deploy --json` with stdout kept for the result.
       'src/cli/json-command-process.ts',
       // Stable entry that deploy spawns as an isolated child.

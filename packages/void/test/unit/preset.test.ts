@@ -173,6 +173,19 @@ describe('detectPreset', () => {
     });
   });
 
+  it('uses the same config as Vite when both JavaScript and TypeScript configs exist', () => {
+    const root = setupProject({
+      pkg: { devDependencies: { vite: '^6.0.0', void: '^0.5.0' } },
+      files: {
+        'index.html': '<html></html>',
+        'vite.config.js': 'export default {};',
+        'vite.config.ts':
+          "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+      },
+    });
+    expect(detectPreset(root)?.outputDir).toBe(toSlash(resolve(root, 'dist')));
+  });
+
   // `void` installed only for its CLI: the build is plain Vite and writes dist.
   it('keeps dist for a Vite app that installs void without voidPlugin()', () => {
     for (const config of [

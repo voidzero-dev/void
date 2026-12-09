@@ -157,6 +157,14 @@
     {
       "platformVersion": "1.12.2",
       "schemaDigest": "b1acb4109dac821bd00863007cb10b8ba8faa479e6feb26aaf7e28f35c288e97"
+    },
+    {
+      "platformVersion": "1.13.0",
+      "schemaDigest": "54f7847085cd02c2f0ee8f5ee0fd9efe45a363b6145091624cb693d85276e042"
+    },
+    {
+      "platformVersion": "1.13.1",
+      "schemaDigest": "54f7847085cd02c2f0ee8f5ee0fd9efe45a363b6145091624cb693d85276e042"
     }
   ]
 }

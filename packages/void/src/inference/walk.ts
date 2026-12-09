@@ -18,6 +18,7 @@ export type InferredBindings = {
   needsLive?: boolean;
   needsEmail?: boolean;
   needsBrowser?: boolean;
+  needsFlags?: boolean;
 };
 
 // SEND_EMAIL is intentionally absent from inferred bindings: Void owns that binding
@@ -116,6 +117,9 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
       // renderer is only known at runtime, so the import alone decides.
       case 'void/image':
         result.needsBrowser = true;
+        break;
+      case 'void/flags':
+        result.needsFlags = true;
         break;
     }
   }
@@ -249,5 +253,6 @@ export function mergeBindings(bindings: Array<InferredBindings>): InferredBindin
     needsLive: bindings.some((b) => b.needsLive),
     needsEmail: bindings.some((b) => b.needsEmail),
     needsBrowser: bindings.some((b) => b.needsBrowser),
+    ...(bindings.some((b) => b.needsFlags) && { needsFlags: true }),
   };
 }

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { GENERATED_MODEL_COLUMNS } from './model-columns.ts';
 import type { SubcommandDef } from './subcommand-prompt.ts';
 
 export const genSubcommands: Array<SubcommandDef> = [
@@ -54,6 +55,12 @@ export type GenArgs =
   | { subcommand: 'queue'; name: string };
 
 const COLUMN_TYPES = new Set(['string', 'text', 'datetime', 'integer', 'boolean', 'real', 'blob']);
+const GENERATED_MODEL_COLUMN_NAMES = new Set<string>(
+  Object.values(GENERATED_MODEL_COLUMNS).flatMap(({ propertyName, columnName }) => [
+    propertyName,
+    columnName,
+  ]),
+);
 
 const VALID_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
 
@@ -71,8 +78,14 @@ function parseModelArgs(args: Array<string>): GenArgs {
       'gen: Model name must be lowercase alphanumeric with underscores and no leading digits.',
     );
   }
+  if (name.startsWith('_')) {
+    throw new Error(
+      `gen: Model name '${name}' starts with '_', which Void skips in route paths. Use a name starting with a letter.`,
+    );
+  }
 
   const columns: Array<{ name: string; type: string; nullable: boolean }> = [];
+  const usedNames = new Set<string>();
   for (const col of rest) {
     const match = col.match(/^([a-z_][a-z0-9_]*):([a-z]+)(\?)?$/);
     if (!match) {
@@ -84,6 +97,13 @@ function parseModelArgs(args: Array<string>): GenArgs {
         `gen: Unknown column type '${colType}'. Use one of: ${[...COLUMN_TYPES].join(', ')}.`,
       );
     }
+    if (GENERATED_MODEL_COLUMN_NAMES.has(colName)) {
+      throw new Error(`gen: Void adds '${colName}' automatically. Remove '${col}'.`);
+    }
+    if (usedNames.has(colName)) {
+      throw new Error(`gen: Column '${colName}' was specified more than once.`);
+    }
+    usedNames.add(colName);
     columns.push({ name: colName, type: colType, nullable: !!nullable });
   }
 
@@ -134,6 +154,7 @@ function parseRouteArgs(args: Array<string>): GenArgs {
         );
       }
     }
+    methods = [...new Set(methods)];
   }
 
   // Strip leading slashes

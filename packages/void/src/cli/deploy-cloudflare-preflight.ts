@@ -28,6 +28,7 @@ import { classifyCloudflareDeployApp } from './cloudflare-deploy/classify.ts';
 import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-isr.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
+import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import { resolveEnvSchemaFactsDefault } from './deploy-artifact-validation.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
@@ -214,6 +215,7 @@ export type CloudflarePreflight = Omit<CloudflareDeployConnection, 'rootConfig'>
   existingWorker: ExistingCloudflareWorker | null;
   pinnedHandoffLink: CloudflareLink | null;
   approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
+  flagshipAppId?: string;
   hasLocalWorkflows: boolean;
   verification: Parameters<typeof verifyGeneratedDeployConfig>[1] & {
     bindingIdentitySnapshot: ReturnType<typeof snapshotBindingIdentities>;
@@ -261,6 +263,12 @@ export async function preflightCloudflareWorker(input: {
   } = source;
 
   let rootConfig = parseRootWranglerConfig(configPath);
+  const flagshipAppId = source.analysis.bindings.needsFlags
+    ? requireFlagshipAppId(voidConfig.cloudflare)
+    : undefined;
+  if (flagshipAppId && requireFlagshipAppId(rootConfig) !== flagshipAppId) {
+    throw new Error('The Cloudflare config must preserve the authored FLAGS app ID.');
+  }
   if (needsSandbox) {
     try {
       assertSandboxNamespaceConfig(rootConfig, resolveSandboxConfig(voidConfig, root));
@@ -324,13 +332,27 @@ export async function preflightCloudflareWorker(input: {
   }).filter((workflow) => isLocalWorkflow(workflow, workerName));
   const required = requestedWorkflowLimits(localWorkflows);
   const checkWorkflowPlan = !workflowSettingsFit(required);
-  if (checkWorkflowPlan) {
+  const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined;
+  if (authenticateEarly) {
     if (
       !(await confirmCloudflareDeployAuthentication(connection, configPath)) ||
       !assertUploaderStillPinned()
     ) {
       return exit(1);
     }
+  }
+  if (flagshipAppId !== undefined) {
+    const app = await runWrangler(
+      { type: 'flagship.app.get', appId: flagshipAppId, configPath },
+      { capture: true },
+    );
+    if (!isCleanCloudflareExit(app) || app.data !== flagshipAppId) {
+      throw new Error(
+        'Could not verify FLAGS in the pinned Cloudflare account. Check the app ID and grant the deploy token Flagship Read or Flagship App Read.',
+      );
+    }
+  }
+  if (checkWorkflowPlan) {
     const checked = await runWrangler(
       {
         type: 'workflows.entitlement',
@@ -453,7 +475,7 @@ export async function preflightCloudflareWorker(input: {
 
   // The probe ran project code, so the uploader is re-checked before this credentialed run.
   if (
-    checkWorkflowPlan
+    authenticateEarly
       ? !assertUploaderStillPinned()
       : !(await confirmCloudflareDeployAuthentication(connection, configPath))
   ) {
@@ -488,6 +510,7 @@ export async function preflightCloudflareWorker(input: {
         runWrangler,
         readExistingWorker: deps.readExistingWorker,
         approvedKv: approvedHandoffKv,
+        flagshipAppId,
       },
       assertUploaderStillPinned,
     );
@@ -553,7 +576,13 @@ export async function preflightCloudflareWorker(input: {
             );
           }
         }
-        assertExistingCloudflareConfig(existingWorker, rootConfig, false, approvedHandoffKv);
+        assertExistingCloudflareConfig(
+          existingWorker,
+          rootConfig,
+          false,
+          approvedHandoffKv,
+          flagshipAppId,
+        );
       }
       cliLog.info('cloudflare_handoff_isr_choice', { enabled });
     }
@@ -780,6 +809,9 @@ export async function preflightCloudflareWorker(input: {
   // binding, container or migration it added, dropped or retargeted. Astro's generated session
   // namespace is pinned separately after the build, once Void has provisioned it.
   const preBuildRootConfig = parseRootWranglerConfig(configPath);
+  if (flagshipAppId && requireFlagshipAppId(preBuildRootConfig) !== flagshipAppId) {
+    throw new Error('The Cloudflare FLAGS app ID changed before the build.');
+  }
   const expectedDurableObjectState = reconstructExpectedDurableObjectState(
     voidConfig,
     root,
@@ -796,6 +828,7 @@ export async function preflightCloudflareWorker(input: {
     existingWorker,
     pinnedHandoffLink,
     approvedHandoffKv,
+    flagshipAppId,
     verification: {
       workerName,
       accountId,

@@ -1,8 +1,15 @@
 import { readFileSync } from 'node:fs';
+import { canonicalJson, isFlagValue } from '@void/deploy-core';
+import type { FlagValue } from '@void/deploy-core';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { getPackageDir } from './agents.ts';
+import type {
+  ProjectAnalyticsBody,
+  ProjectAnalyticsQuery,
+  ProjectAnalyticsSettingsBody,
+} from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
 import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
 import type { CliLogger } from './log-file.ts';
@@ -55,7 +62,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.13.0';
+export const MIN_PLATFORM_VERSION = '1.14.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -75,7 +82,7 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string; directWorkerUpload: boolean }
+  | { kind: 'version'; version: string }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -190,6 +197,85 @@ function securityApiError(error: PlatformApiError): Error {
   }
   const message = platformErrorMessage(parsed);
   if (message && [400, 409, 413, 422, 501, 503].includes(error.status)) {
+    error.message = message;
+  }
+  return error;
+}
+
+/** "about a minute" or "about N minutes", rounded up; "a few minutes" without a usable number. */
+export function aboutMinutes(seconds: unknown): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return 'a few minutes';
+  }
+  const minutes = Math.ceil(seconds / 60);
+  return minutes > 1 ? `about ${minutes} minutes` : 'about a minute';
+}
+
+/**
+ * Reads a `503 { error: 'platform busy', retryAfterSeconds }` refusal, or null for any other
+ * error. The platform answers this way when its shared budget of Cloudflare reads is spent.
+ */
+function readPlatformBusy(error: unknown): { retryAfterSeconds?: number } | null {
+  if (!(error instanceof PlatformApiError) || error.status !== 503) {
+    return null;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(error.body);
+  } catch {
+    return null;
+  }
+  if (
+    !json ||
+    typeof json !== 'object' ||
+    (json as { error?: unknown }).error !== 'platform busy'
+  ) {
+    return null;
+  }
+  const seconds = (json as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? { retryAfterSeconds: seconds }
+    : {};
+}
+
+/** True for a `503 platform busy` refusal; its message is already the line to show. */
+export function isPlatformBusyError(error: unknown): error is PlatformApiError {
+  return readPlatformBusy(error) !== null;
+}
+
+/** Rethrows a read error; a platform busy refusal reads `<prefix>: … Try again in about N minutes.` */
+function throwReadError(error: unknown, prefix: string): never {
+  const busy = readPlatformBusy(error);
+  if (busy && error instanceof PlatformApiError) {
+    error.message = `${prefix}: The platform is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
+  }
+  throw error;
+}
+
+/**
+ * Turns a refused visit analytics route into the sentence the user should read. As for security
+ * routes, a 404 with no JSON body comes from a platform that predates analytics.
+ */
+function analyticsApiError(error: PlatformApiError): Error {
+  const parsed = parsePlatformErrorBody(error.body);
+  if (error.status === 404 && parsed === null) {
+    return new Error(
+      'project: This Void platform does not support visit analytics yet. Ask its administrator to upgrade with `void platform upgrade`.',
+      { cause: error },
+    );
+  }
+  const busy = readPlatformBusy(error);
+  if (busy) {
+    error.message = `project: Analytics is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
+    return error;
+  }
+  if (error.status === 503 && parsed?.error === 'analytics unavailable') {
+    return new Error('project: Analytics is unavailable right now. Try again in a minute.', {
+      cause: error,
+    });
+  }
+  const message = platformErrorMessage(parsed);
+  if (message && [400, 503].includes(error.status)) {
     error.message = message;
   }
   return error;
@@ -770,20 +856,6 @@ export class PlatformClient {
     return probe;
   }
 
-  /**
-   * Whether discovery says the platform accepts Worker modules uploaded to R2.
-   * False when discovery omits the field or gave no usable answer.
-   */
-  async supportsDirectWorkerUpload(): Promise<boolean> {
-    let probe = await this.platformProbe();
-    if (probe.kind === 'unknown') {
-      // One failed probe must not send a large Worker inline. Ask again,
-      // without replacing the outcome the version check keeps.
-      probe = await this.probePlatformVersion();
-    }
-    return probe.kind === 'version' && probe.directWorkerUpload;
-  }
-
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
     const response = await this.request(`${this.baseUrl}/capabilities`, {
@@ -838,6 +910,21 @@ export class PlatformClient {
     }
   }
 
+  async requireFlagsSupport(): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check feature flag support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
+    if (capabilities?.flagship !== true) {
+      throw new Error(
+        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+      );
+    }
+  }
+
   /** Reads the platform version from public discovery, without credentials. */
   private async probePlatformVersion(): Promise<PlatformVersionProbe> {
     let response: Response;
@@ -857,11 +944,7 @@ export class PlatformClient {
     }
     try {
       const discovery = await readPlatformDiscoveryResponse(this.baseUrl, response);
-      return {
-        kind: 'version',
-        version: discovery.platformVersion,
-        directWorkerUpload: discovery.directWorkerUpload === true,
-      };
+      return { kind: 'version', version: discovery.platformVersion };
     } catch {
       return { kind: 'unknown' };
     }
@@ -1948,6 +2031,27 @@ export class PlatformClient {
     );
   }
 
+  async setFlag(
+    projectId: string,
+    key: string,
+    value: FlagValue,
+    replaceDefinition?: boolean,
+  ): Promise<void> {
+    const result = await this.json<{ ok?: boolean; key?: string; value?: unknown }>(
+      `${this.baseUrl}/projects/${encodeURIComponent(projectId)}/flags/${encodeURIComponent(key)}`,
+      'Failed to set flag',
+      { method: 'PUT', body: { value, replaceDefinition }, permission: 'configure' },
+    );
+    if (
+      result?.ok !== true ||
+      result.key !== key ||
+      !isFlagValue(result.value) ||
+      canonicalJson(result.value) !== canonicalJson(value)
+    ) {
+      throw new Error('flags: The platform did not confirm the flag update.');
+    }
+  }
+
   async deleteProject(projectId: string): Promise<DeleteProjectResponse> {
     return this.json(`${this.baseUrl}/projects/${projectId}`, 'Failed to delete project', {
       method: 'DELETE',
@@ -1963,7 +2067,11 @@ export class PlatformClient {
     if (dialect) {
       url.searchParams.set('dialect', dialect);
     }
-    return this.json(url, 'Failed to get migration status', { permission: 'read' });
+    try {
+      return await this.json(url, 'Failed to get migration status', { permission: 'read' });
+    } catch (error) {
+      throwReadError(error, 'db');
+    }
   }
 
   async applyRemoteMigrations(
@@ -2008,11 +2116,15 @@ export class PlatformClient {
   }
 
   async getDomainStatus(projectId: string, domainId: string): Promise<DomainStatusResponse> {
-    return this.json(
-      `${this.baseUrl}/projects/${projectId}/domains/${domainId}`,
-      'Failed to get domain status',
-      { permission: 'read' },
-    );
+    try {
+      return await this.json(
+        `${this.baseUrl}/projects/${projectId}/domains/${domainId}`,
+        'Failed to get domain status',
+        { permission: 'read' },
+      );
+    } catch (error) {
+      throwReadError(error, 'domain');
+    }
   }
 
   async removeDomain(projectId: string, domainId: string): Promise<{ ok: boolean }> {
@@ -2095,11 +2207,18 @@ export class PlatformClient {
     if (level && level !== 'all') {
       params.set('level', level);
     }
-    const json = await this.json<{ data: Array<LogEntry>; runtimeLogs?: unknown }>(
-      `${this.baseUrl}/projects/${projectId}/logs?${params}`,
-      'Failed to fetch logs',
-      { permission: 'read' },
-    );
+    let json: { data: Array<LogEntry>; runtimeLogs?: unknown };
+    try {
+      json = await this.json(
+        `${this.baseUrl}/projects/${projectId}/logs?${params}`,
+        'Failed to fetch logs',
+        {
+          permission: 'read',
+        },
+      );
+    } catch (error) {
+      throwReadError(error, 'logs');
+    }
     return {
       entries: json.data,
       ...(json.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
@@ -2119,12 +2238,57 @@ export class PlatformClient {
     if (status && status !== 'all') {
       params.set('status', status);
     }
-    const json = await this.json<{ data: Array<RequestEntry> }>(
-      `${this.baseUrl}/projects/${projectId}/requests?${params}`,
-      'Failed to fetch requests',
-      { permission: 'read' },
-    );
-    return json.data;
+    try {
+      const json = await this.json<{ data: Array<RequestEntry> }>(
+        `${this.baseUrl}/projects/${projectId}/requests?${params}`,
+        'Failed to fetch requests',
+        { permission: 'read' },
+      );
+      return json.data;
+    } catch (error) {
+      throwReadError(error, 'requests');
+    }
+  }
+
+  /** Page views of a project; any member with read access may call it. */
+  async getProjectAnalytics(
+    projectId: string,
+    query: ProjectAnalyticsQuery,
+  ): Promise<ProjectAnalyticsBody> {
+    const params = new URLSearchParams({ range: query.range, traffic: query.traffic });
+    if (query.host) {
+      params.set('host', query.host);
+    }
+    if (query.path) {
+      params.set('path', query.path);
+    }
+    return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
+      permission: 'read',
+    });
+  }
+
+  /** Turn page-view collection on or off; owners and project administrators may call it. */
+  async setProjectAnalytics(
+    projectId: string,
+    enabled: boolean,
+  ): Promise<ProjectAnalyticsSettingsBody> {
+    return this.analytics(`${projectId}/analytics/settings`, 'Failed to change analytics', {
+      method: 'PUT',
+      body: { enabled },
+      permission: 'settings',
+    });
+  }
+
+  private async analytics<T>(
+    path: string,
+    action: string,
+    options: { method?: string; body?: unknown; permission: ProjectPermission },
+  ): Promise<T> {
+    try {
+      return await this.json<T>(`${this.baseUrl}/projects/${path}`, action, options);
+    } catch (error) {
+      throw error instanceof PlatformApiError ? analyticsApiError(error) : error;
+    }
   }
 
   async listBuilds(projectId: string, limit = 20): Promise<Array<BuildSummary>> {
