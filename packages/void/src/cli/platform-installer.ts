@@ -465,7 +465,9 @@ export async function installPlatform(
     const zeroTrust = await lock.readProjectZeroTrust?.();
     assertPlatformZeroTrustRuntimeSupported(runtime, {
       protectedProjectsOnly: zeroTrust?.protectedProjectsOnly === true,
-      publicPathOverrides: zeroTrust?.healthAccessMode === 'public-path-override',
+      publicPathOverrides:
+        zeroTrust?.healthAccessMode === 'public-path-override' ||
+        zeroTrust?.pendingHealthAccessMode === 'public-path-override',
     });
   };
   if (upgradePreflightLock) {
@@ -1097,9 +1099,10 @@ export async function installPlatform(
       if (isAccessPublicPathOverridesPreviewEnabled(process.env)) {
         return true;
       }
+      const projectZeroTrust = await releaseDatabaseLock.readProjectZeroTrust?.();
       if (
-        (await releaseDatabaseLock.readProjectZeroTrust?.())?.healthAccessMode ===
-        'public-path-override'
+        projectZeroTrust?.healthAccessMode === 'public-path-override' ||
+        projectZeroTrust?.pendingHealthAccessMode === 'public-path-override'
       ) {
         return true;
       }

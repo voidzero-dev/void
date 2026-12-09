@@ -535,6 +535,7 @@ export async function runInstalledPlatformCommand(
         protectedProjectsOnly: zeroTrustState?.protectedProjectsOnly === true,
         publicPathOverrides:
           zeroTrustState?.healthAccessMode === 'public-path-override' ||
+          zeroTrustState?.pendingHealthAccessMode === 'public-path-override' ||
           isAccessPublicPathOverridesPreviewEnabled(process.env),
       });
     }

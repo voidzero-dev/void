@@ -1201,6 +1201,63 @@ describe('project Zero Trust reconciliation', () => {
         'void-test-dispatch.team.workers.dev',
       ]);
     });
+
+    it('persists schema version 2 during a pending override migration and preserves targetHealthAccessMode on token replacement', async () => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      await configurePlatformZeroTrust(platformBindings(), env.db, {
+        ...PROTECTED_CONFIGURATION,
+        existingProjects: 'protected',
+      });
+      const initial = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(initial.version).toBe(1);
+      expect(initial.healthAccessMode).toBeUndefined();
+
+      // Write a pending override migration before wildcard completes.
+      await writeZeroTrustConfiguration(env.db, {
+        ...initial,
+        revision: initial.revision + 1,
+        operation: {
+          id: 'op-pending-override',
+          kind: 'reconcile',
+          phase: 'projects',
+          owner: null,
+          leaseExpiresAt: null,
+          startedAt: '2026-01-01 00:00:00',
+          existingProjects: null,
+          targetHealthAccessMode: 'public-path-override',
+        },
+        lastError: 'token expired',
+      });
+      const pending = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(pending.version).toBe(2);
+      expect(pending.healthAccessMode).toBeUndefined();
+      expect(pending.operation?.targetHealthAccessMode).toBe('public-path-override');
+
+      // Replace the API token via configurePlatformZeroTrust without re-passing healthAccessMode.
+      const resumed = await configurePlatformZeroTrust(platformBindings(), env.db, {
+        apiToken: 'replacement-token',
+        identityProviderIds: ['idp-1'],
+        policyIds: ['policy-1'],
+        protectNewProjects: true,
+      });
+      expect(resumed).toMatchObject({
+        enabled: true,
+        status: 'ready',
+        healthAccessMode: 'public-path-override',
+      });
+      const finished = (await readZeroTrustConfigurationStrict(env.db))!;
+      expect(finished.version).toBe(2);
+      expect(finished.healthAccessMode).toBe('public-path-override');
+      expect(finished.healthApplication).toBeNull();
+      const apps = [...cloudflare.applications.values()];
+      expect(apps).toHaveLength(1);
+      expect(apps[0]?.destinations).toContainEqual({
+        type: 'public',
+        uri: 'void-platform-health.apps.example.com',
+        overrides: [{ behavior: 'public', path_pattern: '/health' }],
+      });
+    });
   });
 
   describe('protectedProjectsOnly', () => {

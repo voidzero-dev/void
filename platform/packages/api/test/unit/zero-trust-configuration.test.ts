@@ -125,10 +125,16 @@ describe('Zero Trust configure input', () => {
     ).toThrow('existingProjects must be protected or public');
   });
 
-  it('uses schema version 2 when protectedProjectsOnly or public-path-override is active', () => {
+  it('uses schema version 2 when protectedProjectsOnly or public-path-override is active or pending', () => {
     expect(zeroTrustConfigurationVersion({})).toBe(1);
+    expect(zeroTrustConfigurationVersion({ operation: {} })).toBe(1);
     expect(zeroTrustConfigurationVersion({ protectedProjectsOnly: true })).toBe(2);
     expect(zeroTrustConfigurationVersion({ healthAccessMode: 'public-path-override' })).toBe(2);
+    expect(
+      zeroTrustConfigurationVersion({
+        operation: { targetHealthAccessMode: 'public-path-override' },
+      }),
+    ).toBe(2);
     expect(
       zeroTrustConfigurationVersion({
         protectedProjectsOnly: true,

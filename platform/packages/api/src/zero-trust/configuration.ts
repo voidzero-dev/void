@@ -291,10 +291,15 @@ export function parseZeroTrustApplicationTarget(value: unknown): PlatformApplica
 }
 
 export function zeroTrustConfigurationVersion(
-  configuration: Pick<ZeroTrustConfiguration, 'protectedProjectsOnly' | 'healthAccessMode'>,
+  configuration: Readonly<{
+    protectedProjectsOnly?: ZeroTrustConfiguration['protectedProjectsOnly'];
+    healthAccessMode?: ZeroTrustConfiguration['healthAccessMode'];
+    operation?: Pick<ZeroTrustOperation, 'targetHealthAccessMode'> | null;
+  }>,
 ): 1 | 2 {
   return configuration.protectedProjectsOnly ||
-    configuration.healthAccessMode === 'public-path-override'
+    configuration.healthAccessMode === 'public-path-override' ||
+    configuration.operation?.targetHealthAccessMode === 'public-path-override'
     ? 2
     : 1;
 }

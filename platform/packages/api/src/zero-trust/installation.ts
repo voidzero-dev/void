@@ -473,9 +473,13 @@ export async function configurePlatformZeroTrust(
             'A saved Zero Trust operation is pending. To replace its API token, configure again with the same identity providers, policies, and project selections.',
           );
         }
-        const { targetHealthAccessMode: _previousTarget, ...baseOperation } = current.operation;
+        const { targetHealthAccessMode: previousTarget, ...baseOperation } = current.operation;
+        const nextTarget =
+          current.operation.kind === 'disable'
+            ? undefined
+            : (targetHealthAccessMode ?? previousTarget);
         const shouldRewind =
-          targetHealthAccessMode === 'public-path-override' &&
+          nextTarget === 'public-path-override' &&
           current.operation.kind !== 'disable' &&
           current.operation.phase === 'projects';
         return {
@@ -486,9 +490,7 @@ export async function configurePlatformZeroTrust(
           operation: {
             ...baseOperation,
             ...(shouldRewind ? { phase: 'wildcard' as const } : {}),
-            ...(targetHealthAccessMode && current.operation.kind !== 'disable'
-              ? { targetHealthAccessMode }
-              : {}),
+            ...(nextTarget ? { targetHealthAccessMode: nextTarget } : {}),
             owner,
             leaseExpiresAt: leaseExpiresAt(),
           },

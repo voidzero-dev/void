@@ -66,6 +66,8 @@ export type PlatformProjectZeroTrustState = Readonly<{
   protectedProjectsOnly?: boolean;
   /** Persisted dispatch health access mode when configured (for example `'public-path-override'`). */
   healthAccessMode?: PlatformAccessHealthMode;
+  /** In-flight target dispatch health access mode from a pending operation, before commit. */
+  pendingHealthAccessMode?: PlatformAccessHealthMode;
   /** Whether any platform user exists; read only while Zero Trust is active. */
   usersExist?: boolean;
 }>;
@@ -119,12 +121,21 @@ export function projectZeroTrustUninstallState(
   let destinations: ReadonlyArray<string> = [];
   let protectedProjectsOnly = false;
   let healthAccessMode: PlatformAccessHealthMode | undefined;
+  let pendingHealthAccessMode: PlatformAccessHealthMode | undefined;
   if (setting !== null && setting !== undefined) {
     if (!isRecord(setting) || typeof setting.enabled !== 'boolean') {
       throw new Error('the saved Zero Trust configuration is malformed');
     }
     const operation = setting.operation ?? null;
     if (operation !== null && !isRecord(operation)) {
+      throw new Error('the saved Zero Trust operation is malformed');
+    }
+    if (
+      operation !== null &&
+      operation.targetHealthAccessMode !== undefined &&
+      operation.targetHealthAccessMode !== null &&
+      operation.targetHealthAccessMode !== 'public-path-override'
+    ) {
       throw new Error('the saved Zero Trust operation is malformed');
     }
     if (
@@ -143,6 +154,10 @@ export function projectZeroTrustUninstallState(
     protectedProjectsOnly = setting.protectedProjectsOnly === true;
     healthAccessMode =
       setting.healthAccessMode === 'public-path-override' ? 'public-path-override' : undefined;
+    pendingHealthAccessMode =
+      operation?.targetHealthAccessMode === 'public-path-override'
+        ? 'public-path-override'
+        : undefined;
     active = setting.enabled || operation !== null;
     const wildcard = savedApplication(setting.wildcardApplication, 'shared project application');
     const health = savedApplication(setting.healthApplication, 'health check exception');
@@ -197,6 +212,7 @@ export function projectZeroTrustUninstallState(
     unfinishedDeletions,
     ...(protectedProjectsOnly ? { protectedProjectsOnly: true } : {}),
     ...(healthAccessMode ? { healthAccessMode } : {}),
+    ...(pendingHealthAccessMode ? { pendingHealthAccessMode } : {}),
   };
 }
 

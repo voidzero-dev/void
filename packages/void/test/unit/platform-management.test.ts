@@ -955,6 +955,33 @@ describe('project Zero Trust database read', () => {
       'public exception for proj_public',
     ]);
   });
+
+  it('tracks pending operation targetHealthAccessMode separately from committed healthAccessMode', async () => {
+    const pendingSetting = {
+      ...zeroTrustSetting(),
+      operation: {
+        id: 'op-1',
+        kind: 'reconcile',
+        phase: 'seed',
+        targetHealthAccessMode: 'public-path-override',
+      },
+    };
+    const db = connection({ settings: true, projects: true }, pendingSetting);
+    const state = await readPlatformProjectZeroTrustStateConnection(db as never);
+    expect(state.healthAccessMode).toBeUndefined();
+    expect(state.pendingHealthAccessMode).toBe('public-path-override');
+
+    const malformed = connection(
+      { settings: true, projects: true },
+      {
+        ...zeroTrustSetting(),
+        operation: { id: 'op-2', targetHealthAccessMode: 'bogus' },
+      },
+    );
+    await expect(readPlatformProjectZeroTrustStateConnection(malformed as never)).rejects.toThrow(
+      'the saved Zero Trust operation is malformed',
+    );
+  });
 });
 
 describe('platform lifecycle management', () => {
