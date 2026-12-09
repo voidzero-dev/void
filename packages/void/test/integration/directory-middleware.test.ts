@@ -35,7 +35,12 @@ async function withServer(
       configFile: false,
       logLevel: 'silent',
       plugins: [voidPlugin()],
-      server: { host: '127.0.0.1', port: 0 },
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        // The test can write the guard again before Chokidar's change throttle expires.
+        watch: { awaitWriteFinish: { stabilityThreshold: 50, pollInterval: 10 } },
+      },
     });
     try {
       await server.listen();
