@@ -82,11 +82,7 @@ import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from '
 import { patchViteConfigWithVoidPlugin } from './vite-config-patch.ts';
 import { findWorkspaceMemberRoot, findWorkspaceRoot, stripYamlLineComment } from './workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE, writeProvisionedWranglerConfig } from './wrangler.ts';
-import {
-  buildDrizzleKitSpawnEnv,
-  drizzleKitBin,
-  findInstalledYarnPnpRuntime,
-} from './yarn-pnp.ts';
+import { buildDrizzleKitSpawnEnv, drizzleKitBin, findInstalledYarnPnpRuntime } from './yarn-pnp.ts';
 
 export type InitArgs = {
   tsconfig: boolean;
