@@ -1,6 +1,9 @@
+import { EventEmitter } from 'node:events';
+import { stripVTControlCharacters } from 'node:util';
 import type { ConfigEnv } from 'vite';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
+  closeLostPreview,
   endBySignal,
   forwardedRequestHeaders,
   forwardedResponseHeaders,
@@ -318,6 +321,62 @@ describe('endBySignal', () => {
     expect(self.exit).toHaveBeenCalledExactlyOnceWith(status);
     expect(self.kill).toHaveBeenCalledBefore(self.exit);
   });
+});
+
+describe('closeLostPreview', () => {
+  /** A stand-in for Vite's preview server that counts the calls of its `close()`. */
+  function previewServer(listening: boolean, close: () => Promise<void> = async () => {}) {
+    const httpServer = Object.assign(new EventEmitter(), { listening });
+    const server = { httpServer, close: vi.fn(close) };
+    return { ...server, lost: server as unknown as Parameters<typeof closeLostPreview>[0] };
+  }
+
+  it('closes a preview that listens, and leaves the process running with a failed exit code', () => {
+    const server = previewServer(true);
+    const self: Pick<NodeJS.Process, 'exitCode'> = { exitCode: undefined };
+    closeLostPreview(server.lost, self);
+    expect(server.close).toHaveBeenCalledOnce();
+    expect(self.exitCode).toBe(1);
+  });
+
+  it.each([0, 3])('keeps the exit code %i that the program has already set', (exitCode) => {
+    const self = { exitCode };
+    closeLostPreview(previewServer(true).lost, self);
+    expect(self.exitCode).toBe(exitCode);
+  });
+
+  it('closes a preview that does not listen yet once it listens', () => {
+    // Vite's `close()` leaves such a server alone, and does nothing when it is called again.
+    const server = previewServer(false);
+    closeLostPreview(server.lost, { exitCode: undefined });
+    expect(server.close).not.toHaveBeenCalled();
+    server.httpServer.emit('listening');
+    expect(server.close).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, unknown, string]>([
+    ['an error', new Error('Server is not running.'), ': Server is not running.'],
+    // As a `closePreviewServer` hook of another plugin can reject.
+    ['no reason', undefined, ': undefined'],
+    // `String()` throws for an object without a prototype.
+    ['a reason that is no text', Object.create(null), '.'],
+  ])(
+    'reports a preview that could not close for %s, and leaves no rejection behind',
+    async (_title, reason, ending) => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const server = previewServer(true, () => Promise.reject(reason));
+        closeLostPreview(server.lost, { exitCode: undefined });
+        await vi.waitFor(() => expect(log).toHaveBeenCalledOnce());
+        const printed = stripVTControlCharacters(log.mock.calls[0].join(' '));
+        expect(printed.slice(printed.indexOf('[void]'))).toBe(
+          `[void] workerd: the preview could not close${ending}`,
+        );
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 });
 
 describe('workerdPreviewPlugin', () => {

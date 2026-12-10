@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
-import type { Plugin } from 'vite';
+import type { Plugin, PreviewServer } from 'vite';
 import { voidError, voidLog, voidWarn } from './log.ts';
 import { envValidationIssues } from './plugin-env-schema.ts';
 import { loadLocalEnv } from './shared/env.ts';
@@ -242,6 +242,46 @@ export function endBySignal(
   self.kill(self.pid, signal);
   if (self.pid === 1) {
     self.exit(128 + constants.signals[signal]);
+  }
+}
+
+/**
+ * Closes the preview `server` whose workerd ended on its own, and marks this process as failed.
+ *
+ * The process itself goes on. A program that starts the preview through Vite's API may do other
+ * work, such as a second server, and decides itself whether to exit. `vite preview` has no other
+ * work: it ends once the server is closed, with the exit code that is set here. An exit code
+ * that the program has already set stays.
+ *
+ * workerd can end before Vite listens. Vite's `close()` leaves a server alone that does not
+ * listen yet, and does nothing when it is called again, so the server would start to listen
+ * afterwards and answer 502 for as long as the process runs. Such a server is closed once it
+ * listens.
+ */
+export function closeLostPreview(
+  server: Pick<PreviewServer, 'close' | 'httpServer'>,
+  self: Pick<NodeJS.Process, 'exitCode'> = process,
+): void {
+  self.exitCode ??= 1;
+  const close = (): void => {
+    void server
+      .close()
+      // A `closePreviewServer` hook of another plugin can reject with anything, also with nothing.
+      .catch((error: unknown) => {
+        voidError(
+          `workerd: the preview could not close: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      })
+      // Whatever the reason is, a rejection left behind would end the process. Some values have
+      // no text, such as an object without a prototype, for which `String()` throws.
+      .catch(() => {
+        voidError('workerd: the preview could not close.');
+      });
+  };
+  if (server.httpServer.listening) {
+    close();
+  } else {
+    server.httpServer.once('listening', close);
   }
 }
 
@@ -599,7 +639,7 @@ export function workerdPreviewPlugin(
       }
       const started = await startWorkerd(root, variables, (exit) => {
         voidError(`workerd ${exit}. The preview stops.`);
-        void server.close().finally(() => process.exit(1));
+        closeLostPreview(server);
       });
       workerd = started;
       server.httpServer.once('close', () => void started.stop());

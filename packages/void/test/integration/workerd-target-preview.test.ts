@@ -23,6 +23,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   build,
   connectWebSocket,
+  eventually,
   json,
   received,
   sha256,
@@ -162,6 +163,21 @@ export default defineConfig({
     },
   },
 });
+`;
+
+/**
+ * A program that starts the preview through Vite's API, next to an HTTP server of its own. It
+ * prints the ports of the two servers, and says when the preview has closed.
+ */
+const HOST = 'preview-host.mjs';
+const HOST_SOURCE = `import { createServer } from 'node:http';
+import { preview } from 'vite';
+
+const other = createServer((request, response) => response.end('answered by the program'));
+await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
+const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
+server.httpServer.once('close', () => console.log('host: the preview closed'));
+console.log(\`host: preview \${server.httpServer.address().port}, other \${other.address().port}\`);
 `;
 
 type Answer = { status: number; rawHeaders: Array<string>; body: Buffer };
@@ -309,6 +325,7 @@ describe('vp preview of target workerd', () => {
     }
     // Before the build, whose files the tests below compare with those after the previews.
     write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE);
+    write(playground.root, HOST, HOST_SOURCE);
     const built = build(playground.root);
     expect(built.status, built.output).toBe(0);
     output = join(playground.root, '.void/workerd');
@@ -548,6 +565,48 @@ describe('vp preview of target workerd', () => {
       expect(preview.output()).toContain('workerd was ended by SIGKILL. The preview stops.');
       await expectNoWorkerd();
       preview = undefined;
+    });
+
+    it('closes the preview alone when workerd exits on its own in a program with another server', async () => {
+      // One preview at a time serves the build. The tests above have stopped theirs, and a run
+      // of this test alone still has the one that every test starts with.
+      if (preview) {
+        await killChild(preview.child);
+        preview = undefined;
+      }
+      const host = spawnTestServer('node', [HOST], { cwd: playground.root });
+      const output = collectServerOutput(host);
+      try {
+        const ports = await eventually(
+          async () => /host: preview (\d+), other (\d+)/.exec(output()),
+          (printed) => printed !== null || host.exitCode !== null,
+        );
+        expect(ports, output()).not.toBeNull();
+        const [previewBase, otherBase] = [ports![1], ports![2]].map(
+          (port) => `http://127.0.0.1:${port}`,
+        );
+        expect((await fetch(`${previewBase}/api/counter/shared`)).status).toBe(200);
+
+        const started = previewWorkerd();
+        expect(started).toHaveLength(1);
+        process.kill(started[0].pid, 'SIGKILL');
+        const closed = await eventually(
+          async () => output(),
+          (printed) => printed.includes('host: the preview closed'),
+          5000,
+        );
+        expect(closed).toContain('workerd was ended by SIGKILL. The preview stops.');
+        expect(closed).toContain('host: the preview closed');
+        await expect(fetch(`${previewBase}/api/counter/shared`)).rejects.toThrow();
+
+        // The program decides itself whether to exit: it runs on, and its server answers.
+        const other = await fetch(otherBase);
+        expect(other.status).toBe(200);
+        expect(await other.text()).toBe('answered by the program');
+        expect(host.exitCode, output()).toBeNull();
+      } finally {
+        await killChild(host);
+      }
     });
   });
 
