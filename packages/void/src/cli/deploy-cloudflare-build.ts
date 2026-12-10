@@ -43,6 +43,7 @@ import {
   assertRemoteMigrationsDeployable,
   checkWranglerMigrationApplySet,
 } from './deploy-migrations.ts';
+import { buildHistoryKey } from './deploy-timings.ts';
 import {
   scrubManagedDeployBuildMarkers,
   scrubWranglerAuthCredentials,
@@ -142,6 +143,7 @@ export async function buildCloudflareWorker(input: {
         env,
         cliLog: input.cliLog,
         showOutput: input.cliLog?.verbose,
+        history: buildHistoryKey(root),
       });
     });
   // The build runs project code without credentials, but it can edit files, including the

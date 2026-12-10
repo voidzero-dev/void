@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process';
+import { readDeployHistory, recordDeployRun, usualDuration } from './deploy-timings.ts';
 import { log as clackLog } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatAge, formatDuration, pc, unwrappedOutput } from './output.ts';
@@ -16,6 +17,11 @@ export type DeployBuildOptions = {
   showOutput?: boolean;
   /** How long this project's build usually takes, from its recent deploys. */
   usualMs?: number;
+  /**
+   * A `buildHistoryKey` to read the usual build time from and save this one to. Managed deploys
+   * time the whole run instead and pass `usualMs`.
+   */
+  history?: string;
 };
 
 /** A build that exited unsuccessfully. Its output was already printed. */
@@ -47,9 +53,19 @@ export function buildOutputPath(cliLog: CliLogger | undefined): string | undefin
 export async function runDeployBuild(options: DeployBuildOptions): Promise<void> {
   const { command, label, cwd, env, cliLog } = options;
   cliLog?.info('build_start', { command: label });
+  const usualMs =
+    options.usualMs ??
+    (options.history === undefined
+      ? undefined
+      : usualDuration(readDeployHistory(options.history), 'build'));
   const building = `Building (${label})${
-    options.usualMs === undefined ? '' : ` · usually ${formatAge(options.usualMs)}`
+    usualMs === undefined ? '' : ` · usually ${formatAge(usualMs)}`
   }`;
+  const saveTime = (durationMs: number) => {
+    if (options.history !== undefined) {
+      recordDeployRun(options.history, { at: Date.now(), phases: { build: durationMs } });
+    }
+  };
 
   if (options.showOutput) {
     clackLog.step(`${building}...`);
@@ -63,6 +79,7 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
     }
     const durationMs = performance.now() - startedAt;
     cliLog?.info('build_end', { durationMs });
+    saveTime(durationMs);
     clackLog.step(`Built in ${formatDuration(durationMs)}`);
     return;
   }
@@ -77,6 +94,7 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
   });
   if (status === 0) {
     cliLog?.info('build_end', { durationMs, outputPath });
+    saveTime(durationMs);
     clackLog.step(`Built in ${formatDuration(durationMs)}`);
     return;
   }

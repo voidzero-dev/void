@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'pathslash';
+import { join, resolve } from 'pathslash';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
 import { voidHomeDirectory } from './void-home.ts';
 
@@ -27,6 +27,14 @@ type DeployTimingsFile = {
 export const DEPLOY_RUNS_KEPT = 5;
 /** How many projects keep history; the least recently deployed go first. Arbitrary. */
 export const DEPLOY_PROJECTS_KEPT = 100;
+
+/**
+ * The history key for a project folder's builds, for deploys that time only their build,
+ * as native Cloudflare deploys do. A build's time depends on the checkout, not the account.
+ */
+export function buildHistoryKey(root: string): string {
+  return `build:${resolve(root)}`;
+}
 
 export function deployTimingsPath(): string {
   return join(voidHomeDirectory(), 'deploy-timings.json');

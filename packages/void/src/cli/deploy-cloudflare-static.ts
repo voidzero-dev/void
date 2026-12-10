@@ -64,6 +64,7 @@ import {
 import { mergeAndLintRoutingRules } from './deploy-managed-events.ts';
 import { deriveWorkerName } from './deploy-resources.ts';
 import { formatDeploySummary, printDeployContext, printDeploySuccess } from './deploy-summary.ts';
+import { buildHistoryKey } from './deploy-timings.ts';
 import {
   scrubManagedDeployBuildMarkers,
   scrubWranglerAuthCredentials,
@@ -460,6 +461,7 @@ export async function runCloudflareStaticDeploy(
           env,
           cliLog,
           showOutput: cliLog.verbose,
+          history: buildHistoryKey(root),
         }));
     try {
       await runStaticBuild(preset.buildCommand, buildChildEnv);
