@@ -20,13 +20,16 @@ type DeployTimingsFile = {
 };
 
 /**
- * How many recent deploys of a project predict the next. Arbitrary: enough
- * for a median to ignore one slow run, few enough to follow a project's
- * changes within a week of deploys.
+ * How many of a project's recent successful deploys its estimates come from; saving another
+ * drops the oldest. Arbitrary: the median of five ignores up to two unusually slow or fast
+ * deploys, and a lasting change, like a bigger build, moves it after three.
  */
-export const DEPLOY_RUNS_KEPT = 5;
-/** How many projects keep history; the least recently deployed go first. Arbitrary. */
-export const DEPLOY_PROJECTS_KEPT = 100;
+export const ESTIMATE_RUNS = 5;
+/**
+ * How many projects keep runs for estimates; the least recently deployed are dropped first.
+ * Arbitrary: it bounds the file, at about 750 bytes a project, to about 75 KB.
+ */
+export const ESTIMATE_PROJECTS = 100;
 
 /**
  * The history key for a project folder's builds, for deploys that time only their build,
@@ -82,11 +85,11 @@ export function readDeployHistory(project: string): Array<DeployRun> {
 export function recordDeployRun(project: string, run: DeployRun): void {
   try {
     const file = readFile();
-    const runs = [...readDeployHistory(project), run].slice(-DEPLOY_RUNS_KEPT);
+    const runs = [...readDeployHistory(project), run].slice(-ESTIMATE_RUNS);
     file.projects[project] = { updatedAt: run.at, runs };
     const projects = Object.entries(file.projects)
       .sort(([, a], [, b]) => b.updatedAt - a.updatedAt)
-      .slice(0, DEPLOY_PROJECTS_KEPT);
+      .slice(0, ESTIMATE_PROJECTS);
     file.projects = Object.fromEntries(projects);
     mkdirSync(voidHomeDirectory(), { recursive: true });
     writeFileAtomic(deployTimingsPath(), `${JSON.stringify(file)}\n`);

@@ -11,7 +11,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 const { DeployProgress, withDeployEstimate } = await import('../../src/cli/deploy-progress.ts');
-const { DEPLOY_RUNS_KEPT, deployTimingsPath, readDeployHistory, recordDeployRun, usualDuration } =
+const { ESTIMATE_RUNS, deployTimingsPath, readDeployHistory, recordDeployRun, usualDuration } =
   await import('../../src/cli/deploy-timings.ts');
 
 /** A clock the test moves by hand. */
@@ -123,7 +123,7 @@ describe('deploy timing history', () => {
   });
 
   it('keeps the newest runs of each project in ~/.void', () => {
-    for (let at = 1; at <= DEPLOY_RUNS_KEPT + 2; at++) {
+    for (let at = 1; at <= ESTIMATE_RUNS + 2; at++) {
       recordDeployRun('https://api.test#proj_1', { at, phases: { build: at * 1000 } });
     }
     recordDeployRun('https://api.test#proj_2', { at: 100, phases: { build: 1 } });

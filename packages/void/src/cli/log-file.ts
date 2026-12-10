@@ -142,8 +142,8 @@ function formatStderrLine(
 }
 
 /**
- * How many deploys keep their logs. Arbitrary: weeks of history for a busy
- * project. A deploy writes up to about 250 KB, so this stays near 25 MB.
+ * How many deploys keep their logs. Arbitrary. A deploy's JSONL log measured a few KB;
+ * the build output saved beside it is as large as the build prints, so it sets the total.
  */
 export const DEPLOY_LOGS_KEPT = 100;
 
