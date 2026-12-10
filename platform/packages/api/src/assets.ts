@@ -3,6 +3,7 @@ import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
 import { isrObjectPrefix } from './isr-store.ts';
+import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
 
 class AssetUploadError extends Error {
@@ -766,6 +767,7 @@ export async function deleteWorkerBundle(
  */
 export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Promise<void> {
   await paginatedR2Delete(r2, `assets/${projectId}/`);
+  await r2.delete(recentAssetDeploymentsKey(projectId));
   await paginatedR2Delete(r2, `deployment-inputs/${projectId}/`);
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).

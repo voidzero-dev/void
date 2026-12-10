@@ -78,6 +78,7 @@ import {
   databaseTimestampMs,
   CUTOVER_RECOVERY_STALE_MS,
   replayDeploymentCutover,
+  publishRecentAssetDeployments,
   clearProjectExternalState,
 } from './recovery.ts';
 import type { CutoverMarker } from './recovery.ts';
@@ -778,9 +779,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     | { cpuLimit: Readonly<{ requested: number; maximum: number }> };
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
+  let recoveredDeploymentId: string | null = null;
+  let replacedDeploymentId: string | null = null;
   try {
     precheckResult = await context.get('db').transaction(async (tx) => {
       recoveredSecurityScan = null;
+      recoveredDeploymentId = null;
       if (
         durable &&
         (await installationDeploymentAdmissionClosed(tx, context.env.PLATFORM_INSTALLATION_ID))
@@ -921,6 +925,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             trigger: 'recovery',
           });
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
+          recoveredDeploymentId = protectedDeployment.id;
+          replacedDeploymentId = committedActiveDeploymentId;
         };
         const [intentRaw, readyRaw, compensated] = await Promise.all([
           context.env.ROUTING.get(cutoverIntentKey(protectedDeployment.id)),
@@ -1192,6 +1198,15 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return context.json({ error: 'project is being deleted' }, 410);
     }
     throw err;
+  }
+  if (recoveredDeploymentId) {
+    await publishRecentAssetDeployments(
+      context.get('db'),
+      context.env,
+      projectId,
+      recoveredDeploymentId,
+      replacedDeploymentId,
+    );
   }
   // The admission committed: finish a scan of a cutover it promoted to live.
   await finishSecurityScanEnqueue(context.env, context.get('db'), recoveredSecurityScan);

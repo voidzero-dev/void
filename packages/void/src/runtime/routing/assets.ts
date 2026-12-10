@@ -1,9 +1,9 @@
+import { isClientManifest } from '@void/edge';
+import type { ClientManifest } from '@void/edge';
 import type { DevCssAsset } from '../../pages/types.ts';
-import { isClientManifest } from '../../shared/client-manifest.ts';
-import type { ClientManifest } from '../../shared/client-manifest.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
-export type { ClientManifest } from '../../shared/client-manifest.ts';
+export type { ClientManifest } from '@void/edge';
 
 // `c.rewrite()` cannot reach files the asset layer serves. `.html` is excluded: routes may use it.
 export const ASSET_EXTENSIONS: Array<string> = [
