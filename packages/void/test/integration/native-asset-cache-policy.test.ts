@@ -802,6 +802,7 @@ describe('native output: "static" pages in real Workers', () => {
     writeFileSync(join(assets, 'proxy.html'), '<h1>proxy file</h1>');
     writeFileSync(join(assets, 'assets/app-abcdefgh.js'), 'export const value = 1;');
     writeFileSync(join(assets, 'assets/app-abcdefgh.css'), 'body { color: red; }');
+    writeFileSync(join(assets, 'assets/Café Sans-abcdefgh.woff2'), 'font bytes');
     // `/items/tags/:tag` and `/api/hello` sit under the rules of `/items/:id` and
     // `/api/:name`. Miniflare rejects a list that names them too, as Cloudflare does.
     const serverPatterns = [
@@ -819,6 +820,7 @@ describe('native output: "static" pages in real Workers', () => {
         clientAssets: [
           { file: 'assets/app-abcdefgh.js', chunk: true },
           { file: 'assets/app-abcdefgh.css', chunk: false },
+          { file: 'assets/Café Sans-abcdefgh.woff2', chunk: false },
         ],
         serverPatterns,
       }),
@@ -883,6 +885,16 @@ describe('native output: "static" pages in real Workers', () => {
     expect(stylesheet.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
     expect(stylesheet.headers.has('x-void-worker')).toBe(false);
     expect(await stylesheet.text()).toBe('body { color: red; }');
+  });
+
+  it('serves the encoded font URL directly with immutable caching', async () => {
+    const font = await hybrid!.dispatchFetch(
+      'https://app.test/assets/Caf%C3%A9%20Sans-abcdefgh.woff2',
+    );
+    expect(font.status).toBe(200);
+    expect(font.headers.has('x-void-worker')).toBe(false);
+    expect(font.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(await font.text()).toBe('font bytes');
   });
 
   it('sends pages with server code, routes, misses and /__void to the Worker', async () => {

@@ -35,6 +35,7 @@ const MAX_RUN_WORKER_FIRST_RULES = 100;
 const MAX_RUN_WORKER_FIRST_RULE_LENGTH = 100;
 /** Cloudflare accepts at most 100 `_headers` rules. */
 const MAX_HEADERS_RULES = 100;
+const MAX_HEADERS_LINE_LENGTH = 2000;
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const AUTH_PATTERNS = ['/api/auth/*'];
@@ -121,22 +122,18 @@ export function patternCanReachUnder(pattern: string, dir: string): boolean {
  * `run_worker_first` rule. `*`, `:` and `!` have meaning there, and anything
  * that needs URL encoding would not match the request path as written.
  */
-function isPlainPath(path: string): boolean {
-  for (const char of path) {
-    const plain =
-      (char >= 'a' && char <= 'z') ||
-      (char >= 'A' && char <= 'Z') ||
-      (char >= '0' && char <= '9') ||
-      char === '-' ||
-      char === '_' ||
-      char === '.' ||
-      char === '~' ||
-      char === '/';
-    if (!plain) {
-      return false;
-    }
-  }
-  return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+function isPlainPath(path: string, segmentPattern = /^[\w.~-]+$/): boolean {
+  return path
+    .split('/')
+    .every((part) => part !== '.' && part !== '..' && segmentPattern.test(part));
+}
+
+/** Spaces and Unicode can be URL-encoded in a literal `_headers` path. */
+function fitsHeaderPath(file: string): boolean {
+  return (
+    isPlainPath(file, /^(?:[\w. ~-]|[^\p{ASCII}\p{Surrogate}])+$/u) &&
+    encodeURI(file).length + 1 <= MAX_HEADERS_LINE_LENGTH
+  );
 }
 
 /**
@@ -248,7 +245,7 @@ function resolveStaticPageBypass(
     }
   }
   let headers: string | null = null;
-  if (chunkFiles.length > MAX_HEADERS_RULES || !chunkFiles.every(isPlainPath)) {
+  if (chunkFiles.length > MAX_HEADERS_RULES || !chunkFiles.every(fitsHeaderPath)) {
     if (!assetsDir || !isPlainPath(assetsDir)) {
       return null;
     }
@@ -258,7 +255,7 @@ function resolveStaticPageBypass(
     if (files.length < MAX_HEADERS_RULES) {
       const otherFiles = facts.clientAssets
         .filter(
-          ({ file, chunk }) => !chunk && file.startsWith(assetsDir + '/') && isPlainPath(file),
+          ({ file, chunk }) => !chunk && file.startsWith(assetsDir + '/') && fitsHeaderPath(file),
         )
         .map(({ file }) => file)
         .sort()
@@ -325,7 +322,7 @@ function fitsRunWorkerFirstLimits(rules: Array<string>): boolean {
 function renderGeneratedAssetHeaders(files: Array<string>): string {
   const lines = [GENERATED_ASSET_HEADERS_MARKER];
   for (const file of files) {
-    lines.push('/' + file, '  Cache-Control: ' + IMMUTABLE_CACHE_CONTROL);
+    lines.push('/' + encodeURI(file), '  Cache-Control: ' + IMMUTABLE_CACHE_CONTROL);
   }
   return lines.join('\n') + '\n';
 }

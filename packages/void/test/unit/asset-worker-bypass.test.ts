@@ -244,9 +244,14 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
     );
   });
 
-  it('lists chunks first, then plain emitted assets within the header limits', () => {
+  it('lists chunks first, then literal asset URLs within the header limits', () => {
     const chunks = files(3);
-    const assets = ['assets/a space.svg', ...svgFiles].reverse();
+    const assets = [
+      'assets/a space.svg',
+      'assets/a*.svg',
+      'assets/0-' + 'é'.repeat(340) + '.svg',
+      ...svgFiles,
+    ].reverse();
     const bypass = resolveAssetWorkerBypass(
       facts({
         serverPatterns: [],
@@ -255,7 +260,7 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
     );
     expect(bypass?.runWorkerFirst).toEqual(['/__void', '/__void/*']);
     expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toEqual(
-      [...chunks, ...svgFiles.slice(0, 97)].map((file) => '/' + file),
+      [...chunks, 'assets/a%20space.svg', ...svgFiles.slice(0, 96)].map((file) => '/' + file),
     );
   });
 
