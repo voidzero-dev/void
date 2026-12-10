@@ -199,6 +199,39 @@ describe('hashed assets of another recent deployment', () => {
     expect(manifestReads).toEqual([{ key: 'manifest:new', cacheTtl: 60 }]);
   });
 
+  it('recovers only SDK-marked Worker-first misses and checks the Worker on every request', async () => {
+    let genuine = true;
+    const { env, workerFetch } = createEnv({
+      routing: {
+        ...workerRouting('new'),
+        type: 'void',
+        ssr: true,
+        assetConfig: { run_worker_first: ['/**'] },
+      },
+      workerResponse: () =>
+        new Response('missing', {
+          status: 404,
+          headers: genuine
+            ? {
+                'X-Void-Asset-Miss': '1',
+                'X-App-Header': 'kept',
+                'CDN-Cache-Control': 'public, max-age=600',
+              }
+            : {},
+        }),
+    });
+    const recovered = await get(env, OLD_ASSET);
+    expect(await recovered.text()).toBe('old asset');
+    expect(recovered.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(recovered.headers.get('X-App-Header')).toBe('kept');
+    expect(recovered.headers.get('CDN-Cache-Control')).toBeNull();
+    expect(recovered.headers.get('X-Void-Asset-Miss')).toBeNull();
+    genuine = false;
+    expect((await get(env, OLD_ASSET)).status).toBe(404);
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+    expect(edgeCacheStore.size).toBe(0);
+  });
+
   it('recovers a credentialed request, which skips the shared cache', async () => {
     const worker = createEnv({ routing: workerRouting('new') });
     const fromWorker = await get(worker.env, OLD_ASSET, { Cookie: 'session=1' });

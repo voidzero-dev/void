@@ -1014,6 +1014,7 @@ const dispatcher = {
       }
       const res = new Response(response.body, response);
       res.headers.delete('X-Void-No-Match');
+      res.headers.delete('X-Void-Asset-Miss');
       // Cache API and upstream responses have immutable headers. Strip the
       // internal cache marker only from this writable client response.
       res.headers.delete(SHARED_CACHE_POLICY_HEADER);
@@ -1084,7 +1085,6 @@ const dispatcher = {
     // when an older deployment or an allowed request already populated them.
     const workerFirst = workerRunsBeforeAssets(routing, pathname);
     const hashedAssetRequest = Boolean(
-      !workerFirst &&
       routing.hashedAssetsPrefix &&
       request.method === 'GET' &&
       pathname.startsWith('/' + routing.hashedAssetsPrefix + '/'),
@@ -1958,10 +1958,48 @@ const dispatcher = {
       }
 
       // Requests the shared cache skips (credentials, Range) reach here.
-      if (hashedAssetRequest && !responseFailureKind && isHashedAssetMiss(response, pathname)) {
+      const recoverableMiss =
+        hashedAssetRequest &&
+        !responseFailureKind &&
+        (workerFirst
+          ? routing.type === 'void' &&
+            response.status === 404 &&
+            response.headers.get('X-Void-Asset-Miss') === '1'
+          : isHashedAssetMiss(response, pathname));
+      if (recoverableMiss) {
         const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
         if (recent) {
-          return meter(applyHeaderRules(recent, pathname, routing.headerRules));
+          const asset = applyHeaderRules(recent, pathname, routing.headerRules);
+          if (workerFirst) {
+            // Preserve middleware headers, including cookies, but describe the recovered bytes.
+            const headers = new Headers(response.headers);
+            for (const name of [
+              'Content-Type',
+              'Content-Encoding',
+              'Content-Length',
+              'Content-Range',
+              'Content-Disposition',
+              'Content-Digest',
+              'Repr-Digest',
+              'Digest',
+              'Content-MD5',
+              'ETag',
+              'Last-Modified',
+              'Transfer-Encoding',
+              'Accept-Ranges',
+            ]) {
+              headers.delete(name);
+            }
+            for (const [name, value] of asset.headers) {
+              headers.set(name, value);
+            }
+            headers.set('Cache-Control', 'private, no-store');
+            headers.delete('CDN-Cache-Control');
+            headers.delete('Cloudflare-CDN-Cache-Control');
+            headers.delete('Surrogate-Control');
+            return meter(new Response(asset.body, { status: asset.status, headers }));
+          }
+          return meter(asset);
         }
       }
 
