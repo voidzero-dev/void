@@ -33,23 +33,36 @@ void platform security policy public
 
 `probe` tells you which requirements your account meets and what you still need to configure. Monthly spending caps are off by default. When you enable a scan mode, the probe must pass. Void checks again daily. If a later check fails, the administrator UI shows a banner and scans pause until the account is ready again.
 
-| Mode                 | Scans                                                           |
-| -------------------- | --------------------------------------------------------------- |
-| Off (default)        | Nothing                                                         |
-| Public projects only | Projects that are public, or that have no Zero Trust protection |
-| All projects         | Every project                                                   |
+| Mode                   | Scans                                                           |
+| ---------------------- | --------------------------------------------------------------- |
+| Off (default)          | Nothing                                                         |
+| Public projects only   | Projects that are public, or that have no Zero Trust protection |
+| All projects           | Every project                                                   |
+| Selected projects only | Only projects whose rule is `always`                            |
 
 The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
-| Rule              | Scans                                                                   |
-| ----------------- | ----------------------------------------------------------------------- |
-| inherit (default) | What the scan mode says                                                 |
-| always            | Every deploy, also while Zero Trust protects the project                |
-| never             | Nothing, except the scan before the project goes public when that is on |
+| Rule              | Scans                                                                                                             |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| inherit (default) | What the scan mode says                                                                                           |
+| always            | Every deploy, also while Zero Trust protects the project. Under Selected projects only, the only projects scanned |
+| never             | Nothing, except the scan before the project goes public when that is on                                           |
 
 A project's rule has no effect while the mode is Off. Its project page and `void project security status` say why the project is or is not scanned. Platform administrators can manage all of this from **Security** in the administrator UI.
+
+### Scan a few chosen projects
+
+To scan only the projects you pick, give each one the `always` rule, then set the mode to Selected projects only:
+
+```sh
+void platform security policy --project <project-id> always
+void platform security policy selected --plan
+void platform security policy selected
+```
+
+New projects start as `inherit`, so they are not scanned under this mode until you give them the `always` rule. Sweeps and backfills also reach only these projects. When [scan before a project goes public](#scan-before-public) is on, it still scans any project that asks to go public, whatever its rule.
 
 ## What is scanned
 
@@ -108,6 +121,8 @@ Void tests the key before saving it encrypted. Calls still go through AI Gateway
 
 ## Findings
 
+The administrator dashboard lists findings across projects. To read a finding and its discussion or record a resolution as a platform administrator, use `void platform security show` or `void platform security resolve`. See [Findings and scans](/reference/cli/platform-security#findings-scans) for the arguments.
+
 Resolve a finding as fixed, false positive, or accepted risk, with a comment of up to 4,000 characters. Subsequent scans can confirm or reopen findings. Project owners, project admins, and platform admins can close a finding after reviewing it.
 
 An **urgent** finding is open, confirmed, and rated critical or high.
@@ -148,6 +163,8 @@ Export findings as SARIF with `void project security list --format sarif` (or `v
 After a failed scan, the next scan includes the unreviewed changes.
 
 ## Scan live apps again {#scan-live-apps}
+
+A deployment can go live even if Void fails to schedule its scan. If an eligible live deployment is missing from **Scans**, use a rescan or backfill below.
 
 These scans review more than a deploy scan. Each costs money and counts toward the [spending caps](#spending-caps):
 
@@ -227,7 +244,7 @@ With [project Zero Trust](./zero-trust.md) on, you can hold a project's change f
 void platform security public-gate on
 ```
 
-The gate needs a scan mode of Public or All, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
+The gate needs a scan mode of Public, All or Selected, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
 
 When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working.
 

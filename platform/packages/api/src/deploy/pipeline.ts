@@ -1051,6 +1051,7 @@ export async function runDeploymentPipeline(input: {
         // Worker deploy. Persist a protected intent before it so no reaper can
         // terminalize a request whose queue/routing cutover may have landed.
         await publishWorkerDeployment({
+          previousActiveDeploymentId: originalActiveDeploymentId,
           get currentStep() {
             return currentStep;
           },

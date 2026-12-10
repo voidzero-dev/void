@@ -642,7 +642,7 @@ function formatCloudflareActivationFailure(
         if (result.beforeActivation || result.rollback === 'not-needed') {
           return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}.${stagingCleanup} Inspect \`void project status\` before retrying.${diagnostic}`;
         }
-        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.`;
+        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.${diagnostic}`;
       }
       return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.`;
     case 'deployment-changed':

@@ -78,7 +78,7 @@ export type RoutingRuntime = {
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
 
-type NotFoundOrigin = 'miss' | 'guard' | 'endpoint';
+type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -291,7 +291,7 @@ export function createRoutingRuntime(
           markOrigin(c, response, 'endpoint');
         }
       } else {
-        markOrigin(c, response, 'miss');
+        markOrigin(c, response, 'rewritten-miss');
       }
     }
     return response;
@@ -432,13 +432,22 @@ export function createRoutingRuntime(
     protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
+      if (options.managedDispatch && c.req.method === 'GET' && /\/[^/]+\.[^/]+$/.test(c.req.path)) {
+        // Only the router's final miss may be replaced by a retained asset in dispatch.
+        // Explicit notFound(), directory denials and middleware replacements keep their responses.
+        if (origin === 'miss' && !c.isRewritten()) {
+          c.header('X-Void-Asset-Miss', '1');
+        } else if (c.res.headers.has('X-Void-Asset-Miss')) {
+          c.header('X-Void-Asset-Miss', undefined);
+        }
+      }
       if (origin === 'guard') {
         // Hono's final HEAD copy retains this request object.
         directoryDenials.add(c.req.raw);
         intentionalNotFoundRequests.add(c.req.raw);
         c.header('X-Void-No-Match', undefined);
       }
-      if (trackAssetMisses && origin !== 'miss') {
+      if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
         intentionalNotFoundRequests.add(c.req.raw);
       }
     }

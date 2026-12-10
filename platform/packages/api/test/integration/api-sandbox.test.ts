@@ -346,7 +346,8 @@ describe('per-deploy sandbox integration', () => {
   // Retention eviction
   // ----------------------------------------------------------------------
   it('retention eviction: oldest sandbox deploy has its user worker, container app, AND R2 bundle deleted when retention limit is exceeded', async () => {
-    // Free plan: retainedDeployments=1 — second deploy evicts the first.
+    // Free plan: retainedDeployments=1. The second deploy keeps the first while
+    // routing propagates; the third evicts it.
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'sb-evict');
     const cf = mockCfApi();
@@ -374,11 +375,15 @@ describe('per-deploy sandbox integration', () => {
     ).toBe(true);
     expect((await listR2Keys(`worker-bundles/${project.id}/${v1Id}/`)).length).toBeGreaterThan(0);
 
-    // Deploy v2 — retention sweep should evict v1.
     const res2 = await deploy(project.id, user.jwt);
     expect(res2.status).toBe(200);
-    const done2 = getDoneEvent(await readAllEvents(res2));
-    expect(done2).toBeDefined();
+    expect(getDoneEvent(await readAllEvents(res2))).toBeDefined();
+    expect(cf.state.hostScripts.has(v1WorkerName)).toBe(true);
+
+    // Deploy v3 — retention sweep should evict v1.
+    const res3 = await deploy(project.id, user.jwt);
+    expect(res3.status).toBe(200);
+    expect(getDoneEvent(await readAllEvents(res3))).toBeDefined();
 
     // v1's user worker is gone.
     expect(cf.state.hostScripts.has(v1WorkerName)).toBe(false);

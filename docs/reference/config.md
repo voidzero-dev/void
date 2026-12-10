@@ -303,7 +303,7 @@ Deploy target runtime. Defaults to `"cloudflare"`.
 | `"deno"`       | Deno, using `Deno.serve()`                                                                             |
 | `"workerd"`    | Standalone [workerd](../integrations/workerd.md), on your own machine or in a container (experimental) |
 
-The `"node"`, `"bun"`, and `"deno"` targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with one of these targets produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
+The `"node"`, `"bun"`, and `"deno"` targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/flags`, `void/env`). Importing any of these with one of these targets produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
 
 WebSocket route files (`*.ws.ts`) require the `"cloudflare"` or `"workerd"` target. The browser client can use `connect()` from `void/ws` with any server target.
 

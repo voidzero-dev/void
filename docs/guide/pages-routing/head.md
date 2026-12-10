@@ -44,17 +44,19 @@ export const head = defineHead<Props>((c, props) => {
 
 Set site-wide head defaults in `void.config.ts`:
 
-```json
-{
-  "head": {
-    "titleTemplate": "%s | My Site",
-    "htmlAttrs": { "lang": "en" },
-    "meta": [
-      { "charset": "utf-8" },
-      { "name": "viewport", "content": "width=device-width, initial-scale=1" }
-    ]
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  head: {
+    titleTemplate: '%s | My Site',
+    htmlAttrs: { lang: 'en' },
+    meta: [
+      { charset: 'utf-8' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+    ],
+  },
+});
 ```
 
 `titleTemplate` wraps the page title. `%s` is replaced with whatever `head()` returns as `title`. A page returning `{ title: "About" }` with the template above produces `<title>About | My Site</title>`.

@@ -20,16 +20,17 @@ const commands: Array<Omit<OperatorCommand, 'group'>> = [
   },
   {
     action: 'policy',
-    description: 'Set the scan mode (disabled, public or all), or one project’s own scan rule',
+    description:
+      'Set the scan mode (disabled, public, all or selected), or one project’s own scan rule',
     path: '/security/policy',
     positional: ['mode'],
     usage: [
-      'void platform security policy <disabled|public|all> [options]',
+      'void platform security policy <disabled|public|all|selected> [options]',
       'void platform security policy --project <project-id> <inherit|always|never> [options]',
     ],
     values: {
       project:
-        'Project id whose own rule to set: inherit follows the mode, always scans it, never skips it',
+        'Project id whose own rule to set: inherit follows the mode, always scans it (and selects it under selected), never skips it',
     },
     method: 'POST',
   },
@@ -268,7 +269,7 @@ export const securityOperatorCommands: Array<OperatorCommand> = commands.map((co
   ...command,
 }));
 
-const MODES = new Set(['disabled', 'public', 'all']);
+const MODES = new Set(['disabled', 'public', 'all', 'selected']);
 /** One project's own scan rule (M34). */
 const OVERRIDES = new Set(['inherit', 'always', 'never']);
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'informational'];
@@ -431,7 +432,9 @@ export function applySecurityArgs(
         );
       }
       if (!MODES.has(mode)) {
-        throw new Error('platform: Usage: void platform security policy <disabled|public|all>.');
+        throw new Error(
+          'platform: Usage: void platform security policy <disabled|public|all|selected>.',
+        );
       }
       parsed.body = { mode };
       return;

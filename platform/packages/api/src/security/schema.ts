@@ -70,11 +70,12 @@ export const SECURITY_ENGINES = [
   'codex_sdk',
 ] as const satisfies ReadonlyArray<SecurityEngine>;
 
-/** The policy modes from `SECURITY_MODES`; the migration test checks the two lists match. */
+/** The policy modes from `SECURITY_MODES`; a unit test checks the two lists match. */
 export const SECURITY_POLICY_MODES = [
   'disabled',
   'public',
   'all',
+  'selected',
 ] as const satisfies ReadonlyArray<SecurityMode>;
 
 export const SECURITY_SEVERITIES = ['critical', 'high', 'medium', 'low', 'informational'] as const;

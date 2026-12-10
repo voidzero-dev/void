@@ -7,10 +7,12 @@ outline: deep
 
 Set `output: "static"` in `void.config.ts` to prerender all pages at build time:
 
-```json
-{
-  "output": "static"
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  output: 'static',
+});
 ```
 
 When `output` is `"static"`:

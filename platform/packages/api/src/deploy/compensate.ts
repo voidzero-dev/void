@@ -43,6 +43,7 @@ import { clearIsrCache } from './cache.ts';
 import { PROJECT_DELETING_ERROR_MESSAGE, SUPERSEDED_BUILD_ERROR_MESSAGE } from './guards.ts';
 import {
   cutoverIntentKey,
+  publishRecentAssetDeployments,
   cutoverReadyKey,
   cutoverCompensatedKey,
   parseCutoverMarker,
@@ -165,7 +166,14 @@ export async function recoverFailedDeployment(input: {
   // `done`, like the publish paths, so the copy never delays the result. When the
   // go-live transaction committed, it already wrote the row and this gets it back
   // still `pending_input`; otherwise this short transaction is risk R8.
-  const finishLiveSecurityScan = async (): Promise<void> => {
+  const finishRecoveredDeployment = async (): Promise<void> => {
+    await publishRecentAssetDeployments(
+      context.get('db'),
+      context.env,
+      projectId,
+      deployment.id,
+      project.active_deployment_id,
+    );
     const securityScan = await enqueueSecurityScanForLiveDeployment(
       context.get('db'),
       context.env,
@@ -475,7 +483,7 @@ export async function recoverFailedDeployment(input: {
         // Stale markers are harmless once PostgreSQL is live.
       });
       emitSlugDone();
-      await finishLiveSecurityScan();
+      await finishRecoveredDeployment();
     } else {
       emit({ event: 'error', message: msg, step: currentStep });
     }
@@ -502,7 +510,7 @@ export async function recoverFailedDeployment(input: {
     await setActiveDeployment(context.get('db'), projectId, deployment.id).catch(() => {});
     await markDeploymentRetained(context.get('db'), deployment.id, true).catch(() => {});
     emitSlugDone();
-    await finishLiveSecurityScan();
+    await finishRecoveredDeployment();
   } else {
     const latest = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =

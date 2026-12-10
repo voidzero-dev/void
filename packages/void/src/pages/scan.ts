@@ -636,7 +636,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
     }
     if (!resolveNamedLayout(name, page.componentId, namedLayouts, page.componentPath)) {
       throw new Error(
-        `pages: Page '${page.componentPath}' specifies layout '${page.layout}', but _layouts/${name}.vue was not found in any ancestor directory.`,
+        `pages: Page '${page.componentPath}' specifies layout '${page.layout}', but no matching '_layouts/${name}' component was found in the page's directory or its ancestors.`,
       );
     }
   }

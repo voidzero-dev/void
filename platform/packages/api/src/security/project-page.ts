@@ -22,7 +22,10 @@ import {
   securityFindingTimelines,
 } from './project-findings.ts';
 import type { SecurityFindingEventView, SecurityFindingView } from './project-findings.ts';
-import { SECURITY_PROJECT_POLICY_SKIP_REASON } from './project-policy.ts';
+import {
+  SECURITY_NOT_SELECTED_SKIP_REASON,
+  SECURITY_PROJECT_POLICY_SKIP_REASON,
+} from './project-policy.ts';
 import { readSecurityProjectModelChoices } from './project-settings.ts';
 import type { SecurityModelChoices } from './project-settings.ts';
 import { listSecurityScans, projectSecurityStatus, securityDetailLevel } from './project-view.ts';
@@ -467,6 +470,9 @@ export function scanStatusCopy(data: SecurityPageData): string | null {
       }
       if (reason === SECURITY_PROJECT_POLICY_SKIP_REASON) {
         return 'Not scanned: a platform admin turned scans off for this project.';
+      }
+      if (reason === SECURITY_NOT_SELECTED_SKIP_REASON) {
+        return 'Not scanned: the platform scans selected projects only.';
       }
       return `Not scanned (${reason}).`;
     default:

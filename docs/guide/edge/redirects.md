@@ -7,15 +7,17 @@ outline: deep
 
 Define URL redirects in [`void.config.ts`](../../reference/config) using the `routing.redirects` field. Keys are source URL patterns, values are destination strings or objects with an explicit status.
 
-```json
-{
-  "routing": {
-    "redirects": {
-      "/old": "/new",
-      "/blog/*": { "to": "/posts/:splat", "status": 301 }
-    }
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    redirects: {
+      '/old': '/new',
+      '/blog/*': { to: '/posts/:splat', status: 301 },
+    },
+  },
+});
 ```
 
 ## Rules
@@ -32,15 +34,17 @@ Define URL redirects in [`void.config.ts`](../../reference/config) using the `ro
 
 Prefix a source with `https://host` to redirect only requests to that domain:
 
-```json
-{
-  "routing": {
-    "redirects": {
-      "https://www.example.com/*": "https://example.com/:splat",
-      "https://old-marketing.com/*": "https://example.com/:splat"
-    }
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    redirects: {
+      'https://www.example.com/*': 'https://example.com/:splat',
+      'https://old-marketing.com/*': 'https://example.com/:splat',
+    },
+  },
+});
 ```
 
 The `_redirects` file accepts the same syntax:

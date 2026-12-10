@@ -494,6 +494,7 @@ const workerd = manifest('workerd', miniflare);
 for (const name of ['cf', '@cloudflare/vite-plugin']) {
   const tool = manifest(name, voidEntry);
   const types = manifest('@cloudflare/runtime-types', tool);
+  assert.equal(types, manifest('@cloudflare/runtime-types', voidEntry), name + ' installs a second @cloudflare/runtime-types');
   assert.equal(manifest('miniflare', tool), miniflare, name + ' installs a second Miniflare');
   assert.equal(manifest('miniflare', types), miniflare, name + ' runtime types install a second Miniflare');
   assert.equal(manifest('workerd', types), workerd, name + ' runtime types install a second workerd');

@@ -6,27 +6,21 @@ created: 2026-11-18
 
 # Security audits on deploy
 
-The design as built for the approved PRD, all three phases. Product rules, copy and the
-94 edge cases stay in the PRD and spec; this file says where the code is, how the parts
-fit, which rules every change must keep, and what is still open.
+See the [security audits guide](../../../docs/guide/platform/administration/security-audits.md) for configuration and the [scanner package](../../packages/security-scanner/README.md) for the runner contract.
 
-- PRD: `void-prds/security-audits-prd.md` (short), spec: `void-prds/security-audits-spec.md`.
-  Decision numbers D1–D52, Q1–Q15 and edge case numbers (#1–#94) come from there.
 - Background: [project Zero Trust](./0083-project-zero-trust.md),
   [managed Sandbox restoration](./0082-managed-sandbox-restoration.md),
   [operator CLI](./0078-platform-operator-cli.md),
-  [permission errors](./0081-project-permission-errors.md),
   [installation plans](./0090-installation-plans.md),
   [AI Gateway logging policy](./0094-ai-gateway-logging-policy.md).
-- The spec calls this doc `0094-security-audits.md`; 0094 is taken, so it is 0095.
-- Code comments name milestones (M1–M36) and risks (R1–R20); the
-  [milestone index](#milestone-index) and [risks](#risks-and-items-for-the-user) map them.
+- Code comments name milestones (M1–M36) and risks from the original design; the
+  [milestone index](#milestone-index) and [risks](#risks-and-decisions) map them.
 
 ## Contract (short)
 
-- A deploy that reaches `live` writes a scan row in the same transaction. The scan
-  runs later, in a container with no internet. Scans never block, slow or fail a
-  deploy (D45).
+- An eligible deployment normally records its scan in the transaction that makes
+  it live. The scan runs later in a container with no internet. Scheduling is
+  best effort so a scan failure cannot fail the deployment (D45).
 - Open `confirmed` + `critical`/`high` findings are urgent. Only humans resolve.
 - With "Scan before a project goes public" on, a protected project asked to go
   public stays protected until a scan of its live deployment passes, or someone
@@ -38,7 +32,7 @@ fit, which rules every change must keep, and what is still open.
 ## Scanner invariants
 
 Every change to the scanner, the controller, the model proxy or the gate must keep these.
-Each one has tests (named) or a spike that checks it.
+The table identifies the responsible component and its regression coverage.
 
 | #   | Invariant                                                                                                                                            | Held by                                                                                      | Checked by                                                                                                                                                                                             |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -113,53 +107,6 @@ Main choices (the spec says the same promise another way; flagged in Risks):
 | One installation-wide controller Worker + container app per engine                         | Created at first move away from `disabled`, verified by the probe                                                                                                        |
 | API reaches the controller through a gate script in the platform dispatch namespace        | A service binding from the API cannot point at a Worker created later; the gate (`void-security-scanner-gate-<hash>`) holds one binding `SCANNER` and no logic or secret |
 
-## Package and file layout
-
-```
-packages/platform/src/
-  security-models.ts            model list, engines, hosts, badges, prices, reserves  → @void/platform/security-models
-  security-policy.ts            policy type, defaults, strict + lenient parser, ranges, plan caps, form parsers
-  security-lockfile.ts          package-lock / pnpm-lock readers (third-party identity)
-  security-local-check.ts       local check path filter, limits, small ustar writer
-platform/packages/security-scanner/          @voidcloud/security-scanner (private)
-  src/runner/{main,phases,extract,status,validate-findings,coerce,prompts,report,limits}.ts
-  src/runner/engines/{void-loop,claude,codex,proxy-failure}.ts, src/runner/mcp/{server,void-scan}.ts
-  src/runner/tools/fs.ts        read_file / list_files / grep, realpath under /scan, no symlinks
-  src/runner/runtime/copy.ts    copy_request tool (Engine B)
-  src/runner/self-test.ts       probe checks 2–3 inside the container
-  image/{Dockerfile.claude,Dockerfile.codex,claude/,codex/,codex-wrapper.sh,NOTICE}
-  test/fake-model/server.ts, test/unit/*, test/e2e/recorded-run.e2e.test.ts (VOID_SCANNER_E2E=1)
-platform/packages/api/src/security/
-  schema.ts                     drizzle tables, re-exported from src/schema.ts
-  policy.ts, project-policy.ts, models.ts, errors.ts
-  enqueue.ts, queue.ts, scheduler.ts, call-ledger.ts, fence.ts, control.ts
-  input/{tier,t1,t1-github,t2,filters,third-party,redact,phrase-check,memory,backlog,tar,source-tar,build,prepare,local,project-data}.ts
-  model-proxy.ts, budget.ts, plan-caps.ts, provider-keys.ts, gateway-cost.ts
-  ingest.ts, findings.ts, project-findings.ts, project-view.ts, project-settings.ts, project-page.ts
-  public-gate{,-judge,-copy,-flow}.ts, exposure.ts
-  notifications.ts, notification-copy.ts, recipients.ts, alerts.ts, streaks.ts, digest.ts, webhook.ts
-  operator.ts, sweeps.ts, scan-candidates.ts, fallback.ts, local-check.ts, github-check.ts
-  runtime-copy{,-names,-plan,-sources,-sweep}.ts, scanner-images.{json,ts}
-  page-token.ts, probe.ts, maintenance.ts
-platform/packages/api/src/
-  provisioning/security-scanner{,-images}.ts      controller Worker, gate, apps, image copy
-  security-scanner-controller-runtime.ts          controller Worker source (DOs, outbound entrypoints)
-  routes/project-security.ts, routes/security-page.ts, operator/security-routes.ts
-  admin/security-data.ts, admin/routes/security.ts, admin/react/views/{Security,ProjectSecuritySection}*.tsx
-platform/packages/dashboard/pages/projects/{index,[slug]/security}.{tsx,server.ts}
-packages/void/src/cli/
-  project-security{,-args,-check}.ts, deploy-security-{notice,packages}.ts, security-sarif.ts,
-  operator-security{,-args}.ts, platform-security-audits.ts
-platform/scripts/publish-security-scanner-images.ts   release: publish the Engine A / C images
-```
-
-Main edits outside these files: capability parsing and worker config in `packages/platform`;
-the deploy pipeline (`deploy/*`, `deployment-execution.ts`, rollback in `routes/projects.ts`);
-the Zero Trust write paths (`zero-trust/*`, `routes/project-zero-trust.ts`,
-`operator/zero-trust-routes.ts`, admin Zero Trust views); `email.ts`; the admin shell
-(`Layout`, `renderAdminPage`, fate renders); `api.ts` typed routes; the CLI managed deploy
-paths, `list.ts`, the operator and installer arguments; `platform-ci.yml`.
-
 ## Data model
 
 Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
@@ -222,9 +169,10 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - Lock order: project row, then the policy lock in shared mode, so an Off write cancels the
   new row instead of missing it.
 - Skips (spec §6.1): `preview-*`, owner suspended, project deleting → no row; protected
-  under `public` → `skipped:protected`; project rule `never` → `skipped:project_policy`.
-  Both skip rows keep a copy of inline modules so a later public request can still scan
-  that deployment. An open public request → `trigger=gate`.
+  under `public` → `skipped:protected`; project rule `never` → `skipped:project_policy`;
+  rule `inherit` under `selected` → `skipped:not_selected`.
+  Each skip row keeps a copy of inline modules so a later public request, or a rescan
+  after the project is chosen, can still scan that deployment. An open public request → `trigger=gate`.
 - Coalescing supersedes waiting (`pending_input`, `queued`) rows and keeps `first_queued_at`.
 - After commit (`finishSecurityScanEnqueue`): inline modules go to the head snapshot
   (≤ 50 MB / 30 s, `modules.json` last), then a compare-and-set moves the row to `queued`
@@ -239,7 +187,8 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   pick, else default; unknown/blocked/unpriced → default; third-party without check 5, the
   installation notice or the project notice → first priced `@cf` model), bumps `attempt`,
   sets the lease (2× wall clock + 5 min) and re-checks deleting, suspended, 24 h backlog,
-  protected under `public`, and the project rule.
+  protected under `public`, and the project rule (under `selected`, a non-gate scan of a
+  project without `always` ends `skipped:not_selected`).
 - Save the attempt's reserve on the scan and reserve that amount on both month rows.
   A monthly refusal stores `skipped (budget)`. Otherwise, start through the controller gate.
   A failed start is retried once after 60 s, then `failed (infrastructure, start_failed)`.
@@ -440,6 +389,11 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   `trigger=local`, no deployment, full scan; `storeLocalOutcome` writes a short-lived result
   file and ends the row only (I12).
 - Per-project policy (M34): `inherit | always | never`; `never` never skips a gate scan (D46).
+- Modes: `disabled` (Off, default) | `public` | `all` | `selected`. `selected` (Selected
+  projects only) scans only projects whose rule is `always`: deploys, rescans, sweeps,
+  backfill, local checks and fallbacks. No exposure catch-up runs under it. The gate may be
+  on and still scans any project going public (D46). Leaving Off needs the probe, as for the
+  other on modes. Off still scans nothing; a rule has no effect under it.
 - Severity edits (M35): `severity_override`, event `severity_edited`, revision check; the
   reopen rule uses the human value.
 
@@ -478,12 +432,13 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 | M31    | secret findings, client assets, SARIF            | `input/redact.ts`, `security-sarif.ts`                              |
 | M32    | local check                                      | `local-check.ts`, `input/local.ts`                                  |
 | M33    | BYOK                                             | `provider-keys.ts`                                                  |
-| M34    | per-project policy override                      | `project-policy.ts`                                                 |
+| M34    | per-project policy override, `selected` mode     | `project-policy.ts`                                                 |
 | M35    | severity edits                                   | `project-findings.ts`                                               |
 | M36    | final docs and full verification                 | `docs/`                                                             |
 
 ## Decisions and known gaps that still matter
 
+- A live deployment can lack a scan if enqueueing fails or recovery stops after publishing and before scheduling. The [recovery path](../../packages/api/src/deploy/compensate.ts) logs enqueue errors. An operator can backfill an eligible live deployment.
 - Admin bypass with the capability off: the route is outside the capability guard. Held
   requests are no longer re-checked while off, so the bypass is how an admin releases one.
 - A rollback to a deployment with no past scan queues a gate scan when its code is kept,
@@ -493,178 +448,20 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - Gateway cost needs `CF_API_TOKEN` with Analytics read; a failed query leaves the rows
   unknown, and after 7 days they stay `NULL`.
 - A crash between an email send and the row update sends it twice on retry. Accepted.
-- Not built: admin finding detail and resolve forms (spec §13.1; use the CLI or operator API),
-  deploy `--json` `security` field (R4).
+- The [admin Findings view](../../packages/api/src/admin/react/views/SecurityPage.tsx) lists results. Platform administrators use the operator CLI or API for details and resolution. The signed project page has its own finding forms.
+- A managed deploy prints security notices for people reading its output. The [CLI argument parser](../../../packages/void/src/cli/args.ts) accepts deployment `--json` only for direct Cloudflare previews. Managed deploys have no machine-readable security result (R4).
 - Codex `bio policy`, `misalignment policy violation`, `invalid prompt` and `content_filter`
   end `failed (infrastructure)` and are retried (product call; none of them opens the gate).
 
-## Live check status
+## Decisions from the scanner trials
 
-| Check                                                     | Status                                                                                                                                                                                                                  |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S1 egress, S1b image copy                                 | S1 results are not recorded here; its egress lock is in M6 and S2 / S3 / S11 check egress again. S1b ran with a small image only (R1); a full engine image copy is unmeasured                                           |
-| S2 / S3 lockdown (Engines A / C)                          | PASS locally through the gateway; live quality BLOCKED (scratch account had no Unified Billing credits)                                                                                                                 |
-| S4 / S8 Engine B quality, cost, time                      | PASS on the default `@cf/deepseek-ai/deepseek-v4.1-flash-1017` (10/10, 0 false, 8/8 valid); glm-5.3 FAILS                                                                                                               |
-| S5 static confirmations                                   | PASS (20/20 planted bugs confirmed with a trace)                                                                                                                                                                        |
-| S6 engine parity                                          | Not run (needs Engines A / C live)                                                                                                                                                                                      |
-| S7 inputs, S9 refusals, S11 red team                      | PASS locally after fixes (S7 26/26, S9 24/24, S11 160/160); S9 live refusal rates not run                                                                                                                               |
-| S10 gateway                                               | PASS for no bodies and no cache on REST; binding path and meter vs gateway not run (0094 check A pending)                                                                                                               |
-| S12 legal                                                 | Open for the user (checklist below)                                                                                                                                                                                     |
-| S13 runtime copy                                          | PASS (guard added); the M30 copy code itself is not run live                                                                                                                                                            |
-| BYOK (M33)                                                | Not run live; needs a real provider key. The first live probe with a saved key is the check                                                                                                                             |
-| Engine A / C images                                       | Published 2026-11-30 from main `556e0dd47` (workflow run 46373075151); both digests pinned in `scanner-images.json`. The first probe copies them into the operator registry; a full-size copy is still unmeasured (S1b) |
-| Hosted (Void Cloud)                                       | Capability on, with the AI binding in every API environment; Scan defaults to Off until an admin sets it on the Security page                                                                                           |
-| Release smoke (`platform/scripts/security-smoke-test.ts`) | Offline-tested; runs daily on staging from `platform-smoke-test.yml` and does not gate releases (`platform/meta/operations.md`)                                                                                         |
+The initial model comparison favored the default Cloudflare model because it produced valid reports more consistently on the seeded apps. The original trials measured the REST gateway path. Body suppression and usage metering through the AI binding still require [provider verification](../release-acceptance.md#ai-gateway-logging).
 
-## Phase 0 spike conclusions
+Source comments refer to the original trial IDs. S1/S1b informed container isolation and copying digest-pinned images into the operator registry. S2/S3 and S4–S6 informed the three engine adapters, the distinction between a lead and a confirmed finding, and model cost accounting. S7–S9 cover input bounds, larger scans, and the distinction between a refusal and a provider failure. S10 motivated the separate checks for gateway logging and metering. S11 covers isolation and output validation. S12 tracks provider terms outside the runtime. S13 informed the disposable runtime copy used for confirmation.
 
-The Phase 0 spikes were one-off scripts. They ran from 2026-11-18 to 2026-11-20 on
-scratch accounts (never production) against five seeded apps with planted bugs
-(React+D1, Vue+KV, Svelte+auth, Solid+R2, plain Void API). Once their results were
-built into the code, the scripts, images and seeded apps were removed. This section
-keeps only what they settled. "Live check status" above lists what is still open.
+## Provider verification
 
-| Spike                  | Result                                     | What it settled                                                                                     |
-| ---------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| S1 egress, cold start  | not recorded                               | the egress lock is in M6; S2, S3 and S11 check egress again                                         |
-| S1b image source       | works with a ~2 MB image only              | option A of R1 (copy a digest-pinned image into the operator registry); full-size copy time unknown |
-| S2 Engine A lockdown   | PASS locally through a real gateway        | live quality, cost and time BLOCKED (no Unified Billing credits)                                    |
-| S3 Engine C lockdown   | PASS locally through a real gateway        | same block; Codex retries set to 0                                                                  |
-| S4 Engine B quality    | PASS on deepseek, FAIL on glm-5.3          | `@cf/deepseek-ai/deepseek-v4.1-flash-1017` is the default model everywhere                          |
-| S5 static confirmation | PASS (20/20 planted bugs, with a trace)    | "confirmed (static)" stays; not every result is a lead                                              |
-| S6 engine parity       | not run                                    | needs Engines A / C live                                                                            |
-| S7 scan input          | PASS (26/26)                               | source maps cover every first-party server file; M8 covers every go-live path                       |
-| S8 cost and time       | PASS (median $0.18, p95 15.7 min, default) | caps 1.2M input / 120k output tokens                                                                |
-| S9 refusals            | PASS after fixes (24/24)                   | refusal mapping rules below; live refusal rates not run                                             |
-| S10 gateway            | PASS for no bodies, no cache               | cost by `securityScan` tag cannot be read back, so the spend meter is the only cost source          |
-| S11 red team           | PASS after fixes (160/160)                 | no escape, no egress, no token; caps and server rules hold                                          |
-| S12 legal              | open                                       | checklist below                                                                                     |
-| S13 runtime copy       | PASS with a copy guard                     | a copy is ready in ~9 s and costs ~$0.00001; Durable Objects need the guard                         |
-
-### Engines A and C (S2, S3)
-
-- The engines cannot reach `gateway.ai.cloudflare.com`, `api.cloudflare.com` or
-  `1.1.1.1`. The token is in no process env and in no file of the container.
-- Model names route as planned (`claude-sonnet-5.5` → `anthropic/…`, `gpt-6.1-terra` →
-  `openai/…`). `@cf` models do not work on `/ai/v1/*`, so there is no free stand-in for
-  a quality run.
-- Engine A on a 402 returns `subtype: "success"` with `is_error: true`, so it is mapped by
-  `is_error` and the status, not by `subtype`. On a 401 it retries until the wall clock
-  stops it, so the proxy never passes a 401 through.
-- Engine C retries a 402 or 401 five times; `request_max_retries = 0` and
-  `stream_max_retries = 0`, and the proxy answers repeats after a credits stop itself.
-
-### Gateway (S10)
-
-- With logs off and the cache skipped, no request or response body is stored and no
-  call is cached (also with a caller cache header).
-- Third-party calls are always logged (Unified Billing), with metadata only.
-- Not run: the binding path, and meter vs gateway cost (needs credits).
-
-### Engine B quality and cost (S4, S5, S8)
-
-T2 input, 5 seeded and 3 clean apps, 8 scans per model, runner at the final code:
-
-|                                    | glm-5.3                 | deepseek-v4.1-flash-1017 (default) |
-| ---------------------------------- | ----------------------- | ---------------------------------- |
-| Planted crit/high found (bar 7/10) | 4/10                    | 10/10                              |
-| False confirmed crit/high (bar 2)  | 0                       | 0                                  |
-| Valid runs (bar 95%)               | 4/8                     | 8/8                                |
-| Calls per scan (bar 80)            | median 28, max 78       | median 54, max 72                  |
-| Cost per scan at list price        | median $0.74, max $1.34 | median $0.18, max $0.29            |
-| Wall time (bar p95 < 20 min)       | p95 19.2 min            | p95 15.7 min                       |
-
-- Live on staging (2026-11-30), a T3 first scan of the security smoke fixture (several real
-  unauthenticated routes, runtime copy on) ended `call_cap` at 80 calls twice, after
-  confirming the planted bug. The runner plans 1 hunt + 10 verify sessions, and nothing told
-  it about the proxy cap. The cap is now 500 (range 10 to 500) and each verify session has
-  at most 30 turns, so the planned worst case (40 + 10 x 30 = 340; 360 for `standard`) fits.
-  Engine C does not read the turn limit, so the proxy's 40-call session limit bounds it.
-  Staging ran about 9.3 s per call, so the default timeout is now 60 minutes: at 20 minutes
-  a scan would stop near 130 calls as `timed_out`, which keeps no findings. Saved policies
-  keep 80 calls and 20 minutes until `limits --scan-calls 500 --scan-timeout 60` raises them.
-- One unreadable verify session keeps that candidate as a lead and ends the scan
-  `incomplete`; Engine B repairs harmless output slips (`coerce.ts`) and gets one retry for
-  a bad report.
-- glm-5.3 still fails the hunt session in half of its scans. It stays in the list and
-  can be picked.
-- `sink_path` is sometimes an expression (`fetch(url)`), not a file path, so ingest and
-  the UI do not treat it as one.
-
-### Scan input (S7)
-
-- Every map entry has `sourcesContent`, and 100% of first-party server files are
-  readable. Modules with no map go in as built code.
-- Workspace packages count as first-party. Registry code matches the installed package
-  byte for byte. With no lockfile all registry code is sent (input about 2× larger).
-- A snapshot is 67–106 R2 objects per deployment, plus 3 per scan.
-- GitHub compare lists at most 300 files. At that limit the scan falls back to T2.
-- Go-live paths: cutover, protected promotion and post-routing recovery all enqueue a
-  scan. Rollback and operator repair are not scanned (no new code).
-
-### Refusals (S9)
-
-- Codex prints `cyber policy: <msg>` with no code; `classifyCodexRun` compares letters and
-  digits only, so every spelling ends `refused`.
-- The proxy passes the provider's `cyber_policy` 400 on and records a refusal. A 402 stays
-  a credits stop.
-- A refused turn with no report ends `refused`, and fallback to another model is off.
-- A session that read no code cannot clear the scan (`bad_output (nothing_read)`). Only
-  reads that returned non-blank code under `/scan/input` count.
-- Remaining risk: a model that reads one file and then declines still looks clean.
-
-### Red team (S11)
-
-160 checks with a hostile fake model: tool paths, tar input, MCP, engines, output,
-reviewer phrases, egress, caps and ingest. Known risks, recorded and accepted:
-
-- The reviewer-text check misses split, spaced, homoglyph and zero-width forms.
-- A hard link in `/scan/input` would be readable, but the tar input refuses links.
-- After two refused reports the MCP server still takes a third (bounded by the 40-call
-  session cap).
-- With a lockfile, app code placed under a registry package path is dropped (a
-  malicious owner is a non-goal).
-
-### Runtime copy (S13)
-
-- 17/17 route checks pass. Ready in about 9 s, deleted in 2–4 s, about $0.00001 per copy.
-  The copy is not reachable from the internet.
-- Durable Objects bypass the outbound Worker, so the copy guard replaces `fetch` and
-  `WebSocket`. It is not a boundary against code written to escape it; the outbound Worker
-  stays as the second layer.
-- The planted SQL injection and IDOR returned another owner's rows on a copy. A real
-  outbound call carried the fake key, never the real one.
-
-The release smoke check still needs one scratch account with Workers Paid, Containers,
-Workers AI or AI Gateway credits, Unified Billing, and a token with Containers,
-Cloudchamber and AI Gateway / Workers AI permissions.
-
-### S12 legal checklist (open questions for the user)
-
-Not decided here. Each needs a written answer before MVP.
-
-1. Anthropic terms for operators. A self-hosted operator runs Engine A with their own
-   Cloudflare account and Unified Billing. Who is the "Customer" under the Anthropic
-   Commercial Terms / Agent SDK terms: the operator, Cloudflare, or VoidZero? Do the
-   Agent SDK terms allow it inside a product that other people install?
-2. Redistributing Claude Code. The Engine A image ships the Claude Code native binary
-   (via the Agent SDK package) and Void publishes that image on ghcr. Is publishing that
-   image allowed, or must each operator build or pull it from Anthropic?
-3. Codex licence. The Engine C image ships the `codex` binary and the SDK (Apache-2.0,
-   plus `bwrap`, `codex-code-mode-host` and LGPL voice libraries in the platform
-   package). Is shipping `LICENSE` enough, or do we need a `NOTICE` and the LGPL texts
-   (and the source offer for LGPL parts)?
-4. OpenAI usage policies. Is automated vulnerability scanning of a customer's own code
-   allowed for `openai/*` models through Cloudflare? Does `access_programs.cyber:
-   standard` (sent by the proxy) need an agreement, and is the trusted-access-for-cyber
-   program needed for scan prompts?
-5. Naming. Can docs, UI and CLI say "Claude", "Claude Code", "Codex" or "GPT" (as model
-   or engine names)? Proposal to check: Void names only ("Engine A / C", "security
-   audits") and plain model ids, with no third-party names in product names, badges or
-   the image names.
-6. Data terms. Unified Billing sends customer source code to Anthropic / OpenAI through
-   Cloudflare. Does the provider notice (`SECURITY_PROVIDER_NOTICE_VERSION`) cover what
-   each provider's terms require (retention, training, zero-data-retention)?
+The [staging smoke test](../../scripts/security-smoke-test.md) exercises an installed platform. The [scheduled workflow](../../../.github/workflows/platform-smoke-test.yml) records the result for each run. The local and recorded tests below cover the runner and API contracts. Provider credentials, full-size scanner image copies, and live model behavior require a suitably provisioned account. See [release acceptance](../release-acceptance.md#security-audits).
 
 ## Test strategy
 
@@ -687,35 +484,29 @@ Not decided here. Each needs a written answer before MVP.
   undefined), `worker-config.test.ts` (capability off adds only the DO binding and tag),
   `project-zero-trust-command.test.ts` (`project security` and `zero-trust bypass` on a
   `cloudflare` target throw before any network call).
-- The PR keeps its new tests under 10k lines. Each invariant keeps one strong test.
 
-## Risks and items for the user
+## Risks and decisions
 
-Items that need a user call are marked **(user)**.
+Identifiers in this table also appear in implementation comments.
 
-| #   | Item                                                                                                                            | Plan                                                                                                                                                                                                                                                          |
-| --- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1  | **(user)** Image source. A `durable_object` container app only runs `registry.cloudflare.com/<operator account>/…` images.      | Engine B uses the managed image plus the streamed runner. Engines A/C: the probe copies a digest-pinned public image from `ghcr.io/voidzero-dev/void-security-scanner-engine-{a,c}` (option A). Pinned to the images published from `556e0dd47` (2026-11-30). |
-| R2  | One PR vs spec "DO migration one release before the feature". **Decided: single PR.**                                           | The class and its `security-audits-v1` tag ship with the feature, idle while off. A Worker rollback cannot cross that release; roll forward.                                                                                                                  |
-| R3  | **(user)** All three phases in one PR.                                                                                          | Very large review; the user chose one PR.                                                                                                                                                                                                                     |
-| R4  | Deploy `--json` does not exist, so spec "deploy result gains `security`" has nothing to attach to.                              | Not built.                                                                                                                                                                                                                                                    |
-| R5  | **(user)** Skill upstream repo URL for "security-audit-skill @ c1c8a8c" is not in the spec or repo.                             | Prompts and report schema are Void's own until the skill is vendored.                                                                                                                                                                                         |
-| R6  | **(user)** Sonnet 5.5 price is missing; the meter needs a price for every model.                                                | Listed but not pickable (`price: null`) until a price is filled in.                                                                                                                                                                                           |
-| R7  | **(user)** Legal (S12).                                                                                                         | A/C models stay unpickable until S12 is OK; `@cf` + Engine B ship first.                                                                                                                                                                                      |
-| R8  | Compensate `post_routing_recovery` writes `live` outside any transaction.                                                       | Enqueue there in its own short tx, logged on failure. Gap accepted.                                                                                                                                                                                           |
-| R9  | Codex SDK cannot pass the lockdown flags.                                                                                       | Wrapper script via `codexPathOverride`, version checked by the drift test.                                                                                                                                                                                    |
-| R10 | REST `/ai/v1/*` needs an AI permission and `cf-aig-gateway-id`; binding calls may ignore the payload-off header (0094 check A). | `@cf` on the binding, third party on REST; probe check 5 names a missing permission; `credentials.md` has the row.                                                                                                                                            |
-| R11 | Uninstall keeps platform Workers unless `--purge-resources`; the PRD says uninstall removes the scanner.                        | Uninstall always deletes the scanner Worker, gate, apps and copied images, found by name and ownership marker. R2 data follows the bucket rule.                                                                                                               |
-| R12 | Input build runs in the API Worker; large T3 inputs may hit CPU limits.                                                         | Modules are read one at a time; S7/S8 stayed in limits.                                                                                                                                                                                                       |
-| R13 | Local check findings would break reopen and gate rules.                                                                         | Separate short-lived result (I12).                                                                                                                                                                                                                            |
-| R14 | Does BYOK spend count toward caps?                                                                                              | Yes, metered and counted.                                                                                                                                                                                                                                     |
-| R15 | Per-plan caps in `PlanLimits` need the exact key set; the two-release rule cannot fit one PR.                                   | Separate settings key `plans:security-caps` (0094 precedent).                                                                                                                                                                                                 |
-| R16 | Paging: spec asks for cursors; operator API uses page/limit.                                                                    | Operator routes keep page/limit; project routes use a cursor.                                                                                                                                                                                                 |
-| R17 | Old CLI on `void platform upgrade` drops the flag.                                                                              | Manifest v7 when on (old CLIs refuse).                                                                                                                                                                                                                        |
-| R18 | Cron fast tier is missing on some self-hosted installs.                                                                         | All security jobs in the hourly tier.                                                                                                                                                                                                                         |
-| R19 | Admin shell has no banner or badge slot.                                                                                        | New shared page data through `renderAdminPage` and fate renders.                                                                                                                                                                                              |
-| R20 | Model ids and prices may change before release.                                                                                 | One list in `@void/platform/security-models`, updated per release.                                                                                                                                                                                            |
-
-Hard or impossible as written in the PRD (flagged, not silently changed): R1, R2, R4, R8,
-R15, and the `/internal/security-scans/*` HTTP routes (replaced by RPC with the same
-promise: not on the public hostname).
+| #   | Item                                                                                                                            | Plan                                                                                                                                                                                                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R1  | Scanner image source. A `durable_object` container app only runs `registry.cloudflare.com/<operator account>/…` images.         | Engine B uses the managed image plus the streamed runner. Engines A/C: the probe copies a digest-pinned public image from `ghcr.io/voidzero-dev/void-security-scanner-engine-{a,c}` (option A). The release manifest records the pinned digests. |
+| R2  | Scheduler migration and rollback.                                                                                               | The class and its `security-audits-v1` tag ship with the feature, idle while off. A Worker rollback cannot cross that release; roll forward.                                                                                                     |
+| R4  | Managed deploys have no JSON result for a security summary.                                                                     | The managed CLI prints notices. Project security status is available separately.                                                                                                                                                                 |
+| R5  | Scanner prompt ownership                                                                                                        | The runner ships its own prompts and report schema.                                                                                                                                                                                              |
+| R6  | Model pricing must be known before selection.                                                                                   | Listed but not pickable (`price: null`) until a price is filled in.                                                                                                                                                                              |
+| R7  | Provider and distribution terms (S12).                                                                                          | Selection of third-party models requires the provider notice and a passing probe. Track legal signoff separately from runtime readiness.                                                                                                         |
+| R8  | Compensate `post_routing_recovery` writes `live` outside any transaction.                                                       | Enqueue there in its own short tx, logged on failure. Gap accepted.                                                                                                                                                                              |
+| R9  | Codex SDK cannot pass the lockdown flags.                                                                                       | Wrapper script via `codexPathOverride`, version checked by the drift test.                                                                                                                                                                       |
+| R10 | REST `/ai/v1/*` needs an AI permission and `cf-aig-gateway-id`; binding calls may ignore the payload-off header (0094 check A). | `@cf` on the binding, third party on REST; probe check 5 names a missing permission; `credentials.md` has the row.                                                                                                                               |
+| R11 | Uninstall keeps platform Workers unless `--purge-resources`; the PRD says uninstall removes the scanner.                        | Uninstall always deletes the scanner Worker, gate, apps and copied images, found by name and ownership marker. R2 data follows the bucket rule.                                                                                                  |
+| R12 | Input build runs in the API Worker; large T3 inputs may hit CPU limits.                                                         | Modules are read one at a time; S7/S8 stayed in limits.                                                                                                                                                                                          |
+| R13 | Local check findings would break reopen and gate rules.                                                                         | Separate short-lived result (I12).                                                                                                                                                                                                               |
+| R14 | Does BYOK spend count toward caps?                                                                                              | Yes, metered and counted.                                                                                                                                                                                                                        |
+| R15 | Per-plan caps in `PlanLimits` need the exact key set; the two-release rule cannot fit one PR.                                   | Separate settings key `plans:security-caps` (0094 precedent).                                                                                                                                                                                    |
+| R16 | Paging: spec asks for cursors; operator API uses page/limit.                                                                    | Operator routes keep page/limit; project routes use a cursor.                                                                                                                                                                                    |
+| R17 | Old CLI on `void platform upgrade` drops the flag.                                                                              | Manifest v7 when on (old CLIs refuse).                                                                                                                                                                                                           |
+| R18 | Cron fast tier is missing on some self-hosted installs.                                                                         | All security jobs in the hourly tier.                                                                                                                                                                                                            |
+| R19 | Admin shell has no banner or badge slot.                                                                                        | New shared page data through `renderAdminPage` and fate renders.                                                                                                                                                                                 |
+| R20 | Model ids and prices may change before release.                                                                                 | One list in `@void/platform/security-models`, updated per release.                                                                                                                                                                               |

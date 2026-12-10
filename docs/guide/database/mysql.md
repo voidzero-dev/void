@@ -11,10 +11,12 @@ Connect your MySQL database through [Cloudflare Hyperdrive](https://developers.c
 
 Set the dialect in `void.config.ts`:
 
-```json
-{
-  "database": "mysql"
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  database: 'mysql',
+});
 ```
 
 Add a direct connection for local development:

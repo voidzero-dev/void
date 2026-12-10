@@ -202,7 +202,7 @@ type CurrentProductionVersion =
       versions: ReadonlyArray<ProductionVersionPercentage>;
       deploymentId?: string;
     }
-  | { kind: 'failed'; status: number }
+  | { kind: 'failed'; status?: number; diagnostic?: string }
   | { kind: 'split' };
 
 type RecentCloudflareVersion = Readonly<{
@@ -551,6 +551,39 @@ export type CloudflareTriggerStabilization =
       diagnostic?: string;
     }>;
 
+type ActivationStatusOptions = VersionReader & {
+  targetVersionId: string;
+  /** Deployment IDs observed before the successful activation write. */
+  staleDeploymentIds?: ReadonlyArray<string>;
+  statusRetryDelaysMs?: ReadonlyArray<number>;
+  sleep?: (milliseconds: number) => Promise<void>;
+};
+
+async function readPostActivationOwner(
+  options: ActivationStatusOptions,
+): Promise<CurrentProductionVersion> {
+  const delays = options.statusRetryDelaysMs ?? STALE_VERSION_HISTORY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    const owner = await readCurrentProductionVersion(options);
+    if (
+      owner.kind !== 'ok' ||
+      owner.versionId === options.targetVersionId ||
+      !owner.deploymentId ||
+      !options.staleDeploymentIds?.includes(owner.deploymentId)
+    ) {
+      return owner;
+    }
+    const wait = delays[attempt];
+    if (wait === undefined) {
+      return {
+        kind: 'failed',
+        diagnostic: `Cloudflare accepted activation of Worker version ${options.targetVersionId}, but its status still shows the earlier deployment ${owner.deploymentId}.`,
+      };
+    }
+    await (options.sleep ?? delay)(wait);
+  }
+}
+
 /**
  * Reconcile triggers to the version that actually owns production traffic.
  *
@@ -559,19 +592,17 @@ export type CloudflareTriggerStabilization =
  * and after every trigger publication and, when it changes, repair the new owner's immutable
  * schema-2 snapshot. The bounded loop fails closed if traffic never stabilizes.
  */
-export async function stabilizeCloudflareVersionTriggers(options: {
-  runWrangler: CloudflareCommandRunner;
-  workerName: string;
-  configPath?: string;
-  targetVersionId: string;
-  targetTriggerConfig: CloudflareTriggerConfig;
-  previousTriggerConfig?: CloudflareTriggerConfig;
-  knownTriggerConfigs?: Readonly<Record<string, CloudflareTriggerConfig>>;
-  publishEmptyCustomDomains?: () => Promise<CloudflareCommandResult>;
-  publishEmptyCrons?: () => Promise<CloudflareCommandResult>;
-  manageRoutes?: boolean;
-  attempts?: number;
-}): Promise<CloudflareTriggerStabilization> {
+export async function stabilizeCloudflareVersionTriggers(
+  options: ActivationStatusOptions & {
+    targetTriggerConfig: CloudflareTriggerConfig;
+    previousTriggerConfig?: CloudflareTriggerConfig;
+    knownTriggerConfigs?: Readonly<Record<string, CloudflareTriggerConfig>>;
+    publishEmptyCustomDomains?: () => Promise<CloudflareCommandResult>;
+    publishEmptyCrons?: () => Promise<CloudflareCommandResult>;
+    manageRoutes?: boolean;
+    attempts?: number;
+  },
+): Promise<CloudflareTriggerStabilization> {
   let cleanupBaseline = mergeTriggerCleanupBaselines(
     options.previousTriggerConfig,
     options.targetTriggerConfig,
@@ -579,9 +610,14 @@ export async function stabilizeCloudflareVersionTriggers(options: {
   const attempts = Math.max(1, options.attempts ?? 4);
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const owner = await readCurrentProductionVersion(options);
+    const owner = await readPostActivationOwner(options);
     if (owner.kind === 'failed') {
-      return { ok: false, reason: 'status-failed', status: owner.status };
+      return {
+        ok: false,
+        reason: 'status-failed',
+        status: owner.status,
+        diagnostic: owner.diagnostic,
+      };
     }
     if (owner.kind === 'split') {
       return { ok: false, reason: 'traffic-split' };
@@ -624,9 +660,14 @@ export async function stabilizeCloudflareVersionTriggers(options: {
     }
 
     cleanupBaseline = mergeTriggerCleanupBaselines(cleanupBaseline, activeTriggerConfig);
-    const after = await readCurrentProductionVersion(options);
+    const after = await readPostActivationOwner(options);
     if (after.kind === 'failed') {
-      return { ok: false, reason: 'status-failed', status: after.status };
+      return {
+        ok: false,
+        reason: 'status-failed',
+        status: after.status,
+        diagnostic: after.diagnostic,
+      };
     }
     if (after.kind === 'split') {
       return { ok: false, reason: 'traffic-split' };
@@ -2139,8 +2180,33 @@ async function activateCloudflareVersionWithSecretsFile(
       rollback: previous.versionId ? 'unsafe' : 'unavailable',
     };
   }
+  const activationStatus = {
+    runWrangler: options.runWrangler,
+    workerName: options.workerName,
+    configPath: options.configPath,
+    targetVersionId: versionId,
+    staleDeploymentIds: [
+      previous.deploymentId,
+      stagedVersionOverride?.previousDeploymentId,
+      ownerBeforeActivation.deploymentId,
+    ].filter((id) => id !== undefined),
+    statusRetryDelaysMs: options.versionHistoryRetryDelaysMs,
+    sleep: options.sleep,
+  };
   if (options.preserveTriggers) {
-    const owner = await readCurrentProductionVersion(options);
+    const owner = await readPostActivationOwner(activationStatus);
+    if (owner.kind === 'failed') {
+      return {
+        ok: false,
+        reason: 'status-failed',
+        status: owner.status,
+        diagnostic: owner.diagnostic,
+        versionId,
+        previousVersionId,
+        activeVersionId: null,
+        rollback: 'unsafe',
+      };
+    }
     if (owner.kind !== 'ok' || owner.versionId !== versionId) {
       return {
         ok: false,
@@ -2166,17 +2232,15 @@ async function activateCloudflareVersionWithSecretsFile(
     knownTriggerConfigs[previous.versionId] = previousTriggerConfig;
   }
   options.onProgress?.('Updating routes and triggers...');
-  const triggers = await stabilizeCloudflareVersionTriggers({
-    runWrangler: options.runWrangler,
-    workerName: options.workerName,
-    configPath: options.configPath,
-    targetVersionId: versionId,
+  const triggerOptions = {
+    ...activationStatus,
     targetTriggerConfig: desiredTriggerConfig,
     previousTriggerConfig,
     knownTriggerConfigs,
     publishEmptyCustomDomains: options.publishEmptyCustomDomains,
     publishEmptyCrons: options.publishEmptyCrons,
-  });
+  };
+  const triggers = await stabilizeCloudflareVersionTriggers(triggerOptions);
   if (!triggers.ok) {
     if (triggers.activeVersionId && triggers.activeVersionId !== versionId) {
       return {
@@ -2203,7 +2267,7 @@ async function activateCloudflareVersionWithSecretsFile(
         triggersRestored: 'no',
       };
     }
-    const ownerBeforeCompensation = await readCurrentProductionVersion(options);
+    const ownerBeforeCompensation = await readPostActivationOwner(activationStatus);
     if (ownerBeforeCompensation.kind !== 'ok' || ownerBeforeCompensation.versionId === null) {
       return {
         ok: false,
@@ -2218,17 +2282,7 @@ async function activateCloudflareVersionWithSecretsFile(
       };
     }
     if (ownerBeforeCompensation.versionId !== versionId) {
-      const repair = await stabilizeCloudflareVersionTriggers({
-        runWrangler: options.runWrangler,
-        workerName: options.workerName,
-        configPath: options.configPath,
-        targetVersionId: versionId,
-        targetTriggerConfig: desiredTriggerConfig,
-        previousTriggerConfig,
-        knownTriggerConfigs,
-        publishEmptyCustomDomains: options.publishEmptyCustomDomains,
-        publishEmptyCrons: options.publishEmptyCrons,
-      });
+      const repair = await stabilizeCloudflareVersionTriggers(triggerOptions);
       return {
         ok: false,
         reason: 'deployment-changed',

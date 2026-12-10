@@ -9,4 +9,4 @@ Deploy-time application migrations use worker protocol v2. Build-time execution 
 
 The platform separates confirmed app migration results from the subsequent Better Auth phase and persists them even if later deployment steps fail. The remote D1 REST endpoint used by void db migrate --remote remains a legacy compensating path and does not claim the same atomic contract. Unsupported or legacy migration shapes are identified as such rather than silently treated as stable.
 
-See [plan generation](../../../packages/void/src/migrations/plan.ts), [worker execution](../../../packages/void/src/runtime/migration-handler.ts), [platform plan verification](../../../platform/packages/api/src/migrations/execution-plan.ts), and [deployment orchestration](../../../platform/packages/api/src/routes/deploy.ts).
+See [plan generation](../../../packages/void/src/migrations/plan.ts), [worker execution](../../../packages/void/src/runtime/db/migrations/d1-handler.ts), [platform plan verification](../../../platform/packages/api/src/migrations/execution-plan.ts), and [deployment orchestration](../../../platform/packages/api/src/routes/deploy.ts).

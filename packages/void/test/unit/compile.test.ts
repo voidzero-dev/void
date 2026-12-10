@@ -85,7 +85,7 @@ describe('compileRouteTable', () => {
     expect(code).toContain('const withRuntimeEnv = (_env, fn) => fn();');
   });
 
-  it('adds SSR fallback handler when ssr entry is provided', () => {
+  it.each([true, false])('adds a tracked SSR fallback (managed dispatch %s)', (managedDispatch) => {
     const code = compileRouteTable(
       emptyScan,
       '/routes',
@@ -96,7 +96,7 @@ describe('compileRouteTable', () => {
         serverEntryPath: '/src/main.ssr.ts',
         clientEntryRelativePath: 'src/main.client.tsx',
       },
-      testOptions,
+      { ...testOptions, managedDispatch },
     );
 
     expect(code).toContain('app.notFound(__routingRuntime.trackNotFound(__createSsrFallback(');
@@ -294,6 +294,41 @@ function installVoidWrappers(app: Hono): void {
   runtimeByApp.set(app, runtime);
   app.use(runtime.contextMiddleware);
 }
+
+it('marks only genuine managed Pages asset misses after middleware runs', async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app, { managedDispatch: true });
+  app.use(routing.contextMiddleware);
+  app.get('/assets/rewritten.js', (c) => (c as RoutingContext).rewrite('/missing'));
+  app.get('/assets/hidden.js', (c) => c.notFound());
+  app.use('/assets/replaced.js', async (c, next) => {
+    await next();
+    c.res = c.text('custom 404', 404);
+  });
+  app.notFound(
+    routing.trackNotFound(
+      createPagesFallback({
+        routing,
+        errors: createErrorRenderer({ projectRoot: '/app', homeDir: '/home' }),
+      }),
+    ),
+  );
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+  for (const [file, marker] of [
+    ['missing.js', '1'],
+    ['hidden.js', null],
+    ['replaced.js', null],
+    ['rewritten.js', null],
+  ] as const) {
+    const res = await app.fetch(
+      new Request('https://app.test/assets/' + file),
+      env,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(404);
+    expect(res.headers.get('X-Void-Asset-Miss'), file).toBe(marker);
+  }
+});
 
 describe('c.redirect runtime wrapper', () => {
   it.each([

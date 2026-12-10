@@ -294,7 +294,7 @@ export async function prepareManagedWorkflows(
       );
       if (retired.length < needed) {
         throw new Error(
-          `Your plan allows ${limit} Workflow definitions per project. Deploy the removal of unused definitions, then wait for rollback retention and their instance history to expire, or increase the plan limit.`,
+          `Your plan allows ${limit} Workflow definitions per project. To replace a Workflow, remove it and deploy. Deploy again without it until no retained deployment uses it. Its instance history must also expire before you deploy the replacement. You can also raise the plan limit.`,
         );
       }
       abandoned.push(...retired);

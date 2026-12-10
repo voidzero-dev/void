@@ -99,7 +99,7 @@ VOID_REMOTE=1 vite dev
 
 You can also set `remote: true` in `void.config.ts`. Void uses a native `FLAGS` binding first when available. Otherwise it asks the linked platform, or uses the fallback if that platform doesn't support flags. [Remote development](./remote-dev.md)
 
-If you deploy to a Void platform without feature flags, a source deploy stops before the build when your app imports `void/flags`. For a fully prerendered site, build locally and publish the static output with `void deploy --platform void --dir dist/client`.
+Platforms set up with `void platform install` have feature flags disabled. If you deploy to a Void platform without feature flags, a source deploy stops before the build when your app imports `void/flags`. For a fully prerendered site, build locally and publish the static output with `void deploy --platform void --dir dist/client`.
 
 ## Deploy directly to Cloudflare
 

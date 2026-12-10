@@ -157,7 +157,7 @@ INSERT INTO users VALUES ('${name}');`,
     usePreviewIds = false;
     await (await createBuilder(config())).buildApp();
     expect(existsSync(join(dirname(getRootConfigPath(root)), 'void-d1-preview.json'))).toBe(false);
-  }, 15_000);
+  });
 
   it('includes split Worker modules in a Wrangler deployment', async () => {
     const root = project();

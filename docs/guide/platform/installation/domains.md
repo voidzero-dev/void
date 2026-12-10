@@ -68,7 +68,7 @@ The runtime token needs **SSL and Certificates: Edit** on the application zone. 
 1. Create a proxied DNS record for `cname.<application domain>`, for example an `AAAA` record pointing to `100::`.
 2. Open **SSL/TLS > Custom Hostnames**, enable Cloudflare for SaaS, and set `cname.<application domain>` as the fallback origin.
 
-A project owner then runs `void domain add <hostname>`. Void prints the CNAME target, `cname.<application domain>`, and the TXT records that prove ownership. Once the records resolve and the certificate is issued, the dedicated zone's catch-all routes send the hostname to the project.
+A project owner then runs `void domain add <hostname>`. Publish the traffic CNAME pointing to `cname.<application domain>` and any ownership TXT record the CLI shows. Run `void domain status <hostname>` to see which check is pending. Once the hostname and certificate are active, the platform routes traffic to the deployed project.
 
 ## Optional Dashboard
 
@@ -91,8 +91,10 @@ to deploy your own copy with an unused Worker name, your dashboard hostname,
 and the installed API Worker’s service binding. Set its `API_URL` to the public
 API origin, `DASHBOARD_URL` to the dashboard origin, and `SITE_DOMAIN` to the
 installation’s application domain. Omit the option to keep the saved origin.
-The dashboard provides sign-in, linked login methods, and sign-out; use the CLI
-for user project and team management.
+Team members can use the user dashboard to link login methods, view their projects,
+inspect visit analytics, and review security findings when available. Use the CLI
+to invite project members. Platform administrators can also manage project teams
+at `/admin/` on the API.
 
 If Access protects the platform, its application must cover this dashboard
 origin too. Configure the origin when installing protection. To change it on an
@@ -108,8 +110,8 @@ New platform resources use deterministic `void-<installation-name>-<role>` names
 | Resource                                  |                                 Count | Purpose                                                                                       |
 | ----------------------------------------- | ------------------------------------: | --------------------------------------------------------------------------------------------- |
 | Workers                                   | 5, plus one per app using workers.dev | API/control plane, proxy, tail ingestion, dispatch, email gateway, and test-origin forwarders |
-| KV namespaces                             |                                     3 | Routing, ISR cache, and static asset storage                                                  |
-| R2 buckets                                |                                     1 | Static and deployment assets                                                                  |
+| KV namespaces                             |                                     3 | Routing and serving manifests, plus storage retained for older deployments                    |
+| R2 buckets                                |                                     1 | Static assets, deployment data, and cached ISR responses                                      |
 | Queues                                    |                                     3 | Usage events, cron firing, and deployments                                                    |
 | Workers for Platforms dispatch namespaces |                                     1 | User application Workers                                                                      |
 | Hyperdrive configurations                 |                                     1 | External platform PostgreSQL                                                                  |
@@ -117,4 +119,4 @@ New platform resources use deterministic `void-<installation-name>-<role>` names
 | Proxied wildcard DNS records              |                                0 or 1 | Created only when an application domain is configured                                         |
 | Zones                                     |                                0 or 1 | Created only when the requested application zone is absent                                    |
 
-The API Worker uses four Durable Object classes for usage, cron scheduling, error monitoring, and concurrency. Worker bindings create the request and log datasets in Analytics Engine, which must be [enabled for the account](/guide/platform/installation/prerequisites#if-cloudflare-rejects-analytics-engine). The core installation doesn't create Container applications, a GitHub App, a dashboard Worker, or build Workers.
+The API Worker uses Durable Objects for usage, cron scheduling, error monitoring, and sandbox concurrency. Runtimes with security audit support also include the scan scheduler, which stays idle while audits are off. Worker bindings create the request and log datasets in Analytics Engine, which must be [enabled for the account](/guide/platform/installation/prerequisites#if-cloudflare-rejects-analytics-engine). The default installation leaves Container applications, a GitHub App, the separate user dashboard, and managed build Workers unprovisioned.

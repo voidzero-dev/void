@@ -536,7 +536,7 @@ export function compileRouteTable(
     lines.push('');
   }
 
-  const trackAssetMisses = !options.nodeTarget && !managedDispatch;
+  const trackAssetMisses = !options.nodeTarget && (!managedDispatch || Boolean(pages || ssr));
   const registerNotFound = (handler: string): void => {
     const tracked = trackAssetMisses ? `__routingRuntime.trackNotFound(${handler})` : handler;
     lines.push(`app.notFound(${tracked});`);

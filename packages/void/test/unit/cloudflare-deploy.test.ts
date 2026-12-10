@@ -670,6 +670,20 @@ describe('Cloudflare activation diagnostics', () => {
     );
   });
 
+  it('shows the stale deployment diagnostic when a published version cannot be confirmed', () => {
+    const diagnostic = 'Cloudflare deployment status still shows the earlier deployment.';
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      versionId: '22222222-2222-4222-8222-222222222222',
+      activeVersionId: null,
+      rollback: 'unsafe',
+      diagnostic,
+    });
+    expect(message).toContain('was published');
+    expect(message).toContain(diagnostic);
+  });
+
   it('reports an uploader change before activation when staging cleanup is unsafe', () => {
     const message = formatCloudflareActivationError({
       ok: false,

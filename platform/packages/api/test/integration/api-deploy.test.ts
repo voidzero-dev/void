@@ -32,6 +32,7 @@ import * as projectAccess from '../../src/project-access.ts';
 import * as projectIngress from '../../src/project-ingress.ts';
 import { deriveProxyToken } from '../../src/proxy-token.ts';
 import { validateManifestShape } from '../../src/routes/deploy.ts';
+import { recentAssetDeploymentsKey } from '../../src/routing-records.ts';
 import {
   builds,
   deployments,
@@ -924,6 +925,7 @@ describe('POST /projects/:id/deploy', () => {
       // Worker identity so asset fallback settings cannot make rollback static.
       const first = await app.fetch(
         await buildDeployRequest(env, project.id, user.jwt, {
+          assets: { 'index.html': '<html>first</html>' },
           manifest: {
             version: 3,
             bindings: {},
@@ -941,6 +943,7 @@ describe('POST /projects/:id/deploy', () => {
 
       const second = await app.fetch(
         await buildDeployRequest(env, project.id, user.jwt, {
+          assets: { 'index.html': '<html>second</html>' },
           workers: { 'index.js': "export default { fetch() { return new Response('v2'); } }" },
         }),
         env,
@@ -955,6 +958,8 @@ describe('POST /projects/:id/deploy', () => {
           (call) => call.method === 'PUT' && call.url.includes('/scripts/'),
         ).length;
       const uploadsBeforeRollback = workerUploads();
+      const historyKey = recentAssetDeploymentsKey(project.id);
+      await env.STATIC_ASSETS_R2.delete(historyKey);
 
       const rollback = await app.fetch(
         new Request(`http://localhost/projects/${project.id}/rollback`, {
@@ -968,6 +973,9 @@ describe('POST /projects/:id/deploy', () => {
         env,
       );
       expect(rollback.status).toBe(200);
+      expect(await (await env.STATIC_ASSETS_R2.get(historyKey))?.json()).toEqual({
+        deployments: [original.deployment, latest.deployment],
+      });
       expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({ workerName, type });
       expect((await getProject(env.db, project.id))?.type).toBe(type);
       expect(workerUploads()).toBe(uploadsBeforeRollback);
@@ -4953,6 +4961,44 @@ describe('POST /projects/:id/deploy (static)', () => {
     }
   });
 
+  it('keeps the replaced Worker until the next deploy on a plan that retains one', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'free-keeps-previous');
+    const fetchMock = mockCfApi();
+    const deploy = async (body: string) => {
+      const response = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          workers: { 'index.js': `export default {fetch(){return new Response("${body}")}}` },
+        }),
+        env,
+      );
+      expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({ event: 'done' });
+      return (await getProject(env.db, project.id))!.active_deployment_id!;
+    };
+    const scriptDeletes = (deploymentId: string) =>
+      fetchMock.mock.calls.filter((call: Array<unknown>) => {
+        const url = typeof call[0] === 'string' ? call[0] : '';
+        const init = call[1] as RequestInit | undefined;
+        return (
+          url.includes(`/scripts/user-${project.slug}-${deploymentId}`) && init?.method === 'DELETE'
+        );
+      });
+
+    const first = await deploy('first');
+    await deploy('second');
+
+    expect(scriptDeletes(first)).toHaveLength(0);
+    expect((await getDeployment(env.db, first))?.retained).toBe(true);
+
+    const second = (await getProject(env.db, project.id))!.active_deployment_id!;
+    await deploy('third');
+
+    expect(scriptDeletes(first)).toHaveLength(1);
+    expect((await getDeployment(env.db, first))?.retained).toBe(false);
+    expect(scriptDeletes(second)).toHaveLength(0);
+    expect((await getDeployment(env.db, second))?.retained).toBe(true);
+  });
+
   it('preserves retained Worker scripts for rollback after a static deploy', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'static-retains-worker');
@@ -5525,6 +5571,8 @@ describe('ambiguous go-live commit outcomes', () => {
       const done = events.at(-1) as { deployment: string };
       const routing = await env.ROUTING.get(project.slug);
       expect(routing).toContain(done.deployment);
+      const history = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(project.id));
+      expect(await history?.json()).toEqual({ deployments: [done.deployment] });
       expect(await env.ROUTING.get(`manifest:${done.deployment}`)).not.toBeNull();
       expect((await getDeployment(env.db, done.deployment))?.status).toBe('live');
     } finally {

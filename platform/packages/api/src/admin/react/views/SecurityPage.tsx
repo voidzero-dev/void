@@ -255,6 +255,11 @@ function SettingsSection({
               <RadioListItem value="disabled" label="Off" />
               <RadioListItem value="public" label="Public projects only" />
               <RadioListItem value="all" label="All projects" />
+              <RadioListItem
+                value="selected"
+                label="Selected projects only"
+                description="Only projects whose rule is Always scan. New projects start as Follow, so they are not scanned."
+              />
             </RadioList>
             {gateNeedsZeroTrust ? (
               <p>

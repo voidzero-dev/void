@@ -116,7 +116,11 @@ export function ProjectSecuritySection({
           width={420}
           options={[
             { value: 'inherit', label: 'Follow the platform scan mode' },
-            { value: 'always', label: 'Always scan, also while Zero Trust protects it' },
+            {
+              value: 'always',
+              label:
+                'Always scan (selects it under Selected projects only), also while Zero Trust protects it',
+            },
             { value: 'never', label: 'Never scan (a scan before it goes public still runs)' },
           ]}
         />
