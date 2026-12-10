@@ -75,7 +75,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `subRequestsPerInvocation`       | Subrequests per invocation                                                                  |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
-| `retainedDeployments`            | Retained Worker deployments                                                                 |
+| `retainedDeployments`            | Retained Worker deployments, plus the one a deploy replaced until the next deploy           |
 | `sandboxRuntimeSecondsPerMonth`  | Sandbox runtime seconds per account billing month                                           |
 | `sandboxMaxConcurrentInstances`  | Simultaneous Sandbox instances                                                              |
 | `workflowsPerProject`            | Provisioned Workflow definitions per project                                                |
