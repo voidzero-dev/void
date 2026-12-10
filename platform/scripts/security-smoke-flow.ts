@@ -25,8 +25,8 @@ const RUN_MODE = 'selected';
  * to other projects with the rule `always`. Made while this run had the policy on, they exist
  * because of the run, and one running on the default `@cf` model holds the only slot for that
  * model, so the run's own scan waits for it. Scans someone asked for are never canceled: gate
- * (which still runs for a project of any rule), rescan, local and backfill, and fallback, which
- * can follow a gate scan or a rescan.
+ * (the run leaves the gate off, so only someone turning it on starts one), rescan, local and
+ * backfill, and fallback, which can follow a gate scan or a rescan.
  */
 const POLICY_TRIGGERS = new Set(['deploy', 'recovery', 'exposure', 'sweep']);
 // Only these error codes are printed; any other response text stays out of the log.

@@ -339,10 +339,14 @@ describe('security smoke flow', () => {
         routes: { [ALL_SCANS]: () => ({ scans: deployed ? [other('ks', 'queued')] : [] }) },
       });
       expect(await run()).toBe(0);
-      // The wait read the policy for the scan it found, and left it alone.
-      expect(
-        calls.filter((call) => call === 'GET /operator/v1/security/policy').length,
-      ).toBeGreaterThan(2);
+      // The wait, between the deploy and the findings check, read the policy for the scan it
+      // found, and left it alone.
+      const deploy = calls.indexOf('deploy');
+      const findings = calls.indexOf('GET /projects/p1/security/findings?state=open&limit=100');
+      expect(findings).toBeGreaterThan(deploy);
+      const wait = calls.slice(deploy, findings);
+      expect(wait).toContain(ALL_SCANS);
+      expect(wait).toContain('GET /operator/v1/security/policy');
       expect(calls.some((call) => call.includes('/cancel'))).toBe(false);
     },
   );

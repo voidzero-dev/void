@@ -64,9 +64,9 @@ Known side effects:
 - Turning the mode on from Off sets up the installation scanner. Turning it Off again does
   not remove it.
 - While the mode is `selected`, other projects on that platform with the rule `always` are
-  scanned on deploy too, and the scan before going public still runs for any project. Only one
-  scan runs at a time per `@cf` model, so such a scan can hold up the smoke's own scan for as
-  long as it runs. The script cancels the deploy, sweep, exposure and recovery scans of other
+  scanned on deploy too. The run leaves the public gate off: a policy that was Off has the
+  gate off, and the run changes only the mode. Only one scan runs at a time per `@cf` model,
+  so such a scan can hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep, exposure and recovery scans of other
   projects that start during its run, while its own scan waits and again after it turns the
   policy Off. Gate, rescan, local, backfill and fallback scans are left alone, and so is every
   scan once someone else changes the policy. It also prints any other running scan its scan may
