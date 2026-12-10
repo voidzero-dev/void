@@ -39,16 +39,22 @@ export function formatCloudflareUserMessage(message: string): string {
   return result;
 }
 
-export function logCloudflareUserError(message: string): void {
+export function logCloudflareUserError(
+  message: string,
+  /** Applied to the message after the rewrite above, which reads its backticks. */
+  style: (text: string) => string = (text) => text,
+): void {
   const lines = formatCloudflareUserMessage(message).split('\n');
   const linkIndex = lines.indexOf(ROLLBACK_GUIDE);
   if (linkIndex >= 0) {
     const output = { columns: Infinity, write: process.stdout.write.bind(process.stdout) };
-    log.error(lines.slice(0, linkIndex).join('\n'), { output: output as typeof process.stdout });
+    log.error(style(lines.slice(0, linkIndex).join('\n')), {
+      output: output as typeof process.stdout,
+    });
     printNextStep(formatUrl(ROLLBACK_GUIDE), { wrap: false });
   }
   const details = lines.slice(linkIndex + 1).join('\n');
   if (linkIndex < 0 || details.trim()) {
-    log.error(linkIndex < 0 ? details : details.trimStart());
+    log.error(linkIndex < 0 ? style(details) : details.trimStart());
   }
 }

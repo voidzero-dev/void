@@ -239,6 +239,10 @@ function formatErrorEntry(record: LogRecord): Array<string> {
  * chain, then the last `LOG_TAIL_LIMIT` entries for timeline context, with each
  * run of repeated records collapsed into one entry.
  */
+/** The first line of the summary's blocks, which a caller can use to tell the summary from the message before it. */
+export const DEPLOY_LOG_SUMMARY_HEADING: RegExp =
+  /^(?:Errors|Last \d+ of \d+ entries|Log \(\d+ entr(?:y|ies)\))$/;
+
 export function formatDeployLogSummary(lines: Array<string>): string | null {
   const records = parseRecords(lines);
   if (records.length === 0) {

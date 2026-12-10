@@ -64,6 +64,22 @@ describe('deploy failure styling', () => {
   });
 });
 
+describe('deploy failure styling with a log summary', () => {
+  it('leaves the log summary after the message as it is', async () => {
+    const { styleDeployFailure } = await load(true);
+    const summary = [
+      '',
+      pc.bold('Last 2 of 9 entries'),
+      '       0.0s  info   deploy_start  cwd=/app',
+      '       0.1s  error  deploy_end    ok=false err=Error: run `void login` first',
+    ].join('\n');
+
+    const styled = styleDeployFailure(`Run \`void login\` first.\n${summary}`);
+
+    expect(styled).toBe(`${pc.red(`Run ${pc.blue('void login')} first.`)}\n${summary}`);
+  });
+});
+
 describe('deploy summary styling', () => {
   it('shows counts in bold and the unchanged breakdown dim', async () => {
     const { formatDeploySummary } = await load(true);

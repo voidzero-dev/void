@@ -261,8 +261,9 @@ if (helpPath) {
     await runJsonCommandProcess(root, args);
   } else {
     const { runDeploy } = await import('./deploy.ts');
-    await runDeploy(root, deployArgs).catch((err: unknown) => {
-      logCloudflareUserError(err instanceof Error ? err.message : String(err));
+    await runDeploy(root, deployArgs).catch(async (err: unknown) => {
+      const { styleDeployFailure } = await import('./deploy-errors.ts');
+      logCloudflareUserError(err instanceof Error ? err.message : String(err), styleDeployFailure);
       process.exit(1);
     });
   }

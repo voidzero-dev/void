@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import {
   DEPLOY_POST_ATTEMPTS,
   isCliOutdatedError,
@@ -5,6 +6,7 @@ import {
   parsePlatformErrorBody,
   PlatformApiError,
 } from './client.ts';
+import { DEPLOY_LOG_SUMMARY_HEADING } from './log-summary.ts';
 import { highlightCommands, pc } from './output.ts';
 import { platformErrorMessage } from './platform-errors.ts';
 
@@ -109,24 +111,28 @@ export function deployFailureHeadline(step: string | undefined): string {
 const FAILURE_LABEL = /^(Caused by|Deployment|Detailed log):/;
 
 /**
- * Color a deploy failure for the terminal, once its plain text is in the deploy log: the message
- * in red, detail labels dim, commands in blue, and the next step after a blue arrow.
+ * Color a deploy failure as the terminal prints it: the message in red, detail labels dim,
+ * commands in blue, and the next step after a blue arrow. The error keeps its plain message,
+ * and the log summary that `runDeploy` appends is left as it is.
  */
 export function styleDeployFailure(message: string): string {
-  return message
-    .split('\n')
-    .map((line, index) => {
-      const next = /^Next: (.)/.exec(line);
-      if (next) {
-        return `${pc.blue('→')} ${highlightCommands(next[1].toUpperCase() + line.slice(next[0].length))}`;
-      }
-      const shown = highlightCommands(line);
-      if (index === 0) {
-        return pc.red(shown);
-      }
-      return shown.replace(FAILURE_LABEL, (label) => pc.dim(label));
-    })
-    .join('\n');
+  const lines = message.split('\n');
+  const summaryAt = lines.findIndex((line) =>
+    DEPLOY_LOG_SUMMARY_HEADING.test(stripVTControlCharacters(line)),
+  );
+  const end = summaryAt < 0 ? lines.length : summaryAt;
+  const styled = lines.slice(0, end).map((line, index) => {
+    const next = /^Next: (.)/.exec(line);
+    if (next) {
+      return `${pc.blue('→')} ${highlightCommands(next[1].toUpperCase() + line.slice(next[0].length))}`;
+    }
+    const shown = highlightCommands(line);
+    if (index === 0) {
+      return pc.red(shown);
+    }
+    return shown.replace(FAILURE_LABEL, (label) => pc.dim(label));
+  });
+  return [...styled, ...lines.slice(end)].join('\n');
 }
 
 const SERVER_FAILURE_NEXT_STEP =
