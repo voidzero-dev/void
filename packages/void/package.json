@@ -480,23 +480,23 @@
     "node": "^24.22.0 || >=26.12.0"
   },
   "inlinedDependencies": [
+    "@clack/core",
     "@cloudflare/autoconfig",
-    "fdir",
-    "picomatch",
-    "tinyglobby",
-    "estree-walker",
-    "magic-string",
     "@jridgewell/sourcemap-codec",
     "@voidzero-dev/vite-plus-prompts",
-    "@clack/core",
+    "ci-info",
+    "estree-walker",
     "fast-string-truncated-width",
     "fast-string-width",
     "fast-wrap-ansi",
-    "sisteransi",
-    "picocolors",
+    "fdir",
+    "magic-string",
     "ofetch",
     "pathslash",
-    "ci-info"
+    "picocolors",
+    "picomatch",
+    "sisteransi",
+    "tinyglobby"
   ],
   "manifestOnlyDependencies": [
     "vite-plus"
