@@ -272,7 +272,7 @@ export function generateRouteTypes(
     'type ExtractOutput<S> =',
     '  S extends StandardSchemaV1 ? StandardSchemaV1.InferOutput<S> : never;',
     '',
-    'type WebSocketParams<P extends readonly string[]> =',
+    'type ParamsFromNames<P extends readonly string[]> =',
     '  P extends readonly [] ? Record<string, never> : { [K in P[number]]: string };',
     '',
     'declare module "void/routes" {',
@@ -670,7 +670,7 @@ export function generateRouteTypes(
     });
     lines.push(
       `    ${JSON.stringify(publicRoutePattern(pattern))}: {`,
-      `      params: WebSocketParams<${JSON.stringify(sources[0].params)}>;`,
+      `      params: ParamsFromNames<${JSON.stringify(sources[0].params)}>;`,
       `      client: ${imports.map((source) => `ExtractInput<${source}["client"]>`).join(' & ')};`,
       `      server: ${imports.map((source) => `ExtractOutput<${source}["server"]>`).join(' | ')};`,
     );
