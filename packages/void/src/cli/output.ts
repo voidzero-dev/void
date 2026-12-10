@@ -56,18 +56,27 @@ export function printDone(message: string | Array<string>): void {
   log.message(message, { symbol: pc.green('✓') });
 }
 
+/**
+ * An output for `log` that never inserts line breaks, so a command or path the user copies stays
+ * intact. The terminal still wraps the display. The 2 extra columns are the symbol and the space
+ * the renderer prints before the message.
+ */
+export function unwrappedOutput(message: string): Writable {
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
+  return {
+    columns: Buffer.byteLength(message) + 2,
+    write: (chunk: string) => process.stdout.write(chunk),
+  } as unknown as Writable;
+}
+
 /** Something the user should do next, listed in a command's closing summary. */
 export function printNextStep(message: string, { wrap = true }: { wrap?: boolean } = {}): void {
   // Let the terminal wrap the display without inserting newlines into a
   // command the user needs to paste into their shell.
-  const output = wrap
-    ? undefined
-    : // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
-      ({
-        columns: Buffer.byteLength(message) + 2,
-        write: (chunk: string) => process.stdout.write(chunk),
-      } as unknown as Writable);
-  log.message(message, { symbol: pc.blue('→'), output });
+  log.message(message, {
+    symbol: pc.blue('→'),
+    output: wrap ? undefined : unwrappedOutput(message),
+  });
 }
 
 export function formatCount(count: number, singular: string, plural = `${singular}s`): string {

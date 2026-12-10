@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process';
 import { log as clackLog } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatDuration, pc } from './output.ts';
+import { formatDuration, pc, unwrappedOutput } from './output.ts';
 import { runBehindSpinner } from './subprocess.ts';
 
 export type DeployBuildOptions = {
@@ -77,7 +77,8 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
   }
   cliLog?.error('build_failed', undefined, { durationMs, exitCode: status, outputPath });
   if (outputPath) {
-    clackLog.message(`${pc.dim('Build output saved to')} ${outputPath}`);
+    const saved = `${pc.dim('Build output saved to')} ${outputPath}`;
+    clackLog.message(saved, { output: unwrappedOutput(saved) });
   }
   throw new DeployBuildError(label, status);
 }
