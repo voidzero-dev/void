@@ -229,3 +229,23 @@ export function readServingAssetManifest(raw: string): Record<string, string> | 
 export function projectAnalyticsOffKey(projectId: string): string {
   return `project-analytics-off:${projectId}`;
 }
+
+/** Deployments dispatch may serve a hashed asset from besides the routed one. */
+export const RECENT_ASSET_DEPLOYMENT_LIMIT = 5;
+
+/**
+ * Assets R2 key listing a project's most recent deployments that have a
+ * serving manifest, newest first. Dispatch reads it when a hashed asset is not
+ * in the routed deployment, which happens while a cutover propagates and for
+ * pages loaded before it. R2 is strongly consistent, so the list names a new
+ * deployment before any routing record does.
+ */
+export function recentAssetDeploymentsKey(projectId: string): string {
+  return `recent-deployments/${projectId}.json`;
+}
+
+/** An unreadable list is an empty one: it only ever adds a fallback. */
+export function readRecentAssetDeployments(raw: string): Array<string> {
+  const value = readRecord(raw);
+  return value && isStringArray(value.deployments) ? value.deployments : [];
+}

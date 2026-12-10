@@ -3,6 +3,11 @@ import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
 import { isrObjectPrefix } from './isr-store.ts';
+import {
+  readRecentAssetDeployments,
+  recentAssetDeploymentsKey,
+  RECENT_ASSET_DEPLOYMENT_LIMIT,
+} from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
 
 class AssetUploadError extends Error {
@@ -766,6 +771,7 @@ export async function deleteWorkerBundle(
  */
 export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Promise<void> {
   await paginatedR2Delete(r2, `assets/${projectId}/`);
+  await r2.delete(recentAssetDeploymentsKey(projectId));
   await paginatedR2Delete(r2, `deployment-inputs/${projectId}/`);
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).
@@ -833,4 +839,37 @@ export async function scanProjectAssetOrphanCandidates(
   } while (cursor !== undefined);
 
   return candidateCount;
+}
+
+/**
+ * Put `deploymentId` at the front of the project's recent asset deployments.
+ * Call it once the deployment's serving manifest is written and before routing
+ * changes, under the project's deploy lock. A listed deployment that later
+ * fails or is evicted is harmless: dispatch skips an id with no manifest.
+ * Never throws: losing the entry costs only the fallback, not the deploy.
+ */
+export async function recordRecentAssetDeployment(
+  r2: R2Bucket,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  try {
+    const key = recentAssetDeploymentsKey(projectId);
+    const existing = await r2.get(key);
+    const previous = existing ? readRecentAssetDeployments(await existing.text()) : [];
+    const deployments = [deploymentId, ...previous.filter((id) => id !== deploymentId)].slice(
+      0,
+      RECENT_ASSET_DEPLOYMENT_LIMIT,
+    );
+    await r2.put(key, JSON.stringify({ deployments }));
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'recent-asset-deployment-record-failed',
+        projectId,
+        deploymentId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
 }

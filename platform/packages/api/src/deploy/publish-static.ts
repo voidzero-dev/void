@@ -1,5 +1,6 @@
 import { eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { recordRecentAssetDeployment } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { clearCronScheduler } from '../cron-scheduler-client.ts';
@@ -134,6 +135,7 @@ export async function publishStaticDeployment(input: {
   );
 
   await context.env.ROUTING.put(`manifest:${deployment.id}`, JSON.stringify(servingManifest));
+  await recordRecentAssetDeployment(context.env.STATIC_ASSETS_R2, projectId, deployment.id);
 
   await context
     .get('db')
