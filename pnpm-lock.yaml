@@ -496,6 +496,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@electric-sql/pglite':
+        specifier: 'catalog:'
+        version: 0.5.17
       '@types/cross-spawn':
         specifier: ^6.0.6
         version: 6.0.6

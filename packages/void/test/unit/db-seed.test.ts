@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as output from '../../src/cli/output.ts';
@@ -47,7 +48,14 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   },
 }));
 
+const runNode = promisify(execFile);
 const roots: Array<string> = [];
+
+afterAll(() => {
+  for (const root of roots) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const messagesSchema = `import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -126,8 +134,8 @@ async function readMessages(root: string): Promise<Array<{ id: number; text: str
 }
 
 // Exercise Node’s module loaders without Vitest resolving the fixture imports.
-function runSeedInNode(root: string, file?: string, preamble = '') {
-  const result = spawnSync(
+async function runSeedInNode(root: string, file?: string, preamble = '') {
+  await runNode(
     process.execPath,
     [
       '--input-type=module',
@@ -139,7 +147,6 @@ function runSeedInNode(root: string, file?: string, preamble = '') {
     ],
     { encoding: 'utf8', timeout: 20_000 },
   );
-  expect(result.status, result.stderr).toBe(0);
 }
 
 describe('void db seed', () => {
@@ -157,9 +164,6 @@ describe('void db seed', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 
   it('completes a seed that reads piped stdin and waits for beforeExit', async () => {
@@ -276,6 +280,131 @@ export const messages = sqliteTable("messages", {
     }
   });
 
+  it('suggests void prepare for a missing generated tsconfig before resetting data', async () => {
+    const root = createProjectRoot({
+      seedFile: { name: 'seed.sql', content: "INSERT INTO messages (text) VALUES ('keep me');" },
+    });
+    await runDbCommand(root, { action: 'seed' });
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({ extends: './.void/tsconfig.json' }),
+    );
+    writeFileSync(join(root, 'db', 'seed.ts'), 'export default async function seed() {}\n');
+
+    await expect(runDbCommand(root, { action: 'seed', file: 'db/seed.ts' })).rejects.toThrow(
+      /void prepare/,
+    );
+    expect(await readMessages(root)).toEqual([{ id: 1, text: 'keep me' }]);
+  });
+
+  it('preserves errors for unrelated missing tsconfig bases', async () => {
+    const root = createProjectRoot({
+      seedFile: { name: 'seed.ts', content: 'export default async function seed() {}\n' },
+    });
+    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ extends: './missing.json' }));
+
+    await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow(
+      "File './missing.json' not found.",
+    );
+  });
+
+  it('loads CommonJS JavaScript seeds', async () => {
+    const root = createProjectRoot({
+      seedFile: {
+        name: 'seed.js',
+        content: `module.exports = async function seed({ db }) {
+  const { sql } = require('drizzle-orm');
+  await db.run(sql\`INSERT INTO messages (text) VALUES ('from CommonJS')\`);
+};
+`,
+      },
+    });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+    await runDbCommand(root, { action: 'seed' });
+    expect(await readMessages(root)).toEqual([{ id: 1, text: 'from CommonJS' }]);
+  });
+
+  it('checks the seed file before it resets the database', async () => {
+    const root = createProjectRoot({
+      seedFile: {
+        name: 'seed.sql',
+        content: "INSERT INTO messages (text) VALUES ('kept');\n",
+      },
+    });
+    writeFileSync(join(root, 'db', 'no-export.ts'), 'export const value = 1;\n');
+    await runDbCommand(root, { action: 'seed' });
+
+    await expect(runDbCommand(root, { action: 'seed', file: 'db/missing.sql' })).rejects.toThrow(
+      'process.exit:1',
+    );
+    await expect(runDbCommand(root, { action: 'seed', file: 'db/no-export.ts' })).rejects.toThrow(
+      'must export a default function',
+    );
+
+    expect(await readMessages(root)).toEqual([{ id: 1, text: 'kept' }]);
+  });
+
+  it('asks about a non-local database before it imports the seed module', async () => {
+    const root = createProjectRoot({ seedFile: { name: 'seed.ts', content: '' } });
+    const marker = join(root, 'seed-module-ran');
+    writeFileSync(
+      join(root, 'db', 'seed.ts'),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(marker)}, "");
+export default async function seed() {}
+`,
+    );
+    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+    writeFileSync(
+      join(root, '.env'),
+      'DATABASE_URL="postgresql://user:secret@db.example.com:5432/prod"\n',
+    );
+    pgQueries.length = 0;
+    const stdinTty = process.stdin.isTTY;
+    try {
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
+      await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
+      expect(existsSync(marker)).toBe(false);
+
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+      mockConfirm.mockResolvedValue(false);
+      await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:0');
+      expect(mockConfirm).toHaveBeenCalledOnce();
+      expect(existsSync(marker)).toBe(false);
+      // Nothing reached the database.
+      expect(pgQueries).toEqual([]);
+
+      // One answer covers the reset too.
+      mockConfirm.mockResolvedValue(true);
+      await runDbCommand(root, { action: 'seed' });
+      expect(mockConfirm).toHaveBeenCalledTimes(2);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinTty });
+    }
+  });
+
+  it('fails when multiple default seed files exist', async () => {
+    const root = createProjectRoot({
+      seedFile: {
+        name: 'seed.sql',
+        content: "INSERT INTO messages (text) VALUES ('hello from sql');\n",
+      },
+      extraSeedFile: {
+        name: 'seed.ts',
+        content: 'export default async function seed() {}\n',
+      },
+    });
+
+    await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
+    expect(mockLog.error).toHaveBeenCalledWith(
+      'db: Multiple default seed files found: db/seed.ts, db/seed.sql. Use --file <path> to choose one.',
+    );
+  });
+});
+
+// Each loader case owns its project and exercises Node in a fresh process.
+describe.concurrent('void db seed module loading in Node', () => {
   it('seeds when db/schema.ts re-exports an extensionless module', async () => {
     const root = createProjectRoot({
       schema: 'export * from "./schema/messages";\n',
@@ -298,7 +427,7 @@ export const messages = sqliteTable("messages", {
 });
 `,
     );
-    runSeedInNode(root);
+    await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'from barrel' }]);
   }, 30_000);
 
@@ -381,7 +510,7 @@ export const messages = sqliteTable('messages', {
       // Loading CLI modules must not evaluate the app's Vite config.
       writeFileSync(join(root, 'vite.config.ts'), "throw new Error('Vite config was loaded');\n");
 
-      runSeedInNode(root);
+      await runSeedInNode(root);
       expect(await readMessages(root)).toEqual([{ id: 1, text: 'from alias' }]);
     },
     30_000,
@@ -434,7 +563,7 @@ export default defineSeed(async ({ db }) => {
         join(root, 'tsconfig.json'),
         JSON.stringify({ extends: './.void/tsconfig.json' }),
       );
-      runSeedInNode(root);
+      await runSeedInNode(root);
       expect(await readMessages(root)).toEqual([{ id: 1, text: '/messages/hello%20world' }]);
     },
     30_000,
@@ -501,7 +630,7 @@ if (basename(import.meta.url) !== 'message.mjs') throw new Error('Wrong module U
         join(root, 'db', 'broken.mjs'),
         "import 'seed-fixture';\nexport const value = 1;\n",
       );
-      const result = spawnSync(
+      await runNode(
         process.execPath,
         [
           '--input-type=module',
@@ -522,7 +651,6 @@ if (!require.resolve('seed-fixture').includes('node_modules')) throw new Error('
         { encoding: 'utf8', timeout: 20_000 },
       );
 
-      expect(result.status, result.stderr).toBe(0);
       expect(await readMessages(root)).toEqual([{ id: 1, text: 'locallocal' }]);
     },
     30_000,
@@ -549,7 +677,7 @@ export const messages = sqliteTable('messages', { text: text().notNull() });`,
       join(root, 'tsconfig.json'),
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
-    runSeedInNode(root);
+    await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'from barrel' }]);
   }, 30_000);
 
@@ -609,7 +737,7 @@ export default async function ({ db }) {
       } else {
         writeFileSync(join(root, 'db/helper.cjs'), 'exports.readValue = ' + helper);
       }
-      runSeedInNode(root);
+      await runSeedInNode(root);
       expect(await readMessages(root)).toEqual([{ id: 1, text: installed ? 'package' : 'app' }]);
     },
     30_000,
@@ -649,54 +777,10 @@ export default async function ({ db }) {
   await db.insert(schema.messages).values({text: Label.Local});
 };`,
       );
-      runSeedInNode(root, seedPath);
+      await runSeedInNode(root, seedPath);
       expect(await readMessages(root)).toEqual([{ id: 1, text: 'local' }]);
     },
   );
-
-  it('suggests void prepare for a missing generated tsconfig before resetting data', async () => {
-    const root = createProjectRoot({
-      seedFile: { name: 'seed.sql', content: "INSERT INTO messages (text) VALUES ('keep me');" },
-    });
-    await runDbCommand(root, { action: 'seed' });
-    writeFileSync(
-      join(root, 'tsconfig.json'),
-      JSON.stringify({ extends: './.void/tsconfig.json' }),
-    );
-    writeFileSync(join(root, 'db', 'seed.ts'), 'export default async function seed() {}\n');
-
-    await expect(runDbCommand(root, { action: 'seed', file: 'db/seed.ts' })).rejects.toThrow(
-      /void prepare/,
-    );
-    expect(await readMessages(root)).toEqual([{ id: 1, text: 'keep me' }]);
-  });
-
-  it('preserves errors for unrelated missing tsconfig bases', async () => {
-    const root = createProjectRoot({
-      seedFile: { name: 'seed.ts', content: 'export default async function seed() {}\n' },
-    });
-    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ extends: './missing.json' }));
-
-    await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow(
-      "File './missing.json' not found.",
-    );
-  });
-
-  it('loads CommonJS JavaScript seeds', async () => {
-    const root = createProjectRoot({
-      seedFile: {
-        name: 'seed.js',
-        content: `module.exports = async function seed({ db }) {
-  const { sql } = require('drizzle-orm');
-  await db.run(sql\`INSERT INTO messages (text) VALUES ('from CommonJS')\`);
-};
-`,
-      },
-    });
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
-    await runDbCommand(root, { action: 'seed' });
-    expect(await readMessages(root)).toEqual([{ id: 1, text: 'from CommonJS' }]);
-  });
 
   it('keeps ESM syntax in a JavaScript seed and its helpers in a CommonJS app', async () => {
     const root = createProjectRoot({
@@ -717,7 +801,7 @@ export default async ({db})=>{ await db.run(sql\`INSERT INTO messages (text) VAL
       join(root, 'db/helper.js'),
       "export const value = (await import('@data')).default.text;",
     );
-    runSeedInNode(root);
+    await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'from json' }]);
   });
 
@@ -736,7 +820,7 @@ export default async ({db})=>{ await db.run(sql\`INSERT INTO messages (text) VAL
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
     // Bun's node:module has no registerHooks.
-    runSeedInNode(
+    await runSeedInNode(
       root,
       undefined,
       "(await import('node:module')).default.registerHooks = undefined; ",
@@ -775,7 +859,7 @@ export default async ({ db, schema }) => {
     // TypeScript never maps the baseUrl candidate `named` to this file.
     writeFileSync(join(root, 'named.json'), '"json"');
     writeFileSync(join(root, 'db/text.tsx'), "export const text: string = 'tsx';");
-    runSeedInNode(root);
+    await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'legacy,package,tsx' }]);
   });
 
@@ -821,7 +905,7 @@ export default async ({ db, schema }) => {
       join(root, 'node_modules/extensionless-esm/value.js'),
       "export const value = 'package';",
     );
-    runSeedInNode(root);
+    await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([
       { id: 1, text: 'json,helper,helper,helper,package,true' },
     ]);
@@ -845,85 +929,7 @@ export default async ({ db, schema }) => {
       JSON.stringify({ compilerOptions: { paths: { '@schema': ['./db/schema.ts'] } } }),
     );
     writeFileSync(join(root, 'db/fixture.json'), '{"text":"json"}');
-    runSeedInNode(root);
+    await runSeedInNode(root);
     expect(await readMessages(root)).toEqual([{ id: 1, text: 'json,db' }]);
-  });
-
-  it('checks the seed file before it resets the database', async () => {
-    const root = createProjectRoot({
-      seedFile: {
-        name: 'seed.sql',
-        content: "INSERT INTO messages (text) VALUES ('kept');\n",
-      },
-    });
-    writeFileSync(join(root, 'db', 'no-export.ts'), 'export const value = 1;\n');
-    await runDbCommand(root, { action: 'seed' });
-
-    await expect(runDbCommand(root, { action: 'seed', file: 'db/missing.sql' })).rejects.toThrow(
-      'process.exit:1',
-    );
-    await expect(runDbCommand(root, { action: 'seed', file: 'db/no-export.ts' })).rejects.toThrow(
-      'must export a default function',
-    );
-
-    expect(await readMessages(root)).toEqual([{ id: 1, text: 'kept' }]);
-  });
-
-  it('asks about a non-local database before it imports the seed module', async () => {
-    const root = createProjectRoot({ seedFile: { name: 'seed.ts', content: '' } });
-    const marker = join(root, 'seed-module-ran');
-    writeFileSync(
-      join(root, 'db', 'seed.ts'),
-      `import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(marker)}, "");
-export default async function seed() {}
-`,
-    );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-    writeFileSync(
-      join(root, '.env'),
-      'DATABASE_URL="postgresql://user:secret@db.example.com:5432/prod"\n',
-    );
-    pgQueries.length = 0;
-    const stdinTty = process.stdin.isTTY;
-    try {
-      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
-      await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
-      expect(existsSync(marker)).toBe(false);
-
-      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
-      mockConfirm.mockResolvedValue(false);
-      await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:0');
-      expect(mockConfirm).toHaveBeenCalledOnce();
-      expect(existsSync(marker)).toBe(false);
-      // Nothing reached the database.
-      expect(pgQueries).toEqual([]);
-
-      // One answer covers the reset too.
-      mockConfirm.mockResolvedValue(true);
-      await runDbCommand(root, { action: 'seed' });
-      expect(mockConfirm).toHaveBeenCalledTimes(2);
-      expect(existsSync(marker)).toBe(true);
-    } finally {
-      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinTty });
-    }
-  });
-
-  it('fails when multiple default seed files exist', async () => {
-    const root = createProjectRoot({
-      seedFile: {
-        name: 'seed.sql',
-        content: "INSERT INTO messages (text) VALUES ('hello from sql');\n",
-      },
-      extraSeedFile: {
-        name: 'seed.ts',
-        content: 'export default async function seed() {}\n',
-      },
-    });
-
-    await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
-    expect(mockLog.error).toHaveBeenCalledWith(
-      'db: Multiple default seed files found: db/seed.ts, db/seed.sql. Use --file <path> to choose one.',
-    );
   });
 });

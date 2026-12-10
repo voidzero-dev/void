@@ -1,4 +1,4 @@
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
 import {
   getPlatformRuntimeDirectory,
   platformDatabaseSchemaDigest,
@@ -6,6 +6,7 @@ import {
 } from '@void/platform/installer';
 import type { PlatformRuntimeDatabaseManifest } from '@void/platform/installer';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { createTestPostgres } from '../../../../test/postgres.ts';
 import {
   inspectPlatformDatabaseStateConnection,
   preparePlatformDatabaseConnection,
@@ -24,8 +25,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   it.each(['1.6.0', '1.7.0'])(
     'upgrades a released %s database before applying project AI logging policies',
     async (version) => {
-      database = new PGlite();
-      await database.waitReady;
+      database = await createTestPostgres();
       const runtime = readPlatformRuntimeManifest();
       const connection = database as unknown as Parameters<
         typeof preparePlatformDatabaseConnection
@@ -72,8 +72,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   );
 
   it('applies and recognizes the complete packaged PostgreSQL schema', async () => {
-    database = new PGlite();
-    await database.waitReady;
+    database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
     const connection = database as unknown as Parameters<
       typeof preparePlatformDatabaseConnection
@@ -110,8 +109,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   }, 30_000);
 
   it('applies an attested forward upgrade from an exact schema prefix', async () => {
-    database = new PGlite();
-    await database.waitReady;
+    database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
     const connection = database as unknown as Parameters<
       typeof preparePlatformDatabaseConnection
