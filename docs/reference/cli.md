@@ -92,7 +92,7 @@ For platform administration, see [plans and account limits](../guide/platform/ad
 
 ## Binary Invocation {#binary-invocation}
 
-The docs use `void` for brevity. Outside package scripts, run it with your package manager: `npx void`, `pnpm void`, `yarn void`, `bunx void`, `aube exec void`, or `vpx void`.
+The docs use `void` for brevity. Outside package scripts, run it with your package manager: `npx void`, `pnpm void`, `yarn void`, `bunx void`, or `vpx void`.
 
 The CLI needs Node.js 24.22+ or 26.12+. `npx`, `bunx` and package scripts use the `node` on your `PATH`; `vpx` uses the version in `.node-version`.
 
