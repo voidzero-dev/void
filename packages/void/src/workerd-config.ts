@@ -51,7 +51,8 @@ const DEPLOY_ONLY_FIELDS = new Set([
 /**
  * The name of the Worker in every workerd build. workerd keeps Durable Object data under the
  * name of the Worker, so an app whose name on Cloudflare changes would start with empty Durable
- * Objects, without an error.
+ * Objects, without an error. A change to this name does the same to every app that runs
+ * somewhere: do not change it.
  */
 const WORKER_NAME = 'app';
 
@@ -187,7 +188,8 @@ const list = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
  * A KV namespace, R2 bucket or Workflow of a config, with the name of its binding as the
  * identifier `key`. The identifiers of the build's config belong to a Cloudflare account, and
  * data that followed them would be gone, without an error, once the app is deployed there or
- * gets another name. The name of the binding changes only with the code that uses it.
+ * gets another name. The name of the binding changes only with the code that uses it. Another
+ * choice of identifier would empty the data of every app that runs somewhere: do not change it.
  */
 function withLocalIdentifier(
   resource: Readonly<WorkerConfigFields>,
@@ -274,7 +276,8 @@ export function findUnsupportedWorkerdFields(config: Readonly<WorkerConfigFields
  * bindings with one `id`, two R2 bindings with one `bucket_name` and two Workflow bindings with
  * one `name` are one resource on Cloudflare and in the dev server. A build names each resource
  * after its own binding (`withLocalIdentifier`), so each binding would get data of its own,
- * without an error.
+ * without an error. Do not give such bindings one identifier instead: which binding names it
+ * would change with the list of bindings, and move the data.
  */
 export function findWorkerdSharedDataProblems(config: Readonly<WorkerConfigFields>): Array<string> {
   const problems: Array<string> = [];

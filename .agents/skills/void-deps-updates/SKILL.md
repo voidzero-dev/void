@@ -20,6 +20,8 @@ Work in the Void maintainer checkout. Read its current `AGENTS.md`, `packages/vo
 
 Start with exact affected tests, then `vp run test` and `vp check`. Follow `TESTING.md` for builds, artifact validation, lint, and final full tests. Do not overlap builds with checks reading the same generated output.
 
+After a workerd update, also build and run the Dockerfile of the [workerd guide](../../../docs/integrations/workerd.md#run-in-a-container) by hand.
+
 Manifest/lockfile updates require the full npm/pnpm × React/Vue/Svelte/Solid packed matrix, plus Vite+ starters:
 
 ```sh

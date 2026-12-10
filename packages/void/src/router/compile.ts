@@ -1424,7 +1424,10 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   const liveDevCall = liveDev ? '__setLiveDev(true);\n' : '';
   // A workerd build loads the server env values at every entry point: each request and event
   // ahead of validation, and each Durable Object class of the app that the entry exports. The
-  // Sandbox class is left out, since a build for workerd has none.
+  // Sandbox class is left out, since a build for workerd has none. Keep both for a new entry
+  // point or exported class. Without the load nothing fails: `string()` turns a binding into
+  // the text `[object Fetcher]`, and `void/env` keeps that result for the `env` object, which
+  // workerd shares between all requests and Durable Objects of the process.
   const loadsServerEnv = workerdServerEnv.length > 0;
   const validateEnv = loadsServerEnv
     ? '__voidPrepareEnv'

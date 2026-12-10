@@ -484,8 +484,16 @@ const VITE_PROXY_MIDDLEWARE = 'viteProxyMiddleware';
  *
  * Vite offers a plugin a place ahead of all of its own middleware, or behind its static files.
  * Behind them Vite has compressed the answer, served a file of `dist/`, and rewritten the URL
- * of a `GET` to `/index.html`. So the proxy is found in the stack, by the name that Vite gives
- * its function. Throws when no middleware has that name.
+ * of a `GET` to `/index.html`. Ahead of the proxy, `handle` would have to leave it the requests
+ * for its rules, and the keys of the rules do not tell which those are: a rule hands a request
+ * back to the app when its `bypass` returns a URL, and Vite skips a rule without a value. A
+ * request that the proxy then passes on would go on to Vite's static files, which serve `dist/`
+ * with the Worker config in `dist/ssr/`, and get 404 where the dev server answers. So the proxy
+ * is found in the stack, by the name that Vite gives its function. Throws when no middleware has
+ * that name.
+ *
+ * The middleware of every other plugin then runs ahead of `handle`, also that of a plugin after
+ * Void's.
  */
 export function addBehindViteProxy(
   stack: Connect.Server['stack'],
@@ -655,6 +663,13 @@ function upgradeThroughWorkerd(workerd: RunningWorkerd) {
  * that the rule returns. A request to upgrade its connection that a rule hands back gets no
  * answer, as in any Vite preview. With `preview.https` it ends TLS, and names the scheme for the
  * Worker.
+ *
+ * A rule does not answer the same requests in the other servers. The Cloudflare preview sends a
+ * request for a rule to the Worker. The dev server does not put the proxy first for every
+ * request: where the Worker runs first (`run_worker_first`, as for an app with pages), the
+ * Worker answers a path that it routes, and Vite's proxy gets only a `GET` or `HEAD` that the app
+ * does not route. So a rule for a path that the app routes too, and a rule used with another
+ * method, answer differently in the dev server and in this preview.
  *
  * The server env values that the build reads come from the shell and the local `.env` file, as
  * in the dev server, through the variables that workerd reads them from.
