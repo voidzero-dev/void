@@ -684,7 +684,7 @@ describe('findWorkerdBuildProblems', () => {
       dev(devConfig),
     );
     expect(problems).toHaveLength(1);
-    expect(problems[0]).toMatch(/^output: target: 'workerd' keeps its build/);
+    expect(problems[0]).toContain('the "void_worker" environment (".void/workerd") overlaps');
   });
 
   it('names a server env value that workerd cannot read, which the dev server still serves', () => {
