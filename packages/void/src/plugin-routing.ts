@@ -337,10 +337,12 @@ export function routingPlugin(
 
   // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.
   let publicDir: string | null = join(root, 'public');
+  let cacheControlPatterns: Array<string>;
   function reloadFileRules(): void {
     // Config rules still apply without a public dir, and stale preload rules are cleared.
     const merged = mergeRoutingRules({ dir: publicDir, routing: options.routing });
     lintRoutingPhases(merged);
+    cacheControlPatterns = merged.cacheControlPatterns;
     compileOptions.headerRules = merged.headerRules.length > 0 ? merged.headerRules : undefined;
     compileOptions.redirectRules =
       merged.redirectRules.length > 0 ? merged.redirectRules : undefined;
@@ -878,7 +880,7 @@ export function routingPlugin(
             ? stampClientAssetCachePolicy(
                 bundle,
                 typeof manifest === 'string' ? manifest : '.vite/manifest.json',
-                compileOptions.headerRules,
+                cacheControlPatterns,
               )
             : [];
         }

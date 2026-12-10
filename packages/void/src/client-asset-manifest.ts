@@ -1,6 +1,5 @@
-import { compilePattern, matchPattern } from '@void/edge';
+import { compilePattern, matchPattern, safeDecodePathname } from '@void/edge';
 import type { Rolldown } from 'vite';
-import type { RoutingHeaderRule } from './runtime/routing/index.ts';
 import { isClientManifest } from './shared/client-manifest.ts';
 
 export type ClientAsset = {
@@ -15,7 +14,7 @@ export type ClientAsset = {
 export function stampClientAssetCachePolicy(
   bundle: Rolldown.OutputBundle,
   manifestPath: string,
-  headerRules: Array<RoutingHeaderRule> = [],
+  cacheControlPatterns: Array<string> = [],
 ): Array<ClientAsset> {
   const asset = bundle[manifestPath];
   if (asset?.type !== 'asset') {
@@ -29,13 +28,12 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
-  const authoredCachePatterns = headerRules.flatMap((rule) =>
-    rule.headers.some(([name]) => name.toLowerCase() === 'cache-control') ? [rule.pattern] : [],
-  );
-  // A malformed pattern still fails the build.
-  for (const pattern of authoredCachePatterns) {
-    compilePattern(pattern);
-  }
+  // The manifest is shared by every host and contains decoded filenames.
+  const authoredCachePatterns = cacheControlPatterns.map((pattern) => {
+    const path = safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
+    compilePattern(path);
+    return path;
+  });
   const files = new Map<string, ClientAsset>();
   for (const entry of entries) {
     const assets: Array<unknown> =

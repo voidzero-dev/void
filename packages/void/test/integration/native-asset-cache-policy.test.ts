@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +57,8 @@ let runtime: Miniflare | undefined;
 let clientAsset: string;
 let cssAsset: string;
 let fontAsset: string;
+let hostScopedAsset: string;
+let removedHeaderAsset: string;
 let privateAsset: string;
 let customAsset: string;
 let uncachedAsset: string;
@@ -66,7 +76,18 @@ beforeAll(async () => {
   };
   mkdirSync(clientRoot);
   writeFileSync(join(clientRoot, 'package.json'), '{"type":"module"}');
-  writeFileSync(join(clientRoot, 'client.js'), 'import "./client.css"; window.value = 1;');
+  writeFileSync(
+    join(clientRoot, 'client.js'),
+    `
+    import "./client.css";
+    import host from "./host scoped.svg?no-inline";
+    import removed from "./removed.svg?no-inline";
+    window.value = [host, removed];
+  `,
+  );
+  for (const name of ['host scoped', 'removed']) {
+    writeFileSync(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
+  }
   writeFileSync(
     join(clientRoot, 'client.css'),
     '@font-face { font-family: test; src: url("./client café.woff2"); } body { color: red; }',
@@ -83,7 +104,16 @@ beforeAll(async () => {
   );
   writeFileSync(
     join(clientRoot, 'public/_headers'),
-    '/static/uncached-*\n  Cache-Control: public, max-age=0, must-revalidate\n',
+    [
+      '/static/uncached-*',
+      '  Cache-Control: public, max-age=0, must-revalidate',
+      'https://app.test/static/host%20scoped-*',
+      '  Cache-Control: public, max-age=0, must-revalidate',
+      '  X-Host-Rule: matched',
+      '/static/removed-*',
+      '  ! Cache-Control',
+      '',
+    ].join('\n'),
   );
   await build({
     root: clientRoot,
@@ -127,6 +157,8 @@ beforeAll(async () => {
   clientAsset = manifest['client.js'].file;
   cssAsset = manifest['client.js'].css[0];
   fontAsset = manifest['client café.woff2'].file;
+  hostScopedAsset = manifest['host scoped.svg'].file;
+  removedHeaderAsset = manifest['removed.svg'].file;
   privateAsset = manifest['private.js'].file;
   customAsset = manifest['custom.js'].file;
   uncachedAsset = manifest['uncached.js'].file;
@@ -195,9 +227,9 @@ beforeAll(async () => {
       file.endsWith('.html') ? '<html>asset</html>' : 'export const value = 1;',
     );
   }
-  writeFileSync(
+  appendFileSync(
     join(assets, '_headers'),
-    `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n/${uncachedAsset}\n  Cache-Control: public, max-age=0, must-revalidate\n`,
+    `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n`,
   );
   const entry = join(directory, 'worker.ts');
   writeFileSync(
@@ -395,6 +427,19 @@ describe('native asset cache policy in real Workers', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
     expect(await response.text()).toContain('color');
+  });
+
+  it('preserves a host-scoped cache policy on a fingerprinted asset', async () => {
+    const response = await runtime!.dispatchFetch(`https://app.test/${encodeURI(hostScopedAsset)}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-host-rule')).toBe('matched');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+  });
+
+  it('preserves the no-store fallback when _headers removes Cache-Control', async () => {
+    const response = await runtime!.dispatchFetch(`https://app.test/${removedHeaderAsset}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   it.each(['pages', 'ssr', 'static', 'outer'])(

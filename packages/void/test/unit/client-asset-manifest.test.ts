@@ -41,9 +41,7 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
 describe('stampClientAssetCachePolicy', () => {
   it('returns one record for each stamped path', () => {
     const bundle = fakeBundle();
-    const files = stampClientAssetCachePolicy(bundle, MANIFEST, [
-      { pattern: '/assets/covered-*', headers: [['Cache-Control', 'public, max-age=60']] },
-    ]);
+    const files = stampClientAssetCachePolicy(bundle, MANIFEST, ['/assets/covered-*']);
     const manifest = JSON.parse(
       String((bundle[MANIFEST] as Rolldown.OutputAsset).source),
     ) as ClientManifest;
