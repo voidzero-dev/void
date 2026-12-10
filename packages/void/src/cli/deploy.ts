@@ -12,6 +12,7 @@ import { isExpiredTokenError, PlatformClient } from './client.ts';
 import { maybeLinkCloudflareDeploy } from './cloudflare-link.ts';
 import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
 import { runCloudflareDeploy } from './deploy-cloudflare.ts';
+import { styleDeployFailure } from './deploy-errors.ts';
 import {
   log,
   assertProjectDeployAccess,
@@ -89,9 +90,8 @@ export async function runDeploy(root: string, options?: RunDeployOptions): Promi
     try {
       if (err instanceof Error) {
         const summary = buildDeployLogSummary(cliLog.path);
-        if (summary) {
-          err.message = `${err.message}\n${summary}`;
-        }
+        const message = styleDeployFailure(err.message);
+        err.message = summary ? `${message}\n${summary}` : message;
       }
     } catch {
       // A postmortem aid must never replace the failure it describes. The

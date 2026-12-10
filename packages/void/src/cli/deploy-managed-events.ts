@@ -31,7 +31,7 @@ import type { DirectR2PutItem } from './direct-r2-upload.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatWait, formatCount } from './output.ts';
+import { formatCount, formatWait, highlightCommands } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
 import type { DeployEvent, DeployManifest, DeployWorkerInput } from './types.ts';
 
@@ -108,7 +108,9 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
         // project may be unreachable (first deploy) or still serving the
         // previous deploy (later deploy). Degrade the message accordingly.
         s.stop(
-          'Deployed, but routing was not published — the project may be unreachable or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+          highlightCommands(
+            'Deployed, but routing was not published — the project may be unreachable or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+          ),
         );
       } else {
         s.clear();
@@ -254,7 +256,7 @@ export async function streamDeployEvents(
               log.warn(
                 `Deployment ${id} has not heard from the platform's executor for ${formatWait(event.quietMs)} (last step: ${activity}).` +
                   recoveryNotice(event.recoveryAt) +
-                  ' Inspect with `void project status`.',
+                  highlightCommands(' Inspect with `void project status`.'),
               );
               cliLog?.warn('deploy_executor_quiet', fields);
               waitNotice = 'quiet';
@@ -279,7 +281,7 @@ export async function streamDeployEvents(
           log.warn(
             `Deployment ${id} has not reported new progress for ${formatWait(LEGACY_STALL_MS)} (last reported progress: ${activity}).` +
               recoveryNotice(event.recoveryAt) +
-              ' Inspect with `void project status`.',
+              highlightCommands(' Inspect with `void project status`.'),
           );
           cliLog?.warn('deploy_progress_stalled', fields);
           waitNotice = 'stalled';
@@ -667,7 +669,9 @@ export function warnUnpublishedRouting(result: StreamDeployResult): void {
     return;
   }
   log.warn(
-    'Routing was not published for this deploy. The project may be unreachable (first deploy) or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+    highlightCommands(
+      'Routing was not published for this deploy. The project may be unreachable (first deploy) or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+    ),
   );
 }
 

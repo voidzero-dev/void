@@ -5,6 +5,7 @@ import {
   parsePlatformErrorBody,
   PlatformApiError,
 } from './client.ts';
+import { highlightCommands, pc } from './output.ts';
 import { platformErrorMessage } from './platform-errors.ts';
 
 const BODY_SNIPPET_MAX = 200;
@@ -102,6 +103,30 @@ export function deployFailureHeadline(step: string | undefined): string {
   // A step added to the platform after this CLI was released.
   const activity = STEP_ACTIVITIES.get(step);
   return activity ? `Deploy failed while ${activity}` : `Deploy failed (${step})`;
+}
+
+/** The lines of a deploy failure that label a detail, such as `Deployment: dpl_…`. */
+const FAILURE_LABEL = /^(Caused by|Deployment|Detailed log):/;
+
+/**
+ * Color a deploy failure for the terminal, once its plain text is in the deploy log: the message
+ * in red, detail labels dim, commands in blue, and the next step after a blue arrow.
+ */
+export function styleDeployFailure(message: string): string {
+  return message
+    .split('\n')
+    .map((line, index) => {
+      const next = /^Next: (.)/.exec(line);
+      if (next) {
+        return `${pc.blue('→')} ${highlightCommands(next[1].toUpperCase() + line.slice(next[0].length))}`;
+      }
+      const shown = highlightCommands(line);
+      if (index === 0) {
+        return pc.red(shown);
+      }
+      return shown.replace(FAILURE_LABEL, (label) => pc.dim(label));
+    })
+    .join('\n');
 }
 
 const SERVER_FAILURE_NEXT_STEP =
