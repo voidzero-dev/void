@@ -375,10 +375,7 @@ export type DeployEvent =
       event: 'error';
       message: string;
       step: string;
-      /**
-       * Why `message` happened, outermost first: one sanitized line per cause.
-       * Older platforms omit it.
-       */
+      /** Why it failed, outermost to root: one sanitized line per entry. */
       causes?: Array<string>;
     };
 
