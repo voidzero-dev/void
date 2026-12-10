@@ -1275,7 +1275,7 @@ describe('routingPlugin native asset Worker bypass', () => {
 
   function clientBundle(): Record<string, unknown> {
     return {
-      [CHUNK]: { type: 'chunk', fileName: CHUNK, preliminaryFileName: 'assets/main-!~{001}~.js' },
+      [CHUNK]: { type: 'chunk', fileName: CHUNK, immutable: true },
       '.vite/manifest.json': {
         type: 'asset',
         fileName: '.vite/manifest.json',

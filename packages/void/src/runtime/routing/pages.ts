@@ -19,9 +19,9 @@ import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
 import type { ErrorRenderer } from './errors.ts';
-import type { RoutingRule, RoutingRuntime } from './index.ts';
+import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
-import { createAssetCachePolicy } from './worker.ts';
+import { applyAssetCachePolicy, createAssetCachePolicy } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 type PageGetArguments = Parameters<typeof handlePageGet>;
@@ -321,6 +321,21 @@ export async function renderDirectoryNotFound(
   return errors.serveCustomPage(c, 404, 'Not Found');
 }
 
+async function cacheStaticAsset(
+  c: Context,
+  response: Response,
+  cachePolicy: ReturnType<typeof createAssetCachePolicy>,
+): Promise<Response> {
+  const request = c.req.raw;
+  const originalPathname = (c as RoutingContext).originalUrl?.()?.pathname;
+  return markStaticAsset(
+    c,
+    originalPathname !== undefined && originalPathname !== new URL(request.url).pathname
+      ? applyAssetCachePolicy(request, response)
+      : await cachePolicy(request, c.env as RuntimeEnvironment, response),
+  );
+}
+
 export function createPagesFallback(options: {
   pageNotFound?: (c: Context) => Promise<Response>;
   trailingSlash?: boolean;
@@ -389,10 +404,7 @@ export function createPagesFallback(options: {
       return Response.redirect(url.href, 301);
     }
     if (assetResponse.status !== 404) {
-      return markStaticAsset(
-        c,
-        await cachePolicy(c.req.raw, c.env as RuntimeEnvironment, assetResponse),
-      );
+      return cacheStaticAsset(c, assetResponse, cachePolicy);
     }
     const fallback = options.fallbackRules
       ? await options.routing.applyFallback(c, options.fallbackRules)
@@ -438,7 +450,7 @@ export function createSsrFallback(options: {
     const response: Response = await binding.fetch(c.req.raw);
     return response.status === 404
       ? options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }))
-      : markStaticAsset(c, await cachePolicy(c.req.raw, c.env as RuntimeEnvironment, response));
+      : cacheStaticAsset(c, response, cachePolicy);
   };
   return async (c) => {
     if (options.nodeTarget && options.fallbackRules) {
@@ -487,10 +499,7 @@ export function createAssetNotFound(options: {
       if (assets && typeof assets.fetch === 'function') {
         const response: Response = await assets.fetch(c.req.raw);
         if (response.status !== 404) {
-          return markStaticAsset(
-            c,
-            await cachePolicy(c.req.raw, c.env as RuntimeEnvironment, response),
-          );
+          return cacheStaticAsset(c, response, cachePolicy);
         }
       }
     }

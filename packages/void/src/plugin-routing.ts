@@ -27,6 +27,7 @@ import {
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
 import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
+import type { ClientAsset } from './client-asset-manifest.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
 import { syncAuthTypesInProjectTsconfig } from './codegen/project-tsconfig.ts';
@@ -548,7 +549,7 @@ export function routingPlugin(
   }
 
   // Immutable files stamped into the current client build's manifest.
-  let clientImmutableFiles: Array<string> = [];
+  let clientAssets: Array<ClientAsset> = [];
 
   /**
    * The generated `_headers` text when this build can skip the Worker for its
@@ -620,7 +621,7 @@ export function routingPlugin(
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
       ],
       assetsDir,
-      immutableFiles: clientImmutableFiles,
+      clientAssets,
       serverPatterns:
         output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
@@ -873,7 +874,7 @@ export function routingPlugin(
       handler(_output, bundle) {
         const manifest = this.environment.config.build.manifest;
         if (this.environment.name === 'client') {
-          clientImmutableFiles = manifest
+          clientAssets = manifest
             ? stampClientAssetCachePolicy(
                 bundle,
                 typeof manifest === 'string' ? manifest : '.vite/manifest.json',
