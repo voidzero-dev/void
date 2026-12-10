@@ -478,5 +478,27 @@
   },
   "engines": {
     "node": "^24.22.0 || >=26.12.0"
-  }
+  },
+  "inlinedDependencies": [
+    "@cloudflare/autoconfig",
+    "fdir",
+    "picomatch",
+    "tinyglobby",
+    "estree-walker",
+    "magic-string",
+    "@jridgewell/sourcemap-codec",
+    "@voidzero-dev/vite-plus-prompts",
+    "@clack/core",
+    "fast-string-truncated-width",
+    "fast-string-width",
+    "fast-wrap-ansi",
+    "sisteransi",
+    "picocolors",
+    "ofetch",
+    "pathslash",
+    "ci-info"
+  ],
+  "manifestOnlyDependencies": [
+    "vite-plus"
+  ]
 }
