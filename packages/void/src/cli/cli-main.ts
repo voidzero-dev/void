@@ -1,6 +1,5 @@
 // The Void CLI. cli.ts checks the runtime and then loads this module.
 
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { accountSubcommands, parseAccountArgs } from './account-args.ts';
 import { getOwnVersion } from './agents.ts';
@@ -22,7 +21,7 @@ import { parseInfoArgs } from './info-args.ts';
 import { PromptInputClosedError } from './interactive-prompts.ts';
 import { operatorGroups } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
-import { formatUrl, pc } from './output.ts';
+import { formatUrl, pc, log } from './output.ts';
 import { parsePlatformArgs, platformSubcommands } from './platform-args.ts';
 import { parsePrepareArgs } from './prepare-args.ts';
 import { projectSubcommands, parseProjectArgs } from './project-args.ts';

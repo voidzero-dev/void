@@ -2,7 +2,7 @@ import type { Writable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import {
   isCI,
-  log,
+  log as promptsLog,
   note as promptsNote,
   outro,
   settings,
@@ -14,6 +14,20 @@ import terminalLink from 'terminal-link';
 import { Buffer } from './node-buffer.ts';
 
 export { pc };
+
+/**
+ * The prompt library's `log`, printed above a running spinner rather than over its line. Commands
+ * import this one; lint rejects `log` from `@voidzero-dev/vite-plus-prompts` elsewhere.
+ */
+export const log: typeof promptsLog = {
+  message: (...args) => printAboveSpinner(() => promptsLog.message(...args)),
+  info: (...args) => printAboveSpinner(() => promptsLog.info(...args)),
+  success: (...args) => printAboveSpinner(() => promptsLog.success(...args)),
+  step: (...args) => printAboveSpinner(() => promptsLog.step(...args)),
+  warn: (...args) => printAboveSpinner(() => promptsLog.warn(...args)),
+  warning: (...args) => printAboveSpinner(() => promptsLog.warning(...args)),
+  error: (...args) => printAboveSpinner(() => promptsLog.error(...args)),
+};
 
 /** Keep the destination visible when the terminal cannot render a named hyperlink. */
 export function formatLink(text: string, url: string): string {

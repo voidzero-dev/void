@@ -9,7 +9,6 @@ import type {
   CloudflareCommandRunner,
   CloudflarePreviewDeployResult,
 } from '@void/deploy-cloudflare';
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { basename } from 'pathslash';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
@@ -19,7 +18,7 @@ import { log as deployLog } from './deploy-helpers.ts';
 import { formatDeploySummary } from './deploy-summary.ts';
 import type { RunDeployOptions } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatUrl, note, printSuccess } from './output.ts';
+import { formatUrl, note, printSuccess, log } from './output.ts';
 
 /** Where the user sets a top-level Cloudflare config key, for messages. */
 export function cloudflareConfigKey(configPath: string, key: string): string {

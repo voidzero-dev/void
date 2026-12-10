@@ -1,8 +1,8 @@
-import { log, outro } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import type { RequestEntry } from './client.ts';
-import { dim, pc } from './output.ts';
+import { dim, pc, log } from './output.ts';
 import { readProjectConfig } from './project.ts';
 
 export async function runRequestsCommand(

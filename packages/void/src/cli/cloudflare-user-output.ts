@@ -1,5 +1,4 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
-import { formatUrl, printNextStep } from './output.ts';
+import { formatUrl, printNextStep, log } from './output.ts';
 
 const ROLLBACK_GUIDE =
   'https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#rolling-back-from-a-split-deployment';

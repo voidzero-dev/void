@@ -22,7 +22,7 @@ import type {
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatCount, getErrorMessage, pc, printAboveSpinner } from './output.ts';
+import { formatCount, getErrorMessage, pc } from './output.ts';
 import {
   isStaticAppType,
   defaultViteClientDir,
@@ -46,20 +46,16 @@ import type { LiveBindingConfig, WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, generateWrapper } from './wrapper.ts';
 
-/** Deploy messages. Each one prints above a running spinner instead of over its line. */
+/** Deploy messages, with Cloudflare API details made readable. */
 export const log: Record<
   'error' | 'info' | 'message' | 'step' | 'warn',
   (message: string) => void
 > = {
-  error: (message: string) => printAboveSpinner(() => logCloudflareUserError(message)),
-  info: (message: string) =>
-    printAboveSpinner(() => clackLog.info(formatCloudflareUserMessage(message))),
-  message: (message: string) =>
-    printAboveSpinner(() => clackLog.message(formatCloudflareUserMessage(message))),
-  step: (message: string) =>
-    printAboveSpinner(() => clackLog.step(formatCloudflareUserMessage(message))),
-  warn: (message: string) =>
-    printAboveSpinner(() => clackLog.warn(formatCloudflareUserMessage(message))),
+  error: logCloudflareUserError,
+  info: (message: string) => clackLog.info(formatCloudflareUserMessage(message)),
+  message: (message: string) => clackLog.message(formatCloudflareUserMessage(message)),
+  step: (message: string) => clackLog.step(formatCloudflareUserMessage(message)),
+  warn: (message: string) => clackLog.warn(formatCloudflareUserMessage(message)),
 };
 
 export class DeployEventError extends Error {}
