@@ -2,6 +2,13 @@
 
 Core Vite plugin — routing, inference, migrations, CLI.
 
+When a change affects what the Void package bundles, update its lists in
+`packages/void/package.json`. Use `inlinedDependencies` for packages whose code ships,
+including transitive packages. Use `manifestOnlyDependencies` for packages that contribute
+only their `package.json`, such as `vite-plus`. Move the entry when a package switches
+between those two cases, and remove it when the build stops bundling it. Run `vp pack` from
+`packages/void` and address missing or unused `deps.onlyBundle` entries.
+
 User-facing CLI output and documentation describe Cloudflare operations through Void. Never ask users to install, authenticate, or invoke Wrangler directly. Keep `wrangler.jsonc` / `wrangler.json` and `WRANGLER_*` names only where users must recognize an actual file or environment variable; implementation details may remain in source comments, tests, and debug logs.
 
 Completed CLI actions use `printSuccess` from `src/cli/output.ts`: a blank line, a green checkmark, and green text. Use `log.step` for intermediate work. Keep listings, no-op notices, cancellations, warnings, and checkpointed or pending operations out of the success renderer. `void init` records its work in `InitReport` (`src/cli/init-report.ts`) instead of logging each step, and prints a summary before `printSuccess`: `printDone` (green ✓) for finished work and `printNextStep` (blue →) for what the user should do next. A new starter prints one line instead of its files; files outside the app and later changes to files that existed before init are listed under it. A run that stops early, on a failed step or a cancelled prompt, prints the same record under a warning, so record each change right where init makes it. Init runs its installer and drizzle-kit behind a spinner (`runBehindSpinner` in `src/cli/init-subprocess.ts`) and prints their output only when they fail. When init exits during such a step, it stops the command with the processes it started, waits until they have ended, and then calls the step's `undo`. Before such a step, set `report.unfinished` to the commands that finish it by hand; a run that stops during the step prints them. Name the install there by `resolveProjectInstall().manualCommand`, which also works for a user without `vp` on PATH. Preserve JSON, token, and SQL stdout contracts.
