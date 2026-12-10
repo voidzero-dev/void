@@ -13,6 +13,7 @@ import { getTokenSource } from './auth.ts';
 import type { PlatformClient } from './client.ts';
 import type { ManifestOnlyDeployPayload } from './client.ts';
 import {
+  deployFailureHeadline,
   formatConnectionLostMessage,
   formatDeployFailureMessage,
   formatStreamDeployError,
@@ -109,8 +110,13 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       }
       return { kind: 'done', event };
     case 'error':
-      s.stop('Deploy failed');
-      return { kind: 'error', message: event.message };
+      s.error(deployFailureHeadline(event.step));
+      return {
+        kind: 'error',
+        message: event.message,
+        step: event.step,
+        ...(event.causes && { causes: event.causes }),
+      };
   }
   return { kind: 'continue' };
 }
@@ -201,10 +207,17 @@ export async function streamDeployEvents(
       } else if (result.kind === 'error') {
         cliLog?.error('deploy_server_error', undefined, {
           deploymentId,
+          step: result.step,
           message: result.message,
+          causes: result.causes,
         });
         throw new DeployEventError(
-          formatDeployFailureMessage(result.message, deploymentId, cliLog?.path ?? null),
+          formatDeployFailureMessage(
+            result.message,
+            deploymentId,
+            cliLog?.path ?? null,
+            result.causes,
+          ),
         );
       }
     }
@@ -213,14 +226,14 @@ export async function streamDeployEvents(
       throw err;
     }
     cliLog?.error('stream_deploy_caught', err, { deploymentId });
-    s.stop('Deploy failed');
+    s.error('Deploy failed');
     throw formatStreamDeployError(err, deploymentId, cliLog?.path ?? null);
   } finally {
     process.removeListener('SIGINT', onSigint);
   }
 
   cliLog?.warn('stream_no_terminal_event', { deploymentId });
-  s.stop('Deploy failed');
+  s.error('Lost connection to the platform');
   throw new Error(formatConnectionLostMessage(deploymentId, cliLog?.path ?? null));
 }
 

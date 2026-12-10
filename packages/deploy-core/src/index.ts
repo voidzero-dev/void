@@ -371,7 +371,16 @@ export type DeployEvent =
       migrations?: number;
       published?: boolean;
     }
-  | { event: 'error'; message: string; step: string };
+  | {
+      event: 'error';
+      message: string;
+      step: string;
+      /**
+       * Why `message` happened, outermost first: one sanitized line per cause.
+       * Older platforms omit it.
+       */
+      causes?: Array<string>;
+    };
 
 export {
   MANIFEST_REDIRECT_RULE_STATUSES,

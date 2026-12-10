@@ -312,4 +312,4 @@ export type ApplyDeployEventResult =
   | { kind: 'continue' }
   | { kind: 'start'; deploymentId: string }
   | { kind: 'done'; event: DeployDoneEvent }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; step: string; causes?: Array<string> };

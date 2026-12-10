@@ -69,6 +69,7 @@ function createMockSpinner() {
     stop: [] as Array<unknown>,
     message: [] as Array<unknown>,
     clear: [] as Array<unknown>,
+    error: [] as Array<unknown>,
   };
   return {
     spinner: {
@@ -83,6 +84,9 @@ function createMockSpinner() {
       },
       clear: () => {
         calls.clear.push(true);
+      },
+      error: (m?: unknown) => {
+        calls.error.push(m);
       },
     } as unknown as SpinnerResult,
     calls,
@@ -215,8 +219,28 @@ describe('applyDeployEvent', () => {
       { event: 'error', message: 'bad things', step: 'worker_upload' } satisfies DeployEvent,
       spinner,
     );
-    expect(result).toEqual({ kind: 'error', message: 'bad things' });
-    expect(calls.stop[0]).toBe('Deploy failed');
+    expect(result).toEqual({ kind: 'error', message: 'bad things', step: 'worker_upload' });
+    expect(calls.error[0]).toBe('Deploy failed while uploading the Worker');
+  });
+
+  it('passes on the causes the platform sent with an error', () => {
+    const { spinner, calls } = createMockSpinner();
+    const result = applyDeployEvent(
+      {
+        event: 'error',
+        message: 'Failed query: rollback',
+        step: 'a_step_from_a_newer_platform',
+        causes: ['lock timeout'],
+      } satisfies DeployEvent,
+      spinner,
+    );
+    expect(result).toEqual({
+      kind: 'error',
+      message: 'Failed query: rollback',
+      step: 'a_step_from_a_newer_platform',
+      causes: ['lock timeout'],
+    });
+    expect(calls.error[0]).toBe('Deploy failed (a_step_from_a_newer_platform)');
   });
 });
 

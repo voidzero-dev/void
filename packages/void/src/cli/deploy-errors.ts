@@ -59,14 +59,63 @@ function describeRootCause(err: Error): string | null {
 }
 
 /**
- * Format a server-emitted `event: 'error'` payload with an optional deployment id.
+ * What the platform was doing at each deploy step, to finish "Deploy failed
+ * while …". The keys are the `step` values the platform sends with `error`.
+ */
+const STEP_ACTIVITIES = new Map([
+  ['authorization', 'checking access'],
+  ['parsing', 'reading the deploy'],
+  ['validating', 'validating the deploy'],
+  ['upload_urls', 'preparing the asset upload'],
+  ['worker_upload_urls', 'preparing the Worker upload'],
+  ['asset_upload', 'uploading assets'],
+  ['asset_verify', 'verifying uploaded assets'],
+  ['copy', 'copying assets'],
+  ['kv_put', 'publishing routes'],
+  ['provisioning', 'provisioning resources'],
+  ['migration', 'running migrations'],
+  ['worker_upload', 'uploading the Worker'],
+  ['sandbox_container', 'starting the sandbox container'],
+  ['queue_setup', 'configuring queues'],
+  ['cron_setup', 'configuring cron triggers'],
+  ['prerender', 'prerendering pages'],
+  ['cutover_intent', 'switching traffic to the new deployment'],
+  ['db_finalize', 'recording the deployment'],
+  ['finalize', 'finalizing the deploy'],
+  ['recovery', 'recovering an interrupted deploy'],
+]);
+
+/** The line that replaces the spinner when the platform reports a failure. */
+export function deployFailureHeadline(step: string | undefined): string {
+  if (step === 'canceled') {
+    return 'Deploy was canceled';
+  }
+  if (!step) {
+    return 'Deploy failed';
+  }
+  // A step added to the platform after this CLI was released.
+  const activity = STEP_ACTIVITIES.get(step);
+  return activity ? `Deploy failed while ${activity}` : `Deploy failed (${step})`;
+}
+
+const SERVER_FAILURE_NEXT_STEP =
+  'Next: run `void project status` to see what the platform recorded, then `void deploy` to try again.';
+
+/**
+ * Format a server-emitted `event: 'error'` payload: the message, the causes the
+ * platform sent with it, the deployment, the log and what to do next.
  */
 export function formatDeployFailureMessage(
   message: string,
   deploymentId: string | null,
   logPath?: string | null,
+  causes?: ReadonlyArray<string>,
 ): string {
-  return appendTrailingLines(message, deploymentId, logPath);
+  const lines = [message.trim()];
+  for (const cause of causes ?? []) {
+    lines.push(`Caused by: ${cause}`);
+  }
+  return `${appendTrailingLines(lines.join('\n'), deploymentId, logPath)}\n${SERVER_FAILURE_NEXT_STEP}`;
 }
 
 /**
