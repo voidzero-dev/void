@@ -3098,19 +3098,22 @@ describe('Cloudflare version activation', () => {
       expect(sleep).toHaveBeenCalledTimes(1);
     });
 
-    it('stops waiting after its retry budget and fails closed', async () => {
-      const { result, sleep, triggerPublications } = stabilize([stagedStatus], {
-        knownTriggerConfigs: { [NEXT]: triggersWith() },
-        attempts: 1,
-      });
-      expect(await result).toMatchObject({
-        ok: false,
-        reason: 'metadata-unavailable',
-        activeVersionId: CURRENT,
-      });
-      expect(sleep).toHaveBeenCalledTimes(3);
-      expect(triggerPublications).toHaveLength(0);
-    });
+    it.each([
+      { phase: 'before', statuses: [stagedStatus], publications: 0 },
+      { phase: 'after', statuses: [activatedStatus, stagedStatus], publications: 1 },
+    ])(
+      'fails closed when status stays stale $phase trigger publication',
+      async ({ statuses, publications }) => {
+        const { result, sleep, triggerPublications } = stabilize(statuses);
+        expect(await result).toMatchObject({
+          ok: false,
+          reason: 'status-failed',
+          diagnostic: expect.stringContaining(stagedStatus.id),
+        });
+        expect(sleep).toHaveBeenCalledTimes(3);
+        expect(triggerPublications).toHaveLength(publications);
+      },
+    );
 
     it('does not wait out a deployment that another writer made', async () => {
       const rollback = { ...stagedStatus, id: 'someone-elses-rollback' };
@@ -4286,6 +4289,11 @@ describe('Cloudflare version activation', () => {
     const previous = status('before-staging', { version_id: CURRENT, percentage: 100 });
     const concurrent = status('concurrent', { version_id: CONCURRENT, percentage: 100 });
     const staging = [`${CURRENT}@100`, `${NEXT}@0`];
+    const staged = status(
+      'deployment-1',
+      { version_id: CURRENT, percentage: 100 },
+      { version_id: NEXT, percentage: 0 },
+    );
 
     function stagedActivation(...statusReads: Array<CloudflareCommandResult>) {
       const base = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
@@ -4322,6 +4330,39 @@ describe('Cloudflare version activation', () => {
         },
       };
     }
+
+    it.each([false, true])(
+      'waits out known older deployments after activation (preserveTriggers: %s)',
+      async (preserveTriggers) => {
+        const { options, runWrangler, sleep } = stagedActivation(staged, previous, staged);
+        const result = await activateCloudflareVersion({ ...options, preserveTriggers });
+
+        expect(result).toMatchObject({ ok: true, versionId: NEXT });
+        expect(sleep.mock.calls).toEqual([[17], [29]]);
+        expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'triggers')).toHaveLength(
+          preserveTriggers ? 0 : 1,
+        );
+        expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+      },
+    );
+
+    it.each([false, true])(
+      'leaves ownership unconfirmed on stale status timeout (preserveTriggers: %s)',
+      async (preserveTriggers) => {
+        const { options, runWrangler, sleep } = stagedActivation(staged, staged, staged, staged);
+        const result = await activateCloudflareVersion({ ...options, preserveTriggers });
+
+        expect(result).toMatchObject({
+          ok: false,
+          versionId: NEXT,
+          activeVersionId: null,
+          diagnostic: expect.stringContaining('deployment-1'),
+        });
+        expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'triggers')).toHaveLength(0);
+        expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+        expect(sleep.mock.calls).toEqual([[17], [29]]);
+      },
+    );
 
     it('skips staging cleanup when failed status reads are followed by a different deployment ID', async () => {
       const { options, runWrangler } = stagedActivation(
