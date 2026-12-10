@@ -34,10 +34,10 @@ import {
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
-import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
 import { readConfig } from '../../src/config.ts';
+import { extractPnpmWorkspacePackages } from '../../src/shared/workspace.ts';
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
 type PromptAnswer<T> = T | symbol | undefined | Promise<T | symbol | undefined>;
@@ -5574,6 +5574,15 @@ describe('detectProjectState', () => {
         expect(detectProjectState(root).packageManager).toBe('aube');
       });
     }
+  });
+
+  it('sets up CI with aube when its workspace uses a pnpm lockfile', () => {
+    withTempDir((root) => {
+      writeFileSync(join(root, 'aube-workspace.yaml'), "packages: ['apps/*']\n");
+      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      const { packageManager } = detectProjectState(root);
+      expect(getWorkflowYaml(root, packageManager, null, 'cloudflare')).toContain('run: aube ci');
+    });
   });
 
   it("keeps an aube pin over another manager's lockfile, which aube installs from", () => {

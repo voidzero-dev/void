@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { detectPM, pmDlx, pmInitCommand, runVoidInit } from '../../src/pm.ts';
 
@@ -99,6 +103,23 @@ describe('create-void package manager delegation', () => {
       });
     },
   );
+
+  it('recognizes the scaffolder installed by aube create without a user agent', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-create-pm-'));
+    try {
+      vi.stubEnv('npm_config_user_agent', '');
+      const modules = join(root, 'node_modules');
+      const bin = join(modules, 'create-void', 'dist');
+      mkdirSync(bin, { recursive: true });
+      expect(detectPM(bin)).toBe('npm');
+      writeFileSync(join(modules, '.aube-lock.yaml'), '');
+      expect(detectPM(bin)).toBe('aube');
+      vi.stubEnv('npm_config_user_agent', 'yarn/1.22.22');
+      expect(pmDlx(detectPM(bin), '1.2.3')).toEqual(['aube', 'dlx', 'void@1.2.3']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['pnpm/10.0.0 npm/? node/v24.22.1', 'pnpm'],

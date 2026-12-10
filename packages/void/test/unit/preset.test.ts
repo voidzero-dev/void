@@ -137,6 +137,14 @@ describe('detectPreset', () => {
     expect(detectPreset(root)?.buildCommand).toBe('aube run build');
   });
 
+  it('builds with aube when its workspace uses a pnpm lockfile', () => {
+    const root = setupProject({
+      pkg: { dependencies: { vite: '^8.0.0' }, scripts: { build: 'vite build' } },
+      files: { 'aube-workspace.yaml': "packages: ['apps/*']\n", 'pnpm-lock.yaml': '' },
+    });
+    expect(detectPreset(root)?.buildCommand).toBe('aube run build');
+  });
+
   it('prefers the project build script for plain Vite SPAs', () => {
     const root = setupProject({
       pkg: {

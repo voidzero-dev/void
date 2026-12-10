@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { minimatch } from 'minimatch';
 import { dirname, join, relative } from 'pathslash';
-import { WORKSPACE_FILE_NAMES } from '../shared/package-managers.ts';
+import { readPackageJson } from './package-json.ts';
+import { readLocalPackageManager, WORKSPACE_FILE_NAMES } from './package-managers.ts';
+import type { PackageManager } from './package-managers.ts';
 
 /** The workspace file in `dir`. Each one lists members under `packages:`, as pnpm's does. */
 function findWorkspaceFile(dir: string): string | undefined {
@@ -12,28 +14,14 @@ function findWorkspaceFile(dir: string): string | undefined {
  * Nearest ancestor of `start` (excluding `start`) with a workspace file such as
  * `pnpm-workspace.yaml`, or a `package.json#workspaces` field.
  */
-export function findWorkspaceRoot(start: string): string | undefined {
-  let dir = dirname(start);
-  while (true) {
-    const pkgPath = join(dir, 'package.json');
-    if (existsSync(pkgPath)) {
-      try {
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>;
-        if (pkg && typeof pkg === 'object' && 'workspaces' in pkg) {
-          return dir;
-        }
-      } catch {
-        // Keep walking past an unreadable package.json.
-      }
-    }
-    if (findWorkspaceFile(dir) !== undefined) {
+function findWorkspaceRoot(start: string, stopAt?: string): string | undefined {
+  let dir = start;
+  while (dir !== stopAt && dirname(dir) !== dir) {
+    dir = dirname(dir);
+    const pkg = readPackageJson(dir);
+    if ((pkg && 'workspaces' in pkg) || findWorkspaceFile(dir) !== undefined) {
       return dir;
     }
-    const parent = dirname(dir);
-    if (parent === dir) {
-      return undefined;
-    }
-    dir = parent;
   }
 }
 
@@ -178,9 +166,19 @@ function isWorkspaceSubpackage(workspaceRoot: string, root: string): boolean {
   return matched;
 }
 
-export function findWorkspaceMemberRoot(root: string): string | undefined {
-  const workspaceRoot = findWorkspaceRoot(root);
+export function findWorkspaceMemberRoot(root: string, stopAt?: string): string | undefined {
+  const workspaceRoot = findWorkspaceRoot(root, stopAt);
   if (workspaceRoot !== undefined && isWorkspaceSubpackage(workspaceRoot, root)) {
     return workspaceRoot;
   }
+}
+
+/** A member inherits its workspace's manager unless it has its own markers. */
+export function findProjectPackageManager(root: string, pkg?: unknown): PackageManager | undefined {
+  const local = readLocalPackageManager(root, pkg);
+  if (local !== undefined) {
+    return local;
+  }
+  const workspace = findWorkspaceMemberRoot(root);
+  return workspace === undefined ? undefined : readLocalPackageManager(workspace);
 }

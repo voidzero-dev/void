@@ -208,13 +208,13 @@ describe('computePagesBuildId', () => {
 
   describe('in a workspace', () => {
     /** A pnpm-style workspace: the app links the ui package into its node_modules. */
-    function createWorkspace(appDir = 'apps/web') {
+    function createWorkspace(appDir = 'apps/web', manager = 'pnpm') {
       const workspace = tempRoot('void-build-id-workspace-');
       const write = (path: string, content: string) => {
         mkdirSync(dirname(join(workspace, path)), { recursive: true });
         writeFileSync(join(workspace, path), content);
       };
-      write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
+      write(`${manager}-workspace.yaml`, 'packages:\n  - apps/*\n  - packages/*\n');
       write('packages/ui/package.json', '{"name":"ui"}');
       write('packages/ui/index.ts', 'export const label = 1;\n');
       write('apps/docs/package.json', '{"name":"docs"}');
@@ -229,16 +229,27 @@ describe('computePagesBuildId', () => {
       return { app: join(workspace, appDir), write };
     }
 
-    it('covers the workspace packages the app depends on, and the lockfile', () => {
-      const { app, write } = createWorkspace();
+    it.each(['pnpm', 'aube'])(
+      'covers linked packages and the root lockfile in a %s workspace',
+      (manager) => {
+        const { app, write } = createWorkspace('apps/web', manager);
+        const first = buildIdOf(app);
+
+        write('packages/ui/index.ts', 'export const label = 22;\n');
+        const second = buildIdOf(app);
+        expect(second).not.toBe(first);
+
+        write(`${manager}-lock.yaml`, 'lockfileVersion: 9.0\n');
+        expect(buildIdOf(app)).not.toBe(second);
+      },
+    );
+
+    it('keeps a nested Vite workspace independent of an outer aube workspace', () => {
+      const { app, write } = createWorkspace('apps/web', 'aube');
+      write('apps/web/pnpm-workspace.yaml', "packages: ['packages/*']\n");
       const first = buildIdOf(app);
-
-      write('packages/ui/index.ts', 'export const label = 22;\n');
-      const second = buildIdOf(app);
-      expect(second).not.toBe(first);
-
-      write('pnpm-lock.yaml', 'lockfileVersion: 9.0\n');
-      expect(buildIdOf(app)).not.toBe(second);
+      write('aube-lock.yaml', 'lockfileVersion: 1\n');
+      expect(buildIdOf(app)).toBe(first);
     });
 
     it('ignores workspace packages the app does not use', () => {
