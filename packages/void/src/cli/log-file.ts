@@ -13,6 +13,8 @@ export type CliLogger = {
   debug(msg: string, fields?: Record<string, unknown>): void;
   /** path to the file backing this logger, or null if unable to open */
   readonly path: string | null;
+  /** `--debug`: the deploy also shows detail it normally hides, such as the build's own output. */
+  readonly verbose?: boolean;
   /** Release the file. Every record is already on disk when its call returns. Idempotent. */
   close(): Promise<void>;
 };
@@ -241,6 +243,7 @@ export function openDeployLog(opts?: { mirrorToStderr?: boolean }): CliLogger {
     get path() {
       return path;
     },
+    verbose: mirror,
     info(msg, fields) {
       write('info', msg, undefined, fields);
     },

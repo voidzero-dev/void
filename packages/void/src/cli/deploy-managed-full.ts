@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
@@ -27,6 +26,7 @@ import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient } from './client.ts';
+import { runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
@@ -109,22 +109,20 @@ export async function runFullDeploy(
       root,
       voidConfig.inference?.build,
     );
-    log.step(`Building (${buildCmd})...`);
-    cliLog?.info('build_start', { command: buildCmd });
-    const buildStartedAt = Date.now();
     try {
-      // VOID_DEPLOY_PROJECT_ID marks a managed build: platform dispatch owns routing and ISR.
-      execSync(buildExec, {
+      await runDeployBuild({
+        command: buildExec,
+        label: buildCmd,
         cwd: root,
-        stdio: 'inherit',
+        // VOID_DEPLOY_PROJECT_ID marks a managed build: platform dispatch owns routing and ISR.
         env: buildEnv(
           { VOID_DEPLOY_PROJECT_ID: config.projectId, ...MANAGED_DEPLOY_BUILD_ENV },
           { localBinRoot: root },
         ),
+        cliLog,
+        showOutput: cliLog?.verbose,
       });
-      cliLog?.info('build_end', { durationMs: Date.now() - buildStartedAt });
     } catch (err: unknown) {
-      cliLog?.error('build_failed', err, { durationMs: Date.now() - buildStartedAt });
       process.exit(getExitCode(err));
     }
   } else {
@@ -433,8 +431,7 @@ export async function runFullDeploy(
   // I/O-free manifest builder.
   const fallbackWarning = detectNonSpaFallbackWarning(assetConfig, fallbackRules);
   if (fallbackWarning) {
-    onProgress(fallbackWarning);
-    console.warn(`[void] ${fallbackWarning}`);
+    log.warn(fallbackWarning);
   }
 
   const manifest = assembleVoidManifest(

@@ -1,11 +1,11 @@
-import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
-import { log } from './deploy-helpers.ts';
+import { runDeployBuild } from './deploy-build.ts';
+import { getExitCode, log } from './deploy-helpers.ts';
 import {
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
@@ -89,15 +89,18 @@ export async function runStaticDeploy(
 
   // Build (if needed)
   if (preset.buildCommand && !skipBuild) {
-    log.step('Building...');
-    cliLog?.info('build_start', { command: preset.buildCommand });
-    const buildStartedAt = Date.now();
-    execSync(preset.buildCommand, {
-      cwd: root,
-      stdio: 'inherit',
-      env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
-    });
-    cliLog?.info('build_end', { durationMs: Date.now() - buildStartedAt });
+    try {
+      await runDeployBuild({
+        command: preset.buildCommand,
+        label: preset.buildCommand,
+        cwd: root,
+        env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
+        cliLog,
+        showOutput: cliLog?.verbose,
+      });
+    } catch (err: unknown) {
+      process.exit(getExitCode(err));
+    }
   } else if (skipBuild) {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }

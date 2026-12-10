@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, lstatSync } from 'node:fs';
 import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
 import {
@@ -34,6 +33,7 @@ import {
   bindingIdentityKey,
   deployPointerPath,
 } from './deploy-binding-snapshot.ts';
+import { DeployBuildError, runDeployBuild } from './deploy-build.ts';
 import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
@@ -50,6 +50,7 @@ import {
 } from './deploy-transport.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
+import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import type { FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware, isRealKvId, provisionCloudflareResources } from './provision.ts';
@@ -70,6 +71,7 @@ export async function buildCloudflareWorker(input: {
   readonly detectedFramework: ReturnType<typeof detectFramework>;
   readonly source: CloudflareDeploySource;
   readonly preflight: CloudflarePreflight;
+  readonly cliLog?: CliLogger;
 }): Promise<{
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
@@ -128,12 +130,19 @@ export async function buildCloudflareWorker(input: {
   const runBuild =
     deps.runBuild ??
     ((env: NodeJS.ProcessEnv) => {
-      const command = resolveFullDeployBuildCommand(
+      const { command, label } = resolveFullDeployBuildCommand(
         root,
         voidConfig.inference?.build,
         frameworkPreset?.buildCommand,
-      ).command;
-      execSync(command, { cwd: root, stdio: 'inherit', env });
+      );
+      return runDeployBuild({
+        command,
+        label,
+        cwd: root,
+        env,
+        cliLog: input.cliLog,
+        showOutput: input.cliLog?.verbose,
+      });
     });
   // The build runs project code without credentials, but it can edit files, including the
   // pinned uploader. The uploader is re-checked after it and before every credentialed run.
@@ -152,9 +161,12 @@ export async function buildCloudflareWorker(input: {
       }
       await cleanBuildOutputDir(root);
     }
-    runBuild(buildChildEnv);
+    await runBuild(buildChildEnv);
   } catch (err) {
-    log.error(`deploy: build failed — ${getErrorMessage(err)}`);
+    // runDeployBuild has already shown the failure and the end of the build output.
+    if (!(err instanceof DeployBuildError)) {
+      log.error(`deploy: build failed — ${getErrorMessage(err)}`);
+    }
     return exit(getExitCode(err));
   }
   log.step('Preparing deployment...');

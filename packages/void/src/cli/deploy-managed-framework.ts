@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
@@ -7,8 +6,10 @@ import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
+import { runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
+  getExitCode,
   log,
   generateDeployWrapperIfNeeded,
   resolveDeployWranglerCompat,
@@ -73,15 +74,18 @@ export async function runFrameworkDeploy(
 
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);
   if (!skipBuild) {
-    log.step(`Building (${buildCmd})...`);
-    cliLog?.info('build_start', { command: buildCmd });
-    const buildStartedAt = Date.now();
-    execSync(voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand), {
-      cwd: root,
-      stdio: 'inherit',
-      env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
-    });
-    cliLog?.info('build_end', { durationMs: Date.now() - buildStartedAt });
+    try {
+      await runDeployBuild({
+        command: voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand),
+        label: buildCmd,
+        cwd: root,
+        env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
+        cliLog,
+        showOutput: cliLog?.verbose,
+      });
+    } catch (err: unknown) {
+      process.exit(getExitCode(err));
+    }
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }

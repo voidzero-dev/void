@@ -211,6 +211,7 @@ export async function runCloudflareDeploy(
       detectedFramework,
       source,
       preflight,
+      cliLog,
     });
     const deployment = { root, deps, exit: stagedExit, cliLog, source, preflight, build };
     const migration = await prepareCloudflareWorkerMigrations({

@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import {
@@ -38,6 +37,7 @@ import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
+import { DeployBuildError, runDeployBuild } from './deploy-build.ts';
 import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
 import {
   discoverRootWranglerConfig,
@@ -445,7 +445,6 @@ export async function runCloudflareStaticDeploy(
   );
   const rootConfigBeforeBuild = existsSync(configPath) ? readFileSync(configPath, 'utf8') : null;
   if (preset.buildCommand && !options.skipBuild) {
-    log.step('Building...');
     const buildChildEnv = scrubManagedDeployBuildMarkers(
       scrubWranglerAuthCredentials(deployChildEnv(accountId, apiBaseUrl)),
     );
@@ -453,13 +452,22 @@ export async function runCloudflareStaticDeploy(
     buildChildEnv.NODE_ENV = 'production';
     const runStaticBuild =
       deps.runStaticBuild ??
-      ((command: string, env: NodeJS.ProcessEnv) => {
-        execSync(command, { cwd: root, stdio: 'inherit', env });
-      });
+      ((command: string, env: NodeJS.ProcessEnv) =>
+        runDeployBuild({
+          command,
+          label: command,
+          cwd: root,
+          env,
+          cliLog,
+          showOutput: cliLog.verbose,
+        }));
     try {
-      runStaticBuild(preset.buildCommand, buildChildEnv);
+      await runStaticBuild(preset.buildCommand, buildChildEnv);
     } catch (error) {
-      log.error(`deploy: build failed — ${getErrorMessage(error)}`);
+      // runDeployBuild has already shown the failure and the end of the build output.
+      if (!(error instanceof DeployBuildError)) {
+        log.error(`deploy: build failed — ${getErrorMessage(error)}`);
+      }
       return exit(getExitCode(error));
     }
   }
