@@ -1,5 +1,6 @@
 import { Link, Form, useForm } from '@void/solid';
 import { For, Show } from 'solid-js';
+import type { RouteUrl } from 'void/routes';
 import type { Props } from './index.server.ts';
 
 export default function UsersPage(props: Props) {
@@ -24,6 +25,12 @@ export default function UsersPage(props: Props) {
           )}
         </For>
       </ul>
+      <p>
+        {/* A routing.rewrites source, which typed routes don't list. */}
+        <Link href={'/~1' as RouteUrl} prefetch="hover">
+          Alice&apos;s profile
+        </Link>
+      </p>
 
       <h2>Add User</h2>
       <Form form={form}>

@@ -76,7 +76,7 @@ interface CloudContext {
 - `destination` must start with a single `/` and point at an internal path. External URLs, protocol-relative destinations (`//host/...`), and anything non-path-absolute throw immediately — use `fetch()` for cross-origin calls.
 - Destinations whose final path segment ends in a known static-asset extension (e.g. `/hero.png`, `/app.css`, `/data.json`) throw `VoidAssetRewriteError` (exported from `"void"`) before the re-dispatch. Runtime rewrites cannot reach assets — use a static `routing.rewrites` rule or a `_redirects` `200!` entry. `.html` routes are allowed. See [Rewrites](../../guide/edge/rewrites.md#runtime-rewrites-cannot-reach-static-assets).
 - Middleware re-runs on every rewrite hop. Guard side-effects with [`c.isRewritten()`](#c-originalurl-c-isrewritten).
-- Client-side SPA navigation via `Link` does not trigger server rewrites; only full HTTP requests do.
+- The client router cannot see middleware rewrites, so `Link` does not prefetch a URL that only `c.rewrite()` sends to a page. Navigation still works, because the server applies the rewrite when the router requests the page. Static `routing.rewrites` also apply in the client router. See [Client navigation](../../guide/edge/rewrites.md#client-navigation).
 - Purge the destination path to clear rewritten [ISR entries](../../guide/edge/revalidation.md#cache-keys-and-rewrites).
 
 ## `c.originalUrl()` / `c.isRewritten()` {#c-originalurl-c-isrewritten}

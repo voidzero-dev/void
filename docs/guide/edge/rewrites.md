@@ -110,9 +110,9 @@ The file can include [3xx redirects](./redirects) too. Rules in `void.config.ts`
 
 ## Client navigation
 
-Rewrites run on the server. In Pages mode, a client-side `<Link href="/docs">` navigation may fetch loader data for `/docs` rather than the rewritten route `/en/docs`.
+In Pages apps, the client router applies `routing.rewrites` the same way the server does. A `<Link href="/docs">` prefetches and renders the `/en/docs` page, and the address bar keeps `/docs`.
 
-Use `<a href="/docs">` to make a full server request when the destination has a different loader. Use a redirect if the URL should change.
+Middleware rewrites, `routing.fallbacks` and `_redirects` rules run only on the server. A `Link` to one of those URLs still navigates, because the server applies the rule when the router requests the page, but it does not prefetch.
 
 ## ISR cache keys with rewrites
 

@@ -162,6 +162,36 @@ export function registerSharedClientTests({
     }
   });
 
+  it('prefetches the page behind a routing.rewrites URL and reuses it on click', async () => {
+    const page = await newPage();
+    const pageDataRequests: Array<string> = [];
+    page.on('request', (request) => {
+      if (request.url() === BASE + '/~1' && request.headers()['x-voidpages'] === 'true') {
+        pageDataRequests.push(request.headers()['purpose'] ?? 'visit');
+      }
+    });
+    try {
+      await page.goto(BASE + '/users');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+      const prefetched = page.waitForResponse(
+        (response) =>
+          response.url() === BASE + '/~1' && response.request().headers()['purpose'] === 'prefetch',
+      );
+      await page.hover('a[href="/~1"]');
+      await (await prefetched).json();
+      await page.click('a[href="/~1"]');
+      await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+      expect(page.url()).toBe(BASE + '/~1');
+      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      expect(pageDataRequests).toEqual(['prefetch']);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it.each(['Redirect to anchor', 'Submit to anchor'])(
     'preserves redirect hashes and scrolls to the target through %s',
     async (button) => {
