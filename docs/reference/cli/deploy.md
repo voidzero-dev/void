@@ -51,7 +51,9 @@ Use `--skip-migrations` when you run migrations separately or share a database w
 
 Keep migration files and schema validation in place. This option skips application and authentication SQL; Durable Object class migrations still run when publishing code. If a Void platform doesn't support the flag, upgrade it first.
 
-Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
+Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. Void keeps the logs of the newest 100 deploys. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
+
+Void records how long each project's last five successful deploys took in `~/.void/deploy-timings.json`. From the second deploy to the Void platform, the progress line shows how much is done and about how long is left, and the build line shows how long the build usually takes. Native Cloudflare deploys show the usual build time only. Delete the file to reset the estimates.
 
 Keep credentials out of build commands and register them as CI secrets so your CI provider can mask them in logs.
 
