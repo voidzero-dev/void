@@ -1,4 +1,4 @@
-import { NavigationProvider } from '@void/react';
+import { NavigationContext } from '@void/react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vite-plus/test';
@@ -16,7 +16,7 @@ it('renders the destination skeleton outside the Void page context', () => {
   };
   const markup = renderToStaticMarkup(
     createElement(
-      NavigationProvider,
+      NavigationContext.Provider,
       {
         value: {
           state: 'loading',
@@ -36,7 +36,7 @@ it('renders the destination skeleton outside the Void page context', () => {
 it('renders the Zero Trust skeleton for client navigation', () => {
   const markup = renderToStaticMarkup(
     createElement(
-      NavigationProvider,
+      NavigationContext.Provider,
       {
         value: {
           state: 'loading',

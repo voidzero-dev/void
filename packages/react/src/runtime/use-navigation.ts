@@ -1,49 +1,62 @@
 import {
   createElement,
   useContext,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useState,
   useSyncExternalStore,
 } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { createNavigationStore, createStaticNavigationStore } from 'void/pages-client';
-import type { NavigationState } from 'void/pages-client';
-import { NavigationContext, NavigationStateContext } from './context.ts';
+import type { NavigationState, NavigationStore } from 'void/pages-client';
+import { defaultNavigation, NavigationContext, NavigationStoreContext } from './context.ts';
 
-const unsubscribeNever = () => {};
-const subscribeNever = () => unsubscribeNever;
+const increment = (count: number) => count + 1;
+const identity = (navigation: NavigationState) => navigation;
 
 export function useNavigation(): NavigationState {
-  const navigation = useContext(NavigationStateContext);
-  const store = useContext(NavigationContext);
-  // While a server-rendered subtree hydrates, readers render the navigation the server did.
-  return useSyncExternalStore(subscribeNever, () => navigation, store.getServerSnapshot);
+  const store = useNavigationStore();
+  return useNavigationSelection(store, store.subscribe, identity);
 }
 
-/**
- * Gives a subtree fixed navigation state, for example to render a component as it looks
- * while a page loads. `useNavigation()`, `useLinkStatus()` and `Link` below it read `value`.
- */
-export function NavigationProvider({
-  value,
-  children,
-}: {
-  value: NavigationState;
-  children?: ReactNode;
-}): JSX.Element {
-  const store = useMemo(() => createStaticNavigationStore(value), [value]);
-  return createElement(
-    NavigationContext.Provider,
-    { value: store },
-    createElement(NavigationStateContext.Provider, { value }, children),
+/** The router's store, or a fixed one below a `NavigationContext` provider. */
+export function useNavigationStore(): NavigationStore {
+  const navigation = useContext(NavigationContext);
+  const store = useContext(NavigationStoreContext);
+  return useMemo(
+    () => (navigation === defaultNavigation ? store : createStaticNavigationStore(navigation)),
+    [navigation, store],
   );
 }
 
 /**
- * The router's navigation. Readers get `value` as it renders. Links read the committed
- * value from the store, so none shows a visit a discarded render began, and only the
- * Links whose pending state a commit changes re-render.
+ * Reads `select()` of the store's navigation. A commit can mount the reader before the router
+ * updates the store, so a reader whose first selection is stale re-renders before paint.
+ */
+export function useNavigationSelection<T>(
+  store: NavigationStore,
+  subscribe: (listener: () => void) => () => void,
+  select: (navigation: NavigationState) => T,
+): T {
+  const selected = useSyncExternalStore(
+    subscribe,
+    () => select(store.getSnapshot()),
+    () => select(store.getServerSnapshot()),
+  );
+  const [, rerender] = useReducer(increment, 0);
+  useLayoutEffect(() => {
+    if (!Object.is(select(store.getSnapshot()), selected)) {
+      rerender();
+    }
+  });
+  return selected;
+}
+
+/**
+ * The router's navigation. Readers read the committed navigation, so none shows a visit a
+ * discarded render began, and a visit re-renders only the readers it changes.
  */
 export function RouterNavigationProvider({
   value,
@@ -53,16 +66,13 @@ export function RouterNavigationProvider({
   children?: ReactNode;
 }): JSX.Element {
   const [store] = useState(() => createNavigationStore(value));
-  useLayoutEffect(() => {
-    store.set(value);
+  // Insertion effects run before every layout effect, so the readers this commit mounted
+  // compare their selection with this navigation.
+  useInsertionEffect(() => {
+    store.update(value);
   }, [store, value]);
-  // Subscribing makes the update the layout effect sends synchronous, so React first runs
-  // the commit's pending effects. Links the commit mounted with the previous navigation
-  // subscribe in those effects and re-render with the new one before paint.
-  useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return createElement(
-    NavigationContext.Provider,
-    { value: store },
-    createElement(NavigationStateContext.Provider, { value }, children),
-  );
+  useLayoutEffect(() => {
+    store.notify();
+  }, [store, value]);
+  return createElement(NavigationStoreContext.Provider, { value: store }, children);
 }

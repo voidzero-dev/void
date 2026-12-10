@@ -88,22 +88,41 @@ export function decodePagePath(path: string): string {
   return decoded;
 }
 
-/** Parses a URL once for each href and base, so a router can share it between Links. */
-export function createUrlCache(): (href: string, base: string | URL) => URL {
+/** Resolves an href once for each href and base, so a router can share it between Links. */
+export function createHrefCache(): (href: string, base: string) => string {
   let lastHref: string | undefined;
-  let lastBase: string | URL | undefined;
-  let lastUrl: URL | undefined;
+  let lastBase: string | undefined;
+  let lastResolved = '';
   return (href, base) => {
-    if (lastUrl === undefined || href !== lastHref || base !== lastBase) {
-      lastUrl = new URL(href, base);
+    if (href !== lastHref || base !== lastBase) {
+      lastResolved = new URL(href, base).href;
       lastHref = href;
       lastBase = base;
     }
-    return lastUrl;
+    return lastResolved;
   };
 }
 
-/** The router's current URL, shared when the router supports it. Callers must not modify it. */
+/** The router's current href, without copying its URL when the router caches it. */
+export function currentRouterHref(router: VoidRouter): string {
+  return router._currentHref ? router._currentHref() : router.url.href;
+}
+
+const currentUrls = new WeakMap<VoidRouter, URL>();
+
+/**
+ * The router's current URL, parsed once for each href and shared between Links.
+ * Only adapters receive it, and they must not modify it.
+ */
 export function currentRouterUrl(router: VoidRouter): URL {
-  return router._currentUrl ? router._currentUrl() : router.url;
+  if (!router._currentHref) {
+    return router.url;
+  }
+  const href = router._currentHref();
+  let url = currentUrls.get(router);
+  if (url?.href !== href) {
+    url = new URL(href);
+    currentUrls.set(router, url);
+  }
+  return url;
 }

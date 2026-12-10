@@ -16,8 +16,8 @@ import type { ComponentType } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
+  createHrefCache,
   createRouterPageReader,
-  createUrlCache,
   currentRouterUrl,
   createPageNavigationEngine,
   idleNavigationState,
@@ -311,7 +311,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
 
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
   const readPage = createRouterPageReader();
-  const parseUrl = createUrlCache();
+  const resolveHref = createHrefCache();
   const router: VoidRouter = {
     prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
@@ -319,8 +319,8 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     get url() {
       return new URL(currentUrl(), window.location.origin);
     },
-    _currentUrl() {
-      return parseUrl(currentUrl(), window.location.origin);
+    _currentHref() {
+      return resolveHref(currentUrl(), window.location.origin);
     },
     get path() {
       return this.url.pathname;

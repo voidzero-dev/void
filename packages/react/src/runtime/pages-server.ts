@@ -7,13 +7,13 @@ import type { PageObject } from 'void/pages-protocol';
 import { logPageError, serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
+  NavigationContext,
   ParamsContext,
   RouterContext,
   SharedContext,
 } from './context.ts';
 import { DEFERRED_SHELL_CANCEL_REASON, DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { concatStreams } from './page-streams.ts';
-import { NavigationProvider } from './use-navigation.ts';
 
 const [reactDomMajor = 0, reactDomMinor = 0] = reactDomVersion.split('.').map(Number);
 // React 19.2 added the `{ script, style }` nonce. 19.0 and 19.1 write an object as
@@ -105,7 +105,7 @@ export async function renderReactPage({
       value: createSsrRouter(pageObj.url || '/', pageObj.params ?? {}, requestUrl, pageObj.query),
     },
     React.createElement(
-      NavigationProvider,
+      NavigationContext.Provider,
       { value: idleNavigationState() },
       React.createElement(
         React.Suspense,
