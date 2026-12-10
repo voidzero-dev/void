@@ -143,7 +143,14 @@ export function stallScenario(stallMs: number = DEFAULT_STALL_MS): FakePlatformS
       { afterMs: stallMs, event: { event: 'migration_start', pending: 4 } },
       {
         afterMs: 3000,
-        event: { event: 'error', step: 'prerender', message: 'Failed query: rollback\nparams: ' },
+        // The message and causes the platform sends when the database connection
+        // drops in the middle of a deploy transaction.
+        event: {
+          event: 'error',
+          step: 'prerender',
+          message: 'The database connection closed during a transaction, so it was rolled back',
+          causes: ['Connection terminated unexpectedly'],
+        },
       },
     ],
   };
