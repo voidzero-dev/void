@@ -800,17 +800,31 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
             })),
           );
         }
+        // A Worker deploy keeps the deployment it replaces, so make a newer
+        // one live and leave the stored history as the eviction candidate.
+        const activeId = mode === 'void' ? 'dpl_newer_live' : storedId;
+        if (mode === 'void') {
+          await env.db.insert(deployments).values({
+            id: activeId,
+            project_id: project.id,
+            status: 'live',
+            retained: true,
+            manifest: JSON.stringify(v2Manifest({ type: 'void' })),
+            created_at: sql`now() - interval '1 hour'`,
+            deployed_at: sql`now() - interval '1 hour'`,
+          });
+        }
         await env.db
           .update(projects)
-          .set({ active_deployment_id: storedId })
+          .set({ active_deployment_id: activeId })
           .where(eq(projects.id, project.id));
         await env.ROUTING.put(
           project.slug,
           JSON.stringify({
             projectId: project.id,
             userId: user.id,
-            deploymentId: storedId,
-            workerName: `user-${project.slug}-${storedId}`,
+            deploymentId: activeId,
+            workerName: `user-${project.slug}-${activeId}`,
             type: 'void',
           }),
         );

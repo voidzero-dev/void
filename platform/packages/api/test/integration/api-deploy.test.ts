@@ -4961,6 +4961,44 @@ describe('POST /projects/:id/deploy (static)', () => {
     }
   });
 
+  it('keeps the replaced Worker until the next deploy on a plan that retains one', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'free-keeps-previous');
+    const fetchMock = mockCfApi();
+    const deploy = async (body: string) => {
+      const response = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          workers: { 'index.js': `export default {fetch(){return new Response("${body}")}}` },
+        }),
+        env,
+      );
+      expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({ event: 'done' });
+      return (await getProject(env.db, project.id))!.active_deployment_id!;
+    };
+    const scriptDeletes = (deploymentId: string) =>
+      fetchMock.mock.calls.filter((call: Array<unknown>) => {
+        const url = typeof call[0] === 'string' ? call[0] : '';
+        const init = call[1] as RequestInit | undefined;
+        return (
+          url.includes(`/scripts/user-${project.slug}-${deploymentId}`) && init?.method === 'DELETE'
+        );
+      });
+
+    const first = await deploy('first');
+    await deploy('second');
+
+    expect(scriptDeletes(first)).toHaveLength(0);
+    expect((await getDeployment(env.db, first))?.retained).toBe(true);
+
+    const second = (await getProject(env.db, project.id))!.active_deployment_id!;
+    await deploy('third');
+
+    expect(scriptDeletes(first)).toHaveLength(1);
+    expect((await getDeployment(env.db, first))?.retained).toBe(false);
+    expect(scriptDeletes(second)).toHaveLength(0);
+    expect((await getDeployment(env.db, second))?.retained).toBe(true);
+  });
+
   it('preserves retained Worker scripts for rollback after a static deploy', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'static-retains-worker');

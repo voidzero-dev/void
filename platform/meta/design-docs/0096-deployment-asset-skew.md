@@ -14,6 +14,12 @@ The API keeps a per-project list of the most recent deployments that have a serv
 
 When a GET under the hashed-assets prefix is not in the routed deployment, dispatch reads the list, looks the path up in the other listed manifests, and serves the mirrored bytes with the immutable cache policy only when that deployment’s Vite client manifest lists the file in `immutableFiles`. Builds without this metadata keep their routed response. The routed deployment counts as missing the file when a static manifest does not list it, or when a Worker deployment answers 404 or the HTML shell from `not_found_handling`. A request the shared asset cache skips (credentials, Range) takes the same fallback on the general serving path. On Worker-first Void Pages and SSR routes, dispatch waits for the SDK to mark a genuine asset miss after middleware runs. Recovered responses there stay private and run through the Worker on the next request.
 
+## The replaced deployment
+
+Requests that still see the old routing record run the replaced Worker. Worker retention therefore never evicts the deployment that was live before the cutover, even when the plan retains fewer deployments; the next deploy evicts it as usual. On a plan that retains one deployment, the project briefly holds two, and the replaced deployment stays available for rollback until the next deploy.
+
+The protection lasts one deploy, not a fixed time. Two deploys of one project less than a minute apart can still evict a deployment that some locations route to.
+
 ## Rules to keep
 
 - Read another deployment's manifest with a short KV cache. KV caches a miss like a hit, and the routed deployment later reads the same key with a day-long cache.
