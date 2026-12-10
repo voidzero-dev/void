@@ -6,7 +6,6 @@ import {
   uploadAssetBuckets,
   buildAssetMetadata,
   resolveAssetContentTypes,
-  recordRecentAssetDeployment,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
@@ -392,7 +391,6 @@ export async function uploadDeploymentWorker(input: {
       .set({ asset_hashes: JSON.stringify(persistedAssetManifest) })
       .where(eq(deployments.id, deployment.id));
     await context.env.ROUTING.put(`manifest:${deployment.id}`, JSON.stringify(servingManifest));
-    await recordRecentAssetDeployment(context.env.STATIC_ASSETS_R2, projectId, deployment.id);
     input.wfpMirroredManifestDeploymentId = deployment.id;
   }
 

@@ -32,6 +32,7 @@ import * as projectAccess from '../../src/project-access.ts';
 import * as projectIngress from '../../src/project-ingress.ts';
 import { deriveProxyToken } from '../../src/proxy-token.ts';
 import { validateManifestShape } from '../../src/routes/deploy.ts';
+import { recentAssetDeploymentsKey } from '../../src/routing-records.ts';
 import {
   builds,
   deployments,
@@ -924,6 +925,7 @@ describe('POST /projects/:id/deploy', () => {
       // Worker identity so asset fallback settings cannot make rollback static.
       const first = await app.fetch(
         await buildDeployRequest(env, project.id, user.jwt, {
+          assets: { 'index.html': '<html>first</html>' },
           manifest: {
             version: 3,
             bindings: {},
@@ -941,6 +943,7 @@ describe('POST /projects/:id/deploy', () => {
 
       const second = await app.fetch(
         await buildDeployRequest(env, project.id, user.jwt, {
+          assets: { 'index.html': '<html>second</html>' },
           workers: { 'index.js': "export default { fetch() { return new Response('v2'); } }" },
         }),
         env,
@@ -955,6 +958,8 @@ describe('POST /projects/:id/deploy', () => {
           (call) => call.method === 'PUT' && call.url.includes('/scripts/'),
         ).length;
       const uploadsBeforeRollback = workerUploads();
+      const historyKey = recentAssetDeploymentsKey(project.id);
+      await env.STATIC_ASSETS_R2.delete(historyKey);
 
       const rollback = await app.fetch(
         new Request(`http://localhost/projects/${project.id}/rollback`, {
@@ -968,6 +973,9 @@ describe('POST /projects/:id/deploy', () => {
         env,
       );
       expect(rollback.status).toBe(200);
+      expect(await (await env.STATIC_ASSETS_R2.get(historyKey))?.json()).toEqual({
+        deployments: [original.deployment, latest.deployment],
+      });
       expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({ workerName, type });
       expect((await getProject(env.db, project.id))?.type).toBe(type);
       expect(workerUploads()).toBe(uploadsBeforeRollback);
@@ -5525,6 +5533,8 @@ describe('ambiguous go-live commit outcomes', () => {
       const done = events.at(-1) as { deployment: string };
       const routing = await env.ROUTING.get(project.slug);
       expect(routing).toContain(done.deployment);
+      const history = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(project.id));
+      expect(await history?.json()).toEqual({ deployments: [done.deployment] });
       expect(await env.ROUTING.get(`manifest:${done.deployment}`)).not.toBeNull();
       expect((await getDeployment(env.db, done.deployment))?.status).toBe('live');
     } finally {

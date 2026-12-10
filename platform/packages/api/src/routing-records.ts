@@ -237,8 +237,7 @@ export const RECENT_ASSET_DEPLOYMENT_LIMIT = 5;
  * Assets R2 key listing a project's most recent deployments that have a
  * serving manifest, newest first. Dispatch reads it when a hashed asset is not
  * in the routed deployment, which happens while a cutover propagates and for
- * pages loaded before it. R2 is strongly consistent, so the list names a new
- * deployment before any routing record does.
+ * pages loaded before it. Only committed, retained deployments with assets are listed.
  */
 export function recentAssetDeploymentsKey(projectId: string): string {
   return `recent-deployments/${projectId}.json`;

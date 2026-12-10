@@ -10,7 +10,7 @@ A page and its hashed assets can resolve against different deployments. Dispatch
 
 ## Recent deployments
 
-The API keeps a per-project list of the most recent deployments that have a serving manifest, newest first, at `recent-deployments/{projectId}.json` in the assets R2 bucket. It adds a deployment after writing that deployment's serving manifest and before routing changes. A rollback does not reorder the list: its target is normally still listed. R2 is strongly consistent, so the list names a new deployment before any routing record does. The write is best effort: a failure costs the fallback, not the deploy.
+The API keeps a per-project list of the most recent deployments that have a serving manifest, newest first, at `recent-deployments/{projectId}.json` in the assets R2 bucket. After a successful deploy, recovered cutover, or rollback, the API rebuilds the list from committed, retained deployments. It prioritizes the new deployment and the one it replaced, including on the first deploy after a platform upgrade. Until the best-effort R2 write finishes, dispatch can still see the previous list.
 
 When a GET under the hashed-assets prefix is not in the routed deployment, dispatch reads the list, looks the path up in the other listed manifests, and serves the mirrored bytes with the immutable cache policy only when that deployment’s Vite client manifest lists the file in `immutableFiles`. Builds without this metadata keep their routed response. The routed deployment counts as missing the file when a static manifest does not list it, or when a Worker deployment answers 404 or the HTML shell from `not_found_handling`. A request the shared asset cache skips (credentials, Range) takes the same fallback on the general serving path.
 
@@ -19,8 +19,8 @@ When a GET under the hashed-assets prefix is not in the routed deployment, dispa
 - Read another deployment's manifest with a short KV cache. KV caches a miss like a hit, and the routed deployment later reads the same key with a day-long cache.
 - The fallback never makes a response worse. Any failure keeps the routed deployment's own answer.
 - Never cache a miss as the asset. A `text/html` 200 for a path that is not an HTML file is the not-found shell; dispatch neither stores it nor serves a stored one.
-- The list is advisory. A listed deployment that failed or was evicted has no manifest and is skipped. Assets are project-scoped, and private previews are separate projects, so the list cannot expose another project's files.
+- The list is advisory. An evicted deployment with no manifest is skipped. Assets are project-scoped, and private previews are separate projects, so the list cannot expose another project's files.
 
 The list holds five deployments. A file deleted in a newer deployment stays reachable by its exact hashed URL until its deployment leaves the list or retention removes its bytes.
 
-Recording is in [assets](../../packages/api/src/assets.ts); the lookup is `serveRecentDeploymentAsset` in [dispatch](../../packages/dispatch/src/index.ts). Document and unhashed-asset requests are not covered: they always come from the routed deployment.
+Recording is in [cutover finalization](../../packages/api/src/deploy/recovery.ts); the lookup is `serveRecentDeploymentAsset` in [dispatch](../../packages/dispatch/src/index.ts). Document and unhashed-asset requests are not covered: they always come from the routed deployment.

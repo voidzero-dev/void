@@ -31,6 +31,7 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  createTestDeployment,
   mockCfApi,
   cfSuccess,
   readAllEvents,
@@ -588,6 +589,19 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
   it('static deploy with all assets pre-uploaded reaches live', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'jm-static-ok');
+    // An upgraded platform already serves this deployment, but has no R2 history yet.
+    const previous = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(deployments)
+      .set({
+        retained: true,
+        asset_hashes: JSON.stringify({ '/old.css': { hash: HASH(17), size: 4 } }),
+      })
+      .where(eq(deployments.id, previous.id));
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: previous.id })
+      .where(eq(projects.id, project.id));
     mockCfApi();
 
     const indexBytes = new TextEncoder().encode('<h1>hi</h1>');
@@ -633,15 +647,19 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     expect(start).toBeDefined();
     expect(done).toBeDefined();
     // assets count + url
-    const doneEvt = done as unknown as { url: string; assets: number };
+    const doneEvt = done as unknown as { url: string; assets: number; deployment: string };
     expect(doneEvt.assets).toBe(2);
     expect(doneEvt.url).toBe('https://jm-static-ok.void.app');
+    const history = await env.STATIC_ASSETS_R2.get(`recent-deployments/${project.id}.json`);
+    expect(history && JSON.parse(await history.text())).toEqual({
+      deployments: [doneEvt.deployment, previous.id],
+    });
 
     // DB row reaches `live`
     const [dpl] = await env.db
       .select({ cli_version: deployments.cli_version, status: deployments.status })
       .from(deployments)
-      .where(eq(deployments.project_id, project.id));
+      .where(eq(deployments.id, doneEvt.deployment));
     expect(dpl?.status).toBe('live');
     expect(dpl?.cli_version).toBe('0.8.3');
 
@@ -1245,6 +1263,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     } finally {
       (env.ROUTING.put as unknown) = originalPut;
     }
+
+    expect(await env.STATIC_ASSETS_R2.get(`recent-deployments/${project.id}.json`)).toBeNull();
 
     // Deployment row should be either canceled or failed (not pending,
     // not live). The exact terminal status depends on whether the cancel
