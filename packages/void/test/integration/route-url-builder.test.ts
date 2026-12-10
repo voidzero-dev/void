@@ -61,6 +61,12 @@ const hrefs: Array<Href> = [
   '/~ada',
   \`/~\${dynamic}\`,
   '/api/posts/7.json',
+  // routing.rewrites sources
+  '/@ada',
+  '/blog/hello.html',
+  '/go/a/b',
+  '/men%C3%BC/heute',
+  '/menü/heute',
   '?page=2',
   '#details',
   'https://vite.dev/guide',
@@ -77,7 +83,13 @@ const unknown: Href = '/unknown';
 const unchecked: Href = dynamic;
 // @ts-expect-error fixed text around a param is part of the route
 const wrongSuffix: Href = '/api/posts/7.xml';
-void wrongSuffix;
+// @ts-expect-error a rewrite source keeps its fixed text
+const wrongRewrite: RouteUrl = '/blog/hello.htm';
+// @ts-expect-error a rewrite that matches every path doesn't make every URL a route
+const everyPath: RouteUrl = '/anything';
+// @ts-expect-error rewrite sources are URLs, not route patterns
+routeUrl('/@:handle');
+void [wrongSuffix, wrongRewrite, everyPath];
 // @ts-expect-error relative paths are rejected
 const relative: Href = '../about';
 // @ts-expect-error protocol-relative URLs are rejected
@@ -464,7 +476,16 @@ defineMiddleware(async c => c.redirect(destination));
     join(root, 'routes'),
     join(root, '.void'),
     join(root, 'pages'),
-    { typedRoutes },
+    {
+      typedRoutes,
+      rewrites: {
+        '/@:handle': '/users/:handle',
+        'https://www.example.com/blog/:slug.html': '/about',
+        '/go/*': '/about',
+        '/menü/heute': '/about',
+        '/:slug': '/about',
+      },
+    },
   );
   mkdirSync(join(root, '.void'));
   writeFileSync(join(root, '.void/routes.d.ts'), dts);

@@ -1,6 +1,7 @@
 import type {
   EncodedRoutePathMap,
   PageQueryMap,
+  RewriteSourceUrlMap,
   RoutePathMap,
   RouteTypesConfig,
 } from 'void/routes';
@@ -126,7 +127,9 @@ type RoutePathUrl = RoutePatternUrl<CheckedRoutePath<RoutePath | EncodedRoutePat
 type BuiltRouteUrl = string & { readonly __voidRouteUrl: true };
 // Suffix a shared base so a helper-built URL keeps the same query and hash forms
 // as a route path, including when it is typed as `RouteUrl`.
-type RouteUrlBase = BuiltRouteUrl | RoutePathUrl;
+// URLs `routing.rewrites` sources serve. They are URLs, not routes, so routeUrl() doesn't take them.
+type RewriteSourceUrl = RewriteSourceUrlMap[keyof RewriteSourceUrlMap] & string;
+type RouteUrlBase = BuiltRouteUrl | RoutePathUrl | RewriteSourceUrl;
 
 /** Whether `routing.typedRoutes` is on in the generated route types. */
 export type TypedRoutes = RouteTypesConfig extends { typedRoutes: true } ? true : false;

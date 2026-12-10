@@ -1,4 +1,5 @@
 import { relative } from 'pathslash';
+import { parseHostPrefixedSource } from '../config.ts';
 import type { PageDefinition } from '../pages/types.ts';
 import type { RouteDefinition } from '../router/parse-filename.ts';
 import type { ScanResult } from '../router/scan.ts';
@@ -56,6 +57,39 @@ function encodeRoutePattern(pattern: string): string {
         : segment;
     })
     .join('/');
+}
+
+/** A template literal type: the fixed texts, escaped, with `${string}` between them. */
+function templateLiteralType(texts: Array<string>): string {
+  const escaped = texts.map((text) =>
+    text
+      .replaceAll('\\', String.raw`\\`)
+      .replaceAll('`', '\\`')
+      .replaceAll('${', '\\${'),
+  );
+  return `\`${escaped.join('${string}')}\``;
+}
+
+/**
+ * The URLs a `routing.rewrites` source matches, as a template literal type. Its
+ * `:name`, `:name*` and `*` captures become `${string}`, and its fixed text is
+ * accepted as written or percent-encoded. A source that matches every path, such
+ * as `/:slug`, is left out, like a root dynamic route.
+ */
+function rewriteSourceUrl(source: string): string | undefined {
+  const parsed = parseHostPrefixedSource(source);
+  if ('error' in parsed) {
+    return undefined;
+  }
+  // The same tokens as `compilePattern` in @void/edge.
+  const parts = parsed.path.split(/(:[A-Za-z0-9_]+\*?|\*)/);
+  const fixed = parts.filter((_, index) => index % 2 === 0);
+  if (fixed.join('') === '/' && parts.length > 1) {
+    return undefined;
+  }
+  const written = templateLiteralType(fixed);
+  const encoded = templateLiteralType(fixed.map(encodePathText));
+  return written === encoded ? written : `${written} | ${encoded}`;
 }
 
 /**
@@ -141,7 +175,7 @@ export function generateRouteTypes(
   routesDir: string,
   outDir: string,
   pagesDir?: string,
-  options: { typedRoutes?: boolean } = {},
+  options: { typedRoutes?: boolean; rewrites?: Record<string, unknown> } = {},
 ): RouteTypesResult {
   const lines: Array<string> = [];
 
@@ -323,7 +357,8 @@ export function generateRouteTypes(
     '  type EncodedRoutePath = EncodedRoutePathMap[keyof EncodedRoutePathMap] & string;',
     '  type RoutePathUrl = RoutePatternUrl<CheckedRoutePath<RoutePath | EncodedRoutePath>>;',
     '  type BuiltRouteUrl = string & { readonly __voidRouteUrl: true };',
-    '  type RouteUrlBase = BuiltRouteUrl | RoutePathUrl;',
+    '  type RewriteSourceUrl = RewriteSourceUrlMap[keyof RewriteSourceUrlMap] & string;',
+    '  type RouteUrlBase = BuiltRouteUrl | RoutePathUrl | RewriteSourceUrl;',
     '  type TypedRoutes = RouteTypesConfig extends { typedRoutes: true } ? true : false;',
     '  export type RouteUrl = TypedRoutes extends true',
     '    ? RouteUrlBase | `${RouteUrlBase}${"?" | "#"}${string}`',
@@ -411,6 +446,13 @@ export function generateRouteTypes(
           `    ${JSON.stringify(pattern)}: ${JSON.stringify(encodeRoutePattern(pattern))};`,
         );
       }
+    }
+  }
+  lines.push('  }', '', '  export interface RewriteSourceUrlMap {');
+  for (const source of Object.keys(options.rewrites ?? {})) {
+    const url = rewriteSourceUrl(source);
+    if (url) {
+      lines.push(`    ${JSON.stringify(source)}: ${url};`);
     }
   }
   lines.push(
