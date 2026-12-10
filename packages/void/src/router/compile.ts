@@ -12,11 +12,54 @@ import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { generateQueueResolverSource } from '../queues/dispatch.ts';
 import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runtime/env/raw.ts';
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
+import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
+import { parseRouteSegment } from '../shared/route-segment.ts';
 import type { ScanResult } from './scan.ts';
 
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
 const ROUTING_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
+
+/** Hex escapes keep Hono's own checks for `{`, `}` and `(` away from fixed text. */
+function honoRegexText(text: string): string {
+  let escaped = '';
+  for (const char of text) {
+    escaped +=
+      /[\w~-]/.test(char) || char > '\u007f'
+        ? char
+        : `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`;
+  }
+  return escaped;
+}
+
+/**
+ * The path Hono registers for a route pattern. Hono only reads a param at the start of
+ * a segment, so `~[username]` becomes `:username{~[^/]+}`, which captures `~ada`. The
+ * routing runtime removes the fixed text again (see `segmentParams`).
+ */
+export function honoRoutePath(pattern: string, segmentParams?: SegmentParams): string {
+  const affixes: SegmentParams[string] = {};
+  const path = pattern
+    .split('/')
+    .map((segment) => {
+      const parsed = parseRouteSegment(segment);
+      if (parsed.kind !== 'mixed') {
+        return segment;
+      }
+      affixes[parsed.name] = [parsed.prefix, parsed.suffix];
+      return `:${parsed.name}{${honoRegexText(parsed.prefix)}[^/]+${honoRegexText(parsed.suffix)}}`;
+    })
+    .join('/');
+  if (segmentParams && Object.keys(affixes).length > 0) {
+    segmentParams[path] = affixes;
+  }
+  return path;
+}
+
+/** The pattern a page is registered with in Hono, before `honoRoutePath`. */
+function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options: CompileOptions) {
+  return options.trailingSlash && page.catchAll ? page.pattern.slice(0, -1) : page.pattern;
+}
 
 function pushDefaultErrorPageHelpers(
   lines: Array<string>,
@@ -303,6 +346,15 @@ export function compileRouteTable(
       routePatterns.push(p.pattern);
     }
   }
+  const segmentParams: SegmentParams = {};
+  for (const route of scan.routes) {
+    honoRoutePath(route.pattern, segmentParams);
+  }
+  if (pages) {
+    for (const page of scan.pages.pages) {
+      honoRoutePath(pageRoutePattern(page, options), segmentParams);
+    }
+  }
   const usedExts = new Set<string>();
   for (const p of routePatterns) {
     const m = /\.([A-Za-z0-9]+)$/.exec(p);
@@ -312,7 +364,7 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic: directoryDiagnostic })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic: directoryDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
@@ -430,11 +482,15 @@ export function compileRouteTable(
     };
     if (route.methods.length === 0) {
       // No recognized HTTP exports — register as all()
-      lines.push(`app.all(${JSON.stringify(route.pattern)}, ${handler('default')});`);
+      lines.push(
+        `app.all(${JSON.stringify(honoRoutePath(route.pattern))}, ${handler('default')});`,
+      );
     } else {
       for (const method of route.methods) {
         const honoMethod = method.toLowerCase();
-        lines.push(`app.${honoMethod}(${JSON.stringify(route.pattern)}, ${handler(method)});`);
+        lines.push(
+          `app.${honoMethod}(${JSON.stringify(honoRoutePath(route.pattern))}, ${handler(method)});`,
+        );
       }
     }
   }
@@ -1236,7 +1292,7 @@ function compilePageRoutes(
         ? 'getIslandsAssetTags'
         : 'getPagesAssetTags';
     const trailingCatchAll = options.trailingSlash && page.catchAll;
-    const pattern = trailingCatchAll ? page.pattern.slice(0, -1) : page.pattern;
+    const pattern = honoRoutePath(pageRoutePattern(page, options));
     const catchAllParam = page.pattern.match(/:([^/{}]+)\{\.\+\}\/$/)?.[1];
     const middlewareBoundaries = `middlewareBoundaries: ${JSON.stringify({ notFound: boundaryManifest.root, errors: (boundaryManifest.pages[page.componentId]?.errors ?? []).filter((id) => !boundaryManifest.plans[id].directory) })}, `;
     const routeOptions = `{ ${boundaryHeadsOption}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
