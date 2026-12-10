@@ -346,6 +346,11 @@ export type DeployEvent =
       step: string;
       status?: 'queued' | 'running' | 'recovering';
       recoveryAt?: string;
+      /**
+       * How long the executor has not reported, measured by the platform.
+       * Older platforms omit it.
+       */
+      quietMs?: number;
     }
   | { event: 'asset_upload'; total: number; new: number; cached: number }
   | { event: 'asset_upload_done' }
