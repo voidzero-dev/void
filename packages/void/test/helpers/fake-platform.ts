@@ -22,14 +22,25 @@ export type FakeTimelineEntry = { afterMs: number; event: FakeDeployEvent };
 export type FakePlatformScenario = {
   /** Events after `start`, in order. End with a `done` or `error` event. */
   timeline: Array<FakeTimelineEntry>;
-  /** Answer the deploy request with 409 for this running deployment instead of a stream. */
-  conflictDeploymentId?: string;
+  /** Another deployment is running: the deploy request gets 409 until it finishes. */
+  conflict?: FakeRunningDeployment;
   /** How often the receipt stream checks for events. Defaults to the platform's interval. */
   heartbeatIntervalMs?: number;
   /** Delay for each direct-to-R2 upload. */
   uploadDelayMs?: number;
   /** Close the deploy stream after this long without a terminal event. */
   dropStreamAfterMs?: number;
+};
+
+/** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
+export type FakeRunningDeployment = {
+  id: string;
+  commit: string | null;
+  status: 'pending' | 'uploading' | 'migrating' | 'prerendering';
+  /** How long before the first conflict it started. */
+  startedAgoMs: number;
+  /** It goes live this long after the first conflict. Omit to keep it running. */
+  finishesAfterMs?: number;
 };
 
 export type FakePlatformOptions = {
@@ -138,12 +149,24 @@ export function stallScenario(stallMs: number = DEFAULT_STALL_MS): FakePlatformS
   };
 }
 
-/** Another deployment of the project is still running. */
-export function conflictScenario(): FakePlatformScenario {
+/**
+ * Another deployment of the project is still running. It finishes after
+ * `finishesAfterMs`, then the deploy goes through as in `successScenario`.
+ */
+export function conflictScenario(
+  // Arbitrary demo pacing: long enough to see the wait, short enough to watch.
+  finishesAfterMs: number | undefined = 15_000,
+): FakePlatformScenario {
   return {
-    uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
-    conflictDeploymentId: 'dpl_fakerunning1',
-    timeline: [],
+    ...successScenario(),
+    conflict: {
+      id: 'dpl_fakerunning1',
+      commit: '4f9c2e1a7b3d5f60',
+      status: 'uploading',
+      // Arbitrary: a deploy a teammate started a few minutes ago.
+      startedAgoMs: 3 * 60_000,
+      finishesAfterMs,
+    },
   };
 }
 
@@ -193,6 +216,33 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
   let terminal = false;
   /** Asset count from the last preflight, reported back in `done` like the platform does. */
   let assetTotal: number | undefined;
+  /** When the scenario's running deployment was first in the way, and whether it was canceled. */
+  let conflictSeenAt: number | undefined;
+  let conflictCanceled = false;
+
+  /** The running deployment as the list shows it now, or undefined without one. */
+  function runningDeployment(): Record<string, unknown> | undefined {
+    const running = scenario.conflict;
+    if (!running) {
+      return undefined;
+    }
+    const seenAt = (conflictSeenAt ??= Date.now());
+    const finished =
+      running.finishesAfterMs !== undefined &&
+      Date.now() - seenAt >= scaled(running.finishesAfterMs);
+    return {
+      id: running.id,
+      status: conflictCanceled ? 'canceled' : finished ? 'live' : running.status,
+      source: 'cli',
+      commit: running.commit,
+      manifest: null,
+      error_message: null,
+      retained: false,
+      applied_migrations: null,
+      created_at: new Date(seenAt - running.startedAgoMs).toISOString(),
+      deployed_at: null,
+    };
+  }
 
   async function streamDeploy(res: ServerResponse): Promise<void> {
     res.writeHead(200, {
@@ -310,7 +360,23 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       return sendJson(res, 200, []);
     }
     if (method === 'GET' && path === `${projectPath}/deployments`) {
-      return sendJson(res, 200, { deployments: [], activeDeploymentId: null });
+      const running = runningDeployment();
+      return sendJson(res, 200, {
+        deployments: running ? [running] : [],
+        activeDeploymentId: null,
+      });
+    }
+    if (
+      method === 'POST' &&
+      scenario.conflict &&
+      path === `${projectPath}/deployments/${scenario.conflict.id}/cancel`
+    ) {
+      conflictCanceled = true;
+      return sendJson(res, 200, {
+        ok: true,
+        deploymentId: scenario.conflict.id,
+        status: 'canceling',
+      });
     }
     if (method === 'POST' && path === `${projectPath}/prerender-token`) {
       return sendJson(res, 200, { token: 'fake-prerender-token' });
@@ -360,11 +426,9 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     }
     if (method === 'POST' && path === `${projectPath}/deploy`) {
       await readBody(req);
-      if (scenario.conflictDeploymentId) {
-        return sendJson(res, 409, {
-          error: 'deploy in progress',
-          deployment: scenario.conflictDeploymentId,
-        });
+      const running = runningDeployment();
+      if (running && !['live', 'canceled'].includes(String(running.status))) {
+        return sendJson(res, 409, { error: 'deploy in progress', deployment: running.id });
       }
       return streamDeploy(res);
     }

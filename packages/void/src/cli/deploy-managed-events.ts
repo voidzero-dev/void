@@ -10,8 +10,11 @@ import { getContentType } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { getTokenSource } from './auth.ts';
+import { DeployConflictError } from './client.ts';
 import type { PlatformClient } from './client.ts';
 import type { ManifestOnlyDeployPayload } from './client.ts';
+import { resolveDeployConflict } from './deploy-conflict.ts';
+import type { ConflictChoice } from './deploy-conflict.ts';
 import {
   deployFailureHeadline,
   formatConnectionLostMessage,
@@ -222,7 +225,8 @@ export async function streamDeployEvents(
       }
     }
   } catch (err) {
-    if (err instanceof DeployEventError || interrupted) {
+    // The caller decides what to do about a deploy that is in the way.
+    if (err instanceof DeployEventError || err instanceof DeployConflictError || interrupted) {
       throw err;
     }
     cliLog?.error('stream_deploy_caught', err, { deploymentId });
@@ -476,12 +480,30 @@ export async function streamDirectR2Deploy({
   const finalizeStartedAt = Date.now();
 
   try {
-    return await streamDeployEvents(
-      projectId,
-      client.finalizeDeploy(projectId, payload),
-      s,
-      cliLog,
-    );
+    let choice: ConflictChoice | undefined;
+    while (true) {
+      try {
+        return await streamDeployEvents(
+          projectId,
+          client.finalizeDeploy(projectId, payload),
+          s,
+          cliLog,
+        );
+      } catch (err) {
+        if (!(err instanceof DeployConflictError)) {
+          throw err;
+        }
+        // The uploads stay valid for hours, so only the finalize is sent again.
+        choice = await resolveDeployConflict({
+          client,
+          projectId,
+          conflict: err,
+          spinner: s,
+          cliLog,
+          choice,
+        });
+      }
+    }
   } finally {
     cliLog?.info('finalize_end', { durationMs: Date.now() - finalizeStartedAt });
   }

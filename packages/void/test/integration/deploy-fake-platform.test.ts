@@ -6,8 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
-import { startFakePlatform, successScenario } from '../helpers/fake-platform.ts';
-import type { FakePlatform } from '../helpers/fake-platform.ts';
+import { conflictScenario, startFakePlatform, successScenario } from '../helpers/fake-platform.ts';
+import type { FakePlatform, FakePlatformScenario } from '../helpers/fake-platform.ts';
 
 let root: string;
 let home: string;
@@ -33,26 +33,30 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-it('deploys a static site to the fake platform', async () => {
+/** Start the fake platform, link the app to it and return it with the site folder to deploy. */
+async function linkFakePlatform(
+  scenario: FakePlatformScenario,
+): Promise<{ fake: FakePlatform; site: string }> {
   // A hundredth of the scenario's real-time pacing.
-  platform = await startFakePlatform({ scenario: successScenario(), timeScale: 0.01 });
-  vi.stubEnv('VOID_API_URL', platform.url);
+  const fake = await startFakePlatform({ scenario, timeScale: 0.01 });
+  platform = fake;
+  vi.stubEnv('VOID_API_URL', fake.url);
   savePlatformConnection({
     accountId: null,
-    apiUrl: platform.url,
+    apiUrl: fake.url,
     applicationDomain: 'void.test',
     displayName: 'Fake platform',
     installationId: null,
     kind: 'connected',
-    proxyUrl: platform.url,
+    proxyUrl: fake.url,
   });
   mkdirSync(join(root, '.void'));
   writeFileSync(
     join(root, '.void', 'project.json'),
     JSON.stringify({
-      projectId: platform.projectId,
-      slug: platform.projectSlug,
-      platformUrl: platform.url,
+      projectId: fake.projectId,
+      slug: fake.projectSlug,
+      platformUrl: fake.url,
     }),
   );
   const site = join(root, 'site');
@@ -60,15 +64,32 @@ it('deploys a static site to the fake platform', async () => {
   for (let index = 0; index < 6; index++) {
     writeFileSync(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
   }
+  return { fake, site };
+}
+
+it('deploys a static site to the fake platform', async () => {
+  const { fake, site } = await linkFakePlatform(successScenario());
 
   await runDeploy(root, { dir: site, skipBuild: true });
 
   const shown = stripVTControlCharacters(output.output());
   expect(shown).toContain('Successfully deployed');
   expect(shown).toContain('https://react-pages.void.test');
-  const paths = new Set(platform.requests);
-  expect(paths).toContain(`POST /projects/${platform.projectId}/deploy/preflight`);
-  expect(paths).toContain(`POST /projects/${platform.projectId}/deploy/upload-urls`);
-  expect(paths).toContain(`POST /projects/${platform.projectId}/deploy`);
+  const paths = new Set(fake.requests);
+  expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/preflight`);
+  expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
+  expect(paths).toContain(`POST /projects/${fake.projectId}/deploy`);
   expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
+});
+
+it('explains which deployment is in the way when it cannot ask', async () => {
+  // Tests run without a terminal on stdin, as CI does.
+  const { site } = await linkFakePlatform(conflictScenario(undefined));
+
+  const failure = runDeploy(root, { dir: site, skipBuild: true });
+
+  await expect(failure).rejects.toThrow(
+    /Another deployment of this project is running: dpl_fakerunning1 \(4f9c2e1\), uploading, started 3 min ago\./,
+  );
+  await expect(failure).rejects.toThrow('`void project cancel dpl_fakerunning1`');
 });

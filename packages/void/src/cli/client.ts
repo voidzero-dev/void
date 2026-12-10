@@ -155,6 +155,19 @@ export function isCliOutdatedError(err: unknown): err is PlatformApiError {
   return parsePlatformErrorBody(err.body)?.error === 'cli_outdated';
 }
 
+/**
+ * A finalize was refused because another deployment or rollback of the project
+ * is running. `deploymentId` names it.
+ */
+export class DeployConflictError extends Error {
+  readonly deploymentId: string;
+  constructor(deploymentId: string, message: string) {
+    super(message);
+    this.name = 'DeployConflictError';
+    this.deploymentId = deploymentId;
+  }
+}
+
 export class PlatformApiError extends Error {
   readonly status: number;
   readonly body: string;
@@ -1745,15 +1758,12 @@ export class PlatformClient {
             deploymentId: parsed.deployment,
             error: parsed.error,
           });
-          yield {
-            event: 'error',
-            step: 'finalize',
-            message:
-              `${platformErrorMessage(parsed) ?? platformErrorMessage({ message: parsed.error }) ?? 'deploy in progress'}: deployment ${parsed.deployment} — ` +
-              'it may be an earlier attempt of this deploy or a concurrent one; ' +
-              'inspect with `void project status` before redeploying',
-          };
-          return;
+          throw new DeployConflictError(
+            parsed.deployment,
+            platformErrorMessage(parsed) ??
+              platformErrorMessage({ message: parsed.error }) ??
+              'deploy in progress',
+          );
         }
       }
       throw new PlatformApiError(
