@@ -4,8 +4,8 @@ import { formatErrorNodeInline } from './log-file.ts';
 import type { ErrChainNode } from './log-file.ts';
 
 /**
- * How many trailing lines the tail block shows. A run of repeated records, such
- * as a stalled deploy's heartbeats, takes one line. Arbitrary: about one
+ * How many trailing entries the tail block shows. A run of repeated records, such
+ * as a stalled deploy's heartbeats, is one entry on two lines. Arbitrary: about one
  * terminal screen of context.
  */
 export const LOG_TAIL_LIMIT = 20;
@@ -154,7 +154,7 @@ function parseRecords(lines: Array<string>): Array<LogRecord> {
 /**
  * Consecutive records of one kind, e.g. a stalled deploy's heartbeats. A run
  * shorter than this prints in full, so a `_start` and its `_end` both show.
- * The smallest run where one line saves any.
+ * A collapsed run takes two lines, so three is the smallest run it shortens.
  */
 const MIN_COLLAPSED_RUN = 3;
 
@@ -195,7 +195,7 @@ function collapseRepeats(records: Array<LogRecord>): Array<LogRun> {
   });
 }
 
-/** One aligned line: `  8.9s  error  deploy_server_error  message=...`. */
+/** A record's line, and for a run of them, a second line with how many and since when. */
 function formatTailRun({ first, last, count }: LogRun, msgWidth: number): string {
   // The last record stands for the run: an operation's `_end` carries its result.
   const line = formatTailLine(last, msgWidth);
@@ -205,6 +205,7 @@ function formatTailRun({ first, last, count }: LogRun, msgWidth: number): string
   return `${line}\n${DETAIL_INDENT}${pc.dim(`×${count} since ${formatElapsed(first.elapsedMs).trim()}`)}`;
 }
 
+/** One aligned line: `  8.9s  error  deploy_server_error  message=...`. */
 function formatTailLine(record: LogRecord, msgWidth: number): string {
   const level = typeof record.lvl === 'string' ? record.lvl : 'info';
   const msg = typeof record.msg === 'string' ? record.msg : '';
@@ -235,8 +236,8 @@ function formatErrorEntry(record: LogRecord): Array<string> {
  * message. Returns `null` when there is nothing worth printing.
  *
  * The block has two parts: every `error` record with its flattened cause
- * chain, then the last `LOG_TAIL_LIMIT` lines for timeline context, with each
- * run of repeated records on one line.
+ * chain, then the last `LOG_TAIL_LIMIT` entries for timeline context, with each
+ * run of repeated records collapsed into one entry.
  */
 export function formatDeployLogSummary(lines: Array<string>): string | null {
   const records = parseRecords(lines);

@@ -135,13 +135,13 @@ export const EXECUTOR_QUIET_MS = 45_000;
  * Without `quietMs` (older platforms), how long without a new event before the
  * CLI says progress has stalled. A guess, kept from before `quietMs`.
  */
-export const LEGACY_STALL_MS = 90_000;
+const LEGACY_STALL_MS = 90_000;
 /**
  * How long without any line from the platform API before the CLI says it is
  * not responding. Twice the longest normal gap: the direct deploy stream sends
  * a heartbeat every 15 seconds; the receipt stream and polling, every second.
  */
-export const API_SILENCE_MS = 30_000;
+const API_SILENCE_MS = 30_000;
 /** How often to check for that silence. Arbitrary: well under the threshold. */
 const API_SILENCE_CHECK_MS = 1000;
 
@@ -366,7 +366,11 @@ function uploadBatch(
   // Sizes are read now: each body is cleared before `onAfterPut` runs.
   const sizes = new Map(items.map((item) => [item.path, item.body?.length ?? 0]));
   // Before the message, so it never shows the previous batch's bytes.
-  progress?.startUploadBatch(items.reduce((total, item) => total + (item.body?.length ?? 0), 0));
+  let total = 0;
+  for (const size of sizes.values()) {
+    total += size;
+  }
+  progress?.startUploadBatch(total);
   s.message(message);
   return uploadAssetsToR2(items, cliLog, undefined, (item) => {
     release(item);

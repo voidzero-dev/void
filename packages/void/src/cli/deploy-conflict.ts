@@ -4,14 +4,14 @@ import type { DeployConflictError, DeploymentResponse, PlatformClient } from './
 import { DeployEventError } from './deploy-helpers.ts';
 import { isCancel, log, select } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatWait } from './output.ts';
+import { formatWait, getErrorMessage } from './output.ts';
 
 /**
  * How often to check whether the deployment in the way has finished. A guess:
  * deploys take minutes, so waiting up to this long after it ends costs little,
  * and it keeps the wait to a few light list requests a minute.
  */
-export const CONFLICT_POLL_INTERVAL_MS = 5000;
+const CONFLICT_POLL_INTERVAL_MS = 5000;
 
 /** Deployment statuses after which a project accepts a new deploy. */
 const FINISHED_STATUSES = new Set(['live', 'failed', 'canceled']);
@@ -63,7 +63,7 @@ async function findDeployment(
     // The description is a courtesy; the conflict is reported either way.
     cliLog?.warn('deploy_conflict_lookup_failed', {
       deploymentId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getErrorMessage(err),
     });
     return undefined;
   }

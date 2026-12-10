@@ -150,18 +150,14 @@ export const DEPLOY_LOGS_KEPT = 100;
 const DEPLOY_LOG_NAME = /^deploy-.*\.jsonl$/;
 
 /**
- * Delete all but the newest `keep` deploy logs in `dir`, with their build
+ * Delete all but the newest `DEPLOY_LOGS_KEPT` deploy logs in `dir`, with their build
  * logs. Names start with an ISO timestamp, so they sort by age.
  */
-export function pruneDeployLogs(dir: string, keep: number = DEPLOY_LOGS_KEPT): void {
-  let names: Array<string>;
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return;
-  }
-  const logs = names.filter((name) => DEPLOY_LOG_NAME.test(name)).sort();
-  for (const name of logs.slice(0, Math.max(0, logs.length - keep))) {
+function pruneDeployLogs(dir: string): void {
+  const logs = readdirSync(dir)
+    .filter((name) => DEPLOY_LOG_NAME.test(name))
+    .sort();
+  for (const name of logs.slice(0, Math.max(0, logs.length - DEPLOY_LOGS_KEPT))) {
     // A log another deploy still writes stays open on POSIX; a failure to
     // delete one must never stop a deploy.
     rmSync(join(dir, name), { force: true });

@@ -27,11 +27,11 @@ type SubprocessResult = {
 const STOP_SIGNALS: Array<NodeJS.Signals> =
   process.platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
-/** How long a command that init stops has to end by itself before init kills it. */
+/** How long a command the CLI stops has to end by itself before the CLI kills it. */
 const STOP_GRACE_MS = 5000;
-/** How long init waits for the killed processes to go. */
+/** How long the CLI waits for the killed processes to go. */
 const KILL_WAIT_MS = 1000;
-/** How often init checks whether a stopped command has ended. */
+/** How often the CLI checks whether a stopped command has ended. */
 const STOP_POLL_MS = 25;
 
 /** Wait without the event loop, which an `exit` listener cannot return to. */
@@ -68,7 +68,7 @@ function isRunningInProc(pgid: number): boolean | undefined {
 }
 
 function isRunningInPs(pgid: number): boolean | undefined {
-  // By its path, so that init finds it whatever the user's PATH is. One `-o`
+  // By its path, so that it is found whatever the user's PATH is. One `-o`
   // for each column: POSIX reads the rest of an argument after "=" as the
   // column's header, so "pgid=,state=" would print the group alone.
   const listed = spawnSync('/bin/ps', ['-A', '-o', 'pgid=', '-o', 'state='], { encoding: 'utf8' });
@@ -85,7 +85,7 @@ function isRunningInPs(pgid: number): boolean | undefined {
  * Whether a process group still has a running member.
  *
  * A process that has exited stays in its group until its parent collects it,
- * and Node cannot collect init's own child while an `exit` listener runs. For
+ * and Node cannot collect the CLI's own child while an `exit` listener runs. For
  * such a group `kill(-pgid, 0)` keeps succeeding, so read the process states.
  */
 export function isProcessGroupRunning(
@@ -126,8 +126,8 @@ function waitForGroupToEnd(pgid: number, timeoutMs: number): boolean {
 }
 
 /**
- * Stop a command that init started, together with the processes it started,
- * and return when they have ended. Init exits next: a process that still ran
+ * Stop a command that the CLI started, together with the processes it started,
+ * and return when they have ended. The CLI exits next: a process that still ran
  * then would go on changing the project while the user retries.
  */
 export function stopCommand(
@@ -184,7 +184,7 @@ const onSignal = (signal: NodeJS.Signals): void => {
  * terminal shows colors, pass that on with `FORCE_COLOR`, which Vite, Node,
  * npm and pnpm all respect. An explicit `FORCE_COLOR` or `NO_COLOR` wins.
  */
-export function colorEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+function colorEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   if (!pc.isColorSupported || env.FORCE_COLOR !== undefined || env.NO_COLOR !== undefined) {
     return env;
   }
@@ -212,13 +212,13 @@ export async function runBehindSpinner(
   retryNpx?: (directory: string) => { args: Array<string>; env: NodeJS.ProcessEnv } | undefined,
 ): Promise<SubprocessResult> {
   const { failed, undo, outputPath, ...spawnOptions } = options;
-  const directory = mkdtempSync(join(tmpdir(), 'void-init-'));
+  const directory = mkdtempSync(join(tmpdir(), 'void-command-'));
   const path = outputPath ?? join(directory, 'output.log');
   const cleanup = (): void => rmSync(directory, { recursive: true, force: true });
   let child: ChildProcess | undefined;
   const progress = createSpinner({ indicator: 'timer', cancelMessage: message });
   // A spinner reads Ctrl+C as a key press and exits the process. Mark the step
-  // as stopped and finish rollback before the exit listener that reports init's work.
+  // as stopped and finish rollback before the exit listener that reports the command's work.
   const onExit = (code: number): void => {
     if (child) {
       progress.cancel(message);
@@ -245,7 +245,7 @@ export async function runBehindSpinner(
     try {
       const run = (resolve: (status: number | null) => void, reject: (error: Error) => void) => {
         // Both writers share the same file offset. Inheriting a file instead
-        // of a pipe lets init finish even if a background child keeps it open.
+        // of a pipe lets the CLI finish even if a background child keeps it open.
         const fd = openSync(path, 'wx');
         try {
           child = spawn(command, args, {

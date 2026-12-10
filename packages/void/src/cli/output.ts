@@ -118,7 +118,7 @@ let activeSpinner: SpinnerResult | undefined;
  * Print persistent output while a spinner may be drawing on the current line. The spinner is
  * cleared first and redrawn below the output, so neither overwrites the other.
  */
-export function printAboveSpinner(print: () => void): void {
+function printAboveSpinner(print: () => void): void {
   const current = activeSpinner;
   if (!current) {
     print();
@@ -176,7 +176,6 @@ function trackActiveSpinner(inner: SpinnerResult): SpinnerResult {
   return tracked;
 }
 
-/** Keep phase updates visible in static progress output, including redirected terminals. */
 /**
  * Whether `createSpinner` draws an animated spinner that redraws its line. Otherwise each new
  * message is printed as its own line, so a message that changes every second would flood the log.
@@ -187,6 +186,7 @@ export function spinnerAnimates(isTerminal: boolean = process.stdout.isTTY === t
   return !isCI() && isTerminal && !accessible;
 }
 
+/** Keep phase updates visible in static progress output, including redirected terminals. */
 export function createSpinner(
   options?: Pick<SpinnerOptions, 'onCancel' | 'indicator' | 'cancelMessage'>,
   isTerminal: boolean = process.stdout.isTTY === true,

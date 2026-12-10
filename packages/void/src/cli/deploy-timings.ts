@@ -36,7 +36,7 @@ export const ESTIMATE_RUNS = 5;
  * How many projects keep runs for estimates; the least recently deployed are dropped first.
  * Arbitrary: it bounds the file, at about 750 bytes a project, to about 75 KB.
  */
-export const ESTIMATE_PROJECTS = 100;
+const ESTIMATE_PROJECTS = 100;
 
 export function deployTimingsPath(): string {
   return join(voidHomeDirectory(), 'deploy-timings.json');
