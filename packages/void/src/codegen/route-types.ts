@@ -3,6 +3,7 @@ import type { PageDefinition } from '../pages/types.ts';
 import type { RouteDefinition } from '../router/parse-filename.ts';
 import type { ScanResult } from '../router/scan.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
+import { parseRouteSegment } from '../shared/route-segment.ts';
 
 export type RouteTypesResult = {
   dts: string;
@@ -35,7 +36,13 @@ function legacyRouteAlias(lines: Array<string>, map: string, pattern: string): v
   }
 }
 
-/** Percent-encode a pattern's fixed segments the way `routeUrl()` serializes its pathname. */
+function encodePathText(text: string): string {
+  const url = new URL('https://void.invalid');
+  url.pathname = `/${text}`;
+  return url.pathname.slice(1);
+}
+
+/** Percent-encode a pattern's fixed text the way `routeUrl()` serializes its pathname. */
 function encodeRoutePattern(pattern: string): string {
   return pattern
     .split('/')
@@ -43,9 +50,10 @@ function encodeRoutePattern(pattern: string): string {
       if (segment.startsWith(':') || segment === '*' || /^\[.*\]$/.test(segment)) {
         return segment;
       }
-      const url = new URL('https://void.invalid');
-      url.pathname = `/${segment}`;
-      return url.pathname.slice(1);
+      const parsed = parseRouteSegment(segment);
+      return parsed.kind === 'mixed'
+        ? `${encodePathText(parsed.prefix)}[${parsed.name}]${encodePathText(parsed.suffix)}`
+        : encodePathText(segment);
     })
     .join('/');
 }
@@ -294,7 +302,9 @@ export function generateRouteTypes(
     '  export type RouteDestination<P extends RoutePath = RoutePath> = P extends RoutePath',
     '    ? { pathname: P } & RouteOptions<P>',
     '    : never;',
-    '  type RouteUrlSegment<S extends string> = S extends `:${string}` | `[${string}]` | "*" ? string : S;',
+    '  type RouteUrlSegment<S extends string> = S extends `:${string}` | "*"',
+    '    ? string',
+    '    : S extends `${infer Prefix}[${string}]${infer Suffix}` ? `${Prefix}${string}${Suffix}` : S;',
     '  type CheckedRoutePath<P extends string> = P extends `/${infer Segment}/${infer Rest}`',
     '    ? Rest extends ""',
     '      ? string extends RouteUrlSegment<Segment> ? never : P',

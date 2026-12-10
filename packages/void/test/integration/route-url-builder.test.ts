@@ -58,6 +58,9 @@ const hrefs: Array<Href> = [
   '/café/42',
   '/caf%C3%A9/42',
   '/api/users/42',
+  '/~ada',
+  \`/~\${dynamic}\`,
+  '/api/posts/7.json',
   '?page=2',
   '#details',
   'https://vite.dev/guide',
@@ -72,6 +75,9 @@ const hrefs: Array<Href> = [
 const unknown: Href = '/unknown';
 // @ts-expect-error unchecked strings are rejected
 const unchecked: Href = dynamic;
+// @ts-expect-error fixed text around a param is part of the route
+const wrongSuffix: Href = '/api/posts/7.xml';
+void wrongSuffix;
 // @ts-expect-error relative paths are rejected
 const relative: Href = '../about';
 // @ts-expect-error protocol-relative URLs are rejected
@@ -349,6 +355,9 @@ async function createFixture({
     'pages/users/[id].tsx': 'export default function Page() { return null; }',
     'pages/files/[...path].tsx': 'export default function Page() { return null; }',
     'pages/wild/[...].tsx': 'export default function Page() { return null; }',
+    'pages/~[username].tsx': 'export default function Page() { return null; }',
+    'routes/api/posts/[id].json.ts':
+      "import { defineHandler } from 'void/handler'; export const GET = defineHandler(() => ({ ok: true }));",
     'check.ts': `import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
@@ -371,6 +380,13 @@ routeUrl('/wild/*', { params: { '*': 'a/b' } });
 routeUrl('/users/[id]', { params: { id: 123 } });
 routeUrl('/files/[...path]', { params: { path: 'docs/start' } });
 routeUrl('/wild/[...]', { params: { '*': 'a/b' } });
+const profile: string = routeUrl('/~[username]', { params: { username: 'ada' } });
+routeUrl('/api/posts/[id].json', { params: { id: 7 } });
+// @ts-expect-error fixed text around a param still requires the param
+routeUrl('/~[username]');
+// @ts-expect-error params next to fixed text are checked
+routeUrl('/~[username]', { params: { name: 'ada' } });
+void profile;
 // @ts-expect-error bracket patterns require params
 routeUrl('/users/[id]');
 // @ts-expect-error bracket catch-all patterns require params

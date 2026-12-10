@@ -4,22 +4,24 @@ import type {
   RoutePathMap,
   RouteTypesConfig,
 } from 'void/routes';
+import { parseRouteSegment } from '../../shared/route-segment.ts';
 
 /**
  * Encode one path segment of a route param. `encodeURIComponent` keeps dots, and
  * URL parsing resolves `.`/`..` (even as `%2e`), so such a segment would move the
  * request to another path instead of reaching this route.
  */
-function encodeSegment(name: string, segment: string): string {
-  if (segment === '.' || segment === '..') {
+function encodeSegment(name: string, segment: string, prefix = '', suffix = ''): string {
+  const encoded = prefix + encodeURIComponent(segment) + suffix;
+  if (encoded === '.' || encoded === '..') {
     throw new TypeError(
       `Route param "${name}" cannot be "${segment}"; it would change the request path.`,
     );
   }
-  return encodeURIComponent(segment);
+  return encoded;
 }
 
-/** Expand complete route tokens without changing query strings or fragments. */
+/** Expand route param segments without changing query strings or fragments. */
 export function interpolateRouteParams(
   path: string,
   params?: Record<string, string>,
@@ -31,64 +33,69 @@ export function interpolateRouteParams(
   const suffixIndex = path.search(/[?#]/);
   const pathname = suffixIndex === -1 ? path : path.slice(0, suffixIndex);
   const suffix = suffixIndex === -1 ? '' : path.slice(suffixIndex);
+  const segments = pathname.split('/');
+  const leadingIndex = segments[0] === '' ? 1 : 0;
   let leadingName: string | undefined;
-  const replaced = pathname.replaceAll(
-    /(^|\/)(?::([^/{}]+)(\{\.\+\})?|\[(\.\.\.)?([^/[\]]*)\]|\*)(?=\/|$)/g,
-    (
-      token: string,
-      prefix: string,
-      name: string | undefined,
-      catchAll: string | undefined,
-      bracketCatchAll: string | undefined,
-      bracketName: string | undefined,
-      offset: number,
-    ) => {
-      name ??= bracketName || undefined;
-      const anonymous = name === undefined;
-      name ??= '*';
-      if (!params || !Object.hasOwn(params, name)) {
-        if (requireParams) {
-          throw new TypeError(`Missing route param "${name}".`);
-        }
-        return token;
+  const replaced: Array<string> = [];
+  for (const [index, segment] of segments.entries()) {
+    const parsed = parseRouteSegment(segment);
+    // `:name{regex}` constraints are not route params here.
+    if (parsed.kind === 'static' || (parsed.kind === 'param' && segment.includes('{'))) {
+      replaced.push(segment);
+      continue;
+    }
+    const anonymous = parsed.name === undefined;
+    const name = parsed.name ?? '*';
+    if (!params || !Object.hasOwn(params, name)) {
+      if (requireParams) {
+        throw new TypeError(`Missing route param "${name}".`);
       }
-      if (offset === 0) {
-        leadingName = name;
-      }
-      const value = params[name];
-      if (anonymous && value === '' && pathname.slice(offset + token.length) === '/') {
-        return '';
-      }
-      if (requireParams && !anonymous && value === '') {
-        throw new TypeError(`Route param "${name}" must not be empty.`);
-      }
-      return (
-        prefix +
-        (catchAll || bracketCatchAll || anonymous
-          ? value
-              .split('/')
-              .map((segment) => encodeSegment(name, segment))
-              .join('/')
-          : encodeSegment(name, value))
-      );
-    },
-  );
+      replaced.push(segment);
+      continue;
+    }
+    if (index === leadingIndex) {
+      leadingName = name;
+    }
+    const value = params[name];
+    // An empty anonymous catch-all before a trailing slash leaves only that slash.
+    if (anonymous && value === '' && index === segments.length - 2 && segments.at(-1) === '') {
+      continue;
+    }
+    if (requireParams && !anonymous && value === '') {
+      throw new TypeError(`Route param "${name}" must not be empty.`);
+    }
+    replaced.push(
+      parsed.kind === 'rest'
+        ? value
+            .split('/')
+            .map((part) => encodeSegment(name, part))
+            .join('/')
+        : parsed.kind === 'mixed'
+          ? encodeSegment(name, value, parsed.prefix, parsed.suffix)
+          : encodeSegment(name, value),
+    );
+  }
+  const result = replaced.join('/');
   // A path that starts with `//` is read as another host by fetch() and URL parsing.
-  if (replaced.startsWith('//') && !pathname.startsWith('//')) {
+  if (result.startsWith('//') && !pathname.startsWith('//')) {
     throw new TypeError(
       `Route param "${leadingName ?? ''}" would make the request path start with "//", which changes the request host.`,
     );
   }
-  return replaced + suffix;
+  return result + suffix;
 }
 
 /** Known page, HTTP and WebSocket route patterns. */
 export type RoutePath = keyof RoutePathMap & string;
 
 // Dynamic segments in either public or legacy patterns match any text,
-// so `/users/[id]` accepts `/users/${string}`. Template
-// literal types cannot exclude empty or `/`-leading text without per-character unions.
-type RouteUrlSegment<S extends string> = S extends `:${string}` | `[${string}]` | '*' ? string : S;
+// so `/users/[id]` accepts `/users/${string}` and `/~[username]` accepts `/~${string}`.
+// Template literal types cannot exclude empty or `/`-leading text without per-character unions.
+type RouteUrlSegment<S extends string> = S extends `:${string}` | '*'
+  ? string
+  : S extends `${infer Prefix}[${string}]${infer Suffix}`
+    ? `${Prefix}${string}${Suffix}`
+    : S;
 // Root params and catch-alls would accept every absolute path. Keep those
 // patterns available to routeUrl(), but require explicit construction for them.
 type CheckedRoutePath<P extends string> = P extends `/${infer Segment}/${infer Rest}`
