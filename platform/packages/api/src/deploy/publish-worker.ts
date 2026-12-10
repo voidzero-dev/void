@@ -96,6 +96,8 @@ export async function publishWorkerDeployment(input: {
   readonly actor: ApiEnv['Variables']['user'];
   cutoverCommitted: boolean;
   readonly planLimits: Readonly<PlanLimits>;
+  /** The deployment that was live before this cutover, if any. */
+  readonly previousActiveDeploymentId: string | null;
   readonly assetManifest: Record<string, AssetManifestEntry>;
   readonly dispatchNamespace: string;
   readonly deleteAssetHashesWithProjectFence: (
@@ -470,7 +472,12 @@ export async function publishWorkerDeployment(input: {
       projectId,
       deployment.id,
     );
-    const toEvict = retained.slice(retentionLimit - 1);
+    // Dispatch reads routing with a 60 s cache, so some requests still reach the
+    // deployment this cutover replaced. Keep it until the next deploy even when
+    // the plan retains fewer deployments.
+    const toEvict = retained
+      .slice(retentionLimit - 1)
+      .filter((old) => old.id !== input.previousActiveDeploymentId);
 
     // Build the union of hashes that must remain in R2 after this deploy:
     // this deploy's manifest plus every kept retained deployment's
@@ -482,7 +489,7 @@ export async function publishWorkerDeployment(input: {
     for (const [, entry] of Object.entries(assetManifest)) {
       retainedHashes.add(entry.hash);
     }
-    const keptDeployments = retained.slice(0, retentionLimit - 1);
+    const keptDeployments = retained.filter((old) => !toEvict.includes(old));
     for (const kept of keptDeployments) {
       if (kept.asset_hashes) {
         try {
