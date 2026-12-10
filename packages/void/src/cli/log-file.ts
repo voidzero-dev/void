@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { closeSync, mkdirSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'pathslash';
 import { Buffer } from './node-buffer.ts';
+import { voidHomeDirectory } from './void-home.ts';
 
 type Level = 'debug' | 'info' | 'warn' | 'error';
 
@@ -141,6 +141,34 @@ function formatStderrLine(
   return parts.join(' ');
 }
 
+/**
+ * How many deploys keep their logs. Arbitrary: weeks of history for a busy
+ * project. A deploy writes up to about 250 KB, so this stays near 25 MB.
+ */
+export const DEPLOY_LOGS_KEPT = 100;
+
+const DEPLOY_LOG_NAME = /^deploy-.*\.jsonl$/;
+
+/**
+ * Delete all but the newest `keep` deploy logs in `dir`, with their build
+ * logs. Names start with an ISO timestamp, so they sort by age.
+ */
+export function pruneDeployLogs(dir: string, keep: number = DEPLOY_LOGS_KEPT): void {
+  let names: Array<string>;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const logs = names.filter((name) => DEPLOY_LOG_NAME.test(name)).sort();
+  for (const name of logs.slice(0, Math.max(0, logs.length - keep))) {
+    // A log another deploy still writes stays open on POSIX; a failure to
+    // delete one must never stop a deploy.
+    rmSync(join(dir, name), { force: true });
+    rmSync(join(dir, name.replace(/\.jsonl$/, '.build.log')), { force: true });
+  }
+}
+
 export function openDeployLog(opts?: { mirrorToStderr?: boolean }): CliLogger {
   const mirror = opts?.mirrorToStderr === true;
   const startedAt = Date.now();
@@ -154,7 +182,7 @@ export function openDeployLog(opts?: { mirrorToStderr?: boolean }): CliLogger {
   let ended = false;
 
   try {
-    const dir = join(homedir(), '.void', 'logs');
+    const dir = join(voidHomeDirectory(), 'logs');
     mkdirSync(dir, { recursive: true });
     const ts = new Date().toISOString().replaceAll(/[:.]/g, '-');
     // Deploys started in the same millisecond (parallel deploys from one
@@ -167,6 +195,11 @@ export function openDeployLog(opts?: { mirrorToStderr?: boolean }): CliLogger {
     // the owner may read it.
     fd = openSync(filePath, 'wx', 0o600);
     path = filePath;
+    try {
+      pruneDeployLogs(dir);
+    } catch {
+      // Old logs are only clutter.
+    }
   } catch {
     broken = true;
     path = null;
