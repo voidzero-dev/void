@@ -257,6 +257,11 @@ async function enqueueInSavepoint(
   }
   const trigger: SecurityScanTrigger = openRequest ? 'gate' : input.trigger;
   const override = await readSecurityProjectPolicyOverride(tx, projectId);
+  // Selected projects only: an `inherit` project gets no row, as under Off. `never` keeps
+  // its skipped row below.
+  if (!openRequest && policy.mode === 'selected' && override === 'inherit') {
+    return null;
+  }
   const skipReason = openRequest
     ? null
     : override === 'never'

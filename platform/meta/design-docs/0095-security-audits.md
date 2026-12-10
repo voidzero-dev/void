@@ -169,7 +169,8 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 - Lock order: project row, then the policy lock in shared mode, so an Off write cancels the
   new row instead of missing it.
 - Skips (spec §6.1): `preview-*`, owner suspended, project deleting → no row; protected
-  under `public` → `skipped:protected`; project rule `never` → `skipped:project_policy`.
+  under `public` → `skipped:protected`; project rule `never` → `skipped:project_policy`;
+  rule `inherit` under `selected` → no row.
   Both skip rows keep a copy of inline modules so a later public request can still scan
   that deployment. An open public request → `trigger=gate`.
 - Coalescing supersedes waiting (`pending_input`, `queued`) rows and keeps `first_queued_at`.
@@ -186,7 +187,8 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   pick, else default; unknown/blocked/unpriced → default; third-party without check 5, the
   installation notice or the project notice → first priced `@cf` model), bumps `attempt`,
   sets the lease (2× wall clock + 5 min) and re-checks deleting, suspended, 24 h backlog,
-  protected under `public`, and the project rule.
+  protected under `public`, and the project rule (under `selected`, a non-gate scan of a
+  project without `always` ends `skipped:not_selected`).
 - Save the attempt's reserve on the scan and reserve that amount on both month rows.
   A monthly refusal stores `skipped (budget)`. Otherwise, start through the controller gate.
   A failed start is retried once after 60 s, then `failed (infrastructure, start_failed)`.
@@ -387,6 +389,11 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   `trigger=local`, no deployment, full scan; `storeLocalOutcome` writes a short-lived result
   file and ends the row only (I12).
 - Per-project policy (M34): `inherit | always | never`; `never` never skips a gate scan (D46).
+- Modes: `disabled` (Off, default) | `public` | `all` | `selected`. `selected` (Selected
+  projects only) scans only projects whose rule is `always`: deploys, rescans, sweeps,
+  backfill, local checks and fallbacks. No exposure catch-up runs under it. The gate may be
+  on and still scans any project going public (D46). Leaving Off needs the probe, as for the
+  other on modes. Off still scans nothing; a rule has no effect under it.
 - Severity edits (M35): `severity_override`, event `severity_edited`, revision check; the
   reopen rule uses the human value.
 
@@ -425,7 +432,7 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
 | M31    | secret findings, client assets, SARIF            | `input/redact.ts`, `security-sarif.ts`                              |
 | M32    | local check                                      | `local-check.ts`, `input/local.ts`                                  |
 | M33    | BYOK                                             | `provider-keys.ts`                                                  |
-| M34    | per-project policy override                      | `project-policy.ts`                                                 |
+| M34    | per-project policy override, `selected` mode     | `project-policy.ts`                                                 |
 | M35    | severity edits                                   | `project-findings.ts`                                               |
 | M36    | final docs and full verification                 | `docs/`                                                             |
 

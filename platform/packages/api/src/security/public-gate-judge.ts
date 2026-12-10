@@ -42,7 +42,7 @@ export type GateJudgeInput = Readonly<{
   activeDeploymentId: string | null;
   deploymentMoving: boolean;
   zeroTrustReady: boolean;
-  /** The newest target scan, not superseded nor skipped by protection or project policy. */
+  /** The newest target scan, not superseded nor skipped by protection, project rule or selection. */
   scan: GateScanFacts | null;
   hasInput: boolean;
   urgent: ReadonlyArray<string>;

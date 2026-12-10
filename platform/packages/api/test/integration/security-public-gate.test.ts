@@ -18,8 +18,10 @@ import { bypassPublicRequest, recheckPublicRequest } from '../../src/security/pu
 import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  freshEntitlement,
   insertRunningScan,
   insertSecurityScan,
+  saveSecurityPolicy,
   scanResult,
   schedulerStub,
 } from './security-fixtures.ts';
@@ -145,6 +147,27 @@ describe('public gate (I6)', () => {
     expect(await env.db.select().from(securityScanBypasses)).toMatchObject([
       { project_id: s.project.id, reason: 'launch day' },
     ]);
+  });
+
+  it('gate-scans a project of any rule under Selected projects only (D46)', async () => {
+    const s = await setup();
+    await saveSecurityPolicy(env, {
+      mode: 'selected',
+      publicGate: true,
+      entitlement: freshEntitlement(),
+    });
+    const key = await keepInput(s);
+    // A deploy scan that ended at claim as not selected is no result, like a protected skip.
+    await endedScan(s, 'ss_not_selected', {
+      trigger: 'deploy',
+      status: 'skipped',
+      status_reason: 'not_selected',
+    });
+    expect((await ask(s)).publicRequest).toMatchObject({ state: 'waiting_scan' });
+    expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toMatchObject([
+      { trigger: 'gate', input_r2_key: key, policy_mode_at_enqueue: 'selected' },
+    ]);
+    expect((await ztRow(s)).desired_protected).toBe(true);
   });
 
   it('a failed scan is no pass: asking again queues one new gate scan (I10)', async () => {

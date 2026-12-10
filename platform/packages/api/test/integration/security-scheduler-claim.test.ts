@@ -1,3 +1,4 @@
+import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -16,7 +17,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { saveSecurityPolicy } from './security-fixtures.ts';
+import { saveSecurityPolicy, setProjectRule } from './security-fixtures.ts';
 
 const CF = '@cf/zai-org/glm-5.3';
 /** glm-5.3 at 600k in + 60k out: $1.104. */
@@ -174,5 +175,45 @@ describe('scheduler on real SQL', () => {
       reserved_nano_usd: 0,
     });
     expect(await platformReserved()).toBe(0);
+  });
+
+  it('under Selected projects only, starts Always and gate scans and skips the rest', async () => {
+    await savePolicy({
+      mode: 'selected',
+      limits: { ...defaultSecurityPolicy().limits, concurrency: 5 },
+    });
+    const chosen = await setup();
+    await setProjectRule(env, chosen.id, 'always');
+    const deploy = await setup();
+    const rescan = await setup();
+    const asking = await setup();
+    const never = await setup();
+    await setProjectRule(env, never.id, 'never');
+    await queueScan('ss_deploy', deploy.id);
+    await queueScan('ss_rescan', rescan.id, { trigger: 'rescan' });
+    await queueScan('ss_gate', asking.id, { trigger: 'gate' });
+    await queueScan('ss_never', never.id);
+    const { deps, starts } = queueDeps();
+    // A gate scan runs for a project of any rule (D46).
+    expect((await runSecurityScanQueue(deps)).started).toEqual(['ss_gate']);
+    // One running scan per @cf model: end the gate scan before the next pass.
+    await env.db
+      .update(securityScans)
+      .set({ status: 'succeeded', reserved_nano_usd: 0, finished_at: new Date().toISOString() })
+      .where(eq(securityScans.id, 'ss_gate'));
+    await queueScan('ss_chosen', chosen.id, { trigger: 'rescan' });
+    expect((await runSecurityScanQueue(deps)).started).toEqual(['ss_chosen']);
+    expect(starts.map((start) => start.scanId)).toEqual(['ss_gate', 'ss_chosen']);
+    for (const id of ['ss_deploy', 'ss_rescan']) {
+      expect(await scan(id)).toMatchObject({
+        status: 'skipped',
+        status_reason: 'not_selected',
+        reserved_nano_usd: 0,
+      });
+    }
+    expect(await scan('ss_never')).toMatchObject({
+      status: 'skipped',
+      status_reason: 'project_policy',
+    });
   });
 });

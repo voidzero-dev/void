@@ -13,7 +13,7 @@ import {
 import { getDeploymentOperation, processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
-import { deployments, securityScans } from '../../src/schema.ts';
+import { deployments, securityPublicRequests, securityScans } from '../../src/schema.ts';
 import {
   enqueueSecurityScanInTx,
   finishSecurityScanEnqueue,
@@ -36,6 +36,7 @@ import {
   securityBindings,
   securityOff,
   seedProtectedProject,
+  setProjectRule,
 } from './security-fixtures.ts';
 
 let env: TestEnv;
@@ -195,6 +196,76 @@ describe('enqueue in the go-live transaction (I1)', () => {
       status_reason: 'protected',
     });
     expect(await scan(second!.scanId)).toMatchObject({ status: 'superseded' });
+  });
+
+  it('scans only projects with the Always rule under Selected projects only (R1)', async () => {
+    await savePolicy('selected');
+    const chosen = await setup();
+    const other = await setup();
+    await setProjectRule(env, chosen.project.id, 'always');
+    const chosenDeployment = await createTestDeployment(env.db, chosen.project.id);
+    const otherDeployment = await createTestDeployment(env.db, other.project.id);
+    const row = await enqueue(chosen.project.id, chosenDeployment.id);
+    expect(await scans(chosen.project.id)).toMatchObject([
+      {
+        id: row!.scanId,
+        status: 'pending_input',
+        trigger: 'deploy',
+        policy_mode_at_enqueue: 'selected',
+      },
+    ]);
+    expect(await enqueue(other.project.id, otherDeployment.id)).toBeNull();
+    expect(await scans(other.project.id)).toEqual([]);
+
+    // Always also scans while Zero Trust protects the project.
+    await seedProtectedProject(env, chosen.project.id);
+    const protectedDeployment = await createTestDeployment(env.db, chosen.project.id);
+    const protectedRow = await enqueue(chosen.project.id, protectedDeployment.id);
+    expect(await scan(protectedRow!.scanId)).toMatchObject({
+      status: 'pending_input',
+      public_at_enqueue: false,
+    });
+  });
+
+  it('skips never and gate-scans an open public request under Selected projects only', async () => {
+    await savePolicy('selected', true);
+    const skipped = await setup();
+    await setProjectRule(env, skipped.project.id, 'never');
+    const never = await createTestDeployment(env.db, skipped.project.id);
+    const row = await enqueue(skipped.project.id, never.id);
+    expect(await scan(row!.scanId)).toMatchObject({
+      status: 'skipped',
+      status_reason: 'project_policy',
+    });
+
+    // D46: an inherit project that asked to go public gets its gate scan.
+    const asking = await setup();
+    await seedProtectedProject(env, asking.project.id);
+    const live = await createTestDeployment(env.db, asking.project.id, 'live');
+    await env.db.insert(securityPublicRequests).values({
+      id: 'spr_selected',
+      project_id: asking.project.id,
+      requested_by_user_id: asking.user.id,
+      requested_via: 'project',
+      target_deployment_id: live.id,
+      state: 'waiting_scan',
+    });
+    const next = await createTestDeployment(env.db, asking.project.id);
+    const gate = await enqueue(asking.project.id, next.id);
+    expect(await scan(gate!.scanId)).toMatchObject({
+      status: 'pending_input',
+      trigger: 'gate',
+      public_request_id: 'spr_selected',
+    });
+  });
+
+  it('writes no row under Off, even for a project with the Always rule', async () => {
+    await savePolicy('disabled');
+    const { project } = await setup();
+    await setProjectRule(env, project.id, 'always');
+    const deployment = await createTestDeployment(env.db, project.id);
+    expect(await enqueue(project.id, deployment.id)).toBeNull();
+    expect(await scans(project.id)).toEqual([]);
   });
 
   it('a copy over 50 MB fails the scan (input_missing), not the deploy', async () => {

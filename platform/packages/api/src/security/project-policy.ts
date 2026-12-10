@@ -1,8 +1,10 @@
 /**
  * Per-project scan rule (design doc 0095, M34), set by installation admins only:
  *
- *   inherit  the installation policy decides (the default; no settings row = inherit)
- *   always   scanned under `public` too, even while Zero Trust protects it
+ *   inherit  the installation policy decides (the default; no settings row = inherit).
+ *            Under `selected` it is not scanned, except a gate scan.
+ *   always   scanned under `public` too, even while Zero Trust protects it. Under
+ *            `selected` (Selected projects only) these are the only projects scanned.
  *   never    not scanned: deploys get `skipped:project_policy`, and rescans, sweeps,
  *            backfill, exposure catch-up and local checks leave it out. A gate scan
  *            (and its fallback) still runs: the rule never lets a project skip the
@@ -10,6 +12,7 @@
  *
  * Policy Off still scans nothing: the rule only narrows or widens an on mode.
  */
+import type { SecurityMode } from '@void/platform/security-policy';
 import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
@@ -23,6 +26,9 @@ export type SecurityProjectPolicyOverride = (typeof SECURITY_PROJECT_POLICY_OVER
 
 /** `status_reason` of a deploy scan skipped (or a queued scan ended) by `never`. */
 export const SECURITY_PROJECT_POLICY_SKIP_REASON = 'project_policy';
+
+/** `status_reason` of a queued scan ended under `selected` because the rule is not `always`. */
+export const SECURITY_NOT_SELECTED_SKIP_REASON = 'not_selected';
 
 export function isSecurityProjectPolicyOverride(
   value: unknown,
@@ -73,10 +79,16 @@ const protectedRow = sql`(${projectZeroTrust.status} = 'ready' AND ${projectZero
  * `protects` is `installationZeroTrustProtects`. Public requests are left out: a gate
  * scan runs whatever this says.
  */
-export function securityProjectInScopeSql(mode: 'public' | 'all', protects: boolean): SQL {
+export function securityProjectInScopeSql(
+  mode: Exclude<SecurityMode, 'disabled'>,
+  protects: boolean,
+): SQL {
+  const always = securityProjectHasOverrideSql(projects.id, 'always');
+  if (mode === 'selected') {
+    return always;
+  }
   const never = securityProjectHasOverrideSql(projects.id, 'never');
   if (mode === 'public' && protects) {
-    const always = securityProjectHasOverrideSql(projects.id, 'always');
     return sql`(NOT ${never} AND (${always} OR NOT COALESCE(${protectedRow}, false)))`;
   }
   return sql`NOT ${never}`;
@@ -86,6 +98,7 @@ export function securityProjectInScopeSql(mode: 'public' | 'all', protects: bool
 export const SECURITY_PROJECT_POLICY_COPY: Readonly<Record<SecurityProjectPolicyOverride, string>> =
   {
     inherit: 'follows the platform scan mode',
-    always: 'always scanned, also while Zero Trust protects it',
+    always:
+      'always scanned (the only projects scanned under Selected projects only), also while Zero Trust protects it',
     never: 'never scanned; a scan before it goes public still runs',
   };

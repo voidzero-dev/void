@@ -23,7 +23,7 @@ Then check the account and choose a mode:
 
 ```sh
 void platform security probe
-void platform security policy <disabled|public|all> [--plan] [--yes]
+void platform security policy <disabled|public|all|selected> [--plan] [--yes]
 void platform security policy --project <project-id> <inherit|always|never> [--plan] [--yes]
 void platform security status
 ```
@@ -34,6 +34,13 @@ To scan a protected project on every deployment while the rest of your platform 
 
 ```sh
 void platform security policy --project <project-id> always
+```
+
+To scan only the projects you choose, give each one the `always` rule and set the mode to `selected`. Other projects, including new ones, are not scanned, except the scan before going public when that is on.
+
+```sh
+void platform security policy --project <project-id> always
+void platform security policy selected
 ```
 
 The `never` rule skips deploy scans, rescans, sweeps, backfill, and local checks. A [scan before going public](/guide/platform/administration/security-audits#scan-before-public) still applies. Project rules take effect while the platform scan mode is on. Use `status` to see overrides or `rescan` to scan a project immediately.

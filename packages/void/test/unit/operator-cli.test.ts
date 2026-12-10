@@ -2215,7 +2215,28 @@ describe('platform security commands', () => {
     ]);
     expect(stripVTControlCharacters(out())).toContain('Platform security policy completed.');
     expect(() => parseOperatorArgs(['security', 'policy', 'everything'])).toThrow(
-      'disabled|public|all',
+      'disabled|public|all|selected',
+    );
+  });
+
+  it('sets Selected projects only, and one project rule on its own route', async () => {
+    quiet();
+    const calls = serve([
+      { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 2 },
+      { ok: true, policy: { mode: 'selected' } },
+      { dryRun: true, action: 'security.project-policy', target: 'project_1' },
+      { ok: true },
+    ]);
+    await run('policy', 'selected', '--yes');
+    await run('policy', '--project', 'project_1', 'always', '--yes');
+    expect(calls.map((call) => [call.path, call.body])).toEqual([
+      ['/security/policy', { mode: 'selected', dryRun: true }],
+      ['/security/policy', { mode: 'selected', expectedRevision: 2 }],
+      ['/projects/project_1/security/policy', { override: 'always', dryRun: true }],
+      ['/projects/project_1/security/policy', { override: 'always' }],
+    ]);
+    expect(() => parseOperatorArgs(['security', 'policy', 'always'])).toThrow(
+      'always is a project rule',
     );
   });
 

@@ -1,13 +1,23 @@
+import { ne } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import { CF_API_BASE } from '../../src/provisioning/cloudflare-api.ts';
 import { securityScannerNames } from '../../src/provisioning/security-scanner.ts';
+import { securityScans } from '../../src/schema.ts';
 import { runSecurityMaintenance } from '../../src/security/maintenance.ts';
 import { runtimeCopyScriptName } from '../../src/security/runtime-copy-names.ts';
+import { previewSecurityBackfill } from '../../src/security/sweeps.ts';
 import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { freshEntitlement, saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
+import {
+  freshEntitlement,
+  insertSecurityScan,
+  saveSecurityPolicy,
+  securityBindings,
+  setProjectRule,
+  storedLiveProject,
+} from './security-fixtures.ts';
 
 let env: TestEnv;
 let fetchSpy: MockInstance<typeof fetch>;
@@ -51,4 +61,40 @@ it('sweeps left-over runtime copies once the scanner was set up, even with no sc
   expect(report).toMatchObject({ copiesReaped: 1 });
   const scripts = `${CF_API_BASE}/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${names.copyNamespace}/scripts`;
   expect(calls()).toContain(`DELETE ${scripts}/${leftover}?force=true`);
+});
+
+// Selected projects only: sweeps and backfill reach only Always projects, and no exposure scan runs.
+it('sweeps, backfills and catches up only projects with the Always rule under Selected', async () => {
+  await saveSecurityPolicy(env, {
+    mode: 'selected',
+    entitlement: freshEntitlement(),
+    sweeps: { on: true, everyDays: 30 },
+  });
+  const chosen = await storedLiveProject(env, 'chosen-app');
+  await setProjectRule(env, chosen.project.id, 'always');
+  await storedLiveProject(env, 'other-app');
+  // Skipped while protected and now public: `public` would queue an exposure scan for it.
+  const exposed = await storedLiveProject(env, 'exposed-app');
+  await insertSecurityScan(env, exposed.project.id, exposed.deployment.id, {
+    status: 'skipped',
+    status_reason: 'protected',
+  });
+  const backfill = await previewSecurityBackfill(env.db);
+  expect(backfill).toMatchObject({ projects: 1, willQueue: 1, slugs: ['chosen-app'] });
+
+  cloudflare();
+  const report = await runSecurityMaintenance(onEnv(), env.db, Date.now(), {
+    controller: { start: async () => ({ ok: true }), cancel: async () => {} },
+    forget: async () => 0,
+    poke: async () => {},
+    probe: async () => {},
+    reapCopies: async () => 0,
+    gatewayCosts: async () => 0,
+  });
+  expect(report).toMatchObject({ sweepsQueued: 1, probed: false });
+  const rows = await env.db
+    .select({ project: securityScans.project_id, trigger: securityScans.trigger })
+    .from(securityScans)
+    .where(ne(securityScans.status, 'skipped'));
+  expect(rows).toEqual([{ project: chosen.project.id, trigger: 'sweep' }]);
 });

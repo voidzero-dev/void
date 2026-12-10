@@ -78,6 +78,43 @@ describe('proposeSecurityPolicyChange', () => {
     expect(off.next.publicGate).toBe(false);
   });
 
+  it('turns Selected projects only on with the same fresh probe rule as the other on modes', () => {
+    const turnOn = (entitlement: SecurityPolicy['entitlement']) =>
+      proposeSecurityPolicyChange(stored({ entitlement }), { mode: 'selected' }, context);
+    expect(turnOn(probe()).next.mode).toBe('selected');
+    expect(turnOn(probe()).changes.mode).toEqual({ from: 'disabled', to: 'selected' });
+    const stale = probe({ checkedAt: new Date(NOW - 25 * 60 * 60 * 1000).toISOString() });
+    expect(refused(() => turnOn(stale))).toMatchObject({
+      status: 409,
+      code: 'security entitlement missing',
+    });
+    // Between on modes no probe is needed.
+    expect(
+      proposeSecurityPolicyChange(
+        stored({ mode: 'all', entitlement: stale }),
+        { mode: 'selected' },
+        context,
+      ).next.mode,
+    ).toBe('selected');
+  });
+
+  it('allows the public gate under Selected projects only, still only with Zero Trust enabled', () => {
+    const gateOn = (zeroTrust?: 'enabled' | 'off') =>
+      proposeSecurityPolicyChange(
+        stored({ mode: 'selected' }),
+        { publicGate: true },
+        { ...context, zeroTrust },
+      );
+    expect(gateOn('enabled').next).toMatchObject({ mode: 'selected', publicGate: true });
+    expect(refused(() => gateOn('off')).code).toBe('security public gate needs zero trust');
+    const off = proposeSecurityPolicyChange(
+      stored({ mode: 'selected', publicGate: true }),
+      { mode: 'disabled' },
+      context,
+    );
+    expect(off.next).toMatchObject({ mode: 'disabled', publicGate: false });
+  });
+
   // I8: no code goes to a third party before its host check passed and its notice was accepted.
   it('needs a passed host check and the current notice for a third-party default', () => {
     const defaultModel: SecurityModelId = 'openai/gpt-6.1-terra';

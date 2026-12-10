@@ -16,7 +16,8 @@ import { isPrintableText, isRecord, record } from './validate.ts';
 /** `platform_settings` key that holds the policy. */
 export const SECURITY_POLICY_SETTINGS_KEY = 'securityAudits.policy';
 
-export const SECURITY_MODES = ['disabled', 'public', 'all'] as const;
+/** `selected` scans only projects whose own rule (M34) is `always`. */
+export const SECURITY_MODES = ['disabled', 'public', 'all', 'selected'] as const;
 export type SecurityMode = (typeof SECURITY_MODES)[number];
 
 /** Names shown in the admin panel and CLI output. */
@@ -24,6 +25,7 @@ export const SECURITY_MODE_LABELS: Readonly<Record<SecurityMode, string>> = {
   disabled: 'Off',
   public: 'Public projects only',
   all: 'All projects',
+  selected: 'Selected projects only',
 };
 
 export type SecurityLimitRange = Readonly<{ min: number; max: number; default: number }>;
@@ -494,7 +496,7 @@ function assertConsistent(policy: SecurityPolicy): SecurityPolicy {
     );
   }
   if (policy.publicGate && policy.mode === 'disabled') {
-    throw new Error('Scan before public needs the policy to be public or all.');
+    throw new Error('Scan before public needs the policy to be public, all or selected.');
   }
   return policy;
 }
@@ -506,7 +508,7 @@ function policyFrom(value: unknown, strict: boolean): SecurityPolicy {
     throw new Error('Security policy revision must be a nonnegative whole number.');
   }
   if (!isSecurityMode(input.mode)) {
-    throw new Error('Security audit mode must be disabled, public or all.');
+    throw new Error('Security audit mode must be disabled, public, all or selected.');
   }
   const asked = strict ? parseModelId(input.defaultModel, 'defaultModel') : null;
   const blockedModels = blockedModelsFrom(input.blockedModels, strict);

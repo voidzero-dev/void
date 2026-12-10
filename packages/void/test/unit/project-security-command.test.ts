@@ -328,4 +328,22 @@ describe('void project security output', () => {
     // An older platform sends no rule: the mode stays named.
     expect(line()).toContain('(Public projects only)');
   });
+
+  it('explains a project the platform does not scan under Selected projects only', () => {
+    const policy = {
+      mode: 'selected',
+      applies: false,
+      reason: 'the platform scans selected projects only',
+      publicGate: false,
+      override: 'inherit' as const,
+    };
+    const lastScan = scanSummary({ status: 'skipped', statusReason: 'not_selected' });
+    const lines = formatStatus('acme-web', securityStatus({ policy, lastScan }));
+    expect(lines.find((text) => text.startsWith('  Policy'))).toBe(
+      '  Policy     does not apply: the platform scans selected projects only',
+    );
+    expect(scanStatusCopy(securityStatus({ policy, lastScan }))).toBe(
+      'Not scanned: the platform scans selected projects only.',
+    );
+  });
 });

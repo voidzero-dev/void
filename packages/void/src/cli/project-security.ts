@@ -284,6 +284,9 @@ export function scanStatusCopy(status: ProjectSecurityStatus, projectId?: string
       if (reason === 'project_policy') {
         return 'Not scanned: a platform admin turned scans off for this project.';
       }
+      if (reason === 'not_selected') {
+        return 'Not scanned: the platform scans selected projects only.';
+      }
       return `Not scanned (${reason}).`;
     default:
       return null;
