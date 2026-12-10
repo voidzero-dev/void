@@ -1,32 +1,40 @@
-/** How a pattern segment matches: as written, one URL segment, or the rest of the path. */
-export type RouteSegmentKind = 'static' | 'param' | 'rest';
+import { parseRouteSegment } from '../shared/route-segment.ts';
+import type { RouteSegment } from '../shared/route-segment.ts';
 
 /**
- * Classify one segment of a route pattern. `*` and `:name{.+}` match the rest of the path,
- * `:name` matches one segment, and anything else matches as written. Pages match with the
- * same rules on the client (see `patternToRegex`), so ranking and matching agree.
+ * How a pattern segment matches: as written, fixed text around a param, one URL
+ * segment, or the rest of the path.
+ */
+export type RouteSegmentKind = RouteSegment['kind'];
+
+/**
+ * Classify one segment of a route pattern (see `parseRouteSegment`). Pages match with
+ * the same rules on the client (see `patternToRegex`), so ranking and matching agree.
  */
 export function routeSegmentKind(segment: string): RouteSegmentKind {
-  if (segment === '*') {
-    return 'rest';
-  }
-  if (segment.length < 2 || segment[0] !== ':') {
-    return 'static';
-  }
-  const name = segment.endsWith('{.+}') ? segment.slice(1, -4) : '';
-  return name && !name.includes('{') && !name.includes('}') ? 'rest' : 'param';
+  return parseRouteSegment(segment).kind;
 }
 
-const SEGMENT_RANK: Record<RouteSegmentKind, number> = { static: 0, param: 1, rest: 2 };
+const SEGMENT_RANK: Record<RouteSegmentKind, number> = { static: 0, mixed: 1, param: 2, rest: 3 };
+
+/** The fixed text around a mixed segment's param, without the param's name. */
+function fixedText(segment: string): [length: number, text: string] {
+  const parsed = parseRouteSegment(segment);
+  return parsed.kind === 'mixed'
+    ? [parsed.prefix.length + parsed.suffix.length, `${parsed.prefix}[]${parsed.suffix}`]
+    : [0, ''];
+}
 
 /**
  * Order routes so that, of any two that match the same URL, the more specific one comes first.
  * Hono and the Pages client matcher both use the first match.
  *
  * Catch-all routes come last and fully static routes first. Otherwise the first segment that
- * differs decides: static before `:param` before catch-all. Parameter names never decide, so
- * `/:lang/about` ranks ahead of `/:category/:item`. Two different static segments can't match
- * the same URL, so their text only keeps the order stable.
+ * differs decides: static before fixed text around a param (`~[username]`) before `:param`
+ * before catch-all. Of two segments with fixed text around a param, the one with more fixed
+ * text comes first. Parameter names never decide, so `/:lang/about` ranks ahead of
+ * `/:category/:item`. Two different static segments can't match the same URL, so their text
+ * only keeps the order stable.
  */
 export function compareRouteSpecificity(
   a: { pattern: string; catchAll: boolean },
@@ -54,6 +62,14 @@ export function compareRouteSpecificity(
     }
     if (aKinds[i] === 'static' && aSegments[i] !== bSegments[i]) {
       return compareText(aSegments[i], bSegments[i]);
+    }
+    if (aKinds[i] === 'mixed') {
+      const [aLength, aText] = fixedText(aSegments[i]);
+      const [bLength, bText] = fixedText(bSegments[i]);
+      const order = bLength - aLength || compareText(aText, bText);
+      if (order !== 0) {
+        return order;
+      }
     }
   }
   return aSegments.length - bSegments.length || compareText(a.pattern, b.pattern);

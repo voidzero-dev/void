@@ -28,6 +28,15 @@ describe('compareRouteSpecificity', () => {
     ['/:lang/:path{.+}', '/:slug{.+}', '/fr/team/jobs'],
     ['/:lang/:slug', '/docs/:path{.+}', '/docs/intro'],
     ['/files/:name', '/files/*', '/files/a'],
+    // Fixed text around a param ranks between a static segment and a plain param
+    ['/~me', '/~[username]', '/~me'],
+    ['/~[username]', '/:slug', '/~ada'],
+    ['/posts/[id].json', '/posts/:id', '/posts/a.json'],
+    ['/~[username]/about', '/:slug/about', '/~ada/about'],
+    ['/~[username]/:tab', '/:lang/about', '/~ada/about'],
+    // More fixed text wins
+    ['/~x[username]', '/~[username]', '/~xy'],
+    ['/[id].tar.gz', '/[id].gz', '/a.tar.gz'],
   ])('ranks %s ahead of %s, which both match %s', (specific, general, url) => {
     expect(matches(specific, url)).toBe(true);
     expect(matches(general, url)).toBe(true);
@@ -54,6 +63,11 @@ describe('compareRouteSpecificity', () => {
       '/users/:id',
       '/users/:id/edit',
       '/users/new/:tab',
+      '/~[user]',
+      '/[id].json',
+      '/~x[user]',
+      '/[a]~',
+      '/~[user]/:tab',
       '/docs/:path{.+}',
       '/:lang/:path{.+}',
       '/:slug{.+}',
@@ -67,6 +81,11 @@ describe('compareRouteSpecificity', () => {
       '/users/new/:tab',
       '/users/:id',
       '/users/:id/edit',
+      '/[id].json',
+      '/~x[user]',
+      '/[a]~',
+      '/~[user]',
+      '/~[user]/:tab',
       '/:lang',
       '/:lang/about',
       '/:category/:item',
