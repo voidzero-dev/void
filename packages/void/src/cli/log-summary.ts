@@ -151,36 +151,58 @@ function parseRecords(lines: Array<string>): Array<LogRecord> {
   return records;
 }
 
-/** A record and how many records like it directly follow, e.g. a stalled deploy's heartbeats. */
-type LogRun = { record: LogRecord; count: number; lastElapsedMs?: number };
+/**
+ * Consecutive records of one kind, e.g. a stalled deploy's heartbeats. A run
+ * shorter than this prints in full, so a `_start` and its `_end` both show.
+ * The smallest run where one line saves any.
+ */
+const MIN_COLLAPSED_RUN = 3;
 
-/** Records that read the same in the tail: same level, message and streamed event. */
-function sameKind(a: LogRecord, b: LogRecord): boolean {
-  return a.lvl === b.lvl && a.msg === b.msg && a.event === b.event;
+/** Consecutive records of one kind: the first, the last, and how many. */
+type LogRun = { first: LogRecord; last: LogRecord; count: number };
+
+/**
+ * The operation a message belongs to: `r2_put_start` and `r2_put_end` are both
+ * `r2_put`, so a run of parallel uploads reads as one operation.
+ */
+function operation(msg: string | undefined): string | undefined {
+  return msg?.replace(/_(?:start|end)$/, '');
 }
 
+/** Records that read the same in the tail: same level, operation and streamed event. */
+function sameKind(a: LogRecord, b: LogRecord): boolean {
+  return a.lvl === b.lvl && operation(a.msg) === operation(b.msg) && a.event === b.event;
+}
+
+/** Group consecutive records of one kind; runs too short to collapse become single records. */
 function collapseRepeats(records: Array<LogRecord>): Array<LogRun> {
-  const runs: Array<LogRun> = [];
+  const grouped: Array<Array<LogRecord>> = [];
   for (const record of records) {
-    const last = runs.at(-1);
-    if (last && sameKind(last.record, record)) {
-      last.count++;
-      last.lastElapsedMs = record.elapsedMs;
+    const group = grouped.at(-1);
+    if (group?.[0] && sameKind(group[0], record)) {
+      group.push(record);
     } else {
-      runs.push({ record, count: 1 });
+      grouped.push([record]);
     }
   }
-  return runs;
+  return grouped.flatMap((group) => {
+    const [first] = group;
+    const last = group.at(-1);
+    if (first && last && group.length >= MIN_COLLAPSED_RUN) {
+      return [{ first, last, count: group.length }];
+    }
+    return group.map((record) => ({ first: record, last: record, count: 1 }));
+  });
 }
 
 /** One aligned line: `  8.9s  error  deploy_server_error  message=...`. */
-function formatTailRun(run: LogRun, msgWidth: number): string {
-  const line = formatTailLine(run.record, msgWidth);
-  if (run.count === 1) {
+function formatTailRun({ first, last, count }: LogRun, msgWidth: number): string {
+  // The last record stands for the run: an operation's `_end` carries its result.
+  const line = formatTailLine(last, msgWidth);
+  if (count === 1) {
     return line;
   }
-  // The first record's fields stand for the run; say how many and until when.
-  return `${line}\n${DETAIL_INDENT}${pc.dim(`×${run.count} until ${formatElapsed(run.lastElapsedMs).trim()}`)}`;
+  return `${line}\n${DETAIL_INDENT}${pc.dim(`×${count} since ${formatElapsed(first.elapsedMs).trim()}`)}`;
 }
 
 function formatTailLine(record: LogRecord, msgWidth: number): string {
@@ -241,10 +263,7 @@ export function formatDeployLogSummary(lines: Array<string>): string | null {
   const shownCount = tail.reduce((total, run) => total + run.count, 0);
   const msgWidth = Math.min(
     MSG_COLUMN_MAX,
-    tail.reduce(
-      (max, { record }) => Math.max(max, typeof record.msg === 'string' ? record.msg.length : 0),
-      0,
-    ),
+    tail.reduce((max, { last }) => Math.max(max, last.msg?.length ?? 0), 0),
   );
   const heading =
     records.length > shownCount

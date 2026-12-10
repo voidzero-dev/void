@@ -155,8 +155,43 @@ describe('formatDeployLogSummary', () => {
 
     expect(out).toContain('Log (32 entries)');
     expect(out.match(/event=heartbeat/g)).toHaveLength(1);
-    expect(out).toContain('×30 until 30.0s');
+    expect(out).toContain('×30 since 1.0s');
     expect(out).toContain('event=worker_upload');
+  });
+
+  it('collapses the starts and ends of one operation into one line', () => {
+    const out = plain(
+      formatDeployLogSummary([
+        line({ elapsedMs: 0, lvl: 'info', msg: 'presign_request_end' }),
+        ...Array.from({ length: 10 }, (_, index) =>
+          line({
+            elapsedMs: 100 + index * 10,
+            lvl: 'info',
+            msg: index % 2 === 0 ? 'r2_put_start' : 'r2_put_end',
+            path: `/asset-${index}.js`,
+          }),
+        ),
+        line({ elapsedMs: 300, lvl: 'info', msg: 'finalize_start' }),
+      ]),
+    );
+
+    expect(out.match(/r2_put_/g)).toHaveLength(1);
+    expect(out).toContain('r2_put_end');
+    expect(out).toContain('×10 since 0.1s');
+    expect(out).toContain('finalize_start');
+  });
+
+  it('keeps a start and its end on their own lines', () => {
+    const out = plain(
+      formatDeployLogSummary([
+        line({ elapsedMs: 0, lvl: 'info', msg: 'presign_request_start' }),
+        line({ elapsedMs: 40, lvl: 'info', msg: 'presign_request_end', durationMs: 40 }),
+      ]),
+    );
+
+    expect(out).toContain('presign_request_start');
+    expect(out).toContain('durationMs=40');
+    expect(out).not.toContain('×');
   });
 
   it('returns only the tail when no record has error level', () => {
