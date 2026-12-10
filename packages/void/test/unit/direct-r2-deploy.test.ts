@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import type { DeployManifest } from '../../src/cli/types.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 // Spy on `readFileSync` to count asset reads. Mocked before any importer of
 // `node:fs` so `package.ts` binds to the spy.
@@ -285,6 +286,9 @@ function deploy(
     options.notFound,
   );
 }
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 describe('direct-to-R2 deploy flow', () => {
   it.each([true, undefined, false])(
