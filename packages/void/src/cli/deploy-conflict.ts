@@ -4,6 +4,7 @@ import type { DeployConflictError, DeploymentResponse, PlatformClient } from './
 import { DeployEventError } from './deploy-helpers.ts';
 import { isCancel, log, select } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
+import { formatAge } from './output.ts';
 
 /**
  * How often to check whether the deployment in the way has finished. A guess:
@@ -27,17 +28,6 @@ const STATUS_ACTIVITIES = new Map([
 ]);
 
 export type ConflictChoice = 'wait' | 'cancel';
-
-function formatAge(ms: number): string {
-  const minutes = Math.floor(ms / 60_000);
-  if (minutes < 1) {
-    return `${Math.max(1, Math.round(ms / 1000))}s`;
-  }
-  if (minutes < 60) {
-    return `${minutes} min`;
-  }
-  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-}
 
 /** One line about the deployment in the way, e.g. `dpl_1 (abc1234), uploading, started 3 min ago`. */
 export function describeRunningDeployment(

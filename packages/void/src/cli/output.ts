@@ -93,6 +93,18 @@ export function formatDuration(durationMs: number): string {
   return tenths < 100 ? `${(tenths / 10).toFixed(1)}s` : `${Math.round(ms / 1000)}s`;
 }
 
+/** A wait a person reads at a glance: `45s`, `3 min`, `1 h 5 min`. */
+export function formatAge(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) {
+    return `${Math.max(1, Math.round(ms / 1000))}s`;
+  }
+  if (minutes < 60) {
+    return `${minutes} min`;
+  }
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 /** Keep recovery commands on the same CLI when using the local checkout launcher. */
 export function cliCommandName(): 'void' | 'void-dev' {
   const entryName = process.argv[1]?.split(/[\\/]/).at(-1);

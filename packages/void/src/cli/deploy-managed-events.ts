@@ -17,6 +17,7 @@ import { resolveDeployConflict } from './deploy-conflict.ts';
 import type { ConflictChoice } from './deploy-conflict.ts';
 import {
   deployFailureHeadline,
+  describeDeployStep,
   formatConnectionLostMessage,
   formatDeployFailureMessage,
   formatStreamDeployError,
@@ -29,7 +30,7 @@ import type { DirectR2PutItem } from './direct-r2-upload.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatCount } from './output.ts';
+import { formatAge, formatCount } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
 import type { DeployEvent, DeployManifest, DeployWorkerInput } from './types.ts';
 
@@ -125,6 +126,38 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
 }
 
 /**
+ * How long the platform's executor can go without reporting before the CLI
+ * says so. Three missed heartbeats: the executor reports every 15 seconds.
+ */
+export const EXECUTOR_QUIET_MS = 45_000;
+/**
+ * Without `quietMs` (older platforms), how long without a new event before the
+ * CLI says progress has stalled. A guess, kept from before `quietMs`.
+ */
+export const LEGACY_STALL_MS = 90_000;
+/**
+ * How long without any line from the platform API before the CLI says it is
+ * not responding. Twice the longest normal gap: the direct deploy stream sends
+ * a heartbeat every 15 seconds; the receipt stream and polling, every second.
+ */
+export const API_SILENCE_MS = 30_000;
+/** How often to check for that silence. Arbitrary: well under the threshold. */
+const API_SILENCE_CHECK_MS = 1000;
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** When automatic recovery can start, in local time, or nothing without a lease. */
+function recoveryNotice(recoveryAt: string | undefined): string {
+  if (!recoveryAt) {
+    return '';
+  }
+  const time = new Date(recoveryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return ` If it stopped, automatic recovery starts at ${time}.`;
+}
+
+/**
  * Apply a streamed `DeployEvent` iterator to the spinner / cliLog and
  * resolve with the terminal `done` event (or throw on terminal error /
  * connection loss).
@@ -138,8 +171,26 @@ export async function streamDeployEvents(
   const startedAt = Date.now();
   let deploymentId: string | null = null;
   let lastProgressAt = startedAt;
-  let waitNotice: string | undefined;
+  let waitNotice: 'recovering' | 'stalled' | 'quiet' | undefined;
   let interrupted = false;
+  /** The executor's step at the last heartbeat, and whether an event came after it. */
+  let heartbeatStep: string | undefined;
+  let eventSinceHeartbeat = false;
+  // The platform sends a line at least every 15 seconds, so a long silence
+  // means the API is not answering, not that the deploy is slow.
+  let lastLineAt = startedAt;
+  let apiSilent = false;
+  const silenceCheck = setInterval(() => {
+    const silentMs = Date.now() - lastLineAt;
+    if (!apiSilent && silentMs >= API_SILENCE_MS) {
+      apiSilent = true;
+      log.warn(
+        `No response from the platform API for ${formatAge(silentMs)}. Still trying; the deploy goes on without the CLI.`,
+      );
+      cliLog?.warn('deploy_api_silent', { deploymentId, silentMs });
+    }
+  }, API_SILENCE_CHECK_MS);
+  silenceCheck.unref();
   cliLog?.info('stream_start', { projectId });
   const onSigint = () => {
     interrupted = true;
@@ -161,25 +212,66 @@ export async function streamDeployEvents(
 
   try {
     for await (const event of events) {
+      lastLineAt = Date.now();
+      if (apiSilent) {
+        apiSilent = false;
+        log.info('The platform API is responding again.');
+        cliLog?.info('deploy_api_responding', { deploymentId });
+      }
       if (event.event === 'heartbeat') {
+        const id = deploymentId ?? event.deploymentId ?? '';
+        const activity = describeDeployStep(event.step) ?? event.step.replaceAll('_', ' ');
         const fields = {
           deploymentId,
           step: event.step,
           status: event.status,
           recoveryAt: event.recoveryAt,
+          quietMs: event.quietMs,
         };
-        if (event.status === 'recovering' && waitNotice !== 'recovering') {
-          log.info(
-            `Deployment ${deploymentId ?? event.deploymentId ?? ''} is recovering; waiting for its result.`,
-          );
-          cliLog?.info('deploy_recovering', fields);
-          waitNotice = 'recovering';
-        } else if (Date.now() - lastProgressAt >= 90_000 && waitNotice === undefined) {
+        if (event.status === 'recovering') {
+          if (waitNotice !== 'recovering') {
+            log.info(`Deployment ${id} is recovering; waiting for its result.`);
+            cliLog?.info('deploy_recovering', fields);
+            waitNotice = 'recovering';
+          }
+        } else if (event.quietMs !== undefined) {
+          // The platform says how long the executor has been silent, so a long
+          // step with a live executor is not mistaken for a stall.
+          if (event.quietMs >= EXECUTOR_QUIET_MS) {
+            if (waitNotice !== 'quiet') {
+              log.warn(
+                `Deployment ${id} has not heard from the platform's executor for ${formatAge(event.quietMs)} (last step: ${activity}).` +
+                  recoveryNotice(event.recoveryAt) +
+                  ' Inspect with `void project status`.',
+              );
+              cliLog?.warn('deploy_executor_quiet', fields);
+              waitNotice = 'quiet';
+            }
+          } else {
+            if (waitNotice === 'quiet') {
+              log.info(`Deployment ${id} is reporting again (${activity}).`);
+              cliLog?.info('deploy_executor_reporting', fields);
+            }
+            waitNotice = undefined;
+            // A step without its own event, such as clearing the page cache,
+            // shows up only here.
+            if (
+              heartbeatStep !== undefined &&
+              event.step !== heartbeatStep &&
+              !eventSinceHeartbeat
+            ) {
+              const known = describeDeployStep(event.step);
+              if (known) {
+                s.message(`${capitalize(known)}...`);
+              }
+            }
+          }
+          heartbeatStep = event.step;
+          eventSinceHeartbeat = false;
+        } else if (Date.now() - lastProgressAt >= LEGACY_STALL_MS && waitNotice === undefined) {
           log.warn(
-            `Deployment ${deploymentId ?? event.deploymentId ?? ''} has not reported new progress for 90 seconds (last reported progress: ${event.step.replaceAll('_', ' ')}).` +
-              (event.recoveryAt
-                ? ` Automatic recovery can start after ${event.recoveryAt} if execution was interrupted.`
-                : '') +
+            `Deployment ${id} has not reported new progress for ${formatAge(LEGACY_STALL_MS)} (last reported progress: ${activity}).` +
+              recoveryNotice(event.recoveryAt) +
               ' Inspect with `void project status`.',
           );
           cliLog?.warn('deploy_progress_stalled', fields);
@@ -187,7 +279,10 @@ export async function streamDeployEvents(
         }
       } else {
         lastProgressAt = Date.now();
-        waitNotice = undefined;
+        eventSinceHeartbeat = true;
+        if (waitNotice !== 'recovering') {
+          waitNotice = undefined;
+        }
       }
       const result = applyDeployEvent(event, s);
       if (result.kind === 'start') {
@@ -233,6 +328,7 @@ export async function streamDeployEvents(
     s.error('Deploy failed');
     throw formatStreamDeployError(err, deploymentId, cliLog?.path ?? null);
   } finally {
+    clearInterval(silenceCheck);
     process.removeListener('SIGINT', onSigint);
   }
 

@@ -78,12 +78,18 @@ const STEP_ACTIVITIES = new Map([
   ['sandbox_container', 'starting the sandbox container'],
   ['queue_setup', 'configuring queues'],
   ['cron_setup', 'configuring cron triggers'],
+  ['cache_clear', 'clearing the page cache'],
   ['prerender', 'prerendering pages'],
   ['cutover_intent', 'switching traffic to the new deployment'],
   ['db_finalize', 'recording the deployment'],
   ['finalize', 'finalizing the deploy'],
   ['recovery', 'recovering an interrupted deploy'],
 ]);
+
+/** What the platform is doing at `step`, e.g. "uploading the Worker", if this CLI knows the step. */
+export function describeDeployStep(step: string): string | undefined {
+  return STEP_ACTIVITIES.get(step);
+}
 
 /** The line that replaces the spinner when the platform reports a failure. */
 export function deployFailureHeadline(step: string | undefined): string {
