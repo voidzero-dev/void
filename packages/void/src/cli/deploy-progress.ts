@@ -16,7 +16,7 @@ import { formatWait, spinnerAnimates } from './output.ts';
  * usual one. A guess: a second smooths over the first requests' setup.
  */
 const MEASURED_SPEED_MIN_MS = 1000;
-/** How often the spinner's estimate is redrawn. Matches the spinner's own timer. */
+/** How often the spinner's estimate is redrawn. The estimate counts whole seconds, so more often changes nothing. */
 const REDRAW_INTERVAL_MS = 1000;
 
 export type DeployEstimate = {
@@ -47,13 +47,14 @@ export class DeployProgress {
   private upload: { doneBytes: number; totalBytes: number; startedAt: number } | undefined;
   private uploadedBytes = 0;
   private uploadMs = 0;
-  private historyKey: string | undefined;
 
   constructor(
     /** The phases this deploy runs, in order. */
     private readonly phases: ReadonlyArray<DeployPhase>,
     private readonly history: Array<DeployRun>,
     private readonly now: () => number = Date.now,
+    /** Where `save()` records this deploy; without one, nothing is recorded. */
+    private readonly historyKey?: string,
   ) {}
 
   /**
@@ -85,12 +86,12 @@ export class DeployProgress {
     phases: ReadonlyArray<DeployPhase>,
     build: boolean,
   ): DeployProgress {
-    const progress = new DeployProgress(
+    return new DeployProgress(
       phases.filter((phase) => build || phase !== 'build'),
       readDeployHistory(key),
+      Date.now,
+      key,
     );
-    progress.historyKey = key;
-    return progress;
   }
 
   /** Add this finished deploy to the project's history. Never throws. */
@@ -182,29 +183,23 @@ export class DeployProgress {
     const upload = this.uploadEstimate();
     let remainingMs = 0;
     for (const phase of this.phases) {
-      if (this.measured[phase] !== undefined && phase !== this.current?.phase) {
+      const running = phase === this.current?.phase;
+      if (!running && this.measured[phase] !== undefined) {
         continue;
       }
-      if (phase === this.current?.phase) {
-        if (phase === 'upload' && upload?.remainingMs !== undefined) {
-          remainingMs += upload.remainingMs;
-          continue;
-        }
-        const usual = this.usual(phase);
-        if (usual === undefined) {
-          return { elapsedMs, upload };
-        }
-        if (currentMs > usual) {
-          return { elapsedMs, overdue: true, upload };
-        }
-        remainingMs += usual - currentMs;
+      if (running && phase === 'upload' && upload?.remainingMs !== undefined) {
+        remainingMs += upload.remainingMs;
         continue;
       }
       const usual = this.usual(phase);
       if (usual === undefined) {
         return { elapsedMs, upload };
       }
-      remainingMs += usual;
+      const spentMs = running ? currentMs : 0;
+      if (spentMs > usual) {
+        return { elapsedMs, overdue: true, upload };
+      }
+      remainingMs += usual - spentMs;
     }
     return { elapsedMs, remainingMs, upload };
   }
