@@ -5,11 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import {
-  isProcessGroupRunning,
-  runBehindSpinner,
-  stopCommand,
-} from '../../src/cli/init-subprocess.ts';
+import { isProcessGroupRunning, runBehindSpinner, stopCommand } from '../../src/cli/subprocess.ts';
 
 let root: string;
 let beats: string;
@@ -145,7 +141,7 @@ it.skipIf(process.platform === 'win32')('stops the command and rolls back on SIG
     fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
     setInterval(() => {}, 1000);
   `;
-  const runner = new URL('../../src/cli/init-subprocess.ts', import.meta.url).href;
+  const runner = new URL('../../src/cli/subprocess.ts', import.meta.url).href;
   const init = spawn(
     process.execPath,
     [

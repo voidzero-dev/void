@@ -1,8 +1,8 @@
 import { execSync } from 'node:child_process';
-import { runBehindSpinner } from './init-subprocess.ts';
 import { log as clackLog } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatDuration, pc } from './output.ts';
+import { runBehindSpinner } from './subprocess.ts';
 
 export type DeployBuildOptions = {
   /** Shell command to run. */

@@ -58,7 +58,7 @@ const timings: Readonly<Record<string, readonly [linux: number, windows: number]
   'packages/void/test/integration/image-preview.test.ts': [9600, 32_200],
   'packages/void/test/integration/info-cli.test.ts': [300, 600],
   'packages/void/test/integration/init-install.test.ts': [1000, 2900],
-  'packages/void/test/integration/init-subprocess.test.ts': [1200, 200],
+  'packages/void/test/integration/subprocess.test.ts': [1200, 200],
   'packages/void/test/integration/init-vite-plus-registry.test.ts': [300, 1000],
   'packages/void/test/integration/jsx-websocket.test.ts': [900, 3100],
   'packages/void/test/integration/kitchen-sink-build.test.ts': [1600, 3500],
