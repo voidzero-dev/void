@@ -25,6 +25,8 @@ import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetc
 import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
+import { resolveRoutingRules } from './routing-rules.ts';
+import type { ClientRoutingRule } from './routing-rules.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
@@ -110,6 +112,8 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   routeMeta: Record<string, { island?: boolean; prerender?: boolean; boundary?: boolean }>;
   /** Page id for a decoded pathname (see `decodePagePath`). */
   matchRoute(path: string): string | null;
+  /** Static `routing` rules the server applies before it routes, in its order. */
+  routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData?: boolean;
   staticPageDataFastPath?: boolean;
   viewTransitions: boolean;
@@ -403,8 +407,13 @@ export async function createPageNavigationEngine<Component>(
     scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
-  const matchRoute = (url: string) =>
-    config.matchRoute(decodePagePath(new URL(url, 'http://x').pathname));
+  const routingRules = config.routingRules ?? [];
+  // Host-specific rules compare the page's own hostname, as the server sees it.
+  const urlBase = typeof window === 'undefined' ? 'http://x' : window.location.origin;
+  const matchRoute = (url: string) => {
+    const pathname = resolveRoutingRules(new URL(url, urlBase), routingRules);
+    return pathname === null ? null : config.matchRoute(decodePagePath(pathname));
+  };
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
