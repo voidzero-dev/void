@@ -976,8 +976,8 @@ const example = 'export const layout = "home"';
     });
 
     it.each([
-      ['layout: missing', '_layouts/missing.vue'],
-      ['layout: "!missing"', '_layouts/missing.vue'],
+      ['layout: missing', "no matching '_layouts/missing' component"],
+      ['layout: "!missing"', "no matching '_layouts/missing' component"],
       ['layout: [a, b]', 'specifies layout \'["a","b"]\''],
       ['layout: {a: 1}', 'specifies layout \'{"a":1}\''],
       ['layout: 123', "specifies layout '123'"],
@@ -990,12 +990,17 @@ const example = 'export const layout = "home"';
       },
     );
 
-    it('throws when named layout reference is not found', async () => {
-      writeFile(
+    it.each([
+      [
         'index.vue',
         '<script>export const layout = "missing";</script>\n<template><div /></template>',
+      ],
+      ['guide/index.tsx', 'export const layout = "missing";\nexport default () => <div />;'],
+    ])('reports the missing layout by name for %s', async (page, source) => {
+      writeFile(page, source);
+      await expect(scanPages(TMP)).rejects.toThrow(
+        `Page '${page}' specifies layout 'missing', but no matching '_layouts/missing' component was found in the page's directory or its ancestors.`,
       );
-      await expect(scanPages(TMP)).rejects.toThrow('_layouts/missing.vue');
     });
 
     it.each(['./Shell.vue', '!./Shell.vue', '/layouts/shell'])(

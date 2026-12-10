@@ -27,10 +27,6 @@ and the client validates each plan ID against its own build. Recovery preserves 
 outer layouts. If the owning layout itself fails, recovery moves outward. See the
 [render-plan compiler](../../../packages/void/src/pages/boundary-plans.ts).
 
-One known scanner issue also affects named layouts. Its missing-layout diagnostic
-always suggests a `.vue` filename, including for the other three adapters.
-See the [scanner](../../../packages/void/src/pages/scan.ts).
-
 ## When a response can still change
 
 Before SSR returns a ready shell, a failed render can be discarded. Each eligible plan
