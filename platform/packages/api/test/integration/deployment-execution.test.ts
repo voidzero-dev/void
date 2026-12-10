@@ -19,6 +19,7 @@ import {
   failStaleDeployments,
   getProject,
 } from '../../src/db.ts';
+import { DatabaseConnectionLostError } from '../../src/db/client.ts';
 import {
   dispatchPendingDeployments,
   getDeploymentOperation,
@@ -32,6 +33,8 @@ import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as cleanup from '../../src/provisioning/cleanup.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as reconcile from '../../src/provisioning/reconcile.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as deploy from '../../src/routes/deploy.ts';
 import {
@@ -1226,6 +1229,28 @@ describe('durable execution claim and revocation', () => {
       event: 'error',
       message: deployment.error_message,
       step: 'authorization',
+    });
+  });
+
+  it('reports why the database connection closed during the cutover', async () => {
+    const id = await admit();
+    // createDb turns a transaction whose connection closed into this error
+    // instead of Drizzle's `Failed query: rollback`.
+    vi.spyOn(reconcile, 'reconcileManagedResources').mockRejectedValueOnce(
+      new DatabaseConnectionLostError(
+        new Error('Connection terminated unexpectedly'),
+        new Error('Failed query: select 1\nparams: secret'),
+      ),
+    );
+    const message = await run(id);
+    expect(message.ack).toHaveBeenCalledOnce();
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation).toMatchObject({ status: 'terminal' });
+    expect(operation?.events.at(-1)?.event).toEqual({
+      event: 'error',
+      message: 'The database connection closed during a transaction, so it was rolled back',
+      causes: ['Connection terminated unexpectedly'],
+      step: expect.any(String),
     });
   });
 });

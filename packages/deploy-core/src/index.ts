@@ -371,7 +371,13 @@ export type DeployEvent =
       migrations?: number;
       published?: boolean;
     }
-  | { event: 'error'; message: string; step: string };
+  | {
+      event: 'error';
+      message: string;
+      step: string;
+      /** Why it failed, outermost to root: one sanitized line per entry. */
+      causes?: Array<string>;
+    };
 
 export {
   MANIFEST_REDIRECT_RULE_STATUSES,

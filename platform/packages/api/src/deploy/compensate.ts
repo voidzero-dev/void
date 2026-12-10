@@ -52,7 +52,7 @@ import {
   reconcileProjectDomainRoutes,
 } from './recovery.ts';
 import { StaticAssetDisappearedError } from './serving-assets.ts';
-import { sanitizeDeployErrorMessage } from './shared.ts';
+import { deployErrorCauses, sanitizeDeployErrorMessage } from './shared.ts';
 
 export async function recoverFailedDeployment(input: {
   readonly err: unknown;
@@ -120,6 +120,10 @@ export async function recoverFailedDeployment(input: {
         ? err.message
         : String(err);
   const msg = sanitizeDeployErrorMessage(raw);
+  // An access denial already carries the message meant for the user.
+  const causes = err instanceof ProjectAccessDeniedError ? [] : deployErrorCauses(err, msg);
+  const emitError = (): void =>
+    emit({ event: 'error', message: msg, step: currentStep, ...(causes.length > 0 && { causes }) });
   if (msg !== raw) {
     logger.error('catch', 'raw_error_before_sanitization', err, {
       workerName,
@@ -321,7 +325,7 @@ export async function recoverFailedDeployment(input: {
         logger.warn('catch', 'cutover_compensation_claim_lost', {
           deploymentId: deployment.id,
         });
-        emit({ event: 'error', message: msg, step: currentStep });
+        emitError();
         return;
       }
       input.currentStatus = 'compensating';
@@ -468,7 +472,7 @@ export async function recoverFailedDeployment(input: {
         // Terminal PostgreSQL state makes stale markers harmless.
       });
     }
-    emit({ event: 'error', message: msg, step: currentStep });
+    emitError();
   } else if (preserveAmbiguousCutover) {
     logger.warn('catch', 'ambiguous_cutover_preserved', {
       deploymentId: deployment.id,
@@ -485,7 +489,7 @@ export async function recoverFailedDeployment(input: {
       emitSlugDone();
       await finishRecoveredDeployment();
     } else {
-      emit({ event: 'error', message: msg, step: currentStep });
+      emitError();
     }
   } else if (routingSwitched) {
     logger.error('catch', 'post_routing_step_failed', err, {
@@ -554,7 +558,7 @@ export async function recoverFailedDeployment(input: {
       });
       input.currentStatus = 'canceled';
     }
-    emit({ event: 'error', message: msg, step: currentStep });
+    emitError();
     if (!wasCanceled && context.env.EMAIL && owner.email) {
       const notification = sendDeployFailedEmail(context.env, owner.email, project.slug, msg).catch(
         (err: unknown) =>
