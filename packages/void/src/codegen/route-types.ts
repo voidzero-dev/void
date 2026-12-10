@@ -209,11 +209,6 @@ export function generateRouteTypes(
     '  export interface WebSocketRouteMap {}',
     '  export interface PageActionMap {}',
     '',
-    // Projects resolve void/routes to this generated declaration through their
-    // tsconfig paths, so keep the standalone helper's declarations here as well.
-    '  export type RoutePath = keyof RoutePathMap & string;',
-    '  export type RouteQueryValue = string | number | boolean | null | undefined;',
-    '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',
     // A page's exported `query` schema, or never when it exports none.
     '  type PageQuerySchema<M> = M extends { query: infer S } ? Extract<S, StandardSchemaV1> : never;',
     // A query string carries text, so an input that is not a URL primitive (a
@@ -267,65 +262,41 @@ export function generateRouteTypes(
     '    : RawPageQuery;',
     '  type PageQueryInputFallback<T> = unknown extends T ? RouteQuery : T;',
     '  type PageQueryOutputFallback<T> = [T] extends [never] ? RawPageQuery : T;',
-    '  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap',
-    "    ? {} extends PageQueryMap[P]['input']",
-    "      ? { query?: PageQueryMap[P]['input'] }",
-    "      : { query: PageQueryMap[P]['input'] }",
-    '    : { query?: RouteQuery };',
-    '  type QueryShape<Q> = Q extends object ? [Q, Required<Q>, keyof Q] : Q;',
-    '  type QueryContract<Options> = Options extends { query?: infer Q }',
-    '    ? [Options, QueryShape<Q>]',
-    '    : never;',
-    '  type DifferentQueryPaths<P, Contracts> = P extends RoutePath',
-    '    ? [Contracts] extends [QueryContract<RouteQueryOptionsForPath<P>>] ? never : P',
-    '    : never;',
-    '  type RouteQueryOptions<P, Options = RouteQueryOptionsForPath<P>> =',
-    '    [DifferentQueryPaths<P, QueryContract<Options>>] extends [never] ? Options',
-    '    : [Extract<Options, { query: unknown }>] extends [never] ? { query?: never } : { query: never };',
-    '  export type RouteOptions<P extends RoutePath> = {',
-    '    hash?: string;',
-    "    query?: RouteQueryOptionsForPath<P>['query'];",
-    '  } & RouteQueryOptions<P> & ([RoutePathMap[P]] extends [never]',
-    '    ? { params?: never }',
-    '    : { params: { [K in RoutePathMap[P] & string]: string | number } });',
-    '  export type RouteUrlArgs<P extends RoutePath> = {} extends RouteOptions<P>',
-    '    ? [options?: RouteOptions<P>]',
-    '    : [options: RouteOptions<P>];',
-    '  export type RouteDestination<P extends RoutePath = RoutePath> = P extends RoutePath',
-    '    ? { pathname: P } & RouteOptions<P>',
-    '    : never;',
-    '  type RouteUrlSegment<S extends string> = S extends `:${string}` | `[${string}]` | "*" ? string : S;',
-    '  type CheckedRoutePath<P extends string> = P extends `/${infer Segment}/${infer Rest}`',
-    '    ? Rest extends ""',
-    '      ? string extends RouteUrlSegment<Segment> ? never : P',
-    '      : P',
-    '    : P extends `/${infer Segment}`',
-    '      ? string extends RouteUrlSegment<Segment> ? never : P',
-    '      : P;',
-    '  type RouteSegmentsUrl<P extends string> = P extends `${infer Segment}/${infer Rest}`',
-    '    ? `${RouteUrlSegment<Segment>}/${RouteSegmentsUrl<Rest>}`',
-    '    : RouteUrlSegment<P>;',
-    '  type RoutePatternUrl<P extends string> = P extends `${infer Prefix}/${"*" | "[...]"}/`',
-    '    ? `${RouteSegmentsUrl<Prefix>}/` | `${RouteSegmentsUrl<Prefix>}/${string}/`',
-    '    : P extends `${infer Prefix}/${"*" | "[...]"}`',
-    '    ? (Prefix extends "" ? "/" : RouteSegmentsUrl<Prefix>) | `${RouteSegmentsUrl<Prefix>}/${string}`',
-    '    : RouteSegmentsUrl<P>;',
-    '  type EncodedRoutePath = EncodedRoutePathMap[keyof EncodedRoutePathMap] & string;',
-    '  type RoutePathUrl = RoutePatternUrl<CheckedRoutePath<RoutePath | EncodedRoutePath>>;',
-    '  type BuiltRouteUrl = string & { readonly __voidRouteUrl: true };',
-    '  type RouteUrlBase = BuiltRouteUrl | RoutePathUrl;',
-    '  type TypedRoutes = RouteTypesConfig extends { typedRoutes: true } ? true : false;',
-    '  export type RouteUrl = TypedRoutes extends true',
-    '    ? RouteUrlBase | `${RouteUrlBase}${"?" | "#"}${string}`',
-    '    : string;',
-    '  export type Href = TypedRoutes extends true',
-    '    ? RouteUrl | `${"?" | "#"}${string}` | `${"http://" | "https://" | "mailto:" | "tel:"}${string}`',
-    '    : string;',
-    '  export type RouteUrlInput = Href | URL | RouteDestination;',
-    '  export function routeUrl<P extends RoutePath>(',
-    '    path: P,',
-    '    ...args: RouteUrlArgs<P>',
-    '  ): RouteUrl;',
+  );
+  // A bare types-only entry follows the installed SDK through upgrades.
+  // void/routes would be circular because this file augments that entry.
+  // Resolve the SDK's ESM declarations from CommonJS projects as well.
+  const sdkRouteTypes =
+    'import("void/_route-url-types", { with: { "resolution-mode": "import" } })';
+  // Earlier generated files declared the URL helpers here, which exported them from
+  // void/routes too, so keep every one of those names importable.
+  for (const name of [
+    'RoutePath',
+    'RouteQueryValue',
+    'RouteQuery',
+    'RouteUrl',
+    'Href',
+    'RouteUrlInput',
+    'TypedRoutes',
+    'BuiltRouteUrl',
+    'EncodedRoutePath',
+    'RoutePathUrl',
+  ]) {
+    lines.push(`  export type ${name} = ${sdkRouteTypes}.${name};`);
+  }
+  for (const name of [
+    'RouteUrlSegment',
+    'CheckedRoutePath',
+    'RouteSegmentsUrl',
+    'RoutePatternUrl',
+  ]) {
+    lines.push(`  export type ${name}<P extends string> = ${sdkRouteTypes}.${name}<P>;`);
+  }
+  lines.push(
+    `  export type RouteOptions<P extends RoutePath> = ${sdkRouteTypes}.RouteOptions<P>;`,
+    `  export type RouteDestination<P extends RoutePath = RoutePath> = ${sdkRouteTypes}.RouteDestination<P>;`,
+    `  export type RouteUrlArgs<P extends RoutePath> = ${sdkRouteTypes}.RouteUrlArgs<P>;`,
+    `  export const routeUrl: typeof ${sdkRouteTypes}.routeUrl;`,
     '',
     '  export interface RouteTypesConfig {',
   );

@@ -92,7 +92,10 @@ function typecheckDeclarationsOnly() {
         noEmit: true,
         skipLibCheck: false,
         allowImportingTsExtensions: true,
-        paths: { 'void/routes': [join(root, 'routes-base.d.ts')] },
+        paths: {
+          'void/_route-url-types': [join(voidDist, 'runtime/routing/route-url.d.mts')],
+          'void/routes': [join(root, 'routes-base.d.ts')],
+        },
       },
       files: ['.void/routes.d.ts', 'check.ts'],
     }),
@@ -153,6 +156,7 @@ function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) 
         allowImportingTsExtensions: true,
         paths: {
           void: [join(voidDist, 'index.d.mts')],
+          'void/_route-url-types': [join(voidDist, 'runtime/routing/route-url.d.mts')],
           'void/pages-client': [join(voidDist, 'pages/client.d.mts')],
           'void/routes': [join(root, 'routes-base.d.ts')],
         },
@@ -204,12 +208,28 @@ it('checks routeUrl() query keys and values against the page schema', () => {
         "routeUrl('/payments', { query: { status: 'impossible' } });",
         '// @ts-expect-error the schema has a required key',
         "routeUrl('/payments');",
+        '// @ts-expect-error undefined cannot supply the required query',
+        "routeUrl('/payments', undefined);",
         "routeUrl('/search', { query: { anything: 'goes' } });",
         "routeUrl('/search');",
       ].join('\n'),
     },
   );
   expectClean(result, result);
+});
+
+it('reports unknown routes without options in apps with required query fields', () => {
+  const result = typecheck(
+    [page('/payments', 'payments.server.ts'), page('/search', 'search.server.ts')],
+    {
+      'pages/payments.server.ts': pageWithSchema('{ status: string }', '{ status: string }'),
+      'pages/search.server.ts': plainLoader,
+      'check.ts': `import { routeUrl } from 'void/routes';
+routeUrl('/missing');`,
+    },
+  );
+  expect(result.stdout + result.stderr).toContain('Unknown route: /missing.');
+  expect(result.status).toBeGreaterThan(0);
 });
 
 it('keeps excess keys checked when every schema key is optional', () => {

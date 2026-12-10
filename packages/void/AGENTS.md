@@ -185,6 +185,11 @@ Vite/CLI dependency graph.
 templates. `void/jsx` re-exports Hono JSX and its automatic JSX runtimes.
 `void/image` renders both to PNG.
 
+Generated `.void/routes.d.ts` files import `void/_route-url-types`. Keep this
+types-only export and its legacy `typesVersions` mapping stable across compatible
+SDK releases, including when an app has not regenerated its declarations.
+Removing or renaming it requires an explicit breaking-change migration plan.
+
 Build output uses `.mjs` / `.d.mts` extensions (`vp pack` / tsdown default).
 
 ### Route Filename Parsing Rules

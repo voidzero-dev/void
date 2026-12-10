@@ -298,9 +298,6 @@ describe('generateRouteTypes', () => {
       '    "/café/[id]": "/caf%C3%A9/[id]";',
       '    "/café/:id": "/caf%C3%A9/:id";',
     ]);
-    expect(dts).toContain(
-      'type RoutePathUrl = RoutePatternUrl<CheckedRoutePath<RoutePath | EncodedRoutePath>>;',
-    );
   });
 
   it('turns on typed route URLs only when routing.typedRoutes is set', () => {
@@ -327,8 +324,9 @@ describe('generateRouteTypes', () => {
     expect(typesConfig(off).trim()).toBe('');
     expect(typesConfig(on).trim()).toBe('typedRoutes: true;');
     expect(on.replace('    typedRoutes: true;\n', '')).toBe(off);
-    expect(off).toContain('export type RouteUrlInput = Href | URL | RouteDestination;');
-    expect(off).toContain('  ): RouteUrl;');
+    const sdkTypes = 'import("void/_route-url-types", { with: { "resolution-mode": "import" } })';
+    expect(off).toContain(`export type RouteUrlInput = ${sdkTypes}.RouteUrlInput;`);
+    expect(off).toContain(`export const routeUrl: typeof ${sdkTypes}.routeUrl;`);
   });
 
   it('generates PageActionMap for pages with actions', () => {
@@ -462,9 +460,10 @@ describe('generateRouteTypes', () => {
     // The schema comes from the page's exported value, never from the loader's
     // inferred type, which would reference this file back through `void`.
     expect(dts).not.toContain('["loader"]');
-    // RouteOptions reads the map, so a page's link query is checked against its schema.
-    expect(dts).toContain('  type RouteQueryOptionsForPath<P> = P extends keyof PageQueryMap');
-    expect(dts).toContain("      : { query: PageQueryMap[P]['input'] }");
+    // The SDK's RouteOptions reads the generated map to check the destination's query.
+    expect(dts).toContain(
+      '  export type RouteOptions<P extends RoutePath> = import("void/_route-url-types", { with: { "resolution-mode": "import" } }).RouteOptions<P>;',
+    );
     // One declaration only, or projects without skipLibCheck get TS2300.
     expect(dts.match(/export type RouteUrlArgs/g)).toHaveLength(1);
   });
