@@ -38,6 +38,7 @@ function createEnv(options: {
   /** The worker for the routed deployment; it has none of the other's files. */
   workerResponse?: () => Response;
   recentDeployments?: Array<string> | null;
+  publishBuildManifest?: boolean;
 }) {
   const manifests: Record<string, Record<string, string>> = {
     old: { [OLD_ASSET]: '!hash-old', '/index.html': '!hash-shell' },
@@ -48,6 +49,19 @@ function createEnv(options: {
     [`assets/${PROJECT}/hash-new`]: 'new asset',
     [`assets/${PROJECT}/hash-shell`]: SHELL,
   };
+  manifests.old['/assets/config.json'] = '!hash-config';
+  objects[`assets/${PROJECT}/hash-config`] = '{"release":1}';
+  if (options.publishBuildManifest !== false) {
+    for (const [id, file] of [
+      ['old', OLD_ASSET],
+      ['new', NEW_ASSET],
+    ] as const) {
+      manifests[id]['/.vite/manifest.json'] = '!build-' + id;
+      objects[`assets/${PROJECT}/build-${id}`] = JSON.stringify({
+        main: { file: file.slice(1), immutableFiles: [file.slice(1)] },
+      });
+    }
+  }
   if (options.recentDeployments !== null) {
     objects[recentAssetDeploymentsKey(PROJECT)] = JSON.stringify({
       deployments: options.recentDeployments ?? ['new', 'old'],
@@ -208,6 +222,17 @@ describe('hashed assets of another recent deployment', () => {
     const response = await get(env, OLD_ASSET, { Cookie: 'session=1' });
 
     expect(await response.text()).toBe('old asset');
+  });
+
+  it('leaves a deleted public file under the assets prefix deleted', async () => {
+    const { env } = createEnv({ routing: staticRouting('new') });
+    expect((await get(env, '/assets/config.json')).status).toBe(404);
+    expect(edgeCacheStore.size).toBe(0);
+  });
+
+  it('requires build provenance even for a hash-looking filename', async () => {
+    const { env } = createEnv({ routing: staticRouting('new'), publishBuildManifest: false });
+    expect((await get(env, OLD_ASSET)).status).toBe(404);
   });
 
   it('keeps the 404 for a file no recent deployment has', async () => {

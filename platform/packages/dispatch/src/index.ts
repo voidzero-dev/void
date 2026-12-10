@@ -1,4 +1,5 @@
 import {
+  isClientManifest,
   isStaleBuildReload,
   matchLiteralPattern,
   pagesPayloadFitsBuild,
@@ -487,17 +488,42 @@ async function serveRecentDeploymentAsset(
         remainingTimeoutBudget(startedAt, timeoutMs),
         RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
       ).catch(() => null);
-      const hash = manifest?.[pathname] ?? manifest?.[safeDecodePathname(pathname)];
-      const asset =
-        hash &&
-        (await fetchStaticAsset(
-          env,
-          hash,
-          pathname,
-          routing.projectId,
-          deploymentId,
+      const path = manifest?.[pathname] ? pathname : safeDecodePathname(pathname);
+      const hash = manifest?.[path];
+      const buildHash = manifest?.['/.vite/manifest.json'];
+      if (!hash || !buildHash) {
+        continue;
+      }
+      // The same directory can contain both fingerprinted build outputs and public files.
+      const build = await fetchStaticAsset(
+        env,
+        buildHash,
+        '/.vite/manifest.json',
+        routing.projectId,
+        deploymentId,
+        remainingTimeoutBudget(startedAt, timeoutMs),
+      );
+      const metadata =
+        build &&
+        (await withTimeout(
+          build.json<unknown>(),
           remainingTimeoutBudget(startedAt, timeoutMs),
-        ));
+          'static-asset',
+        ).catch(() => null));
+      if (
+        !isClientManifest(metadata) ||
+        !Object.values(metadata).some((entry) => entry.immutableFiles?.includes(path.slice(1)))
+      ) {
+        continue;
+      }
+      const asset = await fetchStaticAsset(
+        env,
+        hash,
+        path,
+        routing.projectId,
+        deploymentId,
+        remainingTimeoutBudget(startedAt, timeoutMs),
+      );
       if (asset) {
         console.log(
           JSON.stringify({
