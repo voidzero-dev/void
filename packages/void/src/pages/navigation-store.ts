@@ -19,7 +19,13 @@ export type NavigationStore = {
 };
 
 export type RouterNavigationStore = NavigationStore & {
-  set: (navigation: NavigationState) => void;
+  /**
+   * Reads `navigation` from now on, without notifying listeners. A router updates the store
+   * before readers the commit mounted check it, and notifies once they have.
+   */
+  update: (navigation: NavigationState) => void;
+  /** Notifies the listeners of the navigation `update` changed since the last notification. */
+  notify: () => void;
 };
 
 const HYDRATION_NAVIGATION: NavigationState = {
@@ -35,6 +41,7 @@ const unsubscribeNever = () => {};
  */
 export function createNavigationStore(initial: NavigationState): RouterNavigationStore {
   let snapshot = initial;
+  let notified = initial;
   const listeners = new Set<() => void>();
   const pendingListeners = new Map<string, Set<() => void>>();
   const notifyPending = (path: string | undefined) => {
@@ -66,16 +73,19 @@ export function createNavigationStore(initial: NavigationState): RouterNavigatio
         }
       };
     },
-    set(navigation) {
-      if (navigation === snapshot) {
+    update(navigation) {
+      snapshot = navigation;
+    },
+    notify() {
+      if (notified === snapshot) {
         return;
       }
-      const previousPath = navigationPendingPath(snapshot);
-      snapshot = navigation;
+      const previousPath = navigationPendingPath(notified);
+      notified = snapshot;
       for (const listener of listeners) {
         listener();
       }
-      const nextPath = navigationPendingPath(navigation);
+      const nextPath = navigationPendingPath(snapshot);
       notifyPending(previousPath);
       if (nextPath !== previousPath) {
         notifyPending(nextPath);

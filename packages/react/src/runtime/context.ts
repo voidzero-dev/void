@@ -16,15 +16,15 @@ export const ParamsContext: Context<Record<string, string> | null> = createConte
   string
 > | null>(null);
 export const RouterContext: Context<VoidRouter | null> = createContext<VoidRouter | null>(null);
-const idleNavigation = idleNavigationState();
-// The navigation in render: `useNavigation()` and `useLinkStatus()` read it, so readers a
-// visit mounts see the navigation of the commit that mounts them.
-export const NavigationStateContext: Context<NavigationState> =
-  createContext<NavigationState>(idleNavigation);
-// The committed navigation: a store rather than a value, so a visit re-renders only the
-// Links whose pending state it changes.
-export const NavigationContext: Context<NavigationStore> = createContext<NavigationStore>(
-  createStaticNavigationStore(idleNavigation),
+/** Readers outside the router, and below no `NavigationContext` provider, read this. */
+export const defaultNavigation: NavigationState = idleNavigationState();
+// A provider gives the readers below it fixed navigation state instead of the router's.
+export const NavigationContext: Context<NavigationState> =
+  createContext<NavigationState>(defaultNavigation);
+// The router's navigation. The store never changes, so a visit re-renders only the readers
+// it notifies.
+export const NavigationStoreContext: Context<NavigationStore> = createContext<NavigationStore>(
+  createStaticNavigationStore(defaultNavigation),
 );
 
 // Island renderers provide the page's Markdown frontmatter above its layouts.

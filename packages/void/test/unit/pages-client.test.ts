@@ -1206,6 +1206,10 @@ describe('createVoidRouter', () => {
     page = '/posts/1';
     expect(currentRouterUrl(facade)).not.toBe(pageUrl);
     expect(currentRouterUrl(facade).href).toBe(facade.url.href);
+
+    currentRouterUrl(facade).pathname = '/changed';
+    expect(currentRouterUrl(facade).pathname).toBe('/posts/1');
+    expect(facade.url.pathname).toBe('/posts/1');
   });
 
   it('returns stable route values from the SSR proxy', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import type {
   MouseEvent,
@@ -26,8 +26,8 @@ import type {
   LinkStatusMatch,
   LinkStatusOptions,
 } from 'void/pages-client';
-import { NavigationContext, RouterContext } from './context.ts';
-import { useNavigation } from './use-navigation.ts';
+import { RouterContext } from './context.ts';
+import { useNavigationSelection, useNavigationStore } from './use-navigation.ts';
 
 type CommonProps = BaseLinkProps & {
   children?: ReactNode | ((status: LinkStatus) => ReactNode);
@@ -53,32 +53,29 @@ export function useLinkStatus(
     () => matchResolvedLink(router, resolveLink({ href, method, data }), activeMatch),
     [activeMatch, data, href, method, router],
   );
-  return useMatchedLinkStatus(status, status.pending(useNavigation()));
+  return useMatchedLinkStatus(status);
 }
 
 /**
- * Reads whether a visit is loading the link's destination from the committed navigation.
- * In the router, a Link subscribes only to visits whose destination has its path, so a
- * visit doesn't check every Link on the page.
+ * Reads whether a visit is loading the link's destination, like `useNavigation()` reads the
+ * navigation. In the router, a Link subscribes only to visits whose destination has its path,
+ * so a visit doesn't check every Link on the page.
  */
 function useLinkPending(match: LinkStatusMatch): boolean {
-  const store = useContext(NavigationContext);
+  const store = useNavigationStore();
   const path = match.pendingPath;
   const subscribe = useCallback(
     (listener: () => void) =>
       path === undefined ? unsubscribeNever : store.subscribePending(path, listener),
     [path, store],
   );
-  return useSyncExternalStore(
-    subscribe,
-    () => match.pending(store.getSnapshot()),
-    () => match.pending(store.getServerSnapshot()),
-  );
+  return useNavigationSelection(store, subscribe, (navigation) => match.pending(navigation));
 }
 
 /** Keeps one object per status value so memoized children and effects skip unchanged updates. */
-function useMatchedLinkStatus(match: LinkStatusMatch, pending: boolean): LinkStatus {
+function useMatchedLinkStatus(match: LinkStatusMatch): LinkStatus {
   const { current, active } = match;
+  const pending = useLinkPending(match);
   return useMemo(() => ({ current, active, pending }), [active, current, pending]);
 }
 
@@ -89,7 +86,7 @@ function LinkContent({
   match: LinkStatusMatch;
   render: (status: LinkStatus) => JSX.Element;
 }): JSX.Element {
-  const status = useMatchedLinkStatus(match, useLinkPending(match));
+  const status = useMatchedLinkStatus(match);
   return useMemo(() => render(status), [render, status]);
 }
 

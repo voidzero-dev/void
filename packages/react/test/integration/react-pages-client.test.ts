@@ -224,7 +224,7 @@ beforeAll(async () => {
     join(statusFixture, 'layout.tsx'),
     `
 import { useLayoutEffect, useRef } from 'react';
-import { Link, NavigationProvider, useLinkStatus, useNavigation, useRouter } from '@void/react';
+import { Link, NavigationContext, useLinkStatus, useNavigation, useRouter } from '@void/react';
 const href = '/navigation-status/next';
 function Reader({ id }: { id: string }) {
   const { state } = useNavigation();
@@ -239,10 +239,10 @@ function Reader({ id }: { id: string }) {
 }
 export default function Layout({ children }: { children: React.ReactNode }) {
   const url = useRouter().url;
-  return <><Reader id="outer" /><NavigationProvider
+  return <><Reader id="outer" /><NavigationContext.Provider
     value={{ state: 'loading', method: 'GET', location: new URL(href, url) }}>
     <Reader id="scoped" />
-  </NavigationProvider>{children}</>;
+  </NavigationContext.Provider>{children}</>;
 }`,
   );
   browser = await launchPagesBrowser();
