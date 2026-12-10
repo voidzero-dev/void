@@ -144,6 +144,17 @@ export const API_SILENCE_MS = 30_000;
 /** How often to check for that silence. Arbitrary: well under the threshold. */
 const API_SILENCE_CHECK_MS = 1000;
 
+/** The executor step behind each event that sets the spinner's message. */
+const EVENT_STEPS = new Map([
+  ['asset_upload', 'asset_upload'],
+  ['provisioning', 'provisioning'],
+  ['migration_start', 'migration'],
+  ['migration', 'migration'],
+  ['worker_upload', 'worker_upload'],
+  ['queue_setup', 'queue_setup'],
+  ['prerender', 'prerender'],
+]);
+
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -173,9 +184,9 @@ export async function streamDeployEvents(
   let lastProgressAt = startedAt;
   let waitNotice: 'recovering' | 'stalled' | 'quiet' | undefined;
   let interrupted = false;
-  /** The executor's step at the last heartbeat, and whether an event came after it. */
+  /** The executor's step at the last heartbeat, and the step the spinner shows. */
   let heartbeatStep: string | undefined;
-  let eventSinceHeartbeat = false;
+  let shownStep: string | undefined;
   // The platform sends a line at least every 15 seconds, so a long silence
   // means the API is not answering, not that the deploy is slow.
   let lastLineAt = startedAt;
@@ -253,21 +264,16 @@ export async function streamDeployEvents(
               cliLog?.info('deploy_executor_reporting', fields);
             }
             waitNotice = undefined;
-            // A step without its own event, such as clearing the page cache,
-            // shows up only here.
-            if (
-              heartbeatStep !== undefined &&
-              event.step !== heartbeatStep &&
-              !eventSinceHeartbeat
-            ) {
-              const known = describeDeployStep(event.step);
-              if (known) {
-                s.message(`${capitalize(known)}...`);
-              }
+            // A step without an event that sets the spinner, such as clearing
+            // the page cache, shows up only here. Showing it once per change
+            // keeps an event's more detailed message until the step moves on.
+            const known = describeDeployStep(event.step);
+            if (event.step !== heartbeatStep && event.step !== shownStep && known) {
+              s.message(`${capitalize(known)}...`);
+              shownStep = event.step;
             }
           }
           heartbeatStep = event.step;
-          eventSinceHeartbeat = false;
         } else if (Date.now() - lastProgressAt >= LEGACY_STALL_MS && waitNotice === undefined) {
           log.warn(
             `Deployment ${id} has not reported new progress for ${formatAge(LEGACY_STALL_MS)} (last reported progress: ${activity}).` +
@@ -279,7 +285,7 @@ export async function streamDeployEvents(
         }
       } else {
         lastProgressAt = Date.now();
-        eventSinceHeartbeat = true;
+        shownStep = EVENT_STEPS.get(event.event) ?? shownStep;
         if (waitNotice !== 'recovering') {
           waitNotice = undefined;
         }

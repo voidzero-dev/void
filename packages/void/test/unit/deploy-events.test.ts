@@ -375,6 +375,26 @@ describe('executor and API silence', () => {
     expect(calls.message).toContain('Clearing the page cache...');
   });
 
+  it('shows a new step that starts with an event the spinner does not show', async () => {
+    const { spinner, calls } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'prerender', pages: 412 };
+      yield { event: 'heartbeat', step: 'prerender', status: 'running', quietMs: 1000 };
+      yield { event: 'prerender_done' };
+      yield { event: 'heartbeat', step: 'cache_clear', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner);
+
+    expect(calls.message).toEqual([
+      'Deploying...',
+      'Prerendering 412 pages...',
+      'Clearing the page cache...',
+    ]);
+  });
+
   it('says when the platform API stops answering and when it answers again', async () => {
     vi.useFakeTimers();
     const { warn, info } = await logMocks();
