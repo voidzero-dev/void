@@ -1,0 +1,413 @@
+/**
+ * A local stand-in for the Void platform API that serves the endpoints `void deploy` calls.
+ *
+ * Tests start it with `startFakePlatform()` and point `VOID_API_URL` at it. It also runs on its
+ * own for local CLI work and for recording terminal output:
+ *
+ *   node packages/void/test/helpers/fake-platform.ts --scenario stall --port 41800
+ *
+ * The file uses only Node built-ins and erasable TypeScript so Node runs it directly.
+ */
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Buffer } from '../../src/cli/node-buffer.ts';
+
+/** A deploy event as the platform streams it. The CLI validates the shape. */
+export type FakeDeployEvent = { event: string; [key: string]: unknown };
+
+/** One scripted deploy event, emitted `afterMs` after the previous one. */
+export type FakeTimelineEntry = { afterMs: number; event: FakeDeployEvent };
+
+export type FakePlatformScenario = {
+  /** Events after `start`, in order. End with a `done` or `error` event. */
+  timeline: Array<FakeTimelineEntry>;
+  /** Answer the deploy request with 409 for this running deployment instead of a stream. */
+  conflictDeploymentId?: string;
+  /** How often the receipt stream sends a heartbeat. The platform polls about once a second. */
+  heartbeatIntervalMs?: number;
+  /** Delay for each direct-to-R2 upload, so upload progress is visible. */
+  uploadDelayMs?: number;
+  /** Close the deploy stream after this long without a terminal event. */
+  dropStreamAfterMs?: number;
+};
+
+export type FakePlatformOptions = {
+  scenario: FakePlatformScenario;
+  projectId?: string;
+  projectSlug?: string;
+  port?: number;
+  platformVersion?: string;
+  /** Called for every request the server does not recognize. */
+  onUnhandled?: (method: string, path: string) => void;
+};
+
+export type FakePlatform = {
+  url: string;
+  projectId: string;
+  projectSlug: string;
+  deploymentId: string;
+  /** Method and path of every request, in arrival order. */
+  requests: Array<string>;
+  close: () => Promise<void>;
+};
+
+const DEFAULT_PLATFORM_VERSION = '99.0.0';
+
+/** Successful deploy of a Worker app with four bundled migrations. */
+export function successScenario(): FakePlatformScenario {
+  return {
+    uploadDelayMs: 40,
+    timeline: [
+      { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
+      { afterMs: 600, event: { event: 'asset_upload_done' } },
+      { afterMs: 300, event: { event: 'worker_upload', modules: 120 } },
+      { afterMs: 1500, event: { event: 'worker_upload_done' } },
+      { afterMs: 300, event: { event: 'migration_start', pending: 4 } },
+      ...[1, 2, 3, 4].map((index) => ({
+        afterMs: 500,
+        event: { event: 'migration', name: `000${index}_init.sql`, durationMs: 412 },
+      })),
+      { afterMs: 400, event: { event: 'worker_readiness' } },
+      {
+        afterMs: 800,
+        event: {
+          event: 'done',
+          deployment: 'dpl_fake0000001',
+          url: 'https://react-pages.void.test',
+          urls: ['https://react-pages.void.test'],
+          assets: 87,
+          workers: 1,
+          migrations: 4,
+          published: true,
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * The server stops reporting progress after the Worker upload, keeps sending heartbeats, then
+ * fails. `stallMs` should exceed the CLI's stall notice threshold to show it.
+ */
+export function stallScenario(stallMs = 100_000): FakePlatformScenario {
+  return {
+    uploadDelayMs: 40,
+    timeline: [
+      { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
+      { afterMs: 300, event: { event: 'worker_upload', modules: 120 } },
+      { afterMs: stallMs, event: { event: 'migration_start', pending: 4 } },
+      {
+        afterMs: 3000,
+        event: { event: 'error', step: 'prerender', message: 'Failed query: rollback\nparams: ' },
+      },
+    ],
+  };
+}
+
+/** Another deployment of the project is still running. */
+export function conflictScenario(): FakePlatformScenario {
+  return { uploadDelayMs: 40, conflictDeploymentId: 'dpl_fakerunning1', timeline: [] };
+}
+
+export const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
+  success: successScenario,
+  stall: () => stallScenario(),
+  conflict: conflictScenario,
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Array<Buffer> = [];
+  for await (const chunk of req) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Start the fake platform on `127.0.0.1`. A port of 0 (the default) picks a free one. */
+export async function startFakePlatform(options: FakePlatformOptions): Promise<FakePlatform> {
+  const scenario = options.scenario;
+  const projectId = options.projectId ?? 'proj_fake00000001';
+  const projectSlug = options.projectSlug ?? 'react-pages';
+  const deploymentId = 'dpl_fake0000001';
+  const requests: Array<string> = [];
+  const openResponses = new Set<ServerResponse>();
+  let origin = '';
+
+  const project = {
+    id: projectId,
+    user_id: 'usr_fake',
+    slug: projectSlug,
+    type: 'void',
+    created_at: '2026-01-01T00:00:00.000Z',
+    custom_domain: null,
+    role: 'owner',
+  };
+
+  /** Events with sequence numbers, recorded as the timeline plays, for the polling endpoint. */
+  const played: Array<{ seq: number; event: FakeDeployEvent }> = [];
+  let terminal = false;
+  /** Asset count from the last preflight, reported back in `done` like the platform does. */
+  let assetTotal: number | undefined;
+
+  async function streamDeploy(res: ServerResponse): Promise<void> {
+    res.writeHead(200, {
+      'content-type': 'application/x-ndjson',
+      'x-void-deployment-id': deploymentId,
+    });
+    openResponses.add(res);
+    res.on('close', () => openResponses.delete(res));
+    const write = (event: FakeDeployEvent): void => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(event)}\n`);
+      }
+    };
+    let seq = 0;
+    const record = (event: FakeDeployEvent): void => {
+      seq += 1;
+      played.push({ seq, event });
+      write({ ...event, seq });
+    };
+    record({ event: 'start', deploymentId });
+    // Like the platform's receipt stream, a heartbeat names the last recorded event.
+    const heartbeat = setInterval(() => {
+      write({
+        event: 'heartbeat',
+        deploymentId,
+        step: played.at(-1)?.event.event ?? 'queued',
+        status: 'running',
+        recoveryAt: new Date(Date.now() + 18 * 60_000).toISOString(),
+      });
+    }, scenario.heartbeatIntervalMs ?? 1000);
+    const dropTimer =
+      scenario.dropStreamAfterMs === undefined
+        ? undefined
+        : setTimeout(() => res.destroy(), scenario.dropStreamAfterMs);
+    try {
+      for (const entry of scenario.timeline) {
+        await sleep(entry.afterMs);
+        if (res.destroyed) {
+          return;
+        }
+        record(
+          entry.event.event === 'done' && assetTotal !== undefined
+            ? { ...entry.event, assets: assetTotal }
+            : entry.event,
+        );
+        if (entry.event.event === 'done' || entry.event.event === 'error') {
+          terminal = true;
+          break;
+        }
+      }
+    } finally {
+      clearInterval(heartbeat);
+      clearTimeout(dropTimer);
+      res.end();
+    }
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', origin);
+    const method = req.method ?? 'GET';
+    const path = url.pathname;
+    requests.push(`${method} ${path}`);
+    const projectPath = `/projects/${projectId}`;
+
+    if (path === '/.well-known/void-platform') {
+      return sendJson(res, 200, {
+        apiUrl: origin,
+        applicationDomain: 'void.test',
+        authenticationProviders: ['github'],
+        capabilities: {
+          ai: false,
+          customDomains: false,
+          email: false,
+          githubActions: false,
+          githubOAuth: true,
+          googleOAuth: false,
+          managedBuilds: false,
+          sandbox: false,
+        },
+        displayName: 'Fake platform',
+        installationId: null,
+        platformVersion: options.platformVersion ?? DEFAULT_PLATFORM_VERSION,
+        proxyUrl: origin,
+        schemaVersion: 1,
+      });
+    }
+    if (path === '/capabilities') {
+      return sendJson(res, 200, {
+        skipMigrations: true,
+        d1ReadReplication: true,
+        browserRun: true,
+        flagship: true,
+      });
+    }
+    if (method === 'GET' && path === projectPath) {
+      return sendJson(res, 200, project);
+    }
+    if (method === 'GET' && path === '/projects/resolve') {
+      return sendJson(res, 200, {
+        project: url.searchParams.get('slug') === projectSlug ? project : null,
+      });
+    }
+    if (method === 'GET' && path === `${projectPath}/secrets`) {
+      return sendJson(res, 200, []);
+    }
+    if (method === 'GET' && path === `${projectPath}/deployments`) {
+      return sendJson(res, 200, { deployments: [], activeDeploymentId: null });
+    }
+    if (method === 'POST' && path === `${projectPath}/prerender-token`) {
+      return sendJson(res, 200, { token: 'fake-prerender-token' });
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy/preflight`) {
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        assetManifest: Record<string, unknown>;
+      };
+      const paths = Object.keys(body.assetManifest);
+      assetTotal = paths.length;
+      // Treat a third of the assets as new, like a typical redeploy.
+      const needed = paths.filter((_, index) => index % 3 === 0);
+      return sendJson(res, 200, {
+        needed,
+        total: paths.length,
+        skipped: paths.length - needed.length,
+      });
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy/upload-urls`) {
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        assets: Array<{ blake3: string }>;
+      };
+      const urls: Record<string, { url: string; headers: Record<string, string> }> = {};
+      for (const asset of body.assets) {
+        urls[asset.blake3] = { url: `${origin}/__r2/assets/${asset.blake3}`, headers: {} };
+      }
+      return sendJson(res, 200, { urls });
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy/worker-upload-urls`) {
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        modules: Array<{ sha256: string }>;
+      };
+      return sendJson(res, 200, {
+        id: 'wup_fake',
+        urls: body.modules.map((module) => ({
+          url: `${origin}/__r2/worker/${module.sha256}`,
+          headers: {},
+        })),
+      });
+    }
+    if (method === 'PUT' && path.startsWith('/__r2/')) {
+      await readBody(req);
+      await sleep(scenario.uploadDelayMs ?? 0);
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy`) {
+      await readBody(req);
+      if (scenario.conflictDeploymentId) {
+        return sendJson(res, 409, {
+          error: 'deploy in progress',
+          deployment: scenario.conflictDeploymentId,
+        });
+      }
+      return streamDeploy(res);
+    }
+    if (method === 'GET' && path === `${projectPath}/deployments/${deploymentId}/events`) {
+      const since = Number(url.searchParams.get('since') ?? '0');
+      const events = played.filter((item) => item.seq > since);
+      return sendJson(res, 200, {
+        deploymentId,
+        events,
+        lastSeq: events.at(-1)?.seq ?? since,
+        terminal,
+        ...(!terminal && {
+          heartbeat: {
+            event: 'heartbeat',
+            deploymentId,
+            step: played.at(-1)?.event.event ?? 'queued',
+            status: 'running',
+          },
+        }),
+      });
+    }
+    if (method === 'GET' && path === `${projectPath}/security`) {
+      return sendJson(res, 404, { error: 'not found' });
+    }
+
+    options.onUnhandled?.(method, path);
+    return sendJson(res, 404, { error: `fake platform: no handler for ${method} ${path}` });
+  }
+
+  const server: Server = createServer((req, res) => {
+    handle(req, res).catch((error: unknown) => {
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: String(error) });
+      } else {
+        res.destroy();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(options.port ?? 0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('fake platform: could not read the listening address');
+  }
+  origin = `http://127.0.0.1:${address.port}`;
+
+  return {
+    url: origin,
+    projectId,
+    projectSlug,
+    deploymentId,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const res of openResponses) {
+          res.destroy();
+        }
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const option = (name: string): string | undefined => {
+    const index = args.indexOf(`--${name}`);
+    return index === -1 ? undefined : args[index + 1];
+  };
+  const name = option('scenario') ?? 'success';
+  const createScenario = fakePlatformScenarios[name];
+  if (!createScenario) {
+    throw new Error(
+      `Unknown scenario "${name}". Choose one of: ${Object.keys(fakePlatformScenarios).join(', ')}.`,
+    );
+  }
+  const platform = await startFakePlatform({
+    scenario: createScenario(),
+    port: Number(option('port') ?? '0'),
+    onUnhandled: (method, path) => process.stderr.write(`unhandled: ${method} ${path}\n`),
+  });
+  process.stdout.write(
+    `${JSON.stringify({ url: platform.url, projectId: platform.projectId, projectSlug: platform.projectSlug })}\n`,
+  );
+  process.on('SIGINT', () => {
+    void platform.close().then(() => process.exit(0));
+  });
+  process.on('SIGTERM', () => {
+    void platform.close().then(() => process.exit(0));
+  });
+}
+
+if (import.meta.main) {
+  await main();
+}
