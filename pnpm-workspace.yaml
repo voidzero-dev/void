@@ -39,12 +39,12 @@ catalog:
   '@voidzero-dev/vite-plus-prompts': 1.9.0
   typescript: 7.0.2
   # Match the tsrs version bundled with vite-plus so `vp check` and `typecheck` agree.
-  tsrs: 7.1.0-beta.tsrs7
+  tsrs: 7.1.0-rc.1
   '@voidzero-dev/vitepress-theme': ^5.1.1
   pathslash: ^0.1.0
   svelte2tsx: ^0.7.64
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.0
-  vite-plus: 1.9.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
+  vite-plus: 1.10.0
   wrangler: ^4.172.1
   cf: 1.0.0
   oauth4webapi: ^3.8.9
@@ -186,7 +186,15 @@ minimumReleaseAgeExclude:
   - void
   - void-fate
   - mysql2@3.24.6
-  - vite-plus@1.3.0 || 1.6.0 || 1.8.0 || 1.9.0
+  - vite-plus@1.3.0 || 1.6.0 || 1.8.0 || 1.9.0 || 1.10.0
+  # Vite+ 1.10.0 uses Yuku 0.30.1.
+  - '@yuku-toolchain/darwin-arm64@0.30.1'
+  - '@yuku-toolchain/darwin-x64@0.30.1'
+  - '@yuku-toolchain/linux-arm64@0.30.1'
+  - '@yuku-toolchain/linux-x64@0.30.1'
+  - '@yuku-toolchain/win32-arm64@0.30.1'
+  - '@yuku-toolchain/win32-x64@0.30.1'
+  - yuku@0.30.1
   - vitepress-plugin-group-icons@1.8.2
   - '@oxc-project/runtime@0.161.0'
   - '@oxc-project/types@0.161.0'

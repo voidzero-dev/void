@@ -22,10 +22,12 @@ import {
 } from '../ai-logging-plans.ts';
 import type { UserAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { readProjectAiLoggingStatus } from '../ai-logging.ts';
+import { AuthenticationConfigurationError } from '../auth/configuration.ts';
 import { readProjectBrowserRateOverride } from '../browser-rate.ts';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import {
   ACTIVE_BUILD_STATUSES,
+  changeUserRole,
   countUserDeploymentsToday,
   deleteUser,
   getDomainsByProjectId,
@@ -38,6 +40,7 @@ import {
   getUser,
   TERMINAL_DEPLOYMENT_STATUSES,
   LastAdminError,
+  UserRoleChangeForbiddenError,
   prepareUserRemoval,
   suspendUser,
   unsuspendUser,
@@ -929,6 +932,39 @@ export async function transferOperatorProjectOwner(
     changed: transfer.changed,
     convergence,
   };
+}
+
+export async function changeOperatorUserRole(
+  context: Context<ApiEnv>,
+  id: string,
+  role: unknown,
+  dryRun = false,
+) {
+  if (role !== 'user' && role !== 'admin') {
+    throw new OperatorError(400, 'Platform role must be user or admin.', 'invalid_argument');
+  }
+  try {
+    const user = await changeUserRole(context.get('db'), context.get('user'), id, role, dryRun);
+    if (!user) {
+      throw new OperatorError(404, 'User not found');
+    }
+    const target = { id, login: user.login };
+    const details = { previousRole: user.role, role, changed: user.role !== role };
+    return dryRun
+      ? preview('user.role', target, details)
+      : { action: 'user.role', target, ...details };
+  } catch (error) {
+    if (error instanceof LastAdminError) {
+      throw new OperatorError(409, error.message, 'last_admin');
+    }
+    if (error instanceof UserRoleChangeForbiddenError) {
+      throw new OperatorError(403, error.message, 'forbidden');
+    }
+    if (error instanceof AuthenticationConfigurationError && error.code === 'lifecycle_busy') {
+      throw new OperatorError(409, error.message, error.code);
+    }
+    throw error;
+  }
 }
 
 export async function changeOperatorUserPlan(

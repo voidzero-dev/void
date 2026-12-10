@@ -51,7 +51,8 @@ export type PlatformRuntimeManifest = Readonly<{
   securityAudits?: 1;
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution?: 1;
-  authenticationProtocolVersion?: 1;
+  /** Version 2 also invalidates administrator credentials when the account's role changes. */
+  authenticationProtocolVersion?: 1 | 2;
   applicationRoutingVersion?: 1;
   privatePreviews?: 1;
   artifacts: Readonly<
@@ -135,7 +136,8 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (
     root.authenticationProtocolVersion !== undefined &&
-    root.authenticationProtocolVersion !== 1
+    root.authenticationProtocolVersion !== 1 &&
+    root.authenticationProtocolVersion !== 2
   ) {
     throw new Error('Unsupported authentication protocol version.');
   }
@@ -255,8 +257,8 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),
     ...(root.deploymentExecution === 1 ? { deploymentExecution: 1 as const } : {}),
     ...(assets ? { assets } : {}),
-    ...(root.authenticationProtocolVersion === 1
-      ? { authenticationProtocolVersion: 1 as const }
+    ...(root.authenticationProtocolVersion !== undefined
+      ? { authenticationProtocolVersion: root.authenticationProtocolVersion }
       : {}),
     ...(root.emailProtocolVersion === 1 ? { emailProtocolVersion: 1 as const } : {}),
     ...(root.applicationRoutingVersion === 1 ? { applicationRoutingVersion: 1 as const } : {}),

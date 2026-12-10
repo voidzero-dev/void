@@ -40,6 +40,13 @@ export class AuthenticationConfigurationError extends Error {
   }
 }
 
+export class AdministratorLoginRequiredError extends AuthenticationConfigurationError {
+  constructor() {
+    super('Sign in with an administrator account for this platform.', 'admin_required', 403);
+    this.name = 'AdministratorLoginRequiredError';
+  }
+}
+
 export async function readAuthSettings(db: Db): Promise<AuthSettings | null> {
   const [settings] = await db
     .select()

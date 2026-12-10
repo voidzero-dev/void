@@ -24,6 +24,17 @@ void platform project show <project-id>
 
 Project details include resources, domains, and recent builds and deployments. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
 
+### Platform Administrators
+
+Have the person sign in to the platform first. Then open **Users** in the admin
+dashboard, select their account, and choose **Administrator** under **Platform
+role**. Save the role and ask them to sign in to the admin dashboard. Choose
+**User** to remove administrator access.
+
+From the terminal, use `void platform user role <user-id> admin` or
+`void platform user role <user-id> user`. Add `--plan` to preview the change.
+Void keeps at least one active administrator.
+
 ### Project Teams
 
 In the admin dashboard, open a project to view its team. Search for a platform user and choose a role to add them immediately; an email address is not required. You can also change or remove existing members. To remove the owner, transfer ownership first.

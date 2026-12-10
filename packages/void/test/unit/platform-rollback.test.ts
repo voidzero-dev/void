@@ -230,6 +230,17 @@ describe('platform post-success rollback', () => {
         authenticatedSource,
       ),
     ).not.toThrow();
+    const generationSource = {
+      ...source,
+      manifest: { ...source.manifest, authenticationProtocolVersion: 2 as const },
+    };
+    expect(() =>
+      assertPlatformRollbackCompatibility(
+        installed(generationSource),
+        authenticatedTarget,
+        generationSource,
+      ),
+    ).toThrow('session revocation protocol');
   });
   it('blocks rollback below the installed ownership-aware usage protocol', () => {
     const target = runtime({

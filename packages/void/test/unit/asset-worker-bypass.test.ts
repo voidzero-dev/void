@@ -9,6 +9,11 @@ import {
 } from '../../src/asset-worker-bypass.ts';
 import type { AssetWorkerBypassFacts } from '../../src/asset-worker-bypass.ts';
 
+const clientAssets = (chunks: Array<string>, assets: Array<string> = []) => [
+  ...chunks.map((file) => ({ file, chunk: true })),
+  ...assets.map((file) => ({ file, chunk: false })),
+];
+
 function facts(overrides: Partial<AssetWorkerBypassFacts> = {}): AssetWorkerBypassFacts {
   return {
     runWorkerFirst: ['/**'],
@@ -24,13 +29,18 @@ function facts(overrides: Partial<AssetWorkerBypassFacts> = {}): AssetWorkerBypa
     publicEdgeFiles: false,
     patterns: ['/', '/api/users/:id', '/blog/:slug'],
     assetsDir: 'assets',
-    immutableFiles: ['assets/main-abcdefgh.js', 'assets/chunk-12345678.js'],
+    clientAssets: clientAssets(['assets/main-abcdefgh.js', 'assets/chunk-12345678.js']),
     ...overrides,
   };
 }
 
 const files = (count: number) =>
   Array.from({ length: count }, (_, i) => `assets/chunk-${String(i).padStart(8, '0')}.js`);
+
+const svgFiles = Array.from(
+  { length: 120 },
+  (_, i) => `assets/a-${String(i).padStart(3, '0')}.svg`,
+);
 
 describe('patternCanReachUnder', () => {
   it.each(['/assets/:id', '/:a/:b', '/:slug{.+}', '*', '/*', '/Assets/x', '/assets/*'])(
@@ -80,7 +90,7 @@ describe('resolveAssetWorkerBypass', () => {
 
   it('lists only immutable files under the assets folder', () => {
     const headers = resolveAssetWorkerBypass(
-      facts({ immutableFiles: ['root-abcdefgh.js', 'assets/a-12345678.js'] }),
+      facts({ clientAssets: clientAssets(['root-abcdefgh.js', 'assets/a-12345678.js']) }),
     )?.headers;
     expect(headers).toContain('/assets/a-12345678.js\n');
     expect(headers).not.toContain('root-abcdefgh');
@@ -102,26 +112,47 @@ describe('resolveAssetWorkerBypass', () => {
     ['an assetsDir with a placeholder', { assetsDir: 'a:b' }],
     ['a revalidate * key', { patterns: ['*'] }],
     ['a clashing page pattern', { patterns: ['/:section/:slug'] }],
-    ['Void internal paths', { assetsDir: '__void', immutableFiles: ['__void/a-12345678.js'] }],
+    [
+      'Void internal paths',
+      { assetsDir: '__void', clientAssets: clientAssets(['__void/a-12345678.js']) },
+    ],
     [
       'auth paths',
-      { authEnabled: true, assetsDir: 'api/auth', immutableFiles: ['api/auth/a-12345678.js'] },
+      {
+        authEnabled: true,
+        assetsDir: 'api/auth',
+        clientAssets: clientAssets(['api/auth/a-12345678.js']),
+      },
     ],
-    ['no immutable files', { immutableFiles: [] }],
-    ['100 immutable files', { immutableFiles: files(100) }],
-    ['a file name with a placeholder', { immutableFiles: ['assets/a:b-12345678.js'] }],
+    ['no hash-substituted chunks', { clientAssets: clientAssets([], svgFiles) }],
+    ['100 chunks', { clientAssets: clientAssets(files(100)) }],
+    ['a chunk name with a placeholder', { clientAssets: clientAssets(['assets/a:b-12345678.js']) }],
     [
       'a rule over 100 characters',
-      { assetsDir: 'a'.repeat(97), immutableFiles: [`${'a'.repeat(97)}/x-12345678.js`] },
+      {
+        assetsDir: 'a'.repeat(97),
+        clientAssets: clientAssets([`${'a'.repeat(97)}/x-12345678.js`]),
+      },
     ],
   ])('keeps the Worker in front for %s', (_name, overrides) => {
     expect(resolveAssetWorkerBypass(facts(overrides))).toBeNull();
   });
 
   it('accepts 99 immutable files, one run_worker_first rule each', () => {
-    const bypass = resolveAssetWorkerBypass(facts({ immutableFiles: files(99) }));
+    const bypass = resolveAssetWorkerBypass(facts({ clientAssets: clientAssets(files(99)) }));
     expect(bypass?.runWorkerFirst).toHaveLength(100);
     expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toHaveLength(99);
+  });
+
+  it('keeps exactly the chunk negatives when the manifest stamps other assets', () => {
+    const chunks = files(3);
+    const bypass = resolveAssetWorkerBypass(
+      facts({ clientAssets: clientAssets([...chunks].reverse(), [...svgFiles].reverse()) }),
+    );
+    expect(bypass?.runWorkerFirst).toEqual(['/**', ...chunks.map((file) => '!/' + file)]);
+    expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toEqual(
+      chunks.map((file) => '/' + file),
+    );
   });
 });
 
@@ -201,10 +232,10 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
   });
 
   it.each<[string, Partial<AssetWorkerBypassFacts>, number | null]>([
-    ['no hashed files', { immutableFiles: [] }, null],
+    ['no hashed files', { clientAssets: [] }, null],
     ['an empty assetsDir', { assetsDir: '' }, null],
     ['a page in the assets folder', { patterns: ['/assets/guide'] }, 2],
-    ['100 hashed files', { immutableFiles: files(100) }, 100],
+    ['100 chunks', { clientAssets: clientAssets(files(100)) }, 100],
   ])('serves pages from assets with %s', (_name, overrides, headerRules) => {
     const bypass = resolveAssetWorkerBypass(facts({ serverPatterns: ['/products'], ...overrides }));
     expect(bypass?.runWorkerFirst).toEqual(['/__void', '/__void/*', '/products']);
@@ -213,9 +244,29 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
     );
   });
 
+  it('lists chunks first, then literal asset URLs within the header limits', () => {
+    const chunks = files(3);
+    const assets = [
+      'assets/a space.svg',
+      'assets/a*.svg',
+      'assets/0-' + 'é'.repeat(340) + '.svg',
+      ...svgFiles,
+    ].reverse();
+    const bypass = resolveAssetWorkerBypass(
+      facts({
+        serverPatterns: [],
+        clientAssets: clientAssets([...chunks].reverse(), assets),
+      }),
+    );
+    expect(bypass?.runWorkerFirst).toEqual(['/__void', '/__void/*']);
+    expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toEqual(
+      [...chunks, 'assets/a%20space.svg', ...svgFiles.slice(0, 96)].map((file) => '/' + file),
+    );
+  });
+
   it.each<[string, Partial<AssetWorkerBypassFacts>]>([
-    ['more than 100 hashed files', { immutableFiles: files(101) }],
-    ['a hashed file name with a placeholder', { immutableFiles: ['assets/a:b-12345678.js'] }],
+    ['more than 100 chunks', { clientAssets: clientAssets(files(101)) }],
+    ['a chunk name with a placeholder', { clientAssets: clientAssets(['assets/a:b-12345678.js']) }],
   ])('keeps hashed files on the Worker with %s', (_name, overrides) => {
     expect(
       resolveAssetWorkerBypass(facts({ serverPatterns: ['/products'], ...overrides })),
@@ -228,7 +279,10 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
   it('leaves out a server path that the assets folder rule already matches', () => {
     expect(
       resolveAssetWorkerBypass(
-        facts({ serverPatterns: ['/products', '/assets/guide'], immutableFiles: files(101) }),
+        facts({
+          serverPatterns: ['/products', '/assets/guide'],
+          clientAssets: clientAssets(files(101)),
+        }),
       ),
     ).toEqual({
       runWorkerFirst: ['/__void', '/__void/*', '/assets/*', '/products'],
@@ -242,7 +296,7 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
         facts({
           serverPatterns: ['/products'],
           assetsDir: 'a:b',
-          immutableFiles: ['a:b/x-12345678.js'],
+          clientAssets: clientAssets(['a:b/x-12345678.js']),
         }),
       ),
     ).toBeNull();

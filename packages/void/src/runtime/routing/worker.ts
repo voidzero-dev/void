@@ -1,4 +1,4 @@
-import { redirectToHttps } from '@void/edge';
+import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
@@ -106,7 +106,10 @@ export function createAssetCachePolicy(
         );
       }
     }
-    return applyAssetCachePolicy(request, asset, assetsDir, files?.has(path.slice(1)));
+    const encoded = path.includes('%');
+    const decodedPath = encoded ? safeDecodePathname(path) : path;
+    const fingerprinted = (!encoded || decodedPath !== path) && files?.has(decodedPath.slice(1));
+    return applyAssetCachePolicy(request, asset, assetsDir, fingerprinted);
   };
 }
 

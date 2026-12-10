@@ -33,6 +33,7 @@ import { acceptsBrowserHtml, platformBrowserError } from '../browser-page.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
 export { isAllowedRedirect } from '../auth/redirects.ts';
 import {
+  getUser,
   getUserByOAuthAccount,
   getUserByEmail,
   createUserForPlatform,
@@ -263,7 +264,12 @@ app.get('/dev-login', async (context) => {
   }
 
   const jwt = await signJwt(
-    { sub: user.id, login: user.login, aud: 'api' },
+    {
+      sub: user.id,
+      login: user.login,
+      aud: 'api',
+      adminSessionGeneration: user.admin_session_generation ?? undefined,
+    },
     context.env.JWT_SECRET,
   );
 
@@ -417,7 +423,32 @@ app.get('/callback', async (context) => {
     // Link new provider to existing account with the same email.
     const existing = await getUserByEmail(db, email);
     if (existing) {
-      if (existing.role === 'admin') {
+      user = await db.transaction(async (tx) => {
+        // Recheck under the user lock so a concurrent promotion cannot approve
+        // an email-only link after the account has gained administrator access.
+        const candidate = await getUser(tx, existing.id, 'update');
+        if (
+          !candidate ||
+          candidate.role === 'admin' ||
+          candidate.email?.toLowerCase() !== email.toLowerCase()
+        ) {
+          return null;
+        }
+        if (resolvedProvider === 'github') {
+          try {
+            await linkGitHubIdentity(tx, candidate.id, providerId);
+          } catch (err) {
+            if (!(err instanceof GitHubIdentityAlreadyLinkedError)) {
+              throw err;
+            }
+            githubIdentityRejected = true;
+          }
+        } else {
+          await createOAuthAccount(tx, candidate.id, resolvedProvider, providerId);
+        }
+        return candidate;
+      });
+      if (!user) {
         // An administrator's login token can open an operator session, so a matching
         // email alone must not sign in to or link an administrator account.
         // Administrators sign in with a login already linked to them. Managed login
@@ -430,27 +461,6 @@ app.get('/callback', async (context) => {
           409,
         );
       }
-      if (resolvedProvider === 'github') {
-        // Enforce RFC 0074's one-github-identity-per-account invariant on the login
-        // path too (Vercel model: a Void account has a single GitHub login identity;
-        // extra repo access is via installations, not a second identity). `providerId`
-        // is guaranteed NOT yet an oauth row (the getUserByOAuthAccount branch above
-        // handled that), so linkGitHubIdentity either links it (existing had no github)
-        // or throws GitHubIdentityAlreadyLinkedError (existing already linked a
-        // DIFFERENT github) — in which case sign the user into the existing account
-        // WITHOUT creating a duplicate github row.
-        try {
-          await linkGitHubIdentity(db, existing.id, providerId);
-        } catch (err) {
-          if (!(err instanceof GitHubIdentityAlreadyLinkedError)) {
-            throw err;
-          }
-          githubIdentityRejected = true;
-        }
-      } else {
-        await createOAuthAccount(db, existing.id, resolvedProvider, providerId);
-      }
-      user = existing;
     }
   }
 
@@ -525,7 +535,15 @@ app.get('/callback', async (context) => {
     }
   }
 
-  const jwt = await signJwt({ sub: user.id, login, aud: 'api' }, context.env.JWT_SECRET);
+  const jwt = await signJwt(
+    {
+      sub: user.id,
+      login,
+      aud: 'api',
+      adminSessionGeneration: user.admin_session_generation ?? undefined,
+    },
+    context.env.JWT_SECRET,
+  );
 
   const redirectUrl = new URL(redirect);
 

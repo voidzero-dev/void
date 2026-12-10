@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'pathslash';
+import { hasLocalLockfile } from '../shared/package-managers.ts';
 
 export const drizzleKitBin: string = join(
   fileURLToPath(import.meta.resolve('drizzle-kit')),
@@ -21,22 +22,6 @@ function readPnpRuntimeAt(dir: string): { pnpCjs?: string; pnpLoader?: string } 
     pnpCjs: cjsExists ? cjs : undefined,
     pnpLoader: loaderExists ? loader : undefined,
   };
-}
-
-/**
- * Whether `dir` has its own package-manager lockfile, i.e. it is an install
- * root: workspace members share the root lockfile. `packageManager` is not a
- * signal, because a Yarn workspace member may pin it and still resolve through
- * the root's `.pnp.cjs`.
- */
-export function hasLocalLockfile(dir: string): boolean {
-  return (
-    existsSync(join(dir, 'pnpm-lock.yaml')) ||
-    existsSync(join(dir, 'package-lock.json')) ||
-    existsSync(join(dir, 'yarn.lock')) ||
-    existsSync(join(dir, 'bun.lock')) ||
-    existsSync(join(dir, 'bun.lockb'))
-  );
 }
 
 /**

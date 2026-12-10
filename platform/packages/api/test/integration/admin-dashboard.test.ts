@@ -1850,6 +1850,8 @@ describe('GET /admin/users/:id', () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('detailuser');
+    expect(html).toContain(`action="/admin/users/${user.id}/role"`);
+    expect(html).toContain('Save role');
     expect(html).toContain('Plan');
     expect(html).toContain('Suspension');
     expect(html).toContain('Queue messages are dropped when their retries run out');
@@ -2737,7 +2739,7 @@ describe('GET /admin/projects/:id', () => {
     ).rejects.toMatchObject({ reason: 'invitation-not-pending' });
   });
 
-  test('keeps a user picked from the team and owner search boxes', async () => {
+  test('submits selected team members and platform roles from the dashboard', async () => {
     const admin = await createTestUser(env.db, 'pick-admin', 'github', undefined, 'free', 'admin');
     const owner = await createTestUser(env.db, 'pick-owner');
     const teammate = await createTestUser(env.db, 'pick-teammate');
@@ -2756,7 +2758,7 @@ describe('GET /admin/projects/:id', () => {
       page.setDefaultTimeout(5000);
       const errors: Array<string> = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      await page.route('**/*', async (route) => {
+      await context.route('**/*', async (route) => {
         const incoming = route.request();
         const url = new URL(incoming.url());
         if (url.origin !== 'http://localhost') {
@@ -2813,6 +2815,28 @@ describe('GET /admin/projects/:id', () => {
           (await env.db.select().from(projectMembers)).map((member) => member.user_id),
         )
         .toContain(teammate.id);
+
+      const userPage = await context.newPage();
+      userPage.setDefaultTimeout(5000);
+      userPage.on('pageerror', (error) => errors.push(error.message));
+      await userPage.goto(`http://localhost/admin/users/${teammate.id}`);
+      await userPage.locator('[data-hydrated="true"]').waitFor();
+      const roleForm = userPage.locator(`form[action="/admin/users/${teammate.id}/role"]`);
+      await roleForm.locator('button[aria-haspopup="listbox"]').click();
+      await userPage.getByRole('option', { name: 'Administrator', exact: true }).click();
+      expect(await roleForm.locator('input[name="role"]').inputValue()).toBe('admin');
+      await Promise.all([
+        userPage.waitForResponse(
+          (response) =>
+            response.url().endsWith(`/users/${teammate.id}/role`) && response.status() === 303,
+        ),
+        roleForm.getByRole('button', { name: 'Save role' }).click(),
+      ]);
+      await expect
+        .poll(
+          async () => (await env.db.select().from(users).where(eq(users.id, teammate.id)))[0]?.role,
+        )
+        .toBe('admin');
       expect(errors).toEqual([]);
       await context.close();
     } finally {

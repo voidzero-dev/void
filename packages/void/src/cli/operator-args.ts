@@ -68,6 +68,15 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'user',
+    action: 'role',
+    description: 'Grant or remove platform administrator access',
+    path: '/users/:id/role',
+    positional: ['id', 'role'],
+    usage: ['void platform user role <id> <admin|user> [options]'],
+    method: 'POST',
+  },
+  {
+    group: 'user',
     action: 'plan',
     description: 'Change a user plan',
     path: '/users/:id/plan',

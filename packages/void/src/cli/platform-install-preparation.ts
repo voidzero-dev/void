@@ -66,7 +66,7 @@ function applyInstallationAuthentication(
 ): void {
   if (liveAuthentication) {
     state.authenticationEnforcementActive = liveAuthentication.sessionsRequired;
-    if (liveAuthentication.sessionsRequired && runtime.authenticationProtocolVersion !== 1) {
+    if (liveAuthentication.sessionsRequired && !runtime.authenticationProtocolVersion) {
       throw new Error(
         'platform: This runtime cannot enforce the active authentication configuration. Use an authentication-compatible runtime.',
       );

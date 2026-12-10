@@ -14,7 +14,7 @@ import {
   getTableColumns,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { lockAuthSettings } from '../auth/configuration.ts';
+import { guardAuthenticationLifecycleMutation, lockAuthSettings } from '../auth/configuration.ts';
 import { generateId } from '../id.ts';
 import {
   requestProxyTokenRotation,
@@ -30,6 +30,8 @@ import {
   platformEvents,
   invitations,
   githubConnections,
+  operatorSessions,
+  platformHumanSessions,
   platformLoginConnections,
   platformLoginIdentities,
 } from '../schema.ts';
@@ -139,18 +141,23 @@ export class LastAdminError extends Error {
 }
 
 /** Keep this transaction limited to database work, never external cleanup. */
-async function withAdminRemovalGuard<T>(
+async function withAdminChangeGuard<T>(
   db: Db,
   id: string,
   change: (db: Db, user: User | null) => Promise<T>,
+  { removesAdmin = true, changesAuthentication = false } = {},
 ): Promise<T> {
   return db.transaction(async (tx) => {
+    if (changesAuthentication) {
+      // The installer can still restore the prior Workers during cutover.
+      await guardAuthenticationLifecycleMutation(tx);
+    }
     // Serialize the check and access change with other removals and bootstrap.
     // A count outside this lock lets two administrators remove each other.
     const authSettings = await lockAuthSettings(tx);
     await tx.execute(sql`LOCK TABLE ${users} IN SHARE ROW EXCLUSIVE MODE`);
     const user = await getUser(tx, id);
-    if (user?.role === 'admin') {
+    if (removesAdmin && user?.role === 'admin') {
       const others = authSettings?.sessions_required
         ? await tx
             .select({ suspended_reason: users.suspended_reason })
@@ -195,7 +202,7 @@ export async function prepareUserRemoval(
   action: { kind: 'delete' } | { kind: 'suspend'; reason: string },
   dryRun = false,
 ): Promise<User | null> {
-  return withAdminRemovalGuard(db, id, async (tx, user) => {
+  return withAdminChangeGuard(db, id, async (tx, user) => {
     if (user?.role === 'admin' && !dryRun) {
       await tx
         .update(users)
@@ -211,12 +218,64 @@ export async function prepareUserRemoval(
   });
 }
 
+export class UserRoleChangeForbiddenError extends Error {
+  constructor() {
+    super('An active administrator session is required to change a platform role.');
+    this.name = 'UserRoleChangeForbiddenError';
+  }
+}
+
+export function changeUserRole(
+  db: Db,
+  actor: Pick<User, 'id' | 'admin_session_generation'>,
+  id: string,
+  role: User['role'],
+  dryRun = false,
+): Promise<User | null> {
+  return withAdminChangeGuard(
+    db,
+    id,
+    async (tx, user) => {
+      const currentActor = actor.id === id ? user : await getUser(tx, actor.id);
+      if (
+        currentActor?.role !== 'admin' ||
+        isAdminSuspended(currentActor.suspended_reason) ||
+        currentActor.admin_session_generation !== actor.admin_session_generation
+      ) {
+        throw new UserRoleChangeForbiddenError();
+      }
+      if (user && user.role !== role && !dryRun) {
+        // A new grant must not revive any tokens issued before this role change.
+        await tx
+          .update(users)
+          .set({ role, admin_session_generation: crypto.randomUUID() })
+          .where(eq(users.id, id));
+        if (role === 'user') {
+          await tx.delete(operatorSessions).where(eq(operatorSessions.user_id, id));
+          await tx
+            .update(platformHumanSessions)
+            .set({ revoked_at: sql`now()` })
+            .where(
+              and(
+                eq(platformHumanSessions.user_id, id),
+                eq(platformHumanSessions.audience, 'admin'),
+                isNull(platformHumanSessions.revoked_at),
+              ),
+            );
+        }
+      }
+      return user;
+    },
+    { removesAdmin: role === 'user', changesAuthentication: !dryRun },
+  );
+}
+
 export async function suspendUser(db: Db, id: string, reason: string): Promise<void> {
   const suspend = async (target: Db) => {
     await target.update(users).set({ suspended_reason: reason }).where(eq(users.id, id));
   };
   if (isAdminSuspended(reason)) {
-    await withAdminRemovalGuard(db, id, async (tx) => {
+    await withAdminChangeGuard(db, id, async (tx) => {
       await suspend(tx);
       await requestRotationsForAdminSuspension(tx, id);
     });
@@ -246,7 +305,7 @@ export async function unsuspendUser(db: Db, id: string): Promise<void> {
 }
 
 export async function deleteUser(db: Db, id: string): Promise<ReadonlyArray<TerminatedBuild>> {
-  return withAdminRemovalGuard(db, id, async (tx) => {
+  return withAdminChangeGuard(db, id, async (tx) => {
     const cancelledBuilds: Array<TerminatedBuild> = [];
     // Discover every project from one statement snapshot. Separate reads could
     // miss an invitation accepted between the membership and invitation reads.
@@ -432,8 +491,13 @@ export async function getFirstAdmin(db: Db) {
   return row ?? null;
 }
 
-export async function updateUserProviderId(db: Db, id: string, providerId: string): Promise<void> {
-  await db.update(users).set({ provider_id: providerId }).where(eq(users.id, id));
+export async function backfillSeededUserProviderId(db: Db, id: string, providerId: string) {
+  const [user] = await db
+    .update(users)
+    .set({ provider_id: providerId })
+    .where(and(eq(users.id, id), isNull(users.admin_session_generation)))
+    .returning();
+  return user ?? null;
 }
 
 export async function getUsersWithProjectsBatch(db: Db, limit: number, offset: number) {

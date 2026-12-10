@@ -25,7 +25,9 @@ export const platformSubcommands: Array<SubcommandDef> = [
           ? 'Configure Access protection and project overrides'
           : name === 'project'
             ? 'Inspect, normalize, transfer, or remove projects'
-            : 'Operator commands',
+            : name === 'user'
+              ? 'Inspect users and change platform roles or plans'
+              : 'Operator commands',
     description: `Administer platform ${name}`,
   })),
   { name: 'list', description: 'List installed and connected platforms' },

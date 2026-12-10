@@ -21,7 +21,7 @@ beforeEach(async () => {
   await clearTables(env.db);
   await env.ROUTING.delete('signup:enabled');
 });
-const attempt = { connectionId: 'github', revision: 1, generation: 1 };
+const attempt = { connectionId: 'github', revision: 1, generation: 1, audience: 'api' as const };
 const identity = {
   issuer: 'https://github.com',
   subject: 'new-user',

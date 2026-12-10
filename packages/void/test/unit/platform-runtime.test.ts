@@ -37,6 +37,18 @@ describe('platform runtime manifest', () => {
     );
   });
 
+  it('declares administrator session generation checks and still parses earlier auth protocols', () => {
+    const current = readPlatformRuntimeManifest();
+    expect(current.authenticationProtocolVersion).toBe(2);
+    expect(
+      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 1 })
+        .authenticationProtocolVersion,
+    ).toBe(1);
+    expect(() =>
+      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 3 }),
+    ).toThrow('Unsupported authentication protocol version');
+  });
+
   it('packages migration inputs without Drizzle authoring snapshots', () => {
     const runtimeDirectory = getPlatformRuntimeDirectory();
     const manifest = readPlatformRuntimeManifest();

@@ -435,6 +435,13 @@
       "when": 1796559433826,
       "tag": "0068_project_analytics",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796856759285,
+      "tag": "0069_platform_user_roles",
+      "breakpoints": true
     }
   ]
 }

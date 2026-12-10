@@ -169,10 +169,20 @@ async function start(provider = 'company') {
     cookie: response.headers.get('Set-Cookie')!.split(';')[0],
   };
 }
-function callback(flow: { state: string; cookie: string }) {
+async function startAdmin() {
+  const response = await app.fetch(new Request(`${origin}/admin/login/company`), env);
+  expect(response.status).toBe(302);
+  authorization = new URL(response.headers.get('Location')!);
+  return {
+    state: authorization.searchParams.get('state')!,
+    cookie: response.headers.get('Set-Cookie')!.split(';')[0],
+  };
+}
+
+function callback(flow: { state: string; cookie: string }, accept = 'application/json') {
   return app.fetch(
     new Request(`${origin}/auth/callback?code=provider-code&state=${flow.state}`, {
-      headers: { Cookie: flow.cookie },
+      headers: { Cookie: flow.cookie, Accept: accept },
     }),
     env,
   );
@@ -921,6 +931,46 @@ describe('configured platform login routes', () => {
       .set({ enabled: false })
       .where(eq(platformLoginConnections.id, 'github'));
     expect((await app.fetch(new Request(`${origin}/admin/login/github`), env)).status).toBe(404);
+  });
+
+  it('explains why an existing ordinary account cannot sign in to the admin dashboard', async () => {
+    expect((await callback(await start())).status).toBe(302);
+    const response = await callback(await startAdmin(), 'text/html');
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    const html = await response.text();
+    expect(html).toContain('Administrator access required');
+    expect(html).toContain('Sign in with an administrator account for this platform.');
+    expect(html).toContain('href="/admin/logout"');
+    expect(response.headers.getSetCookie()).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^admin_token=/)]),
+    );
+
+    const [user] = await env.db.select().from(users).where(eq(users.email, oidcEmail!));
+    await env.db.update(users).set({ role: 'admin' }).where(eq(users.id, user.id));
+    const signedIn = await callback(await startAdmin(), 'text/html');
+    expect(signedIn.status).toBe(302);
+    expect(signedIn.headers.get('Location')).toBe('/admin/');
+    expect(signedIn.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^admin_token=/)]),
+    );
+  });
+
+  it('does not sign up an unlinked identity that starts from the admin login page', async () => {
+    const response = await callback(await startAdmin());
+    expect(response.status).toBe(403);
+    expect(await env.db.select().from(users).where(eq(users.email, oidcEmail!))).toEqual([]);
+    expect(
+      await env.db
+        .select()
+        .from(platformLoginIdentities)
+        .where(eq(platformLoginIdentities.connection_id, 'company')),
+    ).toEqual([]);
+    expect(await response.json()).toEqual({
+      error: 'admin_required',
+      message: 'Sign in with an administrator account for this platform.',
+    });
+    expect((await callback(await start())).status).toBe(302);
   });
 
   it('tests a pending configuration without signing in or merging accounts, then explicitly links and enables it', async () => {

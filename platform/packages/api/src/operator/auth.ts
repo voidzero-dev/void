@@ -52,9 +52,16 @@ export const operatorAuth: MiddlewareHandler<ApiEnv> = async (context, next) => 
   ) {
     throw new OperatorError(401, 'The login session was revoked. Sign in again.', 'unauthorized');
   }
-  const user = await getUser(db, payload.sub);
+  const user = await getUser(db, payload.sub, 'share');
   if (!user || user.role !== 'admin' || isAdminSuspended(user.suspended_reason)) {
     throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
+  }
+  if (payload.adminSessionGeneration !== (user.admin_session_generation ?? undefined)) {
+    throw new OperatorError(
+      401,
+      'The operator session was revoked. Sign in again.',
+      'unauthorized',
+    );
   }
   context.set('user', user);
   context.set('operatorSession', { id: session.id, expiresAt: session.expires_at });
@@ -85,9 +92,13 @@ operatorSessionRoutes.post('/session', async (context) => {
   if (!(await validateHumanSession(db, payload, context.get('companyIdentity')))) {
     throw new OperatorError(401, 'The login session was revoked. Sign in again.', 'unauthorized');
   }
-  const user = await getUser(db, payload.sub);
+  const user = await getUser(db, payload.sub, 'share');
   if (!user || user.role !== 'admin' || isAdminSuspended(user.suspended_reason)) {
     throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
+  }
+  const adminSessionGeneration = user.admin_session_generation ?? undefined;
+  if (payload.adminSessionGeneration !== adminSessionGeneration) {
+    throw new OperatorError(401, 'Your platform role changed. Sign in again.', 'unauthorized');
   }
   const id = crypto.randomUUID();
   const expiresAt = new Date(
@@ -100,6 +111,7 @@ operatorSessionRoutes.post('/session', async (context) => {
       aud: 'operator',
       jti: id,
       operatorOrigin: new URL(context.req.url).origin,
+      adminSessionGeneration,
     },
     context.env.JWT_SECRET,
     { ttlSeconds: SESSION_SECONDS },

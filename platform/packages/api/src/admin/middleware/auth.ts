@@ -50,12 +50,15 @@ export const adminAuthMiddleware: MiddlewareHandler<ApiEnv> = async (context, ne
     return context.redirect('/admin/login');
   }
 
-  const user = await getUser(context.get('db'), payload.sub);
+  const user = await getUser(context.get('db'), payload.sub, 'share');
   if (!user || user.role !== 'admin') {
     return adminAccessRejected(context, 'required');
   }
   if (isAdminSuspended(user.suspended_reason)) {
     return adminAccessRejected(context, 'suspended');
+  }
+  if (payload.adminSessionGeneration !== (user.admin_session_generation ?? undefined)) {
+    return context.redirect('/admin/login');
   }
 
   context.set('user', user);

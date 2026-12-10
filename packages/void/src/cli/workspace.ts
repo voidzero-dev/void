@@ -2,44 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { minimatch } from 'minimatch';
 import { dirname, join, relative } from 'pathslash';
 
-export type PackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm';
-
-export function parsePackageManagerField(pkg: unknown): PackageManager | undefined {
-  if (!pkg || typeof pkg !== 'object') {
-    return undefined;
-  }
-  const packageJson = pkg as {
-    packageManager?: unknown;
-    devEngines?: { packageManager?: unknown };
-  };
-  const packageManager = parsePackageManagerName(packageJson.packageManager);
-  if (packageManager) {
-    return packageManager;
-  }
-
-  const devEnginesPackageManager = packageJson.devEngines?.packageManager;
-  if (
-    devEnginesPackageManager &&
-    typeof devEnginesPackageManager === 'object' &&
-    !Array.isArray(devEnginesPackageManager)
-  ) {
-    return parsePackageManagerName((devEnginesPackageManager as { name?: unknown }).name);
-  }
-  return undefined;
-}
-
-function parsePackageManagerName(raw: unknown): PackageManager | undefined {
-  if (typeof raw !== 'string') {
-    return undefined;
-  }
-  // Corepack spec: "name@version[+sha.<hash>]".
-  const name = raw.split('@', 1)[0]?.trim();
-  if (name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun') {
-    return name;
-  }
-  return undefined;
-}
-
 /**
  * Nearest ancestor of `start` (excluding `start`) with a `pnpm-workspace.yaml`
  * or a `package.json#workspaces` field.
