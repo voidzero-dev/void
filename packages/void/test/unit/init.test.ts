@@ -28,7 +28,6 @@ import {
   isScaffoldableEmptyProject,
   isVoidResolvableFrom,
   parseInitArgs,
-  resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -5584,21 +5583,6 @@ describe('detectProjectState', () => {
       );
       writeFileSync(join(root, 'pnpm-lock.yaml'), '');
       expect(detectProjectState(root).packageManager).toBe('aube');
-    });
-  });
-
-  it('installs a Vite+ project with aube itself, which vp install cannot run', () => {
-    withTempDir((root) => {
-      writeFileSync(
-        join(root, 'package.json'),
-        JSON.stringify({ name: 'app', devDependencies: { 'vite-plus': '1.9.0' } }) + '\n',
-      );
-      expect(resolveProjectInstall(root, 'aube')).toEqual({
-        installer: 'aube',
-        command: 'aube',
-        args: ['install', '--no-frozen-lockfile'],
-        manualCommand: 'aube install --no-frozen-lockfile',
-      });
     });
   });
 

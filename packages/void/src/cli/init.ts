@@ -1893,16 +1893,12 @@ function ensurePnpmAllowBuilds(root: string, pkg: JsonObject, report: InitReport
   }
 }
 
-/** The tool that installs a project: `vp` when it uses Vite+ and Vite+ can run its package manager. */
+/** The tool that installs a project: `vp` when it uses Vite+, else its package manager. */
 function projectInstaller(
   pkg: ReturnType<typeof readPackageJson>,
   packageManager: PackageManager,
 ): 'vp' | PackageManager {
-  return pkg !== null &&
-    hasPackageDependency(pkg, 'vite-plus') &&
-    PACKAGE_MANAGERS[packageManager].vitePlusInstall
-    ? 'vp'
-    : packageManager;
+  return pkg !== null && hasPackageDependency(pkg, 'vite-plus') ? 'vp' : packageManager;
 }
 
 export type ProjectInstall = {
