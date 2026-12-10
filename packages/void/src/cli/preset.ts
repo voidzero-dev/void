@@ -9,7 +9,6 @@ import {
 } from '../shared/package-json.ts';
 import {
   DEFAULT_PACKAGE_MANAGER,
-  lockfileSharingPin,
   markerPackageManager,
   PACKAGE_MANAGERS,
   parsePackageManagerField,
@@ -390,8 +389,7 @@ function localBin(root: string, name: string): string {
 }
 
 function readProjectPackageManager(root: string): PackageManager | undefined {
-  const pkg = readPackageJson(root);
-  return lockfileSharingPin(pkg) ?? markerPackageManager(root) ?? parsePackageManagerField(pkg);
+  return markerPackageManager(root) ?? parsePackageManagerField(readPackageJson(root));
 }
 
 function detectPackageManager(root: string): PackageManager {

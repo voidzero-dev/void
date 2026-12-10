@@ -13,7 +13,6 @@ describe('create-void package manager delegation', () => {
     ['pnpm', ['pnpm', 'dlx', 'void@1.2.3']],
     ['yarn', ['yarn', 'dlx', 'void@1.2.3']],
     ['bun', ['bunx', 'void@1.2.3']],
-    ['aube', ['aube', 'dlx', 'void@1.2.3']],
   ] as const)('uses %s to execute the requested Void version', (pm, expected) => {
     vi.stubEnv('npm_config_user_agent', '');
     expect(pmDlx(pm, '1.2.3')).toEqual(expected);
@@ -105,7 +104,6 @@ describe('create-void package manager delegation', () => {
     ['npm/11.0.0 node/v24.22.1', 'npm'],
     ['yarn/4.5.0 npm/? node/v24.22.1', 'yarn'],
     ['bun/1.2.0', 'bun'],
-    ['aube/2.11.3 darwin arm64', 'aube'],
   ] as const)('detects %s from npm_config_user_agent', (userAgent, expected) => {
     vi.stubEnv('npm_config_user_agent', userAgent);
     expect(detectPM()).toBe(expected);

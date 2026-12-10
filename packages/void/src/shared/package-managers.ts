@@ -28,11 +28,6 @@ export type PackageManagerDefinition = {
   lockfiles: ReadonlyArray<string>;
   /** A file that marks a workspace root as this manager's, before a lockfile exists. */
   workspaceFile?: string;
-  /**
-   * It installs from other managers' lockfiles in place, so such a lockfile does
-   * not rule it out: a package.json pin for it wins over the lockfile.
-   */
-  readsOtherLockfiles?: boolean;
   /** The command that runs a package.json script. */
   runScript: (script: string) => string;
   /** The command that runs the project's installed `void` CLI. */
@@ -53,25 +48,11 @@ export type PackageManagerDefinition = {
  * In detection order: when a directory has markers for several managers, the
  * first one listed here wins.
  */
-export const PACKAGE_MANAGER_NAMES = ['aube', 'pnpm', 'yarn', 'bun', 'npm'] as const;
+export const PACKAGE_MANAGER_NAMES = ['pnpm', 'yarn', 'bun', 'npm'] as const;
 
 export type PackageManager = (typeof PACKAGE_MANAGER_NAMES)[number];
 
 export const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerDefinition> = {
-  aube: {
-    // Written only for a project that has no other lockfile.
-    lockfiles: ['aube-lock.yaml'],
-    workspaceFile: 'aube-workspace.yaml',
-    readsOtherLockfiles: true,
-    runScript: (script) => `aube run ${script}`,
-    voidRunner: 'aube exec void',
-    // Like pnpm, aube freezes the lockfile by default when it detects a CI host.
-    initInstallArgs: ['install', '--no-frozen-lockfile'],
-    ciInstall: 'aube ci',
-    setupAction: 'jdx/aube-action@v1',
-    // package.json applies whichever workspace file the project keeps.
-    viteOverride: [{ file: 'package.json', path: ['overrides', 'vite'], value: VITE_PLUS_CORE }],
-  },
   pnpm: {
     lockfiles: ['pnpm-lock.yaml'],
     workspaceFile: 'pnpm-workspace.yaml',
@@ -205,15 +186,6 @@ export function parsePackageManagerField(pkg: unknown): PackageManager | undefin
     return parsePackageManagerName((devEnginesPackageManager as { name?: unknown }).name);
   }
   return undefined;
-}
-
-/**
- * The manager a package.json pins, when it installs from other managers'
- * lockfiles. Check it before the lockfile, which then does not say who installs.
- */
-export function lockfileSharingPin(pkg: unknown): PackageManager | undefined {
-  const pinned = parsePackageManagerField(pkg);
-  return pinned !== undefined && PACKAGE_MANAGERS[pinned].readsOtherLockfiles ? pinned : undefined;
 }
 
 function parsePackageManagerName(raw: unknown): PackageManager | undefined {

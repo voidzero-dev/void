@@ -1,16 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { minimatch } from 'minimatch';
 import { dirname, join, relative } from 'pathslash';
-import { WORKSPACE_FILE_NAMES } from '../shared/package-managers.ts';
-
-/** The workspace file in `dir`. Each one lists members under `packages:`, as pnpm's does. */
-function findWorkspaceFile(dir: string): string | undefined {
-  return WORKSPACE_FILE_NAMES.map((name) => join(dir, name)).find((path) => existsSync(path));
-}
 
 /**
- * Nearest ancestor of `start` (excluding `start`) with a workspace file such as
- * `pnpm-workspace.yaml`, or a `package.json#workspaces` field.
+ * Nearest ancestor of `start` (excluding `start`) with a `pnpm-workspace.yaml`
+ * or a `package.json#workspaces` field.
  */
 export function findWorkspaceRoot(start: string): string | undefined {
   let dir = dirname(start);
@@ -26,7 +20,7 @@ export function findWorkspaceRoot(start: string): string | undefined {
         // Keep walking past an unreadable package.json.
       }
     }
-    if (findWorkspaceFile(dir) !== undefined) {
+    if (existsSync(join(dir, 'pnpm-workspace.yaml'))) {
       return dir;
     }
     const parent = dirname(dir);
@@ -38,14 +32,14 @@ export function findWorkspaceRoot(start: string): string | undefined {
 }
 
 /**
- * Member globs from a workspace file's `packages` or `package.json#workspaces`
+ * Member globs from `pnpm-workspace.yaml#packages` or `package.json#workspaces`
  * (an array or `{ packages }`). Empty when none can be read.
  */
 function readWorkspacePatterns(workspaceRoot: string): Array<string> {
-  const workspaceFile = findWorkspaceFile(workspaceRoot);
-  if (workspaceFile !== undefined) {
+  const pnpmWorkspacePath = join(workspaceRoot, 'pnpm-workspace.yaml');
+  if (existsSync(pnpmWorkspacePath)) {
     try {
-      const yaml = readFileSync(workspaceFile, 'utf8');
+      const yaml = readFileSync(pnpmWorkspacePath, 'utf8');
       return extractPnpmWorkspacePackages(yaml);
     } catch {
       return [];

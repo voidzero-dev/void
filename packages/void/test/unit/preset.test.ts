@@ -125,18 +125,6 @@ describe('detectPreset', () => {
     });
   });
 
-  it('runs the build script with aube when package.json pins it over a pnpm lockfile', () => {
-    const root = setupProject({
-      pkg: {
-        packageManager: 'aube@2.11.3',
-        dependencies: { vite: '^6.0.0' },
-        scripts: { build: 'vite build && node scripts/postbuild.js' },
-      },
-      files: { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" },
-    });
-    expect(detectPreset(root)?.buildCommand).toBe('aube run build');
-  });
-
   it('prefers the project build script for plain Vite SPAs', () => {
     const root = setupProject({
       pkg: {
