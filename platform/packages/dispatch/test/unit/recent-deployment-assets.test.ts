@@ -323,12 +323,41 @@ describe('hashed asset cache and the not-found HTML shell', () => {
     expect(await response.text()).toBe('old asset');
   });
 
-  it('still caches an HTML file that lives under the prefix', async () => {
-    const { env } = createEnv({ routing: workerRouting('new'), workerResponse: shellResponse });
+  it.each(['html', 'htm'])(
+    'keeps a missing .%s document out of the immutable cache',
+    async (ext) => {
+      const path = '/assets/frame-abc.' + ext;
+      const first = createEnv({ routing: workerRouting('old'), workerResponse: shellResponse });
+      const shell = await get(first.env, path);
+      expect(await shell.text()).toBe(SHELL);
+      expect(shell.headers.get('Cache-Control')).not.toContain('immutable');
 
-    const response = await get(env, '/assets/frame-abc.html');
+      // Reuse the edge cache through a deployment that actually ships this document.
+      const next = createEnv({
+        routing: workerRouting('new'),
+        workerResponse: () =>
+          new Response('real frame', { headers: { 'Content-Type': 'text/html' } }),
+      });
+      const frame = await get(next.env, path);
+      expect(await frame.text()).toBe('real frame');
+      expect(frame.headers.get('Cache-Control')).not.toContain('immutable');
+    },
+  );
 
-    expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
-    expect(edgeCacheStore.size).toBe(1);
+  it('ignores a shell already stored under an immutable HTML key', async () => {
+    const { env } = createEnv({
+      routing: workerRouting('new'),
+      workerResponse: () =>
+        new Response('current frame', { headers: { 'Content-Type': 'text/html' } }),
+    });
+    const seed = createEnv({ routing: workerRouting('new') });
+    await get(seed.env, OLD_ASSET);
+    // Copy a current-policy cache entry, as produced by the old fast path.
+    const [key] = [...edgeCacheStore.keys()];
+    const stale = new Response(SHELL, edgeCacheStore.get(key));
+    stale.headers.set('Content-Type', 'text/html');
+    edgeCacheStore.set(key.replace(OLD_ASSET, '/assets/frame-abc.html'), stale);
+    const frame = await get(env, '/assets/frame-abc.html');
+    expect(await frame.text()).toBe('current frame');
   });
 });

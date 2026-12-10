@@ -18,7 +18,7 @@ When a GET under the hashed-assets prefix is not in the routed deployment, dispa
 
 - Read another deployment's manifest with a short KV cache. KV caches a miss like a hit, and the routed deployment later reads the same key with a day-long cache.
 - The fallback never makes a response worse. Any failure keeps the routed deployment's own answer.
-- Never cache a miss as the asset. A `text/html` 200 for a path that is not an HTML file is the not-found shell; dispatch neither stores it nor serves a stored one.
+- Never cache a miss as the asset. HTML documents use the deployment-versioned serving path because a Worker can return the SPA shell for a missing `.html` or `.htm` file. For other asset paths, dispatch also rejects an HTML shell from both the Worker and the immutable cache.
 - The list is advisory. An evicted deployment with no manifest is skipped. Assets are project-scoped, and private previews are separate projects, so the list cannot expose another project's files.
 
 The list holds five deployments. A file deleted in a newer deployment stays reachable by its exact hashed URL until its deployment leaves the list or retention removes its bytes.

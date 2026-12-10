@@ -442,11 +442,11 @@ async function fetchAssetManifest(
  * Whether the routed deployment answered a hashed-asset path without the asset:
  * a 404, or the HTML shell that `not_found_handling` serves for an unknown path.
  */
-function isHashedAssetMiss(response: Response, pathname: string): boolean {
+function isHashedAssetMiss(response: Response): boolean {
   if (response.status === 404) {
     return true;
   }
-  return response.status === 200 && isHtmlResponse(response) && !/\.html?$/i.test(pathname);
+  return response.status === 200 && isHtmlResponse(response);
 }
 
 /**
@@ -1087,12 +1087,13 @@ const dispatcher = {
     const hashedAssetRequest = Boolean(
       routing.hashedAssetsPrefix &&
       request.method === 'GET' &&
+      // An HTML response can be the SPA shell even when the request looks like a hashed document.
+      !/\.html?$/i.test(pathname) &&
       pathname.startsWith('/' + routing.hashedAssetsPrefix + '/'),
     );
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
-    if (!workerFirst && routing.hashedAssetsPrefix && isSharedStaticCacheRequestEligible(request)) {
-      const prefix = '/' + routing.hashedAssetsPrefix + '/';
-      if (pathname.startsWith(prefix)) {
+    if (hashedAssetRequest && !workerFirst) {
+      if (isSharedStaticCacheRequestEligible(request)) {
         // Cache key tracks the post-rewrite (hash-bearing) URL, not the
         // request URL: hashed entries are stored with a 1-year immutable
         // Cache-Control, so a redirect rule that maps a stable path like
@@ -1167,7 +1168,7 @@ const dispatcher = {
           cached?.headers.get('Cache-Control')?.includes('immutable') &&
           isCurrentStaticCacheResponse(cached) &&
           // Dispatch once cached the not-found HTML shell under asset URLs.
-          !isHashedAssetMiss(cached, pathname)
+          !isHashedAssetMiss(cached)
         ) {
           if (!routing.staticDeploymentId) {
             const repairResult = await maybeServeWfpAssetFallback({
@@ -1295,7 +1296,7 @@ const dispatcher = {
           });
           response = fallbackResult.response;
           const failureKind = fallbackResult.failureKind;
-          if (!failureKind && isHashedAssetMiss(response, pathname)) {
+          if (!failureKind && isHashedAssetMiss(response)) {
             const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
             if (!recent) {
               // Never cache a miss as the asset: a 200 here is the HTML shell.
@@ -1965,7 +1966,7 @@ const dispatcher = {
           ? routing.type === 'void' &&
             response.status === 404 &&
             response.headers.get('X-Void-Asset-Miss') === '1'
-          : isHashedAssetMiss(response, pathname));
+          : isHashedAssetMiss(response));
       if (recoverableMiss) {
         const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
         if (recent) {
