@@ -8,6 +8,7 @@ import { authSubcommands, parseAuthArgs } from './auth-args.ts';
 import { buildSubcommands, parseBuildArgs } from './build-args.ts';
 import { cloudflareSubcommands, parseCloudflareArgs } from './cloudflare-args.ts';
 import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
+import { takeColorFlags } from './color-flags.ts';
 import { parseConnectArgs } from './connect-args.ts';
 import { dbSubcommands, parseDbArgs } from './db-args.ts';
 import { domainSubcommands, parseDomainArgs } from './domain-args.ts';
@@ -159,7 +160,7 @@ function isPartialResult(err: OperatorClientError): boolean {
   );
 }
 
-const args = process.argv.slice(2);
+const args = takeColorFlags(process.argv.slice(2));
 const command = args[0];
 const helpPath = getHelpPath(args);
 
