@@ -6,10 +6,9 @@ import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
-import { runDeployBuild } from './deploy-build.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
-  getExitCode,
   log,
   generateDeployWrapperIfNeeded,
   resolveDeployWranglerCompat,
@@ -79,19 +78,19 @@ export async function runFrameworkDeploy(
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);
   if (!skipBuild) {
     progress.start('build');
-    try {
-      await runDeployBuild({
-        command: voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand),
-        label: buildCmd,
-        cwd: root,
-        env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
-        cliLog,
-        showOutput: cliLog?.verbose,
-        usualMs: progress.usual('build'),
-      });
-    } catch (err: unknown) {
-      process.exit(getExitCode(err));
-    }
+    await buildOrExit(
+      () =>
+        runDeployBuild({
+          command:
+            voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand),
+          label: buildCmd,
+          cwd: root,
+          env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
+          cliLog,
+          usualMs: progress.usual('build'),
+        }),
+      (code) => process.exit(code),
+    );
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }

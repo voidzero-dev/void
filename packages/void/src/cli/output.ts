@@ -94,7 +94,7 @@ export function formatDuration(durationMs: number): string {
 }
 
 /** A wait a person reads at a glance: `45s`, `3 min`, `1 h 5 min`. */
-export function formatAge(ms: number): string {
+export function formatWait(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 1) {
     return `${Math.max(1, Math.round(ms / 1000))}s`;

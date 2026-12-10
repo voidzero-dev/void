@@ -26,12 +26,11 @@ import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient } from './client.ts';
-import { runDeployBuild } from './deploy-build.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
-  getExitCode,
   resolveDeployLiveBindingConfig,
   hasNonPageBackend,
   hasPrerenderSources,
@@ -115,23 +114,22 @@ export async function runFullDeploy(
       voidConfig.inference?.build,
     );
     progress.start('build');
-    try {
-      await runDeployBuild({
-        command: buildExec,
-        label: buildCmd,
-        cwd: root,
-        // VOID_DEPLOY_PROJECT_ID marks a managed build: platform dispatch owns routing and ISR.
-        env: buildEnv(
-          { VOID_DEPLOY_PROJECT_ID: config.projectId, ...MANAGED_DEPLOY_BUILD_ENV },
-          { localBinRoot: root },
-        ),
-        cliLog,
-        showOutput: cliLog?.verbose,
-        usualMs: progress.usual('build'),
-      });
-    } catch (err: unknown) {
-      process.exit(getExitCode(err));
-    }
+    await buildOrExit(
+      () =>
+        runDeployBuild({
+          command: buildExec,
+          label: buildCmd,
+          cwd: root,
+          // VOID_DEPLOY_PROJECT_ID marks a managed build: platform dispatch owns routing and ISR.
+          env: buildEnv(
+            { VOID_DEPLOY_PROJECT_ID: config.projectId, ...MANAGED_DEPLOY_BUILD_ENV },
+            { localBinRoot: root },
+          ),
+          cliLog,
+          usualMs: progress.usual('build'),
+        }),
+      (code) => process.exit(code),
+    );
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }

@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process';
-import { log as clackLog } from './interactive-prompts.ts';
+import { getExitCode } from './deploy-helpers.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatAge, formatDuration, pc, unwrappedOutput } from './output.ts';
+import { formatDuration, formatWait, getErrorMessage, log, pc, unwrappedOutput } from './output.ts';
 import { runBehindSpinner } from './subprocess.ts';
 
 export type DeployBuildOptions = {
@@ -11,9 +11,8 @@ export type DeployBuildOptions = {
   label: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** With `--debug`, the log is verbose and the build's own output shows as it runs. */
   cliLog?: CliLogger;
-  /** Show the build's own output as it runs instead of a progress line. `--debug` sets this. */
-  showOutput?: boolean;
   /** How long this project's build usually takes, from its recent deploys. */
   usualMs?: number;
 };
@@ -35,7 +34,7 @@ export class DeployBuildError extends Error {
 }
 
 /** Where the full output of this deploy's build is saved: next to its JSONL log. */
-export function buildOutputPath(cliLog: CliLogger | undefined): string | undefined {
+function buildOutputPath(cliLog: CliLogger | undefined): string | undefined {
   return cliLog?.path ? cliLog.path.replace(/\.jsonl$/, '.build.log') : undefined;
 }
 
@@ -48,11 +47,11 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
   const { command, label, cwd, env, cliLog } = options;
   cliLog?.info('build_start', { command: label });
   const building = `Building (${label})${
-    options.usualMs === undefined ? '' : ` · usually ${formatAge(options.usualMs)}`
+    options.usualMs === undefined ? '' : ` · usually ${formatWait(options.usualMs)}`
   }`;
 
-  if (options.showOutput) {
-    clackLog.step(`${building}...`);
+  if (cliLog?.verbose) {
+    log.step(`${building}...`);
     const startedAt = performance.now();
     try {
       execSync(command, { cwd, env, stdio: 'inherit' });
@@ -63,7 +62,7 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
     }
     const durationMs = performance.now() - startedAt;
     cliLog?.info('build_end', { durationMs });
-    clackLog.step(`Built in ${formatDuration(durationMs)}`);
+    log.step(`Built in ${formatDuration(durationMs)}`);
     return;
   }
 
@@ -77,13 +76,31 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
   });
   if (status === 0) {
     cliLog?.info('build_end', { durationMs, outputPath });
-    clackLog.step(`Built in ${formatDuration(durationMs)}`);
+    log.step(`Built in ${formatDuration(durationMs)}`);
     return;
   }
   cliLog?.error('build_failed', undefined, { durationMs, exitCode: status, outputPath });
   if (outputPath) {
     const saved = `${pc.dim('Build output saved to')} ${outputPath}`;
-    clackLog.message(saved, { output: unwrappedOutput(saved) });
+    log.message(saved, { output: unwrappedOutput(saved) });
   }
   throw new DeployBuildError(label, status);
+}
+
+/**
+ * Run `build`, or say why it failed and exit with its code. `runDeployBuild` has already shown
+ * a failed build's output, so only another error, such as a command that cannot start, is printed.
+ */
+export async function buildOrExit(
+  build: () => void | Promise<void>,
+  exit: (code: number) => never,
+): Promise<void> {
+  try {
+    await build();
+  } catch (error) {
+    if (!(error instanceof DeployBuildError)) {
+      log.error(`deploy: build failed — ${getErrorMessage(error)}`);
+    }
+    exit(getExitCode(error));
+  }
 }

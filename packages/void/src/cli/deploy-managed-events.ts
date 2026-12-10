@@ -31,7 +31,7 @@ import type { DirectR2PutItem } from './direct-r2-upload.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatAge, formatCount } from './output.ts';
+import { formatWait, formatCount } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
 import type { DeployEvent, DeployManifest, DeployWorkerInput } from './types.ts';
 
@@ -197,7 +197,7 @@ export async function streamDeployEvents(
     if (!apiSilent && silentMs >= API_SILENCE_MS) {
       apiSilent = true;
       log.warn(
-        `No response from the platform API for ${formatAge(silentMs)}. Still trying; the deploy goes on without the CLI.`,
+        `No response from the platform API for ${formatWait(silentMs)}. Still trying; the deploy goes on without the CLI.`,
       );
       cliLog?.warn('deploy_api_silent', { deploymentId, silentMs });
     }
@@ -252,7 +252,7 @@ export async function streamDeployEvents(
           if (event.quietMs >= EXECUTOR_QUIET_MS) {
             if (waitNotice !== 'quiet') {
               log.warn(
-                `Deployment ${id} has not heard from the platform's executor for ${formatAge(event.quietMs)} (last step: ${activity}).` +
+                `Deployment ${id} has not heard from the platform's executor for ${formatWait(event.quietMs)} (last step: ${activity}).` +
                   recoveryNotice(event.recoveryAt) +
                   ' Inspect with `void project status`.',
               );
@@ -277,7 +277,7 @@ export async function streamDeployEvents(
           heartbeatStep = event.step;
         } else if (Date.now() - lastProgressAt >= LEGACY_STALL_MS && waitNotice === undefined) {
           log.warn(
-            `Deployment ${id} has not reported new progress for ${formatAge(LEGACY_STALL_MS)} (last reported progress: ${activity}).` +
+            `Deployment ${id} has not reported new progress for ${formatWait(LEGACY_STALL_MS)} (last reported progress: ${activity}).` +
               recoveryNotice(event.recoveryAt) +
               ' Inspect with `void project status`.',
           );

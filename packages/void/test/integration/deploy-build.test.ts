@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { DeployBuildError, runDeployBuild } from '../../src/cli/deploy-build.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { buildOrExit, DeployBuildError, runDeployBuild } from '../../src/cli/deploy-build.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
 
@@ -20,10 +20,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function logger(): CliLogger & { records: Array<[string, Record<string, unknown> | undefined]> } {
+function logger(
+  verbose = false,
+): CliLogger & { records: Array<[string, Record<string, unknown> | undefined]> } {
   const records: Array<[string, Record<string, unknown> | undefined]> = [];
   return {
     path: join(dir, 'deploy.jsonl'),
+    verbose,
     records,
     info: (msg, fields) => records.push([msg, fields]),
     warn: (msg, fields) => records.push([msg, fields]),
@@ -103,4 +106,49 @@ it('prints the output of a failed build and exits with its code', async () => {
   expect(shown).toContain('Rollup failed to resolve import "missing"');
   expect(shown).toContain(join(dir, 'deploy.build.log'));
   expect(cliLog.records.map(([msg]) => msg)).toEqual(['build_start', 'build_failed']);
+});
+
+it('with --debug, runs the build in the open and keeps its exit code', async () => {
+  const cliLog = logger(true);
+  await runDeployBuild({
+    command: nodeCommand(''),
+    label: 'vp build',
+    cwd: dir,
+    env: process.env,
+    cliLog,
+  });
+  expect(stripVTControlCharacters(output.output())).toMatch(/Building \(vp build\)[\s\S]*Built in/);
+  expect(cliLog.records.map(([msg]) => msg)).toEqual(['build_start', 'build_end']);
+
+  const failure = runDeployBuild({
+    command: nodeCommand('process.exit(4);'),
+    label: 'vp build',
+    cwd: dir,
+    env: process.env,
+    cliLog: logger(true),
+  });
+  await expect(failure).rejects.toThrow(DeployBuildError);
+  await expect(failure).rejects.toMatchObject({ status: 4 });
+});
+
+describe('buildOrExit', () => {
+  const exit = (code: number): never => {
+    throw new Error(`exit ${code}`);
+  };
+
+  it("exits with a failed build's code without repeating its output", async () => {
+    await expect(
+      buildOrExit(() => Promise.reject(new DeployBuildError('vp build', 3)), exit),
+    ).rejects.toThrow('exit 3');
+    expect(stripVTControlCharacters(output.output())).not.toContain('build failed —');
+  });
+
+  it('says why when the build could not run at all', async () => {
+    await expect(
+      buildOrExit(() => Promise.reject(new Error('spawn sh ENOENT')), exit),
+    ).rejects.toThrow('exit 1');
+    expect(stripVTControlCharacters(output.output())).toContain(
+      'deploy: build failed — spawn sh ENOENT',
+    );
+  });
 });

@@ -4,8 +4,8 @@ import { collectPages } from '../isr-config.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
-import { runDeployBuild } from './deploy-build.ts';
-import { getExitCode, log } from './deploy-helpers.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
+import { log } from './deploy-helpers.ts';
 import {
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
@@ -93,21 +93,21 @@ export async function runStaticDeploy(
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
 
   // Build (if needed)
-  if (preset.buildCommand && !skipBuild) {
+  const { buildCommand } = preset;
+  if (buildCommand && !skipBuild) {
     progress.start('build');
-    try {
-      await runDeployBuild({
-        command: preset.buildCommand,
-        label: preset.buildCommand,
-        cwd: root,
-        env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
-        cliLog,
-        showOutput: cliLog?.verbose,
-        usualMs: progress.usual('build'),
-      });
-    } catch (err: unknown) {
-      process.exit(getExitCode(err));
-    }
+    await buildOrExit(
+      () =>
+        runDeployBuild({
+          command: buildCommand,
+          label: buildCommand,
+          cwd: root,
+          env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
+          cliLog,
+          usualMs: progress.usual('build'),
+        }),
+      (code) => process.exit(code),
+    );
   } else if (skipBuild) {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }

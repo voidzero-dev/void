@@ -37,7 +37,7 @@ import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
-import { DeployBuildError, runDeployBuild } from './deploy-build.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
 import {
   discoverRootWranglerConfig,
@@ -59,7 +59,6 @@ import {
   hasNonPageBackend,
   resolveFullDeployBuildCommand,
   log,
-  getExitCode,
 } from './deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './deploy-managed-events.ts';
 import { DeployProgress } from './deploy-progress.ts';
@@ -464,18 +463,10 @@ export async function runCloudflareStaticDeploy(
           cwd: root,
           env,
           cliLog,
-          showOutput: cliLog.verbose,
           usualMs: progress.usual('build'),
         }));
-    try {
-      await runStaticBuild(preset.buildCommand, buildChildEnv);
-    } catch (error) {
-      // runDeployBuild has already shown the failure and the end of the build output.
-      if (!(error instanceof DeployBuildError)) {
-        log.error(`deploy: build failed — ${getErrorMessage(error)}`);
-      }
-      return exit(getExitCode(error));
-    }
+    const command = preset.buildCommand;
+    await buildOrExit(() => runStaticBuild(command, buildChildEnv), exit);
   }
   progress.start('prepare');
   log.step('Preparing deployment...');

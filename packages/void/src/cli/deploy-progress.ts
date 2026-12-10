@@ -9,7 +9,7 @@ import {
   usualDuration,
   usualUploadSpeed,
 } from './deploy-timings.ts';
-import { formatAge, spinnerAnimates } from './output.ts';
+import { formatWait, spinnerAnimates } from './output.ts';
 
 /**
  * How much of the upload must be measured before its own speed replaces the
@@ -228,9 +228,9 @@ export class DeployProgress {
         99,
         Math.max(1, Math.round((elapsedMs * 100) / (elapsedMs + remainingMs))),
       );
-      parts.push(`${percent}%`, `about ${formatAge(remainingMs)} left`);
+      parts.push(`${percent}%`, `about ${formatWait(remainingMs)} left`);
     } else if (upload?.remainingMs !== undefined) {
-      parts.push(`about ${formatAge(upload.remainingMs)} left`);
+      parts.push(`about ${formatWait(upload.remainingMs)} left`);
     }
     return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
   }

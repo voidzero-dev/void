@@ -4,7 +4,7 @@ import type { DeployConflictError, DeploymentResponse, PlatformClient } from './
 import { DeployEventError } from './deploy-helpers.ts';
 import { isCancel, log, select } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatAge } from './output.ts';
+import { formatWait } from './output.ts';
 
 /**
  * How often to check whether the deployment in the way has finished. A guess:
@@ -45,7 +45,7 @@ export function describeRunningDeployment(
   parts.push(STATUS_ACTIVITIES.get(deployment.status) ?? deployment.status);
   const startedAt = Date.parse(deployment.created_at);
   if (Number.isFinite(startedAt)) {
-    parts.push(`started ${formatAge(now - startedAt)} ago`);
+    parts.push(`started ${formatWait(now - startedAt)} ago`);
   }
   return `Another deployment of this project is running: ${parts.join(', ')}.`;
 }
@@ -144,7 +144,7 @@ export async function resolveDeployConflict({
   const startedAt = Date.now();
   while (deployment && !FINISHED_STATUSES.has(deployment.status)) {
     const activity = STATUS_ACTIVITIES.get(deployment.status) ?? deployment.status;
-    s.message(`Waiting for ${deploymentId} (${activity}, ${formatAge(Date.now() - startedAt)})`);
+    s.message(`Waiting for ${deploymentId} (${activity}, ${formatWait(Date.now() - startedAt)})`);
     await sleep(CONFLICT_POLL_INTERVAL_MS);
     deployment = await findDeployment(client, projectId, deploymentId, cliLog);
   }

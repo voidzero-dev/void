@@ -33,11 +33,11 @@ import {
   bindingIdentityKey,
   deployPointerPath,
 } from './deploy-binding-snapshot.ts';
-import { DeployBuildError, runDeployBuild } from './deploy-build.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
-import { log, getExitCode, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
+import { log, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
 import {
   validateAuthMigrationSchema,
   assertRemoteMigrationsDeployable,
@@ -144,7 +144,6 @@ export async function buildCloudflareWorker(input: {
         cwd: root,
         env,
         cliLog: input.cliLog,
-        showOutput: input.cliLog?.verbose,
         usualMs: input.progress?.usual('build'),
       });
     });
@@ -158,7 +157,7 @@ export async function buildCloudflareWorker(input: {
   const astroComplianceRegion = astroConfigPath
     ? parseRootWranglerConfig(configPath).compliance_region
     : undefined;
-  try {
+  await buildOrExit(async () => {
     if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
       if (lstatSync(join(root, '.cloudflare')).isSymbolicLink()) {
         throw new Error('Cloudflare Build Output must be inside the project.');
@@ -167,13 +166,7 @@ export async function buildCloudflareWorker(input: {
     }
     input.progress?.start('build');
     await runBuild(buildChildEnv);
-  } catch (err) {
-    // runDeployBuild has already shown the failure and the end of the build output.
-    if (!(err instanceof DeployBuildError)) {
-      log.error(`deploy: build failed — ${getErrorMessage(err)}`);
-    }
-    return exit(getExitCode(err));
-  }
+  }, exit);
   input.progress?.start('prepare');
   log.step('Preparing deployment...');
   // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro
