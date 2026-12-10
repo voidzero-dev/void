@@ -128,6 +128,22 @@ Supported values for `auth.providers`:
 - `vk`
 - `zoom`
 
+### `browser`
+
+Choose where [prerendered images](../guide/image-generation.md#prerendering) render. `vp dev` and `vp preview` always use local Chromium.
+
+| `browser.remote`    | `vp build`     | `void deploy`  |
+| ------------------- | -------------- | -------------- |
+| `"build"` (default) | Browser Run    | Browser Run    |
+| `"deploy"`          | Local Chromium | Browser Run    |
+| `"never"`           | Local Chromium | Local Chromium |
+
+Browser Run needs a project connected with `void connect`; other builds use local Chromium. Set `VOID_BROWSER_REMOTE` to one of these values to override the setting for one command.
+
+```json
+{ "browser": { "remote": "deploy" } }
+```
+
 ### `database`
 
 Database backend. Omit for D1/SQLite (default). Set to `"pg"` or `"mysql"` for an external database through Hyperdrive.

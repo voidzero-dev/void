@@ -52,10 +52,18 @@ To use Hono JSX for every `.tsx` file, set `jsxImportSource` in your [TypeScript
 
 ## Where images render {#setup}
 
-Void uses local Chromium in development, preview, and [prerendering](./edge/prerendering.md). Importing `void/image` adds a Browser Run binding named `BROWSER` for deployment.
+Void uses local Chromium in development and preview. Importing `void/image` adds a Browser Run binding named `BROWSER` for deployment.
 
 - **Your Cloudflare account:** `void deploy --platform cloudflare` uses your account’s [Browser Run allowance](https://developers.cloudflare.com/browser-run/limits/). [Quick Actions](https://developers.cloudflare.com/browser-run/quick-actions/) require a Worker compatibility date of `2026-03-24` or later. If your app pins an older date, update `worker.compatibility_date` in `void.config.ts`.
 - **A Void platform:** each render counts toward your account’s [monthly browser time](./platform/administration/plans.md) and your app’s request rate. The binding supports Quick Actions on the default browser, except `json`. For Browser Sessions, deploy to your own Cloudflare account. If the platform predates Browser Run support, ask its administrator to upgrade before deploying.
+
+### Prerendered images {#prerendering}
+
+When the project is connected with `void connect`, [prerendered](./edge/prerendering.md#build-time-get-responses) images render on remote Browser Run during `vp build` and `void deploy`, so fonts and layout match production. The render counts toward the allowance of your Cloudflare account or Void platform, as above. With `CLOUDFLARE_API_TOKEN`, give the token the **Account → Browser Run - Edit** permission. Builds of projects that are not connected use local Chromium.
+
+On Workers Free, Browser Run runs [one Quick Action every 10 seconds](https://developers.cloudflare.com/browser-run/limits/), so the build waits about 10 seconds for each image. Builds reuse the image from an earlier build when its content is unchanged. An image that loads remote fonts or images renders again after a day. Set `VOID_PRERENDER_CACHE=0` to render every image again.
+
+Set [`browser.remote`](../reference/config.md#browser) to `"deploy"` to use remote Browser Run only in `void deploy`, or to `"never"` to always prerender with local Chromium. Remote prerendering supports Quick Actions only; code that opens a Browser Session needs `"never"`.
 
 To test against your Cloudflare account during development, run `void connect --platform cloudflare` and set `remote: true`:
 

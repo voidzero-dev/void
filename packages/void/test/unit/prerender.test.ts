@@ -1,9 +1,12 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getMiniflareDatabasePath, openSqliteDatabase } from '../../src/migrations/runner.ts';
+import { startCloudflareBrowserBridge } from '../../src/prerender-browser.ts';
 import {
   buildPrerenderBindings,
   collectPrerenderPaths,
@@ -327,6 +330,86 @@ export default {
     await expect(
       collectPrerenderPaths({ root, workerDir, persistDir: join(root, '.void') }),
     ).resolves.toEqual(['/browser']);
+  }, 60_000);
+
+  // `void deploy --platform cloudflare` builds without credentials; its loopback
+  // bridge adds the token to each Browser Run REST call.
+  it('renders with remote Browser Run through the deploy bridge', async () => {
+    const root = createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    mkdirSync(workerDir, { recursive: true });
+    writeFileSync(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        main: 'index.js',
+        compatibility_date: '2026-03-24',
+        browser: { binding: 'BROWSER' },
+      }),
+    );
+    writeFileSync(
+      join(workerDir, 'index.js'),
+      `
+export default {
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    if (path === '/__void/prerender-paths') {
+      return Response.json({ paths: ['/card'] });
+    }
+    if (path === '/card') {
+      const response = await env.BROWSER.quickAction('screenshot', { html: '<p>card</p>', cacheTTL: 0 });
+      return new Response(response.status + ' ' + (await response.text()));
+    }
+    return new Response(null, { status: 204 });
+  },
+};
+`,
+    );
+    const received: Array<{ url?: string; authorization?: string; body: string }> = [];
+    const cloudflare = createServer(async (request, response) => {
+      let body = '';
+      for await (const chunk of request) {
+        body += String(chunk);
+      }
+      received.push({ url: request.url, authorization: request.headers.authorization, body });
+      response.writeHead(200, { 'content-type': 'image/png' }).end('rendered');
+    });
+    await new Promise<void>((resolve) => {
+      cloudflare.listen(0, '127.0.0.1', resolve);
+    });
+    const bridge = await startCloudflareBrowserBridge({
+      apiBaseUrl: `http://127.0.0.1:${(cloudflare.address() as AddressInfo).port}`,
+      accountId: 'acc',
+      token: 'cf-token',
+    });
+    vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', '1');
+    vi.stubEnv('VOID_CLOUDFLARE_BROWSER_BRIDGE', bridge.env);
+    try {
+      const options = {
+        root,
+        workerDir,
+        clientDir,
+        persistDir: join(root, '.void'),
+        browserPhase: 'deploy' as const,
+      };
+      await expect(prerenderPages(options)).resolves.toMatchObject({ rendered: ['/card'] });
+      expect(readFileSync(join(clientDir, 'card.html'), 'utf8')).toBe('200 rendered');
+      expect(received).toEqual([
+        {
+          url: '/accounts/acc/browser-run/screenshot?cacheTTL=0',
+          authorization: 'Bearer cf-token',
+          body: '{"html":"<p>card</p>"}',
+        },
+      ]);
+
+      // The next build reuses the rendered result.
+      await prerenderPages(options);
+      expect(received).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      await bridge.close();
+      cloudflare.close();
+    }
   }, 60_000);
 
   function rateLimitedWorker(limitedPath: string) {

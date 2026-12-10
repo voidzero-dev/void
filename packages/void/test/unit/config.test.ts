@@ -775,6 +775,23 @@ describe('readConfig', () => {
   });
 });
 
+describe('browser config validation', () => {
+  it('accepts browser.remote modes', () => {
+    setup(JSON.stringify({ browser: { remote: 'deploy' } }));
+    expect(readConfig(tmpDir).browser).toEqual({ remote: 'deploy' });
+    cleanup();
+  });
+
+  it('rejects other browser.remote values and keys', () => {
+    setup(JSON.stringify({ browser: { remote: 'always' } }));
+    expect(() => readConfig(tmpDir)).toThrow('"browser.remote" in void.json must be');
+    cleanup();
+    setup(JSON.stringify({ browser: { binding: 'BROWSER' } }));
+    expect(() => readConfig(tmpDir)).toThrow("Unknown key 'browser.binding'");
+    cleanup();
+  });
+});
+
 describe('top-level ai config validation', () => {
   it('accepts an ai.gateway string', () => {
     setup(JSON.stringify({ ai: { gateway: 'my-gateway' } }));

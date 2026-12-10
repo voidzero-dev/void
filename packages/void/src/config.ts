@@ -109,6 +109,15 @@ export type AiConfig = {
 };
 
 /**
+ * Where Browser Run calls made while prerendering run. `"build"` uses remote
+ * Browser Run for linked builds and deploys, `"deploy"` only for `void deploy`,
+ * and `"never"` always uses local Chromium.
+ */
+export type BrowserConfig = {
+  remote?: 'build' | 'deploy' | 'never';
+};
+
+/**
  * Email configuration. `from` is the default sender for `sendEmail()` — one
  * address, optionally with a display name (`Acme <noreply@mail.acme.com>`) —
  * and, on `void deploy --platform cloudflare`, its host is the domain the CLI
@@ -204,6 +213,7 @@ export type VoidConfig = {
   deploy?: DeployConfig;
   database?: 'pg' | 'mysql' | DatabaseConfig;
   ai?: AiConfig;
+  browser?: BrowserConfig;
   email?: EmailConfig;
 };
 
@@ -1070,6 +1080,23 @@ function validateConfigObject(obj: unknown): VoidConfig {
       (typeof aiCfg.gateway !== 'string' || aiCfg.gateway.length === 0)
     ) {
       throw new Error(`config: "ai.gateway" in ${CONFIG_FILE} must be a non-empty string.`);
+    }
+  }
+
+  if (obj.browser !== undefined) {
+    if (!isRecord(obj.browser)) {
+      throw new Error(`config: "browser" in ${CONFIG_FILE} must be an object.`);
+    }
+    for (const key of Object.keys(obj.browser)) {
+      if (key !== 'remote') {
+        throw new Error(`config: Unknown key 'browser.${key}' in ${CONFIG_FILE}. Valid: remote.`);
+      }
+    }
+    const remote = obj.browser.remote;
+    if (remote !== undefined && remote !== 'build' && remote !== 'deploy' && remote !== 'never') {
+      throw new Error(
+        `config: "browser.remote" in ${CONFIG_FILE} must be "build", "deploy" or "never".`,
+      );
     }
   }
 

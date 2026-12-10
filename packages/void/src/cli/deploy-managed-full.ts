@@ -201,6 +201,7 @@ export async function runFullDeploy(
           remoteMode: resolveRemoteMode(voidConfig.remote),
           projectId: config.projectId,
           voidToken: await client.createPrerenderToken(config.projectId),
+          browserPhase: 'deploy',
         });
 
     assertNoPrerenderFailures(result.failed, renderRoutes ? 'path' : 'page');

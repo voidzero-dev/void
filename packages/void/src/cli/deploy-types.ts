@@ -114,7 +114,7 @@ export interface CloudflareDeployDeps {
   /** wrangler runner for the orchestrator's own whoami/migrate/deploy calls. */
   runWrangler?: DeployWranglerRun;
   /** Run the project's `vite build` (inherited stdio). Throws on a nonzero build. */
-  runBuild?: (env: NodeJS.ProcessEnv) => void;
+  runBuild?: (env: NodeJS.ProcessEnv) => void | Promise<void>;
   /** Run a static/SPA/SSG preset build command. */
   runStaticBuild?: (command: string, env: NodeJS.ProcessEnv) => void;
   /** Prepare a standalone framework Worker/config after its native build. */

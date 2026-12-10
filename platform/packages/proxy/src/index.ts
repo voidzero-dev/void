@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { ai } from './ai.ts';
 import { asString } from './body.ts';
+import { runBrowserQuickAction } from './browser.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { d1 } from './d1.ts';
 import { email } from './email.ts';
@@ -325,6 +326,22 @@ app.route('/flags', flags);
 app.route('/r2', r2);
 app.route('/revalidate', revalidate);
 app.route('/email', email);
+
+// Build-time prerendering runs Quick Actions from the CLI with a platform token.
+// Deployed Workers use the `BrowserRun` entrypoint, whose project identity is fixed.
+app.post('/browser/quick-action', (context) => {
+  if (context.req.header('authorization') === undefined) {
+    return context.json({ error: 'forbidden' }, 403);
+  }
+  const body = context.get('body');
+  return runBrowserQuickAction(
+    context.env,
+    (promise) => context.executionCtx.waitUntil(promise),
+    context.get('projectId'),
+    body.action,
+    body.options,
+  );
+});
 
 export default { fetch: app.fetch };
 export { BrowserRun } from './browser.ts';
