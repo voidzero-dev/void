@@ -30,10 +30,11 @@ const CLI_ENTRY = join(ROOT, 'packages', 'void', 'dist', 'cli', 'cli.mjs');
 // A guess with room to spare: a deploy of these apps takes about a minute, and a first deploy also
 // provisions the project's database. Each spawn is bounded below the hook and test timeouts.
 const DEPLOY_TIMEOUT_MS = 480_000;
-const REQUEST_TIMEOUT_MS = 20_000;
-// Each test's bound: its deploys one after another, plus two minutes for the URL check.
-const ONE_DEPLOY_TEST_MS = DEPLOY_TIMEOUT_MS + 120_000;
-const TWO_DEPLOYS_TEST_MS = 2 * DEPLOY_TIMEOUT_MS + 120_000;
+// A guess: a minute for a new hostname's route to propagate, with room for slow requests.
+const URL_CHECK_MS = 120_000;
+// Each test's bound: its deploys one after another, plus the URL check.
+const ONE_DEPLOY_TEST_MS = DEPLOY_TIMEOUT_MS + URL_CHECK_MS;
+const TWO_DEPLOYS_TEST_MS = 2 * DEPLOY_TIMEOUT_MS + URL_CHECK_MS;
 
 type Deploy = { status: number | null; output: string };
 
@@ -91,13 +92,10 @@ function deployedUrl(output: string): string | undefined {
  */
 async function answers(url: string, signal: AbortSignal): Promise<string> {
   let last = 'no response';
-  // A guess: 20 attempts 3 seconds apart give a new route a minute to propagate.
-  for (let attempt = 0; attempt < 20 && !signal.aborted; attempt++) {
+  const within = AbortSignal.any([AbortSignal.timeout(URL_CHECK_MS), signal]);
+  while (!within.aborted) {
     try {
-      const res = await fetch(url, {
-        redirect: 'manual',
-        signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), signal]),
-      });
+      const res = await fetch(url, { redirect: 'manual', signal: within });
       const location = res.headers.get('location') ?? '';
       if (res.status === 200 || location.includes('cloudflareaccess.com')) {
         return 'ok';
@@ -106,7 +104,7 @@ async function answers(url: string, signal: AbortSignal): Promise<string> {
     } catch (error) {
       last = String(error);
     }
-    await delay(3000);
+    await delay(3000, undefined, { signal: within }).catch(() => {});
   }
   return last;
 }
