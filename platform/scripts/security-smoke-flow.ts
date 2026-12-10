@@ -16,11 +16,17 @@ const WAITING = new Set(['pending_input', 'queued', 'running']);
 /** The newest scans of the whole platform. A run makes far fewer than this. */
 const ALL_SCANS = '/operator/v1/security/scans?limit=100';
 /**
- * Scans the platform starts on its own while the policy is on. Made while this run had it
- * on, they exist because of the run, and one running on the default `@cf` model holds the
- * only slot for that model, so the run's own scan waits for it. Scans someone asked for are
- * never canceled: gate, rescan, local and backfill, and fallback, which can follow a gate scan
- * or a rescan.
+ * The mode this run turns on when the policy is Off: only projects with the rule `always`
+ * are scanned at deploy, so the run does not scan every public project on the platform.
+ */
+const RUN_MODE = 'selected';
+/**
+ * Scans the platform starts on its own while the policy is on. Under `RUN_MODE` they belong
+ * to other projects with the rule `always`. Made while this run had the policy on, they exist
+ * because of the run, and one running on the default `@cf` model holds the only slot for that
+ * model, so the run's own scan waits for it. Scans someone asked for are never canceled: gate
+ * (which still runs for a project of any rule), rescan, local and backfill, and fallback, which
+ * can follow a gate scan or a rescan.
  */
 const POLICY_TRIGGERS = new Set(['deploy', 'recovery', 'exposure', 'sweep']);
 // Only these error codes are printed; any other response text stays out of the log.
@@ -300,13 +306,13 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
       const preview = await d.api.call<{ expectedRevision: number }>(
         'POST',
         '/operator/v1/security/policy',
-        { ...op, body: { mode: 'public', dryRun: true } },
+        { ...op, body: { mode: RUN_MODE, dryRun: true } },
       );
       restore = { kind: 'unsure' };
       // Leaving Off runs the entitlement probe and sets up the scanner: minutes long.
       await d.api.call('POST', '/operator/v1/security/policy', {
         ...op,
-        body: { mode: 'public', expectedRevision: preview.expectedRevision },
+        body: { mode: RUN_MODE, expectedRevision: preview.expectedRevision },
         timeoutMs: 30 * 60_000,
       });
       const { policy: applied } = await d.api.call<{ policy: Policy }>(
@@ -322,7 +328,9 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
         canceled: new Set(),
         reported: new Set(),
       };
-      d.log('Policy set to public for this run.');
+      d.log(
+        `Policy set to ${RUN_MODE} for this run: only projects with the rule always are scanned.`,
+      );
     }
 
     const code = await d.deploy(d.slug);
@@ -420,8 +428,8 @@ async function findWindowScans(
 
 /**
  * While the run's own scan waits: cancels the scans this run caused, only while the policy
- * still has the settings this run applied. After anyone else changes it, the scans may be
- * wanted.
+ * still has the mode and settings this run applied. After anyone else changes it, the scans
+ * may be wanted.
  */
 async function stopWindowScans(d: SmokeDeps, w: Window) {
   const extra = await findWindowScans(d, w, d.signal);
@@ -432,7 +440,7 @@ async function stopWindowScans(d: SmokeDeps, w: Window) {
     operator: true,
     signal: d.signal,
   });
-  if (policy.mode === 'public' && adminSettings(policy) === w.settings) {
+  if (policy.mode === RUN_MODE && adminSettings(policy) === w.settings) {
     await cancelScans(d, w, extra, d.signal);
   }
 }
@@ -1061,9 +1069,9 @@ async function cleanUp(
 }
 
 /**
- * Turns the policy back Off, only while its admin settings are still the ones this run
- * applied. With no `settings` (the apply call failed) it changes nothing and resolves to
- * `unsure` when the policy is public, so the caller prints the manual step. `turned_off`: this
+ * Turns the policy back Off, only while its mode and admin settings are still the ones this
+ * run applied. With no `settings` (the apply call failed) it changes nothing and resolves to
+ * `unsure` when the mode is `RUN_MODE`, so the caller prints the manual step. `turned_off`: this
  * run set it Off. `off`: someone else already did. `left`: someone else changed the policy, so
  * it stays as they set it.
  */
@@ -1078,7 +1086,7 @@ async function restorePolicy(
       '/operator/v1/security/policy',
       op,
     );
-    if (policy.mode !== 'public') {
+    if (policy.mode !== RUN_MODE) {
       if (policy.mode === 'disabled') {
         d.log('Policy is already Off.');
         return 'off';
@@ -1087,7 +1095,7 @@ async function restorePolicy(
       return 'left';
     }
     if (settings === undefined) {
-      d.log('Policy is public, but this run cannot tell whether it set that.');
+      d.log(`Policy is ${RUN_MODE}, but this run cannot tell whether it set that.`);
       return 'unsure';
     }
     if (adminSettings(policy) !== settings) {
