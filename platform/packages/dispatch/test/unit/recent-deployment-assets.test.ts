@@ -1,0 +1,276 @@
+import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
+import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { Env } from '../../src/env.ts';
+import app from '../../src/index.ts';
+import {
+  createMockExecutionContext as createCtx,
+  waitForBackgroundTasks,
+} from '../execution-context.ts';
+
+const edgeCacheStore = new Map<string, Response>();
+
+vi.stubGlobal('caches', {
+  default: {
+    match: async (req: Request) => edgeCacheStore.get(req.url)?.clone(),
+    put: async (req: Request, res: Response) => {
+      edgeCacheStore.set(req.url, res.clone());
+    },
+    delete: async (req: Request) => edgeCacheStore.delete(req.url),
+  },
+});
+
+beforeEach(() => {
+  edgeCacheStore.clear();
+});
+
+const PROJECT = 'proj-1';
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+const OLD_ASSET = '/assets/main-old111.js';
+const NEW_ASSET = '/assets/main-new222.js';
+const SHELL = '<!doctype html><div id="app"></div>';
+
+/**
+ * Two deployments of one project. `old` has `OLD_ASSET` and `new` has
+ * `NEW_ASSET`; the mirrored bytes of both are still in R2.
+ */
+function createEnv(options: {
+  routing: Record<string, unknown>;
+  /** The worker for the routed deployment; it has none of the other's files. */
+  workerResponse?: () => Response;
+  recentDeployments?: Array<string> | null;
+}) {
+  const manifests: Record<string, Record<string, string>> = {
+    old: { [OLD_ASSET]: '!hash-old', '/index.html': '!hash-shell' },
+    new: { [NEW_ASSET]: '!hash-new', '/index.html': '!hash-shell' },
+  };
+  const objects: Record<string, string> = {
+    [`assets/${PROJECT}/hash-old`]: 'old asset',
+    [`assets/${PROJECT}/hash-new`]: 'new asset',
+    [`assets/${PROJECT}/hash-shell`]: SHELL,
+  };
+  if (options.recentDeployments !== null) {
+    objects[recentAssetDeploymentsKey(PROJECT)] = JSON.stringify({
+      deployments: options.recentDeployments ?? ['new', 'old'],
+    });
+  }
+  const manifestReads: Array<{ key: string; cacheTtl?: number }> = [];
+  const workerFetch = vi.fn(
+    async (_request: Request) =>
+      options.workerResponse?.() ?? new Response('Not Found', { status: 404 }),
+  );
+  const r2Get = vi.fn(async (key: string) => {
+    const body = objects[key];
+    if (body === undefined) {
+      return null;
+    }
+    return {
+      body,
+      size: body.length,
+      httpEtag: '"etag"',
+      httpMetadata: {},
+      text: async () => body,
+    };
+  });
+  const env = {
+    ROUTING: {
+      get: async (key: string, opts?: { cacheTtl?: number }) => {
+        if (key.startsWith('manifest:')) {
+          manifestReads.push({ key, cacheTtl: opts?.cacheTtl });
+          const manifest = manifests[key.slice('manifest:'.length)];
+          return manifest ? JSON.stringify(manifest) : null;
+        }
+        return JSON.stringify({
+          projectId: PROJECT,
+          hashedAssetsPrefix: 'assets',
+          ...options.routing,
+        });
+      },
+    },
+    DISPATCH: { get: () => ({ fetch: workerFetch }) },
+    STATIC_ASSETS_R2: { get: r2Get },
+    STATIC_ASSETS: { getWithMetadata: async () => ({ value: null, metadata: null }) },
+    ANALYTICS: { writeDataPoint: () => {} },
+    LOGS: { writeDataPoint: () => {} },
+  } as unknown as Env;
+  return { env, workerFetch, r2Get, manifestReads };
+}
+
+async function get(env: Env, path: string, headers?: Record<string, string>) {
+  const ctx = createCtx();
+  const response = await app.fetch(
+    new Request(`https://app.void.app${path}`, { headers }),
+    env,
+    ctx,
+  );
+  await waitForBackgroundTasks(ctx);
+  return response;
+}
+
+const staticRouting = (id: string) => ({ staticDeploymentId: id, type: 'spa', version: id });
+const workerRouting = (id: string) => ({
+  workerName: `user-app-${id}`,
+  assetManifestId: id,
+  version: id,
+});
+
+describe('hashed assets of another recent deployment', () => {
+  it('serves the previous deployment asset to a page loaded before a static cutover', async () => {
+    const { env } = createEnv({ routing: staticRouting('new') });
+
+    const response = await get(env, OLD_ASSET);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('old asset');
+    expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
+  });
+
+  it('serves the new deployment asset while a static routing record is stale', async () => {
+    const { env } = createEnv({ routing: staticRouting('old') });
+
+    const response = await get(env, NEW_ASSET);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('new asset');
+  });
+
+  it('serves the previous deployment asset when the routed worker answers 404', async () => {
+    const { env, workerFetch } = createEnv({ routing: workerRouting('new') });
+
+    const response = await get(env, OLD_ASSET);
+
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('old asset');
+    expect(response.headers.get('Content-Type')).toContain('javascript');
+  });
+
+  it('serves the new deployment asset while a worker routing record is stale', async () => {
+    const { env } = createEnv({ routing: workerRouting('old') });
+
+    const response = await get(env, NEW_ASSET);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('new asset');
+  });
+
+  it('replaces the not-found HTML shell a worker deployment answers with', async () => {
+    const { env } = createEnv({
+      routing: workerRouting('new'),
+      workerResponse: () => new Response(SHELL, { headers: { 'Content-Type': 'text/html' } }),
+    });
+
+    const response = await get(env, OLD_ASSET);
+
+    expect(await response.text()).toBe('old asset');
+  });
+
+  it('caches the recovered asset so the next request reads no storage', async () => {
+    const { env, workerFetch, r2Get } = createEnv({ routing: workerRouting('new') });
+    await get(env, OLD_ASSET);
+    workerFetch.mockClear();
+    r2Get.mockClear();
+
+    const response = await get(env, OLD_ASSET);
+
+    expect(await response.text()).toBe('old asset');
+    expect(workerFetch).not.toHaveBeenCalled();
+    expect(r2Get).not.toHaveBeenCalled();
+  });
+
+  it('reads other deployments manifests with a short KV cache', async () => {
+    const { env, manifestReads } = createEnv({ routing: workerRouting('old') });
+
+    await get(env, NEW_ASSET);
+
+    expect(manifestReads).toEqual([{ key: 'manifest:new', cacheTtl: 60 }]);
+  });
+
+  it('recovers a credentialed request, which skips the shared cache', async () => {
+    const worker = createEnv({ routing: workerRouting('new') });
+    const fromWorker = await get(worker.env, OLD_ASSET, { Cookie: 'session=1' });
+    expect(await fromWorker.text()).toBe('old asset');
+
+    const fixed = createEnv({ routing: staticRouting('new') });
+    const fromStatic = await get(fixed.env, OLD_ASSET, { Cookie: 'session=1' });
+    expect(fromStatic.status).toBe(200);
+    expect(await fromStatic.text()).toBe('old asset');
+    expect(edgeCacheStore.size).toBe(0);
+  });
+
+  it('recovers a credentialed request from a static app that answers with its shell', async () => {
+    const { env } = createEnv({
+      routing: {
+        ...staticRouting('new'),
+        assetConfig: { not_found_handling: 'single-page-application' },
+      },
+    });
+
+    const response = await get(env, OLD_ASSET, { Cookie: 'session=1' });
+
+    expect(await response.text()).toBe('old asset');
+  });
+
+  it('keeps the 404 for a file no recent deployment has', async () => {
+    const worker = createEnv({ routing: workerRouting('new') });
+    expect((await get(worker.env, '/assets/missing-000.js')).status).toBe(404);
+
+    const fixed = createEnv({ routing: staticRouting('new') });
+    expect((await get(fixed.env, '/assets/missing-000.js')).status).toBe(404);
+    expect(edgeCacheStore.size).toBe(0);
+  });
+
+  it('keeps the 404 when the project has no recent-deployments list', async () => {
+    const { env } = createEnv({ routing: workerRouting('new'), recentDeployments: null });
+
+    expect((await get(env, OLD_ASSET)).status).toBe(404);
+  });
+
+  it('does not look outside the hashed-assets prefix', async () => {
+    const { env, r2Get } = createEnv({ routing: workerRouting('new') });
+
+    expect((await get(env, '/main-old111.js')).status).toBe(404);
+    expect(r2Get).not.toHaveBeenCalledWith(recentAssetDeploymentsKey(PROJECT));
+  });
+});
+
+describe('hashed asset cache and the not-found HTML shell', () => {
+  const shellResponse = () => new Response(SHELL, { headers: { 'Content-Type': 'text/html' } });
+
+  it('does not cache the shell under an asset URL', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: workerRouting('new'),
+      workerResponse: shellResponse,
+    });
+
+    const first = await get(env, '/assets/missing-000.js');
+    expect(first.headers.get('Cache-Control')).not.toBe(IMMUTABLE);
+    await get(env, '/assets/missing-000.js');
+
+    expect(edgeCacheStore.size).toBe(0);
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a shell that an earlier dispatch cached under an asset URL', async () => {
+    const { env, workerFetch } = createEnv({ routing: workerRouting('new') });
+    await get(env, OLD_ASSET);
+    const [key] = [...edgeCacheStore.keys()];
+    const poisoned = new Response(SHELL, edgeCacheStore.get(key));
+    poisoned.headers.set('Content-Type', 'text/html');
+    edgeCacheStore.set(key, poisoned);
+    workerFetch.mockClear();
+
+    const response = await get(env, OLD_ASSET);
+
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(await response.text()).toBe('old asset');
+  });
+
+  it('still caches an HTML file that lives under the prefix', async () => {
+    const { env } = createEnv({ routing: workerRouting('new'), workerResponse: shellResponse });
+
+    const response = await get(env, '/assets/frame-abc.html');
+
+    expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
+    expect(edgeCacheStore.size).toBe(1);
+  });
+});

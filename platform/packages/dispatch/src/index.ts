@@ -15,8 +15,10 @@ import {
 } from '@void/platform';
 import {
   readQueueRoute,
+  readRecentAssetDeployments,
   readRoutingEntry,
   readServingAssetManifest,
+  recentAssetDeploymentsKey,
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -87,6 +89,11 @@ type QueueRelayHeaders = {
 
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
+// The recent-deployments list can name a deployment whose manifest write has
+// not reached this location. KV caches a miss like a hit, so these reads use a
+// short TTL: the routed deployment's own read of the same key must not inherit
+// a day-long miss once routing catches up.
+const RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL = 60;
 const PLATFORM_QUEUE_RETRY_DELAY_SECONDS = 300;
 // Batches of a project whose owner an administrator suspended wait here. Each
 // retry uses one of the queue's max_retries (3 unless the app sets maxRetries),
@@ -374,11 +381,12 @@ async function fetchAssetManifest(
   deploymentId: string,
   projectId: string,
   timeoutMs: number,
+  cacheTtl = 86_400,
 ): Promise<Record<string, string> | null> {
   const hedgeDelayMs = staticAssetHedgeDelayMs(timeoutMs);
   try {
     const raw = await withDelayedHedge(
-      () => env.ROUTING.get(`manifest:${deploymentId}`, { cacheTtl: 86_400 }),
+      () => env.ROUTING.get(`manifest:${deploymentId}`, { cacheTtl }),
       {
         delayMs: hedgeDelayMs,
         timeoutMs,
@@ -426,6 +434,89 @@ async function fetchAssetManifest(
       throw error;
     }
     throw new StaticAssetReadError(error);
+  }
+}
+
+/**
+ * Whether the routed deployment answered a hashed-asset path without the asset:
+ * a 404, or the HTML shell that `not_found_handling` serves for an unknown path.
+ */
+function isHashedAssetMiss(response: Response, pathname: string): boolean {
+  if (response.status === 404) {
+    return true;
+  }
+  return response.status === 200 && isHtmlResponse(response) && !/\.html?$/i.test(pathname);
+}
+
+/**
+ * Serve a hashed asset the routed deployment does not have from another recent
+ * deployment of the same project.
+ *
+ * A page and its assets can resolve against different deployments: routing
+ * records are read from KV with a 60 s cache, so requests see the old or the new
+ * record for a while after a cutover, and a page loaded before it keeps
+ * requesting the old files. Hashed file names are content-addressed, so a file
+ * found in any recent deployment's manifest is the one the page asked for.
+ *
+ * Best effort: any failure returns null and the caller keeps its own answer.
+ */
+async function serveRecentDeploymentAsset(
+  env: Env,
+  routing: RoutingEntry,
+  pathname: string,
+  timeoutMs: number,
+): Promise<Response | null> {
+  const routedId = routing.staticDeploymentId ?? routing.assetManifestId;
+  const startedAt = Date.now();
+  try {
+    const list = await withTimeout(
+      env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId)),
+      remainingTimeoutBudget(startedAt, timeoutMs),
+      'static-asset',
+    );
+    const deploymentIds = list ? readRecentAssetDeployments(await list.text()) : [];
+    // Newest first, one at a time: the first other deployment usually has it.
+    for (const deploymentId of deploymentIds) {
+      if (deploymentId === routedId) {
+        continue;
+      }
+      const manifest = await fetchAssetManifest(
+        env,
+        deploymentId,
+        routing.projectId,
+        remainingTimeoutBudget(startedAt, timeoutMs),
+        RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
+      ).catch(() => null);
+      const hash = manifest?.[pathname] ?? manifest?.[safeDecodePathname(pathname)];
+      const asset =
+        hash &&
+        (await fetchStaticAsset(
+          env,
+          hash,
+          pathname,
+          routing.projectId,
+          deploymentId,
+          remainingTimeoutBudget(startedAt, timeoutMs),
+        ));
+      if (asset) {
+        console.log(
+          JSON.stringify({
+            event: 'recent-deployment-asset',
+            projectId: routing.projectId,
+            routedDeploymentId: routedId,
+            deploymentId,
+            pathname,
+            ts: Date.now(),
+          }),
+        );
+        const response = new Response(asset.body, asset);
+        response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        return response;
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -966,6 +1057,12 @@ const dispatcher = {
     // Shared asset caches must not skip middleware on worker-first paths, even
     // when an older deployment or an allowed request already populated them.
     const workerFirst = workerRunsBeforeAssets(routing, pathname);
+    const hashedAssetRequest = Boolean(
+      !workerFirst &&
+      routing.hashedAssetsPrefix &&
+      request.method === 'GET' &&
+      pathname.startsWith('/' + routing.hashedAssetsPrefix + '/'),
+    );
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
     if (!workerFirst && routing.hashedAssetsPrefix && isSharedStaticCacheRequestEligible(request)) {
       const prefix = '/' + routing.hashedAssetsPrefix + '/';
@@ -1042,7 +1139,9 @@ const dispatcher = {
         const cached = await cache.match(cacheKey);
         if (
           cached?.headers.get('Cache-Control')?.includes('immutable') &&
-          isCurrentStaticCacheResponse(cached)
+          isCurrentStaticCacheResponse(cached) &&
+          // Dispatch once cached the not-found HTML shell under asset URLs.
+          !isHashedAssetMiss(cached, pathname)
         ) {
           if (!routing.staticDeploymentId) {
             const repairResult = await maybeServeWfpAssetFallback({
@@ -1136,7 +1235,9 @@ const dispatcher = {
               throw err;
             }
           } else {
-            response = createErrorResponse(request, 404, 'Not Found');
+            response =
+              (await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs)) ??
+              createErrorResponse(request, 404, 'Not Found');
           }
           if (isStaticCacheResponseEligible(response)) {
             const res = new Response(response.body, response);
@@ -1168,6 +1269,14 @@ const dispatcher = {
           });
           response = fallbackResult.response;
           const failureKind = fallbackResult.failureKind;
+          if (!failureKind && isHashedAssetMiss(response, pathname)) {
+            const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+            if (!recent) {
+              // Never cache a miss as the asset: a 200 here is the HTML shell.
+              return finalizeAsset(response);
+            }
+            response = recent;
+          }
           if (isStaticCacheResponseEligible(response)) {
             const res = new Response(response.body, response);
             res.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
@@ -1672,6 +1781,15 @@ const dispatcher = {
       const fallbackOriginPathname = pathname;
       let resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
 
+      // Requests the shared cache skips (credentials, Range) reach here. The
+      // manifest does not list the path when it resolves to nothing or a shell.
+      if (hashedAssetRequest && (!resolved || resolved.notFound || resolved.spa)) {
+        const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+        if (recent) {
+          return meter(applyHeaderRules(recent, pathname, routing.headerRules));
+        }
+      }
+
       // Fallback rules run on an asset miss, before serving a custom 404 page.
       // Single-pass: re-resolve with rewritten path, no further fallbacks.
       // `fallbackRules` are status-200-only (enforced at API ingest), so
@@ -1811,6 +1929,14 @@ const dispatcher = {
         response = assetFallbackResult.response;
         responseFailureKind = assetFallbackResult.failureKind;
         isEventStream = isEventStreamResponse(response);
+      }
+
+      // Requests the shared cache skips (credentials, Range) reach here.
+      if (hashedAssetRequest && !responseFailureKind && isHashedAssetMiss(response, pathname)) {
+        const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+        if (recent) {
+          return meter(applyHeaderRules(recent, pathname, routing.headerRules));
+        }
       }
 
       // routing.fallbackRules — for static deployments these fire post-asset.
