@@ -29,6 +29,7 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "catalog:",
     "@cloudflare/workers-types": "catalog:",
+    "@electric-sql/pglite": "catalog:",
     "@types/cross-spawn": "^6.0.6",
     "@types/node": "catalog:",
     "cross-spawn": "^7.0.6",

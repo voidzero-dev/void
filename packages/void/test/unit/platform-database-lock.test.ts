@@ -1,6 +1,7 @@
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { createTestPostgres } from '../../../../test/postgres.ts';
 import {
   assertFlagsRollbackSafe,
   assertWorkflowRollbackSafe,
@@ -16,8 +17,7 @@ let lock: PlatformDatabaseLifecycleLock | undefined;
 let queries: Array<string>;
 
 beforeEach(async () => {
-  database = new PGlite();
-  await database.waitReady;
+  database = await createTestPostgres();
   queries = [];
   mocks.pool.mockImplementation(function MockPool() {
     const query = async (sql: string, values?: Array<unknown>) => {

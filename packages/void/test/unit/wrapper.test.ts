@@ -17,11 +17,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PGlite } from '@electric-sql/pglite';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createServer as createPgServer } from 'pglite-server';
 import { parseSync } from 'vite';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { createTestPostgres, emptyPostgresDataDir } from '../../../../test/postgres.ts';
 import {
   bundleEntry,
   cleanupWrapper,
@@ -671,18 +671,10 @@ describe('generated wrapper queue dispatch', () => {
 const migrationTestTimeout = process.platform === 'win32' ? 60_000 : undefined;
 describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, () => {
   const roots: Array<string> = [];
-  // Each new PGlite runs initdb, which can take seconds on CI. Run it once in this hook, with its
-  // own budget; each PostgreSQL test loads a fresh database from the initialized data directory.
-  let pgDataDir: Blob;
-  beforeAll(
-    async () => {
-      const pglite = new PGlite();
-      await pglite.waitReady;
-      pgDataDir = await pglite.dumpDataDir('none');
-      await pglite.close();
-    },
-    process.platform === 'win32' ? 30_000 : undefined,
-  );
+  // Budget initdb separately from bundling and starting workerd on Windows CI.
+  beforeAll(async () => {
+    await emptyPostgresDataDir();
+  }, 30_000);
   afterEach(() => {
     for (const root of roots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
@@ -940,9 +932,7 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
       migrationDialect: 'postgresql',
     });
 
-    const pglite = new PGlite({ loadDataDir: pgDataDir });
-    // pglite-server does not wait for PGlite: a query that arrives during startup spins forever.
-    await pglite.waitReady;
+    const pglite = await createTestPostgres();
     const server = createPgServer(pglite);
     try {
       server.listen(0, '127.0.0.1');
@@ -1080,8 +1070,7 @@ export default async function () {
   async function withPgUsers<T>(
     run: (connectionString: string, connections: () => number) => Promise<T>,
   ): Promise<T> {
-    const pglite = new PGlite({ loadDataDir: pgDataDir });
-    await pglite.waitReady;
+    const pglite = await createTestPostgres();
     await pglite.exec(
       "CREATE TABLE users (id serial PRIMARY KEY, name text NOT NULL); INSERT INTO users (name) VALUES ('alice');",
     );
