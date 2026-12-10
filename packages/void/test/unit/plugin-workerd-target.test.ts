@@ -122,7 +122,7 @@ describe('findWorkerdUnsupportedFeatures', () => {
     [
       'an output directory in which the build of the target would be written',
       { outputDirectories: [{ environment: 'void_worker', directory: '.void/workerd/worker' }] },
-      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "void_worker" environment (".void/workerd/worker") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.void_worker.build.outDir in the Vite config.`,
+      `output: The output directory of the "void_worker" environment (".void/workerd/worker") overlaps the workerd build or its persistent data directory. Set another directory as build.outDir or environments.void_worker.build.outDir in the Vite config.`,
     ],
     [
       'a framework app',
@@ -209,7 +209,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     const problems = findWorkerdOutputDirectoryProblems(APP, directory(path));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(
-      `The output directory of the "void_worker" environment (${JSON.stringify(path === '' ? '.' : path)}) must neither hold that directory nor lie in it.`,
+      `The output directory of the "void_worker" environment (${JSON.stringify(path === '' ? '.' : path)}) overlaps the workerd build or its persistent data directory.`,
     );
   });
 
@@ -220,7 +220,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         { environment: 'client', directory: '.void/workerd/client' },
       ]),
     ).toEqual([
-      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd/client") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
+      `output: The output directory of the "client" environment (".void/workerd/client") overlaps the workerd build or its persistent data directory. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
     ]);
   });
 
@@ -234,7 +234,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         },
       ]),
     ).toEqual([
-      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd") must neither hold that directory nor lie in it. Set another directory as build.rolldownOptions.output.dir or environments.client.build.rolldownOptions.output.dir in the Vite config.`,
+      `output: The output directory of the "client" environment (".void/workerd") overlaps the workerd build or its persistent data directory. Set another directory as build.rolldownOptions.output.dir or environments.client.build.rolldownOptions.output.dir in the Vite config.`,
     ]);
   });
 
@@ -257,7 +257,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
 
     const refused = (path: string): Array<unknown> => [
       expect.stringContaining(
-        `The output directory of the "void_worker" environment (${JSON.stringify(path)}) must neither hold that directory nor lie in it.`,
+        `The output directory of the "void_worker" environment (${JSON.stringify(path)}) overlaps the workerd build or its persistent data directory.`,
       ),
     ];
 
@@ -314,6 +314,17 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         }
         expect(findWorkerdOutputDirectoryProblems(root, directory('volume/other'))).toEqual([]);
       });
+    });
+
+    it('protects persisted state linked into the generated assets', () => {
+      const root = createApp(false);
+      const output = join(root, '.void/workerd');
+      const volume = join(output, 'assets/volume');
+      mkdirSync(volume, { recursive: true });
+      symlinkSync(volume, join(output, '.wrangler'), 'junction');
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
+        expect.stringContaining('overlaps .void/workerd/assets'),
+      ]);
     });
 
     // The default volumes of macOS and Windows take names that differ in case for one name, and

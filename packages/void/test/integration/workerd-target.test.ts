@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -564,6 +564,20 @@ describe('target workerd with an output directory that its build would overwrite
             },
           ] satisfies [string, Overwrite],
         ]),
+    [
+      'the external directory where workerd keeps its data through a link',
+      {
+        settings: "environments: { client: { build: { outDir: 'state-volume' } } },",
+        environment: 'client',
+        directory: 'state-volume',
+        prepare(root) {
+          const data = join(root, '.void/workerd/.wrangler');
+          const volume = join(root, 'state-volume');
+          renameSync(data, volume);
+          symlinkSync(volume, data, 'junction');
+        },
+      },
+    ],
     // On many volumes a name in another case names the same directory.
     [
       'the data of the app, under a name in another case',
@@ -616,7 +630,7 @@ describe('target workerd with an output directory that its build would overwrite
         const built = build(playground.root);
         expect(built.status, built.output).not.toBe(0);
         expect(built.output).toContain(
-          `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
+          `output: The output directory of the "${environment}" environment ("${directory}") overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         );
         expect(readFileSync(join(playground.root, state), 'utf8')).toBe('kept');
         expect(readFileSync(join(playground.root, worker), 'utf8')).toBe('kept');

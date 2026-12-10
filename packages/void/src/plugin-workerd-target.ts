@@ -201,13 +201,24 @@ export function findWorkerdOutputDirectoryProblems(
   directories: ReadonlyArray<WorkerdOutputDirectory>,
 ): Array<string> {
   const output = join(root, WORKERD_OUTPUT_DIR);
-  return directories.flatMap(({ environment, directory, setting = 'outDir' }) =>
-    overlap(output, resolve(root, directory))
-      ? [
-          `output: target: 'workerd' keeps its build and the data of the app in ${WORKERD_OUTPUT_DIR}/. The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
-        ]
-      : [],
+  // The state directory can be a link to a volume outside the artifact.
+  const state = join(output, '.wrangler');
+  const managed = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR].find((name) =>
+    overlap(state, join(output, name)),
   );
+  if (managed) {
+    return [
+      `output: workerd's .wrangler data directory overlaps ${WORKERD_OUTPUT_DIR}/${managed}, which every build replaces. Keep the data in a separate directory.`,
+    ];
+  }
+  return directories.flatMap(({ environment, directory, setting = 'outDir' }) => {
+    const path = resolve(root, directory);
+    return overlap(output, path) || overlap(state, path)
+      ? [
+          `output: The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
+        ]
+      : [];
+  });
 }
 
 /**

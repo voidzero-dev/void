@@ -108,7 +108,7 @@ describe('vp dev with target workerd', () => {
           `• workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
         );
         expect(printed).toContain(
-          `• output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "client" environment (".void/workerd") must neither hold that directory nor lie in it. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
+          `• output: The output directory of the "client" environment (".void/workerd") overlaps the workerd build or its persistent data directory. Set another directory as build.outDir or environments.client.build.outDir in the Vite config.`,
         );
         expect(printed).not.toContain('d1_databases');
         expect(printed.split(WARNING)).toHaveLength(2);

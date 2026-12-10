@@ -330,7 +330,7 @@ describe('voidPlugin() with target "workerd"', () => {
 
     /** The error for the directory that the option `setting` below `build` names. */
     const refusal = (environment: string, directory: string, setting = 'outDir') =>
-      `output: target: 'workerd' keeps its build and the data of the app in .void/workerd/. The output directory of the "${environment}" environment ("${directory}") must neither hold that directory nor lie in it. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`;
+      `output: The output directory of the "${environment}" environment ("${directory}") overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`;
     const message = refusal('void_worker', '.void/workerd/worker');
 
     it('fails a build before anything is written', async () => {
