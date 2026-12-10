@@ -403,6 +403,8 @@ Use an absolute path within the app, such as `/settings`. On the current page, `
 
 With `routing.typedRoutes`, URLs handled only by root dynamic routes (`/[slug]`, `/[...slug]`, or `/[...]`) require `routeUrl()`, for example `routeUrl('/[...slug]', { params: { slug: 'dashboard' } })`. Other declared routes still accept checked URL strings. For a custom 404 page, use [`_not-found`](./pages-routing/errors.md#missing-pages).
 
+URLs that a [`routing.rewrites`](./edge/rewrites.md) source matches also count, so a `/~:username` rewrite makes `/~ada` a valid link. `routeUrl()` still takes only route patterns. A source that matches every path, such as `/:slug` or `/*`, doesn't make every URL valid, and fallbacks and redirects add no URLs.
+
 String checks use TypeScript patterns, which don't validate individual dynamic segments. For example, `/users/[id]` also accepts `/users/` and `/users/42/edit`. Prefer `routeUrl()` to encode parameters, and validate untrusted URLs at runtime.
 
 The [SSE](./sse.md#client) and [live stream](./live.md#subscribe-from-the-browser) clients accept route URLs and external `http://` or `https://` URLs. Same-page links, `mailto:`, `tel:`, and `ws://` aren't stream destinations.
