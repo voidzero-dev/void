@@ -1,6 +1,6 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { integrationTimings } from './integration-timings.ts';
+import { integrationDuration } from './integration-timings.ts';
 
 /** The directories whose test files form the `parallel-integration` project. */
 export const integrationTestDirs: ReadonlyArray<string> = [
@@ -17,10 +17,9 @@ export const integrationTestDirs: ReadonlyArray<string> = [
 
 /** Every integration test file, relative to the workspace root, longest first. */
 export function listIntegrationTestFiles(workspaceRoot: string): Array<string> {
-  const duration = (file: string) => integrationTimings[file] ?? 5000;
   return integrationTestDirs
     .flatMap((dir) => listTestFiles(workspaceRoot, dir))
-    .sort((a, b) => duration(b) - duration(a) || a.localeCompare(b));
+    .sort((a, b) => integrationDuration(b) - integrationDuration(a) || a.localeCompare(b));
 }
 
 // A cached task's inputs include the files it touches while loading the root config, which
