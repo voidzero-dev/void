@@ -1,23 +1,19 @@
 import React from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { renderToReadableStream, version as reactDomVersion } from 'react-dom/server';
-import {
-  createSsrRouter,
-  createStaticNavigationStore,
-  idleNavigationState,
-} from 'void/pages-client';
+import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
 import { logPageError, serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
-  NavigationContext,
   ParamsContext,
   RouterContext,
   SharedContext,
 } from './context.ts';
 import { DEFERRED_SHELL_CANCEL_REASON, DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { concatStreams } from './page-streams.ts';
+import { NavigationProvider } from './use-navigation.ts';
 
 const [reactDomMajor = 0, reactDomMinor = 0] = reactDomVersion.split('.').map(Number);
 // React 19.2 added the `{ script, style }` nonce. 19.0 and 19.1 write an object as
@@ -109,8 +105,8 @@ export async function renderReactPage({
       value: createSsrRouter(pageObj.url || '/', pageObj.params ?? {}, requestUrl, pageObj.query),
     },
     React.createElement(
-      NavigationContext.Provider,
-      { value: createStaticNavigationStore(idleNavigationState()) },
+      NavigationProvider,
+      { value: idleNavigationState() },
       React.createElement(
         React.Suspense,
         { fallback: null },

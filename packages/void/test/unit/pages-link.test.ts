@@ -478,6 +478,17 @@ describe('root-relative link matching', () => {
     expect(matchResolvedLink(null, resolveLink({ href: '/posts' })).pendingPath).toBe(undefined);
     expect(navigationPendingPath(idleNavigationState())).toBe(undefined);
   });
+
+  it('reads a destination URL again after it changes', () => {
+    const router = createSsrRouter('/posts', {}, origin);
+    const location = new URL('/posts/1', origin);
+    const navigation = { state: 'loading', location, method: 'GET' } as const;
+    const match = matchResolvedLink(router, resolveLink({ href: '/posts/2' }));
+    expect(match.pending(navigation)).toBe(false);
+    location.pathname = '/posts/2';
+    expect(navigationPendingPath(navigation)).toBe('/posts/2');
+    expect(match.pending(navigation)).toBe(true);
+  });
 });
 
 describe('prefetchLink', () => {

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import { act, createElement, Fragment, useLayoutEffect } from 'react';
+import { act, createElement, Fragment, startTransition, useLayoutEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
@@ -9,7 +10,11 @@ import type { LinkStatus, NavigationState } from 'void/pages-client';
 import { NavigationContext, RouterContext } from '../../src/runtime/context.ts';
 import { Link, useLinkStatus } from '../../src/runtime/link.tsx';
 import type { LinkProps } from '../../src/runtime/link.tsx';
-import { NavigationProvider, useNavigation } from '../../src/runtime/use-navigation.ts';
+import {
+  NavigationProvider,
+  RouterNavigationProvider,
+  useNavigation,
+} from '../../src/runtime/use-navigation.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -158,7 +163,12 @@ it('hydrates Links as the server rendered them while a visit is loading', () => 
 
 it('re-renders only the store readers whose selection a visit changes', () => {
   const router = createSsrRouter('/posts');
-  const store = createNavigationStore(idleNavigationState());
+  let setNavigation!: (navigation: NavigationState) => void;
+  function Router({ children }: { children: ReactNode }) {
+    const [navigation, set] = useState(idleNavigationState);
+    setNavigation = set;
+    return createElement(RouterNavigationProvider, { value: navigation }, children);
+  }
   const hrefs = ['/posts/1', '/posts/2', '/posts/3'];
   const renders = new Map<string, number>();
   const states: Array<string> = [];
@@ -188,8 +198,8 @@ it('re-renders only the store readers whose selection a visit changes', () => {
           RouterContext.Provider,
           { value: router },
           createElement(
-            NavigationContext.Provider,
-            { value: store },
+            Router,
+            null,
             createElement(NavigationProbe),
             hrefs.map((href) => createElement(Link, { key: href, ...countedLink(href) })),
             createElement(
@@ -210,16 +220,70 @@ it('re-renders only the store readers whose selection a visit changes', () => {
     expect(pendingHrefs()).toEqual(['/scoped']);
 
     act(() =>
-      store.set({ state: 'loading', location: new URL('/posts/2', router.url), method: 'GET' }),
+      setNavigation({ state: 'loading', location: new URL('/posts/2', router.url), method: 'GET' }),
     );
     expect(pendingHrefs()).toEqual(['/posts/2', '/scoped']);
     expect(Object.fromEntries(renders)).toEqual({ '/posts/1': 1, '/posts/2': 2, '/posts/3': 1 });
 
-    act(() => store.set(idleNavigationState()));
+    act(() => setNavigation(idleNavigationState()));
     expect(pendingHrefs()).toEqual(['/scoped']);
     expect(Object.fromEntries(renders)).toEqual({ '/posts/1': 1, '/posts/2': 3, '/posts/3': 1 });
     expect(states).toEqual(['idle/false', 'loading/true', 'idle/false']);
   } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('gives readers and Links a visit mounts the navigation that commits them', async () => {
+  const router = createSsrRouter('/a');
+  const observed: Array<string> = [];
+  const container = document.createElement('div');
+  type Shown = { page: 'a' | 'b'; navigation: NavigationState };
+  let show!: (shown: Shown) => void;
+  function PageB() {
+    const { state } = useNavigation();
+    const { pending } = useLinkStatus('/b');
+    useLayoutEffect(() => {
+      observed.push(`${state}/${pending}`);
+      queueMicrotask(() => {
+        observed.push(
+          `painted pending: ${container.querySelector('a')?.hasAttribute('data-void-pending')}`,
+        );
+      });
+    }, [pending, state]);
+    return createElement(Link, { href: '/b' }, 'B');
+  }
+  function App() {
+    const [shown, setShown] = useState<Shown>({ page: 'a', navigation: idleNavigationState() });
+    show = setShown;
+    return createElement(
+      RouterContext.Provider,
+      { value: router },
+      createElement(
+        RouterNavigationProvider,
+        { value: shown.navigation },
+        shown.page === 'a' ? 'A' : createElement(PageB),
+      ),
+    );
+  }
+  const root = createRoot(container);
+  const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  try {
+    act(() => root.render(createElement(App)));
+    act(() =>
+      show({
+        page: 'a',
+        navigation: { state: 'loading', location: new URL('/b', router.url), method: 'GET' },
+      }),
+    );
+
+    // Outside act(), React schedules the transition's effects as it does in the browser.
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+    startTransition(() => show({ page: 'b', navigation: idleNavigationState() }));
+    await vi.waitFor(() => expect(observed).toHaveLength(2));
+    expect(observed).toEqual(['idle/false', 'painted pending: false']);
+  } finally {
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
     act(() => root.unmount());
   }
 });
