@@ -68,6 +68,9 @@ allow rollback within the installation's configured limits.
 Worker assets use Cloudflare's asset binding, with a platform-owned KV/R2 mirror
 for the known missing-asset response described in
 [the asset fallback design](./design-docs/0066-wfp-asset-r2-fallback.md).
+The same mirror serves a hashed asset that belongs to another recent deployment
+while a cutover propagates; see
+[assets across a cutover](./design-docs/0096-deployment-asset-skew.md).
 
 ## Data and trust boundaries
 
