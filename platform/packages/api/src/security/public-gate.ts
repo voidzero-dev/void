@@ -36,7 +36,10 @@ import { SECURITY_FINDINGS_CAPPED_NOTE } from './findings.ts';
 import { securityNotesLeftFilesUnread } from './input/build.ts';
 import { enqueueSecurityNotification } from './notifications.ts';
 import { lockSecurityPolicyShared, readSecurityPolicyStrict } from './policy.ts';
-import { SECURITY_PROJECT_POLICY_SKIP_REASON } from './project-policy.ts';
+import {
+  SECURITY_NOT_SELECTED_SKIP_REASON,
+  SECURITY_PROJECT_POLICY_SKIP_REASON,
+} from './project-policy.ts';
 import { urgentFindingsRefusal } from './public-gate-copy.ts';
 import { bypassSkips, judgeGate, SECURITY_GATE_UNREAD_FILES } from './public-gate-judge.ts';
 import type {
@@ -200,8 +203,9 @@ async function newestScan(
         eq(securityScans.project_id, projectId),
         eq(securityScans.deployment_id, deploymentId),
         ne(securityScans.status, 'superseded'),
-        // Not a result: a deploy skipped while protected, or by the project rule `never` (M34).
-        sql`NOT (${securityScans.status} = 'skipped' AND ${securityScans.status_reason} IN ('protected', ${SECURITY_PROJECT_POLICY_SKIP_REASON}))`,
+        // Not a result: a deploy skipped while protected, by the project rule `never` (M34),
+        // or because the project is not selected under `selected`.
+        sql`NOT (${securityScans.status} = 'skipped' AND ${securityScans.status_reason} IN ('protected', ${SECURITY_PROJECT_POLICY_SKIP_REASON}, ${SECURITY_NOT_SELECTED_SKIP_REASON}))`,
       ),
     )
     .orderBy(desc(securityScans.created_at), desc(securityScans.id))

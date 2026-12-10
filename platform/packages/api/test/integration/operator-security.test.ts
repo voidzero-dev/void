@@ -1,5 +1,5 @@
 import { defaultSecurityPolicy } from '@void/platform/security-policy';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -19,10 +19,13 @@ import {
   securityPlatformSpend,
   securityPublicRequests,
   securityScanBypasses,
+  securityScans,
 } from '../../src/schema.ts';
+import { enqueueSecurityScanInTx, finishSecurityScanEnqueue } from '../../src/security/enqueue.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
 import { securitySpendMonth } from '../../src/security/policy.ts';
 import { cancelSecurityScanRows } from '../../src/security/queue.ts';
+import { blobWorkerModule } from '../../src/worker-upload.ts';
 import { operatorFetch } from './ai-logging-helpers.ts';
 import {
   clearTables,
@@ -41,6 +44,8 @@ import {
   saveSecurityPolicy,
   securityBindings,
   securityOff,
+  setProjectRule,
+  storedLiveProject,
   storedSecurityPolicy,
 } from './security-fixtures.ts';
 import { askPublic, setupGate } from './security-gate-fixtures.ts';
@@ -358,11 +363,147 @@ describe('operator security routes', () => {
   it('names the Off mode in one sentence when it refuses a rescan', async () => {
     await saveSecurityPolicy(env, { mode: 'disabled' });
     const { project } = await liveProject(env);
+    // The Always rule has no effect while the mode is Off.
+    await setProjectRule(env, project.id, 'always');
     const res = await call(`/projects/${project.id}/security/scans`, { body: { dryRun: true } });
     expect(res.status).toBe(409);
     expect(res.body.message).toBe(
       'acme-web is not scanned: security audits are off on this platform.',
     );
+  });
+
+  it('switches to Selected projects only and rescans only a chosen project (R2)', async () => {
+    await saveSecurityPolicy(env, { mode: 'all', revision: 3, entitlement: freshEntitlement() });
+    const chosen = await storedLiveProject(env, 'chosen-app');
+    const other = await storedLiveProject(env, 'other-app');
+    const rule = await call(`/projects/${chosen.project.id}/security/policy`, {
+      body: { override: 'always' },
+    });
+    expect(rule.status).toBe(200);
+    const preview = await call('/security/policy', { body: { mode: 'selected', dryRun: true } });
+    expect(preview.status).toBe(200);
+    expect(preview.body.preview).toContainEqual(
+      'Change policy: All projects → Selected projects only',
+    );
+    expect(preview.body.preview).toContainEqual(
+      expect.stringContaining('1 project without the Always rule is no longer scanned at deploy'),
+    );
+    const applied = await call('/security/policy', {
+      body: { mode: 'selected', expectedRevision: preview.body.expectedRevision },
+    });
+    expect(applied.status).toBe(200);
+    expect(applied.body.policy.mode).toBe('selected');
+
+    const queued = await call(`/projects/${chosen.project.id}/security/scans`, { body: {} });
+    expect(queued.status).toBe(202);
+    expect(queued.body.scanId).toEqual(expect.any(String));
+    const refused = await call(`/projects/${other.project.id}/security/scans`, {
+      body: { dryRun: true },
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      error: 'security_not_in_scope',
+      message: 'other-app is not scanned: the platform scans selected projects only.',
+    });
+  });
+
+  it('rescans a project chosen after it deployed under Selected projects only', async () => {
+    await saveSecurityPolicy(env, {
+      mode: 'selected',
+      revision: 3,
+      entitlement: freshEntitlement(),
+    });
+    const { project, deployment } = await liveProject(env, 'late-app');
+    // The real deploy of the inherit project: no scan, but a copy of the code is kept.
+    const deployScan = await env.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE`);
+      return enqueueSecurityScanInTx(tx, onEnv, {
+        projectId: project.id,
+        deploymentId: deployment.id,
+        trigger: 'deploy',
+      });
+    });
+    await finishSecurityScanEnqueue(onEnv, env.db, deployScan, [
+      blobWorkerModule('index.js', new Blob(['export default {}'])),
+    ]);
+    const rule = await call(`/projects/${project.id}/security/policy`, {
+      body: { override: 'always' },
+    });
+    expect(rule.status).toBe(200);
+    const queued = await call(`/projects/${project.id}/security/scans`, { body: {} });
+    expect(queued.status).toBe(202);
+    const [row] = await env.db
+      .select()
+      .from(securityScans)
+      .where(eq(securityScans.id, queued.body.scanId));
+    expect(row).toMatchObject({ status: 'queued', deployment_id: deployment.id });
+  });
+
+  it('previews mode changes to and from Selected projects only with the projects that move', async () => {
+    await saveSecurityPolicy(env, {
+      mode: 'disabled',
+      revision: 3,
+      entitlement: freshEntitlement(),
+    });
+    for (const slug of ['one-app', 'two-app']) {
+      const { project } = await liveProject(env, slug);
+      await setProjectRule(env, project.id, 'always');
+    }
+    await liveProject(env, 'inherit-app');
+    const skipped = await liveProject(env, 'never-app');
+    await setProjectRule(env, skipped.project.id, 'never');
+    const preview = async (mode: string) => {
+      const { body } = await call('/security/policy', { body: { mode, dryRun: true } });
+      const lines: Array<string> = body.preview;
+      return lines;
+    };
+    expect(await preview('selected')).toEqual(
+      expect.arrayContaining([
+        'Change policy: Off → Selected projects only',
+        '  2 projects will be scanned at their next deploy.',
+      ]),
+    );
+
+    // Between on modes: `never` stays out, so only the inherit project moves.
+    await saveSecurityPolicy(env, {
+      mode: 'selected',
+      revision: 4,
+      entitlement: freshEntitlement(),
+    });
+    expect(await preview('all')).toEqual([
+      'Change policy: Selected projects only → All projects',
+      '  1 more project will be scanned at their next deploy.',
+    ]);
+    await saveSecurityPolicy(env, {
+      mode: 'all',
+      revision: 5,
+      entitlement: freshEntitlement(),
+      publicGate: true,
+    });
+    expect(await preview('selected')).toEqual([
+      'Change policy: All projects → Selected projects only',
+      '  1 project without the Always rule is no longer scanned at deploy; its queued scans end when they would start.',
+      '  The scan before going public still runs for any project.',
+    ]);
+  });
+
+  it('cancels queued scans when Selected projects only turns Off', async () => {
+    await saveSecurityPolicy(env, { mode: 'selected', revision: 2 });
+    const { project, deployment } = await liveProject(env);
+    await setProjectRule(env, project.id, 'always');
+    const scanId = await insertSecurityScan(env, project.id, deployment.id, {
+      status: 'queued',
+      finished_at: null,
+      first_queued_at: new Date().toISOString(),
+    });
+    const preview = await call('/security/policy', { body: { mode: 'disabled', dryRun: true } });
+    expect(preview.body.preview).toContainEqual('  1 queued scan is canceled.');
+    const applied = await call('/security/policy', {
+      body: { mode: 'disabled', expectedRevision: preview.body.expectedRevision },
+    });
+    expect(applied.status).toBe(200);
+    const [row] = await env.db.select().from(securityScans).where(eq(securityScans.id, scanId));
+    expect(row).toMatchObject({ status: 'canceled', status_reason: 'policy_off' });
   });
 
   it('resolves and reopens a finding as the installation admin, with a preview first', async () => {

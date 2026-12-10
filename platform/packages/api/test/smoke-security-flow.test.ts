@@ -195,8 +195,9 @@ describe('security smoke flow', () => {
       'POST /operator/v1/projects/p1/security/policy {"override":"always"}',
       'POST /operator/v1/projects/p1/security/budget {"monthlyUsd":5}',
       'GET all scans',
-      'POST /operator/v1/security/policy {"mode":"public","dryRun":true}',
-      'POST /operator/v1/security/policy {"mode":"public","expectedRevision":7}',
+      // Selected projects only: no other project without the rule always gets a scan.
+      'POST /operator/v1/security/policy {"mode":"selected","dryRun":true}',
+      'POST /operator/v1/security/policy {"mode":"selected","expectedRevision":7}',
       'GET /operator/v1/security/policy',
       'deploy',
       'GET all scans',
@@ -213,16 +214,26 @@ describe('security smoke flow', () => {
       'logout',
     ]);
     expect(state.mode).toBe('disabled');
+    expect(log).toContain(
+      'Policy set to selected for this run: only projects with the rule always are scanned.',
+    );
+    expect(log).toContain('Policy set back to Off.');
     expect(log).toContain('Finding F-1: severity critical, verdict confirmed.');
   });
 
-  it('writes no policy when scanning is already on', async () => {
-    const { state, calls, run } = harness({ mode: 'all' });
-    expect(await run()).toBe(0);
-    expect(calls.some((call) => call.startsWith('POST /operator/v1/security/policy'))).toBe(false);
-    expect(calls).not.toContain(ALL_SCANS);
-    expect(state.revision).toBe(7);
-  });
+  it.each(['public', 'all', 'selected'])(
+    'writes no policy when the mode is already %s',
+    async (mode) => {
+      const { state, calls, run } = harness({ mode });
+      expect(await run()).toBe(0);
+      expect(state.mode).toBe(mode);
+      expect(calls.some((call) => call.startsWith('POST /operator/v1/security/policy'))).toBe(
+        false,
+      );
+      expect(calls).not.toContain(ALL_SCANS);
+      expect(state.revision).toBe(7);
+    },
+  );
 
   it('cancels only the scans of other projects that this run turned on, while its scan waits', async () => {
     let deployed = false;
@@ -245,6 +256,10 @@ describe('security smoke flow', () => {
     });
     expect(await run()).toBe(0);
     expect(calls.filter((call) => call.includes('/cancel'))).toEqual([cancel('ks')]);
+    // Canceled while the run's scan waits, before cleanup turns the policy Off.
+    expect(calls.indexOf(cancel('ks'))).toBeLessThan(
+      calls.indexOf('POST /operator/v1/security/policy {"mode":"disabled","expectedRevision":8}'),
+    );
     expect(log).toContain(
       "Scan old of project app-old (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1017) is already running; this run's scan may wait for it.",
     );
@@ -311,6 +326,30 @@ describe('security smoke flow', () => {
     expect(await h.run()).toBe(0);
     expect(h.calls.filter((call) => call.includes('/cancel'))).toEqual([cancel('ks')]);
   });
+
+  it.each(['public', 'all'])(
+    'leaves other scans alone once someone switched the mode to %s',
+    async (mode) => {
+      let deployed = false;
+      const { calls, run } = harness({
+        onDeploy: (state) => {
+          deployed = true;
+          state.mode = mode;
+        },
+        routes: { [ALL_SCANS]: () => ({ scans: deployed ? [other('ks', 'queued')] : [] }) },
+      });
+      expect(await run()).toBe(0);
+      // The wait, between the deploy and the findings check, read the policy for the scan it
+      // found, and left it alone.
+      const deploy = calls.indexOf('deploy');
+      const findings = calls.indexOf('GET /projects/p1/security/findings?state=open&limit=100');
+      expect(findings).toBeGreaterThan(deploy);
+      const wait = calls.slice(deploy, findings);
+      expect(wait).toContain(ALL_SCANS);
+      expect(wait).toContain('GET /operator/v1/security/policy');
+      expect(calls.some((call) => call.includes('/cancel'))).toBe(false);
+    },
+  );
 
   it('leaves other scans alone once someone else changed the policy', async () => {
     let deployed = false;
@@ -457,12 +496,16 @@ describe('security smoke flow', () => {
     expect(state.mode).toBe('disabled');
   });
 
-  it('leaves the policy alone when someone else changed the mode', async () => {
-    const { calls, log, run } = harness({ onDeploy: (state) => (state.mode = 'all') });
-    expect(await run()).toBe(0);
-    expect(log).toContain('Policy is now all; someone changed it, so it is left as is.');
-    expect(calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
-  });
+  it.each(['public', 'all'])(
+    'leaves the policy alone when someone else changed the mode to %s',
+    async (mode) => {
+      const { state, calls, log, run } = harness({ onDeploy: (s) => (s.mode = mode) });
+      expect(await run()).toBe(0);
+      expect(log).toContain(`Policy is now ${mode}; someone changed it, so it is left as is.`);
+      expect(calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
+      expect(state.mode).toBe(mode);
+    },
+  );
 
   it('leaves the policy alone when someone changed another setting during the run', async () => {
     const { calls, log, run } = harness({
@@ -510,6 +553,7 @@ describe('security smoke flow', () => {
     expect(await h.run()).toBe(1);
     expect(h.calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
     expect(h.calls).toContain('DELETE /projects/p1');
+    expect(h.log).toContain('Policy is selected, but this run cannot tell whether it set that.');
     expect(h.log.at(-1)).toBe(
       'Manual cleanup needed on https://api.platform.example.test: void platform security policy disabled (only if this run turned it on)',
     );

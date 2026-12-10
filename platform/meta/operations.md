@@ -72,6 +72,10 @@ The production deploy workflow runs these read-only database queries before roll
 
 Never roll the hosted API back to 1.8.x. Its AI logging route returns 503 without `PLATFORM_AUTH_DATABASE_UNCACHED`, which hosted never sets, so every AI call through a 1.8.x proxy and every `project ai-logging` command would fail. `worker rollback-all` from the first release after 1.8.0 selects a 1.8.x API, so roll back single Workers instead. Rolling only the proxy back to 1.8.0 works against the newer API.
 
+### Selected projects only security mode
+
+Releases before the `selected` security mode cannot read it. Before rolling the hosted API back to such a release, switch the mode to `disabled`, `public` or `all` with `void platform security policy <mode> --yes`. Otherwise the older API reads the policy as Off, and the scan before going public returns 503 until the policy is saved again.
+
 ## Hosted Worker Maintenance
 
 Void Cloud operators can inspect the platform's six Workers and their versions:

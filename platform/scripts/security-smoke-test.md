@@ -40,16 +40,18 @@ script stops after reading the operator session and changes nothing.
 
 ## Changes and cleanup
 
-| Step                                              | Undo (always runs, each step on its own)               |
-| ------------------------------------------------- | ------------------------------------------------------ |
-| Mints an operator session                         | Logs it out                                            |
-| Creates the scratch project                       | Deletes it                                             |
-| Sets the project rule to `always`, ceiling `$5`   | Gone with the project                                  |
-| Sets the policy mode Off to `public`, only if Off | Sets it back to Off, only if nobody changed it         |
-| Scans other projects while the mode is `public`   | Cancels them (see below), after turning the policy Off |
-| Deploys the fixture                               | Gone with the project; the local copy is removed       |
+| Step                                                       | Undo (always runs, each step on its own)               |
+| ---------------------------------------------------------- | ------------------------------------------------------ |
+| Mints an operator session                                  | Logs it out                                            |
+| Creates the scratch project                                | Deletes it                                             |
+| Sets the project rule to `always`, ceiling `$5`            | Gone with the project                                  |
+| Sets the policy mode Off to `selected`, only if Off        | Sets it back to Off, only if nobody changed it         |
+| Scans other `always` projects while the mode is `selected` | Cancels them (see below), after turning the policy Off |
+| Deploys the fixture                                        | Gone with the project; the local copy is removed       |
 
-If the mode is already `public` or `all`, the policy is not touched. If someone changed any
+The script turns on `selected` (Selected projects only), not `public`, so only projects with
+the rule `always`, its own included, are scanned at deploy. If the mode is already
+`selected`, `public` or `all`, the policy is not touched. If someone changed any
 policy setting during the run, the script leaves the policy as is and says so. If the call that
 turns scanning on fails, the script cannot tell whether the server applied it, so it leaves the
 policy alone and prints the manual step. If the script loses the response when it creates a project, it looks up the slug during cleanup.
@@ -61,13 +63,14 @@ Known side effects:
 
 - Turning the mode on from Off sets up the installation scanner. Turning it Off again does
   not remove it.
-- While the mode is `public`, other projects on that platform that are not behind Zero Trust
-  are scanned on deploy too. Only one scan runs at a time per `@cf` model, so such a scan can
-  hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep,
-  exposure and recovery scans of other projects that start during its run, while its own scan
-  waits and again after it turns the policy Off. Gate, rescan, local, backfill and fallback scans
-  are left alone, and so is every scan once someone else changes the policy. It also prints any
-  other running scan its scan may wait for.
+- While the mode is `selected`, other projects on that platform with the rule `always` are
+  scanned on deploy too. The run leaves the public gate off: a policy that was Off has the
+  gate off, and the run changes only the mode. Only one scan runs at a time per `@cf` model,
+  so such a scan can hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep, exposure and recovery scans of other
+  projects that start during its run, while its own scan waits and again after it turns the
+  policy Off. Gate, rescan, local, backfill and fallback scans are left alone, and so is every
+  scan once someone else changes the policy. It also prints any other running scan its scan may
+  wait for.
 - Turning the mode Off cancels every queued scan on the platform, not only the smoke's.
 - `void connect` saves the platform in your local CLI config.
 

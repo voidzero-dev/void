@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -10,18 +10,26 @@ import {
   vi,
 } from 'vite-plus/test';
 import { securityFindings, securityScanBypasses, securityScans } from '../../src/schema.ts';
-import { securityScanInputPrefix } from '../../src/security/enqueue.ts';
+import {
+  enqueueSecurityScanInTx,
+  finishSecurityScanEnqueue,
+  securityScanInputPrefix,
+} from '../../src/security/enqueue.ts';
 import { SecurityApiError } from '../../src/security/errors.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { resolveSecurityFinding } from '../../src/security/project-findings.ts';
 import { bypassPublicRequest, recheckPublicRequest } from '../../src/security/public-gate-flow.ts';
+import { blobWorkerModule } from '../../src/worker-upload.ts';
 import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  freshEntitlement,
   insertRunningScan,
   insertSecurityScan,
+  saveSecurityPolicy,
   scanResult,
   schedulerStub,
+  securityBindings,
 } from './security-fixtures.ts';
 import {
   askPublic as ask,
@@ -145,6 +153,38 @@ describe('public gate (I6)', () => {
     expect(await env.db.select().from(securityScanBypasses)).toMatchObject([
       { project_id: s.project.id, reason: 'launch day' },
     ]);
+  });
+
+  it('gate-scans a project of any rule under Selected projects only (D46)', async () => {
+    const s = await setup();
+    await saveSecurityPolicy(env, {
+      mode: 'selected',
+      publicGate: true,
+      entitlement: freshEntitlement(),
+    });
+    // The real deploy of the inherit project: skipped as not selected, with a copy of its
+    // code, which is no result but lets the gate scan read the deployment.
+    const bindings = securityBindings(env);
+    const deployScan = await env.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM projects WHERE id = ${s.project.id} FOR UPDATE`);
+      return enqueueSecurityScanInTx(tx, bindings, {
+        projectId: s.project.id,
+        deploymentId: s.deployment.id,
+        trigger: 'deploy',
+      });
+    });
+    await finishSecurityScanEnqueue(bindings, env.db, deployScan, [
+      blobWorkerModule('index.js', new Blob(['export default {}'])),
+    ]);
+    const key = securityScanInputPrefix(s.project.id, s.deployment.id);
+    expect(await gateScans(s)).toMatchObject([
+      { status: 'skipped', status_reason: 'not_selected', input_r2_key: key },
+    ]);
+    expect((await ask(s)).publicRequest).toMatchObject({ state: 'waiting_scan' });
+    expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toMatchObject([
+      { trigger: 'gate', input_r2_key: key, policy_mode_at_enqueue: 'selected' },
+    ]);
+    expect((await ztRow(s)).desired_protected).toBe(true);
   });
 
   it('a failed scan is no pass: asking again queues one new gate scan (I10)', async () => {
