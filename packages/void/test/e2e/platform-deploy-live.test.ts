@@ -31,6 +31,9 @@ const CLI_ENTRY = join(ROOT, 'packages', 'void', 'dist', 'cli', 'cli.mjs');
 // provisions the project's database. Each spawn is bounded below the hook and test timeouts.
 const DEPLOY_TIMEOUT_MS = 480_000;
 const REQUEST_TIMEOUT_MS = 20_000;
+// Each test's bound: its deploys one after another, plus two minutes for the URL check.
+const ONE_DEPLOY_TEST_MS = DEPLOY_TIMEOUT_MS + 120_000;
+const TWO_DEPLOYS_TEST_MS = 2 * DEPLOY_TIMEOUT_MS + 120_000;
 
 type Deploy = { status: number | null; output: string };
 
@@ -124,85 +127,101 @@ describe('void deploy to a Void platform (live)', () => {
     pagesApp?.cleanup();
   });
 
-  it('deploys a static site, then redeploys it unchanged', async (ctx) => {
-    if (!e2eEnabled() || !staticApp) {
-      ctx.skip(SKIP_NOTE);
-      return;
-    }
-    // `--project` creates the project when it does not exist yet.
-    const first = await deploy(staticApp.root, ['--project', slug('static')]);
-    expect(first.status, first.output).toBe(0);
-    expect(first.output).toContain('Built in');
-    expect(first.output).toContain('Successfully deployed');
-    const url = deployedUrl(first.output);
-    expect(url, first.output).toBeDefined();
-    expect(await answers(url!, ctx.signal)).toBe('ok');
-
-    const again = await deploy(staticApp.root, ['--project', slug('static')]);
-    expect(again.status, again.output).toBe(0);
-    expect(again.output).toMatch(/Skipping \d+ unchanged asset/);
-    expect(again.output).toContain('Successfully deployed');
-  });
-
-  it('deploys an app with a Worker, assets and migrations', async (ctx) => {
-    if (!e2eEnabled() || !pagesApp) {
-      ctx.skip(SKIP_NOTE);
-      return;
-    }
-    const result = await deploy(pagesApp.root, ['--project', slug('pages')]);
-    expect(result.status, result.output).toBe(0);
-    expect(result.output).toContain('Successfully deployed');
-    expect(result.output).toMatch(/\d+ worker module/);
-    const url = deployedUrl(result.output);
-    expect(url, result.output).toBeDefined();
-    expect(await answers(url!, ctx.signal)).toBe('ok');
-  });
-
-  it('refuses a second deploy while the first runs, and names it', async (ctx) => {
-    if (!e2eEnabled() || !pagesApp) {
-      ctx.skip(SKIP_NOTE);
-      return;
-    }
-    const root = pagesApp.root;
-    let second: Promise<Deploy> | undefined;
-    // Start the second once the first is with the platform. It reuses the first's build output.
-    const first = deploy(root, ['--project', slug('pages')], (output) => {
-      if (!second && output.includes('Finalizing deploy')) {
-        second = deploy(root, ['--project', slug('pages'), '--skip-build']);
+  it(
+    'deploys a static site, then redeploys it unchanged',
+    async (ctx) => {
+      if (!e2eEnabled() || !staticApp) {
+        ctx.skip(SKIP_NOTE);
+        return;
       }
-    });
-    const firstResult = await first;
-    expect(firstResult.status, firstResult.output).toBe(0);
-    expect(second, 'the first deploy never reached the platform').toBeDefined();
-    const secondResult = await second!;
-    // Without a terminal it cannot ask, so it stops and says what is in the way.
-    expect(
-      secondResult.output,
-      'the second deploy did not overlap the first; the platform finished too quickly',
-    ).toMatch(/Another deploy(?:ment| or rollback) of this project is running/);
-    expect(secondResult.status).not.toBe(0);
-    expect(secondResult.output).toContain('void project cancel');
-  });
+      // `--project` creates the project when it does not exist yet.
+      const first = await deploy(staticApp.root, ['--project', slug('static')]);
+      expect(first.status, first.output).toBe(0);
+      expect(first.output).toContain('Built in');
+      expect(first.output).toContain('Successfully deployed');
+      const url = deployedUrl(first.output);
+      expect(url, first.output).toBeDefined();
+      expect(await answers(url!, ctx.signal)).toBe('ok');
 
-  it('stops before uploading when the build fails, and saves its output', async (ctx) => {
-    if (!e2eEnabled() || !pagesApp) {
-      ctx.skip(SKIP_NOTE);
-      return;
-    }
-    const broken = join(pagesApp.root, 'pages', 'zz-e2e-broken.tsx');
-    writeFileSync(
-      broken,
-      "import missing from './does-not-exist';\nexport default function Broken() { return missing; }\n",
-    );
-    try {
+      const again = await deploy(staticApp.root, ['--project', slug('static')]);
+      expect(again.status, again.output).toBe(0);
+      expect(again.output).toMatch(/Skipping \d+ unchanged asset/);
+      expect(again.output).toContain('Successfully deployed');
+    },
+    TWO_DEPLOYS_TEST_MS,
+  );
+
+  it(
+    'deploys an app with a Worker, assets and migrations',
+    async (ctx) => {
+      if (!e2eEnabled() || !pagesApp) {
+        ctx.skip(SKIP_NOTE);
+        return;
+      }
       const result = await deploy(pagesApp.root, ['--project', slug('pages')]);
-      expect(result.status).not.toBe(0);
-      expect(result.output).toContain('Build failed');
-      expect(result.output).toContain('does-not-exist');
-      expect(result.output).toContain('Build output saved to');
-      expect(result.output).not.toContain('Checking for changes');
-    } finally {
-      rmSync(broken, { force: true });
-    }
-  });
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain('Successfully deployed');
+      expect(result.output).toMatch(/\d+ worker module/);
+      const url = deployedUrl(result.output);
+      expect(url, result.output).toBeDefined();
+      expect(await answers(url!, ctx.signal)).toBe('ok');
+    },
+    ONE_DEPLOY_TEST_MS,
+  );
+
+  it(
+    'refuses a second deploy while the first runs, and names it',
+    async (ctx) => {
+      if (!e2eEnabled() || !pagesApp) {
+        ctx.skip(SKIP_NOTE);
+        return;
+      }
+      const root = pagesApp.root;
+      let second: Promise<Deploy> | undefined;
+      // Start the second once the first is with the platform. It reuses the first's build output.
+      const first = deploy(root, ['--project', slug('pages')], (output) => {
+        if (!second && output.includes('Finalizing deploy')) {
+          second = deploy(root, ['--project', slug('pages'), '--skip-build']);
+        }
+      });
+      const firstResult = await first;
+      expect(firstResult.status, firstResult.output).toBe(0);
+      expect(second, 'the first deploy never reached the platform').toBeDefined();
+      const secondResult = await second!;
+      // Without a terminal it cannot ask, so it stops and says what is in the way.
+      expect(
+        secondResult.output,
+        'the second deploy did not overlap the first; the platform finished too quickly',
+      ).toMatch(/Another deploy(?:ment| or rollback) of this project is running/);
+      expect(secondResult.status).not.toBe(0);
+      expect(secondResult.output).toContain('void project cancel');
+    },
+    TWO_DEPLOYS_TEST_MS,
+  );
+
+  it(
+    'stops before uploading when the build fails, and saves its output',
+    async (ctx) => {
+      if (!e2eEnabled() || !pagesApp) {
+        ctx.skip(SKIP_NOTE);
+        return;
+      }
+      const broken = join(pagesApp.root, 'pages', 'zz-e2e-broken.tsx');
+      writeFileSync(
+        broken,
+        "import missing from './does-not-exist';\nexport default function Broken() { return missing; }\n",
+      );
+      try {
+        const result = await deploy(pagesApp.root, ['--project', slug('pages')]);
+        expect(result.status).not.toBe(0);
+        expect(result.output).toContain('Build failed');
+        expect(result.output).toContain('does-not-exist');
+        expect(result.output).toContain('Build output saved to');
+        expect(result.output).not.toContain('Checking for changes');
+      } finally {
+        rmSync(broken, { force: true });
+      }
+    },
+    ONE_DEPLOY_TEST_MS,
+  );
 });
