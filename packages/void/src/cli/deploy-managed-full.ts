@@ -50,6 +50,7 @@ import {
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
 import { runStaticDeploy, assembleVoidManifest } from './deploy-managed-static.ts';
+import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
@@ -103,12 +104,17 @@ export async function runFullDeploy(
     await client.requireFlagsSupport();
   }
 
+  const progress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+    build: !skipBuild,
+  });
+
   // Build in a child process to avoid Vite API side effects on bundle output.
   if (!skipBuild) {
     const { label: buildCmd, command: buildExec } = resolveFullDeployBuildCommand(
       root,
       voidConfig.inference?.build,
     );
+    progress.start('build');
     try {
       await runDeployBuild({
         command: buildExec,
@@ -121,6 +127,7 @@ export async function runFullDeploy(
         ),
         cliLog,
         showOutput: cliLog?.verbose,
+        usualMs: progress.usual('build'),
       });
     } catch (err: unknown) {
       process.exit(getExitCode(err));
@@ -128,6 +135,8 @@ export async function runFullDeploy(
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }
+  // Everything from here to the change check, including prerendering and analysis.
+  progress.start('check');
 
   // Resolve output paths from build artifacts instead of re-resolving the Vite
   // config here; plugins run only once, inside the build.
@@ -313,6 +322,7 @@ export async function runFullDeploy(
         cliLog,
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
+        progress,
       );
     }
   }
@@ -372,7 +382,7 @@ export async function runFullDeploy(
 
   await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
-  const s = createSpinner();
+  const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
   const assetConfig: AssetConfig = resolveAssetConfig({
@@ -405,6 +415,7 @@ export async function runFullDeploy(
     log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
   }
 
+  progress.start('package');
   s.start('Packaging...');
   cliLog?.info('package_start', {
     mode: 'full',
@@ -513,7 +524,9 @@ export async function runFullDeploy(
     root,
     spinner: s,
     cliLog,
+    progress,
   });
+  progress.save();
 
   note(
     formatDeploySummary({

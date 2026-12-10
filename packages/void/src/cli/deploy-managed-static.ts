@@ -11,6 +11,7 @@ import {
   streamDirectR2Deploy,
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
+import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
@@ -82,6 +83,10 @@ export async function runStaticDeploy(
    */
   notFound?: NotFoundHandling,
   alwaysUseHttps?: boolean,
+  /** The deploy's estimate, when `runFullDeploy` has already started it. */
+  progress: DeployProgress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+    build: Boolean(preset.buildCommand) && !skipBuild,
+  }),
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   log.info(`${typeLabel} deploy`);
@@ -89,6 +94,7 @@ export async function runStaticDeploy(
 
   // Build (if needed)
   if (preset.buildCommand && !skipBuild) {
+    progress.start('build');
     try {
       await runDeployBuild({
         command: preset.buildCommand,
@@ -97,6 +103,7 @@ export async function runStaticDeploy(
         env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
         cliLog,
         showOutput: cliLog?.verbose,
+        usualMs: progress.usual('build'),
       });
     } catch (err: unknown) {
       process.exit(getExitCode(err));
@@ -104,6 +111,7 @@ export async function runStaticDeploy(
   } else if (skipBuild) {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }
+  progress.start('check');
 
   if (!existsSync(preset.outputDir)) {
     log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
@@ -119,7 +127,7 @@ export async function runStaticDeploy(
     fallbackRules = merged.fallbackRules;
   }
 
-  const s = createSpinner();
+  const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
   // Preflight: hash assets and check which ones changed.
@@ -140,6 +148,7 @@ export async function runStaticDeploy(
     log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
   }
 
+  progress.start('package');
   s.start('Packaging...');
   cliLog?.info('package_start', { mode: 'static' });
   const packageStartedAt = Date.now();
@@ -168,7 +177,9 @@ export async function runStaticDeploy(
     preflightUsed: skipped > 0,
     spinner: s,
     cliLog,
+    progress,
   });
+  progress.save();
 
   note(
     formatDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }),

@@ -23,6 +23,7 @@ import {
   formatStreamDeployError,
 } from './deploy-errors.ts';
 import { log, DeployEventError } from './deploy-helpers.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import { readSecurityPackageClaims } from './deploy-security-packages.ts';
 import type { ApplyDeployEventResult, StreamDeployResult } from './deploy-types.ts';
 import { uploadAssetsToR2 } from './direct-r2-upload.ts';
@@ -344,6 +345,25 @@ export async function streamDeployEvents(
 }
 
 /**
+ * Upload one batch to R2, counting its bytes in the deploy's estimate.
+ * `release` drops each buffer once R2 acknowledges it.
+ */
+function uploadBatch(
+  items: Array<DirectR2PutItem>,
+  cliLog: CliLogger | undefined,
+  progress: DeployProgress | undefined,
+  release: (item: DirectR2PutItem) => void,
+): Promise<void> {
+  // Sizes are read now: each body is cleared before `onAfterPut` runs.
+  const sizes = new Map(items.map((item) => [item.path, item.body?.length ?? 0]));
+  progress?.startUploadBatch(items.reduce((total, item) => total + (item.body?.length ?? 0), 0));
+  return uploadAssetsToR2(items, cliLog, undefined, (item) => {
+    release(item);
+    progress?.uploaded(sizes.get(item.path) ?? 0);
+  });
+}
+
+/**
  * Upload Worker modules straight to R2 and return the `workerInput` that
  * finalization names them by. The platform checks the Worker against
  * Cloudflare's size limit when it issues the URLs, so a Worker that is too
@@ -356,6 +376,7 @@ async function uploadWorkerModules(
   workerFiles: Map<string, Buffer>,
   s: SpinnerResult,
   cliLog: CliLogger | undefined,
+  progress: DeployProgress | undefined,
 ): Promise<DeployWorkerInput> {
   const modules = Array.from(workerFiles, ([name, body]) => ({
     name,
@@ -383,7 +404,7 @@ async function uploadWorkerModules(
     headers: urls[index].headers,
   }));
   s.message(`Uploading ${formatCount(items.length, 'worker module')} to R2...`);
-  await uploadAssetsToR2(items, cliLog, undefined, (item) => {
+  await uploadBatch(items, cliLog, progress, (item) => {
     workerFiles.delete(item.path);
   });
   return { id, modules };
@@ -419,6 +440,7 @@ export async function streamDirectR2Deploy({
   root,
   spinner: s,
   cliLog,
+  progress,
 }: {
   client: PlatformClient;
   projectId: string;
@@ -434,6 +456,8 @@ export async function streamDirectR2Deploy({
   root?: string;
   spinner: SpinnerResult;
   cliLog?: CliLogger;
+  /** Times the upload and platform phases for the deploy's estimate. */
+  progress?: DeployProgress;
 }): Promise<StreamDeployResult> {
   if (manifest.version === FLAGS_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
     const invalid = validateManifestShape(manifest);
@@ -452,9 +476,10 @@ export async function streamDirectR2Deploy({
     root && workerFiles && workerFiles.size > 0
       ? readSecurityPackageClaims(root, workerFiles)
       : null;
+  progress?.start('upload');
   const workerInput =
     workerFiles && workerFiles.size > 0
-      ? await uploadWorkerModules(client, projectId, workerFiles, s, cliLog)
+      ? await uploadWorkerModules(client, projectId, workerFiles, s, cliLog, progress)
       : undefined;
 
   if (needed.length > 0) {
@@ -547,7 +572,7 @@ export async function streamDirectR2Deploy({
     // Per-PUT cleanup: once R2 acks the upload, drop the buffer from the
     // CLI-side cache so peak memory under the bounded upload pool stays
     // close to `R2_PUT_CONCURRENCY` × asset size, not the full bundle.
-    await uploadAssetsToR2(items, cliLog, undefined, (item) => {
+    await uploadBatch(items, cliLog, progress, (item) => {
       assetFiles.delete(item.path);
     });
   } else {
@@ -573,6 +598,7 @@ export async function streamDirectR2Deploy({
     payload.securityPackages = securityPackages;
   }
 
+  progress?.start('platform');
   s.message('Finalizing deploy...');
   cliLog?.info('finalize_start', {
     workerFileCount: workerInput?.modules.length ?? 0,
@@ -596,6 +622,8 @@ export async function streamDirectR2Deploy({
           throw err;
         }
         // The uploads stay valid for hours, so only the finalize is sent again.
+        // Waiting on the other deploy is not this project's usual platform time.
+        progress?.end();
         choice = await resolveDeployConflict({
           client,
           projectId,
@@ -604,6 +632,7 @@ export async function streamDirectR2Deploy({
           cliLog,
           choice,
         });
+        progress?.start('platform');
       }
     }
   } finally {

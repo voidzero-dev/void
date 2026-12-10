@@ -24,6 +24,7 @@ import {
   streamDirectR2Deploy,
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
+import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
@@ -72,8 +73,12 @@ export async function runFrameworkDeploy(
     await client.requireFlagsSupport();
   }
 
+  const progress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+    build: !skipBuild,
+  });
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);
   if (!skipBuild) {
+    progress.start('build');
     try {
       await runDeployBuild({
         command: voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand),
@@ -82,6 +87,7 @@ export async function runFrameworkDeploy(
         env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
         cliLog,
         showOutput: cliLog?.verbose,
+        usualMs: progress.usual('build'),
       });
     } catch (err: unknown) {
       process.exit(getExitCode(err));
@@ -89,6 +95,8 @@ export async function runFrameworkDeploy(
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }
+  // Everything from here to the change check, including the wrapper and analysis.
+  progress.start('check');
 
   const workerDir = join(root, fwPreset.workerDir);
   const assetsDir = join(root, fwPreset.assetsDir);
@@ -189,7 +197,7 @@ export async function runFrameworkDeploy(
 
   await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
-  const s = createSpinner();
+  const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
   // Preflight: hash assets and check which ones changed.
@@ -212,6 +220,7 @@ export async function runFrameworkDeploy(
     log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
   }
 
+  progress.start('package');
   s.start('Packaging...');
   cliLog?.info('package_start', {
     mode: 'framework',
@@ -275,7 +284,9 @@ export async function runFrameworkDeploy(
     root,
     spinner: s,
     cliLog,
+    progress,
   });
+  progress.save();
 
   note(
     formatDeploySummary({

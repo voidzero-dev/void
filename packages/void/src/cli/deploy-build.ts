@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process';
 import { log as clackLog } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatDuration, pc, unwrappedOutput } from './output.ts';
+import { formatAge, formatDuration, pc, unwrappedOutput } from './output.ts';
 import { runBehindSpinner } from './subprocess.ts';
 
 export type DeployBuildOptions = {
@@ -14,6 +14,8 @@ export type DeployBuildOptions = {
   cliLog?: CliLogger;
   /** Show the build's own output as it runs instead of a progress line. `--debug` sets this. */
   showOutput?: boolean;
+  /** How long this project's build usually takes, from its recent deploys. */
+  usualMs?: number;
 };
 
 /** A build that exited unsuccessfully. Its output was already printed. */
@@ -45,9 +47,12 @@ export function buildOutputPath(cliLog: CliLogger | undefined): string | undefin
 export async function runDeployBuild(options: DeployBuildOptions): Promise<void> {
   const { command, label, cwd, env, cliLog } = options;
   cliLog?.info('build_start', { command: label });
+  const building = `Building (${label})${
+    options.usualMs === undefined ? '' : ` · usually ${formatAge(options.usualMs)}`
+  }`;
 
   if (options.showOutput) {
-    clackLog.step(`Building (${label})...`);
+    clackLog.step(`${building}...`);
     const startedAt = performance.now();
     try {
       execSync(command, { cwd, env, stdio: 'inherit' });
@@ -63,7 +68,7 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
   }
 
   const outputPath = buildOutputPath(cliLog);
-  const { status, durationMs } = await runBehindSpinner(`Building (${label})`, command, [], {
+  const { status, durationMs } = await runBehindSpinner(building, command, [], {
     cwd,
     env,
     shell: true,
