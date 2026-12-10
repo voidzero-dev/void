@@ -571,15 +571,43 @@ export async function stabilizeCloudflareVersionTriggers(options: {
   publishEmptyCrons?: () => Promise<CloudflareCommandResult>;
   manageRoutes?: boolean;
   attempts?: number;
+  /**
+   * Deployment IDs that were written before the target version was activated. Cloudflare's
+   * deployment status can keep showing one of them for a moment after the activation succeeds.
+   * While the status still shows a version other than the target under one of these IDs, wait and
+   * read again instead of treating that version as the traffic owner.
+   */
+  staleDeploymentIds?: ReadonlyArray<string>;
+  /** Waits between reads of a lagging status. Defaults to {@link STALE_VERSION_HISTORY_DELAYS_MS}. */
+  statusRetryDelaysMs?: ReadonlyArray<number>;
+  sleep?: (milliseconds: number) => Promise<void>;
 }): Promise<CloudflareTriggerStabilization> {
   let cleanupBaseline = mergeTriggerCleanupBaselines(
     options.previousTriggerConfig,
     options.targetTriggerConfig,
   );
   const attempts = Math.max(1, options.attempts ?? 4);
+  const staleDeploymentIds = new Set(options.staleDeploymentIds ?? []);
+  const readOwner = async () => {
+    let owner = await readCurrentProductionVersion(options);
+    const delays = options.statusRetryDelaysMs ?? STALE_VERSION_HISTORY_DELAYS_MS;
+    for (
+      let wait = 0;
+      wait < delays.length &&
+      owner.kind === 'ok' &&
+      owner.versionId !== options.targetVersionId &&
+      owner.deploymentId !== undefined &&
+      staleDeploymentIds.has(owner.deploymentId);
+      wait++
+    ) {
+      await (options.sleep ?? delay)(delays[wait]);
+      owner = await readCurrentProductionVersion(options);
+    }
+    return owner;
+  };
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const owner = await readCurrentProductionVersion(options);
+    const owner = await readOwner();
     if (owner.kind === 'failed') {
       return { ok: false, reason: 'status-failed', status: owner.status };
     }
@@ -624,7 +652,7 @@ export async function stabilizeCloudflareVersionTriggers(options: {
     }
 
     cleanupBaseline = mergeTriggerCleanupBaselines(cleanupBaseline, activeTriggerConfig);
-    const after = await readCurrentProductionVersion(options);
+    const after = await readOwner();
     if (after.kind === 'failed') {
       return { ok: false, reason: 'status-failed', status: after.status };
     }
@@ -2176,6 +2204,13 @@ async function activateCloudflareVersionWithSecretsFile(
     knownTriggerConfigs,
     publishEmptyCustomDomains: options.publishEmptyCustomDomains,
     publishEmptyCrons: options.publishEmptyCrons,
+    // The activation succeeded, so any status that still shows the deployment read before it is
+    // lagging behind our own write.
+    ...(ownerBeforeActivation.kind === 'ok' && ownerBeforeActivation.deploymentId
+      ? { staleDeploymentIds: [ownerBeforeActivation.deploymentId] }
+      : {}),
+    statusRetryDelaysMs: options.versionHistoryRetryDelaysMs,
+    sleep: options.sleep,
   });
   if (!triggers.ok) {
     if (triggers.activeVersionId && triggers.activeVersionId !== versionId) {

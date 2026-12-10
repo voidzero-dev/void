@@ -3039,6 +3039,92 @@ describe('Cloudflare version activation', () => {
     expect(cleared).toEqual(['nightly']);
   });
 
+  describe('a deployment status that lags behind the activation', () => {
+    const stagedStatus = {
+      id: 'staging-deployment',
+      versions: [
+        { version_id: CURRENT, percentage: 100 },
+        { version_id: NEXT, percentage: 0 },
+      ],
+    };
+    const activatedStatus = {
+      id: 'activation-deployment',
+      versions: [{ version_id: NEXT, percentage: 100 }],
+    };
+    const stabilize = (
+      statuses: Array<Record<string, unknown>>,
+      extra: Partial<Parameters<typeof stabilizeCloudflareVersionTriggers>[0]> = {},
+    ) => {
+      let reads = 0;
+      const triggerPublications: Array<string> = [];
+      const sleep = vi.fn(async () => {});
+      const result = stabilizeCloudflareVersionTriggers({
+        workerName: 'app',
+        targetVersionId: NEXT,
+        targetTriggerConfig: triggersWith(),
+        knownTriggerConfigs: { [NEXT]: triggersWith(), [CURRENT]: triggersWith() },
+        staleDeploymentIds: ['staging-deployment'],
+        statusRetryDelaysMs: [1, 1, 1],
+        sleep,
+        runWrangler: async (operation) => {
+          if (operation.type === 'deployments.status') {
+            const status = statuses[Math.min(reads++, statuses.length - 1)];
+            return { ...ok(), data: status };
+          }
+          if (operation.type === 'triggers.deploy') {
+            triggerPublications.push('triggers');
+          }
+          return ok();
+        },
+        ...extra,
+      });
+      return { result, sleep, triggerPublications };
+    };
+
+    it('waits for the status to show the activation before publishing triggers', async () => {
+      const { result, sleep, triggerPublications } = stabilize([
+        stagedStatus,
+        stagedStatus,
+        activatedStatus,
+      ]);
+      expect(await result).toEqual({ ok: true, activeVersionId: NEXT, targetOwnsTraffic: true });
+      expect(sleep).toHaveBeenCalledTimes(2);
+      expect(triggerPublications).toHaveLength(1);
+    });
+
+    it('waits when the read after the trigger publication still shows the old deployment', async () => {
+      const { result, sleep } = stabilize([activatedStatus, stagedStatus, activatedStatus]);
+      expect(await result).toEqual({ ok: true, activeVersionId: NEXT, targetOwnsTraffic: true });
+      expect(sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops waiting after its retry budget and fails closed', async () => {
+      const { result, sleep, triggerPublications } = stabilize([stagedStatus], {
+        knownTriggerConfigs: { [NEXT]: triggersWith() },
+        attempts: 1,
+      });
+      expect(await result).toMatchObject({
+        ok: false,
+        reason: 'metadata-unavailable',
+        activeVersionId: CURRENT,
+      });
+      expect(sleep).toHaveBeenCalledTimes(3);
+      expect(triggerPublications).toHaveLength(0);
+    });
+
+    it('does not wait out a deployment that another writer made', async () => {
+      const rollback = { ...stagedStatus, id: 'someone-elses-rollback' };
+      const { result, sleep } = stabilize([rollback, rollback, rollback], { attempts: 1 });
+      // The previous version owns traffic under an unrelated deployment: no wait.
+      expect(await result).toEqual({
+        ok: true,
+        activeVersionId: CURRENT,
+        targetOwnsTraffic: false,
+      });
+      expect(sleep).not.toHaveBeenCalled();
+    });
+  });
+
   it('publishes an explicit empty set when removing the final custom domain', async () => {
     const publishEmptyCustomDomains = vi.fn(async () => ok());
     const result = await deployCloudflareVersionTriggers({
