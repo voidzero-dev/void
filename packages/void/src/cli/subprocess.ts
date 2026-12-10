@@ -14,7 +14,7 @@ import {
 import { constants, tmpdir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
 import { join } from 'pathslash';
-import { createSpinner } from './output.ts';
+import { createSpinner, pc } from './output.ts';
 
 type SubprocessResult = {
   /** The exit code, or null when a signal ended the command. */
@@ -178,6 +178,19 @@ const onSignal = (signal: NodeJS.Signals): void => {
   process.exit(128 + constants.signals[signal]);
 };
 
+/**
+ * The command writes to a file, so it cannot tell that its output ends up in
+ * a terminal and would print without colors. When the CLI's own check says the
+ * terminal shows colors, pass that on with `FORCE_COLOR`, which Vite, Node,
+ * npm and pnpm all respect. An explicit `FORCE_COLOR` or `NO_COLOR` wins.
+ */
+export function colorEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (!pc.isColorSupported || env.FORCE_COLOR !== undefined || env.NO_COLOR !== undefined) {
+    return env;
+  }
+  return { ...env, FORCE_COLOR: '1' };
+}
+
 /** Run a command behind a spinner and print its output if it fails. */
 export async function runBehindSpinner(
   message: string,
@@ -237,6 +250,7 @@ export async function runBehindSpinner(
         try {
           child = spawn(command, args, {
             ...spawnOptions,
+            env: colorEnvironment(spawnOptions.env),
             stdio: ['ignore', fd, fd],
             detached: process.platform !== 'win32',
           });

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pc } from '../../src/cli/output.ts';
 import { isProcessGroupRunning, runBehindSpinner, stopCommand } from '../../src/cli/subprocess.ts';
 
 let root: string;
@@ -130,6 +131,47 @@ it('finishes the spinner while a background process still has the output open', 
       await vi.waitFor(() => expect(existsSync(done)).toBe(true), { timeout: 3000 });
     }
   }
+});
+
+describe('colors in the saved output', () => {
+  const supported = pc.isColorSupported;
+  afterEach(() => {
+    pc.isColorSupported = supported;
+  });
+
+  /** What the command saw in FORCE_COLOR, given the CLI's color check and its environment. */
+  async function forceColorSeen(colors: boolean, extra: NodeJS.ProcessEnv = {}): Promise<string> {
+    pc.isColorSupported = colors;
+    const env = { ...process.env, ...extra };
+    for (const name of ['FORCE_COLOR', 'NO_COLOR'] as const) {
+      if (!(name in extra)) {
+        delete env[name];
+      }
+    }
+    const outputPath = join(root, 'output.log');
+    const result = await runBehindSpinner(
+      'Building',
+      process.execPath,
+      ['-e', 'process.stdout.write(String(process.env.FORCE_COLOR))'],
+      { cwd: root, env, outputPath },
+    );
+    expect(result.status).toBe(0);
+    return readFileSync(outputPath, 'utf8');
+  }
+
+  it('asks the command for colors when the terminal shows them', async () => {
+    expect(await forceColorSeen(true)).toBe('1');
+  });
+
+  it('leaves colors off when the terminal does not show them', async () => {
+    expect(await forceColorSeen(false)).toBe('undefined');
+  });
+
+  it('keeps an explicit FORCE_COLOR or NO_COLOR', async () => {
+    expect(await forceColorSeen(true, { FORCE_COLOR: '0' })).toBe('0');
+    rmSync(join(root, 'output.log'));
+    expect(await forceColorSeen(true, { NO_COLOR: '1' })).toBe('undefined');
+  });
 });
 
 it.skipIf(process.platform === 'win32')('stops the command and rolls back on SIGHUP', async () => {
