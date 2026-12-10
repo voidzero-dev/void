@@ -68,6 +68,7 @@ const { streamDirectR2Deploy } = await import('../../src/cli/deploy-managed-even
 const { collectAndHashAssets } = await import('../../src/cli/package.ts');
 const { openDeployLog } = await import('../../src/cli/log-file.ts');
 const { PlatformClient } = await import('../../src/cli/client.ts');
+const { DeployProgress, withDeployEstimate } = await import('../../src/cli/deploy-progress.ts');
 
 const fetchMock = vi.fn();
 let originalFetch: typeof globalThis.fetch | undefined;
@@ -716,6 +717,32 @@ describe('Worker module uploads', () => {
     expect(body).not.toHaveProperty('workerFiles');
     // Each buffer is released once R2 has it.
     expect(files.size).toBe(0);
+  });
+
+  it('shows each upload batch with its own bytes', async () => {
+    installPlatformMocks();
+    const messages: Array<string> = [];
+    const spinner = { ...noopSpinner, message: (msg: string) => messages.push(msg) };
+    const progress = new DeployProgress(['upload', 'platform'], []);
+    const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir);
+
+    await streamDirectR2Deploy({
+      client: new PlatformClient('test-token', { apiUrl: directOrigin }),
+      projectId: 'proj_t',
+      manifest: workerManifest,
+      assetManifest,
+      assetFiles,
+      needed: ['/index.html'],
+      preflightUsed: false,
+      workerFiles: workerFiles(),
+      spinner: withDeployEstimate(spinner as unknown as SpinnerResult, progress, true),
+      progress,
+    });
+
+    // The Worker modules are about 147 KB; the page is under 1 KB.
+    expect(messages).toContain('Uploading 2 worker modules to R2 · 0 KB of 147 KB');
+    expect(messages).toContain('Uploading 1 asset to R2 · 0 KB of 1 KB');
+    expect(Object.keys(progress.run().phases)).toEqual(['upload', 'platform']);
   });
 
   it('uploads nothing when the platform refuses the Worker size', async () => {

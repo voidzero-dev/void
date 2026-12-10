@@ -345,18 +345,29 @@ export async function streamDeployEvents(
 }
 
 /**
- * Upload one batch to R2, counting its bytes in the deploy's estimate.
- * `release` drops each buffer once R2 acknowledges it.
+ * Upload one batch to R2 under `message`, counting its bytes in the deploy's
+ * estimate. `release` drops each buffer once R2 acknowledges it.
  */
 function uploadBatch(
   items: Array<DirectR2PutItem>,
-  cliLog: CliLogger | undefined,
-  progress: DeployProgress | undefined,
+  {
+    s,
+    message,
+    cliLog,
+    progress,
+  }: {
+    s: SpinnerResult;
+    message: string;
+    cliLog: CliLogger | undefined;
+    progress: DeployProgress | undefined;
+  },
   release: (item: DirectR2PutItem) => void,
 ): Promise<void> {
   // Sizes are read now: each body is cleared before `onAfterPut` runs.
   const sizes = new Map(items.map((item) => [item.path, item.body?.length ?? 0]));
+  // Before the message, so it never shows the previous batch's bytes.
   progress?.startUploadBatch(items.reduce((total, item) => total + (item.body?.length ?? 0), 0));
+  s.message(message);
   return uploadAssetsToR2(items, cliLog, undefined, (item) => {
     release(item);
     progress?.uploaded(sizes.get(item.path) ?? 0);
@@ -403,8 +414,8 @@ async function uploadWorkerModules(
     url: urls[index].url,
     headers: urls[index].headers,
   }));
-  s.message(`Uploading ${formatCount(items.length, 'worker module')} to R2...`);
-  await uploadBatch(items, cliLog, progress, (item) => {
+  const message = `Uploading ${formatCount(items.length, 'worker module')} to R2...`;
+  await uploadBatch(items, { s, message, cliLog, progress }, (item) => {
     workerFiles.delete(item.path);
   });
   return { id, modules };
@@ -568,11 +579,11 @@ export async function streamDirectR2Deploy({
       };
     });
 
-    s.message(`Uploading ${formatCount(items.length, 'asset')} to R2...`);
+    const message = `Uploading ${formatCount(items.length, 'asset')} to R2...`;
     // Per-PUT cleanup: once R2 acks the upload, drop the buffer from the
     // CLI-side cache so peak memory under the bounded upload pool stays
     // close to `R2_PUT_CONCURRENCY` × asset size, not the full bundle.
-    await uploadBatch(items, cliLog, progress, (item) => {
+    await uploadBatch(items, { s, message, cliLog, progress }, (item) => {
       assetFiles.delete(item.path);
     });
   } else {
