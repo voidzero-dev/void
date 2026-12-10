@@ -7,6 +7,7 @@ import {
   hasDurableObjectSqliteMigration,
   LIVE_MIGRATION_TAG,
   nextDurableObjectMigrationTag,
+  planDurableObjectMigrations,
 } from './cli/wrangler.ts';
 import { finalizeDurableObjectPatch } from './cloudflare-durable-patch.ts';
 import type { readConfig } from './config.ts';
@@ -399,33 +400,9 @@ export function mergeWorkerBindings(
     }
 
     const existingMigrations = currentMigrations(result, resolved);
-    for (const module of durableObjects) {
-      const tagConflict = existingMigrations.find(
-        (migration) =>
-          migration.tag === module.migrationTag &&
-          !migration.new_sqlite_classes?.includes(module.className),
-      );
-      if (tagConflict) {
-        throw new Error(
-          `durable: migration tag '${module.migrationTag}' is already used by another Durable Object migration.`,
-        );
-      }
-    }
-    const migrationAdditions = durableObjects
-      .filter(
-        (module) =>
-          !existingMigrations.some(
-            (migration) =>
-              migration.tag === module.migrationTag ||
-              migration.new_sqlite_classes?.includes(module.className),
-          ),
-      )
-      .map((module) => ({
-        tag: module.migrationTag,
-        new_sqlite_classes: [module.className],
-      }));
-    if (migrationAdditions.length > 0) {
-      result.migrations = [...existingMigrations, ...migrationAdditions];
+    const planned = planDurableObjectMigrations(existingMigrations, durableObjects);
+    if (planned !== existingMigrations) {
+      result.migrations = planned;
     }
   }
 

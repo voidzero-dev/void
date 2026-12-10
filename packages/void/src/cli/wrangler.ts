@@ -725,6 +725,29 @@ export function syncWranglerBindings(
   return created || modified;
 }
 
+/** Infer only classes missing after replaying the project's ordered migration history. */
+export function planDurableObjectMigrations(
+  migrations: ReadonlyArray<DurableObjectMigrationStep>,
+  modules: ReadonlyArray<DurableObjectModule>,
+): ReadonlyArray<DurableObjectMigrationStep> {
+  let history = migrations;
+  for (const { className, migrationTag } of modules) {
+    const plan = appendSqliteClassMigration(history, [className], migrationTag);
+    if (
+      plan.added &&
+      history.some(
+        (step) => step.tag === migrationTag && !step.new_sqlite_classes?.includes(className),
+      )
+    ) {
+      throw new Error(
+        `durable: migration tag '${migrationTag}' is already used by another Durable Object migration.`,
+      );
+    }
+    history = plan.migrations;
+  }
+  return history;
+}
+
 /** Persist convention-derived Durable Object bindings and append-only migration history. */
 export function syncWranglerDurableObjects(
   root: string,
@@ -760,27 +783,10 @@ export function syncWranglerDurableObjects(
   const migrations = Array.isArray(parsed.migrations)
     ? (parsed.migrations as Array<DurableObjectMigration>)
     : [];
-  for (const module of durableObjects) {
-    const tagConflict = migrations.find(
-      (migration) =>
-        migration.tag === module.migrationTag &&
-        !migration.new_sqlite_classes?.includes(module.className),
-    );
-    if (tagConflict) {
-      throw new Error(
-        `durable: migration tag '${module.migrationTag}' is already used by another Durable Object migration.`,
-      );
-    }
-    if (!hasDurableObjectSqliteMigration(migrations, module.className)) {
-      migrations.push({
-        tag: module.migrationTag,
-        new_sqlite_classes: [module.className],
-      });
-      modified = true;
-    }
-  }
-  if (modified) {
-    parsed.migrations = migrations;
+  const planned = planDurableObjectMigrations(migrations, durableObjects);
+  if (planned !== migrations) {
+    parsed.migrations = planned;
+    modified = true;
   }
 
   if (created || modified) {
