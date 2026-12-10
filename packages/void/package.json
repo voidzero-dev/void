@@ -393,6 +393,7 @@
   "dependencies": {
     "@cloudflare/build-output-utils": "catalog:",
     "@cloudflare/config": "catalog:",
+    "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",

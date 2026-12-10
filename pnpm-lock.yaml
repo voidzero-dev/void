@@ -244,6 +244,9 @@ catalogs:
     '@cloudflare/oxlint-config':
       specifier: 0.2.0
       version: 0.2.0
+    '@cloudflare/runtime-types':
+      specifier: 1.0.1
+      version: 1.0.1
     '@cloudflare/sandbox':
       specifier: ^1.0.3
       version: 1.0.3
@@ -834,6 +837,9 @@ importers:
       '@cloudflare/config':
         specifier: 'catalog:'
         version: 1.0.0
+      '@cloudflare/runtime-types':
+        specifier: 'catalog:'
+        version: 1.0.1(@types/node@26.6.11)
       '@cloudflare/sandbox':
         specifier: 'catalog:'
         version: 1.0.3
