@@ -67,6 +67,18 @@ it('shows one summary line and saves the build output next to the deploy log', a
   expect(cliLog.records.map(([msg]) => msg)).toEqual(['build_start', 'build_end']);
 });
 
+it("says how long the project's build usually takes", async () => {
+  await runDeployBuild({
+    command: nodeCommand(''),
+    label: 'vp build',
+    cwd: dir,
+    env: process.env,
+    usualMs: 12_400,
+  });
+
+  expect(stripVTControlCharacters(output.output())).toContain('Building (vp build) · usually 12s');
+});
+
 it('prints the output of a failed build and exits with its code', async () => {
   const cliLog = logger();
   const run = runDeployBuild({

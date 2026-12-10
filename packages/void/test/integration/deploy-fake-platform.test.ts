@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
@@ -88,6 +89,18 @@ it('deploys a static site to the fake platform', async () => {
   expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
 });
 
+it("keeps each successful deploy's phase times for the next estimate", async () => {
+  const { fake, site } = await linkFakePlatform(successScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const runs = readDeployHistory(`${fake.url}#${fake.projectId}`);
+  expect(runs).toHaveLength(2);
+  // --skip-build leaves the build out, so it does not count as a 0s build.
+  expect(Object.keys(runs[0].phases)).toEqual(['check', 'package', 'upload', 'platform']);
+});
+
 it('explains which deployment is in the way when it cannot ask', async () => {
   // Tests run without a terminal on stdin, as CI does.
   const { site } = await linkFakePlatform(conflictScenario(undefined));
@@ -113,6 +126,8 @@ it('warns when the executor goes quiet and names the step that failed', async ()
     /has not heard from the platform's executor for \d+s \(last step: uploading the Worker\)/,
   );
   expect(shown).toContain('Deploy failed while running migrations');
+  // A failed deploy says nothing about how long the next one takes.
+  expect(existsSync(join(home, '.void', 'deploy-timings.json'))).toBe(false);
 });
 
 it('does not warn about a long step while the executor reports', async () => {
