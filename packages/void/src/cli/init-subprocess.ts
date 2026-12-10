@@ -191,12 +191,16 @@ export async function runBehindSpinner(
     failed?: string;
     /** Removes partial changes after a failure or interruption. */
     undo?: () => void;
+    /**
+     * Keep the command's output in this new file instead of a temporary one. It must not exist.
+     */
+    outputPath?: string;
   },
   retryNpx?: (directory: string) => { args: Array<string>; env: NodeJS.ProcessEnv } | undefined,
 ): Promise<SubprocessResult> {
-  const { failed, undo, ...spawnOptions } = options;
+  const { failed, undo, outputPath, ...spawnOptions } = options;
   const directory = mkdtempSync(join(tmpdir(), 'void-init-'));
-  const path = join(directory, 'output.log');
+  const path = outputPath ?? join(directory, 'output.log');
   const cleanup = (): void => rmSync(directory, { recursive: true, force: true });
   let child: ChildProcess | undefined;
   const progress = createSpinner({ indicator: 'timer', cancelMessage: message });

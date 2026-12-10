@@ -24,9 +24,9 @@ export type FakePlatformScenario = {
   timeline: Array<FakeTimelineEntry>;
   /** Answer the deploy request with 409 for this running deployment instead of a stream. */
   conflictDeploymentId?: string;
-  /** How often the receipt stream sends a heartbeat. The platform polls about once a second. */
+  /** How often the receipt stream checks for events. Defaults to the platform's interval. */
   heartbeatIntervalMs?: number;
-  /** Delay for each direct-to-R2 upload, so upload progress is visible. */
+  /** Delay for each direct-to-R2 upload. */
   uploadDelayMs?: number;
   /** Close the deploy stream after this long without a terminal event. */
   dropStreamAfterMs?: number;
@@ -38,6 +38,11 @@ export type FakePlatformOptions = {
   projectSlug?: string;
   port?: number;
   platformVersion?: string;
+  /**
+   * Multiplies every scenario delay and interval. Tests pass a small value to replay a scenario
+   * quickly; recordings use 1 for real-time pacing.
+   */
+  timeScale?: number;
   /** Called for every request the server does not recognize. */
   onUnhandled?: (method: string, path: string) => void;
 };
@@ -52,12 +57,40 @@ export type FakePlatform = {
   close: () => Promise<void>;
 };
 
+/** Arbitrary: higher than any real release, so every CLI minimum-version check passes. */
 const DEFAULT_PLATFORM_VERSION = '99.0.0';
+
+/**
+ * The platform's receipt stream polls the deployment every 1000ms and sends a heartbeat when a poll
+ * found no new events. See `deploymentReceiptResponse` in
+ * `platform/packages/api/src/deployment-execution.ts`.
+ */
+export const RECEIPT_POLL_INTERVAL_MS = 1000;
+
+/**
+ * Copied from `DEPLOYMENT_EXECUTION_LEASE_MS` in the same file: the platform may start recovery
+ * this long after an execution was claimed. Heartbeats report it as `recoveryAt`.
+ */
+const EXECUTION_LEASE_MS = 18 * 60_000;
+
+/**
+ * Arbitrary: makes the upload phase visible without slowing tests. With the CLI's 10 parallel
+ * uploads, the playground app's ~115 files take about half a second.
+ */
+const DEFAULT_UPLOAD_DELAY_MS = 40;
+
+/**
+ * The CLI warns after 90 seconds without a progress event (`streamDeployEvents`). The stall
+ * scenario waits 10 seconds longer so the warning appears before the next event.
+ */
+const DEFAULT_STALL_MS = 100_000;
+
+// Scenario delays below are arbitrary demo pacing, not measured platform timings.
 
 /** Successful deploy of a Worker app with four bundled migrations. */
 export function successScenario(): FakePlatformScenario {
   return {
-    uploadDelayMs: 40,
+    uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
     timeline: [
       { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
       { afterMs: 600, event: { event: 'asset_upload_done' } },
@@ -90,9 +123,9 @@ export function successScenario(): FakePlatformScenario {
  * The server stops reporting progress after the Worker upload, keeps sending heartbeats, then
  * fails. `stallMs` should exceed the CLI's stall notice threshold to show it.
  */
-export function stallScenario(stallMs = 100_000): FakePlatformScenario {
+export function stallScenario(stallMs: number = DEFAULT_STALL_MS): FakePlatformScenario {
   return {
-    uploadDelayMs: 40,
+    uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
     timeline: [
       { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
       { afterMs: 300, event: { event: 'worker_upload', modules: 120 } },
@@ -107,7 +140,11 @@ export function stallScenario(stallMs = 100_000): FakePlatformScenario {
 
 /** Another deployment of the project is still running. */
 export function conflictScenario(): FakePlatformScenario {
-  return { uploadDelayMs: 40, conflictDeploymentId: 'dpl_fakerunning1', timeline: [] };
+  return {
+    uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
+    conflictDeploymentId: 'dpl_fakerunning1',
+    timeline: [],
+  };
 }
 
 export const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
@@ -132,6 +169,8 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
 /** Start the fake platform on `127.0.0.1`. A port of 0 (the default) picks a free one. */
 export async function startFakePlatform(options: FakePlatformOptions): Promise<FakePlatform> {
   const scenario = options.scenario;
+  const timeScale = options.timeScale ?? 1;
+  const scaled = (ms: number): number => ms * timeScale;
   const projectId = options.projectId ?? 'proj_fake00000001';
   const projectSlug = options.projectSlug ?? 'react-pages';
   const deploymentId = 'dpl_fake0000001';
@@ -174,23 +213,34 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       write({ ...event, seq });
     };
     record({ event: 'start', deploymentId });
-    // Like the platform's receipt stream, a heartbeat names the last recorded event.
-    const heartbeat = setInterval(() => {
-      write({
-        event: 'heartbeat',
-        deploymentId,
-        step: played.at(-1)?.event.event ?? 'queued',
-        status: 'running',
-        recoveryAt: new Date(Date.now() + 18 * 60_000).toISOString(),
-      });
-    }, scenario.heartbeatIntervalMs ?? 1000);
+    const claimedAt = Date.now();
+    let recordedSinceLastPoll = false;
+    // Like the platform's receipt stream: a poll that found no new events sends a heartbeat,
+    // and the heartbeat names the last recorded event rather than the step that is running.
+    const heartbeat = setInterval(
+      () => {
+        if (recordedSinceLastPoll) {
+          recordedSinceLastPoll = false;
+          return;
+        }
+        write({
+          event: 'heartbeat',
+          deploymentId,
+          step: played.at(-1)?.event.event ?? 'queued',
+          status: 'running',
+          recoveryAt: new Date(claimedAt + EXECUTION_LEASE_MS).toISOString(),
+        });
+      },
+      scaled(scenario.heartbeatIntervalMs ?? RECEIPT_POLL_INTERVAL_MS),
+    );
     const dropTimer =
       scenario.dropStreamAfterMs === undefined
         ? undefined
-        : setTimeout(() => res.destroy(), scenario.dropStreamAfterMs);
+        : setTimeout(() => res.destroy(), scaled(scenario.dropStreamAfterMs));
     try {
       for (const entry of scenario.timeline) {
-        await sleep(entry.afterMs);
+        await sleep(scaled(entry.afterMs));
+        recordedSinceLastPoll = true;
         if (res.destroyed) {
           return;
         }
@@ -271,7 +321,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       };
       const paths = Object.keys(body.assetManifest);
       assetTotal = paths.length;
-      // Treat a third of the assets as new, like a typical redeploy.
+      // Arbitrary: a third of the assets are new, like a redeploy where most files are unchanged.
       const needed = paths.filter((_, index) => index % 3 === 0);
       return sendJson(res, 200, {
         needed,
@@ -303,7 +353,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     }
     if (method === 'PUT' && path.startsWith('/__r2/')) {
       await readBody(req);
-      await sleep(scenario.uploadDelayMs ?? 0);
+      await sleep(scaled(scenario.uploadDelayMs ?? 0));
       res.writeHead(200);
       res.end();
       return;
