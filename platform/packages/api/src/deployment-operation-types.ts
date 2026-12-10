@@ -25,6 +25,11 @@ export type DeploymentOperation = {
   next_dispatch_at: string;
   events: Array<DeploymentProgress>;
   last_seq: number;
+  /** The step the executor last reported. */
+  progress_step: string | null;
+  progress_at: string | null;
+  /** How long ago the executor last reported, by the database clock. */
+  progress_quiet_ms?: number | null;
   inputs_deleted: boolean;
   created_at: string;
 };
